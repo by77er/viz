@@ -83,6 +83,20 @@ async function keysOf(n: number) {
 }
 
 describe('a change and the record that follows from it', () => {
+  it('a transaction that is rolled back takes its own names out of the queue and leaves those that were queued before it', async () => {
+    const t = await newTenant('kv')
+    const names = await runInDurableObject(stubOf(t.tenant), (i: Tenant) => {
+      i.transaction(() => i.publish('limits:before', 1, Date.now()))
+      expect(() => i.transaction(() => {
+        i.publish('limits:undone', 2, Date.now())
+        throw new Error('undone')
+      })).toThrow('undone')
+      return i['outbox'].taken()
+    })
+    expect(names).toEqual(['limits:before'])
+    expect((await waiting(t.tenant)).map((r) => r.kv_key)).toEqual(['limits:before'])
+  })
+
   for (const n of [5, 20, 200]) {
     for (const how of ['one after another', 'all at once'] as const) {
       it(`${n} keys changed ${how}, then one more: each record is written once, and the last one at once`, { timeout: 60_000 }, async () => {

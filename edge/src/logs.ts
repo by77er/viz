@@ -13,6 +13,7 @@ import {
   jsonInt,
   jsonU32,
   list,
+  longer,
   nsHalves,
   nsToMs,
   object,
@@ -29,6 +30,7 @@ import {
 } from './otel'
 import { BUILT, DECODE, Meter, checkJsonTokens } from './meter'
 import { PbReader } from './pb'
+import { pieceEnd } from './text'
 
 /**
  * Log records → `VZB1` signal 3 (contracts/BATCH.md, "Log records, signal 3";
@@ -100,13 +102,20 @@ export const STREAM_LABEL_KEYS: ReadonlySet<string> = new Set([
   'k8s.job.name',
 ])
 
+/** `s` with every character but `[A-Za-z0-9_]` as `_`, built up to the length of a name and a piece. */
+function nameChars(s: string): string {
+  let out = ''
+  for (let i = 0; i < s.length && out.length <= LOG.maxNameBytes; ) {
+    const end = pieceEnd(s, i)
+    out += s.slice(i, end).replace(/[^A-Za-z0-9_]/gu, '_')
+    i = end
+  }
+  return out
+}
+
 /** An attribute key as a label or metadata name: non-`[A-Za-z0-9_]` characters become `_`; a leading digit gets `_` in front. */
 export function labelName(key: string): string {
-  let out = ''
-  for (const ch of key) {
-    const c = ch.charCodeAt(0)
-    out += (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 ? ch : '_'
-  }
+  const out = nameChars(key)
   const c0 = out.charCodeAt(0)
   return c0 >= 48 && c0 <= 57 ? `_${out}` : out
 }
@@ -142,8 +151,8 @@ function pairs(raw: readonly [string, string][], nameReason: string, valueReason
   const out: [string, string][] = []
   for (const [n, v] of raw) {
     if (v === '') continue
-    if (!NAME.test(n) || n.length > LOG.maxNameBytes) return nameReason
-    if (v.includes('\u0000') || (v.length * 3 > LOG.maxValueBytes && utf8(v).length > LOG.maxValueBytes)) return valueReason
+    if (n.length > LOG.maxNameBytes || !NAME.test(n)) return nameReason
+    if (longer(v, LOG.maxValueBytes) || v.includes('\u0000')) return valueReason
     out.push([n, v])
   }
   out.sort((a, b) => cmpUtf8(a[0], b[0]))
@@ -419,30 +428,29 @@ export class LogCollector {
 
 // ───────────────────────────── OTLP mapping ─────────────────────────────
 
-/** Flatten an attribute into (name, value) leaves: key-value lists by `_` (contracts/LOGS.md §1). */
-function flatten(prefix: string, v: AnyV, out: [string, string][]): void {
-  if (v.k === 'l') {
-    for (const [k, x] of v.v) flatten(`${prefix}_${k}`, x, out)
-    return
-  }
-  out.push([labelName(prefix), plainText(v)])
-}
-
-/** One level's attributes as metadata: flattened, named, colliding names joined with `;`. */
+/**
+ * One level's attributes as metadata: key-value lists flattened by `_` (contracts/LOGS.md §1), named,
+ * colliding names joined with `;`. A more specific level can replace a value and not take a name away,
+ * so one name more than a record may have refuses every record of the level, and no more are collected.
+ */
 function level(attrs: readonly KV[], skip?: ReadonlySet<string>): Map<string, string> | string {
-  const leaves: [string, string][] = []
+  const m = new Map<string, string>()
+  const put = (name: string, v: AnyV): void => {
+    if (m.size > LOG.maxMetadata) return
+    if (v.k === 'l') {
+      // A name that is too long already stays so, whatever is put behind it.
+      for (const [k, x] of v.v) put(name.length > LOG.maxNameBytes ? name : `${name}_${nameChars(k)}`, x)
+      return
+    }
+    const value = plainText(v, LOG.maxValueBytes)
+    if (value === '') return
+    const had = m.get(name)
+    if (had === undefined) m.set(name, value)
+    else if (had.length <= LOG.maxValueBytes) m.set(name, `${had};${value}`)
+  }
   for (const [k, v] of attrs) {
     if (k === '') return LogReject.emptyKey
-    if (skip?.has(k)) continue
-    if (v.k === 'l') {
-      for (const [sk, x] of v.v) flatten(`${k}_${sk}`, x, leaves)
-    } else leaves.push([labelName(k), plainText(v)])
-  }
-  const m = new Map<string, string>()
-  for (const [n, v] of leaves) {
-    if (v === '') continue
-    const prev = m.get(n)
-    m.set(n, prev === undefined ? v : `${prev};${v}`)
+    if (!skip?.has(k)) put(labelName(k), v)
   }
   return m
 }
@@ -452,7 +460,7 @@ export function otlpLabels(resource: readonly KV[]): [string, string][] | string
   const m = new Map<string, string>()
   for (const [k, v] of resource) {
     if (k === '') return LogReject.emptyKey
-    if (STREAM_LABEL_KEYS.has(k)) m.set(labelName(k), plainText(v))
+    if (STREAM_LABEL_KEYS.has(k)) m.set(labelName(k), plainText(v, LOG.maxValueBytes))
   }
   if ((m.get('service_name') ?? '') === '') m.set('service_name', 'unknown_service')
   return [...m]
@@ -515,7 +523,7 @@ function addOtlp(c: LogCollector, stream: number, base: Map<string, string>[], r
     severity: rec.severity,
     severityText: rec.severityText,
     // A record over the decode limit is refused before its line or metadata are looked at.
-    line: rec.over || rec.body.k === 'n' ? '' : plainText(rec.body),
+    line: rec.over || rec.body.k === 'n' ? '' : plainText(rec.body, LOG.maxLine),
     metadata: rec.over ? [] : mergeLevels(...base, own),
     over: rec.over,
   })
@@ -778,32 +786,36 @@ export function parseLabelSet(s: string, max = Number.POSITIVE_INFINITY): [strin
     ws()
     if (s[i] !== '"') return null
     i++
+    // A value over the limit is refused for it: the rest of it is read for its syntax only.
     let v = ''
+    const add = (x: string): void => {
+      if (v.length <= LOG.maxValueBytes) v += x.slice(0, LOG.maxValueBytes + 1 - v.length)
+    }
     for (;;) {
       if (i >= s.length) return null
-      const ch = s[i++]!
-      if (ch === '"') break
-      if (ch !== '\\') {
-        v += ch
-        continue
-      }
+      // Up to the next quote or escape at once.
+      const from = i
+      while (i < s.length && s[i] !== '"' && s[i] !== '\\') i++
+      if (i > from) add(s.slice(from, i))
+      if (i >= s.length) return null
+      if (s[i++] === '"') break
       const e = s[i++]
       const simple: Record<string, string> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', '"': '"', "'": "'" }
-      if (e !== undefined && simple[e] !== undefined) v += simple[e]
+      if (e !== undefined && simple[e] !== undefined) add(simple[e])
       else if (e === 'x' || e === 'u' || e === 'U') {
         const n = e === 'x' ? 2 : e === 'u' ? 4 : 8
         const h = s.slice(i, i + n)
         if (h.length !== n || !/^[0-9a-fA-F]+$/.test(h)) return null
         i += n
         const cp = parseInt(h, 16)
-        if (e === 'x') v += String.fromCharCode(cp)
+        if (e === 'x') add(String.fromCharCode(cp))
         else if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null
-        else v += String.fromCodePoint(cp)
+        else add(String.fromCodePoint(cp))
       } else if (e !== undefined && e >= '0' && e <= '7') {
         const o = s.slice(i - 1, i + 2)
         if (!/^[0-7]{3}$/.test(o)) return null
         i += 2
-        v += String.fromCharCode(parseInt(o, 8))
+        add(String.fromCharCode(parseInt(o, 8)))
       } else return null
     }
     if (out.length >= max) return TOO_MANY_PAIRS
@@ -938,6 +950,9 @@ export function decodeLokiProto(body: Uint8Array, c: LogCollector): void {
   c.seal()
 }
 
+/** A name in an error message: all of it if it is short. */
+const quoted = (name: string): string => JSON.stringify(name.length > 200 ? `${name.slice(0, 200)}...` : name)
+
 const malformed = (what: string): never => {
   throw badRequest(`malformed Loki push JSON: ${what}`)
 }
@@ -959,7 +974,7 @@ export function decodeLokiJson(body: Uint8Array, c: LogCollector): void {
     const labels: [string, string][] = []
     const lm = c.scopeMeter.reset()
     for (const [k, v] of Object.entries(labelsRaw as Record<string, unknown>)) {
-      if (typeof v !== 'string') malformed(`label ${JSON.stringify(k)} is not a string`)
+      if (typeof v !== 'string') malformed(`label ${quoted(k)} is not a string`)
       if (lm.take()) {
         BUILT.n++
         labels.push([k, v as string])
@@ -981,7 +996,7 @@ export function decodeLokiJson(body: Uint8Array, c: LogCollector): void {
       if (mdRaw !== undefined && mdRaw !== null) {
         if (typeof mdRaw !== 'object' || Array.isArray(mdRaw)) malformed('structured metadata is not an object')
         for (const [k, v] of Object.entries(mdRaw as Record<string, unknown>)) {
-          if (typeof v !== 'string') malformed(`structured metadata ${JSON.stringify(k)} is not a string`)
+          if (typeof v !== 'string') malformed(`structured metadata ${quoted(k)} is not a string`)
           if (m.take()) {
             BUILT.n++
             md.push([k, v as string])

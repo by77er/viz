@@ -8,11 +8,11 @@ answer. Before the merge: SL-1's message and the two tests of SL-3. SL-2 is for 
 
 ## The bound on label sets (BQ-5)
 
-| Shape | One part, before | One part, now (WebAssembly memory) |
+| Shape | One part, `main` before D138 | One part, now (WebAssembly memory) |
 |---|---|---|
 | 61,500 of the long label sets in 1/16, the part 123,000 series get at 32 parts; 1.5 KB as counted; two files | - | 3,895 series, 5.7 MiB of labels: 58 MiB |
-| the same in 1/5 | over the bound | refused (18.2 MiB of labels), 53 MiB held |
-| 30,000 series with one label of 2,000 bytes, 1/2 | over the bound | refused (31.0 MiB), 21 MiB held |
+| the same in 1/5 | 138 MiB | refused (18.2 MiB of labels), 53 MiB held |
+| 30,000 series with one label of 2,000 bytes, 1/2 | 241 MiB | refused (31.0 MiB), 21 MiB held |
 | the same in 1/15 | - | 1,915 series, 4.0 MiB: 27 MiB |
 
 - **Right answers.** With a query refused twice and answered by the third run (2, 5, then 8 parts, files and tail together), the answer is byte for byte that of
@@ -122,10 +122,18 @@ let in is a series counted or listed in the wrong window. *Fix:* give the series
 
 **BQ-5. A leaf's part is sized by series, not by the bytes of their labels** (named by the author; `engine/query/README.md`, "Many series" and the risks).
 `extract` holds the part's label sets decoded twice and written twice. Measured with labels of 785 bytes a series, as JSON, 123,000 series in 15 files:
-what a part takes grows with the label text of the part, not with the number of its series. (The figures are added here with the next change.)
-*May it ship?* Yes: it is no regression, for every shape tried. *The smallest bound* is in two pieces, and neither changes a contract outside the query Worker:
+
+| Parts | Series in the part | Label text of the part | `extract`, WASM memory |
+|---:|---:|---:|---:|
+| 18 | 6,824 | 5.1 MiB | 80 MiB |
+| 36 | 3,457 | 2.6 MiB | 58 MiB |
+
+That is about 35 MiB, and 9 MiB for each MiB of label text. At the number of parts chosen today the README's 116 MiB leaves little of an isolate's 128 MB,
+and the reader's files are held beside it. So the text must not be read as "such a query is now answered": the front now survives it; whether the leaves do is not known.
+*May it ship?* Yes. `main` holds more at the same place for every shape tried, the part is read by the same code path as before, and a leaf that dies
+is retried once and then answered 503. *The smallest bound* is in two pieces, and neither changes a contract outside the query Worker:
 1. `resolve` adds up `labels_json.len()` of the series it selects (one number in `ReadPlan`), and `leafCount` takes it as a third need:
-   `ceil(labelBytes / 6 MiB)`. 123,000 such series are then 16 parts, of 32 allowed.
+   `ceil(labelBytes / 6 MiB)`, about 90 MiB a part by the line above. 123,000 such series are then 16 parts, of 32 allowed.
 2. A query by name alone is not resolved, so the front has no such number. `extract` should add up the label text of the part as it gathers it and refuse
    past a bound (say 8 MiB) with an `execution` error that names the way out, before it writes anything. A refusal costs nobody else's query.
 

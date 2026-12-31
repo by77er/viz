@@ -84,8 +84,8 @@ push to main
                                             have gone before it (exit 3)
                                             phase 1: upload every Worker (serves nothing); viz-control's
                                                      OAUTH_CLIENT_KEY put on its upload if missing
-                                            phase 2: promote viz-publisher, viz-ingest, viz-control,
-                                                     viz-query, viz-ruler, viz-mcp, viz-gateway
+                                            phase 2: promote viz-publisher, viz-ingest, viz-query,
+                                                     viz-control, viz-ruler, viz-mcp, viz-gateway
                  smoke.mjs                  /healthz until the new release answers; the web app as
                                             app/serve.json says it is served, every file byte for
                                             byte; Remote Write + query with SMOKE_KEY (both run)
@@ -121,7 +121,8 @@ app although no stage is recorded to have gone before it, "A stage before produc
  RecordedSamples              OAuthIntrospection bindings; TENANT  OAuthIntrospection
  and                          entrypoint;       (control's         entrypoint (no DO binding)
  TenantStreams                STREAMS: ingest's Tenant) by script_name;
- entrypoints                  TenantStreams (D111)
+ entrypoints                  TenantStreams (D111);
+                              QUERY: viz-query (D139)
      │ PUBLISHER (DO, by script_name): nudged by    cron */15
      │ maintenance runs, asked before deletion
  viz-publisher: Publisher DO, one per cell (Iceberg metadata in viz-lake); no route, no cron
@@ -152,7 +153,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 
 The gateway is transparent: the incoming `Request` is handed to the backend as it arrived
 (method, URL with query string, headers, body stream) and the backend's `Response` comes back
-with its status, status text and every header, body streamed, plus `x-viz-route:
+with its status, status text and every header, body streamed, plus `X-Content-Type-Options: nosniff` and `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
 
@@ -302,7 +303,8 @@ service-bound callees took the same ~720 ms as six-at-a-time from one invocation
 Durable Object leaves had their own budgets (96 reads in 312 ms). The spike measured a Worker
 bound to *itself*; a callee that is a different script was "expected to share the budget too;
 not tested". So viz-ingest, viz-query and viz-control, called through the gateway, share the
-gateway request's six. That is acceptable here because none of them fans out from the
+gateway request's six. (viz-control plans the queries of a dashboard that is written at viz-query,
+three at a time, D139: what is over six waits.) That is acceptable here because none of them fans out from the
 Worker itself: an ingest request makes one `Shard.append` per slot the tenant's rows land on
 (a tenant spreads over `spread` = 2 slots, so 1 to 2 calls), and the query Worker reads R2
 only through `Leaf` Durable Objects (its coordinator "never touches R2"), each of which has
@@ -624,10 +626,11 @@ address, the app is not served: its documents are a 308 to viz ("The app on vis.
      `dashboard/src` (`workers.json` `app.needs`; the last since 2026-11-27, when the app's
      dashboards views began to import the `viz.dashboard/v1` model by relative path: the export
      did not hold it, and the build failed there while it passed in the checkout, which is what
-     an export is for), less what `workers.json` says no build reads (`not_built_from`: review
+     an export is for) and, since D139, two files of `contracts/` with which the app's mock reads a
+     request (the build's `tsc` covers the mock), less what `workers.json` says no build reads (`not_built_from`: review
      images, screenshots, the end-to-end tests and their measurements, design fixtures and
      flows); hashes paths and contents. A link is never a source. `test/app.test.mjs` fails when
-     `app/src` imports from a directory that is not listed. For production with a release that is a commit, git must
+     something that the build compiles imports from a place that is not listed. For production with a release that is a commit, git must
      be able to read the checkout, at that commit, with those sources unchanged: where it cannot
      (no work tree, a checkout owned by another user) nothing is built, rather than whatever the
      directory holds;
@@ -3360,9 +3363,9 @@ production").
     below build X" check (review of D74, n-7; D74, "would change if": an app release that fixes
     a security defect).
   - **Assets carry no content security policy** (review, n-5): the policy is on the documents;
-    `/favicon.svg` opened as a page would run a script if it held one, and the gateway's JSON
-    and forwarded API answers carry no `nosniff`. Those are `app/serve.json`'s and the backends'
-    to decide, and nothing here edits either.
+    `/favicon.svg` opened as a page would run a script if it held one. That is `app/serve.json`'s
+    to decide, and nothing here edits it. (The API's answers carry `nosniff` since the platform review,
+    SEC-F5: the gateway sets it.)
   - **No measurement of the gateway's time** to answer a document, here or on Cloudflare (it is a
     set lookup and a response from memory); local workerd answered documents and assets in 5 to
     20 ms end to end, which says nothing of Cloudflare.

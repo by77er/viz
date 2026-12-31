@@ -190,7 +190,7 @@ never makes one that runs a script, and shows the text among the annotations.
 
 **`dryRun` on every write** (query parameter or body field, a DELETE's too): the answer says what
 would happen (`dryRun: true`) and nothing changes. One function reads it, before any handler runs
-(`dryRunOf`), and which routes are writes follows from their method and scope, so a new one has it
+(`readDryRun` in `contracts/dry-run.ts`, the control API's too: D139), and which routes are writes follows from their method and scope, so a new one has it
 without anybody remembering. It takes `true` and `false` and guesses at nothing: another value, the
 name spelled another way (`dryrun`, `dry_run`), or `true` in one place and `false` in the other is a
 422. A write's JSON body is an object or empty; a rule file sent as YAML takes `dryRun` in the query.
@@ -1620,6 +1620,8 @@ data names the tenant.
   through a probe Worker standing in for the ruler. Not deployed in this change.
 
 ## Verification
+
+`dryRun` is read by `contracts/dry-run.ts`, as in control (2026-12-31, D139): `http.test.ts` and `monitors.test.ts` 49 of 49, `tsc` clean, the seven mutants about it (33, 260 to 265, on a copy) killed.
 
 Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
 tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`

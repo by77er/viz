@@ -71,6 +71,12 @@ export function int(v: unknown, field: string, min: number, max: number): number
   return v
 }
 
+/** A query parameter that has a list of values; undefined when it was not sent. */
+export function oneOf<T extends string>(raw: string | undefined, name: string, allowed: readonly T[]): T | undefined {
+  if (raw === undefined || (allowed as readonly string[]).includes(raw)) return raw as T | undefined
+  throw new Problem(400, 'bad-parameter', `"${name}" cannot be "${raw.slice(0, 80)}".`, `Use one of: ${allowed.join(', ')}, or leave it out.`, { field: name })
+}
+
 // ---- opaque cursors ----
 // A cursor is only a position in an order the caller could already see; it never names a
 // tenant, and every query it feeds is scoped by the credential's tenant.
