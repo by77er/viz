@@ -536,7 +536,7 @@ export function servingFingerprint({ repoRoot, serve, worker }) {
  * were installed; `kept` the earlier builds' files, fetched and verified by the caller; `dropped`
  * those it could not keep, with why.
  */
-export function stampBuild({ targetDir, repoRoot, release, target, serveFile, dist, sources, via, install = via === 'prebuilt' ? 'unknown' : 'ci', handover = null, worker = null, kept = [], dropped = [], carry = { skipped: 'not asked' } }) {
+export function stampBuild({ targetDir, repoRoot, release, target, serveFile, dist, sources, via, install = via === 'prebuilt' ? 'unknown' : 'ci', handover = null, draws = null, worker = null, kept = [], dropped = [], carry = { skipped: 'not asked' } }) {
   if (!['export', 'handover', 'prebuilt'].includes(via)) throw new Error('stampBuild: via must be "export" (built by this process, from an export of the sources), "handover" (built by a job without secrets and verified against the sources here) or "prebuilt" (a build made elsewhere, which nothing ties to the sources: a stage only)')
   const serve = readServe(serveFile)
   const build = readBuild(dist, serve)
@@ -566,6 +566,7 @@ export function stampBuild({ targetDir, repoRoot, release, target, serveFile, di
     // "ci": `npm ci` from the lockfiles in the export. "linked": the checkout's node_modules, which no lockfile check touched.
     install,
     handover,
+    draws,
     sources,
     serve: { file: relative(repoRoot, serveFile).split(sep).join('/'), sha256: serve.sha256, rules: serve.rules, documents: serve.documents, assetsPrefix: serve.assetsPrefix, files: serve.files, headers: serve.headers, contentTypes: serve.contentTypes },
     serving: worker ? servingFingerprint({ repoRoot, serve, worker }) : null,
@@ -595,6 +596,7 @@ export const appSummary = (stamp) => ({
   via: stamp.via,
   install: stamp.install,
   handover: stamp.handover,
+  draws: stamp.draws ?? null,
   filesNamed: stamp.filesVar.named,
   sources: { hash: stamp.sources.hash, commit: stamp.sources.commit, dirty: stamp.sources.dirty, files: stamp.sources.files, by: stamp.sources.by },
   carry: stamp.carry,
@@ -742,7 +744,7 @@ export function exportAndBuild({ repoRoot, app, files, skipInstall = false, log 
  * from (release, the sources' hash and commit, how dependencies were installed, serve.json's hash)
  * and names every file with its SHA-256.
  */
-export function writeHandover({ outDir, dist, serve, release, sources, install }) {
+export function writeHandover({ outDir, dist, serve, release, sources, install, draws = null }) {
   if (existsSync(outDir) && readdirSync(outDir).length > 0 && !existsSync(join(outDir, HANDOVER_FILE))) throw new Error(`${outDir} is not empty and holds no ${HANDOVER_FILE}: refusing to replace a directory that is no handed-over build`)
   const build = readBuild(dist, serve)
   rmSync(outDir, { recursive: true, force: true })
@@ -762,6 +764,8 @@ export function writeHandover({ outDir, dist, serve, release, sources, install }
     install,
     serve: { sha256: serve.sha256, rules: serve.rules },
     build: { hash: build.hash, document: { sha256: build.documentSha256, bytes: bytes(build.document) }, files: build.files },
+    // What its start page drew in a browser (lib/drawn.mjs), or that nobody looked.
+    draws,
   }
   writeFileSync(join(outDir, HANDOVER_FILE), JSON.stringify(description, null, 2) + '\n')
   return description
@@ -803,6 +807,7 @@ export function readHandover({ dir, serve, release, stage, sources }) {
   if (d.release !== release) problems.push(`it was built for release ${d.release}, not ${release}`)
   if (d.sources.hash !== sources.hash) problems.push(`it was built from other sources than this checkout holds (source hash ${String(d.sources.hash).slice(0, 12)}, here ${sources.hash.slice(0, 12)})`)
   if (d.serve?.sha256 !== serve.sha256) problems.push('it was built under another app/serve.json than this checkout holds')
+  if (d.draws?.ok === false) problems.push(`its start page draws ${d.draws.said}`)
   if (!stage && isCommit(release)) {
     if (d.sources.by !== 'git') problems.push(`its sources were not listed by git (${d.sources.by})`)
     if (d.sources.commit !== release) problems.push(`it says it was built from commit ${d.sources.commit ?? 'none'}, not ${release}`)

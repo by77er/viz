@@ -14,7 +14,7 @@ function chrome(resultQuery: string, pendingQuery: string, displayUnit = 'auto')
   const result = identify(req(resultQuery), window_, 1_795_000_000_000)
   const d = describeResult(result, { unit: displayUnit }, req(pendingQuery))
   // The unit the chart is handed, and so what its axis, legend head and readout say.
-  return JSON.stringify({ q: d.q, unit: d.unit, chartUnit: chartUnit(d.unit) })
+  return JSON.stringify({ q: d.q, unit: d.unit, chartUnit: chartUnit(d.unit, 171).name })
 }
 
 describe('a result describes itself (B1)', () => {
@@ -23,7 +23,7 @@ describe('a result describes itself (B1)', () => {
     for (const pending of [CPU, MEM, 'up', '']) {
       const d = describeResult(result, { unit: 'auto' }, req(pending))
       expect(d.unit).toBe('rps')
-      expect(chartUnit(d.unit)).toBe('/s') // never "", "B" or "cores"
+      expect(chartUnit(d.unit, 136).name).toBe('/s') // never "", "B" or "cores"
     }
   })
   it('names the query of the result, which the panel title, the chart name and the text form carry', () => {

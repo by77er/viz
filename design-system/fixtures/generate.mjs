@@ -1,13 +1,17 @@
-// Deterministic data for the fixture dashboard. The recipes are the demonstration charts' (src/chart-demos.js, one source), so the
-// reference chart, the fixture and the compositions draw the same numbers.
+// Deterministic data for the fixture dashboard. The recipes are the ones in the Chart preview (one source): this module runs that
+// script without a page and calls its generators, so the reference chart, the fixture and the compositions draw the same numbers.
 //   node fixtures/generate.mjs            -> lists the panels
 //   node fixtures/generate.mjs pods       -> the JSON for one panel
 import { readFileSync } from 'node:fs'
-import { demos } from '../src/chart-demos.js'
+import vm from 'node:vm'
 const root = new URL('..', import.meta.url).pathname
 export const dashboard = JSON.parse(readFileSync(root + 'fixtures/dashboard.json', 'utf8'))
+export const chartScript = readFileSync(root + 'project/components/Chart/preview.html', 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1]
+const win = {}
+vm.runInNewContext(chartScript, { window: win, document: { readyState: 'complete', querySelectorAll: () => [] }, sessionStorage: { getItem: () => null, setItem() {} }, Date, Math, JSON, Set, Object, String, console })
 export function generate(panel) {
-  const spec = panel.recipe === 'many' ? demos.many(panel.series ?? 36, panel.seed ?? 36) : demos[panel.recipe]()
+  const d = win.vzChartDemos
+  const spec = panel.recipe === 'many' ? d.many(panel.series ?? 36, panel.seed ?? 36) : d[panel.recipe]()
   if (panel.scale) for (const s of spec.series) s.values = s.values.map((v) => (v == null ? null : +(v * panel.scale).toFixed(4)))
   if (panel.unit) spec.unit = panel.unit
   return spec

@@ -6,20 +6,22 @@
  * 56 ms of the 75 to 86 ms between the answer and the frame that shows it (profiled here). A
  * chart drawn once before runs quicker. So once the list has drawn and the page is idle, one
  * chart is drawn out of sight (`visibility: hidden`, fixed over the window, inert and hidden from
- * assistive technology), and taken away in the same task. It has no view, so its colours are its
- * own. Nothing is shown, focused, announced or kept; it is done once per document.
+ * assistive technology), and removed in the same task, with the colour map it kept for its view.
+ * Nothing is shown, focused, announced or kept; it is done once per document.
  */
-import { vzChart } from './systemChart'
+import { drawChart } from './systemChart'
 
+const VIEW = 'viz-warm-up'
 let done = false
 
 export function warmChartWhenIdle(): void {
-  if (done || typeof window === 'undefined') return
+  if (done || typeof window === 'undefined' || typeof window.vzChart !== 'function') return
   done = true
   const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback
   const run = () => {
     const host = document.createElement('div')
     host.className = 'vz-chart'
+    host.dataset.view = VIEW
     host.setAttribute('aria-hidden', 'true')
     host.inert = true
     Object.assign(host.style, { position: 'fixed', inset: '0', visibility: 'hidden', pointerEvents: 'none' })
@@ -29,12 +31,16 @@ export function warmChartWhenIdle(): void {
       const step = 30_000
       const t0 = Date.now() - n * step
       const series = [0, 1, 2].map((k) => ({ labels: { service: `warm-${k}` }, values: Array.from({ length: n }, (_, i) => 1.5 + Math.sin(i / 9 + k)) }))
-      const spec = { unit: '%', t0, step, series, threshold: { value: 2, label: '> 2% threshold' }, markers: [{ t: t0 + 60 * step, label: 'Fired 12:00' }], spans: [{ from: t0 + 60 * step, to: t0 + n * step, label: 'Firing since 12:00' }] }
-      vzChart(host, spec, { view: null, zone: 'local', now: () => Date.now() }).destroy()
+      drawChart(host, { unit: '%', agg: 'mean', t0, step, series, threshold: { value: 2, label: '> 2% threshold' }, markers: [{ t: t0 + 60 * step, label: 'Fired 12:00' }], spans: [{ from: t0 + 60 * step, to: t0 + n * step, label: 'Firing since 12:00' }] })
     } catch {
       // Nothing is lost: the first real chart is drawn as before.
     } finally {
       host.remove()
+      try {
+        sessionStorage.removeItem('vz-series8:' + VIEW)
+      } catch {
+        // No storage: nothing was kept.
+      }
     }
   }
   if (ric) ric(run, { timeout: 2000 })

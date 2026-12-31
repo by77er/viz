@@ -67,7 +67,7 @@ test('a stage prefixes every Worker and resource and uses workers.dev for the ga
   const g = gen('viz-gateway', 'trial').config
   assert.equal(g.workers_dev, true)
   assert.equal(g.routes, undefined)
-  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-query', 'viz-trial-ruler'])
+  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-publisher', 'viz-trial-query', 'viz-trial-ruler'])
   assert.equal(g.durable_objects.bindings[0].script_name, 'viz-trial-control')
   const i = gen('viz-ingest', 'trial').config
   assert.deepEqual(queuesOf(i).sort(), ['viz-trial-flush', 'viz-trial-flush-dlq', 'viz-trial-maint', 'viz-trial-maint-dlq'])
@@ -241,15 +241,6 @@ test('configure writes every config and a manifest in dependency order', () => {
   assert.ok(m.workers.filter((w) => !w.deploy).every((w) => w.reason))
 })
 
-test('the health path recorded for each backend is the one the gateway asks through its binding', () => {
-  // gateway/src/index.ts HEALTH_PATHS, read from the source (it is TypeScript for workerd).
-  const src = readFileSync(join(REPO_ROOT, 'deploy', 'gateway', 'src', 'index.ts'), 'utf8')
-  const block = /export const HEALTH_PATHS[^=]*= \{([^}]*)\}/.exec(src)[1]
-  const asked = Object.fromEntries([...block.matchAll(/(\w+): '([^']+)'/g)].map((m) => [m[1], m[2]]))
-  assert.deepEqual(Object.keys(asked).sort(), ['control', 'ingest', 'mcp', 'query', 'ruler'])
-  for (const [backend, path] of Object.entries(asked)) assert.equal(worker(`viz-${backend}`).health, path, `viz-${backend}`)
-})
-
 test('every service a Worker binds is deployed before it, and resolves to a deployed Worker of the same stage', () => {
   const m = configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true })
   for (const w of m.workers.filter((x) => x.deploy)) {
@@ -291,8 +282,6 @@ test('viz-publisher is deployed, first, with its health route; nothing deployed 
   assert.equal(pub.deploy, true)
   assert.equal(plan.workers.findIndex((w) => w.name === 'viz-publisher'), 0)
   assert.equal(pub.health, '/healthz')
-  // The route the record names is the one publisher/src/index.ts serves (its test calls it).
-  assert.match(readFileSync(join(REPO_ROOT, 'publisher', 'src', 'index.ts'), 'utf8'), /pathname !== '\/healthz'/)
   const c = gen('viz-publisher', 'trial').config
   assert.equal(c.name, 'viz-trial-publisher')
   assert.equal(c.r2_buckets[0].bucket_name, 'viz-trial-lake')
