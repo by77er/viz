@@ -112,24 +112,30 @@ describe('the tenant\'s own limits', () => {
     const old = Array.from({ length: 20 }, (_, i) => `old${i}`)
     assert.equal(written(ok(await write(key, series(old)), 204)), 20)
     await set({ active_series: 10 })
+    // Machines learn of a limit one by one too: it counts as applied once every new series has been refused for ten seconds.
     let n = 0
-    const { value: refused } = await eventually('the limit to be applied', async () => {
-      const res = await write(key, series([`probe${n++}`]))
-      return res.status !== 204 && res
-    }, { within: 3 * MINUTE, every: 2_000 })
+    let since = null
+    const { value: refused } = await eventually('the limit to be applied by every machine', async () => {
+      const answers = await Promise.all([0, 1, 2].map(() => write(key, series([`probe${n++}`]))))
+      const taken = answers.some((res) => res.status === 204)
+      since = taken ? null : (since ?? performance.now())
+      return !taken && performance.now() - since > 10_000 && answers[0]
+    }, { within: 3 * MINUTE, every: 500 })
     ok(refused, 400) // 400 and not 429: a sender would retry a 429 for ever (D21)
     const res = ok(await write(key, series([...old, 'new1', 'new2', 'new3'])), 400)
     assert.match(res.text, /^active series limit reached: the limit is 10 active series per tenant \(\d+ on each of its shards, \d+ active on the fullest\); 3 new series with 3 samples refused; samples of series that are already active were accepted; 20 samples written$/)
     assert.equal(written(res), 20)
+    // Each shard holds its share of the limit to its own series, and this sender's may be one with none yet: it takes at most the whole limit, 10.
     const t = ns(Date.now())
-    const point = (i) => ({ asDouble: 1, timeUnixNano: t, attributes: attrs({ i }) })
-    const p = partial(ok(await otlpProto(key, 'metrics', metricsOf(attrs({ 'service.name': 'active', run: runId }), [{ name: 'e2e.active.otlp', gauge: { dataPoints: [point(1), point(2)] } }])), 200))
-    assert.equal(p.rejected, 2)
+    const points = Array.from({ length: 40 }, (_, i) => ({ asDouble: 1, timeUnixNano: t, attributes: attrs({ i }) }))
+    const p = partial(ok(await otlpProto(key, 'metrics', metricsOf(attrs({ 'service.name': 'active', run: runId }), [{ name: 'e2e.active.otlp', gauge: { dataPoints: points } }])), 200))
+    assert.ok(p.rejected >= 30, `${p.rejected} of 40 refused`)
     assert.match(p.message, /^active series limit reached: /)
     ok(await lokiPush(key, [{ stream: { run: runId, c: 'active' }, values: [[t, 'x']] }]), 204)
     const stored = (await samplesOf(key, `e2e_active{run="${runId}"}`)).map((s) => s.labels.c)
     assert.deepEqual(stored.filter((c) => c.startsWith('old')).length, 20)
     assert.deepEqual(stored.filter((c) => c.startsWith('new')), [])
+    assert.equal((await samplesOf(key, `e2e_active_otlp{run="${runId}"}`)).length, 40 - p.rejected, 'what was not refused is stored, and nothing else')
   })
 
   test('ING-91 past the tenant\'s log or trace rate a request gets 429 and nothing of it is stored; sent again after Retry-After it is, and metrics are not touched', { skip }, async () => {
