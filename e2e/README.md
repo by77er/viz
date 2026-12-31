@@ -64,7 +64,8 @@ axe-core, which `npm ci` in `app/` installs. Without them its tests are skipped,
   the promise.
 - **A known defect is a `todo`:** write the test for the right behaviour and mark it
   `{ todo: 'ING-F3: what is wrong' }` with the finding's id. It is reported and does not fail the
-  run. When the defect is fixed the run fails until the marker is removed.
+  run. When the defect is fixed the run fails until the marker is removed. A finding of the platform review that no test here can
+  show has a row in `design/reviews/platform-2026-12/open.md` instead; `test/findings.test.mjs` fails for one that has neither.
 - **Skips say why:** `{ skip: 'needs --sink' }`. A missing result is never a pass. Put it on each test, never on a
   `describe`: node reports a skipped `describe` as one line, and its tests are missing from the results.
 - Never print a key, a token or the account's workers.dev subdomain. The harness takes key-shaped

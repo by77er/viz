@@ -4,8 +4,9 @@ Asked for by the owner on 2026-12-24: does the platform do what it says, end to 
 its documents be read? What was reviewed is `main` at c98a86f, deployed as a stage on Cloudflare. Production was only
 looked at, with plain GETs.
 
-**What is still broken is what is still marked `todo` in [`e2e/suites`](../../../e2e/suites)**: each known defect is a test
-of the right behaviour with the finding's number, and the change that repairs it takes the mark away. The reports below
+**What is still broken** is marked `todo` in [`e2e/suites`](../../../e2e/suites), as a test of the right behaviour with the finding's
+number, or, where no such test can show it, listed in [open.md](open.md). The change that repairs a finding takes the mark or
+the row away and says "Repaired" under the finding; `npm test` in `e2e/` holds the three to each other. Apart from that the reports below
 describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
 repair is out, with the repair's number (STO-F13, OPS-F19).
 

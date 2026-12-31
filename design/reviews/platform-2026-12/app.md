@@ -417,6 +417,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   set a long one, or every later run compares with less data than it sent.
 - The mock hid APP-F4 and APP-F1: it gives one form of a caller's name, and its deliveries never fail.
 - **Fix, small to medium.** Mend the seven; run `app`, `errors` and `prod` in CI, and `app.e2e.mjs` against a stage.
+- **Repaired in #37** (D109): the suites pass, and each runs on the pull requests that change what it reads.
 
 ### APP-F26 (nits)
 
