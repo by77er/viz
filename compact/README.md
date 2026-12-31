@@ -6,13 +6,20 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | File | Contents |
 |---|---|
 | `src/compact.ts` | `chooseJob` (the policy, a pure function), `compactStep` (one merge), `compactTenant` (steps until idle), `pairFiles`, `compactedKey`, `inputsHash16`, and the inputs record every output carries (`encodeCompactionInputs`, `decodeCompactionInputs`) |
+| `src/failed.ts` | `FailedMerges`: which merges failed, how long their files rest, when they are tried again, and when a whole kind pauses (D113). A pure data structure; the caller keeps it between runs |
+| `src/footer.ts` | `held`: what a data file holds (rows, values, bytes before compression), read from its Parquet footer: what a merge is priced by (D113) |
 | `src/formats.ts` | `FORMATS`: what this component writes that another release reads, with its version (contracts/COMPATIBILITY.md §3.1) |
 | `src/index.ts` | `Compact` entrypoint (RPC `compactTenant`), `CompactWorkflow` (the same step function as a Workflow), one engine per isolate |
 | `test/compact.test.ts` | 18 tests in workerd against the real `Shard`, `Ledger`, flush and a simulated R2, 4 of them the interleavings of review R-2 and the protocol model's F13/F14 |
 | `test/signals.test.ts` | 10 tests: compaction of `spans`, `trace_index` and `logs` (open hour, closed day, an engine without the merge) and D30's cases for those tables |
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
-| `test/budget.test.ts` | 8 tests: the CPU price (bytes and rows), inputs chosen under it, budgets of a step and a run, a conflict charged (D82 and its review) |
+| `test/failed.test.ts` | 37 tests: the notes of failed merges (9), merges that fail against the real `Shard`, `Ledger` and flush (12), and days of runs over a pretend lake (16) (D113) |
+| `test/lake.ts` | The pretend lake: a ledger, a bucket and an engine in memory, for tests of very many files or runs |
+| `test/footer.test.ts`, `test/files.ts` | 3 tests: `held` reads what hyparquet reads from the same files, every table, one row group or several; unknown fields are passed over; 3,000 broken footers end in an error or in numbers (D113) |
+| `src/price.ts` | What a merge is priced by: `PRICES` per value and MiB, `readPrices` (the footers of the files it would take), `KeptPrices` (kept from run to run), `FooterReads` (how many a run may read), and the guess they are chosen by first (`modelledCpuMs`) (D82, D113) |
+| `test/price.test.ts` | 12 tests: the prices against what merges cost on Cloudflare (S28), read from the ends of files, a merge chosen by them, and what a run reads of footers (6) (D113) |
+| `test/budget.test.ts` | 8 tests: the guess (bytes and rows), inputs chosen under a price, budgets of a step and a run, a conflict charged (D82 and its review) |
 
 Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for tests.
 
@@ -41,7 +48,7 @@ Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for
 | `ok` (also as a replay: outputs live, inputs not) | `merged` |
 | `conflict` (an input is no longer live, or another merge made a file the outputs would jump over) | returns `conflict` and **deletes nothing**; the caller plans again. The outputs are the orphan sweep's (below) |
 | `invalid` | returns `error: invalid`; nothing changed |
-| anything else (a newer ledger; `schema_too_new` during a deploy) | throws: fail closed, the maintenance run is retried. Never taken for a conflict or a success |
+| anything else (a newer ledger; `schema_too_new` during a deploy) | throws a `MergeError`: fail closed. Never taken for a conflict or a success; `compactTenant` treats it as a merge that failed (below) |
 
 Three more refusals happen before `replace`: `too_many_inputs` (the input names do not fit in
 6 KB of object metadata; refused before any work, never written without its record),
@@ -103,6 +110,45 @@ queue retry gives the same guarantee for an idempotent step and keeps one mechan
 compaction, retention and deletion. The Workflow is the wrapper to use for a backlog too
 large for queue invocations; nothing starts it yet.
 
+## A merge that fails (D113)
+
+`compactStep` answers `error` for what it can tell (the table above and the three refusals), and rejects
+with a `MergeError` when the merge it had started throws: which merge, and what it was doing (`read`,
+`merge`, `write` or `swap`). `compactTenant` turns both into an `error` step and goes on:
+
+- **The kind ends, the run does not.** The kind of table (`metric`, `spans`, `trace_index`, `logs`) is not
+  looked at again in this run; the others are. The price of the failed merge is charged. A conflict on
+  the same inputs for the second time in a run is an error (`conflict`), so two merges that refuse each
+  other cannot use up a run.
+- **The files rest.** `StepOptions.failed` (`src/failed.ts`) holds the merges that failed, by the content
+  hash in their keys. Their files are left out of every choice for 10 minutes, 1 hour, 6 hours, then a
+  day, but stay in the list that a merge must not jump over. When they are due, and nothing else is, in
+  any table, they are tried among themselves, at most half as many at a time as the merge that failed
+  had (`nextInputs`), but two where one file alone is no merge (an open day).
+- **A file that failed alone is set aside** (`Aside`). Of such files of a kind one is tried a day, in turn; if it
+  merges, the next is due at once.
+- **The newest go first while something is known to fail.** `chooseJob` then takes the newest day, and in it the
+  newest files, before older ones, so files that no merge can take do not hold up new ones.
+- **A kind of which nothing can be merged pauses.** After `FAILURES_BEFORE_PAUSE` (8) failures of a kind in a
+  row, with no success in between, it pauses for `PAUSE_MS` (6 hours). If the last failure was of new files of the
+  newest day nothing of it is merged, whatever is new or due; otherwise new files of the newest day still are.
+  Then one merge is tried, new files first. If it fails, six hours more. If it succeeds, the kind goes on in
+  the same run. So a kind whose every merge fails costs eight merges and then about four a day, however many
+  files it has, and is merged again within six hours of working again; the files of its last failures
+  before the pause wait a day at most. A failure during the pause does not make its files wait longer.
+- **Bounded.** `MAX_FAILED` (100) merges of a kind are remembered one by one; past that the files of the one that
+  had the fewest are set aside. `MAX_ASIDE` (5,000) files of a kind are set aside at most; past that the one that has
+  waited the longest is forgotten and tried again like any other, after all that is newer. Files that are no longer live are forgotten
+  at the next look.
+- **When to look again.** A run in which something failed answers a `nextDueAt` at most 10 minutes away.
+- `compactTenant` itself rejects only when it cannot tell what to merge (the ledger does not answer).
+
+The memory is the caller's. The maintenance run keeps it in KV (`stack/README.md`); without it, as in the
+`Compact` RPC and the Workflow, every call starts knowing nothing.
+
+An exception's message may quote a tenant's data (the engine names what it could not read), so a log
+line takes `reason`, `at` and `errorName`, never `detail`.
+
 ## Spans, trace_index and logs (2026-11-19, design/DECISIONS.md D68)
 
 When the metric tables have nothing to merge, `compactStep` looks at `spans`, `trace_index` and
@@ -118,11 +164,11 @@ the metric behaviour only: the span and log tables are left as they are.
 
 - **`spans` never cross an hour.** A spans unit carries its hour partition (`Unit.hour`, from the
   key's `hour=HH/`). An open hour's bucket is that hour; a closed day's candidates are grouped by
-  hour, so a closed day's spans go to level 2 per hour. At the rows price (D82 as reviewed) two
-  level-1 spans files rarely fit one 8 s step, so a closed day mostly lifts one file per step and
-  an hour keeps several level-2 files: a lift re-encodes a file to change its level, measured at
-  about half its price, and consolidates nothing (whether it is worth its CPU and writes is open:
-  the re-check of D82, N-4). The output key is
+  hour, so a closed day's spans go to level 2 per hour. Of ordinary spans (12 attributes) about
+  120,000 rows fit the price of one step, so level-1 files of a busy hour are mostly too large to be
+  merged with each other: a closed day lifts them one by one, and the hour keeps several level-2 files.
+  Such a lift re-encodes a file to change its level and consolidates nothing (whether it is worth its
+  CPU and writes is open: the re-check of D82, N-4). The output key is
   `…/day=D/hour=HH/L{1|2}-hHH-{inputs16}-{hash8}.parquet` (`compactedKey` takes the hour for
   `spans` at both levels and refuses a spans key without it).
 - **`trace_index` and `logs`** merge per day as metrics do (`L1-hHH` for an open hour's bucket,
@@ -136,63 +182,82 @@ the metric behaviour only: the span and log tables are left as they are.
   deeper `/`). A janitor of the release before reads such an output as `unknown_inputs` and keeps
   it (never deletes it): safe, and why no version changed.
 
-## Merges priced in CPU before they start (D82, 2026-11-28)
+## Merges priced in CPU before they start (D82, D113)
 
-S10 measured on Cloudflare maintenance runs of 8 merges at 21.0 and 28.4 s of CPU, and a closed-day
-run killed at the 30 s limit (`spikes/s10-signals-trial/README.md`). A Worker cannot read its own CPU
-(its clock stands still while code runs), so a merge is priced before it starts, as the ruler prices
-a warm-up (D51):
+An invocation that passes its CPU limit (30 s by default) is stopped where it stands, and a Worker cannot
+read its own CPU: its clock stands still while code runs. So a merge is priced before it starts, as the
+ruler prices a warm-up (D51), and starts only if the price fits.
 
-- `modelledCpuMs(kind, bytes)` = `STEP_CPU_MS` (100) + MiB of input × `CPU_MS_PER_MIB[kind]`: metric
-  200, spans 700, trace_index 350, logs 700 (MODELLED for Cloudflare: the larger of 2.5 × this
-  machine's WASM merge in workerd, measured by `flush/test/profile.prof.ts`: spans 204–264,
-  trace_index 100–112, logs 62–83 ms per MiB, and S10's worst merge, at least 640 ms per MiB).
-- Since the review of D82 (M-3, 2026-12-05): the price is the larger of that and thousands of input
-  rows × `CPU_MS_PER_KROW[kind]`: spans 65, trace_index 12, logs 25 (since S19), metric 0 (not priced
-  by rows: not measured). Logs (S19, 2026-12-05, measured on Cloudflare per maintenance invocation, 56
-  invocations, none killed): open-day level-1 merges 0.21 (p50) to 0.36 of the bytes price, up to 255
-  ms per MiB and 16.6 ms per thousand rows; closed-day level-2 merges up to 0.40, 287 ms per MiB and
-  21.3 ms per thousand rows, at 13,500–15,300 rows a MiB: the bytes price holds with a margin of 2.4;
-  25 per thousand rows prices only logs denser than about 28,000 rows a MiB above their bytes.
-  Verified: `test/budget.test.ts` prices 10 MiB of logs at 15,000 rows a MiB by bytes and at 40,000 by
-  rows; the mutant `logs: 0` (on a copy of the tree in the scratch area, a module cache of its own) fails
-  "prices spans and trace_index by rows where rows cost more than bytes". Suite 44 of 44, `tsc` clean.
-  MODELLED from S18's second stage run, measured on Cloudflare per invocation: open-day
-  spans merges 46–61 ms per thousand rows (up to 1.22 times the bytes price: spans hold about 14,200
-  rows a MiB), closed-day 28–32; trace_index up to 11.6. A unit's rows are its first file's (a metric
-  pair's samples file).
-- `CompactPolicy.maxStepCpuMs` (8,000): `grow` adds an input only while the group's price fits, as
-  well as `maxInputBytes`; a file that alone is over it is left as it is (so a level-1 spans file
-  written at the bytes price above about 120,000 rows is not lifted to level 2 on a closed day; only
-  stages hold such files). For spans and logs the cap binds first: logs, by bytes, about 11 MiB a
-  step instead of 16; spans, by rows, about 121,000 rows a step ((8,000 − 100) / 65), about 8.6 MiB
-  at S18's 14,200 rows a MiB.
-- `StepOptions.cpuBudgetMs`: a step whose chosen merge costs more answers `budget` (nothing read or
-  written). `compactTenant` passes what is left of its `cpuBudgetMs` to each step and stops with
-  `more` at the first `budget`; `CompactRun.modelledCpuMs` is what its merges were priced at, a
-  conflict's or an error's included. `JobSummary.modelledCpuMs` is every merge's price.
-  `StepOptions.charge` is called with a merge's price as it starts (after the budget check, before
-  any read), so a caller's budget is spent even if the run then throws (the review's m-1).
-- The `Compact` RPC (`src/index.ts`) starts at most `RPC_CPU_BUDGET_MS` (15,000) a call (the
-  review's n-2; not bound in production; no test calls the RPC, `tsc` only).
-- Without a budget (the Workflow, direct callers) nothing changes. The stack shares
-  `MAINT_CPU_BUDGET_MS` (15,000) among the tenants of one maintenance batch (`stack/README.md`).
+- **The price is what the files hold** (`src/price.ts`): `STEP_CPU_MS` (100 ms), and for every input file so
+  much a value and so much a MiB before compression, by its table:
 
-**On Cloudflare** (S18, `spikes/s18-signals-write/README.md`, the bytes price): first run (2026-11-28),
-136 maintenance invocations sampled, none killed; CPU p50 6.1 s, max 15.7 s; actual over modelled
-0.45–0.59 for most merging invocations, up to 1.05 for a few. Second run (2026-12-05, a closed day):
-60 merging invocations sampled, analytics 129 queue invocations with 0 errors; open day max 14.3 s,
-actual over modelled up to 1.22 (what the rows term now covers); the closed day's level-2 merges max
-7.4 s, at most 0.68 of the price. The rows price has not run on Cloudflare: the measured single
-merges come to 0.43–0.93 of it.
+  | Table | ns a value | ms a MiB before compression |
+  |---|---|---|
+  | `metric_samples` | 200 | 5 |
+  | `metric_series` | 100 | 5 |
+  | `spans` | 800 | 5 |
+  | `trace_index` | 900 | 10 |
+  | `logs` | 700 | 45 |
 
-**Verified** (local workerd): `test/budget.test.ts`, 8 tests: the price by table, and by rows where
-rows cost more (inputs grown under the larger price); a merge that ends `conflict` after its work is
-charged, to the run and through `charge` (X4); inputs chosen to fit
-the cap by the table's price (and the byte budget binding first for metrics), directly and through a
-log step; a file over the cap left alone; a step over its budget reads and writes nothing; a run merges while the next merge fits, stops
-with `more`, and the next run finishes with the same result; no budget, as before. Mutants: "Mutants of
-D82", below.
+  A file's Parquet footer has both numbers for every column (`src/footer.ts`). The ledger has neither: it
+  knows a file's rows and its size, and these say little of the work. A day of 300 constant series is
+  9.5 million rows in 3.8 MiB; 30,000 log lines with 128 metadata entries each are eight million values in
+  half a MiB; a 60 KB line of noise is one value.
+- **The footers are read once the policy has chosen.** `chooseJob` starts from a guess by rows and size
+  (`modelledCpuMs`). Of the files it picked the last 128 KiB are read, by range, six at a time
+  (`readPrices`), and it picks again with what they say, until every file it picks is one whose footer
+  was read. So a guess decides which footers are read first, and nothing is merged on one.
+- **What is read of footers is kept and bounded.** A tenant can have very many files that look by the guess as if
+  they could be merged and by what they hold cannot (log lines with very many metadata entries: eight level-2
+  files of 0.56 MiB each, of 5.6 s each). `StepOptions.prices` keeps prices from step to step, and with `KeptPrices`
+  (the 10,000 learnt last) from run to run. `StepOptions.reads` (`FooterReads`) is how many footers the run may
+  read (a footer above 128 KiB takes two reads, so up to twice as many requests), a quarter of it for each kind of table. When half of a quarter is spent and more is wanted, the
+  other half goes to files from a random place on, so every file has its turn even if no run remembers
+  a price; after that the run goes on with the files whose price it knows. A run that passed files over
+  answers `more` if it merged something, otherwise a `nextDueAt` at most six hours away (`LOOK_AGAIN_MS`).
+  Without the two options (the `Compact` RPC, the Workflow) nothing is kept or bounded.
+- `CompactPolicy.maxStepCpuMs` (8,000): a merge takes files while its price fits, as well as `maxInputBytes`
+  and `maxInputPairs`. A file that alone is over it is left as it is.
+- `StepOptions.cpuBudgetMs`: a step whose merge costs more answers `budget`; it has read footers and written
+  nothing. `compactTenant` passes what is left of its `cpuBudgetMs` to each step and stops with `more` at
+  the first `budget`. `CompactRun.modelledCpuMs` is what its merges were priced at, a conflict's or an
+  error's included; `JobSummary.modelledCpuMs` is every merge's price. `StepOptions.charge` is called with a
+  merge's price as it starts, so a caller's budget is spent even if the run then throws.
+- `StepOptions.starting` is called with the merge before its first read: what a caller must know of it even
+  if the invocation does not outlive it (the maintenance run notes a long one in KV;
+  `stack/README.md`).
+- The `Compact` RPC (`src/index.ts`) starts at most `RPC_CPU_BUDGET_MS` (15,000) a call (not bound in
+  production; no test calls it). Without a budget (the Workflow, direct callers) a run is as long as its
+  steps. The stack shares `MAINT_CPU_BUDGET_MS` (15,000) among the tenants of one maintenance batch.
+
+**Measured on Cloudflare** (S28, `spikes/s28-merge-price/README.md`, 2026-12-24): 126 merges, one per
+invocation, six runs of each (713 of the 756 runs have their CPU): ordinary data, and extremes that the ingest limits
+allow (the most rows, the most values, the most bytes, compressible and not), from four flush files up to
+what a step may read. The prices above are at or over the dearest run of every merge that the policy can
+pick, but for up to 500 ms that a small merge cost more in a few runs (most likely the first merges of an
+isolate, while its WASM is compiled; not settled, see "Not settled" in the spike's README).
+Ordinary data (JSON log lines, spans with 12 attributes, counters every 15 s) is priced at 1.3 to 2.5 times
+the median of its runs. The same merge costs up to 1.9 times as much in one run as in another, by the
+machine it meets; the prices are for the slower ones. `test/price.test.ts` holds the prices to these
+measurements.
+
+**What the prices were before**: the larger of so much a MiB and so much a thousand rows (spans 700 ms and
+65 ms, trace_index 350 and 12, logs 700 and 25, metrics 200 and nothing), from S10 (runs of 8 merges at 21.0
+and 28.4 s, one killed), this machine's own times, S18 (spans up to 61 ms per thousand rows on an open day,
+28–32 on a closed one; trace_index up to 11.6) and S19 (logs up to 21.3 ms per thousand rows). They held for
+ordinary data. They gave the day of constant series 0.12 of what it costs, spans with 128 attributes on
+the span and on its resource 0.16, and log lines with 128 metadata entries 0.17. For metrics by rows,
+spans, trace_index and logs these are now the guesses (logs halved, by S28).
+
+**Verified** (local workerd): `test/price.test.ts` (the prices against S28's measurements; a price is read
+from the end of a file, in one read or two; known prices and guesses together; a step that reads the
+footers of six files, finds that three fit and merges those; a second run that reads nothing; 1,800 files that
+no merge can take, of which a run reads what it may; a merge behind 800 of them that has its turn though no
+run remembers a price) and `test/budget.test.ts` (8 tests: inputs
+chosen to fit the cap by the table's price, a file over the cap left alone; a step over its budget
+writes nothing; a run merges while the next merge fits, stops with `more`, and the next run finishes
+with the same result; a merge that ends `conflict` after its work is charged, X4). Mutants: "Mutants of D113"
+and "Mutants of D82", below.
 
 ## The index fragment of an output (2026-11-19)
 
@@ -260,14 +325,14 @@ settles it is a merge run in a deployed Worker (`design/VERIFICATION.md` §4).
   metric one 1 h, but the policy closes every day 2 h after it ends: late span and log files for
   a closed day become small level-2 files (merged with the day's other files under 4 MB).
 - **A creation time on files**, so "older than M minutes" is by data time.
-- **Starting the Workflow** from the stack; it is built and tested, not wired.
+- **Starting the Workflow** from the stack; it is built and tested, not wired. It stops at a merge that
+  fails, and it and the `Compact` RPC keep no memory of one (D113).
 - **A Parquet format marker** (`viz.format`, design/UPGRADES.md §7 item 7) in the outputs:
   that is the engine's encoding; not done here.
 - **Rewriting the inputs record of an adopted object.** An object written before D30 has
   none; a step that adopts it does not add one (it would need an unconditional overwrite).
-- Measuring a merge's CPU (impossible in a Worker): it is modelled (D82).
-- Run on Cloudflare since: S10 (both levels), S18 (open-hour merges under the D82 budget, and a closed
-  day in its second run, both at the bytes price). The rows price has not run on Cloudflare.
+- Measuring a merge's CPU, or stopping one that takes too long (impossible in a Worker): it is priced
+  (above), and noted before it starts if it may be long (`stack/README.md`).
 
 ## How it was verified
 
@@ -327,6 +392,24 @@ ledger of that time (snapshot `dc2a1c3`); the failures are quoted in the table.
 The property test for I8 and the soak are in `stack/` (`test/compaction.property.test.ts`,
 `test/soak.test.ts`). Mutants: `stack/scripts/mutants.mjs compaction` and `review` (run on a
 copy, never in the checkout); results in `stack/README.md`.
+
+**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **96 of 96**, 8 files; `npx tsc --noEmit`
+clean. The five days of a kind whose every merge fails, on the source before its review: 1,125 to 1,152 merges a
+day at a run a minute and 24 at a run an hour; now 8 to 12 on the first day and 3 or 4 on each other. Beside 32, 128, 320 or 960 files of a
+closed day that no merge can take, a good file every ten minutes for six days: 47 merges of good files on the first
+day and 52 on each other, the same as with no bad file, and the first at the same time; the merges that
+failed were one a run (144 a day) at most, for one, two, four and five days, and then one a day. With 64, 320 and 960
+bad files on the newest day itself: the first good merge after 7.2 hours, then 51 to 54 a day. All of this is counted in a pretend lake, not
+measured on Cloudflare.
+
+## Mutants of D113
+
+`stack/scripts/mutants.mjs failures` on a copy of the tree in a scratch directory, 2026-12-31, after the
+unmutated tests had passed there: **71 of 71 killed**, 21 of them for the rules that the first round of the independent review
+changed and 12 for the second (`stack/README.md`, last section). One of the 12 ("while a kind pauses for its older files,
+those are merged") survived at first; a test was added and the mutant run again. By file: 29 in `compact/src/compact.ts` and `failed.ts` against
+`test/failed.test.ts`, 11 in `price.ts`, `footer.ts` and the choice by price against `test/price.test.ts`,
+`footer.test.ts` and `budget.test.ts`, the others in `stack/`. The run prints which test killed each.
 
 ## Mutants of the span and log compaction
 
@@ -404,13 +487,23 @@ object (§3.2).
 
 ## Known risks
 
-- **Logs merges are priced by bytes only and unmeasured since D82** (700 ms/MiB; S10's worst logs
-  merge, 10.2 s, was at least 640 ms/MiB). S18's closed day had no logs. A logs closed day should run
-  on a stage before logs are enabled in production (the re-check of D82, N-3).
-- **The spans rows price has thin margins**: 65 ms per thousand rows against a measured 61 (trace_index
-  12 against 11.6), from one stage, one generator, 43 invocations. The 15 s batch budget against the
-  30 s limit is the headroom.
-
+- **A file written before D113 can be too dear for the policy now.** It was merged at the old price, and a file
+  that alone costs more than 8 s by the new one (S28: spans with 128 attributes on span and resource, 22,520 rows,
+  10.3 s) is left as it is: it stays at level 1 after its day closes, readable and correct, until it expires. By reading
+  and from S28's figures; not run.
+- **Many files that no merge can take, and nothing else to merge,** look like a kind that is at fault, and so do such
+  files on the newest day: they fail one after another with no success in between, and new files of that kind then
+  wait for a pause: the first was merged after 7.2 hours (above). So does a store that does not answer for eight runs. Files that arrive late for a day before the
+  newest wait with the pause. The pause comes back for as long as about a third of all new files fail: then hardly any of the kind is
+  merged until that stops. At a quarter merging goes on. The files stay readable.
+- **Very many files that no merge can take cost a merge a run until all are set aside**, about two for each file in
+  all: 960 of them, at a run every ten minutes, took five days. With more than 5,000 of a kind it does not end until they
+  expire; new files are merged first all the same (run by the reviewer with 5,500: one failing merge a run). A good file that was set aside among
+  them waits for its turn, one a day: readable and correct, but not merged.
+- **The prices are of one engine on the machines of one day** (S28). An engine that gets slower, or a slower
+  machine, costs more than they say; the batch's budget of 15 s against a limit of 30 s is the headroom, and
+  a merge that ends an invocation all the same is remembered (`stack/README.md`). After a change of the
+  engine's merge, S28's part 1 is to be run again.
 - **Memory of a span or log step at the budget** is close to an isolate's: the WASM peak is 62 MB
   (spans) and 81 MB (logs whose lines carry unique ids, 16 MB in, 22 MB out), and the JS side
   holds the inputs as fetched and the copied-out output besides, about 119 MB for that logs step

@@ -193,7 +193,8 @@ describe('maintenance messages carry a version', () => {
     const batch = createMessageBatch(MAINT_QUEUE_NAME, bodies.map((body, i) => ({ id: `v${i}`, timestamp: Date.now(), attempts: 1, body })))
     const ctx = createExecutionContext()
     await consumeMaintBatch(batch, env as unknown as StackEnv, engine, {
-      run: async (_e, _eng, tenant) => (runs.push(tenant), { more: false } as never),
+      tidy: async (_e, tenant) => (runs.push(tenant), {} as never),
+      finish: async () => ({ more: false }) as never,
       deadLetter: async (ms) => void dead.push(...ms.map((m) => m.body)),
     })
     const result = await getQueueResult(batch, ctx)

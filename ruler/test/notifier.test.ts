@@ -22,9 +22,9 @@ const upd = (labels: Record<string, string>, status: 'firing' | 'resolved', at: 
 const baseConfig = (route: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '30s', group_interval: '5m', repeat_interval: '4h', ...route },
   receivers: [
-    { name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] },
-    { name: 'db', webhook_configs: [{ url: 'https://receiver.test/db' }] },
-    { name: 'chat', slack_configs: [{ api_url: 'https://receiver.test/slack', channel: '#alerts' }] },
+    { name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] },
+    { name: 'db', webhook_configs: [{ url: 'https://receiver.example.com/db' }] },
+    { name: 'chat', slack_configs: [{ api_url: 'https://receiver.example.com/slack', channel: '#alerts' }] },
   ],
   ...extra,
 })
@@ -44,7 +44,7 @@ async function start(config: unknown = baseConfig()) {
   }
   const run = (until: number) => runNotifierUntil(stub, tenant, until)
   /** [seconds since T0, status, firing instances, resolved instances] per webhook request. */
-  const log = (url = 'https://receiver.test/hook') =>
+  const log = (url = 'https://receiver.example.com/hook') =>
     w.received.filter((r) => r.url === url).map((r) => {
       const p = r.body as WebhookPayload
       const names = (st: string) => p.alerts.filter((a) => a.status === st).map((a) => a.labels.instance ?? a.labels.alertname).sort().join('+')
@@ -169,7 +169,7 @@ describe('resolved notifications', () => {
     await t.send(T0 + 2 * MIN, upd(A('a'), 'resolved', T0 + 2 * MIN))
     await t.send(T0 + 7 * MIN, upd(A('b'), 'resolved', T0 + 7 * MIN))
     await t.run(T0 + HOUR)
-    expect(t.w.received.map((r) => [r.url, (r.at - T0) / SEC, (r.body as { text: string }).text])).toEqual([['https://receiver.test/slack', 30, '[FIRING:2] Down']])
+    expect(t.w.received.map((r) => [r.url, (r.at - T0) / SEC, (r.body as { text: string }).text])).toEqual([['https://receiver.example.com/slack', 30, '[FIRING:2] Down']])
     expect(t.w.received[0]!.body).toMatchObject({ channel: '#alerts', username: 'viz', attachments: [{ color: 'danger', text: '• Down on a\n• Down on b' }] })
     expect(ok(await t.stub.health(t.tenant))).toMatchObject({ groups: 0, outboxDepth: 0 })
   })
@@ -199,7 +199,7 @@ describe('routing', () => {
     await t.run(T0 + MIN)
     expect(t.w.received.map((r) => r.url.split('/').pop()).sort()).toEqual(['db', 'hook', 'slack'])
     expect(t.log()).toEqual([[30, 'firing', 'b', '']])
-    expect(t.log('https://receiver.test/db')).toEqual([[30, 'firing', 'a', '']])
+    expect(t.log('https://receiver.example.com/db')).toEqual([[30, 'firing', 'a', '']])
   })
 
   it('a new config re-routes alerts that are firing', async () => {
@@ -210,7 +210,7 @@ describe('routing', () => {
     world.now = T0 + 2 * MIN
     ok(await t.stub.setConfig(t.tenant, routed))
     await t.run(T0 + 10 * MIN)
-    expect(t.log('https://receiver.test/db')).toEqual([[120, 'firing', 'a', '']]) // already firing longer than group_wait
+    expect(t.log('https://receiver.example.com/db')).toEqual([[120, 'firing', 'a', '']]) // already firing longer than group_wait
     expect(t.log().length).toBe(1)
   })
 })
@@ -294,7 +294,7 @@ describe('silences', () => {
   })
 })
 
-describe('the outbox: retries, backoff, dead letters', () => {
+describe('the outbox: tries and the pauses between them', () => {
   const fast = baseConfig({ group_wait: '0s' }, { delivery: { max_attempts: 4, base_backoff: '1s', max_backoff: '1m', timeout: '5s' } })
 
   it('retries a failing receiver with exponential, seeded backoff under one idempotency key', async () => {
@@ -305,7 +305,7 @@ describe('the outbox: retries, backoff, dead letters', () => {
     let h = ok(await t.stub.health(t.tenant))
     expect(h).toMatchObject({ outboxDepth: 1, oldestUndeliveredAgeMs: 0, deadLetters: 0 })
     const entry = ok(await t.stub.outbox(t.tenant)).entries[0]!
-    expect(entry).toMatchObject({ status: 'pending', attempts: 1, lastError: 'HTTP 503', receiver: 'hook', integration: 'webhook[0]', url: 'https://receiver.test/hook' })
+    expect(entry).toMatchObject({ status: 'pending', attempts: 1, lastError: 'HTTP 503', receiver: 'hook', integration: 'webhook[0]', url: expect.stringMatching(/^https:\/\/receiver\.example\.com\/…#[0-9a-f]{8}…$/) })
     await t.run(T0 + 10 * MIN)
     expect(t.w.received.length).toBe(3)
     expect(new Set(t.w.received.map((r) => r.key))).toEqual(new Set([entry.idempotencyKey]))
@@ -321,44 +321,36 @@ describe('the outbox: retries, backoff, dead letters', () => {
     expect(entry.nextAttemptAt - T0).toBe(gaps[0])
   })
 
-  it('dead-letters after max_attempts, shows it through RPC, and can retry it with the same key or discard it', async () => {
+  it('goes on after max_attempts, ever more slowly and under the same key, and says it all through RPC', async () => {
     const t = await start(fast)
     t.w.respond = () => 500
     await t.send(T0, upd(A('a'), 'firing', T0))
     await t.run(T0 + HOUR)
-    expect(t.w.received.length).toBe(4)
-    const dead = ok(await t.stub.outbox(t.tenant)).entries
-    expect(dead).toEqual([expect.objectContaining({ status: 'dead', attempts: 4, lastError: 'HTTP 500' })])
-    expect(ok(await t.stub.health(t.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1 })
-    t.w.respond = () => 200
-    expect(await t.stub.retryDeadLetter(t.tenant, 999)).toEqual({ status: 'not_found' })
-    expect(await t.stub.retryDeadLetter(t.tenant, dead[0]!.id)).toEqual({ status: 'ok' })
-    await t.run(world.now)
-    expect(t.w.received.length).toBe(5)
+    const at = t.w.received.map((r) => r.at)
+    expect(at.length).toBeGreaterThan(60)
+    expect(Math.max(...at.slice(1).map((x, i) => x - at[i]!))).toBeLessThanOrEqual(MIN)
     expect(new Set(t.w.received.map((r) => r.key)).size).toBe(1)
+    const waiting = ok(await t.stub.outbox(t.tenant)).entries
+    expect(waiting).toEqual([expect.objectContaining({ status: 'pending', attempts: at.length, lastError: 'HTTP 500', createdAt: T0 })])
+    expect(ok(await t.stub.health(t.tenant))).toMatchObject({ outboxDepth: 1, oldestUndeliveredAgeMs: HOUR, deadLetters: 0, alarmAtMs: waiting[0]!.nextAttemptAt })
+    t.w.respond = () => 200
+    await t.run(world.now + MIN)
+    expect(t.w.received.slice(at.length).map((r) => r.key)).toEqual([waiting[0]!.idempotencyKey])
     expect(ok(await t.stub.health(t.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0 })
-    // A dead letter can also be discarded.
-    t.w.respond = () => 500
-    await t.send(world.now + MIN, upd({ alertname: 'Other' }, 'firing', world.now + MIN))
-    await t.run(world.now + HOUR)
-    const d2 = ok(await t.stub.outbox(t.tenant)).entries.find((e) => e.status === 'dead')!
-    expect(await t.stub.discardDeadLetter(t.tenant, d2.id)).toEqual({ status: 'ok' })
-    expect(await t.stub.discardDeadLetter(t.tenant, d2.id)).toEqual({ status: 'not_found' })
-    expect(ok(await t.stub.health(t.tenant)).deadLetters).toBe(0)
   })
 
-  it('a 4xx (other than 408/429) is dead-lettered at once: resending the same request cannot help', async () => {
-    const t = await start(fast)
-    t.w.respond = () => 404
-    await t.send(T0, upd(A('a'), 'firing', T0))
-    await t.run(T0 + HOUR)
-    expect(t.w.received.length).toBe(1)
-    expect(ok(await t.stub.outbox(t.tenant)).entries[0]).toMatchObject({ status: 'dead', attempts: 1, lastError: 'HTTP 404' })
-    const u = await start(fast)
-    u.w.respond = (_r, n) => (n === 0 ? 429 : 200)
-    await u.send(T0, upd(A('a'), 'firing', T0))
-    await u.run(T0 + HOUR)
-    expect(u.w.received.length).toBe(2)
+  it('a 4xx other than 408 and 429 counts as failed at once, as resending the same request seldom helps; it is tried on all the same', async () => {
+    for (const [status, failed] of [[400, 'HTTP 400'], [404, 'HTTP 404'], [410, 'HTTP 410'], [408, null], [429, null], [500, null]] as const) {
+      const t = await start(fast)
+      t.w.respond = (_r, n) => (n === 0 ? status : 200)
+      const entries = async () => ok(await t.stub.notificationLog(t.tenant, 'm_1')).entries.map((e) => (e.kind === 'notified' ? [e.failed, e.deliveredAt !== null] : e.kind))
+      await t.send(T0, { ...upd(A('a'), 'firing', T0), generator: { group: 'g', rule: 'r', monitor: 'm_1' } as AlertUpdate['generator'] })
+      await t.run(T0)
+      expect(await entries(), String(status)).toEqual([[failed, false]])
+      await t.run(T0 + 2 * SEC)
+      expect(await entries(), String(status)).toEqual([[null, true]])
+      expect(t.w.received.length).toBe(2)
+    }
   })
 
   it('a dead receiver does not hold up another receiver', async () => {

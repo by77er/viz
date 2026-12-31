@@ -88,7 +88,7 @@ async function main() {
     await page.goto(at(real, Q_BAD))
     await page.waitForSelector('[data-testid=error-state]')
     const parse = { message: await page.textContent('[data-testid=error-message]'), advice: await page.textContent('[data-testid=error-advice]'), fix: await page.textContent('[data-testid=error-fix]') }
-    check('real API: a parse error is the API\'s message, who answered, and a button to the character (from the editor\'s parser: the API gives no position)', /parse error/.test(parse.message) && parse.advice.startsWith('The API answered bad_data with HTTP 400.') && /^Go to character \d+$/.test(parse.fix), JSON.stringify(parse))
+    check('real API: a parse error is the API\'s message, who answered, and a button to the character it names', /^1:(\d+): parse error/.test(parse.message) && parse.advice.startsWith('The API answered bad_data with HTTP 400.') && parse.fix === `Go to character ${/^1:(\d+)/.exec(parse.message)?.[1]}`, JSON.stringify(parse))
     await page.goto(at(real, Q_RATE, '&step=500ms'))
     await page.waitForSelector('[data-testid=error-state]')
     const step = { message: await page.textContent('[data-testid=error-message]'), fix: await page.textContent('[data-testid=error-fix]') }

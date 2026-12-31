@@ -131,24 +131,32 @@ test('the first release over the 2026-11-19 production (fb77292): the signals sw
   // No Durable Object migration since fb77292: nothing to acknowledge.
   for (const w of FB.workers) assert.equal(m.workers.find((x) => x.name === w.name).migrationTag, w.migrationTag, w.name)
 
-  // 2a. This checkout sets D91's switch (INGEST_SIGNALS on viz-ingest). Over fb77292 that is refused,
-  // by the rollback floors and by nothing else once the web app's stage is vouched for: fb77292's
-  // publisher, query and ingest are below the floor of signal-data (D64, D69). Nothing is uploaded.
-  assert.equal(readJsonc(join(REPO_ROOT, m.workers.find((w) => w.name === 'viz-ingest').config)).vars.INGEST_SIGNALS, 'traces,logs')
+  // 2a. This checkout sets D91's switch (INGEST_SIGNALS on viz-ingest) and D111's (SHARD_REGISTRATION
+  // on viz-ingest). Over fb77292 both are refused, by the rollback floors and by nothing else once the
+  // web app's stage is vouched for: fb77292's publisher, query and ingest are below the floor of
+  // signal-data (D64, D69), and its ingest, whose edge answers a shard's registering refusal 429, is
+  // below that of registration-before-writes. Nothing is uploaded.
+  const ingestVars = readJsonc(join(REPO_ROOT, m.workers.find((w) => w.name === 'viz-ingest').config)).vars
+  assert.equal(ingestVars.INGEST_SIGNALS, 'traces,logs')
+  assert.equal(ingestVars.SHARD_REGISTRATION, 'logged')
   const FLOOR = (w) => new RegExp(`viz-ingest: this release sets INGEST_SIGNALS=traces,logs, and the ${w} serving now is below its floor`)
   const FLOORS = ['viz-publisher', 'viz-query', 'viz-ingest']
+  const REGISTRATION = /viz-ingest: this release sets SHARD_REGISTRATION=logged, and the viz-ingest serving now is below its floor \(shard\.Shard schema 1, floor 3;/
   const swPlan = await captured(() => planOnly({ stage: undefined, ackText: ACK, ...FIRST }))
   show('the switch over fb77292: plan', swPlan)
   assert.equal(swPlan.result?.exit, 3, swPlan.log)
-  assert.equal(swPlan.result.problems.length, 3, swPlan.result.problems.join('\n'))
+  assert.equal(swPlan.result.problems.length, 4, swPlan.result.problems.join('\n'))
   for (const [i, w] of FLOORS.entries()) assert.match(swPlan.result.problems[i], FLOOR(w))
+  assert.match(swPlan.result.problems[3], REGISTRATION)
   const swDeploy = await captured(() => deploy({ stage: undefined, ackText: ACK, ...FIRST }))
   show('the switch over fb77292: deploy', swDeploy)
   assert.equal(swDeploy.result?.exit, 3, swDeploy.log)
   for (const w of FLOORS) assert.match(swDeploy.log, FLOOR(w))
+  assert.match(swDeploy.log, REGISTRATION)
   assert.equal(readState().calls.length, 0, 'the switch over fb77292: refused before anything is uploaded')
-  // So the first release over fb77292 was the one before the switch (main at #19): the same configs
-  // without INGEST_SIGNALS and QUERY_SIGNALS. Steps 3 to 5 are that release; step 6 is the switch.
+  // So the first release over fb77292 was the one before the switches (main at #19): the same configs
+  // without INGEST_SIGNALS, QUERY_SIGNALS and SHARD_REGISTRATION. Steps 3 to 5 are that release; step 6
+  // is the switches (production turned the second on later than the first; the check is the same).
   assert.deepEqual(releaseBeforeSwitch(m).sort(), ['viz-ingest', 'viz-query'])
 
   // 3a. It is also the first production release with the web app (fb77292's gateway serves none), in a
@@ -188,6 +196,7 @@ test('the first release over the 2026-11-19 production (fb77292): the signals sw
   assert.deepEqual(rec.oauth, [{ worker: 'viz-control', ratelimits: control.oauth.ratelimits, withoutRateLimits: false, public: true }])
   assert.deepEqual(rec.floors.find((f) => f.name === 'oauth-public'), { name: 'oauth-public', writer: 'viz-control', var: 'OAUTH_PUBLIC', value: '1', on: true, workers: [{ worker: 'viz-control', atFloor: true, servingAtFloor: false }] })
   assert.equal(rec.floors.find((f) => f.name === 'signal-data').on, false)
+  assert.equal(rec.floors.find((f) => f.name === 'registration-before-writes').on, false)
   const s = readState()
   assert.equal(callsLike(s, 'versions secret').length, 0, 'no put: the key is kept')
   const ctl = serving(s, 'viz-control')
@@ -230,6 +239,9 @@ test('the first release over the 2026-11-19 production (fb77292): the signals sw
   assert.deepEqual(signal.workers.map((w) => [w.worker, w.atFloor, w.servingAtFloor]).sort(), [['viz-ingest', true, true], ['viz-publisher', true, true], ['viz-query', true, true]])
   assert.equal(serving(readState(), 'viz-ingest').vars.INGEST_SIGNALS, 'traces,logs')
   assert.equal(serving(readState(), 'viz-query').vars.QUERY_SIGNALS, 'traces,logs')
+  const registration = next.result.record.floors.find((f) => f.name === 'registration-before-writes')
+  assert.deepEqual(registration, { name: 'registration-before-writes', writer: 'viz-ingest', var: 'SHARD_REGISTRATION', value: 'logged', on: true, workers: [{ worker: 'viz-ingest', atFloor: true, servingAtFloor: true }] })
+  assert.equal(serving(readState(), 'viz-ingest').vars.SHARD_REGISTRATION, 'logged')
   assert.equal(serving(readState(), 'viz-control').secrets[KEY], OLD_KEY)
   // ... and a rollback from it to the release before the switch (both at the floors) is allowed: the
   // switch goes off (D91's rollback), and the Workers that read signal data stay at their floors.
@@ -238,10 +250,12 @@ test('the first release over the 2026-11-19 production (fb77292): the signals sw
   assert.equal(serving(readState(), 'viz-control').vars.VIZ_RELEASE, 'rel-a')
   assert.equal(serving(readState(), 'viz-ingest').vars.INGEST_SIGNALS, undefined)
   assert.equal(serving(readState(), 'viz-query').vars.QUERY_SIGNALS, undefined)
-  // Back below the floors is refused now that a kept viz-ingest version set the switch (D69).
+  assert.equal(serving(readState(), 'viz-ingest').vars.SHARD_REGISTRATION, undefined)
+  // Back below the floors is refused now that a kept viz-ingest version set the switches (D69).
   const toFb = await captured(() => rollback({ stage: undefined, record: fb, reason: 'test' }))
   assert.equal(toFb.result?.exit, 3, toFb.log)
   assert.match(toFb.log, /set INGEST_SIGNALS=traces,logs/)
+  assert.match(toFb.log, /viz-ingest: this rollback would restore version \S+ \(release \S+\), below its floor \(shard\.Shard schema 1, floor 3; .* set SHARD_REGISTRATION=logged/)
   void cmd
 })
 
@@ -254,7 +268,7 @@ async function firstRelease() {
   const fb = fb77292Record(readState())
   await ensureRateLimitIds(undefined, cfApi)
   appBuilt({ release: 'rel-a' }) // the web app's build, staged as deploy/app.mjs stages it (D74; the fixture build)
-  // The first release over fb77292 is the one before D91's switch (see the test above).
+  // The first release over fb77292 is the one before the switches (see the test above).
   releaseBeforeSwitch(configure({ release: 'rel-a', quiet: true }))
   const r = await captured(() => deploy({ stage: undefined, ackText: ACK, ...FIRST }))
   assert.equal(r.result?.exit, 0, r.log)

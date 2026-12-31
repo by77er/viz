@@ -21,7 +21,7 @@
  */
 import type { LogReadPlan, Matcher, PromMatrix, PromScalar, PromString, PromVector, ScanInput, SeriesData, SignalBudget, SignalEngine, SignalFilePlan, TraceReadPlan } from '../../../contracts/engine'
 
-export const ABI_VERSION = 12
+export const ABI_VERSION = 13
 
 /** Bounds on one query (`engine/query` `Limits`, plus the step cap of `viz-promql`). */
 export interface QueryLimits {
@@ -137,6 +137,8 @@ export interface LeafBudget {
   samples: number
   series: number
   stepPoints: number
+  /** What the label sets of the part's series may take, counted as `labelBytes` of a `ReadPlan` is. */
+  labelBytes: number
 }
 
 /** A reader's rows of one part, as one `VZB1` batch (empty: no rows). */
@@ -197,13 +199,31 @@ export interface FilePlan {
 export interface ReadPlan {
   /** Series the reads select (summed over reads, per file in their window): exact for the lake. */
   series: number
+  /** The same for each read. */
+  perRead: number[]
+  /**
+   * What the label sets of the series selected take where they are held, each series once: their text
+   * and 40 bytes a label (`engine/query` `split::label_bytes`). Null when every read selects by a
+   * metric's name alone: no label set was read then.
+   */
+  labelBytes: number | null
+  /** `countedPlan` only (else null): the stored samples the reads certainly load from `files` (their `rows` say at most how many). */
+  sure: number | null
   files: FilePlan[]
   /**
-   * When every read selects by more than a name: a batch of exactly the selected series
-   * (rows at a time no read covers). Evaluate with it FIRST among the tail batches and no
+   * `samplePlan` only, when every read selects by more than a name: a batch of exactly the selected
+   * series (rows at a time no read covers). Evaluate with it FIRST among the tail batches and no
    * series files: same answer, without resolving the series again or holding the series files.
    */
   carrier: Uint8Array | null
+}
+
+/** What the limits will say of a query, told before it runs (`engine/query` `foresee`). */
+export interface Foresight {
+  /** The error the query would get, as evaluation would word it, or null. */
+  refusal: { errorType: string; error: string } | null
+  /** Limits it may pass, a sentence each: only reading the samples would tell. */
+  warnings: string[]
 }
 
 /** Ranges less than this many bytes apart are read as one (contracts/TABLES.md, "Reading part of a file"). */
@@ -301,6 +321,16 @@ export interface QueryEngine extends SignalEngine {
    */
   samplePlan(seriesFiles: Uint8Array[], indexes: string[], reads: FetchRange[], part?: { without: string[]; part: number; parts: number }, pairs?: (number | null)[], gap?: number): ReadPlan
   /**
+   * `samplePlan` of a whole query that is only planned: with `sure`, which `foresee` judges,
+   * and without a carrier.
+   */
+  countedPlan(seriesFiles: Uint8Array[], indexes: string[], reads: FetchRange[], pairs?: (number | null)[], gap?: number): ReadPlan
+  /**
+   * What `limits` will say of a query, from what `countedPlan` over its `selectors` knows: series
+   * per selector, and how many samples are loaded at least (`sure`) and at most (the files' `rows`).
+   */
+  foresee(promql: string, startMs: number, endMs: number, stepMs: number, known: { series: number[]; least: number; most: number }, limits?: QueryLimits): Foresight
+  /**
    * One split part's reads from the fragments alone (`engine/query` `part_plan`): the row
    * groups whose key range holds its `series_id` range. Enough for every series of the part
    * that carries none of the key's `without` labels; `samplePlan` with the part says what
@@ -309,15 +339,19 @@ export interface QueryEngine extends SignalEngine {
   partPlan(indexes: string[], ranges: FetchRange[], part: number, parts: number, gap?: number): FilePlan[]
   /** How a query is executed: split over leaves, or in one place and why. */
   splitPlan(promql: string, limits?: QueryLimits): SplitPlan
-  /** Reader: the rows of `part` of `parts` in the sample files (precedence order) for `ranges`. */
-  extract(seriesFiles: Uint8Array[], sampleFiles: Uint8Array[], without: string[], part: number, parts: number, ranges: FetchRange[]): Extract
+  /**
+   * Reader: the rows of `part` of `parts` in the sample files (precedence order) for `ranges`. A part
+   * whose label sets in these files take more than `labelBytes` is refused before anything is written:
+   * a `QueryError` whose `limit` is `max_label_bytes`, with what they take in all.
+   */
+  extract(seriesFiles: Uint8Array[], sampleFiles: Uint8Array[], without: string[], part: number, parts: number, ranges: FetchRange[], labelBytes: number): Extract
   /** Coordinator: the tail batches cut by part, each part's in the input order. */
   splitTails(batches: Uint8Array[], without: string[], parts: number, ranges: FetchRange[]): Uint8Array[][]
   /** Leaf: start gathering a split's data. Returns a session handle kept in this instance. */
   gatherNew(ranges: FetchRange[], budget: LeafBudget): number
   /** Leaf: add an extract or a tail batch with its precedence (higher wins on equal timestamps). */
   gatherAdd(handle: number, rank: number, batch: Uint8Array): { aborted: boolean; samples: number; series: number }
-  /** Leaf: evaluate the split's fragments; frees the session. The answer goes to the coordinator as bytes. */
+  /** Leaf: evaluate the split's fragments; frees the session. Throws the refusal of a part whose label sets passed the budget (`max_label_bytes`). The answer goes to the coordinator as bytes. */
   gatherEval(handle: number, promql: string, grid: Grid, fragments: number, limits?: QueryLimits): Uint8Array
   /** Leaf: drop a session that will not be evaluated. */
   gatherFree(handle: number): void
@@ -379,6 +413,7 @@ type Op =
   | 'viz_q_card_report'
   | 'viz_q_file_plan'
   | 'viz_q_sample_plan'
+  | 'viz_q_foresee'
   | 'viz_q_part_plan'
   | 'viz_q_meta_part'
   | 'viz_q_tq_plan'
@@ -593,6 +628,17 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
 
   const planReq = (promql: string, startMs: number, endMs: number, stepMs: number, limits: QueryLimits): Request =>
     new Request().limits(limits).i64(time('startMs', startMs)).i64(time('endMs', endMs)).i64(time('stepMs', stepMs)).str(promql)
+
+  /** The rest of a `viz_q_sample_plan` request, after its gap and part, and its answer. */
+  function readPlan(req: Request, seriesFiles: Uint8Array[], indexes: string[], reads: FetchRange[], pairs?: (number | null)[]): ReadPlan {
+    req.ranges(reads).files(seriesFiles).strs(indexes).u32(pairs?.length ?? 0)
+    for (const p of pairs ?? []) req.u32(p === null ? 0xffff_ffff : p)
+    return call('viz_q_sample_plan', req, (payload) => {
+      const n = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true)
+      const plan = JSON.parse(text.decode(payload.subarray(4, 4 + n))) as Omit<ReadPlan, 'carrier'>
+      return { ...plan, carrier: payload.byteLength > 4 + n ? payload.slice(4 + n) : null }
+    })
+  }
 
   function queryRangeJson(input: ScanInput, promql: string, startMs: number, endMs: number, stepMs: number, limits = DEFAULT_LIMITS) {
     return call('viz_q_query_range', planReq(promql, startMs, endMs, stepMs, limits).scan(input), withStats)
@@ -878,8 +924,8 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
   return {
     ...signals,
     splitPlan: (promql, limits = DEFAULT_LIMITS) => call('viz_q_split_plan', new Request().limits(limits).str(promql), json<SplitPlan>),
-    extract: (seriesFiles, sampleFiles, without, part, parts, ranges) => {
-      const req = new Request().strs(without).count('part', part).count('parts', parts).ranges(ranges).files(seriesFiles).files(sampleFiles)
+    extract: (seriesFiles, sampleFiles, without, part, parts, ranges, labelBytes) => {
+      const req = new Request().strs(without).count('part', part).count('parts', parts).u64(limit('labelBytes', labelBytes)).ranges(ranges).files(seriesFiles).files(sampleFiles)
       return call('viz_q_extract', req, (payload) => {
         const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
         return { rows: u64At(dv, 0), series: u64At(dv, 8), strays: u64At(dv, 16), foreign: u64At(dv, 24), batch: payload.slice(32) }
@@ -887,7 +933,7 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     },
     splitTails,
     gatherNew: (ranges, budget) => {
-      const req = new Request().u64(limit('samples', budget.samples)).u64(limit('series', budget.series)).u64(limit('stepPoints', budget.stepPoints)).ranges(ranges)
+      const req = new Request().u64(limit('samples', budget.samples)).u64(limit('series', budget.series)).u64(limit('stepPoints', budget.stepPoints)).u64(limit('labelBytes', budget.labelBytes)).ranges(ranges)
       return call('viz_q_gather_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
     },
     gatherAdd: (handle, rank, batch) =>
@@ -933,13 +979,13 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
       const req = new Request().u64(limit('gap', gap))
       if (part) req.u8(1).strs(part.without).count('part', part.part).count('parts', part.parts)
       else req.u8(0)
-      req.ranges(reads).files(seriesFiles).strs(indexes).u32(pairs?.length ?? 0)
-      for (const p of pairs ?? []) req.u32(p === null ? 0xffff_ffff : p)
-      return call('viz_q_sample_plan', req, (payload) => {
-        const n = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true)
-        const plan = JSON.parse(text.decode(payload.subarray(4, 4 + n))) as Omit<ReadPlan, 'carrier'>
-        return { ...plan, carrier: payload.byteLength > 4 + n ? payload.slice(4 + n) : null }
-      })
+      return readPlan(req, seriesFiles, indexes, reads, pairs)
+    },
+    countedPlan: (seriesFiles, indexes, reads, pairs, gap = RANGE_GAP) => readPlan(new Request().u64(limit('gap', gap)).u8(2), seriesFiles, indexes, reads, pairs),
+    foresee: (promql, startMs, endMs, stepMs, known, limits = DEFAULT_LIMITS) => {
+      const req = planReq(promql, startMs, endMs, stepMs, limits).u32(known.series.length)
+      for (const n of known.series) req.u64(limit('series', n))
+      return call('viz_q_foresee', req.u64(limit('least', known.least)).u64(limit('most', known.most)), json<Foresight>)
     },
     partPlan: (indexes, ranges, part, parts, gap = RANGE_GAP) =>
       call('viz_q_part_plan', new Request().u64(limit('gap', gap)).count('part', part).count('parts', parts).ranges(ranges).strs(indexes), json<FilePlan[]>),

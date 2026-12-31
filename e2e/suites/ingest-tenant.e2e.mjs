@@ -79,7 +79,7 @@ describe('a change to a key', { concurrency: true }, () => {
     assert.equal(await push(rotated.secret), 204)
   })
 
-  test('ING-08 the shortest overlap a rotation takes, 60 s, is an overlap: the old secret still works a few seconds later', { todo: 'ING-F4: with overlapSeconds 60 the old secret is refused at once' }, async () => {
+  test('ING-08 the shortest overlap a rotation takes, 60 s, is an overlap: the old secret still works a few seconds later', async () => {
     // Not `mint`, which uses the key: a machine that saw a key in the last minute remembers it, which hides the gap from some senders.
     const made = ok(await http('POST', KEYS, { key: owner(), json: named({ kind: 'key', scopes: ['write'] }) }), 201).json
     forget('the key to rotate', made)

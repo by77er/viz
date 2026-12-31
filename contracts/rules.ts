@@ -882,11 +882,18 @@ export interface RouteInput {
   routes?: RouteInput[]
 }
 
+/** A field that is not listed here is refused: viz would not use it, and it may hold a credential. */
 export interface WebhookConfig {
+  /**
+   * https and a public host name: the rule is `webhook.ts` (D112). Its path or query can be the
+   * credential, so every read shows where it points and a mark: `https://hooks.example.com/…#7f3a9c21…`.
+   * The mark is random and says nothing about the address; it is the same wherever the same address
+   * stands, so two on one host can be told apart. Sent back exactly so, it means the stored address.
+   */
   url: string
   /** Default true. */
   send_resolved?: boolean
-  /** 0 = all. Extra alerts are counted in `truncatedAlerts`. */
+  /** 0 = all that one message holds. Alerts over that are counted in `truncatedAlerts`. */
   max_alerts?: number
   /**
    * EXTENDED (contract version 3). The body: `alertmanager` (default), Alertmanager's webhook
@@ -905,14 +912,16 @@ export interface WebhookConfig {
  */
 export const CONTROL_RECEIVER = 'viz:default'
 
+/** A field that is not listed here is refused, as in `WebhookConfig`. */
 export interface SlackConfig {
-  /** A Slack-compatible incoming-webhook URL. */
+  /** A Slack-compatible incoming-webhook URL: the rule and the shown form of a webhook's `url`. */
   api_url: string
   channel?: string
   /** Default false, as in Alertmanager. */
   send_resolved?: boolean
 }
 
+/** At most 16 destinations, the two lists together (D112). */
 export interface ReceiverInput {
   name: string
   webhook_configs?: WebhookConfig[]
@@ -935,15 +944,29 @@ export interface NotifierConfigInput {
   inhibit_rules?: InhibitRuleInput[]
   /** Printed in payloads as `externalURL`. */
   external_url?: string
-  /** Delivery policy; not part of Alertmanager's file. */
+  /**
+   * Delivery policy; not part of Alertmanager's file. A destination has been told once it answered
+   * 2xx. Until then it is tried again, for as long as there is something to say: that an alert fires
+   * while it does, that one it was told of is over for a day (D112).
+   */
   delivery?: {
-    /** Attempts before a notification is dead-lettered. Default 8. */
+    /**
+     * Tries after which a notification that no try delivered counts as failed: the monitor's history
+     * then says so, with the reason, and it is still tried. 1 to 50. A 4xx other than 408 and 429
+     * counts as failed at once, and so does a 3xx: as the message may have arrived there, it is sent
+     * again no sooner than `repeat_interval` later (one that tells of an end, four hours later at most),
+     * or when the settings change. Default 8.
+     */
     max_attempts?: number
-    /** First retry delay; doubles each attempt up to `max_backoff`, with seeded jitter. Default "1s". */
+    /** Wait after the first try that failed, at least "1s"; doubles with each up to a minute, with seeded jitter. Default "1s". */
     base_backoff?: string
-    /** Default "5m". */
+    /**
+     * The longest wait between two tries, `base_backoff` to "1h". More than a minute is waited only
+     * at an address that has failed for long: a hundredth of that time. Less than a minute holds for
+     * the first `max_attempts` tries; after them the longest wait is at least a minute. Default "5m".
+     */
     max_backoff?: string
-    /** Per-request timeout. Default "10s". */
+    /** Per-request timeout, "100ms" to "30s". Default "10s". */
     timeout?: string
   }
 }
@@ -973,10 +996,16 @@ export interface Silence extends SilenceInput {
 
 // ───────────────────────────── payloads ─────────────────────────────
 
-/** Alertmanager's webhook body, version "4". Times are RFC 3339. */
+/**
+ * Alertmanager's webhook body, version "4". Times are RFC 3339. In every format, an alert whose
+ * labels or annotations are longer than one alert may be is sent with the longest shortened, each
+ * ending in `…`, and with an annotation `viz_truncated` that names them and says how much of each is
+ * there.
+ */
 export interface WebhookPayload {
   version: '4'
   groupKey: string
+  /** Alerts the body leaves out: over `max_alerts`, or more than one message holds. */
   truncatedAlerts: number
   status: 'firing' | 'resolved'
   receiver: string
@@ -1010,7 +1039,7 @@ export interface JsonNotification {
   groupKey: string
   groupLabels: Record<string, string>
   externalURL: string
-  /** Alerts the body leaves out (`max_alerts`, or the 500 cap). */
+  /** Alerts the body leaves out: over `max_alerts`, or more than one message holds. */
   truncatedAlerts: number
   /** Firing first, then resolved; each ordered by fingerprint. */
   alerts: {
@@ -1037,14 +1066,17 @@ export interface OutboxEntry {
   receiver: string
   /** `webhook[0]`, `slack[1]`, ... within the receiver. */
   integration: string
+  /** Shortened, as every read shows an address. */
   url: string
   /**
    * `hash(tenant, receiver, integration, group key, state hash, notification number)`.
    * The same for every delivery attempt of one notification; different for a repeat.
    */
   idempotencyKey: string
+  /** `dead`: not tried. Nothing can arrive at its address, or a release before D112 gave it up. */
   status: 'pending' | 'dead'
   attempts: number
+  /** Since when its destination has had something to be told. */
   createdAt: number
   nextAttemptAt: number
   lastError: string | null
@@ -1056,8 +1088,10 @@ export interface NotifierHealth {
   alerts: { firing: number; resolved: number }
   groups: number
   silences: number
+  /** Notifications that wait for their destination to take them. */
   outboxDepth: number
   oldestUndeliveredAgeMs: number | null
+  /** Those that are not tried (`OutboxEntry.status` `dead`). */
   deadLetters: number
   alarmAtMs: number | null
   /** Since this instance was constructed (resets on eviction). */
@@ -1077,6 +1111,12 @@ export interface NotifierAlert {
 }
 
 export interface NotifierRpc {
+  /**
+   * Replace the config. A shortened address, as a read shows it, stands for the stored one; it is
+   * refused when it stands for none. Every destination the config names then hears at once what
+   * fires, unless it has been told. A notification still waiting stays only for the same address
+   * and the same messages; any other is given up on, and decided again.
+   */
   setConfig(tenant: string, config: unknown): Promise<{ status: 'ok' } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   /** Apply a batch of transitions from one ruler shard (`source` = the shard's object name). Idempotent. */
   ingest(tenant: string, source: string, updates: AlertUpdate[]): Promise<IngestResult>
@@ -1085,10 +1125,7 @@ export interface NotifierRpc {
   expireSilence(tenant: string, id: string): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   listSilences(tenant: string): Promise<{ status: 'ok'; silences: Silence[] } | Refused>
   listAlerts(tenant: string): Promise<{ status: 'ok'; alerts: NotifierAlert[] } | Refused>
-  /** Undelivered and dead-lettered notifications. */
+  /** The notifications that no destination has taken yet. */
   outbox(tenant: string): Promise<{ status: 'ok'; entries: OutboxEntry[] } | Refused>
-  /** Put a dead-lettered notification back in the queue with its original idempotency key. */
-  retryDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
-  discardDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   health(tenant: string): Promise<({ status: 'ok' } & NotifierHealth) | Refused>
 }

@@ -319,7 +319,7 @@ describe('in the Ruler object', () => {
     const notifier = notifierStub(r.tenant)
     ok(await notifier.setConfig(r.tenant, {
       route: { receiver: 'tickets', group_by: ['alertname', 'severity'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h', routes: [{ match: { severity: 'page' }, receiver: 'pager' }] },
-      receivers: [{ name: 'tickets', webhook_configs: [{ url: 'https://tickets.test/hook' }] }, { name: 'pager', webhook_configs: [{ url: 'https://pager.test/hook' }] }],
+      receivers: [{ name: 'tickets', webhook_configs: [{ url: 'https://tickets.example.com/hook' }] }, { name: 'pager', webhook_configs: [{ url: 'https://pager.example.com/hook' }] }],
     }))
     const states: { i: number; page: string | null; ticket: string | null }[] = []
     for (let i = 0; i < 40; i++) {
@@ -337,8 +337,8 @@ describe('in the Ruler object', () => {
     expect(states.find((s) => s.page === 'firing')!.i).toBe(2)
     expect(states.find((s) => s.ticket === 'firing')!.i).toBe(6)
     expect(states.find((s) => s.i > 2 && s.page !== 'firing')!.i).toBe(36)
-    const pages = r.w.received.filter((x) => x.url.startsWith('https://pager.test'))
-    const tickets = r.w.received.filter((x) => x.url.startsWith('https://tickets.test'))
+    const pages = r.w.received.filter((x) => x.url.startsWith('https://pager.example.com'))
+    const tickets = r.w.received.filter((x) => x.url.startsWith('https://tickets.example.com'))
     type Body = { status: string; alerts: { status: string; labels: Record<string, string>; annotations: Record<string, string> }[] }
     const firstPage = (pages[0]!.body as Body).alerts[0]!
     expect(firstPage.labels).toMatchObject({ alertname: 'CheckoutSLO', severity: 'page' })
