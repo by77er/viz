@@ -71,8 +71,8 @@ export const JOBS = [
 /** Only by hand or weekly: too long for a pull request. */
 export const LONG = [{ name: 'design system, every width', ...SYSTEM, commands: [step('npm run build'), suite('node tools/audit.mjs', 630)], engines: false }]
 
-/** Times that broke a test, or would: a minute into a year, and across a midnight; the machine's own. */
-export const WEEKLY_CLOCKS = ['real', '2027-01-01T00:03:00Z', '2027-03-31T23:58:30Z']
+/** Times that broke a test, or would: a minute into a year, and across the midnight that ends one (a date of tomorrow then names its year); the machine's own. */
+export const WEEKLY_CLOCKS = ['real', '2027-01-01T00:03:00Z', '2027-12-31T23:58:30Z']
 
 /** The jobs whose result `files` can change; `null`: all of them. */
 export function neededFor(files) {
