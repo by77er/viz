@@ -167,6 +167,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
   retried, so those batches are lost.
 - **Cause.** `control/src/tenant.ts:319`: KV cannot hold a record for less than 60 s, so a key with less than 61 s to go
   has its record deleted at once. **Fix, small.** Refuse an overlap under 120 s, and say 120 on the page.
+- **Repaired in #48** (D114): the record itself says when its secret ends, so a minute is a minute (`control/test/keys.test.ts`). ING-08 has not run on a stage since; CTL-13, the same case, passes there (2026-12-31).
 
 ### ING-F8 (minor): one bad value refuses a whole OTLP request
 
