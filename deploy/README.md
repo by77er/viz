@@ -1155,7 +1155,7 @@ RPC answers), viz-mcp (4 read: `kv.key`, the API key, `rpc.oauth`, `credential.o
 (none). Two tests hold the declarations to the
 code: a `FORMATS` map in a deployed component that is not declared fails one; the other bundles each
 Worker's main as wrangler does (esbuild's list of inputs) and fails if its sources read one of
-control's KV records (`` `key:${…}` ``, `pool:`, `limits:`/`retention:`, `revocation:`), parse the
+control's KV records (`` `key:${…}` ``, `pool:`, `limits:`/`retention:`), parse the
 API key or an OAuth credential, or call control's RPCs, without the Worker declaring that format. Rules:
 
 - A Worker reads a format it writes at the version it writes, unless a read list says more; two read

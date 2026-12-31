@@ -537,7 +537,6 @@ const READ_SIGNATURES = [
   [/`key:\$\{/, 'kv.key'],
   [/`pool:\$\{/, 'kv.pool'],
   [/`(?:limits|retention):\$\{/, 'kv.settings'],
-  [/`revocation:\$\{/, 'kv.revocation'],
   [/\bKEY_RE\b/, 'credential.api-key'],
   [/\bnotificationTarget\(/, 'rpc.notification-target'],
   [/\bserviceKey\(/, 'rpc.service-key'],
