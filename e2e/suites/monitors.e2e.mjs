@@ -557,7 +557,7 @@ describe('the life of an alert', { concurrency: true }, () => {
     assert.ok(Math.abs(first.value - 40 / 3) < 1e-9, `burning at ${first.value} when it fired`)
   })
 
-  test('MON-34 an SLO monitor sees an outage in data that is sent once a minute, as OpenTelemetry SDKs and Prometheus do unless told otherwise', { todo: 'MON-F2: it never fires and says "ok": its query reads one-minute windows, which then hold one sample, and an increase needs two' }, async () => {
+  test('MON-34 an SLO monitor sees an outage in data that is sent once a minute, as OpenTelemetry SDKs and Prometheus do unless told otherwise', async () => {
     const minute = 60 * SEC
     const end = Math.floor(Date.now() / minute) * minute - minute
     const at = counters('e2e_mon_slo60', () => true) // every request fails, for 57 minutes
@@ -569,6 +569,23 @@ describe('the life of an alert', { concurrency: true }, () => {
     assert.equal(value.value[1], '58')
     const { summary } = ok(await api.backtest({ monitor, fromMs: end - 55 * minute, toMs: end, step: '1m' }), 200).json
     assert.deepEqual([summary.series, summary.firingCount], [1, 1])
+  })
+
+  test('MON-34b evaluated twice as often as samples come, an SLO monitor fires at the evaluation the counts give; one whose counters do not exist says that it has no data, not that all is well', async () => {
+    const g = await group('slo seldom', [])
+    const at = counters('e2e_mon_slo20', (n) => n > 3)
+    await history(g, (n) => at(n, 20), 20 * SEC)
+    const f = g.feed((n) => ((n + 0.25) % 2 === 0 ? at(n, 20) : [])) // a sample 2.5 s before every second evaluation
+    const slo = (metric) => ({ objective: 0.99, window: '7d', sli: sli(metric), alerts: [{ severity: 'page', longWindow: '5m', shortWindow: '1m', burnRate: 10 }] })
+    const { id } = await made({ name: named('slo seldom'), group: g.name, interval: '10s', slo: slo('e2e_mon_slo20') })
+    const { id: none } = await made({ name: named('slo of nothing'), group: g.name, interval: '10s', slo: slo('e2e_mon_slo_none') })
+    await g.reached(8)
+    await f.stop()
+    // The samples before evaluations 4 and 6 each bring 200 failed requests; five minutes hold some 3,000. A burn of 10 needs 300.
+    assert.equal(life(await get(id), g), 'firing@6')
+    const { monitor } = await get(none)
+    assert.deepEqual([monitor.state, monitor.slo.status.status], ['no_data', 'no_data'])
+    assert.ok(monitor.slo.status.message.length > 0)
   })
 })
 

@@ -991,7 +991,8 @@ export interface NotifierConfigInput {
     /**
      * The longest wait between two tries, `base_backoff` to "1h". More than a minute is waited only
      * at an address that has failed for long: a hundredth of that time. Less than a minute holds for
-     * the first `max_attempts` tries; after them the longest wait is at least a minute. Default "5m".
+     * the first `max_attempts` tries; after them the longest wait is at least a minute. Default "5m", or
+     * `base_backoff` where that is longer.
      */
     max_backoff?: string
     /** Per-request timeout, "100ms" to "30s". Default "10s". */
