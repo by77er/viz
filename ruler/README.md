@@ -1400,7 +1400,8 @@ data names the tenant.
 
 - **Telling somebody by another way that a receiver is gone** (part 19). The monitor, its history and
   the list of monitors say who could not be told and why; nothing is sent anywhere else about it.
-- **In the app:** `integrations[].problem` (part 17), and `truncatedAlerts` and `shortened` of a history
+- **In the app:** `lastFailure` (part 19; the monitor's history does show who was not told),
+  `integrations[].problem` (part 17), and `truncatedAlerts` and `shortened` of a history
   entry (part 20). The API answers them; no screen shows them yet.
 - **A bound in bytes for the row of a notification group** (part 20): see "Risks".
 
@@ -2622,6 +2623,8 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
   the median, 25 s at most.
 - **A receiver that answers with a redirect and has not taken the message** hears it again only when its
   group has something new to say or the settings change. The monitor's history and `lastFailure` say so.
+- **A receiver that was renamed under the release before, while an alert fired,** hears that alert once
+  more at the first save after the upgrade: that release kept the old name in its groups.
 
 - **Anomaly rules during a rollback** to a release without them are not evaluated at all (that
   release reads `RuleGroup.rules` only): no alerts, no error, until the newer release is back.

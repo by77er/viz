@@ -6933,11 +6933,11 @@ notifications with the reason.
    on, and decided again for whoever stands there now. An alert that came while the stored config could
    not be used is told when one can.
 
-**Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. Before,
-the log held a notification from the moment it was decided: one that was refused, or that failed eight
-times in a minute and a half, was given up on, and its group had nothing more to say until
-`repeat_interval`, four hours by default. Alertmanager writes its log after the delivery, and so tells
-the receiver when it is back. A person who opens a monitor must be able to see that nobody was told.
+**Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
+holds a notification from the moment it is decided says that somebody was told when nobody was, and has
+nothing more to say until `repeat_interval`, four hours by default. Alertmanager writes its log after the
+delivery, and so tells the receiver when it is back. A person who opens a monitor must be able to see that
+nobody was told.
 
 **Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
 an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
