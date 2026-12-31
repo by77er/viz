@@ -137,7 +137,9 @@ export interface LogIn {
   severity: number
   severityText: string
   line: string
-  metadata: [string, string][]
+  /** The record's own metadata, and what its resource and scope give to every record (`NOTHING` for a Loki push). */
+  metadata: Pair[]
+  under: Level
   /** Over the decode limit (src/meter.ts): not all of it was built, and it is refused. */
   over: boolean
 }
@@ -146,13 +148,18 @@ const ZERO16 = new Uint8Array(16)
 const ZERO8 = new Uint8Array(8)
 const zero = (b: Uint8Array): boolean => b.every((x) => x === 0)
 
+type Pair = [name: string, value: string]
+
+const isName = (n: string): boolean => n.length <= LOG.maxNameBytes && NAME.test(n)
+const isValue = (v: string): boolean => !longer(v, LOG.maxValueBytes) && !v.includes('\u0000')
+
 /** Canonical name-value pairs: empty values dropped, names checked, sorted by UTF-8 bytes. */
-function pairs(raw: readonly [string, string][], nameReason: string, valueReason: string, dupReason: string): [string, string][] | string {
-  const out: [string, string][] = []
+function pairs(raw: readonly Pair[], nameReason: string, valueReason: string, dupReason: string): Pair[] | string {
+  const out: Pair[] = []
   for (const [n, v] of raw) {
     if (v === '') continue
-    if (n.length > LOG.maxNameBytes || !NAME.test(n)) return nameReason
-    if (longer(v, LOG.maxValueBytes) || v.includes('\u0000')) return valueReason
+    if (!isName(n)) return nameReason
+    if (!isValue(v)) return valueReason
     out.push([n, v])
   }
   out.sort((a, b) => cmpUtf8(a[0], b[0]))
@@ -306,12 +313,11 @@ export class LogCollector {
     if (stLen > LOG.maxSeverityText) return undo(LogReject.severityText)
     const md = pairs(x.metadata, LogReject.mdName, LogReject.mdValue, LogReject.mdDup)
     if (typeof md === 'string') return undo(md)
-    if (md.length > LOG.maxMetadata) return undo(LogReject.mdTooMany)
+    const count = together(x.under, md)
+    if (typeof count === 'string') return undo(count)
     const m0 = h.n
-    h.u16(md.length)
-    let total = 0
-    for (const [n, v] of md) total += h.strU16(n) + h.strU16(v)
-    if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)
+    h.u16(count)
+    writeEntries(x.under.entries(), md, h)
     if (this.nRows >= this.limits.maxLogRecords) throw tooLarge(`more than ${this.limits.maxLogRecords} log records in one request`)
     const size = h.n - at
     this.charge(size)
@@ -466,11 +472,143 @@ export function otlpLabels(resource: readonly KV[]): [string, string][] | string
   return [...m]
 }
 
-/** The resource's and scope's metadata (more specific wins), merged with a record's. */
-function mergeLevels(...levels: Map<string, string>[]): [string, string][] {
-  const m = new Map<string, string>()
-  for (const l of levels) for (const [n, v] of l) m.set(n, v)
-  return [...m]
+/** Entries in order, written as a record has them (contracts/BATCH.md): entry `i` is `bytes[at[i]..at[i + 1]]`. */
+interface Entries {
+  names: string[]
+  at: number[]
+  bytes: Uint8Array
+}
+
+/**
+ * The metadata that every record of a resource, or of a scope in it, begins with; what is more specific replaces a value of the
+ * same name. It is checked and measured once, and it is put in order and written once, when the first record that is stored needs
+ * it: a record costs what it brings itself and what is stored of it, whatever stands above it.
+ */
+class Level {
+  /** Bytes of name and value for each entry that this level adds or replaces; 0 for a value that no record may have. */
+  private readonly own = new Map<string, number>()
+  /** Entries, those under this level included; a name can be given another value and not be taken away. */
+  readonly count: number
+  /** Bytes of all their names and values. */
+  readonly text: number
+  /** How many have a value that no record may have. A record is stored only when it replaces them all. */
+  readonly bad: number
+  private all: Entries | null = null
+
+  /** `pairs`: names checked and in order, `''` for a value that no record may have. */
+  constructor(private readonly under: Level | null, private readonly pairs: readonly Pair[]) {
+    let { count, text, bad } = under ?? { count: 0, text: 0, bad: 0 }
+    for (const [n, v] of pairs) {
+      const had = under?.size(n)
+      if (had === undefined) count++
+      else if (had === 0) bad--
+      else text -= had
+      const bytes = v === '' ? 0 : n.length + utf8(v).length
+      if (bytes === 0) bad++
+      text += bytes
+      this.own.set(n, bytes)
+    }
+    this.count = count
+    this.text = text
+    this.bad = bad
+  }
+
+  /** Bytes of this name's entry, 0 for a value that no record may have. */
+  size(name: string): number | undefined {
+    return this.own.get(name) ?? this.under?.size(name)
+  }
+
+  entries(): Entries {
+    if (this.all === null) {
+      const all: Entries = { names: [], at: [0], bytes: EMPTY }
+      if (this.under !== null) {
+        const b = new Buf(256)
+        writeEntries(this.under.entries(), this.pairs, b, all)
+        all.bytes = b.done()
+      }
+      this.all = all
+    }
+    return this.all
+  }
+}
+
+/** No level: what is above a resource, and above an entry of a Loki push. */
+const NOTHING = new Level(null, [])
+
+/** How many entries `own` (checked, in order) and what it stands under have together, or why a record of them is refused. */
+function together(under: Level, own: readonly Pair[]): number | string {
+  let { count, bad } = under
+  // Bytes, but for the values of `own`, which count as characters: they can be `more` longer. Names are ASCII.
+  let text = under.text
+  let more = 0
+  for (const [n, v] of own) {
+    const had = under.size(n)
+    if (had === undefined) count++
+    else if (had === 0) bad--
+    else text -= had
+    text += n.length + v.length
+    more += 2 * v.length
+  }
+  if (bad > 0) return LogReject.mdValue
+  if (count > LOG.maxMetadata) return LogReject.mdTooMany
+  if (text + more > LOG.maxMetadataBytes) {
+    for (const [, v] of own) text += utf8(v).length - v.length
+    if (text > LOG.maxMetadataBytes) return LogReject.mdTooLarge
+  }
+  return count
+}
+
+/** Writes `base` with `own` in its places, both in order; `index` is given the names and where their entries lie. */
+function writeEntries(base: Entries, own: readonly Pair[], h: Buf, index?: Entries): void {
+  const start = h.n
+  let i = 0
+  const copyTo = (end: number): void => {
+    if (end === i) return
+    if (index) {
+      const by = h.n - start - base.at[i]!
+      for (let k = i; k < end; k++) {
+        index.names.push(base.names[k]!)
+        index.at.push(base.at[k + 1]! + by)
+      }
+    }
+    h.bytes(base.bytes.subarray(base.at[i], base.at[end]))
+    i = end
+  }
+  for (const [n, v] of own) {
+    // The first of the names left that does not come before this one.
+    let lo = i
+    let hi = base.names.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (base.names[mid]! < n) lo = mid + 1
+      else hi = mid
+    }
+    copyTo(lo)
+    if (base.names[i] === n) i++
+    // A value that no record may have is only a place, which a stored record fills.
+    if (v !== '') {
+      h.strU16(n)
+      h.strU16(v)
+    }
+    if (index) {
+      index.names.push(n)
+      index.at.push(h.n - start)
+    }
+  }
+  copyTo(base.names.length)
+}
+
+/** The level that a resource's or a scope's attributes make over another, or why every record under it is refused. */
+function levelOver(under: Level, attrs: readonly KV[], skip?: ReadonlySet<string>): Level | string {
+  const m = level(attrs, skip)
+  if (typeof m === 'string') return m
+  if (m.size === 0) return under
+  const own: Pair[] = []
+  for (const [n, v] of m) {
+    if (!isName(n)) return LogReject.mdName
+    own.push([n, isValue(v) ? v : ''])
+  }
+  return new Level(under, own.sort((a, b) => cmpUtf8(a[0], b[0])))
 }
 
 interface OtlpRecord {
@@ -506,7 +644,7 @@ function clearRecord(x: OtlpRecord): void {
   x.over = false
 }
 
-function addOtlp(c: LogCollector, stream: number, base: Map<string, string>[], rec: OtlpRecord): void {
+function addOtlp(c: LogCollector, stream: number, under: Level, rec: OtlpRecord): void {
   const own = level(rec.attrs)
   if (typeof own === 'string') return c.reject(own)
   const hasTime = rec.time[0] !== 0 || rec.time[1] !== 0
@@ -524,24 +662,27 @@ function addOtlp(c: LogCollector, stream: number, base: Map<string, string>[], r
     severityText: rec.severityText,
     // A record over the decode limit is refused before its line or metadata are looked at.
     line: rec.over || rec.body.k === 'n' ? '' : plainText(rec.body, LOG.maxLine),
-    metadata: rec.over ? [] : mergeLevels(...base, own),
+    metadata: rec.over ? [] : [...own],
+    under,
     over: rec.over,
   })
 }
 
 /** A resource: its stream (or the reason its records are refused) and its metadata level. */
-type Res = { stream: number | string; meta: Map<string, string> | string }
+type Res = { stream: number | string; meta: Level | string }
 const OVER_RESOURCE: Res = { stream: LogReject.resourceValues, meta: LogReject.resourceValues }
 
 function otlpResource(c: LogCollector, attrs: KV[]): Res {
   const labels = otlpLabels(attrs)
   if (typeof labels === 'string') return { stream: labels, meta: labels }
-  return { stream: c.stream(labels, resourceRoute(attrs)), meta: level(attrs, STREAM_LABEL_KEYS) }
+  return { stream: c.stream(labels, resourceRoute(attrs)), meta: levelOver(NOTHING, attrs, STREAM_LABEL_KEYS) }
 }
 
-/** Why the records of this resource and scope are refused, or null. */
-function refusal(res: Res, scope: Map<string, string> | string): string | null {
-  return typeof res.stream === 'string' ? res.stream : typeof res.meta === 'string' ? res.meta : typeof scope === 'string' ? scope : null
+/** What every record of this scope begins with, or why they are all refused. */
+function scopeLevel(res: Res, attrs: readonly KV[], over: boolean): Level | string {
+  if (typeof res.stream === 'string') return res.stream
+  if (typeof res.meta === 'string') return res.meta
+  return over ? LogReject.resourceValues : levelOver(res.meta, attrs)
 }
 
 // ───────────────────────────── OTLP protobuf ─────────────────────────────
@@ -626,19 +767,17 @@ function resourceLogs(r: PbReader, c: LogCollector, x: OtlpRecord): void {
     r.done(send)
     if (records === 0) continue
     res ??= otlpResource(c, attrs)
-    const scope = sm.over ? LogReject.resourceValues : level(sattrs)
-    const why = refusal(res, scope)
-    if (why !== null) {
-      c.reject(why, records)
+    const under = scopeLevel(res, sattrs, sm.over)
+    if (typeof under === 'string') {
+      c.reject(under, records)
       continue
     }
-    const base = [res.meta as Map<string, string>, scope as Map<string, string>]
     r.pos = sstart
     while (r.pos < send) {
       const t = r.uint32()
       if (t === 0x12) {
         pbRecord(r, c.recordMeter, x)
-        addOtlp(c, res.stream as number, base, x)
+        addOtlp(c, res.stream as number, under, x)
       } else r.skip(t & 7)
     }
   }
@@ -721,13 +860,11 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
       const records = list(sl.logRecords, 'logRecords')
       if (records.length === 0) continue
       res ??= otlpResource(c, attrs)
-      const scope = sm.over ? LogReject.resourceValues : level(sattrs)
-      const why = refusal(res, scope)
-      if (why !== null) {
-        c.reject(why, records.length)
+      const under = scopeLevel(res, sattrs, sm.over)
+      if (typeof under === 'string') {
+        c.reject(under, records.length)
         continue
       }
-      const base = [res.meta as Map<string, string>, scope as Map<string, string>]
       for (const raw of records) {
         const x = object(raw, 'logRecords[]')
         const rm = c.recordMeter.reset()
@@ -742,7 +879,7 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
         rec.traceId = jsonId(x.traceId, 'traceId')
         rec.spanId = jsonId(x.spanId, 'spanId')
         rec.over = rm.over
-        addOtlp(c, res.stream as number, base, rec)
+        addOtlp(c, res.stream as number, under, rec)
       }
     }
   }
@@ -859,7 +996,7 @@ export function decodeLokiProto(body: Uint8Array, c: LogCollector): void {
   const r = new PbReader(body)
   const m = c.recordMeter
   const md: [string, string][] = []
-  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, over: false }
+  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, under: NOTHING, over: false }
   while (r.pos < r.end) {
     const tag = r.uint32()
     if (tag !== 0x0a) {
@@ -965,7 +1102,7 @@ export function decodeLokiJson(body: Uint8Array, c: LogCollector): void {
   if (streams !== undefined && streams !== null && !Array.isArray(streams)) malformed('streams is not an array')
   const m = c.recordMeter
   const md: [string, string][] = []
-  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, over: false }
+  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, under: NOTHING, over: false }
   for (const sRaw of (streams as unknown[] | undefined) ?? []) {
     if (typeof sRaw !== 'object' || sRaw === null || Array.isArray(sRaw)) malformed('a stream is not an object')
     const s = sRaw as Record<string, unknown>

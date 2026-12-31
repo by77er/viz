@@ -431,6 +431,8 @@ function data(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, field: n
     else r.skip(t & 7)
   }
   r.done(dend)
+  // A data message without points has nothing to name or to refuse.
+  if (points === 0) return
   if (field === 9) m.rejectPoints('histograms are not supported', points)
   else if (field === 10) m.rejectPoints('exponential histograms are not supported', points)
   else if (field === 11) m.rejectPoints('summaries are not supported', points)
