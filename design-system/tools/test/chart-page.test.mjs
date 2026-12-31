@@ -22,8 +22,10 @@ after(() => browser?.close())
 async function open(options = '{}', { n = 3, zone = 'UTC' } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 }, timezoneId: zone }), page = await ctx.newPage(), errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.route('http://chart.test/**', (r) => r.fulfill({ contentType: 'text/html; charset=utf-8', body: html }))
+  // with the system's own letters: how high and how wide they are decides what lies on what
+  await page.route('http://chart.test/**', (r) => { const font = /\/fonts\/([\w-]+\.woff2)$/.exec(r.request().url()); return r.fulfill(font ? { contentType: 'font/woff2', path: root + 'project/fonts/' + font[1] } : { contentType: 'text/html; charset=utf-8', body: html }) })
   await page.goto('http://chart.test/')
+  assert.ok(await page.evaluate(async () => (await Promise.all([...document.fonts].filter((f) => !/Fallback/.test(f.family)).map((f) => f.load()))).length > 1), 'the fonts are there')
   await page.evaluate(({ n, options, T0, STEP, N }) => {
     window.told = []; window.make = (count, scale = 1) => ({ unit: 'req/s', t0: T0, step: STEP, series: Array.from({ length: count }, (_, i) => ({ labels: { __name__: 'requests', route: '/r' + i, service: 's' + (i % 3) }, values: Array.from({ length: N }, (_, k) => scale * (count - i) * (10 + (k % 7))) })) })
     window.root = document.querySelector('.vz-chart'); const say = (what) => (v) => window.told.push([what, v])
@@ -159,6 +161,13 @@ test('Other folded: its range is in line with the rows by its upper end, and sma
   await p.page.evaluate(() => { const s = window.make(12); s.series.forEach((x, i) => (x.values = x.values.map(() => (i < 8 ? 100 + i + 0.5 : [2.25, 0.5, 0.03, 0.002][i - 8])))); window.chart.setData(s) })
   assert.deepEqual((await rows()).slice(-2), ['104|.00', '0.002 to 2.25']); await p.page.click('[data-more]'); assert.deepEqual((await rows()).slice(-6), ['104|.000', '0.002 to 2.25|0', '2.25|0', '0.500', '0.030', '0.002'])
   await p.close()
+})
+test('"Other" is whole in a narrow legend: its count of series gives way first', { skip }, async () => {
+  const p = await open()
+  await p.page.evaluate(() => { const s = window.make(12); s.series.forEach((x, i) => (x.values = x.values.map(() => (i < 8 ? 2000 + i : [1230, 45.6, 0.5, 0.012][i - 8])))); window.chart.setData(s) })
+  const at = (width) => p.page.evaluate((width) => { window.root.style.width = width + 'px'; const cut = (e) => e.scrollWidth - e.clientWidth, row = document.querySelector('tr[data-key="other"]'); return [cut(row.querySelector('.vz-series-name')), cut(row.querySelector('.vz-series-rest'))] }, width)
+  const seen = []; for (const width of [280, 260, 240, 220, 200]) seen.push(await at(width))
+  assert.ok(seen.some(([, count]) => count > 0), `no width cuts the count: ${JSON.stringify(seen)}`); assert.ok(seen.every(([name]) => name <= 0), `"Other" is cut: ${JSON.stringify(seen)}`); await p.close()
 })
 test('a step under a minute: the time under the crosshair has its seconds', { skip }, async () => {
   const p = await open(); await p.page.evaluate(() => { window.chart.setData({ ...window.make(2), step: 15000 }) }); await p.plot.focus(); await p.page.keyboard.press('Home'); await p.page.keyboard.press('ArrowRight')
