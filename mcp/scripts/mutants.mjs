@@ -66,7 +66,7 @@ const MUTANTS = [
   },
   {
     name: 'Telemetry URL rendered as a link: URLs are not defanged',
-    changes: [['src/untrusted.ts', ".replace(URL_SCHEME, (_m, scheme: string) => `${scheme.replace(/t/gi, 'x')}[://]`)", '']],
+    changes: [['src/untrusted.ts', ".replace(WEB_SCHEME, (_m, start: string, rest: string) => `${start.replace(/t/i, 'x')}x${rest}`)\n    .replace(URL_SCHEME, '[://]')", '']],
   },
   {
     name: 'Did-you-mean leaks another tenant\'s names: the names cache is not keyed by tenant',
@@ -82,7 +82,7 @@ const MUTANTS = [
   },
   {
     name: 'Long values not cut',
-    changes: [['src/untrusted.ts', 'if (s.length <= max) return s', 'return s']],
+    changes: [['src/untrusted.ts', 'if (s.length <= max && before === 0) return s', 'return s']],
   },
   {
     name: 'Role tags and special tokens not neutralised',
@@ -223,6 +223,49 @@ const MUTANTS = [
   {
     name: 'D70: the 429 carries no Retry-After',
     changes: [['src/index.ts', "  if (e.retryAfterS !== undefined) headers['Retry-After'] = String(e.retryAfterS)\n", '']],
+  },
+  {
+    name: 'A refused cursor is quoted in the refusal',
+    changes: [['src/page.ts', "bad('The cursor belongs to another tool.')", 'bad(`The cursor belongs to "${c.t}".`)']],
+  },
+  {
+    name: 'The kind of an error is repeated as the service sent it',
+    changes: [['src/tools/common.ts', "(/^[a-z_]{1,20}$/.test(type) ? type : 'error')", 'type']],
+  },
+  {
+    name: 'query quotes a label value first and cleans it afterwards',
+    changes: [['src/tools/query.ts', '=${quoted(v)}', '=${JSON.stringify(v)}']],
+  },
+  {
+    name: 'Two repeats side by side in one expression of clean()',
+    changes: [['src/untrusted.ts', '([\\\\s*_]*)[:：]', '([\\\\s*_]*[\\\\s*_]*)[:：]']],
+  },
+  {
+    name: 'Runs of spaces kept, and role tags looked for across any number of them',
+    changes: [
+      ['src/untrusted.ts', ".replace(SPACE_RUN, (run) => ` ␠×${run.length} `)", ''],
+      ['src/untrusted.ts', '/\\[\\s{0,8}(?:\\/\\s{0,8})?(', '/\\[\\s*\\/?\\s*('],
+    ],
+  },
+  {
+    name: 'A batch of any size the SDK takes',
+    changes: [['src/mcp.ts', 'MAX_BATCH_MESSAGES = 10', 'MAX_BATCH_MESSAGES = 100']],
+  },
+  {
+    name: 'List changes are promised',
+    changes: [['src/mcp.ts', 'tools: { listChanged: false }', 'tools: { listChanged: true }']],
+  },
+  {
+    name: 'An answer is waited for without end',
+    changes: [['src/mcp.ts', 'setTimeout(() => resolve(null), ms)', 'setTimeout(() => {}, ms)']],
+  },
+  {
+    name: 'A selector is shown as a cell of a table is: the bars of its regular expressions become other characters',
+    changes: [['src/untrusted.ts', 'JSON.stringify(clean(value, { max }))', 'JSON.stringify(cell(value, max))']],
+  },
+  {
+    name: 'An answer that is cut off ends in the middle of an event',
+    changes: [['src/mcp.ts', "return whole < 0 ? '' : text.slice(0, whole + 2)", 'return text']],
   },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
