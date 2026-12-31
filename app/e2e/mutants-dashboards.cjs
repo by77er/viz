@@ -118,7 +118,7 @@ const LIST = [
   ['[reload] a failed panel does not keep the place of its text form (what is under it moves up when the failure comes)', ['reload'], 'src/dashboards/PanelView.tsx', '{drawn && (failed || !result) && (', '{drawn && !failed && !result && ('],
   ['[reload] a figure waits one line tall, whatever its words take', ['reload'], 'src/dashboards/PanelView.tsx', '{reducerWords(panel.options?.reduce)} of {range}.', '{reducerWords(panel.options?.reduce)}'],
   // ---- what the gateway serves
-  ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings"]'],
+  ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings", "/connect"]'],
 ]
 if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, LIST.map(([name, , file, from, to]) => ({ name, edits: [[file, from, to]] })))
 

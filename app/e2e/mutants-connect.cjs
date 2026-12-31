@@ -134,7 +134,7 @@ function runChecks(m) {
 }
 
 function main() {
-  if (!CHECK_ONLY) copy()
+  copy()
   const pick = process.argv.slice(2).filter((a) => !a.startsWith('--'))
   const unknown = pick.filter((n) => !MUTANTS.some((m) => m.name === n))
   if (unknown.length) throw new Error(`no mutant ${unknown.join(', ')}`)
@@ -143,25 +143,25 @@ function main() {
   const lines = [`mutants of the approval page, ${new Date().toISOString()}`]
   if (!CHECK_ONLY) {
     const plain = runChecks({ checks: ['unit', 'e2e:behaviour', 'e2e:guard', 'e2e:facts'] })
-    if (plain.some((r) => r.failed || r.broken)) throw new Error(`the unmutated copy does not pass, so a mutant would prove nothing: ${JSON.stringify(plain.filter((r) => r.failed || r.broken))}`)
+    if (plain.some((r) => r.failed || r.broken)) {
+      console.error(`the unmutated tests fail, so a mutant would prove nothing: ${JSON.stringify(plain.filter((r) => r.failed || r.broken)).slice(0, 2000)}`)
+      process.exit(2)
+    }
     lines.push('unmutated: unit, e2e:behaviour, e2e:guard and e2e:facts pass')
     console.log(lines.at(-1))
   }
   let killed = 0
-  let applies = 0
   for (const m of list) {
     const originals = new Map()
     let applied = true
     for (const [rel, from, to] of m.edits) {
       const file = path.join(APP, rel)
       if (!originals.has(file)) originals.set(file, fs.readFileSync(file, 'utf8'))
-      const cur = CHECK_ONLY ? originals.get(file) : fs.readFileSync(file, 'utf8')
+      const cur = fs.readFileSync(file, 'utf8')
       const n = cur.split(from).length - 1
       if (n !== 1) { applied = false; lines.push(`${m.name}: NOT APPLIED (an edit's text occurs ${n} times in ${rel})`); break }
-      if (!CHECK_ONLY) fs.writeFileSync(file, cur.replace(from, () => to))
+      fs.writeFileSync(file, cur.replace(from, () => to))
     }
-    if (applied) applies++
-    if (CHECK_ONLY) { if (!applied) console.log(lines.at(-1)); continue }
     let res = []
     try {
       if (applied) res = runChecks(m)
@@ -176,7 +176,6 @@ function main() {
     }
     console.log(lines.at(-1))
   }
-  if (CHECK_ONLY) { console.log(`${applies} of ${list.length} apply`); process.exit(applies === list.length ? 0 : 1) }
   lines.push(`${killed} of ${list.length} killed`)
   console.log(lines.at(-1))
   const result = process.env.VIZ_MUTANT_RESULT ?? (pick.length === 0 && parts === 1 ? path.join(SRC, 'e2e/measurements/mutants-connect.txt') : null)
@@ -187,4 +186,5 @@ function main() {
   process.exit(killed === list.length ? 0 : 1)
 }
 
+if (CHECK_ONLY) require('../../deploy/ci/mutants-check.cjs')(SRC, MUTANTS)
 main()
