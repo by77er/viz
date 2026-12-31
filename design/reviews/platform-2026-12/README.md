@@ -4,9 +4,11 @@ Asked for by the owner on 2026-12-24: does the platform do what it says, end to 
 its documents be read? What was reviewed is `main` at c98a86f, deployed as a stage on Cloudflare. Production was only
 looked at, with plain GETs.
 
-**What is still broken is what is still marked `todo` in [`e2e/suites`](../../../e2e/suites)**: each known defect is a test
-of the right behaviour with the finding's number, and the change that repairs it takes the mark away. The reports below
-describe the day of the review and are not rewritten.
+**What is still broken** is marked `todo` in [`e2e/suites`](../../../e2e/suites), as a test of the right behaviour with the finding's
+number, or, where no such test can show it, listed in [open.md](open.md). The change that repairs a finding takes the mark or
+the row away and says "Repaired" under the finding; `npm test` in `e2e/` holds the three to each other. Apart from that the reports below
+describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
+repair is out, with the repair's number (STO-F13, OPS-F19, CTL-F16 to F19, MCP-F22 to F26).
 
 ## In short
 
@@ -32,6 +34,10 @@ same evaluations as in Prometheus. No tenant reached another's data, and nothing
 5. **viz shows, and does not let you make.** Dashboards, monitors, receivers and an agent's proposals need the API and JSON
    by hand (MCP-F6, and the design review).
 6. **When storage needs a person,** nobody is told, there is no procedure and no tool that can be called (STO-F4, F5).
+7. **Operating it.** A release that stores nothing passes every check of the deploy (OPS-F1), nobody is told when flushing or alerting
+   stops (OPS-F2), and no page says how to put up a viz of one's own (OPS-F8).
+8. **On call.** The web app says "Notified" when the delivery failed (APP-F1), keeps an old state of a monitor it can no longer read
+   (APP-F5), and says nothing when the network goes (APP-F2).
 
 ## Area by area
 
@@ -41,12 +47,15 @@ A row is one thing a user can do, tried on the stage. "Not there": a user would 
 |---|---|---|---|---|---|---|
 | [Sending data](ingest.md) | 43 | 27 | 6 | 7 | 3 | 0, 4, 7 |
 | [Asking for it](query.md) | 60 | 37 | 8 | 12 | 3 | 1, 5, 5 |
-| [Storage](storage.md) | 38 | 24 | 7 | 2 | 5 | 0, 5, 7 |
-| [Keys, dashboards, settings](control.md) | 79 | 60 | 8 | 9 | 2 | 0, 4, 11 |
-| [The agents' tools](mcp.md) | 69 | 46 | 8 | 13 | 2 | 0, 7, 13 |
+| [Storage](storage.md) | 38 | 24 | 7 | 2 | 5 | 0, 6, 7 |
+| [Keys, dashboards, settings](control.md) | 79 | 60 | 8 | 9 | 2 | 0, 6, 13 |
+| [The agents' tools](mcp.md) | 69 | 46 | 8 | 13 | 2 | 0, 9, 16 |
 | [The public documentation](docs.md) | 59 | 29 | 10 | 19 | 0 | 0, 8, 10 |
+| [Monitors and who is told](monitors.md) | 50 | 23 | 10 | 15 | 2 | 2, 12, 8 |
+| [The web app](app.md) | 89 | 43 | 11 | 19 | 16 | 0, 5, 20 |
+| [Deploying and operating a viz](ops.md) | 40 | 16 | 15 | 5 | 4 | 0, 8, 9 |
 
-Monitors and alerting, the web app, security, and deploys and operations follow.
+The security review is published when the repairs of what it found are in production.
 
 ## Can it be read?
 

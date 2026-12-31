@@ -192,15 +192,17 @@ describe('other hosts and configuration', () => {
     expect((await handle(new Request(`${VIS}/oauth/token`, { method: 'POST' }), none)).status).toBe(200)
   })
 
-  it('unreadable aliases or a PUBLIC_URL that is no origin: a host that may be an alias gets 500, not a guess; the canonical host is served', async () => {
+  it('unreadable aliases or a PUBLIC_URL that is no origin: a host that may be an alias gets a 503 its senders try again, not a guess; the canonical host is served', async () => {
     for (const bad of ['not json', '{"host":"vis.bitcru.sh"}', '[{"host":"vis.bitcru.sh"}]', '[{"host":"VIS.bitcru.sh/x","deprecated":1}]', '[{"host":"vis.bitcru.sh","deprecated":-1}]']) {
       const e = { ...env, VIZ_HOST_ALIASES: bad } as unknown as Env
-      expect((await handle(new Request(`${VIS}/api/v1/write`, { method: 'POST' }), e)).status, bad).toBe(500)
-      expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), e)).status, bad).toBe(500)
+      const write = await handle(new Request(`${VIS}/api/v1/write`, { method: 'POST' }), e)
+      expect([write.status, write.headers.get('Retry-After')], bad).toEqual([503, '30'])
+      expect(await write.json(), bad).toMatchObject({ status: 'error', errorType: 'unavailable' })
+      expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), e)).status, bad).toBe(503)
       expect((await handle(new Request(`${VIZ}/mcp`, { method: 'POST' }), e)).status, bad).toBe(200)
     }
     const noOrigin = { ...env, PUBLIC_URL: 'viz.bitcru.sh' } as unknown as Env
-    expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), noOrigin)).status).toBe(500)
+    expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), noOrigin)).status).toBe(503)
   })
 
   it('hostAliases and isDataPath', () => {

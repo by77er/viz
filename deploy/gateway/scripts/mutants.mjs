@@ -71,6 +71,7 @@ const MUTANTS = [
   ['D75: the redirect drops the query string', 'const location = `${origin}${url.pathname}${url.search}`', 'const location = `${origin}${url.pathname}`'],
   ['D75: 302 instead of 308 (POST may become GET)', "return json(308, { status: 'moved', error: `${url.host} has moved", "return json(302, { status: 'moved', error: `${url.host} has moved"],
   ['D75: 301 instead of 308 (POST may become GET)', "return json(308, { status: 'moved', error: `${url.host} has moved", "return json(301, { status: 'moved', error: `${url.host} has moved"],
+  ['D116: an unusable alias configuration answered 500 (OpenTelemetry senders drop that)', "return json(503, { status: 'error', errorType: 'unavailable', error: 'the gateway\\'s host", "return json(500, { status: 'error', errorType: 'unavailable', error: 'the gateway\\'s host"],
   ['D75: no Deprecation header on vis', "    res.headers.set('Deprecation', `@${alias.deprecated}`)\n", ''],
   ['D75: Link names the old host', "res.headers.append('Link', `<${origin}${url.pathname}>", "res.headers.append('Link', `<${url.origin}${url.pathname}>"],
   ['D75: Link replaces a backend\'s own Link', "res.headers.append('Link'", "res.headers.set('Link'"],

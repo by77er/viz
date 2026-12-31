@@ -1866,7 +1866,7 @@ All measured here unless it says Cloudflare.
   (`gateway/test/gateway.test.ts`); a body of the bootstrap that does not end (`gateway/test/bootstrap.test.ts`). Five of them fail on
   the source before. Mutants, on a copy outside git whose unmutated tests passed first: the nine of D137, the two of the health
   and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **16 of 16 killed**; `--check`: all
-  109 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
+  110 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
   address; asked by another `Host` it answered 403. Not tested: a stage, the end-to-end suites, the browser suites, and what
   the zone does with plain http on every path.
 - **The browser suites on GitHub's runners (D109, 2026-12-24).** The workflow "Browsers", started by hand on the branch, so

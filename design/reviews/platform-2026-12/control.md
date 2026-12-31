@@ -279,6 +279,39 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - **Does:** 401 (`mcp/src/index.ts:124`) and 415 are `application/json`, 404 is `application/problem+json` (CTL-84).
 - **Should:** `application/problem+json` for the agent JSON API (`docs/pages/70-errors-and-limits.md`). **Fix:** small.
 
+### CTL-F16, major, repaired in #41: an agent could apply what another agent had proposed
+
+This one and the next three were held back until their repair was in production (`9406526a`, 2026-12-31).
+
+- **Did:** with `agentsMayApply` off, as it is unless somebody turns it on, only an agent's *own* proposal was refused to it, and one it had
+  edited. Of two agent keys, one with `dashboards:write` and one with `dashboards:apply`, the first proposed a change (202), the second applied it with `{}`:
+  200, and the dashboard was another. `whoami` said `mayApply: false` for the second all the while.
+- **Should:** "nothing changes until a person applies it" (`/docs/dashboards-and-monitors`, D29).
+- **Repair:** while the setting is off, a key of kind `agent` applies nothing.
+
+### CTL-F17, major, repaired in #41: a patch of a few hundred bytes could make a document of gigabytes
+
+- **Did:** the `copy` of a JSON Patch (RFC 6902) may copy a part of the document into itself, and nothing bounded what the copies of one patch
+  add. Each `{"op": "copy", "from": "/panels", "path": "/panels/x"}` doubles the document, and a patch may have 500 operations. Any key with
+  `dashboards:write` could send one, an agent's too, since a proposal is evaluated when it is made; `propose_dashboard` evaluates it once more.
+  Likewise 500 operations of `add`, each one level inside the last, left a document that ended what checks it.
+- **Measured here**, with the function alone, on the 8.7 KB example dashboard: 8 copies, 409 bytes to send, 0.8 MB; 10 copies 3.2 MB; 11 copies 6.4 MB.
+  By that, 16 copies pass the 128 MB that a Durable Object has, as text alone (modelled; not tried on Cloudflare). It would then be reset, with every
+  request that is in it at the time.
+- **Repair:** all copies of a proposal together add at most 1 MiB, and a document has at most 100 levels (D114). Found while the next one was repaired.
+
+### CTL-F18, minor, repaired in #41: a body nested a few thousand levels deep was answered with 500
+
+- **Did:** `POST /keys` or `/dashboards` with 5,000 brackets inside each other: 500 `internal`; with 2,000 a 422. Any key of the tenant got it, before
+  its scopes were looked at. Nothing else was seen to suffer.
+- **Repair:** a body nests at most 100 levels, and the answer to a deeper one is a 422 that says so.
+
+### CTL-F19, minor, repaired in #41: a key could have a name that shows as another key's
+
+- **Did:** a name took line breaks, NUL, characters that show as nothing and characters that turn the text around them, and was shown as sent. The
+  list of keys and the audit log tell people and programs apart by this name.
+- **Repair:** such a character is refused, by name, in the name of a key and in that of a dashboard's owner (`contracts/text.ts`). Names stored before stay.
+
 ### Small things
 
 - The `type` of every control-plane error, `https://viz.bitcru.sh/problems/<code>`, is a 404, in production too.
@@ -319,7 +352,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - Other tenants' data (security review), retention itself (storage review), and the pages of the web app for all this (app
   review).
 
-Some results are with the lead and will be added here when what they are about has been fixed.
+Some results are still held back, and are added here when the repair of what they are about is in production, as CTL-F16 to CTL-F19 were.
 
 ## What I ran
 

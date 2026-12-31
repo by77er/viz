@@ -150,12 +150,13 @@ otelcol.receiver.otlp "in" {
     assert.ok(value.length === 1 && value[0].values.every(([, v]) => v === '1'), 'one series, always up')
   })
 
-  test('ING-99 a Prometheus that is told the ingest buffer is full waits and sends again, and nothing is lost', { skip: needs('prometheus'), todo: 'ING-F5: Prometheus drops what is answered 429 unless its queue_config sets retry_on_http_429, and the page does not set it' }, async () => {
-    // Stands between the two. For six seconds it answers as viz does when a buffer is full (edge/src/index.ts); the rest it passes on.
+  test('ING-99 a Prometheus that is told to wait, as viz says it (503) and as a proxy may (429), sends again, and nothing is lost', { skip: needs('prometheus') }, async () => {
+    // Stands between the two. For six seconds it refuses, by turns as viz does when a buffer is full (edge/src/index.ts) and with the 429 of a proxy; the rest it passes on.
     let refuse = 0
+    let refused = 0
     const between = createHttpServer(async (req, res) => {
       const body = Buffer.concat(await req.toArray())
-      if (Date.now() < refuse) return res.writeHead(429, { 'Content-Type': 'text/plain', 'Retry-After': '2' }).end('ingest buffer is full; retry the whole request\n')
+      if (Date.now() < refuse) return res.writeHead(refused++ % 2 ? 429 : 503, { 'Content-Type': 'text/plain', 'Retry-After': '1' }).end('ingest buffer is full; retry the whole request\n')
       const { authorization, ...rest } = req.headers
       const headers = Object.fromEntries(Object.entries({ Authorization: authorization, ...rest }).filter(([h]) => /^(authorization|content-type|content-encoding|user-agent|x-prometheus-.*)$/i.test(h)))
       const answer = await http('POST', req.url, { body, headers })
@@ -166,6 +167,7 @@ otelcol.receiver.otlp "in" {
     const local = await documentedPrometheus('told429', `http://127.0.0.1:${port}`)
     setTimeout(() => (refuse = Date.now() + 6_000), 12_000)
     await sameSamples(local, `e2e-told429-${runId}`)
+    assert.ok(refused >= 2, `it was refused ${refused} times`)
   })
 
   test('ING-98 Promtail: every line of a file is stored, blank ones, long ones and bytes that are not UTF-8 included', { skip: needs('promtail') }, async () => {
