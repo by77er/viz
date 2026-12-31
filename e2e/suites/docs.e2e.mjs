@@ -267,7 +267,9 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
 
 test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
   const [traceql, logql] = ['traceql', 'logql'].map((lang) => async () => samples(await markdown('/docs/query')).find((s) => s.lang === lang).code)
-  ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql() } }), 200)
+  // The last minute only: a search over an hour in which another suite sent many spans is refused (QRY-F2), and that is not the page's fault.
+  const now = Math.floor(Date.now() / 1000)
+  ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql(), start: now - 60, end: now } }), 200)
   const line = 'payment provider timed out'
   ok(await lokiPush(guide, [{ stream: { service_name: 'checkout', level: `error-${runId}` }, values: [[ns(Date.now() - 2_000), line]] }]), 204)
   const { value } = await eventually('the line in the printed query', async () => ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query: await logql() } }), 200).json.data.result.find((r) => r.metric.level === `error-${runId}`), { within: 30_000 })
@@ -421,7 +423,7 @@ test('DOC-37 the MCP server offers as many tools, resources and prompts as its p
   assert.match(past.text, /11,?000/)
 })
 
-test('DOC-38 what the page says of a request refused in part is what happens', { todo: 'DOC-F7: "A refused request stores nothing", but when one line of a push is refused with 400 the others are stored' }, async () => {
+test('DOC-38 what the page says of a request refused in part is what happens', async () => {
   const stream = { service_name: `docs-part-${runId}` }
   const at = Date.now() - 1_000
   ok(await lokiPush(guide, [{ stream, values: [[ns(at), 'good'], [ns(at + 1), 'x'.repeat(257 * 1024)]] }]), 400)

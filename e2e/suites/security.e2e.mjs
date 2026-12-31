@@ -201,6 +201,8 @@ test('SEC-10 metrics: the same series of two tenants stays two, whatever tenant 
 test('SEC-11 logs and traces: neither tenant finds the other’s, and one trace id in both is two traces', { skip: needsOther }, async () => {
   const [[a, b], A, B] = await Promise.all([inBoth('signals', ['write', 'read']), tenantOf(owner), tenantOf(other)])
   const t = Date.now()
+  // These minutes only: a search over an hour in which another suite sent many spans is refused (QRY-F2).
+  const window = { start: Math.floor(t / 1000) - 60, end: Math.floor(t / 1000) + 60 }
   const shared = hexId(16)
   const mine = { a: `onlya${runId}`, b: `onlyb${runId}` }
   const alone = hexId(16)
@@ -217,7 +219,7 @@ test('SEC-11 logs and traces: neither tenant finds the other’s, and one trace 
   await eventually('A finds the trace only it has', async () => (await tempo.trace(a.key, alone)).status === 200)
   for (const [k, theirs, them] of [[a, mine.b, B], [b, mine.a, A]]) {
     const ask = (path, query) => http('GET', path, { key: k.key, query, headers: naming(them) })
-    for (const [path, query] of [['/loki/api/v1/query_range', { query: `{service_name=~"only.*${runId}"}` }], ['/loki/api/v1/label/service_name/values', {}], ['/loki/api/v1/series', { 'match[]': '{service_name=~".+"}' }], [`/api/traces/${shared}`, {}], ['/api/search', { q: `{ name =~ "only.*${runId}" }` }], ['/api/v2/search/tag/resource.service.name/values', {}]]) {
+    for (const [path, query] of [['/loki/api/v1/query_range', { query: `{service_name=~"only.*${runId}"}` }], ['/loki/api/v1/label/service_name/values', {}], ['/loki/api/v1/series', { 'match[]': '{service_name=~".+"}' }], [`/api/traces/${shared}`, {}], ['/api/search', { q: `{ name =~ "only.*${runId}" }`, ...window }], ['/api/v2/search/tag/resource.service.name/values', window]]) {
       assert.ok(!ok(await ask(path, query), 200).text.includes(theirs), `${path} shows one tenant what the other wrote`)
     }
   }

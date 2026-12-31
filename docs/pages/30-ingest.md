@@ -110,7 +110,7 @@ A request over a size limit is refused whole (413, or 400 for a bad item, naming
 | 413 | Over a size limit | Send smaller requests |
 | 415 | A content type or encoding the path does not take (Remote Write 2.0, zstd) | Change the sender's format |
 | 429 | Over the tenant's rate for traces or logs. Nothing was stored | Send all of it again after `Retry-After` |
-| 503 | viz cannot take it now: the ingest buffer is full, or a part of viz is unavailable | Send all of it again after `Retry-After` |
+| 503 | viz cannot take it now: the ingest buffer is full, a part of viz is unavailable, or viz is still making room for data of a kind your tenant has not sent before, which takes about two seconds, once | Send all of it again after `Retry-After` |
 
 Sending a request again is always safe: what viz already has is not counted twice. After a 429 or 503, send all of it again. After a 400, fix what the answer names first; the rest is already stored.
 

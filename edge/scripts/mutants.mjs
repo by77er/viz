@@ -23,7 +23,23 @@ if (!check && existsSync(`${ROOT}.git`)) {
 }
 process.chdir(`${ROOT}edge`)
 
+const ST = 'src/streams.ts'
 const mutants = [
+  // ── a tenant's streams registered ahead of its senders (D111): -- test/streams.test.ts ──
+  ['streams (D111): asked for metrics only', ST, 'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
+  ["streams (D111): asked for the tenant's first slot only", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = tenantSlots(map, tenant).slice(0, 1)\n  return'],
+  ["streams (D111): asked for every slot of the pool, not the tenant's", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = Array.from({ length: map.slots }, (_, i) => i)\n  return'],
+  ['streams (D111): a shard that answers "not registered" is taken as done', ST, 'r?.registered === true', "typeof r?.registered === 'boolean'"],
+  ['streams (D111): a shard that fails is taken as done', ST, '.catch(() => false), late])', '.catch(() => true), late])'],
+  ['streams (D111): asked once, never again', ST, 'if (Date.now() + pause >= deadline) return', 'if (Date.now() + pause >= 0) return'],
+  ['streams (D111): a shard that hangs is waited for without end', ST, 'setTimeout(() => r(false), Math.max(0, ms))', 'setTimeout(() => r(false), 2 ** 30)'],
+  ['streams (D111): a shard whose stream is registered is asked again', ST, '    waiting = left\n', '    waiting = shards\n'],
+  ['streams (D111): a shard there was no time to ask is taken as done', ST, 'if (ms <= 0 || !(await registeredWithin(ask(shard), ms))) left.push(shard)', 'if (ms > 0 && !(await registeredWithin(ask(shard), ms))) left.push(shard)'],
+  ['streams (D111): more than six calls at once', ST, 'const IN_FLIGHT = 6\n', 'const IN_FLIGHT = 60\n'],
+  ['streams (D111): the caller is not checked', ST, "if (typeof caller !== 'string' || !TENANT_STREAMS_CALLERS.includes(caller)) return", 'if (false) return'],
+  ['streams (D111): the tenant id is not checked', ST, "if (typeof tenant !== 'string' || !TENANT_ID.test(tenant)) return", "if (typeof tenant !== 'string') return"],
+  ['streams (D111): a map edge would not route with is used', ST, 'pool === null ? defaultMap(env) : mapOf(pool)', 'pool === null ? defaultMap(env) : (pool as PoolMap)'],
+  ['streams (D111): no limit on the slots', ST, 'if (tenantSlots(map, tenant).length > TENANT_STREAMS_MAX_SLOTS) return', 'if (false) return'],
   ['tenant taken from a header', 'src/index.ts',
     "const { tenant } = await authenticate(req, env.CONFIG, 'write')\n\n  const contentType",
     "const tenant = req.headers.get('X-Scope-OrgID') ?? (await authenticate(req, env.CONFIG, 'write')).tenant\n\n  const contentType"],
@@ -155,6 +171,8 @@ const mutants = [
   ['otel: log record without a timestamp stored at 0', 'src/logs.ts', '    if (x.ts === null) return this.reject(LogReject.noTime)', '    if (x.ts === null) x.ts = [0, 0]'],
   ['otel: spans appended to the metrics pool', 'src/route.ts', '  const derived = signalPool(map, signal)\n', '  const derived: PoolMap | null = map\n'],
   ['otel: routes served without INGEST_SIGNALS', 'src/index.ts', 'if (signal !== null && signalEnabled(env, signal)) {', 'if (signal !== null) {'],
+  ['D61: a registration under way is called an overload', 'src/route.ts', "...(busy ? {} : { registering: true as const })", '', 'test/overload.test.ts'],
+  ['D61: an overload beside a registration is called a registration', 'src/route.ts', "    if (scope !== 'registering') busy = true\n", '', 'test/overload.test.ts'],
   ['D61: a stream being registered answered 429', 'src/route.ts', "if (scope === 'overload' || scope === 'registering') overloadMs", "if (scope === 'overload') overloadMs"],
   ['D61: a stream being registered noted as an overloaded shard', 'src/route.ts', "if (last.status === 'backpressure' && (last as { scope: string }).scope === 'overload') noteOverload", "if (last.status === 'backpressure' && ['overload', 'registering'].includes((last as { scope: string }).scope)) noteOverload"],
   // decode limits (review M-3; contracts/BATCH.md "Decode limits"): counted before building, refused at the limit
@@ -216,7 +234,8 @@ const mutants = [
   ['review (D77): R2 the probe ignores a changed pool or epoch', 'src/early.ts', '  if (map.pool !== e.plan.pool || map.epoch !== e.plan.epoch) {', '  if (false) {'],
   ['review (D77): R3 the body key without path, content type and encoding', 'src/early.ts', "return `${sk}\\u0000${parts.join('\\u0000')}\\u0000${hex}`", 'return `${sk}\\u0000${hex}`'],
   ['review (D77): R4 a duplicate counts as stored', 'src/route.ts', 'if (!last.duplicate) stored.any = true', 'stored.any = true'],
-  ['review (D77): R5 series rounds exhausted: 429 even after a stored part', 'src/route.ts', 'if (round >= 3) return stored.any ?', 'if (round >= 3) return false ?'],
+  ['review (D77): R5 series rounds exhausted: says that nothing was stored after a stored part', 'src/route.ts', "stored.any ? '' : '; nothing was stored'", "false ? '' : '; nothing was stored'"],
+  ['review (D77): R5 series rounds exhausted: does not say that nothing was stored', 'src/route.ts', "stored.any ? '' : '; nothing was stored'", "true ? '' : '; nothing was stored'"],
   ['review (D77): R6 an accepted body is not forgotten', 'src/early.ts', "} else if (key !== null && outcome.status === 'ok') {\n    forget(key)", '} else if (false) {\n    forget(key)'],
   ['review (D77): R7 every body hashed, no suspect gate', 'src/early.ts', '  if (t === undefined) return null\n  if (t <= Date.now()) {', '  if (false) {'],
   ['review (D77): R8 the probe\'s overload answer ignored', 'src/early.ts', "  if (overload > 0) return { status: 'overloaded'", "  if (false) return { status: 'overloaded'"],
