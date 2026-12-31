@@ -61,7 +61,7 @@ describe('limits', () => {
       const res = await range(q)
       const body = await res.json<{ status: string; errorType: string; error: string; data?: unknown }>()
       expect([name, res.status, body.errorType]).toEqual([name, 422, 'execution'])
-      expect(body.error).toMatch(new RegExp(`^query exceeded limit ${name}: ${at} .*, the limit is ${at - 1}$`))
+      expect(body.error).toMatch(new RegExp(`^query exceeded limit ${name}: ${at} .*, the limit is ${at - 1}${name === 'max_series' ? '\\. Select fewer .* recording rule' : ''}$`))
       expect(body.data).toBeUndefined() // nothing truncated
       // The other tenant has its own limits.
       expect((await api(w.b.key, '/api/v1/query_range', { query: q, start: sec(S), end: sec(END), step: '30' })).status).toBe(200)
@@ -70,12 +70,12 @@ describe('limits', () => {
     const deep = await range('((((up))))')
     expect([deep.status, (await deep.json<{ error: string }>()).error]).toEqual([422, expect.stringMatching(/^query exceeded limit max_depth: /)])
     expect((await range('(up)')).status).toBe(200)
-    // The step cap is bad_data (400), as in Prometheus.
-    await setLimits(w.a.name, { maxSteps: 41 })
-    expect((await range('up')).status).toBe(200)
+    // The step cap is bad_data (400), as in Prometheus: 41 points are 40 steps.
     await setLimits(w.a.name, { maxSteps: 40 })
+    expect((await range('up')).status).toBe(200)
+    await setLimits(w.a.name, { maxSteps: 39 })
     const steps = await range('up')
-    expect([steps.status, await steps.json()]).toEqual([400, { status: 'error', errorType: 'bad_data', error: 'exceeded maximum resolution of 40 points per timeseries. Try decreasing the query resolution (?step=XX)' }])
+    expect([steps.status, await steps.json()]).toEqual([400, { status: 'error', errorType: 'bad_data', error: 'exceeded maximum resolution of 39 points per timeseries. Try decreasing the query resolution (?step=XX)' }])
     // The label endpoints obey their own series limit (they read no samples).
     await setLimits(w.a.name, { maxMetadataSeries: 3 })
     for (const path of ['/api/v1/labels', '/api/v1/label/job/values', '/api/v1/series?match[]=up']) {

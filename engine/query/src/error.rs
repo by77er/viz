@@ -39,6 +39,9 @@ pub enum Limit {
     MaxStepPoints,
     MaxQueryBytes,
     MaxDepth,
+    /// Not a field of [`crate::Limits`]: what the label sets of one part of a split query may take
+    /// ([`crate::split::label_bytes`]). The caller that sizes the parts sets it.
+    MaxLabelBytes,
 }
 
 impl Limit {
@@ -51,6 +54,7 @@ impl Limit {
             Limit::MaxStepPoints => "max_step_points",
             Limit::MaxQueryBytes => "max_query_bytes",
             Limit::MaxDepth => "max_depth",
+            Limit::MaxLabelBytes => "max_label_bytes",
         }
     }
 }
@@ -63,6 +67,13 @@ pub struct QueryError {
     /// Set when a limit was exceeded: which one, the limit, and the number reached.
     pub limit: Option<(Limit, u64, u64)>,
 }
+
+/// What a query over too many series can do (the query service says the same where it adds up its
+/// leaves, `query/src/coordinator.ts`).
+pub(crate) const FEWER_SERIES: &str = ". Select fewer with another label matcher or a shorter time range, or record the aggregation with a recording rule";
+
+/// What a query over too many bytes of labels can do.
+const FEWER_LABELS: &str = ". Select fewer series with another label matcher, aggregate fewer of them in one query, or send fewer or shorter labels";
 
 impl QueryError {
     pub fn bad_data(m: impl Into<String>) -> QueryError {
@@ -88,6 +99,20 @@ impl QueryError {
         }
     }
 
+    /// `max_series` passed by the series a query loads: names what makes it load fewer.
+    pub(crate) fn too_many_series(max: u64, reached: u64) -> QueryError {
+        let mut e = QueryError::limit(Limit::MaxSeries, max, reached, "series loaded");
+        e.message.push_str(FEWER_SERIES);
+        e
+    }
+
+    /// The label sets of one part of a split query are more than it may hold.
+    pub(crate) fn too_many_labels(max: u64, reached: u64) -> QueryError {
+        let mut e = QueryError::limit(Limit::MaxLabelBytes, max, reached, "bytes of labels in one part of the query");
+        e.message.push_str(FEWER_LABELS);
+        e
+    }
+
     /// The body of a Prometheus API error response:
     /// `{"status":"error","errorType":"…","error":"…"}`.
     pub fn to_json(&self) -> String {
@@ -101,7 +126,7 @@ impl QueryError {
 
     pub(crate) fn from_promql(e: viz_promql::Error) -> QueryError {
         match e {
-            viz_promql::Error::Parse(m) => QueryError::bad_data(format!("parse error: {m}")),
+            viz_promql::Error::Parse(m) => QueryError::bad_data(m),
             viz_promql::Error::Unsupported(m) => QueryError::unsupported(m),
             viz_promql::Error::Eval(m) => QueryError::execution(m),
             // A source failure that did not come through `StorageSource` (which records

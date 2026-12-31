@@ -168,7 +168,7 @@ describe('validate_query', () => {
     expect(mine.some((c) => c.path === '/api/v1/query' || c.path === '/api/v1/query_range')).toBe(false)
     expect(r.structured.estimate.plan).toMatchObject({ execution: 'single', filesToRead: 0, bytesToRead: 0, seriesEstimate: expect.any(Number), refused: null })
     expect(r.structured.estimate.plan.seriesEstimate).toBeGreaterThan(0)
-    expect(r.text).toMatch(/Plan \(the query service's own, from one ledger read; rows still in the shards are not counted\): single execution; 0 file\(s\) to read of 0 listed \(0 skipped\), 0 bytes, up to 0 samples to decode, about \d+ series; within the limits\./)
+    expect(r.text).toMatch(/Plan \(the query service's own, from one ledger read and the series files; rows still in the shards are not counted\): single execution; 0 file\(s\) to read of 0 listed \(0 skipped\), 0 bytes, up to 0 samples to decode, about \d+ series; within the limits\./)
   })
 
   it('a refusal the plan foresees is a warning; a query service without the endpoint leaves the series estimate, with a note', async () => {
@@ -181,6 +181,16 @@ describe('validate_query', () => {
       expect(r.structured.estimate.plan.refused).toBe('execution')
     } finally {
       delete h.prom.options.planRefusals
+    }
+    h.prom.options.planWarnings = { http_server_requests_total: ['the query loads between 10 and 3,000,000 samples; the limit max_samples is 2,000,000'] }
+    try {
+      const r = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])' })
+      ok(r)
+      expect(r.structured.valid).toBe(true)
+      expect(r.structured.data.items.filter((x: any) => x.code === 'may-pass-limit').map((x: any) => [x.severity, /max_samples is 2,000,000/.test(x.message)])).toEqual([['warning', true]])
+      expect(r.structured.data.items.some((x: any) => x.code === 'would-be-refused')).toBe(false)
+    } finally {
+      delete h.prom.options.planWarnings
     }
     h.prom.options.noPlan = true
     try {

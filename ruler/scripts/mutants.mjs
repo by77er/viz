@@ -1488,12 +1488,12 @@ export const MUTANTS = [
   // ───────────── where a webhook may point (README part 17, D112) ─────────────
   {
     name: 'addresses: a saved config is not held to the rule',
-    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.fix)', 'void path'),
+    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)', 'void path'),
     tests: ['test/destinations.test.ts'],
   },
   {
     name: 'addresses: a stored config is held to the rule when it is loaded (one old address takes every notification with it)',
-    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.fix)', 'if (problem) c.err(path, problem.message, problem.fix)'),
+    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)', 'if (problem) c.err(path, problem.message, problem.fix)'),
     tests: ['test/destinations.test.ts'],
   },
   {

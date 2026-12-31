@@ -68,6 +68,9 @@ fn max_series() {
     assert!(run(r#"m{i=~"0|1|2"}"#, Limits { max_series: 3, ..Limits::default() }).is_ok());
     assert!(run("count(m) + count(m)", Limits { max_series: 8, ..Limits::default() }).is_ok());
     assert_limit(run("count(m) + count(m)", Limits { max_series: 7, ..Limits::default() }), Limit::MaxSeries, 7, 8);
+    // It says what loads fewer.
+    let e = run("m", Limits { max_series: 3, ..Limits::default() }).unwrap_err();
+    assert_eq!(e.message, "query exceeded limit max_series: 4 series loaded, the limit is 3. Select fewer with another label matcher or a shorter time range, or record the aggregation with a recording rule");
 }
 
 #[test]
