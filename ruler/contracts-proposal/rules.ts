@@ -954,8 +954,8 @@ export interface NotifierConfigInput {
      * Tries after which a notification that no try delivered counts as failed: the monitor's history
      * then says so, with the reason, and it is still tried. 1 to 50. A 4xx other than 408 and 429
      * counts as failed at once, and so does a 3xx: as the message may have arrived there, it is sent
-     * again no sooner than `repeat_interval` later (one that only tells of ends, four hours later), or
-     * when the settings change. Default 8.
+     * again no sooner than `repeat_interval` later (one that tells of an end, four hours later at most),
+     * or when the settings change. Default 8.
      */
     max_attempts?: number
     /** Wait after the first try that failed, at least "1s"; doubles with each up to a minute, with seeded jitter. Default "1s". */
