@@ -178,7 +178,7 @@ A client asks for `read dashboards:read monitors:read` unless it asks for more. 
 
 {{block:oauth-scopes}}
 
-`tools/list` lists only the tools the credential can call. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key the same call is a tool error, `missing-scope`.
+With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key the same call is a tool error, `missing-scope`.
 
 ## API keys {#api-keys}
 
@@ -206,7 +206,7 @@ A tool that refuses returns a tool result with `isError: true` and an error with
 
 ## The JSON mirror {#rest-mirror}
 
-The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with the same credentials and the same results. One implementation answers both: every route calls the dispatcher the MCP surface calls.
+The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with an API key and the same results; an OAuth access token is for `/mcp` alone and is refused there (401 `wrong-audience`). One implementation answers both: every route calls the dispatcher the MCP surface calls.
 
 {{block:agent-routes}}
 
