@@ -1331,6 +1331,12 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   afterwards: suspended while it is disabled, ended once it is deleted. The answer carries the
   redirect with the code, `state` and `iss`, which the person opens. The server never redirects
   by itself.
+- **A wider dashboards scope includes the narrower ones, and the person is told** (2026-12-24). `OAUTH_SCOPE_INCLUDES` in
+  `contracts/oauth.ts` says what control's routes and the agent surface decide: the page names it beside the scope, the answer warns of what
+  is included without having been granted by name, and `withheld` holds only what the application cannot do. *Alternatives:* scopes that
+  stand each for itself (a key with `dashboards:write` could then not read what it changes, and every key in use would lose
+  something); refusing an approval that leaves a narrower one out (an error for what can be said in a sentence). *Would change if* a scope
+  is added that can be used without the one below it.
 - **A grant is backed by an agent key.** Approval creates an ordinary key `oauth:<grantId>`
   (kind `agent`, the grant's scopes, expiring with the grant). The resource calls the query
   service, the control plane and the ruler with that key, never with the client's token. The

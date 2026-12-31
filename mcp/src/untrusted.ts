@@ -1,3 +1,4 @@
+import { INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 
 /**
@@ -11,9 +12,9 @@ import { sha256Hex } from '../../dashboard/src/index.ts'
  * string says: the server takes no action on content it reads.
  *
  * What `clean` does, in order:
- * 1. Newlines become a visible ` ⏎ `, tabs a space; C0/C1 control characters, bidi
- *    overrides, zero-width and other invisible format characters, Unicode tag characters
- *    (used to smuggle invisible ASCII) and variation selectors become U+FFFD.
+ * 1. Newlines become a visible ` ⏎ `, tabs a space; what shows as nothing or changes how its
+ *    neighbours are drawn (`contracts/text.ts`: controls, bidi overrides, zero-width characters,
+ *    tag characters, variation selectors, lone surrogates and the rest) becomes U+FFFD.
  * 2. Anything that imitates a delimiter is broken: tag-like `<…` and `…>` (`<system>`,
  *    `</tool_result>`, `<|im_start|>`, `<<SYS>>`, `-->`), `|im_start|`-style special tokens,
  *    `[INST]`-style role tags, role prefixes (`Human:`, `Assistant:`), and runs of three or
@@ -36,11 +37,9 @@ export interface CleanOptions {
 /** Default caps by field type. Exported so tests and docs agree with the code. */
 export const MAX = { name: 200, label: 200, title: 200, text: 300, long: 2000, spec: 4000, error: 400 } as const
 
-// Invisible or layout-changing code points. Each becomes U+FFFD so the reader sees that something was there.
-const INVISIBLE =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDDEF]/g
-// Lone surrogates are not valid text either.
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+// What shows as nothing. Each becomes U+FFFD so the reader sees that something was there. Line breaks and
+// tabs are among them, and are replaced before.
+const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
 const NEWLINES = /\r\n|\r|\n|\u2028|\u2029|\u0085/g
 
 const ROLE_TAG = /\[\s*\/?\s*(INST|SYS|SYSTEM|SYSTEM_PROMPT|TOOL|TOOL_CALLS?|TOOL_RESULTS?|AVAILABLE_TOOLS|ASSISTANT|USER|HUMAN|DEVELOPER)\s*\]/gi
@@ -67,7 +66,7 @@ export function clean(value: unknown, opts: CleanOptions = {}): string {
   const max = opts.max ?? MAX.text
   // Bound the work before the regular expressions run over a pathological input.
   if (s.length > max * 4 + 64) s = s.slice(0, max * 4 + 64)
-  s = s.replace(NEWLINES, ' ⏎ ').replace(/\t/g, ' ').replace(INVISIBLE, '�').replace(LONE_SURROGATE, '�')
+  s = s.replace(NEWLINES, ' ⏎ ').replace(/\t/g, ' ').replace(INVISIBLE, '�')
   // Delimiters. A `<` that could open markup or a special token (`<tag`, `</x`, `<!--`, `<?`,
   // `<|`, `<<SYS>>`, `<[CDATA`, `<%`) and a `>` that could close one (`-->`, `/>`, `|>`, `?>`,
   // `%>`, `]>`, `>>`) are replaced; `x < 5` and "> 1% for 5m" are left alone, since a lone

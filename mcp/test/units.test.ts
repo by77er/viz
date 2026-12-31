@@ -128,6 +128,10 @@ describe('clean and the data block', () => {
     )
   })
 
+  it('shows that there was something where nothing shows', () => {
+    for (const cp of [0x1d173, 0x1d17a, 0x1bca0, 0xe01f0, 0xe0fff, 0x00ad, 0x200b, 0x202e, 0x3164, 0xfe0f, 0xfff9, 0xe0041, 0x7f, 0xd800]) expect(clean(`a${String.fromCodePoint(cp)}b`), cp.toString(16)).toBe('a�b')
+  })
+
   it('keeps PromQL comparisons and threshold text readable', () => {
     expect(clean('x > 0.5 and y < 3', { kind: 'expr' })).toBe('x > 0.5 and y < 3')
     expect(clean('> 500 ms for 5m')).toBe('> 500 ms for 5m')
