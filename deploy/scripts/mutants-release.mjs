@@ -127,6 +127,10 @@ const MUTANTS = [
   ['ids: a Rate Limiting binding whose id cannot be read is skipped', 'resources.mjs', "    else unread.push({ name: b.name ?? '(no name)', raw: JSON.stringify(id),", "    else if (false) unread.push({ name: b.name ?? '(no name)', raw: JSON.stringify(id),"],
   ['ids: the deployment\'s own bound ids are not kept (re-allocated)', 'resources.mjs', '    const bound = inUse.byScript.get(w.worker)?.[w.name]', '    const bound = undefined'],
   ['ids: destroy --stage does not free the stage\'s ids', 'resources.mjs', '  if (keys.length) recordRateLimits(keys, {})\n', ''],
+  // How far the deletion of a stage's objects is (CI-14)
+  ['destroy: how many objects are left is never said', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', '    continue\n'],
+  ['destroy: every object is a line in the log', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', ''],
+  ['destroy: the time left is that of all objects', 'resources.mjs', '* left / 60_000)', '* keys.length / 60_000)'],
   // D75: hostnames (configure.mjs, lib/domains.mjs, release.mjs, smoke.mjs)
   ['D75: vis detached (the production gateway holds only the domain)', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).slice(0, 1).map('],
   ['D75: vis listed before viz', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).reverse().map('],
