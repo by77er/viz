@@ -707,7 +707,7 @@ with a deadline and partial results; the budget hook.
 ## Verification
 
 2026-12-24, what tools say of tenant text and how a request is bounded (D135): `npx vitest run --maxWorkers=2` with a fresh
-`--fsModuleCachePath`: 264 of 264 in 13 files; `tsc` clean. 14 tests are new (13 of them and four older ones, over the
+`--fsModuleCachePath`: 265 of 265 in 13 files, with `main` as of #41; `tsc` clean. 14 tests are new (13 of them and four older ones, over the
 longer corpus or with a new line, fail on the source before; "leaves a word alone" holds on both). The new entries of the corpus are a word right
 after a line break or an escape, addresses of programs, other ways to write a role, special tokens with the fullwidth bar, and
 characters that show as nothing. **Mutants** 8, 11, 12 and 13, whose code changed, and 44 to 51 (new), on a copy outside git
@@ -776,7 +776,7 @@ the list of its own that `src/untrusted.ts` had, put back, by `units.test.ts` an
 
 ```
 npm install
-npm test               # 264 tests in 13 files, in workerd (npx vitest run --maxWorkers=2)
+npm test               # 265 tests in 13 files, in workerd (npx vitest run --maxWorkers=2)
 npx tsc --noEmit       # clean
 npm run mutants        # 51 mutants, in a copy outside git only (it refuses a work tree: AGENTS.md); vitest with at most 2 workers
 npm run conformance    # the official conformance suite against wrangler dev on 127.0.0.1:8921
