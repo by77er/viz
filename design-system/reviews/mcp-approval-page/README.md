@@ -10,16 +10,19 @@ it does not judge the page. The decision and its threat model are D107 in `../..
 
 ## The images
 
-`compare/` holds the 11 requests that the text page answered too, before and after side by side. `states/` holds the page's other 28 states, and what a browser
-without JavaScript is shown (`no-script`). Every one is there four ways, `<state>-<theme>-<width>.png`: light and dark, 1440 px and 400 px (44 and 116 images). The
+`compare/` holds the 11 requests that the text page answered too, before and after side by side. `states/` holds the page's other 35 states, and what a browser
+without JavaScript is shown: `no-script`, and `no-script-text` one link further. Every one is there four ways, `<state>-<theme>-<width>.png`: light and dark, 1440 px and 400 px (44 and 148 images). The
 comparisons at 400 px have two image pixels for a CSS pixel, all others one.
 
 To begin with:
 
 - what most people see: `compare/request-light-1440.png`, `compare/request-light-400.png`, then `states/signed-in-light-400.png` and `states/approved-light-400.png`;
 - what should make a person stop: `compare/other-host-dark-400.png`, `compare/stale-light-400.png`, `compare/hostile-light-400.png`;
+- what is asked for goes further than reading: `states/apply-light-1440.png`, `states/linked-light-400.png`, `states/wider-only-dark-400.png`;
 - the application was connected before: `states/earlier-light-1440.png`, `states/earlier-several-dark-400.png`;
-- what the page cannot approve: `compare/unknown-app-light-400.png`, `compare/not-offered-light-1440.png`, `states/expired-light-400.png`;
+- what cannot be approved now: `states/limit-light-1440.png`, `states/limit-earlier-light-400.png`, `states/limit-hour-dark-400.png`;
+- what the page cannot approve at all: `compare/unknown-app-light-400.png`, `compare/not-offered-light-1440.png`, `states/expired-light-400.png`;
+- no: `states/declined-light-400.png` for a program on this device, `states/declined-site-light-1440.png` for a website;
 - the key: `states/key-refused-light-400.png`, `states/key-agent-dark-400.png`, `states/fewer-light-1440.png`.
 
 One set of numbers and times is used everywhere: the clock is 2026-12-24 22:50 UTC, the tenant `acme-prod`, the person Dana, the application
@@ -29,11 +32,12 @@ Claude Code, and the names of the applications in the other states are the appli
 
 The first three things the eye should reach:
 
-1. **The rule**: approve only a connection you started yourself.
-2. **Who asks**, and where its description is published.
-3. **Where the answer goes**, and what the application could do.
+1. **What this is**: an application asks to use your viz, and, once you are signed in, which tenant.
+2. **The rule**, with who gets access: approve only if you started this yourself, just now.
+3. **Who asks and where the access goes.**
 
-Then the key, the tenant it belongs to, and the two buttons. Signed in or not, the page reads in the same order as it is laid out and as Tab moves.
+Then what you allow, your key, and the two buttons, one beside the other. Signed in or not, the page reads in the same order as it is laid out and as Tab moves.
+Signed in, both buttons are on the first screen of a 1440 x 900 window and of a 400 x 800 phone (`e2e/connect.cjs` holds it, for a request of four things).
 
 ## Presence test
 
@@ -42,46 +46,48 @@ said in another way, or by doing it, says so.
 
 | Element | The question it answers | On the text page |
 |---|---|---|
-| Title, "Request to connect to viz" | What is this page? | "viz: an application asks to act on your tenant" |
-| "Approve only a connection you started yourself, …" | Should I be here at all? | The same two sentences, in the same place |
-| Application, with "viz has not checked it" | Who says it is asking? | The same |
-| Published on: host, address, what that shows | What does viz know about who that is? | The same. Not there for an application that registered itself: viz knows nothing about it |
+| Title, "An application asks to use your viz"; signed in, "… to use acme-prod" | What is this page, and whose telemetry is it about? | "An application asks to use your viz". The tenant was not said: it was whatever the key belonged to |
+| The bar: viz, and the tenant once it is known | Which site am I on? No links: this page asks one question | Not there |
+| "Approve only if you started this yourself, just now: anyone can send you a link to this page." | Should I be here at all? | The same sentence, in the same place |
+| "Approving gives access to a program on this device", or "to whoever runs claude.ai: go on only if you know it" | Who gets it? | The same |
+| Application, in quotation marks, with "That is what it calls itself. viz has not checked it" (or "viz does not know who made it: …") | Who says it is asking? | The same. A long name is cut at 40 signs; "Show the whole name" shows the rest |
+| Described at: the address, and "Whoever can put files on that site could have written it" | What does viz know about who that is? | The same. Not there for an application that registered itself: viz knows nothing about it |
 | "This is the copy it read 3 h 39 min earlier", with a mark | Is that still true? Only when viz could not read the address again | The same |
-| Returns to: host, address | Where does my answer go? | The same |
-| "That is a program on this device, not claude.ai. Any program listening on that port …" | Who gets the approval code there? | The same; "on the computer that opens the link" is this one now |
+| Access goes to: the address | Where exactly? | The same |
+| "If the application runs on another computer: what to do" | Why does my browser show an error afterwards? Only for a program on a device | A sentence about any program on that port of that computer |
 | "That is not claude.ai, which published the description", with a mark | Is that who I think it is? Only when the two differ | The same |
-| "Whoever runs that site receives the approval code" | Who gets the approval code there? For every website | New on the page, and added to the text |
-| Allow it to: each scope in words, with its name | What could it do? | "Asks for". Each can be unticked: the text's `"scopes": [...]` |
+| Allow it to: each scope in words, reading first and what acts by itself last | What could it do? | "Asks for", with the scopes' ids, which only a program needs. Each can be unticked: the text's `"scopes": [...]` |
+| Under "Change dashboards by itself, without asking": "Your colleagues see each change at once; each can be undone. acme-prod does not let applications do this now" | What does that mean here? Only when it is asked for | Not said |
 | "Your key does not hold this", at a scope | Why can I not allow this? Only when it is so | "It never gets a scope the approving key does not hold" |
-| "It works only at …/mcp, for up to 90 days. An admin can end it sooner" | Where, how long, and can it be undone? | "Resource" and "If approved" |
-| "The application acts on the tenant your key belongs to, and never gets more than your key holds" | Why does the page want a key? | The same fact, in the sentence about who approves |
+| "For up to 90 days. You can end it sooner." | How long, and can it be undone? | "If approved" |
 | API key, its help, Show the key, Sign in | How do I say who I am, and is it safe here? | The `curl` command, with `$VIZ_ADMIN_KEY` |
-| Tenant, Key | Whose telemetry is this about? | Not said: it was whatever the key belonged to |
+| "Signed in as Dana (viz_…)"; the key's public part not on a phone | As whom do I say yes? | Not said |
 | Use another key | What if that is the wrong tenant? | A different `$VIZ_ADMIN_KEY` |
-| "End your earlier connection with this application, approved 20 Dec 14:02", a box that is not ticked, with when it was last active | Does the one I approved before go on? Only when there is one | Not said: it went on for up to 90 days |
+| "Also end the connection you approved on 20 Dec 14:02 (last used 3 h ago)", a box that is not ticked | Does the one I approved before go on? Only when there is one | Not said: it went on for up to 90 days |
+| "Nothing can be approved now: acme-prod has 50 connections of applications, …", with Check again | Why can I not press Approve, and what ends that? Only at a limit | The answer to the `curl` command |
 | Approve | Yes | The `curl` command, then opening the answer's `redirect` by hand |
-| Decline | No, and tell the application | Not possible: "To refuse, close this page" |
-| "Decline tells the application. If you did not start this, close the page instead: nothing has been stored, …"; after an approval that got no answer, what becomes of it if it did go through | Which of the two do I want, and what has happened so far? | "To refuse, close this page. Nothing has been stored." |
+| Decline | No | Not possible: "To refuse, close this page" |
+| "Decline, or close this page: nothing is allowed."; after an approval that got no answer, what becomes of it if it did go through | What if I do nothing? | "To refuse, close this page. Nothing has been stored." |
 
 The line about an earlier connection stands beside the key, whose approval that was, and only once the key is known. It is not among the facts about who
 asks: that the person approved this application before says nothing about who opened this page now.
 
-Not on the page, and why: **how long an access token lasts** (60 minutes, and the application renews it by itself: the person has nothing to do with it; the text form says
-it), the **request handle** (the page sends it itself; the text form keeps it for whoever approves from a terminal), the **dry run**
+Not on the page, and why: **the ids of the scopes** and **the address of the MCP server** (for programs; the text form has them), **how long an access token lasts** (60 minutes, and the
+application renews it by itself), the **request handle** (the page sends it itself; the text form keeps it for whoever approves from a terminal), the **dry run**
 (signing in is one: the page shows what the key could grant before it is granted), and **"approve within 60 minutes"** (the page counts, and says so when the time has
 passed; a deadline an hour away would be read by everyone and concern almost nobody). "Open the link within 10 minutes" is done by the page; it is said once, beside the link that is
 there in case the browser did not follow it.
 
-**A request that cannot be approved** ends the page with one mark: what is wrong, control's sentence, what to do, and at most one button (try again, or return to the application and tell it).
-Three of control's sentences name parameters (`redirect_uri`, `invalid_scope`): they are for whoever wrote the application, so a sentence that says what it means for the person comes before them.
+**What ends the page** is its title, with one mark that says how bad it is: a square for what must not be gone on with, a diamond for what a minute or a press mends, a hollow square for
+what is done. Then what it means for the person and what to do, at most one button, and last, for whoever makes the application, control's own sentence with its parameters.
+"Try again" after too many requests waits as long as control asks, and counts down.
 
-**The words.** The page speaks to one person, so it says "your key" and "viz", and "your viz administrator" for whoever can do more. Where the shortest wording would have been untrue, the longer
-one stays: a suggested dashboard is "for a person to apply" and not certain to be applied, and a press that came too early came "just as this page came up", which is also when its
-window comes to the front.
+**Declining** a request of a program on this device tells it at once. A website is told only by a press of its own, "Tell claude.ai": telling it opens it, and somebody
+who has just said no may not want to go there.
 
 ## States
 
-The page has 39 drawn states (`app/e2e/connect-states.cjs`, where the answers behind each are written).
+The page has 46 drawn states (`app/e2e/connect-states.cjs`, where the answers behind each are written).
 
 | State | What it shows | Images |
 |---|---|---|
@@ -101,16 +107,23 @@ The page has 39 drawn states (`app/e2e/connect-states.cjs`, where the answers be
 | `hover` | The pointer over Approve | `states/` |
 | `pressed` | Approve held down | `states/` |
 | `fewer` | The key holds less than is asked for | `states/` |
+| `apply` | It asks to change dashboards without a person: not ticked beforehand | `states/` |
+| `apply-allowed` | The same, in a tenant that allows it | `states/` |
+| `linked` | Reading dashboards was unticked: suggesting changes went with it | `states/` |
+| `wider-only` | It asks only for the wider permission: what that includes is listed | `states/` |
 | `earlier` | The application was connected before | `states/` |
 | `earlier-several` | Connected before several times, and all of it is to end | `states/` |
 | `nothing-chosen` | Nothing left ticked | `states/` |
 | `unread` | A press before who is asking has been on screen | `states/` |
 | `not-counted` | A press that came as the page came up | `states/` |
 | `approving` | The approval is on its way: Approve is busy | `states/` |
-| `limit` | The tenant has no room for another grant | `states/` |
+| `limit` | The tenant has no room for another connection | `states/` |
+| `limit-earlier` | No room, and the application has an earlier connection that could make some | `states/` |
+| `limit-hour` | The tenant approved as many connections in the last hour as it may | `states/` |
 | `lost` | No answer to the approval | `states/` |
 | `approved` | Approved, on the way back | `states/` |
 | `declined` | Declined, on the way back | `states/` |
+| `declined-site` | Declined, and the answer would go to a website: it is told only by a press | `states/` |
 | `already` | Approved before | `states/` |
 | `expired` | The page is older than an approval may be | `states/` |
 | `unknown-app` | An application viz does not know | `compare/` |
@@ -125,22 +138,25 @@ The page has 39 drawn states (`app/e2e/connect-states.cjs`, where the answers be
 | `reading` | Loading the request takes long | `states/` |
 | `tab-key` | This tab is signed in to viz: its key is being checked | `states/` |
 | `no-script` | A browser without JavaScript, at `/oauth/authorize`: control's own page, which links to the text | `states/` |
+| `no-script-text` | The text, as that browser gets it | `states/` |
 
 ## Tokens and components
 
-No new token, and no new component in the system. The page uses `vz-page`, `vz-kv`, `vz-field`, `vz-check`, `vz-button`, `vz-help`, `vz-mark`, `vz-notice`,
-`vz-empty`, `vz-progress`, `vz-num` and `vz-qty`. What they leave to it is `app/src/connect/connect.css`, all of it tokens:
+No new token, and no new component in the system. The page uses `vz-page`, `vz-page-title`, `vz-page-sub`, `vz-nav`, `vz-section`, `vz-kv`, `vz-field`, `vz-check`, `vz-button`, `vz-help`, `vz-mark`, `vz-notice`,
+`vz-link`, `vz-progress`, `vz-num` and `vz-qty`. What they leave to it is `app/src/connect/connect.css`, all of it tokens:
 
 - one column no wider than `measure`: the page is read and answered, not scanned;
 - below 640 px a fact's name stands over its value (`vz-kv` keeps two columns at every width): a host and an address have to be read whole, so they get the
   width of the phone;
 - a host that fits a line is never broken, so no line ends in "claude." with "ai could have written it" under it; a longer one is broken after a dot and never at a hyphen inside a
-  part, where a browser would break it and `login.acme-corp.example` would read as another host. The host inside an address keeps the same rule;
+  part, where a browser would break it and `login.acme-corp.example` would read as another host. Its end (`acme-corp.example`) stays together. The host inside an address keeps the same rule;
 - no ligatures in hosts and addresses: the mono face draws `://` as one sign with a gap, and an address is read letter by letter;
 - the scopes are one column, each box on the first line of its words, the rows as tall whether the words take one line or two;
-- a value still awaited keeps its line (`data-waiting`), so nothing under it moves when it comes. One thing cannot be known before the key's answer: in a tab that was signed in already, the
+- the line about the key keeps its height while the key is checked, so nothing under it moves when the answer comes. One thing cannot be known before the key's answer: in a tab that was signed in already, the
   offer to end an earlier connection pushes the two buttons down when it comes (within the budget for layout shift; `e2e/connect.cjs` holds it);
-- a title of two lines keeps its mark on the first.
+- the sentence about who gets access and the one about the unchecked name stand in the full ink: they decide;
+- Approve and Decline are `space-4` apart, more than two controls that belong together: a slip here is not undone by the next press;
+- an outcome's mark is as high as `space-3`, beside its title.
 
 `vz-qty` is used for every number, identifier and address in a sentence, `vz-num` for a value that stands alone. A host in a sentence may take a second line, which a
 quantity may not.
@@ -150,40 +166,23 @@ this page because they would change other views, which this change neither draws
 
 ## Checks
 
-Measured here on 2026-12-24, on the build the images show:
+Measured here on 2026-12-31, on the build the images show:
 
-- `node design-system/tools/check.mjs app/src/connect app/src/main.tsx`: 776 of 776, no literal value.
-- `app/e2e/connect.cjs`: 683 of 683. Each of the 39 states in both themes at 1440 px with a mouse and 400 px with touch, and once at 720 px (what a 1440 px window holds at 200 % zoom) and
+- `node design-system/tools/check.mjs app/src/connect`: 776 of 776, no literal value.
+- `app/e2e/connect.cjs`: 826 of 826. Each of the 46 states in both themes at 1440 px with a mouse and 400 px with touch, and once at 720 px (what a 1440 px window holds at 200 % zoom) and
   at 320 px: no sideways scroll, every control within reach and large enough for a finger, at most one blue button, one `h1`, only colours of the tokens, the gutter and the gaps between regions as on every page, and
-  no serious or critical finding of axe. Then what the page does: the order of reading and of Tab, where the focus is and is not, what is sent and where, what is not counted as a press, what stays
-  of a key, what each refusal says, that a host is never broken at a hyphen, that an address is copied in one piece.
+  no serious or critical finding of axe. Then what the page does: the order of reading and of Tab, that both answers are on the first screen, where the focus is and is not, what is sent and where, what is not
+  counted as a press, what stays of a key, the sentences a person decides by, what each refusal says, that a host is never broken at a hyphen, that an address is copied in one piece.
 - `app/e2e/connect-flow.cjs`: 52 of 52. The whole way with the official MCP client against the real control plane, gateway and MCP server of this repository, on this machine: from the application's first
-  request to a tool call with the token, a decline, an approval of fewer scopes, a second sign-in that ends the first, a request from another site, and that each drawn answer has the shape of a real one.
-- The app's other suites, on the same build: errors 14 of 14, dashboards 129 of 129, monitors 88 of 88, keys 135 of 135, the built app under its headers 31 of 31, spacing (97 states). `app.cjs` 158 of 159: it
-  expects Help without its "Documentation" section, which `main` has had since D98; it is nothing of this change.
+  request to a tool call with the token, refusal of every tool whose permission was unticked, a decline, a second sign-in that ends the first, a request from another site, and that each drawn answer has the
+  shape of a real one.
 - What each safety property's removal breaks is listed in `../../../app/README.md` ("The approval page") and `../../../control/README.md`.
 
 ## Speed
 
-Measured here on 2026-12-24 with `app/e2e/measure-connect.cjs`, alone on the machine: 20 runs each at 1440 px with a mouse and at 400 px with touch, every run a new browser with
-nothing in its cache, the processor slowed 4 times, the network as Fast 4G (165 ms a round trip). 75th percentile, and the worst run in brackets. Every budget of the design system is met.
-
-| What the person waits for | Budget | 1440 px | 400 px |
-|---|---|---|---|
-| Who is asking, once control answered | 100 ms | 50.4 ms (54.8) | 52 ms (61.7) |
-| A box unticked | 100 ms | 31.3 ms (40.4) | 36.8 ms (39.8) |
-| Sign in is busy | 100 ms | 31.3 ms (36.6) | 44 ms (50.3) |
-| The tenant and Approve, once the key was checked | 100 ms | 20.5 ms (39.5) | 18.5 ms (20.3) |
-| Approve is busy | 100 ms | 21.5 ms (26.8) | 37.5 ms (55) |
-| "Approved", once control answered | 100 ms | 24.3 ms (28.4) | 23.5 ms (28.5) |
-| The slowest press of a run, as the browser reports it | 200 ms | 32 ms (40) | 48 ms (56) |
-| Layout shift, first frame to last | 0.05 | 0.0002 (0.0002) | 0.0019 (0.0019) |
-
-Opening it costs more than the text did: who is asking is on screen 1.4 s after the address is opened (1.2 s for the title), where the text took 0.2 s. That is
-four round trips one after another at 165 ms (control's page, the document, its scripts, the facts) and the scripts' work on a processor slowed 4 times; there is no budget for it. The line "Loading the request" comes only
-after 400 ms of waiting.
-
-In a tab that is already signed in, the offer to end an earlier connection comes with the key's answer and moves the two buttons down. `e2e/connect.cjs` holds that shift under the budget too; it is not in this table.
+**Not measured on this version.** The page before it (2026-12-24: the same requests, other words and layout; `app/e2e/measure-connect.cjs`, alone on the machine, 20 runs at each width with the processor slowed 4 times and the
+network as Fast 4G) met every budget of the design system: who is asking 52 ms after control's answer at the 75th percentile (budget 100), a box unticked 37 ms, Approve busy 38 ms, the slowest press 48 ms
+(200), layout shift 0.0019 (0.05). `e2e/connect.cjs` holds what may move while the page waits.
 
 ## How the images were made
 
@@ -204,4 +203,7 @@ node ../design-system/tools/shots.mjs compare <out>/before <out>/after compare "
 
 - No real phone, no Safari or Firefox, no screen reader: touch and the coarse pointer are emulated in Chromium, and names, roles, focus and announcements were
   checked in the accessibility tree and by axe.
-- The page for a browser without JavaScript is unstyled: its policy allows nothing but one script, and it is met by almost nobody.
+- Under forced colours (Windows' high-contrast themes) the system's marks lose their shape, here as everywhere: `.vz-mark` is drawn with a background. It is the system's to
+  change, with every view that has a mark; the words beside each mark say the same.
+- A box that is ticked and cannot be changed is drawn faintly, as everywhere. This page has none; Settings has.
+- Settings still names the scopes in its own words and by their ids.
