@@ -271,12 +271,21 @@ pub fn metrics_json_len(series: &[Series], req: &RangeRequest, st: &Stats) -> u6
 
 fn write_metrics<S: Sink>(series: &[Series], req: &RangeRequest, st: &Stats, out: &mut S) {
     out.push_str("{\"series\":[");
-    for (i, s) in series.iter().enumerate() {
+    // An instant answer holds a series' one number beside its labels, without a time, and no series
+    // that has none (Tempo's HTTP API at v3.1.2, observed; Grafana shows 0 for any other form).
+    let shown = |s: &&Series| !req.instant || s.values.first().is_some_and(|v| !v.is_nan());
+    for (i, s) in series.iter().filter(shown).enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push_str("{\"labels\":");
         key_values(&s.labels, out);
+        if req.instant {
+            out.push_str(",\"value\":");
+            double(s.values[0], out);
+            out.push('}');
+            continue;
+        }
         out.push_str(",\"samples\":[");
         let mut first = true;
         for (k, v) in s.values.iter().enumerate() {
