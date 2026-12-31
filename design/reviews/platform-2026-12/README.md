@@ -8,7 +8,7 @@ looked at, with plain GETs.
 number, or, where no such test can show it, listed in [open.md](open.md). The change that repairs a finding takes the mark or
 the row away and says "Repaired" under the finding; `npm test` in `e2e/` holds the three to each other. Apart from that the reports below
 describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
-repair is out, with the repair's number (STO-F13, OPS-F19, CTL-F16 to F19, MCP-F22 to F26).
+repair is out, with the repair's number (STO-F13, OPS-F19 and F20, CTL-F16 to F19, MCP-F22 to F26, and defects 7 to 9 of the data path's code).
 
 ## In short
 
