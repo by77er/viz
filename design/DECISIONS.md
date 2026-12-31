@@ -7412,11 +7412,12 @@ counter's increments between cells of at most 15 s, each cell's value being the 
 minutes back (`sum_over_time(irate(last_over_time(x[5m])[30s:15s])[1m:15s]) * 15`), shifted so that the
 bucket ends at the evaluation time. A tick reads its own bucket and again those that ended in the last two
 minutes, or as far back as evaluations were skipped or late samples still turn up (at most 60), and
-corrects what it had. `min_coverage` is rounded down to whole buckets. A rule with no events to judge has the
+corrects what it had. After a read the engine refuses as over a limit it reads less, says so, and asks for more
+again after 5, 10, 20 … 60 answers. An alert of `{ good, total }` must also hold for the windows that end one bucket earlier. `min_coverage` is rounded down to whole buckets. A rule with no events to judge has the
 status `no_data` (contract version 6): no series, no value over the shortest alert window, no event over
-the longest, or silence more than twice as long as the series ever paused. Buckets of ten minutes and more, for
+the longest, or silence more than twice as long as the series ever paused, until the next event. Buckets of ten minutes and more, for
 the compliance window, are read with plain `increase`. Every SLO rule is warmed from history once more when this
-release first loads it. The stored rule and the stored state keep their form.
+release first loads it, and tried again for about an hour when that read fails. The stored rule and the stored state keep their form.
 
 **Why.** Buckets are added up, so each event has to be in exactly one of them. `increase` over one interval
 looks only at the samples inside it: with one sample a minute, the default of Prometheus and of the
@@ -7427,10 +7428,21 @@ the true count, 100.0% in 41 and 99.5% in one; `increase` gave nothing in 24 of 
 Prometheus 3.8.0 over the same samples, which agree exactly; `ruler/README.md`, part 21). The live state, the
 state after an eviction, a warm-up from history and a backtest ask the same expression and give the same buckets.
 
-**Cost** (measured here). Samples evaluated a tick: 8 times as many (two more buckets and five minutes of look-back: 32,000
+The good count and the total of one scrape can arrive in different requests, and a tick between them sees a minute of
+failures that were none: at a sample a minute that paged a healthy service at every tick. The newest bucket alone therefore
+fires nothing for `{ good, total }`.
+
+An `{ error_ratio }` is 0 / 0 in a bucket without events, which no counting can change, so it can stay silent where samples are as seldom
+as buckets. Saving one warns and names `{ bad, total }`.
+
+**Cost** (measured here). An alert of `{ good, total }` comes one group interval later (a minute at the default), one of `{ bad, total }` does not. Samples evaluated a tick: 8 times as many (two more buckets and five minutes of look-back: 32,000
 instead of 4,000 for 1,000 series at 15 s), 3.5 ms instead of 2.0; a warm-up scans the same samples and
 takes about three times the engine's time (207 ms instead of 75 for 50 series over three days). Rows: three a tick as before, and a
-fourth when a late sample changes a bucket of the block before, at most twice an hour.
+fourth when a late sample changes a bucket of the block before, at most twice an hour. In a group of 10 s the factor is
+43 instead of 8 (worked out, not measured).
+
+**Not covered.** Samples five minutes apart in a group of one minute (some are a little further apart, and nothing is counted between those); samples
+that always arrive more than two minutes late (`no_data`); a good count more than one interval behind its total.
 
 **Alternatives.** (a) A wider `$window`, divided by its width: every event is counted, but smeared over several buckets, and
 every bucket is wrong (94.4–104.6% in total). (b) The wide window minus what earlier buckets were credited: needs a
@@ -7439,7 +7451,10 @@ exact, but loses what was counted before a restart (93.1–99.7%), selects each 
 and its `or` cannot be split over the engine's leaves. (d) PromQL's `anchored` modifier, made for this: not in viz's parser, and
 experimental in Prometheus. (e) Keep the counters' raw values in the ruler and take the difference there: exact, but
 state per input series instead of per output series, unbounded by `max_series`. (f) Evaluate every SLO two minutes late:
-no corrections needed, but pages two minutes later. (g) Refuse an SLO whose scrape interval is not much shorter than its group's: the ruler cannot
+no corrections needed, but pages two minutes later. (g) Judge `{ good, total }` without its newest bucket at all: the same delay, and an alert would go on for
+a bucket longer too. (h) Judge an `{ error_ratio }` over the buckets that have a value: a window of an hour with three ratios
+in it would page; a choice of its own. (i) Look for the last sample six minutes back: samples five minutes apart would count, a dead source would
+be noticed a minute later, and every tick would read an eighth more. (j) Refuse an SLO whose scrape interval is not much shorter than its group's: the ruler cannot
 know it, and it is most people's.
 
 **Would change if.** The engine gets `anchored` (then the expression becomes that), or a sample's lateness is known to the
