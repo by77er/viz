@@ -5868,6 +5868,12 @@ revocation row that breaks a limit is now set aside too). This entry replaces th
 TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
 reachable through the keys API.
 
+**Since D114 (d)** (2026-12-24) the outbox writes each KV name on its own (`control/src/outbox.ts`), so there
+is no head for a row to block and no drain to bound. What this entry decides still holds: KV's limits are
+checked before the write, only a row that breaks one is set aside, with its audit entry, a key's record
+becoming a delete, and whatever KV throws is retried. "Head", "behind it" and "drain" below describe the
+outbox as it was.
+
 **The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
 `drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
 expiry is its KV record's `expiration`, and the KV binding takes that as a 32-bit count of
@@ -7209,12 +7215,13 @@ gets another reason to keep facts about files that readers do not see; or merges
 of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
 engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
 
-## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
+## D114. The record of a key says when its secret ends, control writes each KV name on its own, and what a request may contain and a tenant keeps has stated limits
 
 **Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
 expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
-`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. Readers know the field from this
-release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. The readers were released first
+(`contracts/COMPATIBILITY.md`, readers before writers). The record's KV expiration only clears it away: a record that ends sooner than 90 s from the write is given an expiration 90 s away, so an
+overlap of 60 s, the shortest that is taken, lasts 60 s. *And a changed record is seen everywhere
 50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
 
 (b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
@@ -7224,26 +7231,75 @@ of at most 100 levels, and its copies add at most 1 MiB of JSON together, counte
 (c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
 blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
 
-**Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+(d) *From storage to KV, each name on its own* (`control/src/outbox.ts`; this replaces the drain in order that
+D88 and D89 describe):
+- One waiting record a KV name. A newer one takes its place, in the transaction of its own change.
+- One write at a time for a name, and a row goes only when KV has taken it or a newer one. So the records of
+  a name land in order, also after an eviction or a crash, when the rows that are left are written again.
+- Names do not wait for each other. One that KV refuses, whatever the reason, is tried again after 1 s, then
+  after 2, 4 and so on up to 60 s, and the others go on.
+- The request writes what it queued: up to five names at a time for the whole object, keys before settings,
+  and among waiting keys the newest and the oldest by turns. It answers `kv: "published"`, or `"pending"`
+  after 3 s. The alarm takes what is left after 5 s, or when a refused name is due.
+- `revocation:<tenant>` is no longer written, since nothing ever read it, and its name is retired.
+
+(e) *What is kept of dashboards and proposals gives way before a change is refused* (`control/src/kept.ts`, caps in `control/src/caps.ts`):
+- Dashboards in use, deleted ones and proposals are counted apart. Deleting a dashboard, or closing a proposal, makes room at once.
+- Past 500 revisions of a dashboard, or 64 MiB in use, old revisions go, those left being spread over the whole history (`grid`). What a dashboard
+  was at the end of each of the last seven days and of the last five weeks (UTC) stays, and so do the current one and what an open proposal is based on; the newest 50 go last.
+- Deleted dashboards stay for 30 days, within 2,000 and 64 MiB; past that, the ones that existed for the shortest time go first, so a later deletion can shorten
+  the time that an earlier one was given.
+- Open proposals are limited for each proposer as well as for the tenant. Closed ones go after 30 days, or sooner past 1,000 or 16 MiB, those closed first going first. The audit log has their outline, not their content.
+
+**Why.** (a) An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
 says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
 
-Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+(b) Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
 
-Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+(c) Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
 
-**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+(d) KV takes about one write a second for a name and refuses more. Changes to one name that come faster have to be joined, and a refusal of one name says nothing about another.
+
+(e) Nobody should have to tidy up before they can work, and the removal of history must not lose what a person may want back: however often a
+dashboard is changed in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
+Simulated with hourly edits and 12 of 60 kept, the largest gap is 10 h, against 49 h for the two orders below; after 40 good versions and a script
+that writes each minute for two days, all 40 are kept, against 3 for oldest first.
+The ends of days and weeks are fixed in time, and the end of a week is one of a day, so what has to stay later has stayed all along. They cost at most
+twelve revisions a dashboard with the current one, and that many only when it changes every day: a tenant that changes all its dashboards daily has room for about 5 MiB of
+current ones (680 of 8 KB) before a change is refused, against 64 MiB when they rarely change.
+
+**Alternatives.** (a) *A longer shortest overlap* (120 s): refuses what callers send today, and the end stays late by the caches. *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
 longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
 reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
 (modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
 document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
 (D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
-what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same.
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same. (d) *One queue in order, with a time for the next try on each row*: finding the
+next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
+own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
+request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody
+has to see to it each time. *What it was 1, 7 and 30 days before each removal*: what it was three days ago is then free to go, and missing
+four days later. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
 
-**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
+the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
+(`tries`, `retry_at`) and three indexes. The release before reads and empties the same rows in the order of
+the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and four indexes. The release before,
+after a rollback, has one limit of 64 MiB for dashboards in use, deleted ones and proposals together: once they pass it, it answers every change to a dashboard, and every new proposal, with 409
+`tenant-storage-full`. It counts deleted dashboards towards the 2,000, and refuses changes to dashboards numbered 500 or higher.
+
+**Not covered.** (d) KV has no conditional write. When an object is lost while a write is on its way, its
+successor waits a second before it writes; a write that needs longer to arrive would land after a newer one.
+(e) The 64 MiB are the tenant's, not shared out: the new dashboards of one key with `dashboards:apply` can take the place of most of the history of the others, all but what has to stay. That is accepted, because
+such a key may change and delete every dashboard anyway, the ends of days and weeks stay, and the audit entry says what went and by whose change; a share for each key would leave room unused
+in a tenant with one busy key. Closed proposals are not shared out either: many closed by one proposer make those of others go sooner. One proposer can hold all 50 open proposals of one dashboard.
+A change in a tenant at its 64 MiB looks at every dashboard when little may go: about 10 rows read for each.
 
 **Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
 case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
-the name they need without a joiner.
+the name they need without a joiner. (d) KV gets a conditional write, or a
+tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
+or the audit log gets a limit of its own.
 
 ## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
 
