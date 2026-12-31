@@ -13,11 +13,13 @@ import {
   OAUTH_LIFETIMES,
   OAUTH_LIMITS,
   OAUTH_SCOPES,
+  OAUTH_SCOPE_INCLUDES,
   type OAuthScope,
   credentialExpiresAt,
   hostAliases,
   oauthResources,
 } from '../../contracts/oauth'
+import { INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { B62, randomId } from './util'
 
@@ -292,7 +294,10 @@ export async function signRegistration(secret: string, reg: ClientRegistration):
   return `vzk1.${payload}.${b64url(mac)}`
 }
 
-/** The registration a client id carries, if its signature holds under `secret`. Age is not checked here. */
+/**
+ * The registration a client id carries, if its signature holds under `secret`. Age is not checked here. Its name is cleaned as it is read:
+ * a client id lives as long as the application keeps it, and an earlier release may have signed it.
+ */
 export async function verifyClientId(secret: string | null, clientId: string): Promise<ClientRegistration | null> {
   if (secret === null || typeof clientId !== 'string') return null
   const m = CLIENT_ID.exec(clientId)
@@ -312,7 +317,7 @@ export async function verifyClientId(secret: string | null, clientId: string): P
   }
   if (r.v !== 1 || typeof r.n !== 'string' || !Number.isSafeInteger(r.iat) || typeof r.name !== 'string') return null
   if (!Array.isArray(r.uris) || r.uris.length === 0 || !r.uris.every((u) => typeof u === 'string' && redirectProblem(u) === null)) return null
-  return { v: 1, n: r.n, iat: r.iat!, name: r.name, uris: r.uris }
+  return { v: 1, n: r.n, iat: r.iat!, name: displayName(r.name), uris: r.uris }
 }
 
 // ---- redirect URIs ----
@@ -376,6 +381,9 @@ export function parseScope(raw: string | undefined | null): { ok: OAuthScope[] }
   return { ok: OAUTH_SCOPES.filter((s) => words.includes(s)) }
 }
 
+/** Whether `held` lets its holder do what `s` does: `s` itself, or a scope that includes it (contracts/oauth.ts, `OAUTH_SCOPE_INCLUDES`). */
+export const covers = (held: readonly OAuthScope[], s: OAuthScope): boolean => held.some((h) => h === s || OAUTH_SCOPE_INCLUDES[h].includes(s))
+
 /** What an approver's key may hand on: its own scopes, plus the dashboards scopes `admin` stands for in control. */
 export function approverScopes(scopes: readonly string[]): Set<string> {
   const out = new Set(scopes)
@@ -434,8 +442,30 @@ export function decodeRequest(handle: unknown): AuthzRequest | null {
   }
 }
 
-/** Untrusted text from a client (its name), made safe to show as one line: control and invisible characters dropped, cut. */
+const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
+/** Marks drawn over or under the letter before them. Tibetan and pointed Hebrew put three on one letter; more are drawn over the lines beside it. */
+const TOO_MANY_MARKS = /([\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]+/gu
+const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+/**
+ * Untrusted text from a client (its name), made safe to show as one line: what shows as nothing becomes a space, white space is
+ * one space, letters are in one form (NFC) with at most three marks each, and it is cut, between letters. The empty braille cell (U+2800)
+ * counts as white space: it draws a blank, though Unicode calls it a sign. A name of which nothing shows is "unnamed
+ * application". Doing it again changes nothing.
+ */
 export function displayName(s: string): string {
-  const one = s.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, ' ').replace(/\s+/g, ' ').trim()
-  return one.length > OAUTH_LIMITS.clientNameLength ? `${one.slice(0, OAUTH_LIMITS.clientNameLength)}…` : one || 'unnamed application'
+  const one = s
+    .replace(INVISIBLE, ' ')
+    .normalize('NFC')
+    .replace(TOO_MANY_MARKS, '$1')
+    .replace(/[\s\u2800]+/g, ' ')
+    // A mark at the start has no letter of the name to stand on: it would be drawn over whatever is before the name.
+    .replace(/^[\s\p{M}]+/u, '')
+    .trimEnd()
+  let taken = 0
+  for (const { segment, index } of LETTERS.segment(one)) {
+    taken += [...segment].length
+    if (taken > OAUTH_LIMITS.clientNameLength) return `${one.slice(0, index).trimEnd()}…`
+  }
+  return one || 'unnamed application'
 }
