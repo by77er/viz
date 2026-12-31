@@ -36,10 +36,10 @@ const T = new Date(vars.FROZEN_AT)
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const hm = T.toISOString().slice(11, 16)
 /** The notice, read in UTC: its instant is held together by no-break spaces, and carries its year once the reader is in another one. */
-const NOTICE = new RegExp(`^A recording of the synthetic demo shop as of ${T.getUTCDate()}\\u00a0${MONTHS[T.getUTCMonth()]}\\u00a0(${T.getUTCFullYear()}\\u00a0)?${hm}\\u00a0UTC\\.$`)
+const NOTICE = new RegExp(`^A made-up shop in a payments outage, recorded ${T.getUTCDate()}\\u00a0${MONTHS[T.getUTCMonth()]}\\u00a0(${T.getUTCFullYear()}\\u00a0)?${hm}\\u00a0UTC\\. Not live, read-only\\.$`)
 
 /** Words no page of a recording may hold: what only a live service can offer, and what only a broken page says. */
-const NEVER = [/\bsign(ed)? (in|out)\b/i, /not evaluated yet/i, /updated just now/i, /\(now\)/, /not acknowledged/i, /nobody yet/i, /\bundefined\b/, /\bNaN\b/, /\[object/, /could not be read/i, /the API (is|was|stayed) busy/i]
+const NEVER = [/\bsign(ed)? (in|out)\b/i, /not evaluated yet/i, /updated just now/i, /\(now\)/, /ruler runs the same query/, /\bundefined\b/, /\bNaN\b/, /\[object/, /could not be read/i, /the API (is|was|stayed) busy/i]
 /** The zone's own analytics script, which the app's policy blocks on the custom domain: one console line a page, and nothing of the demo's. */
 const ZONE_SCRIPT = /static\.cloudflareinsights\.com/
 
@@ -57,7 +57,7 @@ async function room(n) {
 
 const browser = await chromium.launch()
 /** One page as a visitor opens it. `until` waits for it to be whole; the page stays open for more checks until `close`. */
-async function open(path, until, { width = 1440, theme = 'light', queries = 25, before } = {}) {
+async function open(path, until, { width = 1440, theme = 'light', queries = 25, before, route } = {}) {
   await room(queries)
   const phone = width < 600
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, timezoneId: 'UTC', ...(phone ? { hasTouch: true, isMobile: true } : {}) })
@@ -78,6 +78,7 @@ async function open(path, until, { width = 1440, theme = 'light', queries = 25, 
     new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__shift += e.value }).observe({ type: 'layout-shift', buffered: true })
   })
   if (before) await page.addInitScript(before)
+  if (route) await page.route((u) => ENGINE.test(u.pathname), route)
   try {
     await page.goto(base + path, { waitUntil: 'load' })
     await until(page)
@@ -94,6 +95,8 @@ const count = (page, sel) => page.locator(sel).count()
 /** What holds on every page. `refused`: the answers that are meant to be refusals. */
 async function everyPage(name, { page, seen }, { refused = [], shift = 0.05 } = {}) {
   const facts = await page.evaluate(() => ({
+    // A line of the notice is 20 px high: two lines on a phone, whatever year its reader is in.
+    noticeLines: Math.round((document.querySelector('[data-testid=recording-banner] p')?.getBoundingClientRect().height ?? 0) / 20),
     notices: [...document.querySelectorAll('[data-testid=recording-banner]')].map((e) => e.innerText.trim()),
     shift: window.__shift,
     sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -101,6 +104,7 @@ async function everyPage(name, { page, seen }, { refused = [], shift = 0.05 } = 
   }))
   const body = await text(page)
   check(`${name}: says once what it is, and as of when`, facts.notices.length === 1 && NOTICE.test(facts.notices[0]), facts.notices.join(' | '))
+  check(`${name}: and takes one or two lines for it`, facts.noticeLines >= 1 && facts.noticeLines <= 2, `${facts.noticeLines} lines`)
   const words = NEVER.filter((w) => w.test(body)).map((w) => w.exec(body)[0])
   check(`${name}: reads as a recording, and whole`, words.length === 0, words.join(', '))
   check(`${name}: asks for no identity and sends no key`, seen.keyed.length === 0 && !seen.asked.some((p) => p === '/api/v1/public' || p === '/api/v1/control/whoami'), seen.keyed.join(' '))
@@ -115,8 +119,8 @@ async function everyPage(name, { page, seen }, { refused = [], shift = 0.05 } = 
     await page.setViewportSize({ width: size.width, height: Math.max(size.height, await page.evaluate(() => document.documentElement.scrollHeight)) })
     await page.waitForFunction(() => [...document.querySelectorAll('svg.vz-plot')].every((x) => x.checkVisibility({ contentVisibilityAuto: true })), null, { timeout: 10_000 })
     const hit = await hitAreas(page)
-    // A link inside a sentence is text, in a list as in a paragraph (which is all that hitAreas knows of).
-    const inText = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-note] li a')].filter((a) => a.closest('li').innerText.trim() !== a.innerText.trim()).map((a) => a.innerText.trim()))
+    // A link inside a sentence is text, in a list as in a paragraph (which is all that hitAreas knows of); in a list of links it is not.
+    const inText = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-note] ul:not(.vz-links) li a')].filter((a) => a.closest('li').innerText.trim() !== a.innerText.trim()).map((a) => a.innerText.trim()))
     const small = hit.small.filter((s) => !inText.some((words) => s.replace(/ \d+x\d+$/, '') === words.slice(0, 32)))
     await page.setViewportSize(size)
     check(`${name}: every control in view is large enough for a finger`, hit.coarse && small.length === 0 && hit.covered.length === 0, [...small, ...hit.covered.map((c) => `covered: ${c}`)].join(', '))
@@ -154,7 +158,7 @@ async function view(name, path, until, own, o = {}) {
     const label = `${name} (${width}, ${theme})`
     let v
     try {
-      v = await open(path, until, { width, theme, ...o.open })
+      v = await open(path, until, { width, theme, ...o.open, ...o.fresh?.() })
       await everyPage(label, v, o)
       if (own) await own(v.page, label, v)
       if (width === 1440) await axe(v.page, label, check)
@@ -170,6 +174,10 @@ try {
   await view('landing', '/', panels, async (page, label) => {
     const u = new URL(page.url())
     check(`${label}: opens on Shop overview`, u.pathname + u.search === '/dashboards?id=shop_overview', u.pathname + u.search)
+    // The first note is the way on: each of its links a finger tall on a phone, and none leaves the tab.
+    const links = await page.evaluate(() => [...document.querySelectorAll('[data-panel=about] .vz-links a')].map((a) => ({ words: a.textContent, height: a.getBoundingClientRect().height, href: a.getAttribute('href'), target: a.target })))
+    check(`${label}: its note leads on to five pages, in this tab`, links.length === 5 && links.every((l) => l.target === '' && l.href.startsWith('/')), JSON.stringify(links))
+    if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) check(`${label}: and each of its links is a finger tall`, links.every((l) => l.height >= 44), links.map((l) => `${l.words} ${l.height}`).join(', '))
   })
 
   for (const d of dashboards) {
@@ -206,6 +214,9 @@ try {
     await view(`monitor ${m.name}`, `/monitors?id=${m.id}`, monitorDrawn, async (page, label) => {
       check(`${label}: its query is drawn, with its history`, (await page.getAttribute('[data-testid=monitor-chart]', 'data-state')) === 'drawn' && (await count(page, '[data-testid=history-line]')) > 0)
       check(`${label}: offers nothing to do`, (await count(page, '[data-testid=acknowledge], [data-testid=silence], [data-testid=silence-menu], [data-testid=refresh], [data-testid=act-why]')) === 0)
+      const firing = m.alerts.some((a) => a.state === 'firing')
+      const [state, alerts, said] = [await text(page, '[data-testid=monitor-sub]'), await text(page, '[data-testid=monitor-alerts]'), await text(page, '[data-testid=ack-done-words]')]
+      check(`${label}: says whether somebody has it, and who`, m.acknowledged ? said.startsWith(`Acknowledged by ${m.acknowledged.by} at `) && !/Not acknowledged/.test(state) : /^Not acknowledged\./.test(state) === firing && /Nobody yet/.test(alerts) === firing && said === '', [state, alerts, said].join(' | '))
       check(`${label}: says who made it, by name`, /by shop-ci/i.test(await text(page, '[data-testid=monitor-definition]')))
       if (!m.condition) check(`${label}: says why no threshold is drawn`, /compares the series with its own past/.test(await text(page, '[data-testid=monitor-chart]')), await text(page, '[data-testid=monitor-chart]'))
     })
@@ -236,13 +247,64 @@ try {
   }, { refused: [/^400 \/api\/v1\/query_range$/] })
 
   await view('a monitor it does not hold', '/monitors?id=mon_0000000000000000', listed('[data-testid=monitor-refused]'), async (page, label) => {
-    await page.waitForFunction(() => /recorded five/.test(document.querySelector('[data-testid=monitor-refused-text]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
-    check(`${label}: says so, and the way back`, /^Not in this recording This demo recorded five monitors; this link names another\. See every monitor$/.test(await text(page, '[data-testid=monitor-refused]')), await text(page, '[data-testid=monitor-refused]'))
+    await page.waitForFunction(() => /has five/.test(document.querySelector('[data-testid=monitor-refused-text]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
+    check(`${label}: says so, and the way back`, /^Not in this recording This recording has five monitors; this link names another\. See every monitor$/.test(await text(page, '[data-testid=monitor-refused]')), await text(page, '[data-testid=monitor-refused]'))
   }, { refused: [/^404 \/api\/v1\/monitors\/mon_0+$/] })
   await view('a dashboard it does not hold', '/dashboards?id=not_there', listed('[data-testid=dashboard-refused]'), async (page, label) => {
     await page.waitForFunction(() => /has five/.test(document.querySelector('[data-testid=dashboard-refused-text]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
     check(`${label}: says so, and the way back`, /^Not in this recording This recording has five dashboards; this link names another\. See every dashboard$/.test(await text(page, '[data-testid=dashboard-refused]')), await text(page, '[data-testid=dashboard-refused]'))
   }, { refused: [/^404 \/api\/v1\/control\/dashboards\/not_there$/] })
+
+  await view('explore, a day without its year', `/explore?q=up&from=${Date.UTC(T.getUTCFullYear(), 0, 2)}&to=${Date.UTC(T.getUTCFullYear(), 0, 3)}`, explored, async (page, label) => {
+    const said = await text(page, '[data-testid=time-range]')
+    check(`${label}: is said with it`, said.includes(`2 Jan ${T.getUTCFullYear()}`) && (await page.inputValue('[data-testid=time-from]')) === `2 Jan ${T.getUTCFullYear()} 00:00`, said)
+  }, { screens: [[1440, 'light'], [400, 'light']] })
+
+  // The limit of one address. The refusal is made here, with a wait of six seconds, and ends when the first wait is over; the Worker's own waits a minute.
+  const overLimit = () => {
+    let first = 0
+    return (route) => {
+      first ||= Date.now()
+      if (Date.now() - first > 5500) return route.continue()
+      return route.fulfill({ status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '6' }, body: JSON.stringify({ status: 'error', errorType: 'rate_limited', error: 'Too many queries from this address: the demo answers 120 a minute to each.' }) })
+    }
+  }
+  const LIMIT = /Too many queries from this address: the demo answers 120 a minute to each\..* asked again (in \d+ s|now)\./i
+  const LIMITED = { refused: [/^429 /], screens: [[1440, 'light'], [400, 'dark']] }
+  const firing = monitors.find((m) => m.state === 'firing')
+  await view('a monitor over the limit', `/monitors?id=${firing.id}`, listed('[data-testid=query-limited]'), async (page, label) => {
+    const said = await text(page, '[data-testid=monitor-chart]')
+    check(`${label}: says what the limit is, and when it asks again`, LIMIT.test(said) && !/ruler/.test(said), said)
+    await monitorDrawn(page).catch(() => {})
+    check(`${label}: and draws the chart by itself`, (await page.getAttribute('[data-testid=monitor-chart]', 'data-state')) === 'drawn' && (await count(page, '[data-testid=query-limited]')) === 0)
+  }, { ...LIMITED, fresh: () => ({ route: overLimit() }) })
+  await view('explore over the limit', `/explore?q=${q('sum(up)')}`, listed('[data-testid=query-limited]'), async (page, label) => {
+    check(`${label}: says what the limit is, and when it asks again`, LIMIT.test(await text(page, '[data-testid=result]')) && (await count(page, '[data-testid=error-state]')) === 0, await text(page, '[data-testid=result]'))
+    await page.waitForSelector('[data-testid=chart] svg.vz-plot', { timeout: 30_000 }).catch(() => {})
+    check(`${label}: and draws the result by itself`, (await count(page, '[data-testid=chart] svg.vz-plot')) === 1 && (await count(page, '[data-testid=query-limited]')) === 0)
+  }, { ...LIMITED, fresh: () => ({ route: overLimit() }) })
+  await view('a dashboard over the limit', '/dashboards?id=service_drilldown', listed('[data-testid=limited-line]'), async (page, label) => {
+    await page.click('[data-testid=form-text]')
+    const said = await text(page)
+    check(`${label}: says so once, and its text form that the panels are asked again`, LIMIT.test(said) && /Not answered yet: it is asked again/.test(said) && !/could not/.test(said), said.slice(0, 600))
+    check(`${label}: so does its variable`, /other values are asked for again/.test(await text(page, '[data-testid=variable-service]')), await text(page, '[data-testid=variable-service]'))
+    await page.waitForFunction(() => !document.querySelector('[data-testid=limited-line]') && /all answered/.test(document.querySelector('[data-testid=load-summary]')?.textContent ?? ''), null, { timeout: 30_000 }).catch(() => {})
+    check(`${label}: and is whole by itself`, /all answered/.test(await text(page, '[data-testid=load-summary]')) && (await count(page, '[data-testid=variable-service] option')) === 5, await text(page, '[data-testid=load-summary]'))
+  }, { ...LIMITED, fresh: () => ({ route: overLimit() }) })
+
+  if (wants('an unknown address')) {
+    for (const [width, theme] of SCREENS) {
+      const name = `an unknown address (${width}, ${theme})`
+      const v = await open('/login', (page) => page.waitForSelector('h1'), { width, theme, queries: 0 })
+      const link = await v.page.evaluate(() => ({ height: document.querySelector('a').getBoundingClientRect().height, sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth }))
+      check(`${name}: a page of the demo's, that fits`, (await text(v.page)) === 'Not in this recording This demo has no page at this address. Open the demo' && link.sideways <= 0 && (width > 600 || link.height >= 44), `${await text(v.page)} ${JSON.stringify(link)}`)
+      if (width === 1440) await axe(v.page, name, check)
+      await v.page.click('a')
+      await v.page.waitForSelector('nav.vz-nav')
+      check(`${name}: leads to the demo`, new URL(v.page.url()).pathname === '/dashboards', v.page.url())
+      await v.close()
+    }
+  }
 
   await view('help', '/help', nav, async (page, label) => {
     check(`${label}: begins with this demo, and has no API keys`, (await page.evaluate(() => [...document.querySelectorAll('h2')].map((h) => h.textContent.trim()).join())).startsWith('This demo,Documentation,Explore,Dashboards,Monitors') && (await count(page, 'text=API keys')) === 0)
@@ -269,17 +331,29 @@ try {
   }
 
   if (wants('from page to page')) {
-    // The way a visitor goes: the landing page, its firing monitor, the monitor's runbook, a panel's query in Explore.
+    // The way a visitor goes: the landing page, its note's first link, the firing monitor, its runbook, a panel's query in Explore.
+    // Everything in one tab, and Back leads back.
     const v = await open('/', panels)
-    await v.page.click('nav.vz-nav a[href="/monitors"]')
+    const at = () => new URL(v.page.url()).pathname + new URL(v.page.url()).search
+    await v.page.click('[data-panel=about] .vz-links a')
     await v.page.waitForSelector('[data-testid=monitor-row]')
+    check('from page to page: a link of the note opens in the tab, without loading the app again', at() === '/monitors' && (await v.page.evaluate(() => performance.getEntriesByType('navigation').length === 1 && performance.getEntriesByType('navigation')[0].name.endsWith('/'))), at())
+    await v.page.goBack()
+    await v.page.waitForSelector('[data-panel=about]')
+    check('from page to page: Back leads back to the overview', at() === '/dashboards?id=shop_overview', at())
+    await v.page.goForward()
     await v.page.click('[data-testid=monitor-row][data-state=firing] a')
     await monitorDrawn(v.page)
     const runbook = await v.page.getAttribute('[data-testid=runbook]', 'href').catch(() => null)
-    check('from page to page: a firing monitor leads to a runbook the recording holds', runbook !== null && dashboards.some((d) => new URL(runbook).search === `?id=${d.id}`), runbook ?? 'none')
+    check('from page to page: a firing monitor leads to a runbook the recording holds', runbook !== null && dashboards.some((d) => new URL(runbook, base).search === `?id=${d.id}`), runbook ?? 'none')
     await room(25)
-    await v.page.goto(base + new URL(runbook).pathname + new URL(runbook).search)
+    // A monitor's runbook is the public address: only there is it this app's own. Another copy opens it in a new tab.
+    const own = runbook?.startsWith('/')
+    check('from page to page: it opens in the tab where the address is the demo\'s own', own === (new URL(base).origin === 'https://demo.viz.bitcru.sh'), runbook ?? 'none')
+    if (own) await v.page.click('[data-testid=runbook]')
+    else await v.page.goto(base + new URL(runbook).pathname + new URL(runbook).search)
     await panels(v.page)
+    check('from page to page: one tab, all the way', v.page.context().pages().length === 1)
     await v.page.locator('[data-testid=open-in-explore]').first().click()
     await explored(v.page)
     check('from page to page: a panel\'s query opens in Explore, drawn', new URL(v.page.url()).pathname === '/explore' && (await count(v.page, '[data-testid=chart] svg.vz-plot')) === 1, new URL(v.page.url()).pathname)
