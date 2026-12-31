@@ -176,7 +176,7 @@ Cloudflare counted the shards whole and sampled the ledgers (1.5 to 1). In worke
 alarm that is set included. If Cloudflare's row figure leaves those out, that would explain its 3, and the bill would be
 up to 18 rows a tenant higher than the figure above; this was not checked.
 
-**Still to measure:** the lines of the ledgers and of the new shards with the repairs in. In workerd, with an R2 whose
+With the repairs in, the lines of the ledgers and of the new shards are in "Second run", 3. In workerd, with an R2 whose
 PUT takes 0.4 s, the repaired code writes 145 rows for the six streams where the code before wrote 163, and asks
 about six times a stream, because the shard now asks every 250 ms in the first second instead of doubling its pause.
 
@@ -227,3 +227,14 @@ the last of ten 2,741 / 3,120 / 3,552 ms.
 The tenants were asked for by one Worker, each again a quarter of a second after it was not registered yet, and none needed more than four
 questions. With stand-in ledgers in workerd the same change was from 43 s to 3 s for 1,000 tenants (D111); here a ledger's first
 registration also includes its first start and its log's first write to R2.
+
+**3. What a new tenant costs**: the same as before the repairs. Read from Cloudflare's analytics by object name (`usage.mjs --labels d,burst`, 16:45 to 16:52 UTC):
+
+| What | Objects | Requests | Alarms | SQLite rows written |
+|---|---|---|---|---|
+| 25 new tenants: their ledgers (six streams each) | 25 | 518 (21 each; before 18) | 25 | 2,250 (90 each, as before) |
+| the bursts: three shards, 900 new streams | 3 | 2,360 (2.6 a stream; before 2.4 to 3) | 174 (0.2 a stream; before 1) | 2,787 (3.1 a stream; before 3) |
+| the bursts: 900 ledgers of one stream | 900 | 2,834 (3.1 each) | 900 | 53,880 (60 each) |
+
+So 108 rows a tenant, as in section 5, three requests more to its ledger, and one alarm for many streams instead of one for each. Control's own objects wrote 30 rows
+a tenant here, because this run also made each tenant a key for its senders. The ledgers were sampled (1.7 and 3.5), the shards nearly whole (1.5).

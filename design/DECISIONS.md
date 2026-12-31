@@ -6932,7 +6932,7 @@ risks").
 **What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
 longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes 32 to 36 requests and 7 alarms
 more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
-These are from the code before the shard's repairs named in 2, which ask more often and set fewer alarms. Counted in
+With the shard's repairs named in 2 it is the same 108 rows, three requests more, and fewer alarms (second run). Counted in
 workerd, where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it is 127 rows with an
 R2 that answers at once and 145 with one whose PUT takes 0.4 s (163 before the repairs): the longer the ledger takes
 to log, the more often it is asked. A tenant that writes to all six streams pays for the same registrations at its
