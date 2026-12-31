@@ -18,6 +18,8 @@
 //   node driver.mjs spread --tenant T --slots 8 --spread 2    a pool of the tenant's own, through the control API
 //   node driver.mjs open --label L --n 20      wakes n shards that no tenant has: what a new shard costs without
 //        any registration (`usage.mjs --labels L`)
+//   node driver.mjs burst --label L --n 300 [--calls 4]     one new shard gets n new tenants at once: how long until each stream
+//        is registered; --calls sets how many ledgers it asks at once (`maxRegistrations`)
 //   node driver.mjs ids                        STATE/ids.json for spikes/s10-signals-trial/analytics.mjs
 //
 // Keys: STATE/probe.key and STATE/tenants.json (each tenant's admin and senders' key), mode 0600, never
@@ -365,6 +367,16 @@ async function ids() {
 
 const what = args[0]
 const choice = () => ({ paths: pathsOf(opt('paths')), slots: opt('slots'), pause: Number(opt('pause', '300')), key: opt('key') === '1' })
+async function burst(label, n, calls) {
+  const from = new Date().toISOString()
+  const r = await probe({ op: 'burst', tenant: 'reg-burst', label, n, ...(calls ? { calls: Number(calls) } : {}) })
+  if (r.status !== 200) throw new Error(`burst: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`)
+  const { rows } = r.body
+  const s = { label, from, tenants: n, callsAtOnce: calls ? Number(calls) : 'default', registered: rows.filter((x) => x.ms !== null).length, ms: percentiles(rows.filter((x) => x.ms !== null).map((x) => x.ms)), asked: percentiles(rows.map((x) => x.asked)) }
+  console.log(JSON.stringify(s))
+  console.log(save(`burst-${label}`, { ...s, rows }))
+}
+
 if (what === 'probe-up') await probeUp(opt('expires'))
 else if (what === 'probe-down') await probeDown()
 else if (what === 'create') await create(opt('label'), Number(opt('n', '25')), choice())
@@ -375,5 +387,6 @@ else if (what === 'check') await check(opt('file'))
 else if (what === 'streams') await streams(opt('label'))
 else if (what === 'spread') await spread(opt('tenant'), Number(opt('slots')), Number(opt('spread')))
 else if (what === 'open') await open(opt('label'), Number(opt('n', '20')))
+else if (what === 'burst') await burst(opt('label'), Number(opt('n', '300')), opt('calls'))
 else if (what === 'ids') await ids()
 else throw new Error('see the header of this file')

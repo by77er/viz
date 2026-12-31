@@ -192,3 +192,17 @@ answered 429 after three minutes of deleting the bucket's objects one at a time,
 that bucket only, emptied it (the 4,222 objects left, in one request) and was deleted at once.
 `resources.mjs leftovers --stage reg` then found nothing, and the account's inventory names no `viz-reg-` resource
 that was not there before. The tenants' keys and the probe's are removed from the scratch area.
+
+## Second run: the repaired shard (planned 2026-12-31, before anything was deployed)
+
+**Question.** The shard was changed after the first run: it asks a ledger again sooner, has 64 such calls in flight and not four, and
+puts ledgers that do not answer last (D111; `design/reviews/d111-registration.md`, REG-1 to REG-13). On Cloudflare, with this code:
+
+1. Is a new tenant's first write still never refused, and how long does it take to make one? (`create`, 25 tenants, as in section 1.)
+2. How long until a shard that knows none of 300 tenants has all of them registered, when all come at once and none of their ledgers has
+   ever run? And with four calls at once, as before? (`burst`: `ensureStream`, which is what a write does before it is taken, on a shard of the probe's own.)
+3. What does a new tenant cost now? (`usage`, as in section 5, whose figures are for the code before.)
+
+**Names, expiry, deletion**: as in the plan above (`viz-reg-*`), from an export of the branch's head; `VIZ_STAGE_EXPIRES_AT` and the probe's deadline four hours after the start.
+**Worst-case cost, modelled:** 25 tenants of six streams and 600 streams of the bursts with a ledger each, one hour: about 100,000 rows written (US$0.10), 8,000 R2 writes and
+lists (US$0.04), requests, CPU and duration US$0.10: **under US$0.30**; expected about US$0.10.

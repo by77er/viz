@@ -4,7 +4,8 @@
 // refused after DEADLINE. It calls only RPCs the deployed classes already serve:
 //
 //   Tenant (viz-<stage>-control):   provision, exactly as deploy/gateway/src/index.ts calls it
-//   Shard  (viz-<stage>-ingest):    describe (read only)
+//   Shard  (viz-<stage>-ingest):    describe (read only); for `burst`, on a shard of the probe's own: configure and
+//                                   ensureStream, what a write does before it is taken
 //   Ledger (viz-<stage>-ingest):    loggedWatermarks, logStatus (read only)
 //
 // POST / with a JSON body { op, tenant, … }; answers JSON. `provision` answers the tenant's first key:
@@ -41,6 +42,22 @@ export default {
             out[s] = d && { incarnation: d.incarnation, registered: d.registered, nextSeq: d.nextSeq, sealedThrough: d.sealedThrough }
           }
           return json(200, out)
+        }
+        // A shard that knows none of its tenants, as one that has lost its storage: all of them at once, each asked
+        // again a quarter of a second after it was not registered yet. The ledgers have never run either.
+        case 'burst': {
+          const n = Math.min(Number(b.n), 400)
+          const shard = at(env.SHARD, `reg-burst-${b.label}/0`)
+          await shard.configure({ registration: 'logged', ...(b.calls ? { maxRegistrations: Number(b.calls) } : {}) })
+          const t1 = Date.now()
+          const rows = await Promise.all(Array.from({ length: n }, async (_, i) => {
+            for (let asked = 1; ; asked++) {
+              if ((await shard.ensureStream(`${b.tenant}-${b.label}-${i}`)).registered) return { ms: Date.now() - t1, asked }
+              if (Date.now() - t1 > 90_000) return { ms: null, asked }
+              await new Promise((r) => setTimeout(r, 250))
+            }
+          }))
+          return json(200, { rows })
         }
         case 'ledger':
           return json(200, { logged: await at(env.LEDGER, b.tenant).loggedWatermarks(), log: await at(env.LEDGER, b.tenant).logStatus() })
