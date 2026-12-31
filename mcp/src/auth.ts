@@ -14,7 +14,7 @@ import type { ControlClient } from './clients'
  *    else: no header, path, query parameter or tool argument is ever read for it.
  * 2. the control plane's `whoami`, called with the same credential, gives the
  *    authoritative answer: still live, kind (`agent` or `key`), name and scopes. A revoked
- *    key therefore stops here at once, whatever edge's 60 s cache says.
+ *    key therefore stops here at once, whatever edge still has cached.
  *
  * Kind: identities through this surface are `agent` unless the key says otherwise. Control
  * keys carry their own kind; a credential with no kind (control unreachable, or a control
