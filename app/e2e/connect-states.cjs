@@ -19,7 +19,7 @@ const WORDS = {
   read: 'read your metrics',
   'dashboards:read': 'read dashboards and their history',
   'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
-  'dashboards:apply': 'change dashboards without asking, if this tenant allows it',
+  'dashboards:apply': 'change dashboards by itself, without asking',
   'monitors:read': 'read monitors and their alerts',
 }
 const LOOPBACK = { host: 'localhost:53123', uri: 'http://localhost:53123/callback', loopback: true, otherHost: false }
@@ -45,21 +45,24 @@ function view({ name = 'Claude Code', doc = DOC, returnsTo = LOOPBACK, scopes = 
 const problem = (status, code, detail, fix, extra = {}, headers = {}) => ({ status, type: 'application/problem+json', body: { type: `${HOST}/problems/${code}`, title: 'x', status, code, detail, fix, ...extra }, headers })
 const AGAIN = 'Nothing was stored. Go back to the application and connect again.'
 const WHO = { status: 200, body: { tenant: 'acme-prod', subject: 'key:k_dana', kind: 'key', name: 'Dana', scopes: ['admin', ...SCOPES], mayApply: true } }
-const dry = (withheld = [], earlier = []) => ({ status: 201, body: { outcome: 'approved', withheld, earlier, ended: [], returnsTo: { host: LOOPBACK.host, uri: LOOPBACK.uri }, warnings: [], redirect: null, dryRun: true } })
+const dry = (withheld = [], earlier = [], agentsMayApply = false) => ({ status: 201, body: { outcome: 'approved', withheld, earlier, ended: [], agentsMayApply, returnsTo: { host: LOOPBACK.host, uri: LOOPBACK.uri }, warnings: [], redirect: null, dryRun: true } })
 /** What the application has already, as control lists it: the newest first. */
 const EARLIER = [
   { grant: 'g_4Zq8', approvedAt: '2026-12-20T14:02:10.000Z', lastUsedAt: '2026-12-24T19:31:00.000Z' },
   { grant: 'g_9Kf2', approvedAt: '2026-12-03T08:45:00.000Z', lastUsedAt: '2026-12-24T22:20:00.000Z' },
   { grant: 'g_1Xw7', approvedAt: '2026-11-28T17:20:31.000Z', lastUsedAt: '2026-11-30T09:00:00.000Z' },
 ]
-const approved = (to = LOOPBACK) => ({ status: 201, body: { outcome: 'approved', withheld: [], earlier: [], ended: [], returnsTo: { host: to.host, uri: to.uri }, warnings: [], redirect: `${to.uri}?code=vzc1.example&state=af0ifjsldkj&iss=${encodeURIComponent(HOST)}` } })
+const approved = (to = LOOPBACK) => ({ status: 201, body: { outcome: 'approved', withheld: [], earlier: [], ended: [], agentsMayApply: false, returnsTo: { host: to.host, uri: to.uri }, warnings: [], redirect: `${to.uri}?code=vzc1.example&state=af0ifjsldkj&iss=${encodeURIComponent(HOST)}` } })
+/** A limit of the tenant: control's words are for whoever calls the API; the page has its own. */
+const full = (earlier = []) => problem(409, 'too-many-grants', 'This tenant already has 50 live OAuth grants.', 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', { earlier, withheld: [], agentsMayApply: false })
+const SITE = { host: 'claude.ai', uri: 'https://claude.ai/api/mcp/auth_callback', loopback: false, otherHost: false }
 const SIGNED = { who: WHO, dry: dry(), approve: approved() }
 
 const STATES = {
   // ---- a request, before signing in
   request: { title: 'A request, no key in this tab', facts: view(), ...SIGNED },
   registered: { title: 'An application that registered itself: nothing about it is verified', facts: view({ name: 'Cursor', doc: null }), ...SIGNED },
-  site: { title: 'The answer goes to a website', facts: view({ name: 'Claude', doc: null, returnsTo: { host: 'claude.ai', uri: 'https://claude.ai/api/mcp/auth_callback', loopback: false, otherHost: false } }), ...SIGNED },
+  site: { title: 'The answer goes to a website', facts: view({ name: 'Claude', doc: null, returnsTo: SITE }), ...SIGNED, approve: approved(SITE) },
   'other-host': { title: 'The answer goes to another site than the one that published the description', facts: view({ returnsTo: { host: 'oauth-relay.alice-tools.example.com', uri: 'https://oauth-relay.alice-tools.example.com/callback', loopback: false, otherHost: true } }), ...SIGNED },
   stale: { title: 'The description could not be read again just now', facts: view({ doc: { ...DOC, readAt: '2026-12-24T19:10:20.000Z', stale: true } }), ...SIGNED },
   hostile: {
@@ -85,6 +88,7 @@ const STATES = {
   // An admin's key stands for every dashboards scope, so only these two can be missing.
   fewer: { title: 'The key holds less than is asked for', facts: view(), ...SIGNED, dry: dry(['read', 'monitors:read']), at: 'signed-in' },
   apply: { title: 'It asks to change dashboards without a person: not ticked beforehand', facts: view({ scopes: ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'] }), ...SIGNED, at: 'signed-in' },
+  'apply-allowed': { title: 'The same, in a tenant that allows it', facts: view({ scopes: ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'] }), ...SIGNED, dry: dry([], [], true), at: 'signed-in' },
   linked: { title: 'Reading dashboards was unticked: suggesting changes went with it', facts: view(), ...SIGNED, at: 'untick-one' },
   'wider-only': { title: 'It asks only for the wider permission: what that includes is listed', facts: view({ scopes: ['dashboards:write'] }), ...SIGNED, at: 'signed-in' },
   earlier: { title: 'The application was connected before', facts: view(), ...SIGNED, dry: dry([], EARLIER.slice(0, 1)), at: 'signed-in' },
@@ -95,11 +99,13 @@ const STATES = {
   unread: { title: 'A press before who is asking has been on screen', facts: view(), ...SIGNED, at: 'unread', short: 90 },
   'not-counted': { title: 'A press that came as the page came up', facts: view(), ...SIGNED, at: 'early-press' },
   approving: { title: 'The approval is on its way: Approve is busy', facts: view(), ...SIGNED, approve: 'wait', at: 'approving' },
-  limit: { title: 'The tenant has no room for another grant', facts: view(), ...SIGNED, dry: problem(409, 'too-many-grants', 'This tenant already has 50 live OAuth grants.', 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', { earlier: [], withheld: [] }), at: 'signed-in' },
-  'limit-earlier': { title: 'No room, and the application has an earlier connection that could make some', facts: view(), ...SIGNED, dry: problem(409, 'too-many-grants', 'This tenant already has 50 live OAuth grants.', 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', { earlier: EARLIER.slice(0, 1), withheld: [] }), at: 'signed-in' },
+  limit: { title: 'The tenant has no room for another connection', facts: view(), ...SIGNED, dry: full(), at: 'signed-in' },
+  'limit-earlier': { title: 'No room, and the application has an earlier connection that could make some', facts: view(), ...SIGNED, dry: full(EARLIER.slice(0, 1)), at: 'signed-in' },
+  'limit-hour': { title: 'The tenant approved as many connections in the last hour as it may', facts: view(), ...SIGNED, dry: problem(429, 'too-many-approvals', 'This tenant approved 20 OAuth clients in the last hour, the most it may.', 'Approve again in 560 seconds.', { earlier: [], withheld: [], agentsMayApply: false, retryAfterS: 560 }, { 'Retry-After': '560' }), at: 'signed-in' },
   lost: { title: 'No answer to the approval', facts: view(), ...SIGNED, approve: 'none', at: 'approve' },
   approved: { title: 'Approved, on the way back', facts: view(), ...SIGNED, at: 'approve' },
   declined: { title: 'Declined, on the way back', facts: view(), ...SIGNED, at: 'decline' },
+  'declined-site': { title: 'Declined, and the answer would go to a website: it is told only by a press', facts: view({ name: 'Claude', doc: null, returnsTo: SITE }), ...SIGNED, at: 'decline' },
   already: { title: 'Approved before', facts: view(), ...SIGNED, dry: problem(409, 'already-approved', 'This request was approved already, and the application took its approval code. Nothing more was granted.', 'Go back to the application. If it is not connected, connect again from there: that makes a new request.'), at: 'sign-in' },
   expired: { title: 'The page is older than an approval may be', facts: { ...view(), approveBefore: '2026-12-24T22:50:01.000Z' }, ...SIGNED, at: 'wait-expired' },
   // ---- a request that cannot be approved
@@ -154,15 +160,15 @@ async function reach(page, s) {
   const at = s.at ?? ''
   const settled = () => page.waitForFunction(() => { const m = document.querySelector('[data-testid=connect]'); return m && m.getAttribute('aria-busy') !== 'true' })
   const signIn = async () => { await page.fill('[data-testid=key-field]', KEY); await page.click('[data-testid=sign-in]') }
-  const ready = async () => { await signIn(); await page.waitForSelector('[data-testid=approve]:not([disabled])') }
+  const ready = async () => { await signIn(); await page.waitForSelector('[data-testid=approve]:not([disabled]), [data-testid=limit]') }
   if (at === 'waiting') { await page.waitForFunction(() => /Loading the request|Checking your key/.test(document.body.textContent)); return }
   await settled()
   if (at === 'refused') await page.waitForSelector('[data-testid=tab-key]')
   if (at === 'sign-in') { await signIn(); await page.waitForSelector('[data-testid=key-error], [data-testid=end]') }
   if (at === 'signed-in') await ready()
-  if (at === 'end-earlier') { await ready(); await page.check('[data-testid=earlier] input') }
+  if (at === 'end-earlier') { await ready(); await page.waitForTimeout(COUNTS); await page.check('[data-testid=earlier] input') }
   if (at === 'signing-in') { await signIn(); await page.waitForSelector('[data-testid=sign-in][aria-busy=true]') }
-  if (at === 'focus') { await ready(); await page.waitForFunction(() => document.activeElement.dataset.testid === 'your-key'); for (let i = 0; i < 2; i++) await page.keyboard.press('Tab'); await page.waitForFunction(() => document.activeElement.dataset.testid === 'approve') }
+  if (at === 'focus') { await ready(); await page.waitForFunction(() => document.activeElement.dataset.testid === 'title'); await page.focus('[data-testid=another-key]'); await page.keyboard.press('Tab'); await page.waitForFunction(() => document.activeElement.dataset.testid === 'approve') }
   if (at === 'hover' || at === 'pressed') { await ready(); await page.hover('[data-testid=approve]'); if (at === 'pressed') await page.mouse.down() }
   if (at === 'approving') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=approve][aria-busy=true]') }
   if (at === 'untick-one') { await ready(); await page.uncheck('[data-scope="dashboards:read"]') }

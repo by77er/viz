@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { OAUTH_LIFETIMES, type OAuthRequestView } from '../../../contracts/oauth'
+import { OAUTH_LIFETIMES, type OAuthRequestRefusal, type OAuthRequestView } from '../../../contracts/oauth'
 import { useWaiting } from '../explore/waiting'
 import { momentText, spanWords } from '../lib/timeInput'
 import { keyPrefix } from '../shell/session'
 import { approve, checkKey, load, type Loaded } from './api'
-import { KEY_REFUSED, PressGuard, REFUSED_TITLE, REFUSED_WHY, addressParts, allowed, atAddress, choices, hostParts, leftMs, quietFor, scopeRows, tick, type Approver, type Choice, type Earlier, type Reading, type Refusal } from './model'
+import { KEY_REFUSED, NEEDS_ADMIN, PressGuard, REFUSED, addressParts, allowed, atAddress, atLimit, canMakeRoom, choices, hostParts, leftMs, limitWords, nameParts, quietFor, scopeRows, tick, type Approver, type Choice, type Earlier, type Mark, type Reading, type Refusal } from './model'
 import { dropShown, keepShown } from './tab'
 
 /**
  * The approval page (decision D107): an application asks to act on a viz tenant, and a person says yes or no.
  *
+ * - Outside the app's shell, whose links are ways out of a page that asks one question: of its bar the name stays, and the tenant once it is known.
  * - Every fact on it is control's answer to the request in the address (contracts/oauth.ts,
  *   `OAuthRequestView`); nothing is shown that was read from the address itself, which anyone can write.
  * - The key typed here stays in this page's memory until it is used, replaced or left. It is not written to storage, an
@@ -33,22 +34,27 @@ const Pieces = ({ of }: { of: readonly string[] }) =>
     </span>
   ))
 
-/** A host name: a value of its own, or `said` in a sentence. */
-function Host({ name, said }: { name: string; said?: boolean }) {
+/** A host name in a sentence. */
+function Host({ name }: { name: string }) {
   return (
-    <span className={said ? 'vz-qty connect-breaks' : 'vz-num'} data-testid={said ? undefined : 'host'}>
+    <span className="vz-qty connect-breaks">
       <Pieces of={hostParts(name)} />
     </span>
   )
 }
 
-/** An address, which may break anywhere after its host: it is read letter by letter, in the face that tells l, I and 1 apart. */
-function Address({ uri }: { uri: string }) {
+/**
+ * An address, which may break anywhere after its host: it is read letter by letter, in the face that tells l, I and 1 apart. Its host, which
+ * is what a person decides by, stands out from the rest, as in a browser's address bar.
+ */
+function Address({ uri, id, fact }: { uri: string; id?: string; fact?: boolean }) {
   const { before, host, after } = addressParts(uri)
   return (
-    <span className="vz-qty connect-breaks" data-testid="address">
+    <span className="vz-qty connect-breaks connect-address" data-testid="address">
       {before}
-      <Pieces of={host} />
+      <span className="connect-host" id={id} data-fact={fact ? '' : undefined} data-testid="host">
+        <Pieces of={host} />
+      </span>
       {after}
     </span>
   )
@@ -57,16 +63,24 @@ function Address({ uri }: { uri: string }) {
 /** A sentence under a value. `warn`: it is about this request being unusual, not about every request. */
 function Said({ warn, children }: { warn?: boolean; children: ReactNode }) {
   return (
-    <span className="vz-help" data-error={warn ? '' : undefined}>
+    <p className="vz-help" data-error={warn ? '' : undefined}>
       {warn && <span className="vz-mark" data-state="warn" />}
       {children}
-    </span>
+    </p>
   )
 }
 
-/** `onSeen`: the name and the return address have each been on screen. `id` names both, for the buttons that send the answer there. */
-function Facts({ id, view, onSeen }: { id: string; view: OAuthRequestView; onSeen: () => void }) {
+/** A page of the documentation, in a window of its own: this one holds a request that is not answered yet. */
+const Doc = ({ to, children }: { to: string; children: ReactNode }) => (
+  <a className="vz-link" href={`/docs/${to}`} target="_blank" rel="noreferrer">
+    {children}
+  </a>
+)
+
+/** `onSeen`: the name and the return address have each been on screen. `id` names both, for the buttons that send the answer there. `onGrow`: what is under a press may have moved. */
+function Facts({ id, view, onSeen, onGrow }: { id: string; view: OAuthRequestView; onSeen: () => void; onGrow: () => void }) {
   const list = useRef<HTMLDListElement>(null)
+  const [whole, setWhole] = useState(false)
   useEffect(() => {
     const unseen = new Set<Element>(list.current?.querySelectorAll('[data-fact]'))
     const watch = new IntersectionObserver(
@@ -84,6 +98,7 @@ function Facts({ id, view, onSeen }: { id: string; view: OAuthRequestView; onSee
   }, [view])
   const doc = view.client.publishedOn
   const to = view.returnsTo
+  const name = nameParts(view.client.name)
   const checked = Date.parse(view.checkedAt) / 1000
   const read = doc ? Date.parse(doc.readAt) / 1000 : 0
   return (
@@ -91,21 +106,34 @@ function Facts({ id, view, onSeen }: { id: string; view: OAuthRequestView; onSee
       <dt>Application</dt>
       <dd>
         <bdi id={`${id}-name`} data-fact="" data-testid="client-name">
-          {view.client.name}
+          {`\u201C${name.start !== null && !whole ? name.start : name.whole}\u201D`}
         </bdi>
-        <Said>The name the application gives itself. viz has not checked it.</Said>
+        {name.start !== null && !whole && (
+          <div className="vz-controls connect-under">
+            <button
+              type="button"
+              className="vz-button"
+              data-size="sm"
+              onClick={() => {
+                setWhole(true)
+                onGrow()
+              }}
+              data-testid="whole-name"
+            >
+              Show the whole name
+            </button>
+          </div>
+        )}
+        <span className="vz-help connect-claim" data-testid="claim">
+          That is what it calls itself. {doc ? 'viz has not checked it.' : 'viz does not know who made it: any program can register under any name.'}
+        </span>
       </dd>
       {doc && (
         <>
-          <dt>Published on</dt>
+          <dt>Described at</dt>
           <dd data-testid="published-on">
-            <Host name={doc.host} />
-            <Said>
-              <Address uri={doc.uri} />
-            </Said>
-            <Said>
-              viz read the application's description there. That shows only where it is published. Anyone who can put files on <Host name={doc.host} said /> could have written it.
-            </Said>
+            <Address uri={doc.uri} />
+            <Said>Whoever can put files on that site could have written it.</Said>
             {doc.stale && (
               <Said warn>
                 viz could not read the address again just now. This is the copy it read <span className="vz-qty">{spanWords(Math.max(60, Math.floor((checked - read) / 60) * 60))}</span>{' '}
@@ -115,32 +143,17 @@ function Facts({ id, view, onSeen }: { id: string; view: OAuthRequestView; onSee
           </dd>
         </>
       )}
-      <dt>Returns to</dt>
+      <dt>Access goes to</dt>
       <dd data-testid="returns-to">
-        <span id={`${id}-to`} data-fact="">
-          <Host name={to.host} />
-        </span>
-        <Said>
-          <Address uri={to.uri} />
-        </Said>
-        {to.loopback ? (
-          <Said>
-            That is a program on this device
-            {doc && (
-              <>
-                , not <Host name={doc.host} said />
-              </>
-            )}
-            . Any program listening on that port can receive the approval code.
+        <Address uri={to.uri} id={`${id}-to`} fact />
+        {to.otherHost && doc && (
+          <Said warn>
+            That is not <Host name={doc.host} />, which published the description.
           </Said>
-        ) : (
-          <Said warn={to.otherHost}>
-            {to.otherHost && doc && (
-              <>
-                That is not <Host name={doc.host} said />, which published the description.{' '}
-              </>
-            )}
-            Whoever runs that site receives the approval code.
+        )}
+        {to.loopback && (
+          <Said>
+            If the application runs on another computer: <Doc to="mcp#approve">what to do</Doc>
           </Said>
         )}
       </dd>
@@ -148,33 +161,70 @@ function Facts({ id, view, onSeen }: { id: string; view: OAuthRequestView; onSee
   )
 }
 
-/** Something that ends the page: a mark, what happened, what to do, and at most one button. */
-function End({ state, title, children, action, focus }: { state: 'critical' | 'ok' | 'unknown'; title: string; children: ReactNode; action?: ReactNode; focus?: boolean }) {
-  const at = useRef<HTMLParagraphElement>(null)
+/** What ends the page, under its title: what happened, what to do, and at most one button. */
+interface Ending {
+  /** Null: nothing went right or wrong. */
+  mark: Mark | null
+  title: string
+  body: ReactNode
+  /** It is the outcome of something the person did, so the focus goes to it. */
+  focus?: boolean
+}
+
+/** Why, in control's words: for whoever makes the application, who can mend it. */
+const Reason = ({ children }: { children: ReactNode }) => (
+  <p className="vz-help" data-testid="reason">
+    To pass on to whoever makes the application: <span className="vz-qty connect-breaks">{children}</span>
+  </p>
+)
+
+/** Asks viz again. `afterS`: not before, since it would only be refused again. */
+function Again({ afterS, onPress, began }: { afterS: number | null; onPress: () => void; began: Began }) {
+  const [from] = useState(() => performance.now())
+  const [left, setLeft] = useState(afterS ?? 0)
   useEffect(() => {
-    if (focus) at.current?.focus()
-  }, [focus])
+    if (afterS === null) return
+    const t = setInterval(() => setLeft(Math.max(0, Math.ceil(afterS - (performance.now() - from) / 1000))), 250)
+    return () => clearInterval(t)
+  }, [afterS, from])
   return (
-    <div className="vz-empty" data-testid="end" data-state={state}>
-      <p className="vz-empty-title" ref={at} tabIndex={-1}>
-        <span className="vz-mark" data-state={state === 'unknown' ? undefined : state} />
-        {title}
-      </p>
-      {children}
-      {action && <div className="vz-controls">{action}</div>}
+    <div className="vz-controls">
+      <button type="button" className="vz-button" disabled={left > 0} {...began} onClick={onPress} data-testid="try-again">
+        Try again
+      </button>
+      {afterS !== null && (
+        <>
+          {left > 0 && (
+            <span className="vz-secondary" data-testid="again-in">
+              in <span className="vz-qty">{left} s</span>
+            </span>
+          )}
+          <span className="vz-secondary" role="status">
+            {left > 0 ? '' : 'You can try again now.'}
+          </span>
+        </>
+      )}
     </div>
   )
 }
 
 /** A key by its owner's name for it and its public part. */
 function KeyName({ name, prefix }: { name: string | null; prefix: string }) {
-  const id = <span className="vz-qty">{prefix}</span>
+  const id = <span className="vz-qty connect-breaks">{prefix}</span>
   return name === null ? id : (
     <>
       {name} ({id})
     </>
   )
 }
+
+/** What someone without an admin's key can do. */
+const NoAdminKey = () => (
+  <>
+    {' '}
+    If you have no admin's key, ask an admin of your viz for a key for the agent instead (<Doc to="mcp#api-keys">how</Doc>).
+  </>
+)
 
 /** On a control whose press may not count: when the press began, wherever it ends. */
 interface Began {
@@ -184,7 +234,7 @@ interface Began {
 
 /** What the page says at the key's field, or beside the buttons. */
 interface Problem {
-  message: string
+  message: ReactNode
   /** Marked as something that went wrong, or as a remark. */
   tone: 'critical' | 'note'
 }
@@ -192,47 +242,67 @@ interface Problem {
 /** A press that does not count (model.ts, `PressGuard`) says so: the page looks the same as before it. */
 const NOT_COUNTED = {
   stray: 'That press did not count: the page had just changed under it. Press again if you mean it.',
-  early: 'Nothing was approved: you pressed as the page was opening. Read who is asking and where the answer goes, then press Approve.',
-  unread: 'Nothing was approved: who is asking and where the answer goes have not been on this screen yet. Scroll up and read them first.',
+  early: 'Nothing was approved: you pressed as the page was opening. Read who is asking and where the access goes, then press Approve.',
+  unread: 'Nothing was approved: who is asking and where the access goes have not been on this screen yet. Scroll up and read them first.',
 } as const
 
 /** The offer to end what this key approved for the application before. Not ticked: only the person knows whether another device uses it. */
-function EndEarlier({ of, now, checked, disabled, onChange, began }: { of: readonly Earlier[]; now: number; checked: boolean; disabled: boolean; onChange: (on: boolean) => void; began: Began }) {
+function EndEarlier({ of, now, checked, onChange, began }: { of: readonly Earlier[]; now: number; checked: boolean; onChange: (on: boolean) => void; began: Began }) {
   const one = of.length === 1
   const quiet = quietFor(of, now)
   return (
     <label className="vz-check connect-choice" data-testid="earlier">
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} {...began} />
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} {...began} />
       <span>
-        End your{' '}
+        Also end the{' '}
         {one ? (
-          'earlier connection with this application, approved'
+          'connection you approved on'
         ) : (
           <>
-            <span className="vz-qty">{of.length}</span> earlier connections with this application, the latest approved
+            <span className="vz-qty">{of.length}</span> connections you approved before, the latest on
           </>
         )}{' '}
         <span className="vz-qty">{momentText(Math.floor(of[0]!.approvedAt / 60_000) * 60, now)}</span>{' '}
-        <span className="vz-help">
-          {quiet === null ? (
-            'Active in the last hour'
-          ) : (
-            <>
-              Last active about <span className="vz-qty">{quiet}</span> ago
-            </>
-          )}
-          . Leave {one ? 'it' : 'them'} if you also use the application on {one ? 'another device' : 'other devices'}.
-        </span>
+        {quiet === null ? (
+          '(used in the last hour)'
+        ) : (
+          <>
+            (last used <span className="vz-qty">{quiet}</span> ago)
+          </>
+        )}
+        <span className="vz-help">Keep {one ? 'it' : 'them'} if you use this application on another device too.</span>
       </span>
     </label>
   )
 }
 
-/** What there is to say about one scope, after its id. */
-const aboutScope = (r: Choice): string =>
-  !r.held ? '. Your key does not hold this.' : `${r.brings ? `. ${r.brings}` : ''}${r.scope === 'dashboards:apply' ? ' Your colleagues see each change at once.' : ''}`
+/** What there is to say about one scope, under its words. `tenant`: known once a key is. */
+function aboutScope(r: Choice, tenant: string | null, mayApply: boolean | null): string {
+  if (!r.held) return 'Your key does not hold this.'
+  if (r.scope !== 'dashboards:apply') return ''
+  const now = tenant === null || mayApply === null ? '' : mayApply ? ` ${tenant} allows this.` : ` ${tenant} does not let applications do this now.`
+  return `Your colleagues see each change at once; each can be undone.${now}`
+}
 
 const said = (r: Refusal): string => `${r.detail}${r.fix ? ` ${r.fix}` : ''}`
+
+/** Said in the notice when an approval would meet a limit of the tenant, or met one. */
+function Limit({ of, tenant, room }: { of: Refusal; tenant: string; room: boolean }) {
+  const words = limitWords(of, tenant)
+  if (words === null) return said(of)
+  return (
+    <>
+      {words.text}
+      {words.how && (
+        <>
+          {' '}
+          (<Doc to="mcp#tokens">how</Doc>).
+        </>
+      )}
+      {room && ' Or end the earlier connection above with this approval.'}
+    </>
+  )
+}
 
 /** The page has been left for the application, or for its error address: what was opened, in case it did not. */
 interface Left {
@@ -261,9 +331,11 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
   const [problem, setProblem] = useState<Problem | null>(null)
   const [over, setOver] = useState<Refusal | 'expired' | 'elsewhere' | null>(null)
   const [left, setLeft] = useState<Left | null>(null)
+  /** Declined, and the application not told: it is a website, which a press would open. */
+  const [declined, setDeclined] = useState(false)
   const [show, setShow] = useState(false)
   const field = useRef<HTMLInputElement>(null)
-  const yourKey = useRef<HTMLElement>(null)
+  const title = useRef<HTMLHeadingElement>(null)
   /** The key that will approve. In memory only, and dropped as soon as the page has no more use for it. */
   const key = useRef('')
   const inFlight = useRef(false)
@@ -324,11 +396,11 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       if (from === 'typed') void keepShown(search)
       setApprover(out.approver)
       setEndEarlier(false)
-      if (out.approver.notice) setProblem({ tone: 'critical', message: said(out.approver.notice) })
-      // To what was learned, not to the button: approving takes a press of its own.
-      if (from === 'typed') requestAnimationFrame(() => yourKey.current?.focus())
+      // To what was learned, not to the button: approving takes a press of its own. The title now says which viz is asked for.
+      if (from === 'typed') requestAnimationFrame(() => title.current?.focus())
       return
     }
+    setApprover(null)
     if (out.about === 'request' && out.refusal) {
       forget()
       dropShown()
@@ -337,20 +409,27 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     }
     if (out.about === 'key') {
       const why = out.refusal && out.status !== 401 ? (KEY_REFUSED[out.refusal.code] ?? `was refused: ${said(out.refusal)}`) : null
+      const none = out.refusal && NEEDS_ADMIN.has(out.refusal.code) ? <NoAdminKey /> : null
       if (from === 'tab') {
         // Said about the tab's key and not at the field, which is empty.
         setTabSaid(
           <>
-            The key this tab is signed in with, <KeyName name={out.name} prefix={keyPrefix(candidate)} />, {why ?? 'no longer works.'} Paste another key.
+            The key this tab is signed in with, <KeyName name={out.name} prefix={keyPrefix(candidate)} />, {why ?? 'no longer works.'} Paste another key.{none}
           </>,
         )
         return
       }
       setKeyProblem({
         tone: 'critical',
-        message: why
-          ? `This key ${why}`
-          : 'This key was not accepted. Check that you pasted all of it: it starts with viz_ and has two parts after that, joined by an underscore. It may also be disabled or expired.',
+        message: why ? (
+          <>
+            This key {why}
+            {none && " Paste a person's key with the admin scope."}
+            {none}
+          </>
+        ) : (
+          'This key was not accepted. Check that you pasted all of it: it starts with viz_ and has two parts after that, joined by an underscore. It may also be disabled or expired.'
+        ),
       })
       field.current?.focus()
       return
@@ -374,6 +453,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     setChecking(null)
     setUnanswered(false)
     setOver(null)
+    setDeclined(false)
     setProblem(null)
     setKeyProblem(null)
     setTabSaid(null)
@@ -418,7 +498,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       document.removeEventListener('visibilitychange', visible)
     }
   }, [])
-  const offered = approver !== null && over === null && left === null
+  const offered = approver !== null && over === null && left === null && !declined
   const wasOffered = useRef(false)
   useEffect(() => {
     const now = performance.now()
@@ -465,13 +545,26 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     window.location.replace(link)
   }
 
+  /** No. A program on this device is told at once; a website only if the person presses for that, since telling it opens it. */
+  const decline = () => {
+    if (!view || approving || !counts()) return
+    if (view.returnsTo.loopback) return leave('declined', view.returnsTo, view.decline)
+    guard.current.asks(performance.now())
+    asked.current++
+    forget()
+    dropShown()
+    setChecking(null)
+    setDeclined(true)
+  }
+
   const rows = view ? choices(scopeRows(view, approver?.withheld ?? []), pressed) : []
   const chosen = allowed(rows)
+  const full = approver !== null && atLimit(approver, endEarlier)
 
   const press = async () => {
     const now = performance.now()
     const from = beganAt(now)
-    if (!view || !approver || inFlight.current || chosen.length === 0) return
+    if (!view || !approver || inFlight.current || checking || chosen.length === 0 || full) return
     const why = guard.current.refuses(from, now)
     if (why) {
       setProblem({ tone: 'note', message: NOT_COUNTED[why] })
@@ -496,323 +589,405 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       setUnanswered(true)
       setProblem({ tone: 'critical', message: 'viz did not answer, so the approval may or may not have gone through. Press Approve again; it is safe to repeat.' })
     } else {
-      setProblem({ tone: 'critical', message: said(out.refusal) })
+      setApprover({ ...approver, notice: out.refusal })
+      setEndEarlier(false)
     }
   }
 
+
+  const again = (afterS: number | null) => <Again key={afterS ?? 'now'} afterS={afterS} began={noteBegan} onPress={read} />
+  const returnTo = (to: { host: string }, link: string) => (
+    <a className="vz-button" data-size="sm" href={link} rel="noreferrer" data-testid="return">
+      Return to {to.host}
+    </a>
+  )
+
   // ---- what ends the page ----
 
-  let end: ReactNode = null
-  if (left) {
-    end = (
-      <End
-        state={left.how === 'approved' ? 'ok' : 'unknown'}
-        title={{ approved: 'Approved', declined: 'Declined', told: 'Going back to the application' }[left.how]}
-        focus
-        action={
-          <a className="vz-button" data-size="sm" href={left.link} rel="noreferrer" data-testid="return">
-            Return to {left.host}
-          </a>
-        }
-      >
-        <p>
-          {left.how === 'approved' ? (
-            <>
-              The application gets its approval code at the address it asked for. If nothing happens, use this link within <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>. It carries
-              the code: give it to nobody.
-            </>
-          ) : (
-            'If nothing happens, use this link, or close this page.'
+  let end: Ending | null = null
+  if (left?.how === 'approved') {
+    end = {
+      mark: 'ok',
+      title: `The application can now use ${approver?.tenant ?? 'your viz'}`,
+      focus: true,
+      body: (
+        <>
+          <p>
+            For up to <span className="vz-qty">{OAUTH_LIFETIMES.grantDays} days</span>. <Doc to="mcp#tokens">You can end it sooner.</Doc>
+          </p>
+          <p>If your browser does not go back by itself, use this link within <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>:</p>
+          <div className="vz-controls">{returnTo(left, left.link)}</div>
+          <p className="vz-secondary" data-size="sm">It carries the code: give it only to the application that asks for it.</p>
+        </>
+      ),
+    }
+  } else if (left) {
+    end = {
+      mark: null,
+      title: left.how === 'told' ? 'Going back to the application' : unanswered ? 'Declined' : 'Declined. Nothing was allowed.',
+      focus: true,
+      body: (
+        <>
+          <p>If your browser does not go back by itself, use this link, or close this page.</p>
+          <div className="vz-controls">{returnTo(left, left.link)}</div>
+        </>
+      ),
+    }
+  } else if (declined && view) {
+    end = {
+      mark: null,
+      title: unanswered ? 'Declined' : 'Declined. Nothing was allowed.',
+      focus: true,
+      body: (
+        <>
+          {unanswered && (
+            <p>
+              If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application did not get its code.
+            </p>
           )}
-        </p>
-      </End>
-    )
+          <p>You can close this page. The application has not been told; telling it opens its site.</p>
+          <div className="vz-controls">
+            <button type="button" className="vz-button" data-size="sm" {...noteBegan} onClick={() => counts() && leave('told', view.returnsTo, view.decline)} data-testid="tell">
+              Tell {view.returnsTo.host}
+            </button>
+          </div>
+        </>
+      ),
+    }
   } else if (over === 'expired') {
-    end = (
-      <End
-        state="critical"
-        title="This request is too old to approve"
-        focus
-        action={
-          <button type="button" className="vz-button" data-size="sm" onClick={read} data-testid="load-again">
-            Try again
-          </button>
-        }
-      >
-        <p>viz read the application's description more than an hour ago, and it may have changed since. Nothing was approved. Try again, and viz reads it anew.</p>
-      </End>
-    )
+    end = {
+      mark: 'warn',
+      title: 'This page is too old to approve on',
+      focus: true,
+      body: (
+        <>
+          <p>viz read the application's description more than an hour ago, and it may have changed since. Nothing was allowed. Try again, and viz reads it anew.</p>
+          {again(null)}
+        </>
+      ),
+    }
   } else if (over === 'elsewhere') {
-    end = (
-      <End state="critical" title="Stopped: the address changed" focus>
-        <p>viz answered with a different address from the one shown here, so nothing was opened. Close this page and tell your viz administrator.</p>
-      </End>
-    )
+    end = { mark: 'critical', title: 'Stopped: the address changed', focus: true, body: <p>viz answered with a different address from the one shown here, so nothing was opened. Close this page and tell whoever runs your viz.</p> }
   } else if (over) {
-    end = (
-      <End state="critical" title={over.code === 'already-approved' ? 'This request was approved already' : 'This request can no longer be approved'} focus>
-        <p>{over.detail}</p>
-        {over.fix && <p>{over.fix}</p>}
-      </End>
-    )
+    end =
+      over.code === 'already-approved'
+        ? { mark: 'ok', title: 'This was approved already', focus: true, body: <p>Nothing more was allowed. Go back to the application. If it is not connected, connect again from there.</p> }
+        : {
+            mark: 'warn',
+            title: 'This request can no longer be approved',
+            focus: true,
+            body: (
+              <>
+                <p>Nothing was allowed. Connect again from the application.</p>
+                <Reason>{over.detail}</Reason>
+              </>
+            ),
+          }
   } else if (reading?.kind === 'nothing') {
-    end = (
-      <End state="unknown" title="Nothing is asking to connect">
+    end = {
+      mark: null,
+      title: 'Nothing is asking to connect',
+      body: (
         <p>
-          An application opens this page when it wants to connect to viz. Start from the application: add viz to it as an MCP server, at <Address uri={`${window.location.origin}/mcp`} />.
+          An application opens this page when it wants to use your viz. Start from the application: add viz to it as an MCP server, at{' '}
+          <span className="vz-qty connect-breaks">{`${window.location.origin}/mcp`}</span>. <Doc to="mcp#clients">How to set up yours</Doc>
         </p>
-      </End>
-    )
+      ),
+    }
   } else if (reading?.kind === 'updating' || reading?.kind === 'unread') {
-    const why =
-      reading.kind === 'updating'
-        ? { title: 'viz is being updated', text: 'Try again in a minute or two.' }
-        : reading.status === 0
-          ? { title: 'viz did not answer', text: 'Nothing was approved. Check your connection and try again.' }
-          : {
-              title: 'The request could not be read',
-              text: (
-                <>
-                  viz answered with an error (HTTP <span className="vz-qty">{reading.status}</span>). Nothing was approved. Try again. If it keeps failing, tell your viz administrator the time.
-                </>
-              ),
-            }
-    end = (
-      <End
-        state="critical"
-        title={why.title}
-        action={
-          <button type="button" className="vz-button" data-size="sm" onClick={read} data-testid="try-again">
-            Try again
-          </button>
-        }
-      >
-        <p>{why.text}</p>
-      </End>
-    )
+    end = {
+      mark: 'warn',
+      title: reading.kind === 'updating' ? 'viz is being updated' : reading.status === 0 ? 'viz did not answer' : 'The request could not be read',
+      body: (
+        <>
+          <p>
+            {reading.kind === 'updating' ? (
+              'Nothing was allowed. Try again in a minute or two.'
+            ) : reading.status === 0 ? (
+              'Nothing was allowed. Check your connection and try again.'
+            ) : (
+              <>
+                viz answered with an error (HTTP <span className="vz-qty">{reading.status}</span>). Nothing was allowed. Try again. If it keeps failing, tell whoever runs your viz the time.
+              </>
+            )}
+          </p>
+          {again(null)}
+        </>
+      ),
+    }
   } else if (reading?.kind === 'refused') {
     const p = reading.problem
-    const retry = p.code === 'client-document-unavailable' || p.code === 'too-many-requests'
-    end = (
-      <End
-        state="critical"
-        title={REFUSED_TITLE[p.code] ?? 'This request cannot be approved'}
-        action={
-          p.tell && atAddress(p.tell.link, p.tell.uri) ? (
-            <button type="button" className="vz-button" data-size="sm" onClick={() => leave('told', p.tell!, p.tell!.link)} data-testid="tell">
-              Return to {p.tell.host}
-            </button>
-          ) : retry ? (
-            <button type="button" className="vz-button" data-size="sm" onClick={read} data-testid="try-again">
-              Try again
-            </button>
-          ) : undefined
-        }
-      >
-        {REFUSED_WHY[p.code] && <p data-testid="why">{REFUSED_WHY[p.code]}</p>}
-        <p data-testid="detail">{p.detail}</p>
-        {p.fix && <p data-testid="fix">{p.fix}</p>}
-      </End>
-    )
+    const known = REFUSED[p.code] as (typeof REFUSED)[OAuthRequestRefusal] | undefined
+    const tell = p.tell && atAddress(p.tell.link, p.tell.uri) ? p.tell : null
+    end = {
+      mark: known?.mark ?? 'critical',
+      title: known?.title ?? 'This request cannot be approved',
+      body: (
+        <>
+          <p data-testid="text">{known?.text ?? 'Nothing was allowed.'}</p>
+          {known?.mark === 'warn' ? (
+            again(reading.retryAfterS)
+          ) : tell ? (
+            <div className="vz-controls">
+              <button type="button" className="vz-button" data-size="sm" onClick={() => leave('told', tell, tell.link)} data-testid="tell">
+                Return to {tell.host}
+              </button>
+            </div>
+          ) : null}
+          {known?.mark !== 'warn' && <Reason>{p.detail}</Reason>}
+        </>
+      ),
+    }
   }
+  const focusEnd = end?.focus === true
+  useEffect(() => {
+    if (focusEnd) title.current?.focus()
+  }, [focusEnd, end?.title])
 
   // ---- the request ----
 
   const asking = checking === 'tab'
+  const answers = (first: ReactNode) => (
+    <div className="vz-controls connect-answers">
+      {first}
+      <button type="button" className="vz-button" aria-describedby={`${id}-name ${id}-to`} {...noteBegan} onClick={decline} data-testid="decline">
+        Decline
+      </button>
+    </div>
+  )
   return (
-    <main className="vz-page connect" aria-busy={reading === null} data-testid="connect">
-      <header className="vz-page-head">
-        <div>
-          <h1 className="vz-page-title">Request to connect to viz</h1>
-          {view && !end && (
-            <p className="vz-page-sub" data-testid="rule">
-              Approve only a connection you started yourself, in the application you mean to connect. Anyone can make a link to this page and send it to you.
-            </p>
-          )}
-        </div>
+    <>
+      <header className="vz-nav">
+        <span className="vz-nav-name">viz</span>
+        {approver && (
+          <span className="vz-nav-end vz-secondary" title={`Your key belongs to the tenant ${approver.tenant}`} data-testid="tenant">
+            {approver.tenant}
+          </span>
+        )}
       </header>
-
-      {reading === null && wait.shown && (
-        <div className="vz-progress" data-unmeasured="" data-testid="reading">
-          <div className="vz-progress-text">
-            <span role="status">Loading the request.</span>
-            <span className="vz-qty" aria-hidden="true">
-              {(wait.elapsedMs / 1000).toFixed(1)} s
-            </span>
-          </div>
-        </div>
-      )}
-
-      {end}
-
-      {view && !end && (
-        <>
-          <Facts id={id} view={view} onSeen={() => guard.current.seen()} />
-
-          <fieldset className="vz-field connect-scopes" aria-describedby={`${id}-terms`} data-testid="scopes">
-            <legend className="vz-section-title">Allow it to</legend>
-            <div className="vz-stack">
-              {rows.map((r) => (
-                <label className="vz-check connect-choice" key={r.scope}>
-                  <input
-                    type="checkbox"
-                    checked={r.on}
-                    disabled={!r.held || approving}
-                    onChange={(e) => {
-                      const on = e.target.checked
-                      const { changed, said } = tick(rows, r.scope, on)
-                      setPressed((cur) => new Map([...cur, ...changed.map((s) => [s, on] as const)]))
-                      setLinked(said)
-                    }}
-                    data-scope={r.scope}
-                  />
-                  <span>
-                    {r.words}{' '}
-                    <span className="vz-help">
-                      <span className="vz-qty">{r.scope}</span>
-                      {aboutScope(r)}
-                    </span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <span className="vz-secondary connect-linked" data-size="sm" role="status" data-testid="linked">
-              {linked}
-            </span>
-            <span className="vz-help" id={`${id}-terms`}>
-              It works only at <Address uri={view.resource} />, for up to <span className="vz-qty">{OAUTH_LIFETIMES.grantDays} days</span>. An admin can end it sooner.
-            </span>
-          </fieldset>
-
-          <section className="vz-section" aria-labelledby={`${id}-key-title`} aria-busy={checking !== null} ref={yourKey} tabIndex={-1} data-testid="your-key">
-            <h2 className="vz-section-title" id={`${id}-key-title`}>
-              Your key
-            </h2>
-            <p className="vz-secondary">The application acts on the tenant your key belongs to, and never gets more than your key holds.</p>
-            {approver || asking ? (
-              <>
-                <dl className="vz-kv">
-                  <dt>Tenant</dt>
-                  <dd id={`${id}-tenant`} data-waiting={approver ? undefined : ''} data-testid="tenant">
-                    {approver ? <span className="vz-qty connect-breaks">{approver.tenant}</span> : wait.shown ? <span role="status">Checking your key.</span> : null}
-                  </dd>
-                  <dt>Key</dt>
-                  <dd data-waiting={approver ? undefined : ''} data-testid="key">
-                    {approver && <KeyName name={approver.name} prefix={approver.prefix} />}
-                  </dd>
-                </dl>
-                <div className="vz-controls">
-                  <button
-                    type="button"
-                    className="vz-button"
-                    data-size="sm"
-                    disabled={approving}
-                    {...noteBegan}
-                    onClick={() => {
-                      if (!counts()) return
-                      guard.current.asks(performance.now())
-                      asked.current++
-                      forget()
-                      setChecking(null)
-                      setApprover(null)
-                      setProblem(null)
-                      requestAnimationFrame(() => field.current?.focus())
-                    }}
-                    data-testid="another-key"
-                  >
-                    Use another key
-                  </button>
-                </div>
-                {approver && approver.earlier.length > 0 && (
-                  <EndEarlier of={approver.earlier} now={now()} checked={endEarlier} disabled={approving} onChange={(on) => counts() && setEndEarlier(on)} began={noteBegan} />
+      <main className="vz-page connect" aria-busy={reading === null} data-testid="connect">
+        <header className="vz-page-head">
+          <div>
+            <h1 className="vz-page-title" id={`${id}-title`} ref={title} tabIndex={-1} data-testid="title">
+              {end?.mark && <span className="vz-mark" data-state={end.mark} />}
+              {end ? end.title : `An application asks to use ${approver?.tenant ?? 'your viz'}`}
+            </h1>
+            {view && !end && (
+              <p className="vz-page-sub connect-rule" data-testid="rule">
+                Approve only if you started this yourself, just now: anyone can send you a link to this page. Approving gives access to{' '}
+                {view.returnsTo.loopback ? (
+                  'a program on this device.'
+                ) : (
+                  <>
+                    whoever runs <Host name={view.returnsTo.host} />: go on only if you know it.
+                  </>
                 )}
-              </>
-            ) : (
-              <form className="vz-stack" method="post" noValidate onSubmit={signIn}>
-                {tabSaid && (
-                  <div className="vz-notice" role="status" data-testid="tab-key">
-                    <span className="vz-mark" data-state="warn" />
-                    <p>{tabSaid}</p>
-                  </div>
-                )}
-                <div className="vz-field">
-                  <label className="vz-label" htmlFor={`${id}-key`}>
-                    API key
-                  </label>
-                  {/* Not a controlled field: React would write each keystroke into the element's attribute. It has no name, so no form can send it. */}
-                  <input
-                    ref={field}
-                    id={`${id}-key`}
-                    className="vz-input"
-                    data-mono=""
-                    type={show ? 'text' : 'password'}
-                    onInput={() => keyProblem && setKeyProblem(null)}
-                    aria-invalid={keyProblem ? true : undefined}
-                    aria-describedby={`${id}-key-help`}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    data-testid="key-field"
-                  />
-                  {keyProblem ? (
-                    <span className="vz-help" data-error="" id={`${id}-key-help`} role="alert" data-testid="key-error">
-                      <span className="vz-mark" data-state="critical" />
-                      {keyProblem.message}
-                    </span>
-                  ) : (
-                    <span className="vz-help" id={`${id}-key-help`}>
-                      A person's key with the admin scope, not an agent's. It goes only to <Host name={HERE} said /> and is not stored. Signing in approves nothing yet.
-                    </span>
-                  )}
-                </div>
-                <label className="vz-check">
-                  <input type="checkbox" checked={show} onChange={(e) => counts() && setShow(e.target.checked)} {...noteBegan} />
-                  Show the key
-                </label>
-                <div className="vz-controls">
-                  <button type="submit" className="vz-button" data-tone="blue" aria-busy={checking === 'typed'} data-testid="sign-in">
-                    Sign in
-                  </button>
-                </div>
-              </form>
+              </p>
             )}
-          </section>
+          </div>
+        </header>
 
-          <div className="vz-section">
-            <div className="vz-notice-group">
-              <div className="vz-controls">
-                {(approver || asking) && (
-                  // No id and no name: an address could otherwise move the focus here with its fragment.
-                  <button
-                    type="button"
-                    className="vz-button"
-                    data-tone="blue"
-                    disabled={!approver || chosen.length === 0}
-                    aria-busy={approving}
-                    aria-describedby={`${id}-name ${id}-to ${id}-tenant`}
-                    {...noteBegan}
-                    onClick={() => void press()}
-                    data-testid="approve"
-                  >
-                    Approve
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="vz-button"
-                  disabled={approving}
-                  aria-describedby={`${id}-name ${id}-to`}
-                  {...noteBegan}
-                  onClick={() => counts() && leave('declined', view.returnsTo, view.decline)}
-                  data-testid="decline"
-                >
-                  Decline
-                </button>
+        {reading === null && wait.shown && (
+          <div className="vz-progress" data-unmeasured="" data-testid="reading">
+            <div className="vz-progress-text">
+              <span role="status">Loading the request.</span>
+              <span className="vz-qty" aria-hidden="true">
+                {(wait.elapsedMs / 1000).toFixed(1)} s
+              </span>
+            </div>
+          </div>
+        )}
+
+        {end && (
+          <div className="vz-section connect-end" data-testid="end" data-mark={end.mark ?? undefined}>
+            {end.body}
+            {problem?.tone === 'note' && (
+              <div className="vz-notice" role="status" data-testid="notice">
+                <p>{problem.message}</p>
               </div>
+            )}
+          </div>
+        )}
+
+        {view && !end && (
+          <>
+            <Facts id={id} view={view} onSeen={() => guard.current.seen()} onGrow={() => guard.current.changes(performance.now())} />
+
+            <fieldset className="vz-field connect-scopes" aria-describedby={`${id}-terms`} data-testid="scopes">
+              <legend>
+                <h2 className="vz-section-title">Allow it to</h2>
+              </legend>
+              <div className="vz-stack">
+                {rows.map((r) => {
+                  const about = aboutScope(r, approver?.tenant ?? null, approver?.mayApply ?? null)
+                  return (
+                    <label className="vz-check connect-choice" key={r.scope}>
+                      <input
+                        type="checkbox"
+                        checked={r.on}
+                        disabled={!r.held}
+                        onChange={(e) => {
+                          // While the approval is on its way the boxes stay as they were sent.
+                          if (approving) return
+                          const on = e.target.checked
+                          const { changed, said } = tick(rows, r.scope, on)
+                          setPressed((cur) => new Map([...cur, ...changed.map((s) => [s, on] as const)]))
+                          setLinked(said)
+                        }}
+                        data-scope={r.scope}
+                      />
+                      <span>
+                        {r.words}
+                        {about && <span className="vz-help">{about}</span>}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+              <span className="vz-secondary connect-linked" data-size="sm" role="status" data-testid="linked">
+                {linked}
+              </span>
+              <p className="vz-help" id={`${id}-terms`}>
+                For up to <span className="vz-qty">{OAUTH_LIFETIMES.grantDays} days</span>. <Doc to="mcp#tokens">You can end it sooner.</Doc>
+              </p>
+            </fieldset>
+
+            <section className="vz-section" aria-label="Your key" aria-busy={checking !== null} data-testid="your-key">
+              {approver || asking ? (
+                <>
+                  <div className="vz-controls connect-who">
+                    <span role="status" data-testid="key">
+                      {asking ? (
+                        wait.shown && 'Checking your key.'
+                      ) : approver?.name == null ? (
+                        <>
+                          Signed in with <KeyName name={null} prefix={approver?.prefix ?? ''} />
+                        </>
+                      ) : (
+                        <>
+                          Signed in as {approver.name}
+                          <span className="connect-handle">
+                            {' '}
+                            (<span className="vz-qty">{approver.prefix}</span>)
+                          </span>
+                        </>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="vz-button"
+                      data-size="sm"
+                      {...noteBegan}
+                      onClick={() => {
+                        if (approving || !counts()) return
+                        guard.current.asks(performance.now())
+                        asked.current++
+                        forget()
+                        setChecking(null)
+                        setApprover(null)
+                        setProblem(null)
+                        requestAnimationFrame(() => field.current?.focus())
+                      }}
+                      data-testid="another-key"
+                    >
+                      Use another key
+                    </button>
+                  </div>
+                  {approver && approver.earlier.length > 0 && (
+                    <EndEarlier of={approver.earlier} now={now()} checked={endEarlier} onChange={(on) => !approving && counts() && setEndEarlier(on)} began={noteBegan} />
+                  )}
+                  {answers(
+                    // No id and no name: an address could otherwise move the focus here with its fragment.
+                    <button
+                      type="button"
+                      className="vz-button"
+                      data-tone="blue"
+                      disabled={!approver || asking || chosen.length === 0 || full}
+                      aria-busy={approving}
+                      aria-describedby={`${id}-title ${id}-name ${id}-to ${id}-terms`}
+                      {...noteBegan}
+                      onClick={() => void press()}
+                      data-testid="approve"
+                    >
+                      Approve
+                    </button>,
+                  )}
+                </>
+              ) : (
+                <form className="vz-stack" method="post" noValidate onSubmit={signIn}>
+                  {tabSaid && (
+                    <div className="vz-notice" role="status" data-testid="tab-key">
+                      <span className="vz-mark" data-state="warn" />
+                      <p>{tabSaid}</p>
+                    </div>
+                  )}
+                  <div className="vz-field">
+                    <label className="vz-label" htmlFor={`${id}-key`}>
+                      Your API key
+                    </label>
+                    {/* Not a controlled field: React would write each keystroke into the element's attribute. It has no name, so no form can send it. */}
+                    <input
+                      ref={field}
+                      id={`${id}-key`}
+                      className="vz-input"
+                      data-mono=""
+                      type={show ? 'text' : 'password'}
+                      onInput={() => keyProblem && setKeyProblem(null)}
+                      aria-invalid={keyProblem ? true : undefined}
+                      aria-describedby={`${id}-key-help`}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-testid="key-field"
+                    />
+                    {keyProblem ? (
+                      <p className="vz-help" data-error="" id={`${id}-key-help`} role="alert" data-testid="key-error">
+                        <span className="vz-mark" data-state="critical" />
+                        {keyProblem.message}
+                      </p>
+                    ) : (
+                      <span className="vz-help" id={`${id}-key-help`}>
+                        A person's key with the admin scope, not an agent's. It goes only to <Host name={HERE} /> and is not stored. Signing in approves nothing yet.
+                      </span>
+                    )}
+                  </div>
+                  <label className="vz-check">
+                    <input type="checkbox" checked={show} onChange={(e) => counts() && setShow(e.target.checked)} {...noteBegan} />
+                    Show the key
+                  </label>
+                  {answers(
+                    <button type="submit" className="vz-button" data-tone="blue" aria-busy={checking === 'typed'} data-testid="sign-in">
+                      Sign in
+                    </button>,
+                  )}
+                </form>
+              )}
               {approver && chosen.length === 0 && (
                 <p className="vz-help" role="status" data-testid="nothing-chosen">
                   Choose at least one thing to allow.
                 </p>
+              )}
+              {full && approver?.notice && (
+                <div className="vz-notice" role="alert" data-testid="limit">
+                  <span className="vz-mark" data-state="warn" />
+                  <p>
+                    <Limit of={approver.notice} tenant={approver.tenant} room={canMakeRoom(approver)} />
+                  </p>
+                  <button
+                    type="button"
+                    className="vz-button"
+                    data-size="sm"
+                    {...noteBegan}
+                    onClick={() => {
+                      if (approving || asking || !counts()) return
+                      guard.current.asks(performance.now())
+                      void check(key.current, view, 'tab')
+                    }}
+                    data-testid="check-again"
+                  >
+                    Check again
+                  </button>
+                </div>
               )}
               {problem && (
                 <div className="vz-notice" role={problem.tone === 'note' ? 'status' : 'alert'} data-testid="notice">
@@ -820,21 +995,20 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                   <p>{problem.message}</p>
                 </div>
               )}
-            </div>
-            <p className="vz-secondary" data-size="sm">
-              {unanswered ? (
-                <>
-                  Decline tells the application. If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application
-                  did not get its code.
-                </>
-              ) : (
-                'Decline tells the application. If you did not start this, close the page instead: nothing has been stored, and nothing is sent.'
-              )}
-            </p>
-          </div>
-        </>
-      )}
-    </main>
+              <p className="vz-secondary" data-size="sm" data-testid="closing">
+                {unanswered ? (
+                  <>
+                    Decline, or close this page. If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application
+                    did not get its code.
+                  </>
+                ) : (
+                  'Decline, or close this page: nothing is allowed.'
+                )}
+              </p>
+            </section>
+          </>
+        )}
+      </main>
+    </>
   )
 }
-

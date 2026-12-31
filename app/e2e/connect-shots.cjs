@@ -28,6 +28,8 @@ async function shoot(page, dir, file, layout) {
   await page.evaluate(() => document.fonts?.ready)
   const height = Math.max(layout.viewport.height, await page.evaluate(() => document.documentElement.scrollHeight))
   await page.setViewportSize({ width: layout.viewport.width, height })
+  // Another window size takes the pointer off what it was over.
+  if (/^(hover|pressed)-/.test(file)) { const b = await page.locator('[data-testid=approve]').boundingBox(); await page.mouse.move(b.x + b.width / 2 + 1, b.y + b.height / 2) }
   await page.waitForTimeout(200)
   fs.mkdirSync(path.join(OUT, dir), { recursive: true })
   await page.screenshot({ path: path.join(OUT, dir, file) })

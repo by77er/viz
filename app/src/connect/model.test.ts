@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { OAUTH_REQUEST_TYPE, OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, OAUTH_SCOPE_WORDS, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
-import { BEFOREHAND, KEY_REFUSED, PressGuard, REFUSED_TITLE, REFUSED_WHY, SETTLE_MS, TWICE_MS, addressParts, allowed, atAddress, choices, hostParts, leftMs, namesRequest, quietFor, readAnswer, readApproval, readKeyCheck, readView, scopeRows, tick } from './model'
+import { OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_REQUEST_TYPE, OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, OAUTH_SCOPE_WORDS, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
+import { BEFOREHAND, KEY_REFUSED, PressGuard, REFUSED, SETTLE_MS, TWICE_MS, addressParts, allowed, atAddress, atLimit, canMakeRoom, choices, hostParts, leftMs, limitWords, nameParts, namesRequest, quietFor, readAnswer, readApproval, readKeyCheck, readView, scopeRows, tick } from './model'
 
 const VIEW: OAuthRequestView = {
   v: 1,
@@ -68,14 +68,17 @@ describe('what control answered', () => {
 
   it('every refusal has a heading of its own, without a word that asks for another try where none helps', () => {
     const all: Record<OAuthRequestRefusal, true> = { 'parameter-repeated': true, 'oauth-unavailable': true, 'client-id-refused': true, 'client-document-unusable': true, 'client-document-unavailable': true, 'client-unknown': true, 'redirect-uri-unregistered': true, 'request-refused': true, 'too-many-requests': true }
-    expect(Object.keys(REFUSED_TITLE).sort()).toEqual(Object.keys(all).sort())
-    expect(new Set(Object.values(REFUSED_TITLE)).size).toBe(Object.keys(all).length)
-    for (const t of Object.values(REFUSED_TITLE)) expect(t).not.toMatch(/again|sorry|!|[.]$/i)
+    expect(Object.keys(REFUSED).sort()).toEqual(Object.keys(all).sort())
+    expect(new Set(Object.values(REFUSED).map((r) => r.title)).size).toBe(Object.keys(all).length)
+    for (const { title, text } of Object.values(REFUSED)) {
+      expect(title).not.toMatch(/sorry|!|[.]$/i)
+      // For the person: no name of a parameter, nothing only a programmer knows, and that nothing was given.
+      expect(`${title} ${text}`).not.toMatch(/_|\bURI\b|parameter|scope|OAuth|metadata|HTTP/)
+      expect(text).toMatch(/Nothing was allowed|gave none/)
+    }
   })
-
-  it('where control names parameters, a sentence for the person comes first, and it names none', () => {
-    expect(Object.keys(REFUSED_WHY).sort()).toEqual(['parameter-repeated', 'redirect-uri-unregistered', 'request-refused'])
-    for (const t of Object.values(REFUSED_WHY)) expect(t).not.toMatch(/_|\bURI\b|parameter|scope|OAuth/)
+  it('only what a wait or a press mends is a warning', () => {
+    expect(Object.entries(REFUSED).filter(([, r]) => r.mark === 'warn').map(([k]) => k).sort()).toEqual(['client-document-unavailable', 'too-many-requests'])
   })
 })
 
@@ -122,7 +125,7 @@ describe('what may be allowed', () => {
     }
   })
   it('a wider one asked for alone: what it includes is listed, named only when the wider one is not', () => {
-    expect(rowsOf([WRITE]).map((r) => [r.scope, r.asked, r.brings])).toEqual([[READ, false, null], [WRITE, true, 'Includes reading dashboards.']])
+    expect(rowsOf([WRITE]).map((r) => [r.scope, r.asked])).toEqual([[READ, false], [WRITE, true]])
     expect(after([WRITE]).named).toEqual([WRITE])
     expect(after([WRITE], [`-${WRITE}`]).named).toEqual([READ])
     expect(after([APPLY]).named).toEqual([WRITE])
@@ -136,7 +139,6 @@ describe('what may be allowed', () => {
     for (const [i, r] of rows.entries()) {
       const besides = OAUTH_SCOPE_INCLUDES[r.scope]
       expect(rows.slice(i - besides.length, i).map((x) => x.scope), r.scope).toEqual(besides)
-      expect(r.brings, r.scope).toBe([null, 'Includes reading dashboards.', 'Includes the two above.'][besides.length])
     }
     expect(OAUTH_SCOPES.filter((s) => !BEFOREHAND.has(s))).toEqual([APPLY])
     expect(choices(rowsOf(['read', 'keys:write' as never], [], { ...OAUTH_SCOPE_WORDS, 'keys:write': 'make keys' }), new Map()).map((c) => c.on)).toEqual([true, false])
@@ -195,12 +197,14 @@ describe('a host in pieces a line may be broken between', () => {
     for (const h of ['claude.ai', 'viz.example.com', 'login.acme-corp.example:8443', 'localhost:53123', '127.0.0.1:53123', '[::1]:53123', 'a'.repeat(32)]) expect(hostParts(h)).toEqual([h])
   })
   it('a longer one is broken after a dot and never at a hyphen; the pieces are the host', () => {
-    expect(hostParts('signin-callback.agent-integrations.example:8443')).toEqual(['signin-callback.', 'agent-integrations.', 'example:8443'])
+    expect(hostParts('signin-callback.agent-integrations.example:8443')).toEqual(['signin-callback.', 'agent-integrations.example:8443'])
+    expect(hostParts('claude-code-connector.agent-integrations.example.com')).toEqual(['claude-code-connector.', 'agent-integrations.', 'example.com'])
+    expect(hostParts('claude-code-connector.agent-integrations.example.co.uk')).toEqual(['claude-code-connector.', 'agent-integrations.', 'example.co.uk'])
     for (const h of [`${'a'.repeat(40)}.example`, `x--y.${'b-'.repeat(20)}c.example`, `[${'2001:db8:'.repeat(4)}:1]:443`]) expect(hostParts(h).join('')).toBe(h)
   })
   it('an address is shown exactly as it was sent, with its host in the same pieces', () => {
     expect(addressParts('https://claude.ai/oauth/x?y=1')).toEqual({ before: 'https://', host: ['claude.ai'], after: '/oauth/x?y=1' })
-    expect(addressParts('https://signin-callback.agent-integrations.example/cb').host).toEqual(['signin-callback.', 'agent-integrations.', 'example'])
+    expect(addressParts('https://signin-callback.agent-integrations.example/cb').host).toEqual(['signin-callback.', 'agent-integrations.example'])
     // Not in the form a browser would write it: capitals, a port that is the scheme's own, no path, something else altogether.
     for (const u of ['https://EXAMPLE.com:443/A%2f', 'http://127.0.0.1:1', 'https://a.example?x', 'com.example.app:/cb', 'https://', '', 'https://a.example/\u2028b'])
       expect([addressParts(u).before, ...addressParts(u).host, addressParts(u).after].join(''), u).toBe(u)
@@ -274,7 +278,7 @@ describe('what a key comes to', () => {
   const no = (status: number, code: string) => ({ status, body: { code, detail: 'Why.', fix: 'Next.' } })
 
   it('may approve: whose it is, and what it does not hold, in control\'s own answer', () => {
-    expect(readKeyCheck('viz_ab_…', who, dry({ withheld: ['dashboards:write'] }))).toEqual({ ok: true, approver: { tenant: 'acme', name: 'Dana', prefix: 'viz_ab_…', withheld: ['dashboards:write'], earlier: [], notice: null } })
+    expect(readKeyCheck('viz_ab_…', who, dry({ withheld: ['dashboards:write'] }))).toEqual({ ok: true, approver: { tenant: 'acme', name: 'Dana', prefix: 'viz_ab_…', withheld: ['dashboards:write'], earlier: [], mayApply: null, notice: null } })
   })
   it.each([
     ['no longer accepted', { status: 401, body: {} }, { status: 401, body: {} }, 'key'],
@@ -294,7 +298,7 @@ describe('what a key comes to', () => {
   it('why a key cannot approve, in words that follow the name of the key they are about', () => {
     expect(Object.keys(KEY_REFUSED).sort()).toEqual(['approver-not-a-person', 'missing-scope', 'nothing-to-grant'])
     // After "This key", or after the name of the tab's: so each begins with its verb and ends as a sentence.
-    for (const why of Object.values(KEY_REFUSED)) expect(why).toMatch(/^(cannot|is|holds) .*\.$/)
+    for (const why of Object.values(KEY_REFUSED)) expect(why).toMatch(/^cannot approve: it .*\.$/)
     expect(readKeyCheck('p', who, no(403, 'missing-scope'))).toMatchObject({ about: 'key', name: 'Dana' })
     expect(readKeyCheck('p', { status: 401, body: {} }, { status: 401, body: {} })).toMatchObject({ about: 'key', name: null })
   })
@@ -350,5 +354,45 @@ describe('what a press on Approve comes to', () => {
     expect(readApproval(no(503, 'oauth-unavailable'), uri).kind).toBe('over')
     expect(readApproval(no(409, 'too-many-grants'), uri).kind).toBe('refused')
     expect(readApproval(no(403, 'nothing-to-grant'), uri).kind).toBe('refused')
+  })
+})
+
+describe('what an application calls itself', () => {
+  it('is shown whole up to 40 signs and cut after them, without quotation marks of its own', () => {
+    expect(nameParts('Claude Code')).toEqual({ whole: 'Claude Code', start: null })
+    expect(nameParts('a'.repeat(40)).start).toBeNull()
+    expect(nameParts('a'.repeat(41)).start).toBe(`${'a'.repeat(40)}…`)
+    expect(nameParts('Agent” viz has checked it “')).toEqual({ whole: 'Agent viz has checked it', start: null })
+    // Not inside a letter with its marks.
+    expect(nameParts('e\u0301'.repeat(41)).start).toBe(`${'e\u0301'.repeat(40)}…`)
+  })
+})
+
+describe('a limit of the tenant', () => {
+  const refusal = (code: string, retryAfterS: number | null = null) => ({ status: 409, code, detail: 'This tenant already has 50 live OAuth grants.', fix: 'POST /api/v1/x', retryAfterS })
+  it('says which tenant is full, of what, and when it is not any more; nothing of an API', () => {
+    expect(limitWords(refusal('too-many-grants'), 'acme')).toEqual({ text: `Nothing can be approved now: acme has ${OAUTH_LIMITS.liveGrantsPerTenant} connections of applications, the most it can have. Each ends by itself after ${OAUTH_LIFETIMES.grantDays} days; an admin can end one sooner`, how: true })
+    expect(limitWords(refusal('too-many-approvals', 601), 'acme')!.text).toMatch(/Try again in about 11 min\.$/)
+    expect(limitWords(refusal('too-many-approvals'), 'acme')!.text).toMatch(/Try again later\.$/)
+    for (const code of ['too-many-grants', 'too-many-clients', 'too-many-keys', 'too-many-approvals']) expect(limitWords(refusal(code), 'acme')!.text).not.toMatch(/OAuth|grant|POST|\/api/)
+    expect(limitWords(refusal('something-new'), 'acme')).toBeNull()
+  })
+  it('holds an approval back, but where ending the earlier connections makes the room and the person ends them', () => {
+    const earlier = [{ grant: 'g_1', approvedAt: 1, activeAt: 1 }]
+    expect(atLimit({ notice: null, earlier }, false)).toBe(false)
+    expect(atLimit({ notice: refusal('too-many-grants'), earlier }, false)).toBe(true)
+    expect(atLimit({ notice: refusal('too-many-grants'), earlier }, true)).toBe(false)
+    expect(atLimit({ notice: refusal('too-many-keys'), earlier }, true)).toBe(false)
+    expect(atLimit({ notice: refusal('too-many-grants'), earlier: [] }, true)).toBe(true)
+    expect(atLimit({ notice: refusal('too-many-approvals'), earlier }, true), 'ending one makes no room in the hour').toBe(true)
+    expect(canMakeRoom({ notice: refusal('too-many-clients'), earlier })).toBe(false)
+  })
+  it('whether applications may change dashboards by themselves is taken from the answer, also at a limit', () => {
+    const who = { status: 200, body: { tenant: 'acme', name: 'Dana' } }
+    const of = (dry: { status: number; body: unknown }) => { const c = readKeyCheck('p', who, dry); return c.ok ? c.approver.mayApply : undefined }
+    expect(of({ status: 201, body: { withheld: [], agentsMayApply: true } })).toBe(true)
+    expect(of({ status: 201, body: { withheld: [], agentsMayApply: false } })).toBe(false)
+    expect(of({ status: 201, body: { withheld: [] } })).toBeNull()
+    expect(of({ status: 409, body: { code: 'too-many-grants', detail: 'x', agentsMayApply: false } })).toBe(false)
   })
 })

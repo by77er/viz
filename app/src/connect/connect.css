@@ -6,10 +6,19 @@
 /* One column of facts and a form, no wider than a line is read. */
 .connect { max-width: calc(var(--measure) + 2 * var(--space-6)); }
 
-/* On a phone a fact's name stands over its value: a host and an address have to be read whole, so they get the width of the screen. */
-@container (max-width: 639px) {
+/* What decides stands in the full ink: the rule and who gets access, and that nobody has checked the name. The page's title is the place the
+   focus goes to after signing in and at the end: a place to read from, not a control. */
+.connect :is(.connect-rule, .connect-claim) { color: var(--ink); }
+.connect [tabindex="-1"]:focus { outline: none; }
+.connect-under { margin-block: var(--space-1); }
+
+/* On a phone a fact's name stands over its value: an address has to be read whole, so it gets the width of the screen. The window is asked and
+   not the page's box, which is never wider than the column above. */
+@media (max-width: 639px) {
   .connect .connect-facts { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
-  .connect .connect-facts > dd:not(:last-child) { margin-bottom: var(--space-4); }
+  .connect .connect-facts > dd:not(:last-child) { margin-bottom: var(--space-3); }
+  /* Who is signed in is enough: with larger text the key's public part would push the page sideways. */
+  .connect .connect-handle { display: none; }
 }
 
 /* A host is read letter by letter: no two characters are drawn as one sign (the mono face joins "://", "--" and "->"), and each of
@@ -19,10 +28,8 @@
 .connect-whole { display: inline-block; }
 /* A host or an address in a sentence is as long as its owner made it: it may take a second line, which a quantity may not. */
 .connect .connect-breaks { white-space: normal; overflow-wrap: anywhere; }
-
-/* A value of the key still awaited keeps its line, so nothing under it moves when it comes. At the row's start: an empty box has
-   no baseline, and aligned by one it would open the row. */
-.connect dd[data-waiting] { align-self: start; min-height: 1lh; }
+.connect-address { color: var(--ink-muted); }
+.connect-host { color: var(--ink); }
 
 /* A choice with a line under it: its box is on the first line of its words. Padded, two lines are a finger tall, so the scopes, read
    down one column, stand evenly whether their words take one line or two. */
@@ -32,8 +39,12 @@
 /* The line that says which other box a press changed is there from the start, for a screen reader to watch, and takes no room until it says something. */
 .connect-linked:empty { margin-top: calc(-1 * var(--space-1)); }
 
-/* A title of two lines keeps its mark on the first. */
-.connect .vz-empty-title { align-items: baseline; }
+/* While a key is checked its line keeps its height, so nothing under it moves when the answer comes. */
+.connect-who { min-height: var(--control-sm); }
+/* Yes and no are further apart than two controls that belong together: a slip here is not undone by the next press. */
+.connect .connect-answers { column-gap: var(--space-4); }
 
-/* Where the focus goes after signing in and at the end of the page is a place to read from, not a control. */
-.connect [tabindex="-1"]:focus { outline: none; }
+/* An outcome's mark is beside its title, at the height of its letters. */
+.connect .vz-page-title { --mark-size: var(--space-3); }
+.connect .vz-page-title > .vz-mark { margin-right: var(--space-3); vertical-align: middle; }
+.connect-end p { margin: 0; max-width: var(--measure); }

@@ -2,7 +2,8 @@
  * The approval page's rules (decision D107), apart from the page: what an answer of control comes to, which
  * scopes may be ticked, which address may be opened, until when, and which press counts. Pure: model.test.ts.
  */
-import { OAUTH_REQUEST_TYPE, OAUTH_SCOPE_INCLUDES, type OAuthRequestProblem, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
+import { unquoted } from '../../../contracts/text'
+import { OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_REQUEST_TYPE, OAUTH_SCOPE_INCLUDES, type OAuthRequestProblem, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
 
 /** A refusal in control's own words (RFC 9457 with viz's `code` and `fix`). */
 export interface Refusal {
@@ -10,6 +11,8 @@ export interface Refusal {
   code: string
   detail: string
   fix: string
+  /** When control said how long to wait: in how many seconds. */
+  retryAfterS: number | null
 }
 
 /** What asking control about the request came to. */
@@ -69,35 +72,29 @@ export function readAnswer(status: number, contentType: string, body: string, re
   return { kind: 'unread', status }
 }
 
-/** A refused request's heading: what is wrong, before control's sentences say why and what to do. */
-export const REFUSED_TITLE: Readonly<Record<OAuthRequestRefusal, string>> = {
-  'parameter-repeated': 'This link is not a valid request',
-  'oauth-unavailable': 'viz is not set up to connect applications',
-  'client-id-refused': 'This application\'s address is not accepted',
-  'client-document-unusable': 'The application\'s description cannot be used',
-  'client-document-unavailable': 'The description could not be read just now',
-  'client-unknown': 'viz does not know this application',
-  'redirect-uri-unregistered': 'The return address is not registered',
-  'request-refused': 'viz does not offer what was asked for',
-  'too-many-requests': 'Too many requests',
-}
+/** How a page that ends is marked: `ok`, nothing is wrong; `warn`, a wait or a press mends it; `critical`, not to be gone on with. */
+export type Mark = 'ok' | 'warn' | 'critical'
 
 /**
- * What it means for the person, before control's sentence, where that one names parameters: it is for whoever wrote the application,
- * and the person can hand it on.
+ * A refused request, for the person: what is wrong, and what to do. Control's own sentence names parameters and is for whoever makes the
+ * application; the page gives it last, to be passed on. Said of a `warn`, it would say the same thing twice, and is left out.
  */
-export const REFUSED_WHY: Partial<Record<OAuthRequestRefusal, string>> = {
-  'parameter-repeated': 'The application, or whoever sent you this link, made it in a way that viz does not accept.',
-  'redirect-uri-unregistered': 'The request asks for the answer at an address the application did not register, so viz sends nothing there.',
-  'request-refused': 'The application asked in a way that viz does not accept. If you return to it, it is told:',
+export const REFUSED: Readonly<Record<OAuthRequestRefusal, { mark: Mark; title: string; text: string }>> = {
+  'parameter-repeated': { mark: 'critical', title: 'This link is not a valid request', text: 'Nothing was allowed. If someone gave you the link, close this page. If you started this yourself, connect again from the application.' },
+  'oauth-unavailable': { mark: 'critical', title: 'This viz is not set up to connect applications', text: 'Nothing was allowed. Ask whoever runs your viz.' },
+  'client-id-refused': { mark: 'critical', title: 'viz does not accept this application', text: 'Nothing was allowed, and connecting again would end the same way. Only whoever makes the application can mend this.' },
+  'client-document-unusable': { mark: 'critical', title: "The application's description cannot be used", text: 'Nothing was allowed, and connecting again would end the same way. Only whoever makes the application can mend this.' },
+  'client-document-unavailable': { mark: 'warn', title: "The application's address did not answer", text: 'viz reads there what the application says about itself. Nothing was allowed.' },
+  'client-unknown': { mark: 'critical', title: 'viz does not know this application', text: 'Nothing was allowed. If you started this yourself, connect again from the application.' },
+  'redirect-uri-unregistered': { mark: 'critical', title: 'This link names an address the application did not register', text: 'The access would have gone there, so viz gave none. If someone gave you the link, close this page. If you started this yourself, connect again from the application.' },
+  'request-refused': { mark: 'critical', title: 'viz cannot give what this application asks for', text: 'It asked in a way that viz does not accept, or for access that viz gives to no application. Nothing was allowed.' },
+  'too-many-requests': { mark: 'warn', title: 'Too many requests', text: 'Your network sent too many in the last minute. Nothing was allowed.' },
 }
 
 export interface ScopeRow {
   scope: OAuthScope
   /** What it allows, in control's words, as a sentence starts. */
   words: string
-  /** What it lets its holder do besides: the boxes of that stand right above its own. */
-  brings: string | null
   /** The key signed in with holds it. True until a key has been checked. */
   held: boolean
   /** The application named it. False: it named only a wider one, which includes this. */
@@ -117,16 +114,7 @@ const capital = (s: string): string => `${s[0]!.toUpperCase()}${s.slice(1)}`
 export function scopeRows({ scopes, words }: Pick<OAuthRequestView, 'scopes' | 'words'>, withheld: readonly string[]): ScopeRow[] {
   const all = new Set<string>([...scopes, ...scopes.flatMap(includes)])
   const known = REACH.filter((s) => all.delete(s))
-  return ([...known, ...all] as OAuthScope[]).map((scope) => {
-    const besides = includes(scope)
-    return {
-      scope,
-      words: capital(words[scope]),
-      brings: besides.length === 0 ? null : besides.length === 1 ? `Includes ${doing(besides)}.` : 'Includes the two above.',
-      held: !withheld.includes(scope),
-      asked: scopes.includes(scope),
-    }
-  })
+  return ([...known, ...all] as OAuthScope[]).map((scope) => ({ scope, words: capital(words[scope]), held: !withheld.includes(scope), asked: scopes.includes(scope) }))
 }
 
 /** Ticked beforehand: what only reads or suggests. Not what takes effect without anybody looking at it first, nor a scope this page does not know. */
@@ -183,9 +171,24 @@ const LINE = 32
 /**
  * A host in the pieces a line may be broken between. One that fits a line is one piece: "claude." at the end of a line and "ai could
  * have written it" on the next read as two sentences. A longer one is broken after a dot, and not at a hyphen, where a browser would:
- * "login.acme" on one line and "-corp.example" on the next reads as another host.
+ * "login.acme" on one line and "-corp.example" on the next reads as another host. Its end stays together, with a short label before it
+ * ("example.co.uk"): the end says whose host it is, and "com could have" at the start of a line reads as a word.
  */
-export const hostParts = (host: string): string[] => (host.length <= LINE ? [host] : host.split(/(?<=\.)/))
+export function hostParts(host: string): string[] {
+  if (host.length <= LINE) return [host]
+  const labels = host.split(/(?<=\.)/)
+  const end = labels.length > 2 && labels.at(-2)!.length <= 4 ? 3 : 2
+  return [...labels.slice(0, -end), labels.slice(-end).join('')]
+}
+
+/** What an application calls itself: at most this much of it before the person asks for the rest. */
+const NAME = 40
+/** The name without quotation marks, which the page puts around it, and the start of it when it is long. Cut between signs a person sees as one. */
+export function nameParts(name: string): { whole: string; start: string | null } {
+  const whole = unquoted(name)
+  const letters = Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(whole), (x) => x.segment)
+  return { whole, start: letters.length <= NAME ? null : `${letters.slice(0, NAME).join('').trimEnd()}…` }
+}
 
 /** An address exactly as it was sent, with its host in the same pieces: the end of a broken host reads as a host here too. */
 export function addressParts(uri: string): { before: string; host: string[]; after: string } {
@@ -275,6 +278,8 @@ export interface Approver extends Who {
   withheld: string[]
   /** The newest first. */
   earlier: Earlier[]
+  /** The tenant lets applications change dashboards by themselves now. Null: control did not say. */
+  mayApply: boolean | null
   /** A refusal that is not about the key (a limit of the tenant): approving would meet it now. */
   notice: Refusal | null
 }
@@ -287,7 +292,7 @@ export interface Answer {
 
 export function refusalOf(a: Answer): Refusal | null {
   if (a.status < 400 || !record(a.body) || !text(a.body.code) || !text(a.body.detail)) return null
-  return { status: a.status, code: a.body.code, detail: a.body.detail, fix: text(a.body.fix) ? a.body.fix : '' }
+  return { status: a.status, code: a.body.code, detail: a.body.detail, fix: text(a.body.fix) ? a.body.fix : '', retryAfterS: typeof a.body.retryAfterS === 'number' && a.body.retryAfterS > 0 ? a.body.retryAfterS : null }
 }
 
 /**
@@ -295,9 +300,34 @@ export function refusalOf(a: Answer): Refusal | null {
  * are for whoever sends the request by hand ("grant fewer scopes"). Any other refusal is said in control's words.
  */
 export const KEY_REFUSED: Readonly<Record<string, string>> = {
-  'missing-scope': "cannot approve: it does not hold the admin scope. A person's key that does can.",
-  'approver-not-a-person': "is an agent's, and an agent cannot approve an application. A person's key with the admin scope can.",
-  'nothing-to-grant': 'holds nothing of what the application asks for, and an application never gets more than the key that approves it.',
+  'missing-scope': "cannot approve: it is not an admin's.",
+  'approver-not-a-person': "cannot approve: it is an agent's.",
+  'nothing-to-grant': 'cannot approve: it holds nothing of what the application asks for.',
+}
+/** The two after which only an admin's key helps, which many people who connect an agent do not have. */
+export const NEEDS_ADMIN: ReadonlySet<string> = new Set(['missing-scope', 'approver-not-a-person'])
+
+/** Limits at which ending the application's earlier connections makes the room. */
+const ENDING_HELPS = new Set(['too-many-grants', 'too-many-keys'])
+/** Whether an approval would be refused at a limit now, as far as control has said. `ending`: the person ends the earlier connections with it. */
+export const atLimit = (a: Pick<Approver, 'notice' | 'earlier'>, ending: boolean): boolean => a.notice !== null && !(ending && canMakeRoom(a))
+export const canMakeRoom = (a: Pick<Approver, 'notice' | 'earlier'>): boolean => a.notice !== null && a.earlier.length > 0 && ENDING_HELPS.has(a.notice.code)
+
+/** A limit of the tenant, for the person: what is full and what ends it. `how`: an admin can end a connection sooner, which the documentation shows. Null: not one this page knows. */
+export function limitWords(r: Refusal, tenant: string): { text: string; how: boolean } | null {
+  const ends = `Each ends by itself after ${OAUTH_LIFETIMES.grantDays} days; an admin can end one sooner`
+  switch (r.code) {
+    case 'too-many-grants':
+      return { text: `Nothing can be approved now: ${tenant} has ${OAUTH_LIMITS.liveGrantsPerTenant} connections of applications, the most it can have. ${ends}`, how: true }
+    case 'too-many-clients':
+      return { text: `Nothing can be approved now: ${tenant} has ${OAUTH_LIMITS.clientsPerTenant} connected applications, the most it can have. ${ends}`, how: true }
+    case 'too-many-keys':
+      return { text: `Nothing can be approved now: ${tenant} has as many keys as it can have, and each connection needs one. An admin can delete a key in Settings.`, how: false }
+    case 'too-many-approvals':
+      return { text: `Nothing can be approved now: ${tenant} approved ${OAUTH_LIMITS.approvalsPerHour} connections in the last hour, the most it may. ${r.retryAfterS === null ? 'Try again later.' : `Try again in about ${Math.ceil(r.retryAfterS / 60)} min.`}`, how: false }
+    default:
+      return null
+  }
 }
 
 export type KeyCheck =
@@ -315,6 +345,8 @@ function readEarlier(list: unknown): Earlier[] {
   })
 }
 
+const readMayApply = (body: unknown): boolean | null => (record(body) && typeof body.agentsMayApply === 'boolean' ? body.agentsMayApply : null)
+
 /** Refusals of a dry run that no other key and no second try would change: the request itself is over. */
 const REQUEST_OVER = new Set(['already-approved', 'registration-expired', 'client-unknown', 'invalid', 'oauth-unavailable'])
 
@@ -327,12 +359,12 @@ export function readKeyCheck(prefix: string, who: Answer, dry: Answer): KeyCheck
   if (refusal && REQUEST_OVER.has(refusal.code)) return { ok: false, about: 'request', refusal, status: dry.status }
   const me = record(who.body) && who.status === 200 && text(who.body.tenant) ? { tenant: who.body.tenant, name } : null
   if (!me) return { ok: false, about: 'asked', refusal: null, status: who.status }
-  if (dry.status === 201 && record(dry.body) && Array.isArray(dry.body.withheld)) return { ok: true, approver: { ...me, prefix, withheld: dry.body.withheld.filter(text), earlier: readEarlier(dry.body.earlier), notice: null } }
+  if (dry.status === 201 && record(dry.body) && Array.isArray(dry.body.withheld)) return { ok: true, approver: { ...me, prefix, withheld: dry.body.withheld.filter(text), earlier: readEarlier(dry.body.earlier), mayApply: readMayApply(dry.body), notice: null } }
   // A limit of the tenant (409, 429): the key may approve, and the person can make room and press Approve. The refusal says what an
   // approval would have: what the key does not hold, and the earlier connections that could make the room.
   if (refusal && (dry.status === 409 || dry.status === 429)) {
     const { withheld, earlier } = dry.body as Record<string, unknown>
-    return { ok: true, approver: { ...me, prefix, withheld: Array.isArray(withheld) ? withheld.filter(text) : [], earlier: readEarlier(earlier), notice: refusal } }
+    return { ok: true, approver: { ...me, prefix, withheld: Array.isArray(withheld) ? withheld.filter(text) : [], earlier: readEarlier(earlier), mayApply: readMayApply(dry.body), notice: refusal } }
   }
   return { ok: false, about: 'asked', refusal, status: dry.status }
 }

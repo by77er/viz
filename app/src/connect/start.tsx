@@ -13,7 +13,7 @@ import './connect.css'
 export function start(root: HTMLElement): void {
   // Anyone can write this page's address. Its fragment could scroll the page past what it says and move the focus onto a control.
   if (window.location.hash !== '') window.history.replaceState(null, '', window.location.pathname + window.location.search)
-  document.title = 'Connection request · viz'
+  document.title = 'An application asks to use your viz'
   const { search } = window.location
   createRoot(root).render(
     <StrictMode>

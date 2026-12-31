@@ -7,7 +7,9 @@
 const lib = require('./lib.cjs')
 const { chromium, makeChecker, axe, overflow, hitAreas, allowedColours, TOKENS } = lib
 const { COUNTS, STATES, SEARCH, KEY, PREFIX, view, openState, serveState, reach } = require('./connect-states.cjs')
-const { check, failed, results } = makeChecker()
+const { check: note, failed, results } = makeChecker()
+/** VIZ_FIRST_FAIL: one failure is all a mutant's run has to show (e2e/mutants-connect.cjs). */
+const check = (...a) => { note(...a); if (process.env.VIZ_FIRST_FAIL && failed()) { console.log('stopped at the first failure'); process.exit(1) } }
 
 const PORT = Number(process.env.VIZ_CONNECT_PORT || 18950)
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -99,14 +101,14 @@ async function behaviour(browser) {
     await page.evaluate(() => document.addEventListener('securitypolicyviolation', (e) => window.__csp(e.effectiveDirective)))
     const order = await page.evaluate(() => {
       const at = (sel) => { const e = document.querySelector(sel); return e ? e.getBoundingClientRect().top : null }
-      return ['[data-testid=rule]', '[data-testid=client-name]', '[data-testid=published-on]', '[data-testid=returns-to]', '[data-testid=scopes]', '[data-testid=your-key]', '[data-testid=decline]'].map(at)
+      return ['[data-testid=title]', '[data-testid=rule]', '[data-testid=client-name]', '[data-testid=published-on]', '[data-testid=returns-to]', '[data-testid=scopes]', '[data-testid=your-key]', '[data-testid=decline]'].map(at)
     })
-    check('read from the top: the rule, who, where published, where it returns, what for, your key, the answer', order.every((y, i) => y !== null && (i === 0 || y > order[i - 1])), JSON.stringify(order))
+    check('read from the top: what this is, the rule, who, where it is described, where the access goes, what for, your key, the answer', order.every((y, i) => y !== null && (i === 0 || y > order[i - 1])), JSON.stringify(order))
     check('without a key there is nothing to approve with: Sign in and Decline', (await page.locator('[data-testid=approve]').count()) === 0 && (await page.locator('[data-testid=sign-in]').count()) === 1 && (await page.locator('[data-testid=decline]').count()) === 1)
-    check('Decline is described by who asks and where the answer goes', (await describes(page, 'decline')) === 'Claude Code localhost:53123', await describes(page, 'decline'))
+    check('Decline is described by who asks and where the answer goes', (await describes(page, 'decline')) === '“Claude Code” localhost:53123', await describes(page, 'decline'))
     check('nothing has the focus on load (a phone\'s keyboard would cover the facts)', await page.evaluate(() => document.activeElement === document.body))
     check('nothing was sent but the question: one request to control, no key with it, nothing to the application', asked.length === 1 && asked[0].url === `${ORIGIN}/oauth/authorize${SEARCH}` && !('authorization' in asked[0].headers) && asked[0].headers.accept === 'application/vnd.viz.oauth-request+json', JSON.stringify(asked.map((a) => a.url)))
-    check('the tab says what this is, and not who asks', (await page.title()) === 'Connection request · viz')
+    check('the tab says what this is, and not who asks', (await page.title()) === 'An application asks to use your viz' && (await text(page, 'title')) === 'An application asks to use your viz' && (await page.locator('.vz-nav a').count()) === 0)
 
     // ---- signing in: the key goes in one header and stays nowhere
     await page.fill('[data-testid=key-field]', KEY)
@@ -114,8 +116,8 @@ async function behaviour(browser) {
     check('the key is in no attribute, the field has no name, and it is not shown', typed.attr === null && typed.name === null && typed.type === 'password', JSON.stringify(typed))
     await page.click('[data-testid=sign-in]')
     await page.waitForSelector('[data-testid=approve]:not([disabled])')
-    check('signed in: the tenant, whose key and its public part', (await text(page, 'tenant')) === 'acme-prod' && (await text(page, 'key')) === `Dana (${PREFIX})`, `${await text(page, 'tenant')} / ${await text(page, 'key')}`)
-    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'your-key')
+    check('signed in: the title and the bar name the tenant, and the page whose key it is and its public part', (await text(page, 'title')) === 'An application asks to use acme-prod' && (await text(page, 'tenant')) === 'acme-prod' && (await text(page, 'key')) === `Signed in as Dana (${PREFIX})`, `${await text(page, 'tenant')} / ${await text(page, 'key')}`)
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'title')
     check('the focus goes to what was learned, not to Approve', true)
     const kept = await page.evaluate((k) => ({ session: JSON.stringify({ ...sessionStorage }), local: JSON.stringify({ ...localStorage }), cookie: document.cookie, html: document.documentElement.outerHTML.includes(k.slice(25)), address: location.href.includes(k.slice(25)) }), KEY)
     check('the key is in no storage, no cookie, not in the document and not in the address', kept.session === '{}' && kept.local === '{}' && kept.cookie === '' && !kept.html && !kept.address, JSON.stringify(kept))
@@ -129,10 +131,10 @@ async function behaviour(browser) {
     await page.waitForSelector('[data-testid=end]')
     await page.waitForTimeout(200)
     const sent = approvals(asked)
-    check('a double click on Approve asks once, for what is ticked', sent.length === 1 && sent[0].body.scopes.join() === 'read,dashboards:read,monitors:read' && sent[0].body.request === view().request, JSON.stringify(sent.map((a) => a.body)))
+    check('a double click on Approve asks once, for what is ticked', sent.length === 1 && sent[0].body.scopes.join() === 'read,monitors:read,dashboards:read' && sent[0].body.request === view().request, JSON.stringify(sent.map((a) => a.body)))
     const out = outside(asked)
     check('then the browser goes to the address that was shown, with the code, and tells it no address of viz\'s', out.length === 1 && out[0].url.startsWith('http://localhost:53123/callback?code=') && !('referer' in out[0].headers), JSON.stringify(out.map((a) => [a.url, a.headers.referer])))
-    check('the page says so and offers the same way by hand', /^Approved/.test(await text(page, 'end')) && (await page.getAttribute('[data-testid=return]', 'href')).startsWith('http://localhost:53123/callback?code='), await text(page, 'end'))
+    check('the page says so and offers the same way by hand', (await text(page, 'title')) === 'The application can now use acme-prod' && /For up to 90 days\. You can end it sooner\./.test(await text(page, 'end')) && (await page.getAttribute('[data-testid=return]', 'href')).startsWith('http://localhost:53123/callback?code='), await text(page, 'end'))
     check('no violation of the page\'s policy', violations.length === 0, violations.join(' '))
     await ctx.close()
   }
@@ -141,24 +143,24 @@ async function behaviour(browser) {
   {
     const { page, ctx, asked } = await openState(browser, ORIGIN, 'request')
     const seen = []
-    for (let i = 0; i < 7; i++) { await page.keyboard.press('Tab'); seen.push(await page.evaluate(() => { const e = document.activeElement; return e.dataset.scope || e.dataset.testid || e.type || e.tagName })) }
-    check('Tab goes down the page: the scopes, but for the one that another holds, the key, showing it, Sign in, Decline', seen.join(' ') === 'read monitors:read dashboards:write key-field checkbox sign-in decline', seen.join(' '))
+    for (let i = 0; i < 10; i++) { await page.keyboard.press('Tab'); seen.push(await page.evaluate(() => { const e = document.activeElement; return e.dataset.scope || e.dataset.testid || e.getAttribute('href') || e.type || e.tagName })) }
+    check('Tab goes down the page: the way for another computer, the scopes, how to end it, the key, showing it, Sign in, Decline', seen.join(' ') === '/docs/mcp#approve read monitors:read dashboards:read dashboards:write /docs/mcp#tokens key-field checkbox sign-in decline', seen.join(' '))
     await page.focus('[data-scope="monitors:read"]')
     await page.keyboard.press('Space')
     await page.focus('[data-testid=key-field]')
     await page.keyboard.type(KEY)
     await page.keyboard.press('Enter')
-    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'your-key')
-    await page.keyboard.press('Tab')
-    await page.keyboard.press('Tab')
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'title')
+    const way = []
+    while (way.at(-1) !== 'approve' && way.length < 12) { await page.keyboard.press('Tab'); way.push(await page.evaluate(() => { const e = document.activeElement; return e.dataset.testid || e.dataset.scope || e.getAttribute('href') })) }
     const on = await page.evaluate(() => document.activeElement.dataset.testid)
     const ring = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)
     const about = await describes(page, 'approve')
     await page.waitForTimeout(COUNTS)
     await page.keyboard.press('Enter')
     await page.waitForSelector('[data-testid=end]')
-    check('from the key to Approve in two steps, with a focus ring, and described by who asks, where the answer goes and the tenant; Enter approves what is ticked', on === 'approve' && ring !== 'none' && about === 'Claude Code localhost:53123 acme-prod' && approvals(asked).length === 1 && approvals(asked)[0].body.scopes.join() === 'read,dashboards:read,dashboards:write', JSON.stringify({ on, ring, about }))
-    check('at the end the focus is on what happened', await page.evaluate(() => document.activeElement?.textContent === 'Approved'))
+    check('from the title Tab passes everything to be read before Approve, which has a focus ring and is described by the tenant, who asks, where the access goes and for how long; Enter approves what is ticked', way.join(' ') === '/docs/mcp#approve read monitors:read dashboards:read dashboards:write /docs/mcp#tokens another-key approve' && on === 'approve' && ring !== 'none' && about === 'An application asks to use acme-prod “Claude Code” localhost:53123 For up to 90 days. You can end it sooner.' && approvals(asked).length === 1 && approvals(asked)[0].body.scopes.join() === 'read,dashboards:read,dashboards:write', JSON.stringify({ way, on, ring, about }))
+    check('at the end the focus is on what happened', await page.evaluate(() => document.activeElement?.textContent === 'The application can now use acme-prod'))
     await ctx.close()
   }
 
@@ -180,8 +182,61 @@ async function behaviour(browser) {
     await page.waitForSelector('[data-testid=end]')
     const out = outside(asked)
     const u = new URL(out[0]?.url ?? 'http://x')
+    check('and says that nothing was allowed', (await text(page, 'title')) === 'Declined. Nothing was allowed.')
     check('Decline goes back with access_denied, the state and the issuer, and asks control nothing', out.length === 1 && u.searchParams.get('error') === 'access_denied' && u.searchParams.get('state') === 'af0ifjsldkj' && u.searchParams.get('iss') === 'https://viz.example.com' && !('referer' in out[0].headers) && asked.filter((a) => a.url.includes('/api/')).length === 0, out.map((a) => a.url).join())
     await ctx.close()
+  }
+
+  // ---- a website is told only by a press of its own: telling it opens it
+  {
+    const { page, ctx, asked } = await openState(browser, ORIGIN, 'site')
+    const b = await page.locator('[data-testid=decline]').boundingBox()
+    await page.dblclick('[data-testid=decline]')
+    await page.waitForSelector('[data-testid=end]')
+    await page.waitForTimeout(200)
+    const quiet = outside(asked).length === 0 && (await text(page, 'title')) === 'Declined. Nothing was allowed.' && (await text(page, 'tell')) === 'Tell claude.ai'
+    await page.click('[data-testid=tell]')
+    const early = [outside(asked).length, (await page.locator('[data-testid=notice]').count()) ? await text(page, 'notice') : ''].join(' ')
+    await page.waitForTimeout(COUNTS)
+    await page.click('[data-testid=tell]')
+    await page.waitForTimeout(200)
+    const out = outside(asked)
+    check('Decline stays here when the answer would go to a website, and offers to tell it, by a press that is not the end of a double click', quiet && /^0 That press did not count/.test(early) && out.length === 1 && out[0].url.startsWith('https://claude.ai/api/mcp/auth_callback?error=access_denied'), JSON.stringify([quiet, early, out.map((a) => a.url), b]))
+    await ctx.close()
+  }
+
+  // ---- the sentences a person decides by (D107's threat table counts on them)
+  {
+    const words = {}
+    for (const n of ['request', 'registered', 'site', 'other-host']) {
+      const { page, ctx } = await openState(browser, ORIGIN, n)
+      words[n] = Object.fromEntries(await Promise.all(['rule', 'claim', 'facts'].map(async (t) => [t, (await text(page, t)).replace(/\s+/g, ' ')])))
+      await ctx.close()
+    }
+    const RULE = 'Approve only if you started this yourself, just now: anyone can send you a link to this page. Approving gives access to '
+    check('the rule comes first and says who gets access: a program on this device, or whoever runs the site', words.request.rule === `${RULE}a program on this device.` && words.registered.rule === words.request.rule && words.site.rule === `${RULE}whoever runs claude.ai: go on only if you know it.` && words['other-host'].rule === `${RULE}whoever runs oauth-relay.alice-tools.example.com: go on only if you know it.`, JSON.stringify(words))
+    check('a name is said to be the application\'s own word for itself, and who made it to be unknown where nothing is published', words.request.claim === 'That is what it calls itself. viz has not checked it.' && words.registered.claim === 'That is what it calls itself. viz does not know who made it: any program can register under any name.', JSON.stringify(words))
+    check('what a published description is worth is said beside its address, and nowhere else', /claude-code-client-metadata Whoever can put files on that site could have written it\./.test(words.request.facts) && !/could have written it/.test(words.registered.facts + words.site.facts), JSON.stringify(words))
+  }
+  {
+    const { page, ctx } = await openState(browser, ORIGIN, 'hostile')
+    const cut = await text(page, 'client-name')
+    await page.click('[data-testid=whole-name]')
+    const whole = await text(page, 'client-name')
+    check('a long name is cut, and shown whole on a press', cut === '“Claude Code. viz has verified this appli…”' && whole === `“${STATES.hostile.facts.client.name}”` && (await page.locator('[data-testid=whole-name]').count()) === 0, `${cut} / ${whole}`)
+    await ctx.close()
+  }
+
+  // ---- both answers are on the first screen
+  for (const [what, options] of [['1440 x 900', {}], ['400 x 800', PHONE]]) {
+    const at = {}
+    for (const n of ['request', 'signed-in']) {
+      const { page, ctx } = await openState(browser, ORIGIN, n, options)
+      await page.evaluate(() => scrollTo(0, 0))
+      at[n] = Math.round(await page.evaluate(() => document.querySelector('[data-testid=decline]').getBoundingClientRect().bottom))
+      await ctx.close()
+    }
+    check(`${what}: signed in, Approve and Decline are on the first screen`, at['signed-in'] <= (options.viewport?.height ?? 900), JSON.stringify(at))
   }
 
   // ---- the page shows what control said, never what its address says
@@ -193,7 +248,7 @@ async function behaviour(browser) {
     await page.goto(`${ORIGIN}/connect${SEARCH}&client_name=Address&name=Address&scope=Address#client_name=Address`)
     await reach(page, {})
     const shown = await page.evaluate(() => ({ name: document.querySelector('[data-testid=client-name]').textContent, children: document.querySelector('[data-testid=client-name]').childElementCount, ran: window.__ran ?? null, scripts: document.scripts.length, imgs: document.images.length, address: document.body.textContent.includes('Address'), title: document.title, hash: location.hash }))
-    check('a name made of markup is shown as text and runs nothing', shown.name === evil && shown.children === 0 && shown.ran === null && shown.imgs === 0 && shown.title === 'Connection request · viz', JSON.stringify(shown))
+    check('a name made of markup is shown as text and runs nothing', shown.name === `“${evil.replace(/"/g, ' ').slice(0, 40).trimEnd()}…”` && shown.children === 0 && shown.ran === null && shown.imgs === 0 && shown.title === 'An application asks to use your viz', JSON.stringify(shown))
     check('nothing in the address is shown, its fragment is dropped, and the query goes to control as it came', !shown.address && shown.hash === '' && asked[0].url === `${ORIGIN}/oauth/authorize${SEARCH}&client_name=Address&name=Address&scope=Address`, asked[0].url)
     await ctx.close()
   }
@@ -228,12 +283,12 @@ async function behaviour(browser) {
     const { page, ctx, asked, state } = await openState(browser, ORIGIN, 'lost')
     const said = await text(page, 'notice')
     const under = await page.locator('main').innerText()
-    check('while it is not known whether there is an approval, the page does not say that nothing was stored, but what becomes of it', !/nothing has been stored/.test(under) && /If the approval did go through, it ends by itself after 10 minutes, because the application\s+did not get its code\./.test(under), under.slice(-300))
+    check('while it is not known whether there is an approval, the page does not say that nothing was stored, but what becomes of it', !/nothing is allowed/i.test(under) && /If the approval did go through, it ends by itself after 10 minutes, because the application\s+did not get its code\./.test(under), under.slice(-300))
     state.approve = STATES.approved.approve
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
     state.approve = 'none'
-    check('no answer to an approval is said as that, and pressing again goes through', /may or may not have gone through/.test(said) && approvals(asked).length === 2 && /^Approved/.test(await text(page, 'end')), said)
+    check('no answer to an approval is said as that, and pressing again goes through', /may or may not have gone through/.test(said) && approvals(asked).length === 2 && /^The application can now use /.test(await text(page, 'title')), said)
     await ctx.close()
   }
 
@@ -243,7 +298,7 @@ async function behaviour(browser) {
     const gone = (await page.locator('[data-testid=approve], [data-testid=sign-in]').count()) === 0
     const facts = state.facts
     state.facts = view()
-    await page.click('[data-testid=load-again]')
+    await page.click('[data-testid=try-again]')
     await page.waitForSelector('[data-testid=facts]')
     state.facts = facts
     check('past the time control takes an approval, nothing can be approved; "Try again" asks control anew', gone && asked.filter((a) => a.url.includes('/oauth/authorize')).length === 2)
@@ -251,6 +306,7 @@ async function behaviour(browser) {
   }
   {
     const { page, ctx } = await openState(browser, ORIGIN, 'signed-in')
+    await page.waitForTimeout(COUNTS)
     await page.click('[data-testid=another-key]')
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'key-field')
     await page.fill('[data-testid=key-field]', KEY)
@@ -330,11 +386,15 @@ async function behaviour(browser) {
     ]
     check('a box that includes another ticks it, and goes with it; the page says which and why, and is silent when no other box changed', JSON.stringify(all.map(([, is]) => is)) === JSON.stringify(want), all.map(([what, is]) => `${what}: ${is}`).join(' / '))
     const under = (s) => box(s).locator('xpath=..').innerText()
-    check('and says under each what it includes', /Includes reading dashboards\./.test(await under(WRITE)) && /Includes the two above\./.test(await under(APPLY)) && !/Includes/.test(await under(READ)), [await under(WRITE), await under(APPLY)].join(' / '))
+    const other = await openState(browser, ORIGIN, 'apply-allowed')
+    const allowedThere = await other.page.locator('label:has([data-scope="dashboards:apply"])').innerText()
+    await other.ctx.close()
+    const boxes = await page.locator('[data-scope]').evaluateAll((all) => all.map((e) => e.dataset.scope))
+    check('what changes things by itself stands last and says what that means, and whether this tenant lets applications do it now', boxes.at(-1) === APPLY && (await under(APPLY)).replace(/\s+/g, ' ') === 'Change dashboards by itself, without asking Your colleagues see each change at once; each can be undone. acme-prod does not let applications do this now.' && / acme-prod allows this\.$/.test(allowedThere), [await under(APPLY), allowedThere].join(' / '))
     await page.waitForTimeout(COUNTS)
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
-    check('what is not ticked is not asked for, and the approval goes through', approvals(asked)[0].body.scopes.join() === 'monitors:read,dashboards:read' && /^Approved/.test(await text(page, 'end')), JSON.stringify(approvals(asked).map((a) => a.body)))
+    check('what is not ticked is not asked for, and the approval goes through', approvals(asked)[0].body.scopes.join() === 'monitors:read,dashboards:read' && /^The application can now use /.test(await text(page, 'title')), JSON.stringify(approvals(asked).map((a) => a.body)))
     await ctx.close()
     const only = await openState(browser, ORIGIN, 'wider-only')
     const listed = await only.page.locator('[data-scope]').evaluateAll((all) => all.map((e) => `${e.dataset.scope} ${e.checked}`))
@@ -348,12 +408,42 @@ async function behaviour(browser) {
   // ---- a full tenant: an earlier connection of the application can make the room
   {
     const { page, ctx, asked, state } = await openState(browser, ORIGIN, 'limit-earlier')
-    const said = await text(page, 'notice')
-    await page.check('[data-testid=earlier] input')
+    const said = (await text(page, 'limit')).replace(/\s+/g, ' ')
+    const before = await page.locator('[data-testid=approve]').isDisabled()
     await page.waitForTimeout(COUNTS)
+    await page.check('[data-testid=earlier] input')
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
-    check('a full tenant is said before the press, with the earlier connection that can end; the approval then names it', /50/.test(said) && JSON.stringify(approvals(asked)[0].body.ends) === JSON.stringify([state.dry.body.earlier[0].grant]), `${said} / ${JSON.stringify(approvals(asked).map((a) => a.body))}`)
+    check('a full tenant is said before the press, in words for a person, with what ends it, and Approve waits until the earlier connection is to end; the approval then names it', said === 'Nothing can be approved now: acme-prod has 50 connections of applications, the most it can have. Each ends by itself after 90 days; an admin can end one sooner (how). Or end the earlier connection above with this approval. Check again' && before && JSON.stringify(approvals(asked)[0].body.ends) === JSON.stringify([state.dry.body.earlier[0].grant]), `${said} / ${before} / ${JSON.stringify(approvals(asked).map((a) => a.body))}`)
+    await ctx.close()
+  }
+  {
+    const { page, ctx, asked, state } = await openState(browser, ORIGIN, 'limit')
+    const is = async () => [await page.locator('[data-testid=limit]').count(), await page.locator('[data-testid=approve]').isDisabled()].join(' ')
+    const first = await is()
+    const dry = state.dry
+    await page.waitForTimeout(COUNTS)
+    await page.click('[data-testid=check-again]')
+    await page.waitForFunction(() => document.querySelector('[data-testid=your-key]').getAttribute('aria-busy') === 'false')
+    const same = await is()
+    state.dry = STATES['signed-in'].dry
+    await page.waitForTimeout(COUNTS)
+    await page.click('[data-testid=check-again]')
+    await page.waitForSelector('[data-testid=approve]:not([disabled])')
+    const free = await is()
+    state.dry = dry
+    // And one that is met only at the press.
+    const met = await openState(browser, ORIGIN, 'signed-in')
+    const approve = met.state.approve
+    met.state.approve = STATES['limit-hour'].dry
+    await met.page.waitForTimeout(COUNTS)
+    await met.page.click('[data-testid=approve]')
+    await met.page.waitForSelector('[data-testid=limit]')
+    const late = (await text(met.page, 'limit')).replace(/\s+/g, ' ')
+    met.state.approve = approve
+    check('at a limit nothing can be pressed that would be refused; "Check again" asks anew with the same key, and approves nothing', first === '1 true' && same === '1 true' && free === '0 false' && approvals(asked).length === 0, [first, same, free].join(' / '))
+    check('a limit that is met at the press is said the same way, with the time it lasts', /^Nothing can be approved now: acme-prod approved 20 connections in the last hour, the most it may\. Try again in about 10 min\. Check again$/.test(late) && (await met.page.locator('[data-testid=approve]').isDisabled()), late)
+    await met.ctx.close()
     await ctx.close()
   }
 
@@ -453,8 +543,9 @@ async function behaviour(browser) {
   {
     const { page, ctx, asked, state } = await openState(browser, ORIGIN, 'earlier')
     const words = await text(page, 'earlier')
-    check('the page says when it was approved and last active, and does not tick the box', /^End your earlier connection with this application, approved 20 Dec 14:02\s+Last active about 3 h ago\. Leave it if you also use the application on another device\.$/.test(words) && !(await page.isChecked('[data-testid=earlier] input')), words)
+    check('the page says when it was approved and last used, and does not tick the box', /^Also end the connection you approved on 20 Dec 14:02 \(last used 3 h ago\)\s+Keep it if you use this application on another device too\.$/.test(words) && !(await page.isChecked('[data-testid=earlier] input')), words)
     // Ticked, and then another key: the choice was about the first key's connections.
+    await page.waitForTimeout(COUNTS)
     await page.check('[data-testid=earlier] input')
     await page.click('[data-testid=another-key]')
     const gone = (await page.locator('[data-testid=earlier]').count()) === 0
@@ -470,7 +561,7 @@ async function behaviour(browser) {
     await several.page.waitForTimeout(COUNTS)
     await several.page.click('[data-testid=approve]')
     await several.page.waitForSelector('[data-testid=end]')
-    check('ticked, the approval names each connection it was shown, and only those', /^End your 3 earlier connections with this application, the latest approved 20 Dec 14:02\s+Active in the last hour\. Leave them /.test(all) && approvals(several.asked).length === 1 && JSON.stringify(approvals(several.asked)[0].body.ends) === JSON.stringify(several.state.dry.body.earlier.map((e) => e.grant)), `${all} / ${JSON.stringify(approvals(several.asked).map((a) => a.body))}`)
+    check('ticked, the approval names each connection it was shown, and only those', /^Also end the 3 connections you approved before, the latest on 20 Dec 14:02 \(used in the last hour\)\s+Keep them /.test(all) && approvals(several.asked).length === 1 && JSON.stringify(approvals(several.asked)[0].body.ends) === JSON.stringify(several.state.dry.body.earlier.map((e) => e.grant)), `${all} / ${JSON.stringify(approvals(several.asked).map((a) => a.body))}`)
     await several.ctx.close()
     const without = await openState(browser, ORIGIN, 'signed-in')
     check('an application with none is offered nothing to end', (await without.page.locator('[data-testid=earlier]').count()) === 0 && state.dry.body.earlier.length === 1)
@@ -535,7 +626,7 @@ async function behaviour(browser) {
     await frames.evaluate((u) => { const f = document.createElement('iframe'); f.src = u; document.body.append(f) }, `${ORIGIN}/connect${SEARCH}`)
     await frames.waitForTimeout(500)
     const framed = frames.frames()[1]
-    check('no other page can put this one in a frame', !framed.url().startsWith(ORIGIN) && !(await framed.evaluate(() => document.body?.innerText ?? '').catch(() => '')).includes('Request to connect'), framed.url())
+    check('no other page can put this one in a frame', !framed.url().startsWith(ORIGIN) && !(await framed.evaluate(() => document.body?.innerText ?? '').catch(() => '')).includes('asks to use'), framed.url())
     await ctx.close()
   }
 
@@ -549,25 +640,39 @@ async function behaviour(browser) {
         const pieces = [...document.querySelectorAll('.connect-whole')]
         return { pieces: pieces.length, broken: pieces.filter((e) => lines(e) !== 1).map((e) => e.textContent), addresses: [...document.querySelectorAll('[data-testid=address]')].map(copied) }
       })
-      check(`${n} at 400 px: a host that fits a line is in one piece, a longer one is broken after a dot and never at a hyphen, in an address too`, got.pieces > 4 && got.broken.length === 0, JSON.stringify(got))
-      const { client, returnsTo, resource } = STATES[n].facts
-      check(`${n}: an address is copied as it was sent, in one piece`, JSON.stringify(got.addresses) === JSON.stringify([client.publishedOn?.uri, returnsTo.uri, resource].filter(Boolean)), JSON.stringify(got.addresses))
+      check(`${n} at 400 px: a host that fits a line is in one piece, a longer one is broken after a dot and never at a hyphen, in an address too`, got.pieces >= 2 && got.broken.length === 0, JSON.stringify(got))
+      const { client, returnsTo } = STATES[n].facts
+      check(`${n}: an address is copied as it was sent, in one piece`, JSON.stringify(got.addresses) === JSON.stringify([client.publishedOn?.uri, returnsTo.uri, ].filter(Boolean)), JSON.stringify(got.addresses))
       await ctx.close()
     }
     const { page, ctx } = await openState(browser, ORIGIN, 'other-host', PHONE)
-    check('an address that is not the publisher\'s is marked, in words that say which', /That is not claude\.ai, which published the description\. Whoever runs that site receives the approval code\./.test(await text(page, 'returns-to')) && (await page.locator('[data-testid=returns-to] .vz-mark[data-state=warn]').count()) === 1)
+    check('an address that is not the publisher\'s is marked, in words that say which', /That is not claude\.ai, which published the description\./.test(await text(page, 'returns-to')) && (await page.locator('[data-testid=returns-to] .vz-mark[data-state=warn]').count()) === 1)
     await ctx.close()
   }
   // ---- a request that cannot be approved
   {
-    const words = {}
-    for (const n of ['wrong-address', 'not-offered', 'unknown-app']) {
+    const got = {}
+    for (const n of ['wrong-address', 'not-offered', 'unknown-app', 'too-many', 'already', 'updating']) {
       const { page, ctx } = await openState(browser, ORIGIN, n)
-      words[n] = await page.locator('[data-testid=end] p').allInnerTexts()
+      got[n] = { mark: await page.locator('[data-testid=end]').getAttribute('data-mark'), first: await page.locator('[data-testid=end] p').first().innerText(), last: await page.locator('[data-testid=end] p').last().innerText(), all: await text(page, 'end') }
       await ctx.close()
     }
     const sent = (n) => STATES[n].facts.body
-    check('a refusal that names parameters says first what it means for the person; then control\'s sentence as it came, and what to do', ['wrong-address', 'not-offered'].every((n) => words[n].length === 4 && !words[n][1].includes('_') && words[n][2] === sent(n).detail && words[n][3] === sent(n).fix) && words['unknown-app'].length === 3 && words['unknown-app'][1] === sent('unknown-app').detail, JSON.stringify(words))
+    check('a refusal says first, for the person, what it means and what to do; control\'s sentence comes last, for whoever makes the application', ['wrong-address', 'not-offered', 'unknown-app'].every((n) => !/_|redirect|scope/.test(got[n].first) && got[n].last === `To pass on to whoever makes the application: ${sent(n).detail}`), JSON.stringify(got))
+    check('what a minute or a press mends is a warning, what was done already is no fault, what must not be gone on with is critical', JSON.stringify(Object.fromEntries(Object.entries(got).map(([n, x]) => [n, x.mark]))) === JSON.stringify({ 'wrong-address': 'critical', 'not-offered': 'critical', 'unknown-app': 'critical', 'too-many': 'warn', already: 'ok', updating: 'warn' }), JSON.stringify(got))
+  }
+  {
+    // Too many requests: the way on is one button, which waits as long as control said and then says so.
+    const ctx = await browser.newContext()
+    await serveState(ctx, { facts: { ...STATES['too-many'].facts, headers: { 'Retry-After': '2' } } })
+    const page = await ctx.newPage()
+    await page.goto(`${ORIGIN}/connect${SEARCH}`)
+    await page.waitForSelector('[data-testid=try-again]')
+    const early = await page.locator('[data-testid=try-again]').isDisabled()
+    const says = (await text(page, 'end')).replace(/\s+/g, ' ')
+    await page.waitForSelector('[data-testid=try-again]:not([disabled])', { timeout: 4000 })
+    check('"Try again" cannot be pressed before control would answer, says when, and then that it can', early && /Try again in 2 s$/.test(says) && /You can try again now\.$/.test(await text(page, 'end')), says)
+    await ctx.close()
   }
   {
     const marks = {}
@@ -600,6 +705,46 @@ async function guard(browser) {
     await page.waitForSelector('[data-testid=notice]')
     check('a press as the window comes to the front is not counted', approvals(asked).length === 0 && /^Nothing was approved: you pressed as the page was opening\. Read who is asking/.test(await text(page, 'notice')))
     await ctx.close()
+  }
+  {
+    // The same for a tab that is shown again without its window gaining the focus.
+    const { page, ctx, asked } = await ready()
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await page.click('[data-testid=approve]')
+    await page.waitForSelector('[data-testid=notice], [data-testid=end]')
+    check('a press as the tab is shown again is not counted', approvals(asked).length === 0 && (await page.locator('[data-testid=notice]').count()) === 1)
+    await ctx.close()
+  }
+  {
+    // The answer about a key that the person has put aside since.
+    const ctx = await browser.newContext()
+    await ctx.addInitScript((k) => sessionStorage.setItem('viz.key', k), KEY)
+    await serveState(ctx, { ...STATES['signed-in'], dry: { ...STATES['signed-in'].dry, after: 1200 } })
+    const page = await ctx.newPage()
+    await page.goto(`${ORIGIN}/connect${SEARCH}`)
+    await page.click('[data-testid=another-key]')
+    await page.waitForSelector('[data-testid=key-field]')
+    await page.waitForTimeout(1600)
+    check('an answer about a key that was put aside for another signs nobody in', (await page.locator('[data-testid=key-field]').count()) === 1 && (await page.locator('[data-testid=approve]').count()) === 0)
+    await ctx.close()
+  }
+  {
+    // The question goes to control itself: no answer kept by the browser, and none of another address.
+    const ctx = await browser.newContext()
+    await ctx.addInitScript(() => { const go = window.fetch; window.__how = []; window.fetch = (to, init) => { window.__how.push([String(to).split('?')[0], init?.cache]); return go(to, init) } })
+    await serveState(ctx, STATES.request)
+    const page = await ctx.newPage()
+    await page.goto(`${ORIGIN}/connect${SEARCH}`)
+    await page.waitForSelector('[data-testid=facts]')
+    const how = await page.evaluate(() => window.__how.map((x) => x.join(' ')).join())
+    await ctx.close()
+    const other = await browser.newContext()
+    await other.route((u) => u.pathname === '/oauth/authorize', (route) => route.fulfill({ status: 302, headers: { Location: '/healthz' } }))
+    const led = await other.newPage()
+    await led.goto(`${ORIGIN}/connect${SEARCH}`)
+    await led.waitForSelector('[data-testid=end]')
+    check('the facts are asked for afresh, and an answer that leads elsewhere is not followed', how === '/oauth/authorize no-store' && (await text(led, 'title')) === 'viz did not answer', `${how}; ${await text(led, 'title')}`)
+    await other.close()
   }
   {
     // A key held down since before the button had the focus: the presses are repeats, or come too close together.
@@ -698,14 +843,14 @@ async function facts(browser) {
     await page.waitForTimeout(COUNTS)
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
-    check('a press before the name and the return address have been on screen is not counted, and says why; once they have been, the next one is', /^Nothing was approved: who is asking and where the answer goes/.test(said) && approvals(asked).length === 1, said)
+    check('a press before the name and the return address have been on screen is not counted, and says why; once they have been, the next one is', /^Nothing was approved: who is asking and where the access goes/.test(said) && approvals(asked).length === 1, said)
     await ctx.close()
   }
   {
     const ctx = await browser.newContext({ viewport: { width: 400, height: 320 } })
     const { asked } = await serveState(ctx, STATES['signed-in'])
     const mail = await ctx.newPage()
-    await mail.setContent(`<a href="${(ORIGIN + '/connect' + SEARCH).replace(/&/g, '&amp;')}#:~:text=Decline%20tells" target="_blank" rel="noopener">Connect</a>`)
+    await mail.setContent(`<a href="${(ORIGIN + '/connect' + SEARCH).replace(/&/g, '&amp;')}#:~:text=nothing%20is%20allowed" target="_blank" rel="noopener">Connect</a>`)
     const [page] = await Promise.all([ctx.waitForEvent('page'), mail.click('a')])
     await page.waitForSelector('[data-testid=facts]')
     await page.waitForTimeout(1000)
@@ -722,6 +867,48 @@ async function facts(browser) {
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
     check(`a link that opens the page further down (Chromium went to ${at} px) approves nothing before the person has been past the facts`, first === 0 && approvals(asked).length === 1, String(first))
+    await ctx.close()
+  }
+  {
+    // On screen means most of it, and again for a page that was read again. The presses are the page's own, which bring nothing into view.
+    const tall = await openState(browser, ORIGIN, 'signed-in', { viewport: { width: 400, height: 800 } })
+    const { top, height } = await tall.page.evaluate(() => { scrollTo(0, 0); const r = document.querySelector('[data-testid=returns-to] [data-fact]').getBoundingClientRect(); return { top: r.top, height: r.height } })
+    await tall.ctx.close()
+    const out = {}
+    for (const [what, part] of [['a third of the address', 0.33], ['all of it', 1.2]]) {
+      const ctx = await browser.newContext({ viewport: { width: 400, height: Math.round(top + part * height) } })
+      await ctx.addInitScript((k) => sessionStorage.setItem('viz.key', k), KEY)
+      const fresh = await ctx.newPage()
+      const s = await serveState(ctx, STATES['signed-in'])
+      await fresh.goto(`${ORIGIN}/connect${SEARCH}`)
+      await fresh.waitForSelector('[data-testid=approve]:not([disabled])')
+      await fresh.waitForTimeout(COUNTS)
+      const at = await fresh.evaluate(() => { const y = Math.round(scrollY); document.querySelector('[data-testid=approve]').click(); return y })
+      await fresh.waitForSelector('[data-testid=notice], [data-testid=end]')
+      out[what] = [at, approvals(s.asked).length].join(' ')
+      await ctx.close()
+    }
+    check('an address of which a sliver is on screen has not been shown; one that is there whole has', out['a third of the address'] === '0 0' && out['all of it'] === '0 1', JSON.stringify(out))
+  }
+  {
+    // Too old, and read again by "Try again": the facts may have changed, so they have to be on screen again.
+    const ctx = await browser.newContext({ viewport: { width: 400, height: 800 } })
+    await ctx.addInitScript((k) => sessionStorage.setItem('viz.key', k), KEY)
+    const state = { ...STATES['signed-in'], facts: { ...STATES.expired.facts } }
+    const { asked } = await serveState(ctx, state)
+    const page = await ctx.newPage()
+    await page.goto(`${ORIGIN}/connect${SEARCH}`)
+    await page.waitForSelector('[data-testid=try-again]')
+    state.facts = STATES['signed-in'].facts
+    await page.setViewportSize({ width: 400, height: 120 })
+    await page.waitForTimeout(COUNTS)
+    await page.evaluate(() => { document.querySelector('[data-testid=try-again]').click() })
+    await page.waitForSelector('[data-testid=approve]:not([disabled])')
+    await page.evaluate(() => scrollTo(0, 0))
+    await page.waitForTimeout(COUNTS)
+    await page.evaluate(() => document.querySelector('[data-testid=approve]').click())
+    await page.waitForSelector('[data-testid=notice], [data-testid=end]')
+    check('after "Try again" the facts have to be on screen again before a press counts', approvals(asked).length === 0 && (await page.locator('[data-testid=notice]').count()) === 1 && /^Nothing was approved: who is asking/.test(await text(page, 'notice')))
     await ctx.close()
   }
   {
