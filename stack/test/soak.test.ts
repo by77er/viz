@@ -6,7 +6,7 @@ import { breakLedgerLog, healLedgerLog } from '../../flush/test/helpers'
 import { canonOf } from '../../flush/test/read'
 import { consumeFlushBatch, sweepPending } from '../../flush/src/index'
 import { expireTenant } from '../../janitor/src/janitor'
-import { FLUSH_QUEUE_NAME, MAINT_QUEUE_NAME, consumeMaintBatch, engine, flushTenant, noteFlushed } from '../src/index'
+import { FLUSH_QUEUE_NAME, MAINT_QUEUE_NAME, consumeMaintBatch, engine, finishTenant, flushTenant, noteFlushed, tidyTenant } from '../src/index'
 import { checkedOrphans, checkedPurge, quiesce as quiesceTenant, settle } from './settle'
 import { parquetReadObjects } from '../../bench/node_modules/hyparquet/src/index.js'
 import { sendLogs, sendSpans } from './signals'
@@ -22,10 +22,9 @@ import { DAY_MS, type Sim, type SimTenant, checkTenant, createSim, deliver, inge
  * Graces are real time, scaled down: a removed file may be deleted after DELETE_GRACE, an
  * unreferenced flush file after ORPHAN_GRACE, and a compaction step gives up after STEP.
  *
- * The shards run in registration mode `logged` (D61; the Worker's var, as in production): a new
- * stream takes no write until its registration is in its ledger's log. Every stream is new at the
- * start and nothing registered it ahead (as control does for a real tenant, D111), so the run begins
- * by registering them the way senders do (the same request, retried while it is refused), with
+ * The shards run in registration mode `logged` (D61): a new stream takes no write until its
+ * registration is in its ledger's log. Every stream is new at the start, so the run begins by
+ * registering them the way senders do (the same request, retried while it is refused), with
  * evictions between attempts; each such request names one slot, so a refusal stores nothing
  * and the model stays exact.
  *
@@ -68,10 +67,10 @@ describe('soak', () => {
     /** Stage 2's decisions, apart from the metric operations' (`r`). */
     const rs = rng(SEED ^ 0x5157)
     sim?.restore()
-    sim = await createSim(3, 30, { signals, unregistered: true })
+    sim = await createSim(3, 30, { signals })
     const policy = signals ? { metric_samples_days: 2, trace_days: 3, log_days: 1 } : { metric_samples_days: 2 }
     for (const t of sim.tenants) await env.CONFIG.put(`retention:${t.name}`, JSON.stringify(policy))
-    for (const s of [...sim.shards, ...sim.signalShards]) await shard(s).configure({ sealBytes: 6000, sealAgeMs: 0, retainRecordedMs: 0, fingerprintTtlMs: 0, seriesPersistMs: 0, notifyRetryMs: 0 })
+    for (const s of [...sim.shards, ...sim.signalShards]) await shard(s).configure({ sealBytes: 6000, sealAgeMs: 0, retainRecordedMs: 0, fingerprintTtlMs: 0, seriesPersistMs: 0, notifyRetryMs: 0, registration: 'logged' })
     const maint = { deleteGraceMs: DELETE_GRACE, orphanGraceMs: ORPHAN_GRACE, maxCompactStepMs: STEP, orphanEveryMs: 0, maxCompactSteps: 3 }
     const compaction = () => ({ minL0Files: 2 + r.int(3), maxL0AgeMs: r.pick([0, 600_000]), maxInputPairs: 2 + r.int(5), maxStepMs: STEP })
     const clock = () => Date.now() + r.pick([0, 3_600_000, 3 * DAY_MS])
@@ -168,22 +167,30 @@ describe('soak', () => {
         const batch = take(sim.maintQueue, 1 + r.int(3), r)
         if (batch.length > 0) {
           const d = await deliver(sim, sim.maintQueue, MAINT_QUEUE_NAME, batch, 5, (b) =>
-            consumeMaintBatch(b, sim.env, engine, { ...maint, now: Date.now() + r.pick([0, 0, 0, 3_600_000, 3 * DAY_MS]), compaction: compaction(), run: async (e, eng, tenant, o) => {
-              if (r.chance(0.15)) throw new Error('injected: maintenance run failed')
-              const tt = sim.tenants.find((x) => x.name === tenant)!
-              // Retention inside a maintenance run removes whole days from the lake. The model can
-              // follow that only if nothing of those days is still in a tail: flush first.
-              await quiesce(tt)
-              const report = await (await import('../src/maintain')).maintainTenant(e, eng, tenant, o)
-              if (report.expired.beforeDay !== null) tt.model.expire(report.expired.beforeDay)
-              tt.signals?.expire(report.expired)
-              did('files expired', report.expired.removed.length)
-              did('merges', report.compaction.merged)
-              for (const x of report.compaction.steps) if (x.status === 'merged' && x.job.table) did(`merges of ${x.job.table}`)
-              did('objects purged', report.purged.deleted.length)
-              did('orphans deleted', report.orphans?.deleted.length ?? 0)
-              return report
-            } }))
+            consumeMaintBatch(b, sim.env, engine, {
+              ...maint, now: Date.now() + r.pick([0, 0, 0, 3_600_000, 3 * DAY_MS]), compaction: compaction(),
+              tidy: async (e, tenant, o) => {
+                if (r.chance(0.08)) throw new Error('injected: the first half of a maintenance run failed')
+                const tt = sim.tenants.find((x) => x.name === tenant)!
+                // Retention inside a maintenance run removes whole days from the lake. The model can
+                // follow that only if nothing of those days is still in a tail: flush first.
+                await quiesce(tt)
+                const tidied = await tidyTenant(e, tenant, o)
+                if (tidied.expired.beforeDay !== null) tt.model.expire(tidied.expired.beforeDay)
+                tt.signals?.expire(tidied.expired)
+                did('files expired', tidied.expired.removed.length)
+                did('objects purged', tidied.purged.deleted.length)
+                did('orphans deleted', tidied.orphans?.deleted.length ?? 0)
+                return tidied
+              },
+              finish: async (...run) => {
+                if (r.chance(0.08)) throw new Error('injected: the merges of a maintenance run failed')
+                const report = await finishTenant(...run)
+                did('merges', report.compaction.merged)
+                for (const x of report.compaction.steps) if (x.status === 'merged' && x.job.table) did(`merges of ${x.job.table}`)
+                return report
+              },
+            }))
           did('maintenance messages delivered', batch.length)
           did('maintenance messages retried', d.retried)
           touched = sim.tenants.filter((x) => batch.some((m) => m.body.tenant === x.name))

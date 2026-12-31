@@ -20,7 +20,8 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | File | Contents |
 |---|---|
 | `src/index.ts` | `default`: `fetch` = edge, `queue` = flush / maintenance / dead letters by queue name, `scheduled` = both sweeps. Re-exports `Flush`, `Shard`, `Ledger` |
-| `src/maintain.ts` | `maintainTenant` (expire → compact → purge → orphan sweep), its KV marker, `noteFlushed`, `enqueueDue`, `consumeMaintBatch` |
+| `src/maintain.ts` | `maintainTenant` = `tidyTenant` (expire → purge → orphan sweep → nudge) and then `finishTenant` (merges → KV marker); `noteFlushed`, `enqueueDue`, `consumeMaintBatch` |
+| `src/failed.ts` | A tenant's failed merges between its runs: the KV key `maint-failed:<tenant>` (D113) |
 | `wrangler.jsonc` | The single config: queues, consumers, dead-letter queues, cron; what `deploy/configure.mjs` generates viz-ingest's config from |
 | `wrangler.test.jsonc`, `test/worker.ts` | The test script: the same config with the publisher's class (with a test clock) in the script as `TEST_PUBLISHER` instead of `PUBLISHER` bound to viz-publisher; `deploy/test/configure.test.mjs` holds the two configs equal otherwise |
 | `test/publisher.test.ts` | 5 tests: the publisher wired into maintenance, against the real `Publisher` and against ones that hang or refuse |
@@ -28,8 +29,12 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/auto.test.ts` | 1 test where nothing is called: the simulated Queue delivers |
 | `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
+| `test/order.test.ts` | 5 tests: whatever ends a run at its merges, a throw or the invocation itself, every tenant of the batch has had its retention, deletion, sweep and nudge; what a run that merged leaves for the next (D113) |
+| `test/failed.test.ts` | 7 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written; what is said of one; prices kept from run to run (D113) |
+| `test/redelivered.test.ts` | 6 tests: a batch that is delivered again does one smaller merge; which merges are noted before they start (D113) |
+| `test/budget.test.ts` | 3 tests: the CPU budget and the footers that the tenants of a batch share (D82, D113) |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
-| `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
+| `test/golden.test.ts`, `test/golden/` | 5 tests: golden files of the maintenance message, the marker and the note of failed merges, and the marker reader's refusal of an unknown version, also with files to merge |
 | `test/compaction.property.test.ts` | 8 seeded runs of the I8 property test |
 | `test/precedence.property.test.ts` | 6 seeded runs: random rewrites of the same samples always read back as the latest write |
 | `test/soak.test.ts` | The soak, twice: as before (`INGEST_SIGNALS` off) and with spans and logs (on); 400 steps each in `npm test`, `npm run soak` for 3,000; `SOAK_SIGNALS=off` or `on` for one |
@@ -50,11 +55,11 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | A shard seals a segment (size, or age in its alarm) | `{tenant, shard}` on the flush queue, written with the seal | `shard/` |
 | A flush message is delivered | `flushTenant` for that stream; acknowledged only when everything sealed is recorded; otherwise retried with backoff, then dead-lettered to R2 | `flush/src/consumer.ts` |
 | A flush run changed something (admitted a unit, created an object, or saw a segment recorded), or a redelivered flush message ran | `{v:1, tenant, wrote:true}` on the maintenance queue, and the tenant's maintenance marker exists. A duplicate delivery that found nothing asks for nothing (review R-11(b)); a request that is still missed is made up by the cron, because every run leaves a marker due at its next work | `noteFlushed`, `flush/src/consumer.ts` |
-| A maintenance message is delivered | `maintainTenant`: retention expire, up to 8 compaction merges, deletion of what the ledger calls deletable, and (at most daily, and only while objects may have been written since the last sweep that found nothing to wait for) the orphan sweep; then the marker is rewritten with the next time anything can be due, or deleted if the tenant has nothing left | `src/maintain.ts` |
+| A maintenance message is delivered | for every tenant of the batch: retention expire, deletion of what the ledger calls deletable, (at most daily, and only while objects may have been written since the last sweep that found nothing to wait for) the orphan sweep, and the publisher's nudge; then, tenant by tenant, up to 8 compaction merges, after which the marker is rewritten with the next time anything can be due, or deleted if the tenant has nothing left | `src/maintain.ts` ("The order of a maintenance run" below) |
 | The cron fires (hourly) | (1) streams of shards with a pending marker whose segments have waited 10 minutes are re-enqueued, at most 500 shards per cron (a window that moves on each hour); (2) tenants whose maintenance marker is due are enqueued. The two sweeps run independently; a shard, a listing or a send that fails stops neither the other sweep nor the rest of its own, and every failure (and every retention record that cannot be read) is logged and fails the invocation after everything else ran (review R-7) | `handleScheduled`, `sweepPending`, `enqueueDue` |
 | A message exhausts its retries | the batch is written to ONE object `{cell}/dead-letters/{queue}/…json` (review R-12) and logged; the next sweep re-enqueues the work | `consumeDeadLetters` |
 | A message of a version this release does not know (`v` other than 1) | retried with backoff, never run and never dead-lettered (contracts/COMPATIBILITY.md §3.2) | `consumeFlushBatch`, `consumeMaintBatch` |
-| A maintenance run ends (with a publisher bound) | `nudge(PUBLISHER, CELL, [tenant])`: the publisher records the tenant and a `publish` deadline (2 min); its own alarm publishes. At most 2 s, never throws; not recorded → the tenant is due again within the hour. One log line per run (`maintenance <tenant>: merged …, deleted …, waiting … (for publication …), nudged …`) | `maintainTenant`, `summary` |
+| A maintenance run has expired and deleted, and again when it has merged something (with a publisher bound) | `nudge(PUBLISHER, CELL, [tenant])`: the publisher records the tenant and a `publish` deadline (2 min); its own alarm publishes. At most 2 s, never throws; not recorded → the tenant is due again within the hour. One log line per run (`maintenance <tenant>: merged …, deleted …, waiting … (for publication …), nudged …`) | `tidyTenant`, `finishTenant`, `summary` |
 
 **Idle means free.** Both sweeps read KV only. A shard has a `flush-pending:` key only
 while it has unrecorded segments; a tenant's `maint:` key carries the time it is next due
@@ -91,6 +96,25 @@ minutes later (D89).
   the tenant's next run, whatever causes it, and a flush's or the cron's run (which names no
   revision) runs on whatever copy it reads, as before D89.
 
+**A merge that fails** ends the run's work on its kind of table and nothing else (`compact/README.md`,
+"A merge that fails"; D113). What is known of it is kept in the KV key `maint-failed:<tenant>`
+(`src/failed.ts`, format `kv.maint-failed` version 1): a run reads it once and writes it only if it
+changed, as the marker is written, with the same retries, but a write that still fails is let go: the
+next run then tries the merge once more. The key exists only while something fails, and expires by
+itself a day after its last retry was due. It is bounded: a hundred merges of a kind, and 5,000 files of a kind set aside (40 KB). The marker is due again when the files are. It also counts the
+failures of each kind in a row: after eight the kind pauses for six hours, and again after each one more; new files go on if it was older ones that failed.
+
+**It is said in one line**, at error level, when it fails and, if it ended its invocation, when a later run finds out:
+
+`{"event":"merge.failed","tenant":…,"kind":"logs","reason":"exception","phase":"merge","error":"RangeError","files":8,"times":2,"inARow":3}`
+
+`reason` is from a closed list (`FAIL_REASONS`; `cut_off` for one that ended its invocation); `phase` and `error` (the
+class of the exception) are there for an exception only; `times` is how often its files have failed, `inARow`
+how many merges of the kind have since one succeeded. The text of an exception, keys and everything else that
+may quote a tenant are left out. **viz-ingest keeps the logs of one invocation in a hundred**
+(`head_sampling_rate` in `deploy/workers.json`), these lines among them, so Workers Logs mostly does not have
+a single failure; `wrangler tail` and the KV key do. An alert on it needs another sampling (not done).
+
 **The two graces and the step deadline** (defaults; `MAINTENANCE` JSON overrides):
 a removed file's object is deleted 1 h after its removal is logged; an unreferenced flush
 file after 24 h and only below its stream's logged watermark (or once a newer incarnation
@@ -112,9 +136,9 @@ publisher/README.md "Needed changes" 1 and 3, design/DECISIONS.md D34 and D15.
 
 - **Binding.** `wrangler.jsonc` binds `PUBLISHER` = class `Publisher` of script `viz-publisher`.
   `deploy/workers.json` deploys viz-publisher before viz-ingest (callee first).
-- **The nudge** (`src/maintain.ts`, end of `maintainTenant`, after the run's own ledger changes,
-  before the marker is settled): `nudge(env.PUBLISHER, CELL, [tenant], publisherTimeoutMs)` from
-  `publisher/src/nudge.ts`, at most `publisherTimeoutMs` (default `NUDGE_TIMEOUT_MS`, 2 s), never
+- **The nudge** (`src/maintain.ts`, end of `tidyTenant`; since D113 before the run's merges, and once
+  more after them if they changed the ledger): `nudge(env.PUBLISHER, CELL, [tenant], publisherTimeoutMs)`
+  from `publisher/src/nudge.ts`, at most `publisherTimeoutMs` (default `NUDGE_TIMEOUT_MS`, 2 s), never
   throws. Not recorded (a timeout, a refusal, a publisher that is gone): the tenant is due again
   within the hour, so the cron runs it and it nudges again. Only with the binding: without one,
   `nudged` is null and nothing is made due. `MaintReport.nudged` says which.
@@ -176,6 +200,30 @@ more under a concurrent retention, 25 crashed steps, 1,368 files expired, 4,964 
 76 orphans deleted, 105 evictions, 74 ledger-log outages, 72 old-plan readers verified, 0 dead
 letters.
 
+## The order of a maintenance run (D113, 2026-12-24)
+
+A merge is by far the most CPU a run spends, and an invocation that passes its CPU limit is stopped
+where it stands: no `catch` or `finally` runs, and what was still to do waits for the message to come
+back, where the same merge may end it again. So the merges come last. `consumeMaintBatch` runs
+`tidyTenant` for every tenant of its batch (retention, deletion, the orphan sweep when it is due, the
+nudge), and only then `finishTenant` for each (the merges, and the marker that says when to look again).
+
+- **Nothing waits longer for it.** What a merge takes out of the ledger may be deleted an hour later at
+  the earliest (`DEFAULT_DELETE_GRACE_MS`), so the run that merged never deleted it; and a run whose
+  merges changed the ledger nudges the publisher a second time.
+- **The marker is written last**, from what both halves found, so a run that does not get there stays
+  due and the cron brings the tenant back even if its message is lost.
+- **A first half that fails** (the ledger, R2 or KV refusing) does not hold up the merges: they run, and
+  then its error is thrown, so the message is retried for the rest. The exceptions are runs that were
+  refused: for the retention record they read (`StaleRetentionError`, D89), because they might merge what is
+  about to expire, and for a marker of a version this release does not read (`UnreadableMarkerError`), by
+  which a newer release holds an older one back. They merge nothing, and all their messages are retried.
+- **A run that merged, and a second half that fails**, leave `sweep: true` in the marker, because merges may
+  have left outputs that only the orphan sweep removes, and the sweep came before them.
+
+`test/order.test.ts` shows it with a merge that throws and with one that never returns, which is what a
+stopped invocation looks like to everything that would have come after it.
+
 ## The write side at realistic ingest (D82, 2026-11-28)
 
 The stack takes D82 as its components ship it (`shard/README.md`, `flush/README.md`,
@@ -190,8 +238,8 @@ S18 compared the model with Cloudflare's CPU (`spikes/s18-signals-write/README.m
 
 **Since the review of D82 (2026-12-05, m-1).** A merge is charged to the batch's budget as it starts
 (`MaintOptions.charge`, passed to compact's `StepOptions.charge`), and the batch deducts what was
-charged in a `finally`: a run that throws after merging (a PUT or the ledger's swap failing, the
-purge, the sweep, the marker) spent that CPU, and the next tenant of the batch is given only what is
+charged in a `finally`: a run that throws after merging (the ledger failing, the marker) spent that CPU,
+and the next tenant of the batch is given only what is
 left (before, it was given the whole budget again: reproduction R4). The log line now reads
 `merged n (modelled CPU m ms, input b bytes, r rows, k steps run, levels …)`, counting every merge
 that did its work (a `conflict` or an `error` too, whose bytes S18's first line left out: that is why
@@ -199,6 +247,29 @@ some S18 invocations seemed to cost 2,000 ms per MiB; their CPU over their price
 `test/budget.test.ts` has R4 (a run that throws after charging 14 s leaves the next 1 s). Mutant
 R4m (the batch deducts only what a returned report says: the code before the review), on a copy of
 the tree in the scratch area with a fresh module cache (2026-12-05): **killed** by R4.
+
+**A batch that was delivered before does less (D113).** Its messages may have come back because a merge
+ended the invocation they were in; nobody can tell, since that leaves no trace but the delivery count. So the
+whole batch then does one merge, for the tenant whose message came back most often if it has one to do, of
+half the files and half the price for each time it was delivered before (8 files and 8 s, then 4 and 4,
+2 and 2, …). Everything before the merges runs as always, for every tenant, and what else is due to be
+merged goes to follow-up messages, which start afresh.
+
+**A merge that may take long is noted before it starts (D113).** One priced at 4 s or more
+(`NOTED_FROM`: half of the most that one may be priced at), and every merge of a batch that was delivered before, is written to the note of failed
+merges as `started`. If it succeeds the note is removed at once. If it ends the invocation, the note is all
+that is left of it: the next runs leave its files out, and once it is five minutes old one of them says
+`merge.failed` with the reason `cut_off`. It is tried again like any merge that failed: after ten minutes, with
+half the files. Two KV writes (US$0.00001) for each merge that is priced so.
+
+`test/redelivered.test.ts` (6 tests) shows both, with a merge that never returns.
+
+**What is read to price merges is bounded (D113).** Prices come from the footers of files (`compact/README.md`). They
+are kept in the isolate's memory for the runs after (`KeptPrices`, 10,000 files), and one batch reads at most
+`MAINT_FOOTERS` (2,000) of them, which is up to 4,000 requests, since a footer above 128 KiB takes two: each tenant may read an equal part of what is left, at most `TENANT_FOOTERS` (512),
+a quarter of that for each kind of table. So a tenant with very many files that look as if they could be
+merged and cannot takes nothing from those after it; its own files have their turn over several runs.
+An invocation may make 10,000 requests to R2, KV and Durable Objects (R-7).
 
 **Verified** (local workerd): `test/budget.test.ts` (1 test, the budget shared over a batch of three
 tenants); the whole suite, 11 files, 50 passed and 1 skipped (2026-11-28, `--fsModuleCachePath` of this
@@ -334,7 +405,8 @@ review's fixes: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh
   looks again every `PUBLICATION_RECHECK_MS`. S20 forced that later commit with a write.
 - **The compaction Workflow is not started from here**; the maintenance consumer calls the
   step function (see `compact/README.md`).
-- **Alerting** on dead letters; they are written to R2 and to the error log only.
+- **Alerting** on dead letters; they are written to R2 and to the error log only. Nor on merges that fail:
+  each is a line in the error log, of which viz-ingest keeps one in a hundred, and a note in KV.
 - **Concurrency limits** on maintenance (two messages for one tenant in different batches
   run two maintenance runs; each step is safe to run twice, it is only wasted work. Before
   D30 that was not true together with the orphan sweep: review R-2).
@@ -376,50 +448,6 @@ below, "Traces and logs end to end"); `test/settle.test.ts` passed in 17 s, its 
 for the log after the graces. `wrangler.jsonc` and `wrangler.test.jsonc` again set
 `LEDGER_STATE_MAX_BYTES` to 16 MiB (review of D47/D48/D55, P-2 and P-3); `deploy/`'s
 `node --test test/configure.test.mjs` (the two files equal but for the publisher): 20 of 20.
-
-### Registration before writes, from sender to shard (D61, D111; 2026-12-24)
-
-Whole suite: **91 passed, 1 skipped, 0 failed (15 files)**; the gateway suite (`-c vitest.gateway.config.ts`):
-**9 passed (3 files)**; `tsc --noEmit` clean (CI, commit `3220b78c`). New, all with the real edge, shards and ledger
-of this Worker, on the six ways in: Remote Write, OTLP metrics, traces and logs, Loki push, and the entrypoint the
-ruler writes recorded samples and `ALERTS` through (`test/paths.ts`):
-
-- **`test/registration.test.ts` (31)**
-  - *Registered ahead*: no first write to any slot is refused; asked again it changes nothing; a raised spread; a
-    ledger that cannot log is `pending` in time, and the shards finish by themselves.
-  - *Nobody registered*: a new tenant control could not register, a shard that lost its storage, a tenant from the
-    mode before (`lazy`) writing to a slot it never used. On each way in: one 503 (for the ruler `overloaded`) that
-    says after how long to come back, 1 or 2 s, nothing stored, and success at the next attempt, stored once.
-  - *Tenants from the mode before*, on storage written in that mode, one stream per signal: written and never
-    flushed; flushed, so that the ledger knows the stream and the shard was never told; flushed and discarded, so
-    that it holds no payload; its first unit admitted by a ledger that could not write its log. Each is written to
-    after the switch, after a rollback to `lazy` and after the switch again, and so is a tenant made during the
-    rollback: every write is stored at the first attempt, and every stream ends registered. With the ledger down
-    from the switch on, streams that hold rows still take writes. A request stored before the switch and sent again
-    after it is stored once.
-- **`test/gateway/registration.e2e.test.ts` (4)**: from the bootstrap route on, through viz-control. A new tenant's
-  first writes are stored at the first attempt; one made while viz-ingest has no such entrypoint is made all the
-  same, refused once per stream or, once the alarm has asked again, not at all; a changed pool map.
-- **`test/gateway/cost.e2e.test.ts` (1)**: what the call adds to the creation of a tenant, counted in workerd, with
-  an R2 that answers at once and with one whose PUT takes 0.4 s. For its six streams: 127 rows written with the
-  fast one (36 by the shards, 91 by the tenant's ledger, one for each alarm set included) and 145 with the slow one
-  (54 and 91), since a shard sets its alarm for each question it asks; 31 and 73 calls and alarms in shards and
-  ledger; 2 PUT and 6 LIST in R2, the ledger's start. The same in three runs. Control's own object does the same
-  with the call and without. The test holds the rows below 35 a stream and the R2 operations below 11. What
-  Cloudflare counted: `spikes/s27-registration/`.
-
-**Mutants** (`node scripts/mutants.mjs registration`, on a GitHub runner, in a full copy of the checkout without
-`.git` in which both unmutated files passed first): **8 of 8 killed.**
-
-| Mutant | Caught by (the first tests the harness prints) |
-|---|---|
-| a shard takes a new stream's first write unregistered | "Remote Write: a new tenant control could not register", "OTLP metrics: a new tenant…" |
-| a stream that holds rows waits for its registration too | "Remote Write: a tenant of the mode before, writing to a slot it never used" (its other slot, which holds rows, is then refused), "OTLP metrics: a tenant of the mode before…" |
-| edge answers a registering refusal 429 | "Remote Write: a new tenant control could not register", "OTLP metrics: a new tenant…" |
-| streams registered ahead for metrics only | "the first write of every sender on every path, to every slot of the tenant, is stored at the first attempt"; from the bootstrap on, "no first write of any path to any of its slots is refused…" |
-| control does not ask for a new tenant | "no first write of any path to any of its slots is refused…" |
-| a tenant is not made when viz-ingest has no such entrypoint | "created while viz-ingest has no such entrypoint: the creation succeeds…" |
-| control does not ask before it publishes a changed map | "the first own map, then a raised spread: no first write to a slot the tenant gains is refused, on any path" |
 
 ### Wiring for the ledger's background log (2026-11-19)
 
@@ -1164,9 +1192,8 @@ Every one of the 120 items was answered by the first query after its acknowledge
 read above the ledger's watermark, so nothing waits for a flush. Served **from a file** instead:
 after a seal, 1,040–1,131 ms (n = 15, medians 1,048–1,096), almost all of it the flush queue's
 `max_batch_timeout` of 1 s in this config. The new tenant's first request includes its first shard
-and ledger objects (measured in registration mode `lazy`, before D111; since then a tenant's streams are
-registered when it is created, and a stream nobody registered ahead adds D61's measured 0.5–1 s to its
-first write). **Not measured on Cloudflare.** There, by configuration rather than measurement, the
+and ledger objects (registration mode `lazy`, the default; in mode `logged` add D61's measured
+0.5–1 s). **Not measured on Cloudflare.** There, by configuration rather than measurement, the
 file path is bounded by the seal (4 MiB or `sealAgeMs`, 10 minutes by default) plus the queue and
 a flush (D63: 134–388 ms here per ~3.3 MB segment) and R2 PUTs (0.17–0.4 s each, AGENTS.md); the
 tail path is a ledger plan, shard tail reads and the engine. The experiment: the stage trial
@@ -1260,3 +1287,34 @@ had the adversarial review `AGENTS.md` asks for protocol changes.
   from where the data went (the ledger's streams, `describe`).
 - **A test run near UTC midnight** produces files for two days; the assertions allow for
   it but that path has only been exercised in `flush/test`.
+
+## Independent review of D113, points 1 to 8
+
+The review read the change at c83da9b4 and approved it with changes. What became of each finding:
+
+| Finding | What became of it |
+|---|---|
+| F1 the bound for a kind whose every merge fails does not hold over days | Fixed: a kind pauses for six hours after eight failures in a row and after each one more (D113 point 3). `compact/test/failed.test.ts` follows five days with 40, 64 and 200 files, a run a minute and a run an hour: at most twelve merges on the first day, three or four on each other, all merged within a day of working again |
+| F2 a failed merge is reported nowhere | Fixed: one line at error level for each, also for one that was cut off ("It is said in one line", above); `test/failed.test.ts` reads the lines. viz-ingest still keeps the logs of one invocation in a hundred |
+| F3 a run with nothing to merge can read very many footers | Fixed: prices are kept in the isolate, and what a batch, a tenant and a kind may read is bounded, with a turn for every file (D113 point 6). `compact/test/price.test.ts`, `test/failed.test.ts`, `test/budget.test.ts` |
+| F4 a run refused for a marker of a later version merges all the same | Fixed: `UnreadableMarkerError` is treated as the stale retention record is; the golden test has files |
+| F5 three properties that no test holds | Tests added: which merges are noted by default (now half of the policy's `maxStepCpuMs`, 4 s as before), several messages of one tenant, a retry and the live files outside it |
+| F6 files of an older release may be too dear for this one | In `compact/README.md`, "Known risks" |
+| Nit: a merge is noted at the time its run began | Fixed: at the time it starts |
+| Nit: an empty line in D113's alternatives | Fixed |
+
+The second round read the repairs at 8f7933e5 and approved them with changes; F1 to F6 and the nits were found repaired.
+
+| Finding | What became of it |
+|---|---|
+| N1 more than about a hundred files that no merge can take end the merging of their kind until they expire | Fixed, both causes: a file that failed alone is set aside and not forgotten (5,000 of a kind, D113 point 3 says what happens past it), and while files of a kind are known to fail its newest go first; a pause that older files began does not hold new ones. `compact/test/failed.test.ts` follows 32, 128, 320 and 960 such files for six days: good files are merged as if there were none. What remains is in "Known risks" of `compact/README.md` |
+| N2 two properties that no test holds | Tests and mutants added: no merge jumps over a file that was passed over for lack of footers (`compact/test/price.test.ts`); of a run refused for its marker every message is retried (`test/golden.test.ts`, three messages) |
+| N3 the bound on footers counts files, not requests | Said wherever the bound is: 2,000 footers are up to 4,000 requests, of the 10,000 an invocation may make |
+
+A third look at 1f751242 approved it: N1 to N3 are repaired. It ran 5,500 bad files of a kind, which the texts had called not run, and asked for one sentence.
+
+| Finding | What became of it |
+|---|---|
+| T1 the texts say that new files wait for the pause once; it comes back while about a third of all new files fail | Corrected in D113 point 3 and in `compact/README.md`, "Known risks" |
+
+The review as written is `design/reviews/d113-storage-maintenance.md`.

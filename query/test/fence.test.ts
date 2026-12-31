@@ -312,12 +312,11 @@ describe('release skew (contracts/COMPATIBILITY.md)', () => {
 /**
  * Registration before writes (D61; shard/README.md, "Needed changes elsewhere", R2 item 2): the
  * traces `flush/test/registration.test.ts` runs against a reader that follows `readTail`, here
- * against the real coordinator over HTTP. Shards in registration mode `logged`, by the Worker's var as
- * in production (test/wrangler.jsonc); nobody registered these tenants' streams ahead, so the shard's
- * own rule is what is tested. Storage loss is `deleteAll` and eviction.
+ * against the real coordinator over HTTP. Shards in registration mode `logged`; storage loss is
+ * `deleteAll` and eviction.
  */
 describe('registration before writes (D61)', () => {
-  const QUICK = { registerBackoffMs: 20, registerBackoffMaxMs: 200 }
+  const LOGGED = { registration: 'logged' as const, registerBackoffMs: 20, registerBackoffMaxMs: 200 }
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
   /** Remote Write through edge, retried (with the ledger drained, as its alarm would) until 204: a new stream answers 503 while its registration is not logged. */
@@ -342,10 +341,9 @@ describe('registration before writes (D61)', () => {
     })
   }
 
-  async function loggedWorld(): Promise<World> {
-    expect((env as unknown as { SHARD_REGISTRATION?: string }).SHARD_REGISTRATION).toBe('logged')
-    const w = await world(2, undefined, { unregistered: ['a', 'b'] })
-    for (const s of w.shards) await shardOf(s).configure(QUICK)
+  async function loggedWorld(mode: 'logged' | 'lazy' = 'logged'): Promise<World> {
+    const w = await world()
+    for (const s of w.shards) await shardOf(s).configure({ ...LOGGED, registration: mode })
     for (const t of [w.a, w.b]) await writeLogged(t, workload.requests[t.which][0]!)
     await sealAll(w)
     for (const t of [w.a, w.b]) await writeLogged(t, workload.requests[t.which][1]!)
@@ -363,7 +361,7 @@ describe('registration before writes (D61)', () => {
       await flushAll(w)
       for (const t of [w.a, w.b]) await ledgerOf(t).drain()
       for (const s of w.shards) await loseShardStorage(s)
-      for (const s of w.shards) await shardOf(s).configure(QUICK)
+      for (const s of w.shards) await shardOf(s).configure(LOGGED)
     }
     const res = await run(w.a.key, q)
     expect(res.status).toBe(200)
@@ -376,7 +374,7 @@ describe('registration before writes (D61)', () => {
   it('spec F6 liveness: registered and logged, never flushed, the shards lose their storage: 200 without those rows in two attempts, then one', async () => {
     const w = await loggedWorld()
     for (const s of w.shards) await loseShardStorage(s)
-    for (const s of w.shards) await shardOf(s).configure(QUICK)
+    for (const s of w.shards) await shardOf(s).configure(LOGGED)
     const q = Q[0]!
     const res = await run(w.a.key, q)
     expect(res.status).toBe(200)

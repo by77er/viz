@@ -96,6 +96,25 @@ describe('POST /api/v1/bootstrap', () => {
     expect(await runCount('someone-else')).toBe(0)
   })
 
+  it('a body that never ends is refused at its first chunk, and no more of it is read', async () => {
+    const { tenant, token, post } = await setup()
+    const chunk = new Uint8Array(64 << 10)
+    let asked = 0
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (asked >= 64 << 20) return ctl.close()
+        asked += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    })
+    expect((await post({ Authorization: `Bearer ${token}` }, { body })).status).toBe(400)
+    expect(asked).toBeLessThanOrEqual(4 * chunk.length)
+    expect(cancelled).toBe(true)
+    expect(await runCount(tenant)).toBe(0)
+  })
+
   it('answers only POST, and a malformed secret is a 503 that creates nothing', async () => {
     const { e, token, tenant } = await setup()
     const get = await handle(new Request(URL_, { headers: { Authorization: `Bearer ${token}` } }), e)

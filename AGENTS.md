@@ -102,8 +102,7 @@ for the review rubric.
 - Never hold `blockConcurrencyWhile` across R2 or network I/O.
 - A request can have six outbound connections in flight, and that includes R2 binding
   reads. A Worker called through a service binding spends from its caller's six; a Durable
-  Object has its own six, which all calls into it share. A call to a Durable Object takes none
-  (`spikes/s34-object-calls/`). To read R2 in parallel beyond six, fan out to Durable Objects.
+  Object has its own. To read R2 in parallel beyond six, fan out to Durable Objects.
 - An R2 write takes about 0.17–0.4 s whatever its size up to 1 MB (a read takes about
   0.05 s), and writes share the six-in-flight limit. Never put a PUT on a request's
   acknowledgement path, and never issue one PUT per item in a loop: batch into one object,

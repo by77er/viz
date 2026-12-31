@@ -11,6 +11,7 @@
  * body field is read for it. Every route names the scope it needs in `ROUTES`, which is
  * also what `openapi.json` is checked against.
  */
+import { readCapped } from '../../contracts/body'
 import { SCHEMA_RETRY_AFTER_MS, type SchemaTooNew } from '../../contracts/schema'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
@@ -167,8 +168,8 @@ class Call {
   }
 
   async text(): Promise<string> {
-    const bytes = await this.req.arrayBuffer()
-    if (bytes.byteLength > MAX_BODY_BYTES) throw new ApiError(413, 'too_large', `the request body is larger than ${MAX_BODY_BYTES} bytes`)
+    const bytes = await readCapped(this.req, MAX_BODY_BYTES)
+    if (!bytes) throw new ApiError(413, 'too_large', `the request body is larger than ${MAX_BODY_BYTES} bytes`)
     return new TextDecoder().decode(bytes)
   }
 }

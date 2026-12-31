@@ -11,11 +11,6 @@
   // The maintenance queue viz-ingest consumes (contracts/maintenance.ts): after publishing a changed
   // retention:<tenant>, the tenant's maintenance run is asked for, 120 s later (D89).
   "queues": { "producers": [{ "binding": "MAINT_QUEUE", "queue": "viz-maint" }] },
-  // viz-ingest's entrypoint that registers a tenant's streams before its senders write (D111,
-  // src/streams.ts; contracts/ingest.ts): asked for a new tenant, and before a changed pool map is
-  // published. The binding is the credential, `props.caller` names this Worker to it. viz-ingest
-  // deploys before this Worker (callee first).
-  "services": [{ "binding": "STREAMS", "service": "viz-ingest", "entrypoint": "TenantStreams", "props": { "caller": "viz-control" } }],
   // Rate limits in front of OAuth (D70, src/ratelimit.ts). namespace_id: placeholders, replaced by
   // deploy/configure.mjs with ids deploy/resources.mjs allocated for this deployment; never deploy with
   // them. The limits (per Cloudflare location, per 60 s) are modelled, not measured on real traffic

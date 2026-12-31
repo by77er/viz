@@ -9,50 +9,15 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  wasm:
-    name: WASM engines
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            engine/wasm/target
-            engine/wasm-query/target
-          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
-          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Build
-        run: |
-          engine/wasm/build.sh
-          engine/wasm-query/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-engines
-          path: |
-            engine/wasm/js/viz_engine.wasm
-            engine/wasm-query/js/viz_query.wasm
-          if-no-files-found: error
-          retention-days: 30
-
   run:
     name: ${{ matrix.name }}
-    needs: wasm
+
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "shard mutants turns", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; cd shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts 2>&1 | tail -8; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111 turns' || rc=1; node scripts/mutants.mjs 'D111: four' || rc=1; node scripts/mutants.mjs 'D111: a refusal says to wait' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-turns"}, {"name": "shard mutants D111 a", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; cd shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts 2>&1 | tail -8; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: a call' || rc=1; node scripts/mutants.mjs 'D111: the alarm' || rc=1; node scripts/mutants.mjs 'D111: a registered' || rc=1; node scripts/mutants.mjs 'D111: a refusal does not' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-a"}, {"name": "shard mutants D111 rest and D61", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; cd shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts 2>&1 | tail -8; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: after' || rc=1; node scripts/mutants.mjs 'D111: \"not logged' || rc=1; node scripts/mutants.mjs 'D111: an append' || rc=1; node scripts/mutants.mjs 'D111: the look' || rc=1; node scripts/mutants.mjs 'D111: the cron' || rc=1; node scripts/mutants.mjs 'D111: a stream' || rc=1; node scripts/mutants.mjs 'D111: a first' || rc=1; node scripts/mutants.mjs 'D111: every' || rc=1; node scripts/mutants.mjs 'D61' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-rest-and-D61"}, {"name": "shard suite", "install": "shard ledger", "wasm": true, "run": "cd shard; npx tsc --noEmit; npx vitest run --maxWorkers=3 2>&1 | tail -30; exit ${PIPESTATUS[0]}", "minutes": 30, "artifact": "shard-suite"}, {"name": "edge suite and the new mutants", "install": "edge", "wasm": false, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; cd edge; npx tsc --noEmit; echo '== unmutated'; npx vitest run --maxWorkers=4 > /tmp/e.log 2>&1 || { tail -40 /tmp/e.log; exit 1; }; tail -8 /tmp/e.log; rc=0; node scripts/mutants.mjs 'R5 series rounds' -- test/admission.test.ts || rc=1; node scripts/mutants.mjs 'streams (D111)' -- test/streams.test.ts || rc=1; exit $rc", "minutes": 40, "artifact": "edge-suite-and-the-new-mutants"}, {"name": "stack registration mutants", "install": "stack bench", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; cd stack; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts 2>&1 | tail -8; npx vitest run -c vitest.gateway.config.ts --maxWorkers=4 2>&1 | tail -8; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs registration || rc=1; exit $rc", "minutes": 45, "artifact": "stack-registration-mutants"}, {"name": "stack suite", "install": "stack bench", "wasm": true, "run": "cd stack; npx vitest run --maxWorkers=3 > /tmp/s.log 2>&1; rc=$?; tail -30 /tmp/s.log; npx vitest run -c vitest.gateway.config.ts --maxWorkers=3 > /tmp/g.log 2>&1 || rc=1; tail -20 /tmp/g.log; exit $rc", "minutes": 40, "artifact": "stack-suite"}]
+        include: [{"name": "chart in a page", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nVIZ_SLOW=1 node --test tools/test/chart-page.test.mjs 2>&1 | tee \"$OUT/page.txt\"; test ${PIPESTATUS[0]} -eq 0\nmkdir -p /tmp/m && node tools/mutants.mjs /tmp/m --only $(node -e \"import('./tools/mutants-corpus.mjs').then(({corpus})=>console.log(corpus.filter(m=>m.run==='page').map(m=>m.id).join(',')))\") --json \"$OUT/mutants-page.json\"", "minutes": 45, "artifact": "chart-in-a-page"}, {"name": "chart mutants", "install": "design-system", "wasm": false, "run": "set -e\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nIDS=$(node -e \"import('./tools/mutants-corpus.mjs').then(({corpus})=>console.log(corpus.filter(m=>m.run==='chart').map(m=>m.id).join(',')))\")\nnode tools/mutants.mjs /tmp/m --only $IDS --json \"$OUT/mutants-chart.json\"", "minutes": 45, "artifact": "chart-mutants"}, {"name": "pictures", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ngit fetch -q --depth=1 origin 770dde417cc71f80f5af5cd32e3be1c20eea3d1d\ngit worktree add -f ../before 770dde417cc71f80f5af5cd32e3be1c20eea3d1d >/dev/null\n(cd ../before/design-system && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null)\ncd design-system && npm run build >/dev/null\nnode reviews/chart-v10/tools/draw.mjs ../../before/design-system \"$OUT/before\"\nnode reviews/chart-v10/tools/draw.mjs . \"$OUT/after\"\nnode tools/shots.mjs compare \"$OUT/before\" \"$OUT/after\" \"$OUT/compare\"\nrm -f \"$OUT\"/before/*.html \"$OUT\"/after/*.html\ndu -sh \"$OUT\"/*", "minutes": 45, "artifact": "pictures"}, {"name": "suite app", "install": "design-system app", "wasm": false, "run": "set -e\nnpm ci --ignore-scripts --no-audit --no-fund --prefix deploy/ci/browsers > /dev/null\nnode deploy/ci/browsers.mjs install chromium --with-deps > /dev/null\nnode deploy/ci/browsers.mjs run 'app' --out \"$OUT/app\"", "minutes": 60, "artifact": "suite-app"}, {"name": "suite dashboards", "install": "design-system app", "wasm": false, "run": "set -e\nnpm ci --ignore-scripts --no-audit --no-fund --prefix deploy/ci/browsers > /dev/null\nnode deploy/ci/browsers.mjs install chromium --with-deps > /dev/null\nnode deploy/ci/browsers.mjs run 'dashboards' --out \"$OUT/dashboards\"", "minutes": 60, "artifact": "suite-dashboards"}, {"name": "suite monitors", "install": "design-system app", "wasm": false, "run": "set -e\nnpm ci --ignore-scripts --no-audit --no-fund --prefix deploy/ci/browsers > /dev/null\nnode deploy/ci/browsers.mjs install chromium --with-deps > /dev/null\nnode deploy/ci/browsers.mjs run 'monitors' --out \"$OUT/monitors\"", "minutes": 60, "artifact": "suite-monitors"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }

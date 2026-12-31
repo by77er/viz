@@ -8,7 +8,8 @@
 //      series and the focus ring; one shadow, for overlays; a press never eased, with a [data-pressed] twin for every :active; nothing
 //      revealed or moved on hover; and the presence of every fix earlier reviews asked for (focus ring, coarse hit areas, the chart's
 //      reservation from the coarse sizes, dashed slots, emphasis, touch-action, reduced motion, the swatch ring, a positioned table wrap,
-//      the fold pattern and its two forms in step, the caption as one run of text, links in sentences, a cut link's underline).
+//      the fold pattern and its two forms in step, the caption as one run of text, links in sentences, a cut link's underline). And the Chart
+//      preview's script is what the build makes of src/chart.js and src/chart-demos.js.
 //   3. Rendered audit (when src/components.css is checked, unless --no-render): every component preview in both themes, at rest, with
 //      legend rows chosen, under a forced hover, a forced press (:active) and a finger's press ([data-pressed]). Every piece of text is
 //      measured against the fill actually behind it (4.5:1), and every series swatch and line against its ring or its surface (3:1). And,
@@ -18,12 +19,13 @@
 //   4. Literal values (tools/lib/lint.mjs, on css-tree and parse5): any design value written out instead of taken from a token, at any
 //      depth of a value, in component CSS, in <style> blocks and style attributes (either quote) in HTML, and in CSS written by script
 //      (style attributes in templates, cssText, style.<prop> = …, setProperty), plus colours anywhere in script; conditions must use the
-//      breakpoint tokens. A line with `token-lint-ignore: <reason>` is skipped; the reason is required.
+//      breakpoint tokens. With no path given: src/components.css and the scripts of src/. A line with `token-lint-ignore: <reason>` is skipped; the reason is required.
 // The mutants this is tested against, and which check catches each: tools/mutants-corpus.mjs, run by tools/mutants.mjs and npm test.
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { buildCss } from './css.mjs'
+import { previewText } from './chart-script.mjs'
 import { lintCss, lintHtml, lintScript, setTokenNames } from './lib/lint.mjs'
 import { structure } from './lib/structure.mjs'
 const root = new URL('..', import.meta.url).pathname
@@ -130,8 +132,8 @@ for (const th of themes) for (const i of S) { checked++; const r = ratio(v('seri
     if (!/^\d+$/.test(String(k.value))) { fail(`${name} is ${k.value}: a layer is a whole number`); continue }
     if (prev && +k.value <= +prev.value) fail(`${name} (${k.value}) is not above ${prev.name} (${prev.value}): the layers stack in the order ${ORDER.join(' < ')}`)
     prev = k } }
-// micro is the smallest text (v5 review, X32)
-{ const styles = t.type.groups.flatMap((g) => g.styles), micro = parseFloat(styles.find((x) => x.name === 'micro').fontSize); for (const x of styles) { checked++; if (parseFloat(x.fontSize) < micro) fail(`type style ${x.name} is ${x.fontSize}, below micro (${micro}px), the smallest text`) } }
+// micro is the smallest text (v5 review, X32), and carries the figures of every axis: at 11 px their digits were 8 px high and half of each stroke faded (platform readability review, R15)
+{ const styles = t.type.groups.flatMap((g) => g.styles), micro = parseFloat(styles.find((x) => x.name === 'micro').fontSize); checked++; if (!(micro >= 12)) fail(`type style micro is ${micro}px: no text is under 12px`); for (const x of styles) { checked++; if (parseFloat(x.fontSize) < micro) fail(`type style ${x.name} is ${x.fontSize}, below micro (${micro}px), the smallest text`) } }
 
 // ---- 2. component CSS, as CSS ----
 const compPath = root + 'src/components.css', comp = readFileSync(compPath, 'utf8')
@@ -142,6 +144,9 @@ let hits = 0
 const report = (kind, f, line, m) => { hits += m.length; console.log(`LITERAL ${kind}  ${f.replace(root, '')}:${line}  ${m.join(' ')}`) }
 const rules = lintCss(comp, { file: compPath, report, tokens: colourTokens, breakpoints: bpOk })
 checked += structure(rules, { fail, tokens: colourTokens })
+// The Chart preview holds the chart of src/ (tools/chart-script.mjs): every check that draws a preview, and the published reference, would
+// otherwise judge a chart that is not the one applications load.
+checked++; if (previewText(root) !== readFileSync(root + 'project/components/Chart/preview.html', 'utf8')) fail("the Chart preview's script is not what tools/build.mjs makes of src/chart.js and src/chart-demos.js: run npm run build")
 
 // ---- 3. rendered audit ----
 async function audit() {
@@ -230,7 +235,7 @@ async function audit() {
   for (const r of uniq) fail('rendered ' + r)
   console.log(`rendered audit: ${names.length} previews, both themes, at rest, hover, press and a finger's press, and reserved heights: ${uniq.length} failure(s)`)
 }
-const targets = paths.length ? paths.map((p) => resolve(p)) : [compPath]
+const targets = paths.length ? paths.map((p) => resolve(p)) : [compPath, ...['chart.js', 'chart-demos.js', 'press.js'].map((f) => root + 'src/' + f)]
 if (render && targets.some((p) => p === compPath || p === resolve(root, 'src') || p === resolve(root, '.') || p.startsWith(root + 'project'))) await audit()
 console.log(`contrast and structure: ${checked - failed}/${checked} checks pass`)
 

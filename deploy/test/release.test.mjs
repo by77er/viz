@@ -362,25 +362,6 @@ test('floors: rollback rule, pure: refused for each Worker it would leave below 
   assert.match(p[1], /^viz-query: this rollback would leave serving version viz-query-v/)
 })
 
-test('floors: registration-before-writes puts SHARD_REGISTRATION under a floor for viz-ingest itself, by the shard\'s schema: 3, the first release whose edge answers the refusal 503', () => {
-  const rule = floorRules(plan, undefined).find((r) => r.name === 'registration-before-writes')
-  assert.deepEqual([rule.writer, rule.var, rule.servingBelow], ['viz-ingest', 'SHARD_REGISTRATION', 'refuse'])
-  assert.deepEqual(rule.floors.map((f) => [f.worker, f.schema, f.atLeast]), [['viz-ingest', 'shard.Shard', 3]])
-  const at = (latest) => ({ schemas: { 'shard.Shard': { latest } }, floors: null })
-  const [f] = rule.floors
-  assert.deepEqual([1, 2, 3, 4].map((v) => atFloor(rule, f, at(v))), [false, false, true, true])
-  assert.equal(atFloor(rule, f, { schemas: null, floors: null }), false, 'a version that says nothing of its schemas is below it')
-  // The switch over an ingest below the floor is refused; at the floor it goes on, whatever serves after.
-  assert.match(deployFloorProblems(rule, { value: 'logged', workers: [{ floor: f, now: at(4), serving: at(1) }] })[0], /^viz-ingest: this release sets SHARD_REGISTRATION=logged, and the viz-ingest serving now is below its floor \(shard\.Shard schema 1, floor 3; .*429/)
-  assert.deepEqual(deployFloorProblems(rule, { value: 'logged', workers: [{ floor: f, now: at(4), serving: at(3) }] }), [])
-  // And once a kept version had it on, an ingest below the floor is not put back, whether the release restored had the switch or not.
-  const seen = { versionId: 'i7', release: 'sha-on', value: 'logged' }
-  const w = (latest) => [{ floor: f, code: at(latest), versionId: 'i1', release: 'sha-old', restored: true }]
-  assert.match(rollbackFloorProblems(rule, { workers: w(1), seen })[0], /^viz-ingest: this rollback would restore version i1 \(release sha-old\), below its floor/)
-  assert.deepEqual(rollbackFloorProblems(rule, { workers: w(3), seen }), [])
-  assert.deepEqual(rollbackFloorProblems(rule, { workers: w(1), seen: null }), [])
-})
-
 // ───────────────────────────── a release from before format records (review of D69, round 2, M2-1) ─────────────────────────────
 
 test('fb77292\'s formats record: every deployed Worker, its ingest writing r2.dead-letters 2 and reading 1 and 2; a record and a recordless version of that release read it, by VIZ_RELEASE or tag; another release still reads version 1', async () => {

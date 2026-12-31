@@ -17,12 +17,11 @@ data path never calls it.
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
-| `src/streams.ts` | Has viz-ingest register a tenant's streams before its senders write: for a new tenant and for a changed pool map (D111) |
 | `src/ops-audit.ts` | The audit log's two read routes |
 | `src/openapi.ts`, `openapi.json` | OpenAPI 3.1, written next to the handlers, generated to JSON, held equal to the route table by a test |
 | `src/oauth.ts` | OAuth building blocks: issuer and resource, credentials (with their tag) and their hashes, sealing, signed registrations, PKCE, scopes, redirect URIs, the authorization request handle |
 | `src/ops-oauth.ts` | OAuth grants in the Tenant object: approve (the consent step), list, get, revoke; the token endpoint's code exchange and refresh; RFC 7009 revocation; introspection for the agent surface; the alarm's sweep |
-| `src/oauth-http.ts` | The authorization server's public endpoints: RFC 8414 metadata, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`; `readCapped`, a body read with a cap |
+| `src/oauth-http.ts` | The authorization server's public endpoints: RFC 8414 metadata, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` |
 | `src/introspection.ts` | `OAuthIntrospection`, the named entrypoint the agent surface binds (`contracts/oauth.ts`): token introspection for one caller, the tenant from the token, nothing else |
 | `src/ratelimit.ts` | Rate limits in front of OAuth (D70, as rewritten after its two reviews): the Rate Limiting binding checks (keys, order, a wider key only after every narrower one was checked, an even share of the request's budget per check, failing open, logged once per isolate, `/healthz`'s status), the client networks a request comes from, the exact per-grant refresh limit's window |
 | `src/deadlist.ts` | The list of OAuth credentials found dead (D70 after its second review, R2-M2): recorded when the tenant's object says a token is dead, in the isolate and in `CONFIG` under `oauth-dead:` until the credential expires; refused before any limit or object; bounded reads and writes; failing open |
@@ -414,25 +413,6 @@ own map, streams and epoch (D38). Tenants `traces` and `logs` can be created (te
 unchanged) and use the shared pool, but cannot have the dedicated pool `tenant/<id>`. A shared pool
 (`DEFAULT_POOL`) that breaks the rule is refused for every tenant, with a fix for the operator.
 
-**A tenant's streams are registered before its senders write (D111).** In production a shard refuses
-the first write of a stream until the tenant's ledger has logged it (D61), and the sender gets one
-503. So control has viz-ingest register them ahead, through its entrypoint `TenantStreams`
-(`contracts/ingest.ts`; the binding `STREAMS`, no Durable Object class of another Worker):
-- **A new tenant.** `provision` asks before it makes the first key, for the shared pool. The bootstrap
-  route waits for it: 1.4 s on Cloudflare (`spikes/s27-registration/`), and up to five while the tenant's
-  ledger cannot write its log.
-- **A changed pool map.** `PUT /settings/pool` asks before the change is made and published, for the
-  map the change would store, and takes as much longer. That map comes from a trial of the change itself,
-  rolled back. The key is checked again after the wait, because it may have been disabled meanwhile. A dry
-  run, a refusal and a map that changes nothing ask nothing.
-- **It never fails what it is done for.** A viz-ingest that is down, slow, or a release without the
-  entrypoint: the tenant is created and the map published all the same, and a note is kept
-  (`tenant_meta` `streams.owed`). The object's one alarm asks again after 2 s, then twice as long each
-  time up to 15 minutes, 20 calls in all (about three hours), then logs one error and stops. A stream
-  nobody registered ahead registers itself when it is first written to, at the cost of that one 503.
-- **What asks nothing.** Changes of limits, retention and the other sections: they change no shard.
-  Spans and logs have no switch per tenant; all three signals' streams are registered at once.
-
 ### Trace and log limits (D85, 2026-12-05; revised after its review and its re-check the same day)
 
 **Implemented.** The `limits` section takes six more fields: `trace_ingest_bytes_per_second` and
@@ -553,7 +533,7 @@ holds, revocable, and good only at `/mcp`. mcp/README.md describes the resource 
 | `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource this deployment no longer serves (one from before the address moved to viz.bitcru.sh, D75, or for an alias since removed, D102) is `invalid_grant` and nothing is spent, so its client authorizes again; the token is issued for the grant's own resource |
 | `POST /oauth/revoke` | RFC 7009 with `token` and `client_id`. An access token ends alone; a refresh token ends its grant. Unknown tokens and tokens of another client: 200, nothing changes; one without the tag reaches no object |
 
-Every body here (and the control API's own) is read from the stream with a cap: one sent without
+Every body here (and the control API's own) is read from the stream with a cap (`readCapped`, `contracts/body.ts`): one sent without
 `Content-Length` is never buffered past the limit (16 KiB for the form endpoints, 8 KiB for
 registration, 1 MiB for the API; review of D44, m-2).
 
@@ -1083,8 +1063,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
   time, and, as a third deadline the task did not list, 30 s after a KV publication failed
-  (and the OAuth deadlines above, and the next call for streams still to be registered, D111). It is
-  deleted when none applies. The handler is idempotent.
+  (and the OAuth deadlines above). It is deleted when none applies. The handler is idempotent.
 - **Tenant identity only from the credential, also over the binding.** `invoke` accepts an
   identity only with an API key id, and replaces what the caller says about the key (subject,
   kind, name, scopes) with the object's own record of it: a holder of the binding cannot make an
@@ -1229,38 +1208,6 @@ whole suite: 416 of 416 in 31 files; `tsc` clean. New: `test/oauth-answers.test.
 the endpoints has a count of its own, and no header a sender writes gives it another; what another site's page asks of `/oauth/authorize` other than in a window is a 403 before it is counted).
 Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
 character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
-
-2026-12-24, D111 (a tenant's streams registered before its senders write): `npx vitest run --maxWorkers=2
---fsModuleCachePath <fresh dir>`: **435 passed (31 files)**; `npx tsc --noEmit` clean (CI, commit `8a5744c9`).
-New: `test/streams.test.ts` (26), against a stand-in for viz-ingest that answers, throws, hangs or is absent as
-each test says. The same calls against the real entrypoint, shards and ledger, from the bootstrap on, are in
-`stack/test/gateway/registration.e2e.test.ts`. The tests found one mistake of this change: 21 calls instead of
-20 for a viz-ingest that never answers. **Mutants** (`MUTANT_TESTS=test/streams.test.ts node scripts/mutants.mjs
-'streams (D111)'`, on a GitHub runner, in a full copy of the checkout without `.git` in which the unmutated file
-passed first, a fresh module cache each): **20 of 20 killed**, one of them only after a test was added. "The alarm
-asks before the KV drain" survived, since a key's change publishes itself; what the order protects is a change
-that KV refused the first time.
-
-| Mutant | Caught by (tests failed) |
-|---|---|
-| never asked for a new tenant | "its streams are registered once, in the shared pool, before its first key exists…" and others (13) |
-| a tenant is not made when its streams are not registered; or when viz-ingest refuses the call | "is created all the same, and its key works, when…" (12; 8) |
-| a call that never ends is waited for without end | "a call that never ends holds the creation back five seconds, and no longer" (1) |
-| a new tenant whose streams are not registered owes nothing | "is created all the same, and its key works, when…; the alarm asks again" (12) |
-| two creations at once both make a first key | "one that exists is refused without asking; of two made at once, one is made" (1) |
-| not asked before a changed map is published, only by the alarm after it | "its streams are registered before it is in KV: the first own map, and a raised spread…" and others (3) |
-| not asked again after a map change, before or after | the same, and "is published all the same when…; the alarm asks again, for the map as it is then" (10) |
-| the shared pool is asked for, not the map of the change; a dry run asks | "its streams are registered before it is in KV…" (1 each) |
-| a map is not published when its streams are not registered; or owes nothing then | "is published all the same when…" (11; 8) |
-| a map whose streams are registered is still owed | "a note of the tenant's creation goes once a new map's streams are registered" (2) |
-| a key disabled during the wait still makes the change | "a key disabled while the streams are being registered changes nothing" (1) |
-| the alarm is not set for what is owed; the alarm does not ask | "is created all the same…; the alarm asks again" (16; 17) |
-| the alarm asks before the KV drain | "the alarm publishes a key change that KV refused before it asks viz-ingest, which may hang" (1) |
-| asked again before it is due; asked for ever | "asked less and less often while it fails, never while it is not due, and not for ever" (1 each) |
-| the answer for an older map settles a newer one | "a map changed while the alarm asks for the one before: its note is not taken for done" (1) |
-
-Seven older patterns of `scripts/mutants.mjs` do not apply to the present source. They did not before this
-change either, and nothing here re-ran them.
 
 2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
 with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and

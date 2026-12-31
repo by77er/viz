@@ -3,14 +3,13 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Link, useNavigate } from '@tanstack/react-router'
 import { answerLine, errorKind } from '../api/errors'
 import { getMonitor, getRenderedAlerts, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
-import { Chart, toSpec } from '../charts'
+import { Chart, chartUnit, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { windowOf } from '../dashboards/model'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
 import { useWaiting } from '../explore/waiting'
 import { alignSeries } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
-import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { NoMonitorPermission } from './MonitorsListPage'
@@ -758,27 +757,25 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
   const firingSince = monitor.firingSince
   // Primitives, not the condition object: each read of the monitor parses a new one, and a new object would redraw the chart (M-B1).
   const threshold = monitor.condition?.threshold ?? null
+  const below = monitor.condition?.op.startsWith('<') ?? false
+  const side = below ? 'Below' : 'Above'
   const drawn = useMemo(() => {
     const d = result.data
     if (!d || d.series.length === 0) return null
     const aligned = alignSeries(d.series, d.window.start, d.window.end, d.window.step)
-    const shiftMs = zoneShiftMs(LOCAL, d.window.end * 1000)
-    const { spec, unit: u } = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit, query: monitor.name, shiftMs })
+    const spec = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit: chartUnit(unit), query: monitor.name })
     const nowMs = Date.now()
     const markers = [
-      ...(activeAt !== null ? [{ t: activeAt + shiftMs, label: `Above ${when(activeAt, nowMs)}` }] : []),
-      ...(firingSince !== null ? [{ t: firingSince + shiftMs, label: `Fired ${when(firingSince, nowMs)}` }] : []),
+      ...(activeAt !== null ? [{ t: activeAt, label: `${side} ${when(activeAt, nowMs)}` }] : []),
+      ...(firingSince !== null ? [{ t: firingSince, label: `Fired ${when(firingSince, nowMs)}` }] : []),
     ]
     return {
-      spec: {
-        ...spec,
-        ...(threshold !== null ? { threshold: { value: threshold * u.scale, label: thresholdLabel } } : {}),
-        ...(firingSince !== null ? { spans: [{ from: firingSince + shiftMs, to: d.window.end * 1000 + shiftMs, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
-        markers,
-      },
-      shiftMs,
+      ...spec,
+      ...(threshold !== null ? { threshold: { value: threshold, label: thresholdLabel, below } } : {}),
+      ...(firingSince !== null ? { spans: [{ from: firingSince, to: d.window.end * 1000, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
+      markers,
     }
-  }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, thresholdLabel])
+  }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, below, side, thresholdLabel])
   const stale = result.isPlaceholderData
   const failed = result.isError ? result.error : null
   return (
@@ -832,7 +829,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
             <p>{answerLine(failed)} The ruler runs the same query, which is why the monitor cannot be evaluated.</p>
           </div>
         ) : drawn ? (
-          <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.data!.window.step)} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? { title: 'The latest query failed', node: <p>{failed.message}</p> } : null} parked={false} />
+          <Chart spec={drawn} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? { title: 'The latest query failed', node: <p>{failed.message}</p> } : null} parked={false} />
         ) : result.data ? (
           <div className="vz-empty" role="status" data-testid="chart-empty">
             <p className="vz-empty-title">The query returned no series</p>

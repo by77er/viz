@@ -119,9 +119,8 @@ app although no stage is recorded to have gone before it, "A stage before produc
  4 consumers,    LEDGER from  dashboards,       QUERY, SINK and    each call with the caller's
  hourly cron,    viz-ingest   settings);        INGEST service     own key; OAUTH: control's
  RecordedSamples              OAuthIntrospection bindings; TENANT  OAuthIntrospection
- and                          entrypoint;       (control's         entrypoint (no DO binding)
- TenantStreams                STREAMS: ingest's Tenant) by script_name;
- entrypoints                  TenantStreams (D111)
+ entrypoint                   entrypoint        (control's         entrypoint (no DO binding)
+                                                Tenant) by script_name;
      │ PUBLISHER (DO, by script_name): nudged by    cron */15
      │ maintenance runs, asked before deletion
  viz-publisher: Publisher DO, one per cell (Iceberg metadata in viz-lake); no route, no cron
@@ -144,7 +143,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 | `/mcp` (exactly), `/api/v1/agent`, `/api/v1/agent/*` | viz-mcp | MCP over Streamable HTTP, and the same tools as JSON. `/mcp/` and `/mcp/x` are 404 at the gateway |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` (exactly) | viz-mcp | OAuth protected resource metadata of `/mcp` (RFC 9728, D44) |
 | `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (exactly) | viz-control | The OAuth authorization server for MCP clients (D44; methods in `control/README.md`). `/oauth/register` answers 503 and is not advertised while viz-control has no `OAUTH_CLIENT_KEY`, which the deploy generates ("Worker secrets the deploy generates"), and only on a viz-control with its six Rate Limiting bindings ("Rate limits in front of OAuth"). `configure.mjs` sets `PUBLIC_URL` for viz-control (the issuer), viz-mcp (the resource's origin) and the gateway, and `APP_URL` for viz-mcp, from the deployment's one origin (production: `https://` + `workers.json` `domain`; a stage: its gateway's workers.dev URL), overriding a component that disagrees (with a warning in production), so they cannot differ. Served on viz only: on vis these paths are a 308 ("Hostnames") |
-| `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. The ruler's and mcp's say 503 when a binding they need is missing |
+| `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. An isolate keeps what it found for 5 s and asks once however many callers wait. The ruler's and mcp's say 503 when a binding they need is missing |
 | `POST /api/v1/bootstrap` | the gateway | exists only while the one-time secret is set ("Bootstrap") |
 | `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-11-28: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
 | `GET`, `HEAD` `/assets/<file>`, `/favicon.svg`, where the file is in this version's build | Cloudflare, **not the Worker** | viz-gateway's static assets, by exact path: `Cache-Control: public, max-age=31536000, immutable` and `nosniff` for a hashed asset, a day for the icon, the content type `app/serve.json` names for the extension. No `x-viz-route`. Another method: 405 from Cloudflare, no body |
@@ -155,6 +154,24 @@ The gateway is transparent: the incoming `Request` is handed to the backend as i
 with its status, status text and every header, body streamed, plus `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
+
+### Schemes (D137)
+
+viz is served over https. In production the zone redirects plain http before the gateway is asked (seen on 2026-12-24 for
+`/`, `/docs` and `/healthz`; that setting is the zone's, not this repository's). Where nothing does so, on a stage's
+workers.dev name for example, the gateway answers plain http itself, on every host but a loopback one:
+
+| Over plain http | Answer |
+|---|---|
+| A path of the API (`gateway/src/api-roots.json`), a method other than GET and HEAD, or a request with `Authorization` | 403, `errorType` `https_required`, with the https address; no backend is asked. With a credential, the message says to replace it |
+| Any other GET or HEAD (a page) | 308 to the same address over https, `no-store`, also with a `Cookie`: viz sets none |
+| `localhost`, `127.0.0.1`, `[::1]` | served as over https: `wrangler dev` and `app/real` run the gateway there. A development machine reached by another name or address needs https |
+
+An alias host names the canonical host's address in both. Every https answer of the gateway on the canonical host carries
+`Strict-Transport-Security: max-age=86400`: one day to begin with, to be raised once it has been in production without
+trouble. Not on an alias host, not on a workers.dev name, and without `includeSubDomains` and `preload` (the zone holds sites
+that are not viz's). The static files that Cloudflare serves before the Worker runs (`/assets/…`) do not carry it; the
+document that names them does.
 
 ## Hostnames (D75)
 
@@ -1007,9 +1024,7 @@ every object of that class, for any tenant. `configure.mjs` deploys one only whe
 why (review of D44, M-1). Today: viz-ingest → viz-publisher's `Publisher`, viz-query →
 viz-ingest's `Shard` and `Ledger`, viz-ruler and viz-gateway → viz-control's `Tenant`. viz-mcp has
 none: it binds viz-control's `OAuthIntrospection` entrypoint (`OAUTH`, with `props: { caller:
-"viz-mcp" }`), which answers one question. viz-control has none either: to have a tenant's streams
-registered it binds viz-ingest's `TenantStreams` entrypoint (`STREAMS`, `props: { caller:
-"viz-control" }`; D111), not the shards' class. A Worker that needs one answer from another binds a
+"viz-mcp" }`), which answers one question. A Worker that needs one answer from another binds a
 named entrypoint that gives that answer; the existing entrypoint check makes sure the callee
 exports it before the caller is deployed.
 
@@ -1060,9 +1075,7 @@ these five (Trial 2 measured the four before viz-publisher was deployed).
   "floors": [{ "name": "signal-data", "writer": "viz-ingest", "var": "INGEST_SIGNALS", "value": null, "on": false,
     "workers": [{ "worker": "viz-publisher", "atFloor": true, "servingAtFloor": true }, "…"] },
     { "name": "oauth-public", "writer": "viz-control", "var": "OAUTH_PUBLIC", "value": "1", "on": true,
-    "workers": [{ "worker": "viz-control", "atFloor": true, "servingAtFloor": true }] },
-    { "name": "registration-before-writes", "writer": "viz-ingest", "var": "SHARD_REGISTRATION", "value": "logged", "on": true,
-    "workers": [{ "worker": "viz-ingest", "atFloor": true, "servingAtFloor": true }] }],
+    "workers": [{ "worker": "viz-control", "atFloor": true, "servingAtFloor": true }] }],
   "via": { "viz-ingest": "deploy", "viz-control": "versions", "...": "..." },
   "secrets": [{ "worker": "viz-control", "name": "OAUTH_CLIENT_KEY", "action": "kept", "versionId": "…" }],
   "run": "<the VIZ_DEPLOY_RUN of every version this run uploaded>",
@@ -1269,22 +1282,6 @@ as for `signal-data`: once a kept viz-control version had the switch, a release 
 leaves viz-control below its floor is refused (exit 3), and so is a release while `OAUTH_PUBLIC` is a
 secret on viz-control. **Never rename the rule.**
 
-**The third rule, `registration-before-writes`** (D111, 2026-12-24). With `SHARD_REGISTRATION` set, a
-shard refuses the first writes of a stream its tenant's ledger has not logged, and edge must answer the
-sender 503 with `Retry-After`. Edge and the shards are one Worker, so one release always fits itself;
-during a promotion or a rollback they are not one version (Durable Objects take new code up to 30 s
-late), and an older edge then asks shards that still refuse. viz-ingest is both the writer and the one
-floor Worker:
-
-| Worker | Floor | Judged by | What an older one does |
-|---|---|---|---|
-| viz-ingest | D61 | `shard.Shard` schema ≥ 3 (VIZ_SCHEMAS). The first commit of `main` whose edge answers 503 is `375e9ba` (2026-11-28), which brought the shard's migration 3; every `main` commit before it has schema 1, and none had 2 | answers the refusal 429, which Prometheus does not retry by default: it drops those samples |
-
-Judged as `signal-data` is: refused, not forward-only, when the viz-ingest being replaced serves below
-the floor. Any non-empty value counts as on, `lazy` included: the check does not read what the value
-means, and the floor has served since November, so neither value holds a release back. **Never rename
-the rule.**
-
 `previous.json` is the same shape, captured from Cloudflare just before phase 1: what an
 automatic rollback restores. Every version is also tagged with the release SHA on
 Cloudflare (`workers/tag`), which is how a later deploy finds the release serving now.
@@ -1445,9 +1442,7 @@ secret `VIZ_BOOTSTRAP` = `{tenant, tokenSha256, expiresAt: now + 10 min}` with `
 secret put`, value on stdin. It calls `POST /api/v1/bootstrap` with the token as a bearer
 credential; the gateway compares SHA-256 digests in constant time and calls
 `Tenant.provision(tenant)` on viz-control's Tenant object, which refuses a tenant that
-already has a key (409). `provision` first has the tenant's streams registered, so that no first
-write is refused (D111): that takes 1.4 s, and up to five while the tenant's ledger cannot write its
-log; the tenant is made either way. The tenant is part of the secret, never of the request: a body or a
+already has a key (409). The tenant is part of the secret, never of the request: a body or a
 query string is refused (400), as control refuses a tenant in a request. If that object's
 storage belongs to a newer release (a rollback across a forward-only control release,
 `contracts/COMPATIBILITY.md` §2.4), `provision` refuses with `schema_too_new` and the route
@@ -1730,37 +1725,6 @@ paths at once and edge 404 on the signal ingest paths; the data stays. A `releas
 The synthetic floor refusals (`release-checks.test.mjs`, `workflow.test.mjs`, `review-d69.test.mjs`)
 are unchanged.
 
-## The registration switch (D111)
-
-`"SHARD_REGISTRATION": "logged"` in `stack/wrangler.jsonc` (viz-ingest) is D61's second release: a
-shard takes a stream's first write only once the tenant's ledger has logged the stream. The same change
-gives viz-control the `STREAMS` binding, through which it has a new tenant's streams, and those of a
-changed pool map, registered before anybody writes to them.
-
-**Order.** One release carries both. viz-ingest is promoted before viz-control ("callees first"), so for
-some seconds the switch is on and viz-control does not yet register ahead: a tenant made in those
-seconds gets one 503 with `Retry-After` on the first write of each of its streams. The other way round,
-a viz-control with the binding over a viz-ingest without the entrypoint, happens on a rollback of
-viz-ingest alone: the call fails, the tenant is made all the same, and control asks again later.
-
-**What the tooling checks at its deploy**: viz-ingest at its floor ("Rollback floors", the third rule)
-in this release and as it serves. Production has served such a viz-ingest since 2026-11-28 by the
-repository's history; production itself was not read.
-
-**Rollback.** Setting the variable to `lazy`, or removing it, in a pull request; or `release.mjs
-rollback` to any record at the floor. Streams stay registered, and the older code takes every write. A
-rollback below the floor is refused while a viz-ingest version with the switch is among those
-Cloudflare keeps.
-
-**The deploy tests.** Setting it in the repository changed what these tests say:
-
-| Test | Now |
-|---|---|
-| `configure.test.mjs` | two new ones: every configuration that runs shards sets the variable, production's included, and names no other value; viz-control's `STREAMS` names viz-ingest's `TenantStreams` with its caller, in production and on a stage |
-| `domains.test.mjs`, `upgrade-production.test.mjs`, "the release before the switches" | `releaseBeforeSwitch` in `test/fake-account.mjs` removes this variable too, and asserts that it removed exactly the three |
-| `upgrade-production.test.mjs`, the switch release over fb77292 | refused with four problems instead of three: viz-ingest is below this floor as well |
-| `release.test.mjs`, `release-checks.test.mjs` | new: the rule by itself (what the schema of a version says about its edge), and a release, a rollback and a rollback of viz-ingest alone, refused below schema 3 and allowed at it |
-
 ## CI
 
 `.github/workflows/ci.yml` runs on pull requests to `main`, on pushes to `claude/**`, by hand, and is
@@ -1895,6 +1859,16 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
+  359 of 359, `tsc` clean.
+  New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
+  the header (`gateway/test/hosts.test.ts`); five backends asked once by many callers at a time and again after five seconds
+  (`gateway/test/gateway.test.ts`); a body of the bootstrap that does not end (`gateway/test/bootstrap.test.ts`). Five of them fail on
+  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the nine of D137, the two of the health
+  and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **16 of 16 killed**; `--check`: all
+  110 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
+  address; asked by another `Host` it answered 403. Not tested: a stage, the end-to-end suites, the browser suites, and what
+  the zone does with plain http on every path.
 - **The browser suites on GitHub's runners (D109, 2026-12-24).** The workflow "Browsers", started by hand on the branch, so
   every engine and every time of day it has for the suites: run 51505873297 at `008fb651`, **29 of 29 jobs green** in 13
   minutes, no failure and no rerun. How many checks each suite makes in each engine is in `app/README.md`, "In Firefox and
@@ -1942,20 +1916,6 @@ All measured here unless it says Cloudflare.
   leaves nothing to merge: 0.5 to 1% of the cases between 7 and 25 minutes past the hour (the real planner, asked with modelled
   files). Its samples now end in the last minute of the hour before (0.01%); 80 runs at 20 minutes of the hour passed, as did 80
   without the change, so the planner's answers are the evidence, not these runs.
-
-- **The registration switch and its rollback floor (D111, 2026-12-24).** `npx tsc --noEmit` clean; `node --test
-  --test-concurrency=2 'test/*.test.mjs'` **257 of 257**; `npx vitest run --maxWorkers=2 --fsModuleCachePath
-  <fresh dir>` **418 of 418**. New tests: the table in "The registration switch (D111)". **Mutants**: four new in
-  `scripts/mutants-release.mjs`, on a copy of the tree outside git (the unmutated files passed first),
-  `node scripts/mutants-release.mjs 'registration (D111)'`: **4 of 4 killed**. What caught each: the floor lets
-  every viz-ingest pass (`at_least` 1) → 63 tests, since configure refuses a floor its evidence does not bear out;
-  the rule watches another variable → 4, first "viz-ingest's floor of registration-before-writes, shard schema 3…"
-  and "SHARD_REGISTRATION goes on only over an ingest whose edge answers…"; production runs its shards `lazy` → 3,
-  first "stack/wrangler.test.jsonc differs from the config production is generated from only by…" and
-  "SHARD_REGISTRATION: viz-ingest runs its shards in mode `logged`…"; viz-control's binding does not say who calls
-  → "viz-control's STREAMS: viz-ingest's TenantStreams entrypoint with props naming control…". On Cloudflare:
-  `spikes/s27-registration/`.
-
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
   viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in
