@@ -1688,7 +1688,7 @@ the module rebuilt; `npx tsc --noEmit` names only two git-ignored fixtures of a 
 needs and compares the plan's refusal with the query's own; `pruning.test.ts` has a query whose label sets pass the carrier's bound
 and is answered in one place and one over more series than one place takes. Mutants 35, 41, 42 (their text followed the code) and 43 (new: no series files read when the carrier was left out),
 on a scratch copy: 4 of 4 killed. The answers of the engine module and of the one before were compared over random files, and its memory measured:
-`../engine/query/README.md`. Not run on Cloudflare.
+`../engine/query/README.md`. On Cloudflare: the table above.
 
 **The review of spans and logs end to end, M-1, M-2, m-3, m-4 (2026-11-19, 13:19 to 13:21 UTC,
 load average 2.7 to 6.0):** `npx vitest run --maxWorkers=2`: **163 tests, all passing** in 19
