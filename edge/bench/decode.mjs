@@ -97,6 +97,7 @@ function time(label, bytes, samples, fn) {
 }
 
 const slotAll = (c) => new Int32Array(c.nSeries)
+const made = (plan) => plan.map((b) => b.make())
 for (const n of [2000, 50_000]) {
   const raw = prwBody(n)
   const comp = snappy.compress(raw)
@@ -106,14 +107,14 @@ for (const n of [2000, 50_000]) {
   const c = new Collector(limits, now)
   decodeRemoteWrite(raw, c)
   let batchBytes = 0
-  time('  build VZB1 batches', raw.length, n, () => { batchBytes = 0; for (const b of buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0)) batchBytes += b.bytes.length })
-  const batches = buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0)
+  time('  build VZB1 batches', raw.length, n, () => { batchBytes = 0; for (const b of made(buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0))) batchBytes += b.bytes.length })
+  const batches = made(buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0))
   time('  SHA-256 fingerprints (node:crypto)', raw.length, n, () => { for (const b of batches) createHash('sha256').update(b.bytes).digest('hex') })
   time('  TOTAL request CPU (all of the above)', raw.length, n, () => {
     const body = snappyDecompress(comp, limits.maxDecompressedBytes)
     const cc = new Collector(limits, now, body.length)
     decodeRemoteWrite(body, cc)
-    for (const b of buildBatches(cc, slotAll(cc), limits.maxBatchBytes).get(0)) createHash('sha256').update(b.bytes).digest('hex')
+    for (const b of made(buildBatches(cc, slotAll(cc), limits.maxBatchBytes).get(0))) createHash('sha256').update(b.bytes).digest('hex')
   })
   console.log(`  → ${batches.length} batch(es), ${batchBytes} bytes of VZB1 (${(batchBytes / raw.length).toFixed(2)}x the protobuf)`)
 }
@@ -131,8 +132,7 @@ for (const n of [2000, 50_000]) {
 }
 
 // Request durations as an SDK reports them: 17 series a point. The larger body is over the default
-// limits, so it is also the most a round costs when a request is at the active-series limit: the
-// batches are built and hashed again (src/route.ts, `appendAll`).
+// limits. (A request builds each batch twice, for its fingerprint and to send it, but for the first of each shard.)
 for (const [name, , json, , make] of (await realistic()).filter(([name]) => name.includes('histograms'))) {
   const body = make()
   const run = () => {
@@ -145,7 +145,7 @@ for (const [name, , json, , make] of (await realistic()).filter(([name]) => name
   time('  decode + map + series ids', body.length, c.nRows, run)
   if (json) continue
   const slots = Int32Array.from({ length: c.nSeries }, (_, i) => c.routeOf[i] % 4)
-  const build = () => [...buildBatches(c, slots, DEFAULT_LIMITS.maxBatchBytes).values()].flat()
+  const build = () => made([...buildBatches(c, slots, DEFAULT_LIMITS.maxBatchBytes).values()].flat())
   time(`  build ${build().length} VZB1 batches`, body.length, c.nRows, build)
   const batches = build()
   time('  SHA-256 fingerprints (node:crypto)', body.length, c.nRows, () => { for (const b of batches) createHash('sha256').update(b.bytes).digest('hex') })

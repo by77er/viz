@@ -402,7 +402,7 @@ const keepRequest = (path, body, contentType, contentEncoding) => {
 let nBatch = 0
 const writeBatches = (prefix, c) => {
   if (c.rejectedTotal !== 0) throw new Error(`${prefix}: edge refused ${c.rejectedTotal}: ${c.rejectionSummary()}`)
-  const batches = c.build(new Int32Array(c.nSeries), limits.maxBatchBytes).get(0) ?? []
+  const batches = (c.build(new Int32Array(c.nSeries), limits.maxBatchBytes).get(0) ?? []).map((b) => b.make())
   for (const b of batches) writeFileSync(join(OUT, 'batches', `${prefix}-${String(nBatch++).padStart(5, '0')}.bin`), b.bytes)
   return batches.length
 }

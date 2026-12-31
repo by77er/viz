@@ -48,7 +48,7 @@ rmSync(dir, { recursive: true })
 function rowsOf(c) {
   const out = []
   const text = new TextDecoder()
-  for (const { bytes: b } of [...buildBatches(c, new Int32Array(c.nSeries), 1 << 20).values()].flat()) {
+  for (const { bytes: b } of [...buildBatches(c, new Int32Array(c.nSeries), 1 << 20).values()].flat().map((p) => p.make())) {
     const v = new DataView(b.buffer)
     const [rows, count] = [v.getUint32(8, true), v.getUint32(12, true)]
     let p = 16

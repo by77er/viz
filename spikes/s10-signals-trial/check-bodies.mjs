@@ -73,8 +73,8 @@ function decode(name, kind, json, bytes, mustBeWhole) {
   else if (kind === 'logs') (json ? E.decodeLogsJson : E.decodeLogsProto)(bytes, c)
   else (json ? E.decodeLokiJson : E.decodeLokiProto)(kind === 'loki' && !json ? E.snappyDecompress(bytes, L.maxDecompressedBytes) : bytes, c)
   const batches = c.build(new Uint32Array(c.routeOf.length), L.maxBatchBytes)
+  const nb = [...batches.values()].flat().map((b) => b.make()).length
   const ms = performance.now() - t0
-  const nb = [...batches.values()].flat().length
   console.log(`${name.padEnd(44)} body ${(bytes.length / 2 ** 20).toFixed(2)} MiB, ${c.nRows} rows, ${c.rejectedTotal} refused${c.rejectedTotal ? ` (${c.rejectionSummary()})` : ''}, ${nb} batches, ${ms.toFixed(0)} ms (Node)`)
   if (mustBeWhole && c.rejectedTotal > 0) failed++
 }
