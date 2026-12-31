@@ -1092,7 +1092,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - JSON under `/api/v1/control/…`; `GET /api/v1/control/openapi.json` needs no credential.
 - `HEAD` is answered wherever `GET` is, without the body. `OPTIONS` names the methods of the path in `Allow`.
 - A query parameter that the route does not take (`query` in `src/routes.ts`) is a 400 `unknown-parameter`; a value outside a parameter's list, or a name sent twice, a 400
-  `bad-parameter`. Only `var.<name>` has several values so (`mayRepeat`), and `dryRun` may be repeated with the same value. Times are RFC 3339 with a zone (`timeOf`, `src/util.ts`): 422 in a body, 400 `bad-time` in a query (D139).
+  `bad-parameter`. Only `var.<name>` has several values so (`mayRepeat`), and `dryRun` may be repeated with the same value. Times are RFC 3339 with a zone (`timeOf`, `contracts/time.ts`): 422 in a body, 400 `bad-time` in a query (D139).
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
   (the gateway never forwards `/healthz`, so it is not public). 200 `ok` when the Worker runs

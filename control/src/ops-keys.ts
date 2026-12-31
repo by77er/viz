@@ -1,12 +1,13 @@
 import { SERVICE_KEYS, SERVICE_KEY_PREFIX, type ServiceKeyResult, type ServiceName } from '../../contracts/control'
 import { GRANT_KEY_PREFIX } from '../../contracts/oauth'
+import { timeOf } from '../../contracts/time'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { DAY_MS } from './caps'
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { SCOPES } from './routes'
 import type { Ctx, Op, Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, int, iso, nameStr, pageLimit, randomId, timeOf } from './util'
+import { decodeCursor, encodeCursor, fields, int, iso, nameStr, pageLimit, randomId } from './util'
 
 /**
  * API keys. The Tenant object is the authority; KV is what edge reads.

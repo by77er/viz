@@ -34,7 +34,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { readDryRun } from '../../contracts/dry-run'
-import { timeOf } from '../../control/src/util'
+import { timeOf } from '../../contracts/time'
 import { refusedParameter } from './dashboards'
 import type { MockResponse } from './handler'
 

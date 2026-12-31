@@ -1,7 +1,8 @@
+import { timeOf } from '../../contracts/time'
 import { Problem, notFound } from './errors'
 import type { Actor } from './identity'
 import type { Op } from './tenant'
-import { decodeCursor, encodeCursor, iso, oneOf, pageLimit, timeOf } from './util'
+import { decodeCursor, encodeCursor, iso, oneOf, pageLimit } from './util'
 
 /**
  * The audit log: who did what, when, and the state before and after. It is written only
