@@ -851,7 +851,7 @@ export const MUTANTS = [
   },
   {
     name: 'entrypoint, health: /healthz does not count a missing sink',
-    edits: one('src/index.ts', "  if (!env.SINK && !env.INGEST) missing.push('SINK')\n", ''),
+    edits: one('src/bindings.ts', ", ['SINK', 'INGEST']]", ']'),
     tests: ['test/wiring.test.ts'],
   },
   // ───────────── anomaly defaults (D33 replaced, 2026-11-19): robust z with the quantile spread ─────────────

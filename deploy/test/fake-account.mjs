@@ -8,29 +8,26 @@ import { dirname, join, relative } from 'node:path'
 import { APP_FILES_VAR, APP_VAR, appSummary, appWorker, assetsConfig, hashSources, listSources, stagedDir, stampBuild } from '../lib/app.mjs'
 import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJsonc, targetName } from '../lib/common.mjs'
 
-/**
- * The switches the component configs set today that the releases before them did not: D91's signals
- * (viz-ingest's INGEST_SIGNALS, viz-query's QUERY_SIGNALS) and D111's registration before writes
- * (viz-ingest's SHARD_REGISTRATION).
- */
-export const SWITCHES = Object.freeze({ 'viz-ingest': ['INGEST_SIGNALS', 'SHARD_REGISTRATION'], 'viz-query': ['QUERY_SIGNALS'] })
+/** The switches D91 sets in the component configs: viz-ingest's INGEST_SIGNALS and viz-query's QUERY_SIGNALS. */
+export const SIGNAL_SWITCHES = Object.freeze({ 'viz-ingest': 'INGEST_SIGNALS', 'viz-query': 'QUERY_SIGNALS' })
 
 /**
- * Makes a configured release the release before D91's switch: removes the switches of `SWITCHES`
+ * Makes a configured release the release before D91's switch: removes INGEST_SIGNALS and QUERY_SIGNALS
  * from the generated configs of `manifest` (what configure.mjs returned), which leaves the release this
- * checkout made before them (main at #19, 45f25dd). For the tests that model the first release
- * over the 2026-11-19 production (fb77292): that release carried no switch, and either one over fb77292
+ * checkout made before the switch (main at #19, 45f25dd). For the tests that model the first release
+ * over the 2026-11-19 production (fb77292): that release carried no switch, and the switch over fb77292
  * is refused by the rollback floors (test/upgrade-production.test.mjs checks it with the real configs).
  * Returns the names of the Workers whose config carried a switch.
  */
 export function releaseBeforeSwitch(manifest) {
   const changed = []
   for (const w of manifest.workers) {
+    const name = SIGNAL_SWITCHES[w.canonical ?? w.name]
+    if (!name) continue
     const file = join(REPO_ROOT, w.config)
     const cfg = readJsonc(file)
-    const set = (SWITCHES[w.canonical ?? w.name] ?? []).filter((name) => Object.hasOwn(cfg.vars ?? {}, name))
-    if (!set.length) continue
-    for (const name of set) delete cfg.vars[name]
+    if (!cfg.vars || !Object.hasOwn(cfg.vars, name)) continue
+    delete cfg.vars[name]
     writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n')
     changed.push(w.canonical ?? w.name)
   }
@@ -58,9 +55,26 @@ export function installFakeAccount(tmp) {
     const ok = (result) => new Response(JSON.stringify({ success: true, result }), { status: 200 })
     const notFound = () => new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'not found' }] }), { status: 404 })
     const path = u.pathname.replace(/^\/client\/v4\/accounts\/[^/]+/, '')
+    // R2 objects (lib/good.mjs): `state.r2` is `{ <bucket>: { <key>: <text> } }`. `r2Down: true` refuses all of them.
+    const o = /^\/r2\/buckets\/([^/]+)\/objects\/([^/]+)$/.exec(path)
+    if (u.hostname === 'api.cloudflare.com' && o) {
+      if (state.r2Down) return new Response(JSON.stringify({ success: false, errors: [{ code: 10001, message: 'fake R2 is down' }] }), { status: 403 })
+      const [bucket, key] = [decodeURIComponent(o[1]), decodeURIComponent(o[2])]
+      if (method === 'PUT') {
+        ;((state.r2 ??= {})[bucket] ??= {})[key] = init.body
+        writeState(state)
+        return ok({ key })
+      }
+      const text = state.r2?.[bucket]?.[key]
+      if (method === 'GET') return text === undefined ? notFound() : new Response(text, { status: 200 })
+    }
+    // The account's queues and who consumes them (lib/losses.mjs): `state.queues`, `{ <queue>: [<worker>, …] }`.
+    if (u.hostname === 'api.cloudflare.com' && method === 'GET' && path === '/queues') return ok(Object.keys(state.queues ?? {}).map((q) => ({ queue_id: `id-${q}`, queue_name: q })))
+    const q = /^\/queues\/id-([^/]+)\/consumers$/.exec(path)
+    if (u.hostname === 'api.cloudflare.com' && method === 'GET' && q) return ok((state.queues?.[q[1]] ?? []).map((script, i) => ({ type: 'worker', consumer_id: `c${i}`, queue_name: q[1], script })))
     // The account's Workers Custom Domains (D75; lib/domains.mjs): `state.domains`, `[{ hostname, service }]`.
     if (u.hostname === 'api.cloudflare.com' && method === 'GET' && path === '/workers/domains') return ok(state.domains ?? [])
-    const m = /^\/workers\/scripts(?:\/([^/]+)(?:\/(deployments|versions|secrets)(?:\/([^/]+))?)?)?$/.exec(path)
+    const m = /^\/workers\/scripts(?:\/([^/]+)(?:\/(deployments|versions|secrets|schedules)(?:\/([^/]+))?)?)?$/.exec(path)
     if (u.hostname !== 'api.cloudflare.com' || method !== 'GET' || !m) return new Response(JSON.stringify({ success: false, errors: [{ code: 0, message: `fake API: no ${method} ${path}` }] }), { status: 400 })
     const [, name, sub, id] = m
     if (!name) return ok(Object.entries(state.workers).map(([n, w]) => ({ id: n, migration_tag: w.migrationTag ?? undefined })))
@@ -75,8 +89,10 @@ export function installFakeAccount(tmp) {
       // A var whose value is not a string is a JSON var, as Cloudflare shows it.
       resources: { bindings: [...Object.entries(v.vars).map(([n, x]) => (typeof x === 'string' ? { type: 'plain_text', name: n, text: x } : { type: 'json', name: n, json: x })), ...Object.keys(v.secrets).filter((n) => n !== hide).map((n) => ({ type: 'secret_text', name: n })),
         // Rate Limiting bindings as the version API lists them (training knowledge of the shape: type ratelimit, namespace_id, simple).
-        ...(v.ratelimits ?? []).map((r) => ({ type: 'ratelimit', name: r.name, namespace_id: r.namespace_id, simple: r.simple }))] },
+        ...(v.ratelimits ?? []).map((r) => ({ type: 'ratelimit', name: r.name, namespace_id: r.namespace_id, simple: r.simple })),
+        ...(v.bound ?? [])] },
     })
+    if (sub === 'schedules') return ok({ schedules: (w.crons ?? []).map((cron) => ({ cron, created_on: '2026-11-19T00:00:00Z' })) })
     if (sub === 'deployments') return ok({ deployments: [{ id: 'd1', created_on: '2026-11-19T00:00:00Z', versions: w.deployment }] })
     if (sub === 'versions' && id) {
       const v = version(id)

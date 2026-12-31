@@ -8,7 +8,7 @@ looked at, with plain GETs.
 number, or, where no such test can show it, listed in [open.md](open.md). The change that repairs a finding takes the mark or
 the row away and says "Repaired" under the finding; `npm test` in `e2e/` holds the three to each other. Apart from that the reports below
 describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
-repair is out, with the repair's number (STO-F13, OPS-F19 and F20, CTL-F16 to F19, MCP-F22 to F26, and defects 7 to 9 of the data path's code).
+repair is out, with the repair's number (STO-F13, OPS-F19, CTL-F16 to F19, MCP-F22 to F26).
 
 ## In short
 
@@ -35,7 +35,7 @@ same evaluations as in Prometheus. No tenant reached another's data, and nothing
    by hand (MCP-F6, and the design review).
 6. **When storage needs a person,** nobody is told, there is no procedure and no tool that can be called (STO-F4, F5).
 7. **Operating it.** A release that stores nothing passes every check of the deploy (OPS-F1), nobody is told when flushing or alerting
-   stops (OPS-F2), and no page says how to put up a viz of one's own (OPS-F8).
+   stops (OPS-F2), and no page said how to put up a viz of one's own (OPS-F8, repaired).
 8. **On call.** The web app says "Notified" when the delivery failed (APP-F1), keeps an old state of a monitor it can no longer read
    (APP-F5), and says nothing when the network goes (APP-F2).
 

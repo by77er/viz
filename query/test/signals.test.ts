@@ -651,9 +651,9 @@ describe('signals in shard tails', () => {
     const w = await world()
     await ingest(w)
     await load(w, w.a, SEEDS[0]!)
-    // The ledger's watermarks name the span and log streams beside the metric ones, two slots of each.
+    // The ledger's watermarks name the span and log streams too.
     const plan = await ledgerOf(w.a).plan({ table: 'metric_samples', minTs: 0, maxTs: 1 })
-    expect(plan.watermarks.map((x) => signalOfShard(x.shard)).sort()).toEqual(['logs', 'logs', 'metrics', 'metrics', 'traces', 'traces'])
+    expect(plan.watermarks.map((x) => signalOfShard(x.shard)).sort()).toEqual(['logs', 'traces'])
     for (const q of QUERIES.filter((_, k) => k % 5 === 0)) {
       const res = await run(w.a.key, q)
       expect(await res.json(), q.id).toEqual(expected.a[q.id])

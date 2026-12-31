@@ -1877,8 +1877,7 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
-the production deploy job since D106); the
+key it created or rotated where it is; a version just created is read again for up to 60 s (D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -2383,9 +2382,6 @@ stops being a window of values on the grid.
 
 ## D61. Registration before writes: a shard accepts a new stream only once its registration is LOGGED, derived by the ledger from its outbox; registration runs in the background; reads and the janitor re-register a lost stream
 
-(Switched on in production by D111, which also has a new tenant's streams, and those of a changed pool
-map, registered ahead of senders: the m-4 of "Would change if" below.)
-
 **Decision.** Variant R2 of spec/README.md "Proposed fixes", with the F16 fix and the changes
 of the adversarial review (`design/reviews/registration-before-writes.md`, verdict "build R2
 with changes"). A shard in registration mode `logged` accepts no write to a NEW stream (first
@@ -2395,9 +2391,9 @@ accepting while it is confirmed. The ledger DERIVES `logged`, and each stream's
 `loggedIncarnation`, at call time from its outbox (a committed registration is logged exactly
 when no pending `register_stream` change names it), never from a stored flag (B-1). An append
 to an unconfirmed new stream is refused at once, `backpressure` scope `registering` with
-`Retry-After` 0.5–1 s (D111: 1.5–2 s at first), nothing stored or held; the registration runs in
-the background, one call per stream at a time, at most 64 per shard (four until D111), retried with
-backoff from the shard's one alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
+`Retry-After` 0.5–1 s, nothing stored or held; the registration runs in the background, one
+call per stream at a time, at most four per shard, retried with backoff from the shard's one
+alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
 change is its owner's, `shard/README.md` "Needed changes elsewhere"). A tail read naming an
 incarnation the shard lost starts a fresh, newer stream, registers it and names it, so a query
 can finish (F6 liveness). The janitor asks a stream's shard (`ensureStream`) when its flush
@@ -3314,8 +3310,7 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
-   production deploy job since D106), and an upload
+   created is read again, backing off from 250 ms, for up to 60 s of wall-clock time (D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -5871,6 +5866,12 @@ revocation row that breaks a limit is now set aside too). This entry replaces th
 TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
 reachable through the keys API.
 
+**Since D114 (d)** (2026-12-24) the outbox writes each KV name on its own (`control/src/outbox.ts`), so there
+is no head for a row to block and no drain to bound. What this entry decides still holds: KV's limits are
+checked before the write, only a row that breaks one is set aside, with its audit entry, a key's record
+becoming a delete, and whatever KV throws is retried. "Head", "behind it" and "drain" below describe the
+outbox as it was.
+
 **The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
 `drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
 expiry is its KV record's `expiration`, and the KV binding takes that as a 32-bit count of
@@ -6787,26 +6788,33 @@ again.
 
 **Would change if.** MCP annotations gain per-argument effects.
 
-## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
+## D106. A deploy tries again when Cloudflare does not find yet what it has just made, a version or a Worker, for at most 60 s
 
 **Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
 read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
-not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
-inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
-deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
-applies to the secret re-reads in that job too.
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff.
+A Worker that did not exist before the run goes out through `deployNew`: on 10007 ("This Worker does not
+exist on your account") alone, the whole `wrangler deploy` runs again. Both stay inside the one freshness
+budget the secret re-reads use (`VIZ_FRESH_READ_MS`), which `deploy.sh` sets to 60 s wherever it runs,
+production or a stage; `release.mjs` alone, and the tests, keep 10 s. Past the budget the deploy stops and
+says that running the same command again is the remedy, not a new commit.
 
-**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
-uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
-and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
-delays a deploy that would otherwise fail; it never lets a missing key or version through.
+**Why.** Measured on Cloudflare: `versions deploy` of a version uploaded 24.7 s earlier answered 100146
+though the version list showed it (deploy of `5538e83`, 2026-12-10); the release rolled back and a re-run
+passed. First deployments of a stage stopped on 10007 in each of three trials, at one to four Workers each,
+and a person had to know that the cure is to run the command again. 60 s is chosen above the one lag that was
+timed, not measured as a bound. A longer wait only delays a deploy that would otherwise fail; it never lets a
+missing key or version through.
 
-**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
-(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
-promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release, or a first
+deployment. (b) Retry any error: hides real failures and can deploy twice. (c) Separate variables for a
+version, a Worker and a secret: several budgets for the same read-after-write lag, with no measurement that they
+differ. (d) After 10007, only the triggers again (`wrangler triggers deploy`), since the version is uploaded:
+wrangler's command does more after the upload than that (the workers.dev address, the deployment itself), and
+which of it had happened is not known.
 
-**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
-100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or either
+answer is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
@@ -6851,104 +6859,6 @@ until it is mended); Playwright publishes hashes of its builds (check them), or 
 protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
-
-## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
-
-**Decision.** Three parts, one release.
-1. **The switch.** viz-ingest runs with `SHARD_REGISTRATION: "logged"` (`stack/wrangler.jsonc`), and so
-   does every local and test configuration that puts edge, shards and ledger together. A shard takes the
-   first write of a stream only once the tenant's ledger has logged the stream's registration (D61).
-2. **Registered ahead.** viz-ingest exports a second named entrypoint, `TenantStreams`
-   (`contracts/ingest.ts`; edge/README.md). `register(tenant, pool)` has every shard edge would route the
-   tenant to under that map register the stream (`ensureStream`), in the metrics pool, `{pool}/traces` and
-   `{pool}/logs`, six calls at a time, and asks again until each is logged or four seconds have passed.
-   Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
-   Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
-   owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
-   What the shard does while a ledger is slow or silent used to concern lost streams only and now concerns
-   every new one, so five things changed there. Its alarm starts the calls and does not wait for them:
-   it also seals, notifies and discards for every other tenant. A call that outlasts its deadline moves
-   that deadline on. "Not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
-   the first second, then after a quarter of the time since it first asked, and doubles the pause only while
-   the ledger fails. It has up to 64 such calls in flight, not four: calls between objects take none of its
-   six connections (measured, `spikes/s34-object-calls/`). And a ledger that does not answer holds up nobody
-   else: the first call for a stream waits two seconds at most, streams whose ledger has answered go first,
-   and ledgers that failed the last time leave a quarter of the calls to the others.
-3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
-   release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
-   edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
-   samples unless told to retry.
-
-**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
-after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
-a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
-down or an older release. That holds for many tenants at once: after a shard of 1,000 tenants lost its storage,
-each was refused once and all were let in within three seconds (measured here, with ledgers that take 0.1 s to
-answer and 0.5 s to log). On Cloudflare, where 300 tenants came at once and none of their ledgers had ever run, half
-were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time after 33 and 65 s (S27, second
-run). A stream that holds rows is never refused, whatever state its registration is in. A
-recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
-longer than the tick's retries (two to three seconds), that tick's sample is missing.
-
-**Alternatives.**
-- *The switch alone.* Every stream of every new tenant refuses its first write once.
-- *Ask a ledger that has not logged a stream yet at a constant pace.* A sender would be let in a few seconds
-  sooner after a wait of half a minute; a tenant whose ledger cannot log for a day would cost four alarms a
-  second all day. A quarter of the time already taken makes nobody wait more than a quarter longer.
-- *Four questions at a time, as D61 had it.* The four kept two of a shard's six connections free for its queue
-  send and its KV write, in case calls to other objects take them. They do not. With four, the last of those
-  1,000 tenants was let in after 43 s, and one beside 40 new tenants whose ledgers did not answer not within
-  140 s.
-- *64 at a time, whoever asked first.* Enough until hundreds of ledgers fail at once, as in a region whose R2 is
-  down; then the well ones would wait behind them again. The order costs a few lines.
-- *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
-  for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
-  that cannot log behind slow writes. The refusal is what senders already repeat.
-- *Control binds the Shard class.* Another Worker's Durable Object class, which the repository's rule
-  forbids: control would have to know pools, slots and signals, and a change of the shard's methods would
-  be a change of two Workers.
-- *The entrypoint reads the map from KV.* The map to register for is the one not yet published, and KV may
-  answer with an older one for a minute after it is. So the map is an argument.
-- *Refuse a pool change until its streams are registered* (what `shard/README.md` first asked for). One 503
-  for a sender is less than an operator who cannot move a tenant while a ledger is down.
-- *Publish the map, then register.* Leaves the window this decision closes, for every sender at once.
-- *Only the signals a tenant uses.* Nothing records which those are, and the first span would be refused.
-- *No repeat after a failure.* A tenant made during a release of viz-ingest would meet the refusal on every
-  stream instead of on those it writes to in the first seconds.
-
-**Why now.** F6(b) (`spec/README.md`) is a silent wrong answer: a query that plans before a stream's first
-flush can miss rows that are safe in a file, if the shard then loses its storage. Edge has answered the
-refusal 503 on every way in since `375e9ba` (2026-11-28); production has run that code for four weeks, and
-no release on `main` above shard schema 1 answers it otherwise.
-
-**A cost nobody had recorded, and its fix.** Registering ahead gives every tenant a stream in span and log
-shards it may never write to. After every group commit a shard asked SQLite two or three questions about
-*each* of its streams, so appends of all tenants of a shared shard slowed with the number of tenants: from
-1 ms to 8 ms beside 500 streams that hold nothing and to 34 ms beside 2,500 (measured here,
-`shard/bench/results/manystreams.txt`). The shard now passes over streams that never held a batch, and the
-same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
-risks").
-
-**What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
-longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes 32 to 36 requests and 7 alarms
-more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
-With the shard's repairs named in 2 it is the same 108 rows, three requests more, and fewer alarms (second run). Counted in
-workerd, where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it is 127 rows with an
-R2 that answers at once and 145 with one whose PUT takes 0.4 s (163 before the repairs): the longer the ledger takes
-to log, the more often it is asked. A tenant that writes to all six streams pays for the same registrations at its
-first flushes without this; one that never uses a signal pays for streams it does not need.
-
-**Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
-tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
-pool's shards exist already.
-
-**Would change if.** The refusal on slots older tenants never used is seen to matter (then register all
-tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
-held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
-pools of their own write from another continent than they are managed from (then a location hint in the
-map); stream retirement is built (D61, m-3), which must also undo a registration nobody used. Until then a
-tenant that is given a pool of its own before it has written anything keeps its six empty streams in the shared
-pool, and each of its queries goes on asking those shards (4 shards asked instead of 2, seen in a test).
 
 ## D113. The work nobody waits for goes on when a part of it fails
 
@@ -7099,12 +7009,13 @@ gets another reason to keep facts about files that readers do not see; or merges
 of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
 engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
 
-## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
+## D114. The record of a key says when its secret ends, control writes each KV name on its own, and what a request may contain and a tenant keeps has stated limits
 
 **Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
 expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
-`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. Readers know the field from this
-release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. The readers were released first
+(`contracts/COMPATIBILITY.md`, readers before writers). The record's KV expiration only clears it away: a record that ends sooner than 90 s from the write is given an expiration 90 s away, so an
+overlap of 60 s, the shortest that is taken, lasts 60 s. *And a changed record is seen everywhere
 50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
 
 (b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
@@ -7114,26 +7025,75 @@ of at most 100 levels, and its copies add at most 1 MiB of JSON together, counte
 (c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
 blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
 
-**Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+(d) *From storage to KV, each name on its own* (`control/src/outbox.ts`; this replaces the drain in order that
+D88 and D89 describe):
+- One waiting record a KV name. A newer one takes its place, in the transaction of its own change.
+- One write at a time for a name, and a row goes only when KV has taken it or a newer one. So the records of
+  a name land in order, also after an eviction or a crash, when the rows that are left are written again.
+- Names do not wait for each other. One that KV refuses, whatever the reason, is tried again after 1 s, then
+  after 2, 4 and so on up to 60 s, and the others go on.
+- The request writes what it queued: up to five names at a time for the whole object, keys before settings,
+  and among waiting keys the newest and the oldest by turns. It answers `kv: "published"`, or `"pending"`
+  after 3 s. The alarm takes what is left after 5 s, or when a refused name is due.
+- `revocation:<tenant>` is no longer written, since nothing ever read it, and its name is retired.
+
+(e) *What is kept of dashboards and proposals gives way before a change is refused* (`control/src/kept.ts`, caps in `control/src/caps.ts`):
+- Dashboards in use, deleted ones and proposals are counted apart. Deleting a dashboard, or closing a proposal, makes room at once.
+- Past 500 revisions of a dashboard, or 64 MiB in use, old revisions go, those left being spread over the whole history (`grid`). What a dashboard
+  was at the end of each of the last seven days and of the last five weeks (UTC) stays, and so do the current one and what an open proposal is based on; the newest 50 go last.
+- Deleted dashboards stay for 30 days, within 2,000 and 64 MiB; past that, the ones that existed for the shortest time go first, so a later deletion can shorten
+  the time that an earlier one was given.
+- Open proposals are limited for each proposer as well as for the tenant. Closed ones go after 30 days, or sooner past 1,000 or 16 MiB, those closed first going first. The audit log has their outline, not their content.
+
+**Why.** (a) An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
 says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
 
-Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+(b) Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
 
-Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+(c) Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
 
-**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+(d) KV takes about one write a second for a name and refuses more. Changes to one name that come faster have to be joined, and a refusal of one name says nothing about another.
+
+(e) Nobody should have to tidy up before they can work, and the removal of history must not lose what a person may want back: however often a
+dashboard is changed in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
+Simulated with hourly edits and 12 of 60 kept, the largest gap is 10 h, against 49 h for the two orders below; after 40 good versions and a script
+that writes each minute for two days, all 40 are kept, against 3 for oldest first.
+The ends of days and weeks are fixed in time, and the end of a week is one of a day, so what has to stay later has stayed all along. They cost at most
+twelve revisions a dashboard with the current one, and that many only when it changes every day: a tenant that changes all its dashboards daily has room for about 5 MiB of
+current ones (680 of 8 KB) before a change is refused, against 64 MiB when they rarely change.
+
+**Alternatives.** (a) *A longer shortest overlap* (120 s): refuses what callers send today, and the end stays late by the caches. *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
 longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
 reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
 (modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
 document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
 (D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
-what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same.
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same. (d) *One queue in order, with a time for the next try on each row*: finding the
+next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
+own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
+request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody
+has to see to it each time. *What it was 1, 7 and 30 days before each removal*: what it was three days ago is then free to go, and missing
+four days later. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
 
-**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
+the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
+(`tries`, `retry_at`) and three indexes. The release before reads and empties the same rows in the order of
+the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and four indexes. The release before,
+after a rollback, has one limit of 64 MiB for dashboards in use, deleted ones and proposals together: once they pass it, it answers every change to a dashboard, and every new proposal, with 409
+`tenant-storage-full`. It counts deleted dashboards towards the 2,000, and refuses changes to dashboards numbered 500 or higher.
+
+**Not covered.** (d) KV has no conditional write. When an object is lost while a write is on its way, its
+successor waits a second before it writes; a write that needs longer to arrive would land after a newer one.
+(e) The 64 MiB are the tenant's, not shared out: the new dashboards of one key with `dashboards:apply` can take the place of most of the history of the others, all but what has to stay. That is accepted, because
+such a key may change and delete every dashboard anyway, the ends of days and weeks stay, and the audit entry says what went and by whose change; a share for each key would leave room unused
+in a tenant with one busy key. Closed proposals are not shared out either: many closed by one proposer make those of others go sooner. One proposer can hold all 50 open proposals of one dashboard.
+A change in a tenant at its 64 MiB looks at every dashboard when little may go: about 10 rows read for each.
 
 **Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
 case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
-the name they need without a joiner.
+the name they need without a joiner. (d) KV gets a conditional write, or a
+tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
+or the audit log gets a limit of its own.
 
 ## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
 
@@ -7157,6 +7117,72 @@ it, sends no spans or logs, the only signals with a rate. (d) 500 for a defect, 
 it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
 
 **Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
+
+## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
+
+**Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
+versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
+the token every deploy has. The next deploy reads it before it uploads anything (`deploy/lib/good.mjs`):
+- What serves is that release: it goes back to that, as before.
+- What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
+  smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
+- No whole release is known, or the one that is known may not be restored over what has run since (the rules of every
+  rollback, D46, D53, D69): it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts.
+
+The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
+that Worker are restored. A record that cannot be read or written never fails a deploy.
+
+**Why.** The way back used to be whatever served when a run started. A deploy that was killed half-way left some Workers of
+the broken release serving, and the run that was meant to repair it kept those as "previous" and put them back. The bucket
+is one place that a run of the workflow, a laptop and a stage can all read and write with what they have; it outlives the
+workflow's artifacts, and goes away with a stage. A read after a write is consistent there.
+
+**Alternatives.** (a) Cloudflare's own list of deployments: it says what served, not what passed, and holds each Worker's
+history separately. (b) The artifact of the last successful workflow run: 90 days, needs a permission the deploy job does
+not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
+rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
+
+**Decision, what a deploy checks.** With a key in `SMOKE_KEY` the smoke test asks what a sender, a person, an agent and a rule
+would (`deploy/lib/checks.mjs`): samples, log lines and a trace are written and must come back, exactly; 4.5 MB of log lines, more
+than an ingest shard keeps to itself, must come back from a file in R2, because a viz that acknowledges and never stores passes
+every other check; `whoami` and one tool of `/mcp` must answer; and the tenant's rules must be evaluated. With a key that may
+write rules the check keeps a recording rule of its own while it runs, and its result must come back; with one that may only read them
+it asks when the tenant's watchdog was last evaluated. Everything written carries the run's id and leaves with the tenant's
+retention. Without a key the deploy passes on the rest, and its summary, the run's annotations and `smoke.json` carry a warning
+that names what was not checked and how to set the key.
+
+**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that stored
+nothing would have been called healthy, and one line of a log said so.
+
+**Alternatives.** (a) A deploy without a key fails: then nobody can release until the owner has set it, also a repair. (b) The
+one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just released, each taking up
+to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for one secret. (c) A key the
+deploy makes for itself with the credentials it has, for a tenant of its own: no chore and nothing long-lived outside Cloudflare,
+but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
+itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
+
+**Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
+binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
+anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
+workflow's input, or `VIZ_ACK_MIGRATIONS` in a shell.
+
+**Why.** A Worker without its queue or its cron answers every request and stores nothing. Nobody removes one by accident and
+notices it in a log.
+
+**Alternatives.** (a) Only a warning: a deploy from the workflow has no reader. (b) A list of allowed losses in `workers.json`: it
+would have to be emptied again after each release, or the next loss of the same name passes. (c) Compare with the last release's
+config in Git: it says what was meant, not what serves.
+
+**Decision, whether the start page draws.** The build is opened in Chrome where it is made, and its description says what the page
+drew. A build whose page draws nothing is not handed over. The machine that holds the Cloudflare token never opens it. Where there
+is no Chrome the build passes, with a warning in the log and again in the smoke test's.
+
+**Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
+root element in the document: it is there also when the script throws.
+
+**Would change if.** The key of (c) above passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
+deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
+release has to be known to something that does not hold the deploy's token.
 
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 

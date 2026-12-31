@@ -4,10 +4,9 @@
  * queries go through the query Worker over HTTP. `fixtures/expected.json` holds what
  * every query must return (see tools/gen-fixtures.mjs).
  */
-import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { runDurableObjectAlarm } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { type PrwSeries, STALE_NAN, makeKey, setPool, snappyCompress, writeRequest } from '../../edge/test/helpers'
-import type { TenantStreamsRpc } from '../../contracts/ingest'
 import type { Ledger } from '../../ledger/src/ledger'
 import { type PoolMap, shardName, slotFor } from '../../shard/src/pool'
 import type { Shard } from '../../shard/src/shard'
@@ -76,24 +75,13 @@ export function pickId(next: () => string, slots: number): string {
   return id
 }
 
-/** What control does for a new tenant, through the same entrypoint (control/src/streams.ts): its streams are registered before anybody writes. */
-async function registerAhead(name: string, map: PoolMap): Promise<void> {
-  const streams = (exports as unknown as { TenantStreams(o: { props: { caller: string } }): TenantStreamsRpc }).TenantStreams({ props: { caller: 'viz-control' } })
-  const r = await streams.register(name, map)
-  if (r.status !== 'registered') throw new Error(`register ${name}: ${JSON.stringify(r)}`)
-}
-
 let n = 0
-/**
- * `next`: where the ids come from (the clock by default); a test that needs a particular placement of the senders passes its own.
- * `unregistered`: these tenants' streams are left to register when they are first written to (each such write is refused once, 503).
- */
-export async function world(slots = 2, next: () => string = () => `${Date.now().toString(36)}${n++}`, opts: { unregistered?: ('a' | 'b')[] } = {}): Promise<World> {
+/** `next`: where the ids come from (the clock by default); a test that needs a particular placement of the senders passes its own. */
+export async function world(slots = 2, next: () => string = () => `${Date.now().toString(36)}${n++}`): Promise<World> {
   const id = pickId(next, slots)
   const map = mapOf(id, slots)
   const mk = async (which: 'a' | 'b'): Promise<Tenant> => {
     const name = tenantName(which, id)
-    if (!opts.unregistered?.includes(which)) await registerAhead(name, map)
     await setPool(name, map) // both tenants: the SAME pool, so they share every shard object
     return { which, name, key: await makeKey(name, { scopes: ['read', 'write'] }) }
   }
@@ -117,16 +105,6 @@ export async function write(t: Tenant, series: WSeries[]): Promise<void> {
 
 export const shardOf = (name: string): DurableObjectStub<Shard> => env.SHARD.get(env.SHARD.idFromName(name))
 export const ledgerOf = (t: Tenant): DurableObjectStub<Ledger> => env.LEDGER.get(env.LEDGER.idFromName(t.name))
-
-/** The world's shards take writes to new streams at once, as in the mode before `logged`, until they are evicted: the ledger hears of such a stream with its first flush. */
-export async function runLazy(w: World): Promise<void> {
-  for (const s of w.shards) {
-    await runInDurableObject(shardOf(s), (i: Shard) => {
-      const o = i as unknown as { env: object }
-      o.env = { ...o.env, SHARD_REGISTRATION: 'lazy' }
-    })
-  }
-}
 
 /** Seal whatever each tenant has unsealed in each shard. */
 export async function sealAll(w: World, tenants = [w.a, w.b]): Promise<void> {

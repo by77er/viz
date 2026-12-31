@@ -21,7 +21,6 @@ import { ledgerStub, read, shardStub } from '../../flush/test/helpers'
 import { type PoolMap, shardName, slotFor } from '../../shard/src/pool'
 import { type FlushMessage, Shard } from '../../shard/src/shard'
 import type { MaintMessage, StackEnv } from '../src/index'
-import { registerAhead } from './paths'
 import { type Sender, SignalModel, checkSignals, senders, signalShards } from './signals'
 
 export const DAY_MS = 86_400_000
@@ -105,8 +104,7 @@ let msgN = 0
 /** The value of a series at a time: deterministic, so a re-sent sample is the same row. */
 export const valueAt = (seriesIndex: number, ts: number): number => seriesIndex * 1000 + (ts % 86_400_000) / 1000
 
-/** `unregistered`: the tenants' streams are not registered ahead, as control does it: each refuses its first write until its ledger has logged it. */
-export async function createSim(nTenants: number, seriesPerTenant: number, opts: { signals?: boolean; unregistered?: boolean } = {}): Promise<Sim> {
+export async function createSim(nTenants: number, seriesPerTenant: number, opts: { signals?: boolean } = {}): Promise<Sim> {
   const id = `${Date.now().toString(36)}${simN++}`
   const map: PoolMap = { pool: `sim-${id}`, slots: 2, spread: 2, epoch: 1 }
   const shards = [shardName(map, 0), shardName(map, 1)]
@@ -114,7 +112,6 @@ export async function createSim(nTenants: number, seriesPerTenant: number, opts:
   const tenants: SimTenant[] = []
   for (let t = 0; t < nTenants; t++) {
     const name = `sim${t}-${id}`
-    if (!opts.unregistered) await registerAhead(name, map)
     await setPool(name, map)
     const series: SimTenant['series'] = []
     for (let i = 0; i < seriesPerTenant; i++) {

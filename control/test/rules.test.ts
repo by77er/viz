@@ -4,7 +4,9 @@ import dashboards from '../src/ops-dashboards.ts?raw'
 import keys from '../src/ops-keys.ts?raw'
 import proposals from '../src/ops-proposals.ts?raw'
 import settings from '../src/ops-settings.ts?raw'
+import kept from '../src/kept.ts?raw'
 import index from '../src/index.ts?raw'
+import outbox from '../src/outbox.ts?raw'
 import tenant from '../src/tenant.ts?raw'
 import oauthOps from '../src/ops-oauth.ts?raw'
 import oauthHttp from '../src/oauth-http.ts?raw'
@@ -14,7 +16,7 @@ import introspection from '../src/introspection.ts?raw'
 import ratelimit from '../src/ratelimit.ts?raw'
 
 /** House rules (AGENTS.md, "Durable Objects") that can be checked by reading the source. */
-const sources: Record<string, string> = { audit, dashboards, keys, proposals, settings, tenant, oauthOps, oauthHttp, oauthLib }
+const sources: Record<string, string> = { audit, dashboards, keys, proposals, settings, kept, tenant, outbox, oauthOps, oauthHttp, oauthLib }
 
 /** Every SQL string literal in a source file: quoted with ', " or `, starting with a statement keyword. */
 function statements(src: string): string[] {
@@ -44,13 +46,19 @@ describe('house rules, read from the source', () => {
   it('the audit table is only ever inserted into, and KV is only written from the outbox', () => {
     for (const [file, src] of Object.entries(sources)) {
       expect(src, file).not.toMatch(/UPDATE audit|DELETE FROM audit/)
-      if (file !== 'tenant') expect(src, `${file} touches KV directly`).not.toMatch(/\.kv\.|CONFIG\.(put|delete)/)
+      if (file !== 'outbox') expect(src, `${file} touches KV directly`).not.toMatch(/\bkv\.(put|delete)|CONFIG\.(put|delete)/)
     }
-    // in the Tenant object, the only KV writes are in drainOnce
-    const writes = [...tenant.matchAll(/this\.kv\.(put|delete)\(/g)]
-    expect(writes).toHaveLength(2)
-    const drain = tenant.slice(tenant.indexOf('private async drainOnce'), tenant.indexOf('override async alarm'))
-    expect([...drain.matchAll(/this\.kv\.(put|delete)\(/g)]).toHaveLength(2)
+    // the only KV writes of the Tenant object are those of the outbox, in one function, called in one place with a stored row
+    expect([...outbox.matchAll(/\bkv\.(put|delete)\(/g)]).toHaveLength(2)
+    const put = outbox.slice(outbox.indexOf('private async put(row'), outbox.indexOf('private done(row'))
+    expect([...put.matchAll(/\bkv\.(put|delete)\(/g)]).toHaveLength(2)
+    expect([...outbox.matchAll(/this\.put\(/g)]).toHaveLength(1)
+    // one place takes a row out because KV has it, and it leaves a newer one of the same name
+    expect([...outbox.matchAll(/DELETE FROM outbox[^']*/g)].map((m) => m[0])).toEqual([
+      'DELETE FROM outbox WHERE tenant = ? AND kv_key = ?',
+      'DELETE FROM outbox WHERE tenant = ? AND kv_key = ? AND seq <= ?',
+      'DELETE FROM outbox WHERE tenant = ? AND kv_key = ? AND seq <= ?',
+    ])
     // blockConcurrencyWhile only once: in the constructor, around opening (migrating) local SQLite,
     // with no await inside (AGENTS.md: never hold it across R2 or network I/O)
     for (const src of [...Object.values(sources), index]) expect(src).not.toMatch(/\beval\(|new Function\(/)

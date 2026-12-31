@@ -1,3 +1,4 @@
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import worker, { clearAuthCache, createWorker, type Hooks } from '../src/index'
 import type { Tenant } from '../src/tenant'
@@ -29,6 +30,12 @@ export async function windowRoom(room = 5_000): Promise<void> {
 }
 
 export const stubOf = (tenant: string): DurableObjectStub<Tenant> => env.TENANT.get(env.TENANT.idFromName(tenant))
+
+/** Run the tenant's alarm as if the time had come for every record that waits for KV. False: there was no alarm. */
+export async function alarmNow(tenant: string): Promise<boolean> {
+  await runInDurableObject(stubOf(tenant), (_i, s) => void s.storage.sql.exec('UPDATE outbox SET retry_at = 0 WHERE tenant = ?', tenant))
+  return runDurableObjectAlarm(stubOf(tenant))
+}
 
 /** A fresh tenant with its first admin key, made the way an operator would: through the binding. */
 export async function newTenant(label = 't'): Promise<{ tenant: string; admin: string; adminId: string }> {

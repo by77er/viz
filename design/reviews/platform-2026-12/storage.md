@@ -52,7 +52,7 @@ little chance that anybody is told.
 | STO-31 | Survive a publisher that lost its storage | works | Lab: rebuilt from R2 with the same versions and snapshots |
 | STO-32 | Survive a data file that vanished from R2 | works, with a caveat | Lab: 503 naming the file, never a silent gap; retrying cannot help: STO-F10 |
 | STO-33 | Survive one damaged batch in a buffer | broken | Lab: all of the tenant's metrics queries answer 503 until somebody removes the batch, and nothing can: STO-F6 |
-| STO-34 | Follow a written procedure when storage needs repair | not implemented | STO-F4 |
+| STO-34 | Follow a written procedure when storage needs repair | works, with a caveat | `deploy/RUNNING.md`; for most states it can only say what not to do: STO-F4 |
 | STO-35 | Be told that storage needs repair | broken | STO-F5 |
 | STO-36 | Run one series cheaply | works | One sample every 15 s. Measured in the lab, in a deployment of its own, per hour: 240 requests, 6 writes to files, 110 R2 writes and lists (80 of them the publisher's, which tenants share), 70 R2 reads, 260 KV reads, 36 queue operations, 600 object calls and alarms. Measured on Cloudflare (00:45 to 01:45 UTC): 6 writes of 2 files each and 2 merges; 5 SQLite rows written per request in the shard. Modelled from these counts at list price: $1 to $2 a month, all of it inside what the paid plan includes |
 | STO-37 | Cost nothing while idle | works | Measured on Cloudflare: a tenant whose last rows were in files at 00:46 UTC had no ledger call, no alarm and no R2 operation from 00:48 to 01:35, with the hourly timer at 01:07 in between. After that it is due once a day. One that has a monitor is still evaluated |
@@ -116,6 +116,7 @@ little chance that anybody is told.
   Called by hand in the lab, `restartFromSqlite()` heals it at once.
 - **Fix:** a page for operators with one entry per state in this review (half a day; the facts are here), and a way to
   read a ledger's state and call the two repairs (a day or two, with a security review).
+- **The page is there (D120):** `deploy/RUNNING.md`, "Storage needs repair". The tool is not.
 
 ### STO-F5, major: nobody is told that storage needs repair
 

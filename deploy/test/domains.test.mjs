@@ -5,7 +5,7 @@
 // each release here is configured with the fixture build staged as deploy/app.mjs stages it, and is the
 // first with the app over fb77292, so it carries a stage-evidence entry for this checkout's serving code
 // (D74 point 6); the last test holds the two gates apart (D75 with D74). Being the first over fb77292,
-// each is the release before D91's and D111's switches (`releaseBeforeSwitch`).
+// each is the release before D91's signals switch (`releaseBeforeSwitch`).
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
