@@ -840,6 +840,10 @@ Its version's assets and variables come back with it:
   `release.mjs` prints `NOTE: viz-gateway goes back to a version WITHOUT the web app …` and the
   rollback record says `app: [{ worker, build: null }]`. The next release keeps no earlier
   files (the serving version names none);
+- **to a release from before the approval page** (D107) while viz-control stays on the new one: a browser that a client opens is sent to
+  `/connect`, which that gateway answers with a 404, so nobody can approve a connection there. The text form still works
+  (`curl` on the address the client opened, or `&viz_text=1` at its end), as do the approval by the API and every connection that exists.
+  Roll viz-control back with it, or say so to whoever connects clients;
 - **to an earlier release with the app**: that build's document and files serve again; the log
   names both builds; a page of the newer build gets 404 for a chunk it has not loaded.
 
@@ -1784,8 +1788,8 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
 
 | When | What | Can it stop a merge |
 |---|---|---|
-| A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`) | yes, through "CI passed" |
-| Mondays on `main`, by hand on any branch, and on a pull request that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
+| A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`); the page that approves an MCP client (`approval page`), and a client that connects through it to the real control plane, gateway and agent surface (`approval flow`) | yes, through "CI passed" |
+| Mondays on `main`, by hand on any branch, and on a pull request that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit, but for the approval page's; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
 | By hand, on one machine | What measures speed (`app/e2e/measure-*.cjs`, `design-system/tools/speed.mjs`), the design-review images, the mutants that need a browser | no |
 
 - **Which pull requests.** `discover` takes the files that differ between the pull request's merge and the
@@ -1801,7 +1805,7 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
   environment, a token that can only read this public repository and is not left on the disk.
 - **The time of day is fixed**, at 2026-12-16T10:24Z, for the suite, the mock and every page, so that a pull
   request that fails did so by its change and not by the hour; the weekly runs are what looks at other times.
-  `local stack` runs on the runner's clock, because the Workers runtime's cannot be set.
+  `local stack` and `approval flow` run on the runner's clock, because the Workers runtime's cannot be set.
 - **No speed is judged on a runner.** Its speed is not the reference machine's and changes from run to run. The
   suites' upper limits on how long something took are printed and not judged (`VIZ_E2E_TIMES=0`); each waits for
   what it expects instead, with a generous limit. The budgets are measured by hand, before and after.

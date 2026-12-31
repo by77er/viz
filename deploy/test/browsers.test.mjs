@@ -26,7 +26,7 @@ const ALL = [...JOBS, ...LONG]
 test('every suite that needs a browser is run by a job, or is of a kind that is not a suite', () => {
   /** What stands beside the suites and why CI does not run it. A file that is neither fails here: put it in a job, or say why not. */
   const NOT_SUITES = [
-    [/^app\/e2e\/(lib|clock)\.cjs$/, 'shared by the suites'],
+    [/^app\/e2e\/(lib|clock|connect-states|connect-client)\.cjs$/, 'shared by the suites'],
     [/^app\/e2e\/(measure(-[a-z0-9]+)?|summarise)\.cjs$/, 'measures speed: the budgets are for the reference machine, which no runner is'],
     [/^app\/e2e\/([a-z0-9]+-shots)\.cjs$/, 'takes the images of a design review'],
     [/^app\/e2e\/mutants(-[a-z]+)?\.cjs$/, 'breaks the app on a copy, by hand after a change to a suite; deploy/test/mutants-check.test.mjs checks that each mutant still applies'],
@@ -42,7 +42,7 @@ test('every suite that needs a browser is run by a job, or is of a kind that is 
   for (const f of run) assert.ok(has.has(f), `${f}: a job runs it and it is not there`)
   // The functional suites are required (on a pull request), not left to the weekly run.
   const required = JOBS.flatMap((j) => j.commands.map((c) => c.line)).join('\n')
-  for (const s of ['app', 'errors', 'dashboards', 'monitors', 'keys', 'layers', 'spacing', 'prod', 'real', 'contract']) assert.match(required, new RegExp(`e2e/${s}\\.cjs`))
+  for (const s of ['app', 'errors', 'dashboards', 'monitors', 'keys', 'layers', 'spacing', 'prod', 'real', 'contract', 'connect', 'connect-flow']) assert.match(required, new RegExp(`e2e/${s}\\.cjs`))
   assert.match(required, /tools\/check\.mjs$/m, 'the design system\'s check with its rendered part (without --no-render)')
   assert.match(required, /tools\/audit\.mjs --quick$/m)
   // Each suite's entry names how many checks it makes; only what prepares (a build, a server) names none.
@@ -77,7 +77,7 @@ function reached(starts, base) {
 
 test('a change to any file a job reads starts that job: the paths cover what its suites and the app import', () => {
   const app = files.filter((f) => /^app\/(src|mock)\//.test(f) && !/\.test\.[a-z]+$/.test(f)).concat('app/index.html', 'app/vite.config.ts', 'app/serve.json', 'app/scripts/ensure-design-system.mjs')
-  const starts = { app, system: ['design-system/tools/build.mjs', 'design-system/tools/reference.mjs', 'design-system/fixtures/build.mjs'], stack: ['app/real/worker.ts', 'app/real/stack.mjs', 'app/real/seed.ts', 'app/real/wrangler.jsonc', ...app] }
+  const starts = { app, system: ['design-system/tools/build.mjs', 'design-system/tools/reference.mjs', 'design-system/fixtures/build.mjs'], stack: ['app/real/worker.ts', 'app/real/stack.mjs', 'app/real/seed.ts', 'app/real/wrangler.jsonc', ...app], connect: ['app/real/connect/worker.ts', 'app/real/connect/stack.mjs', ...app] }
   for (const job of ALL) {
     const suites = job.commands.flatMap((c) => [...c.line.matchAll(/^node (\S+)/g)].map((m) => `${job.dir}/${m[1]}`))
     const all = reached([...suites, ...starts[job.on]], job.dir)
@@ -97,11 +97,14 @@ test('a change to any file a job reads starts that job: the paths cover what its
 test('which jobs a pull request runs', () => {
   const system = ['design system']
   const app = names(JOBS.filter((j) => j.on === 'app'))
-  assert.equal(app.length, 6)
-  assert.deepEqual(names(neededFor(['app/src/explore/Explore.tsx'])), [...app, 'local stack'])
+  const stacks = ['local stack', 'approval flow']
+  assert.equal(app.length, 7)
+  assert.deepEqual(names(neededFor(['mcp/src/index.ts'])), ['approval flow'])
+  assert.deepEqual(names(neededFor(['contracts/oauth.ts'])), [...app, ...stacks])
+  assert.deepEqual(names(neededFor(['app/src/explore/Explore.tsx'])), [...app, ...stacks])
   assert.deepEqual(names(neededFor(['design-system/project/tokens.json'])), names(JOBS), 'everything is drawn with the tokens')
-  assert.deepEqual(names(neededFor(['dashboard/src/validate.ts'])), [...app, 'local stack'])
-  assert.deepEqual(names(neededFor(['query/src/http.ts', 'README.md'])), ['local stack'])
+  assert.deepEqual(names(neededFor(['dashboard/src/validate.ts'])), [...app, ...stacks])
+  assert.deepEqual(names(neededFor(['query/src/http.ts', 'README.md'])), stacks)
   // Text no suite reads, and the images of a design review: nothing. A review's compositions are pages the audit reads.
   for (const f of ['README.md', 'design/DECISIONS.md', 'app/README.md', 'app/e2e/NOTES.md', 'design-system/reviews/v2-x/compare/a.webp', 'ruler/src/index.ts', 'deploy/release.mjs', 'application/x.ts', 'query-tools/x.ts']) assert.deepEqual(names(neededFor([f])), [], f)
   assert.ok(names(neededFor(['design-system/reviews/system-v9/compositions/x.html'])).includes(system[0]))
@@ -110,7 +113,7 @@ test('which jobs a pull request runs', () => {
   for (const f of ['.github/workflows/ci.yml', '.github/workflows/browser-suites.yml', 'deploy/ci/browsers.mjs', 'deploy/ci/browsers/package-lock.json']) assert.deepEqual(names(neededFor([f])), names(JOBS), f)
   assert.deepEqual(names(neededFor([])), [])
 
-  assert.deepEqual(names(wanted('changed', () => ['app/index.html'])), [...app, 'local stack'])
+  assert.deepEqual(names(wanted('changed', () => ['app/index.html'])), [...app, ...stacks])
   assert.deepEqual(names(wanted('all', () => assert.fail('not asked'))), names(JOBS))
   assert.deepEqual(wanted('none', () => assert.fail('not asked')), [])
   assert.throws(() => wanted('', () => []), /changed, all or none/)
@@ -168,7 +171,9 @@ test('Playwright is pinned: one exact version, locked with its hash, and no pack
 
 test('the weekly run: every functional suite in Firefox and WebKit, the suites that show times at the times that break them, the long audit; each job has an artifact name of its own', () => {
   const all = weekly()
-  const functional = JOBS.filter((j) => j.on === 'app').map((j) => j.name)
+  // The approval page has been tried in Chromium only (app/README.md, "Known risks (the approval page)").
+  assert.deepEqual(JOBS.filter((j) => j.on === 'app' && j.engines === false).map((j) => j.name), ['approval page'])
+  const functional = JOBS.filter((j) => j.on === 'app' && j.engines !== false).map((j) => j.name)
   for (const engine of ['firefox', 'webkit']) assert.deepEqual(all.filter((j) => j.engine === engine).map((j) => j.job), functional)
   for (const now of WEEKLY_CLOCKS) assert.ok(all.some((j) => j.now === now && j.job === 'monitors' && j.engine === 'chromium'))
   assert.ok(WEEKLY_CLOCKS.includes('real'))

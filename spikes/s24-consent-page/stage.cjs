@@ -65,12 +65,13 @@ async function main() {
       await page.goto(address)
       await loaded(page)
       check('[1440] the client\'s address ends at the approval page, with the request as it was', new URL(page.url()).pathname === '/connect' && new URL(page.url()).search === new URL(address).search, page.url())
-      check('[1440] who asks, and where the answer goes', (await words(page, 'client-name')) === 'Scripted agent' && (await words(page, 'returns-to')).startsWith(`localhost:${PORT}`), await words(page, 'returns-to'))
+      check('[1440] who asks, and where the answer goes', (await words(page, 'client-name')) === '“Scripted agent”' && (await words(page, 'returns-to')).startsWith(redirect), await words(page, 'returns-to'))
       await page.fill('[data-testid=key-field]', KEY)
       await page.click('[data-testid=sign-in]')
       await ready(page)
-      check('[1440] the tenant and the key, before anything can be approved', (await words(page, 'key')).startsWith('owner (viz_') && (await words(page, 'tenant')).length > 0, await words(page, 'key'))
+      check('[1440] the tenant and the key, before anything can be approved', (await words(page, 'key')).startsWith('Signed in as owner (viz_') && (await words(page, 'tenant')).length > 0, await words(page, 'key'))
       await shot(page, 'registered-1440')
+      await page.waitForTimeout(1100)
       await page.uncheck('[data-scope="monitors:read"]')
       await page.waitForTimeout(1100)
       const back = other.callback()
@@ -89,7 +90,7 @@ async function main() {
       await page.fill('[data-testid=key-field]', KEY)
       await page.click('[data-testid=sign-in]')
       await page.waitForSelector('[data-testid=end]')
-      check('the same request cannot be approved twice', /approved already/.test(await words(page, 'end')), await words(page, 'end'))
+      check('the same request cannot be approved twice', (await words(page, 'title')) === 'This was approved already', await words(page, 'title'))
       check('no script error and no violation of the policy', errors.filter((e) => !/status of 409/.test(e)).length === 0, errors.join(' | '))
       await ctx.close()
     }
@@ -102,7 +103,7 @@ async function main() {
       const page = await ctx.newPage()
       await page.goto(address)
       await loaded(page)
-      check('[400, touch, dark] a real published description: who, and on which site', new URL(address).searchParams.get('client_id') === CLAUDE_CODE && (await words(page, 'client-name')) === 'Claude Code' && (await words(page, 'published-on')).startsWith('claude.ai\n'), await words(page, 'published-on'))
+      check('[400, touch, dark] a real published description: who, and on which site', new URL(address).searchParams.get('client_id') === CLAUDE_CODE && (await words(page, 'client-name')) === '“Claude Code”' && (await words(page, 'published-on')).startsWith(CLAUDE_CODE), await words(page, 'published-on'))
       await shot(page, 'claude-code-400-dark')
       await axe(page, 'stage, 400 dark', check)
       const [o, areas] = [await overflow(page), await hitAreas(page)]
@@ -131,13 +132,14 @@ async function main() {
       await ready(page)
       const offer = (await page.locator('[data-testid=earlier]').count()) ? await words(page, 'earlier') : 'none'
       await shot(page, 'claude-code-again-400-dark')
+      await page.waitForTimeout(1100)
       await page.tap('[data-testid=earlier] input')
       await page.waitForTimeout(1100)
       back = other.callback()
       await page.tap('[data-testid=approve]')
       const next = await again.finish(await back)
       const renew = await fetch(`${BASE}/oauth/token`, { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: app.saved.refresh_token, client_id: CLAUDE_CODE, resource: `${BASE}/mcp` }) })
-      check('[400, touch, dark] connecting again, the page offers to end the earlier connection; ticked, that one can get no new token and the new one works', /^End your earlier connection with this application, approved /.test(offer) && renew.status === 400 && (await renew.json()).error === 'invalid_grant' && (await next.listTools()).tools.length > 0, offer)
+      check('[400, touch, dark] connecting again, the page offers to end the earlier connection; ticked, that one can get no new token and the new one works', /^Also end the connection you approved on /.test(offer) && renew.status === 400 && (await renew.json()).error === 'invalid_grant' && (await next.listTools()).tools.length > 0, offer)
       await ctx.close()
     }
 
@@ -172,12 +174,12 @@ async function main() {
       const address = await new Application('Broken agent', { redirect }).start(`${BASE}/mcp`)
       const ctx = await open(DESK)
       const page = await ctx.newPage()
-      for (const [what, change, says] of [['an application viz does not know', (q) => q.set('client_id', 'nobody'), /does not know this application/], ['an address it did not register', (q) => q.set('redirect_uri', 'https://evil.example/cb'), /return address is not registered/]]) {
+      for (const [what, change, says] of [['an application viz does not know', (q) => q.set('client_id', 'nobody'), 'viz does not know this application'], ['an address it did not register', (q) => q.set('redirect_uri', 'https://evil.example/cb'), 'This link names an address the application did not register']]) {
         const u = new URL(address)
         change(u.searchParams)
         await page.goto(u.href)
         await page.waitForSelector('[data-testid=end]')
-        check(`${what}: the page says so, and offers nothing to approve and nowhere to go`, says.test(await words(page, 'end')) && (await page.locator('[data-testid=approve], [data-testid=sign-in], [data-testid=decline], [data-testid=end] a').count()) === 0, await words(page, 'end'))
+        check(`${what}: the page says so, and offers nothing to approve and nowhere to go`, (await words(page, 'title')) === says && (await page.locator('[data-testid=approve], [data-testid=sign-in], [data-testid=decline], [data-testid=end] a').count()) === 0, await words(page, 'end'))
       }
       await ctx.close()
     }

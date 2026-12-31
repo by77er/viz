@@ -32,11 +32,13 @@ export const NOW = '2026-12-16T10:24:00Z'
  */
 export const PATHS = {
   ci: ['.github/workflows/ci.yml', '.github/workflows/browser-suites.yml', 'deploy/ci/browsers.mjs', 'deploy/ci/browsers/'],
-  // The app's suites run its production build against its mock.
-  app: ['app/', 'design-system/', 'dashboard/src/'],
+  // The app's suites run its production build against its mock, or against answers of control's that a suite holds (contracts/oauth.ts).
+  app: ['app/', 'design-system/', 'dashboard/src/', 'contracts/'],
   system: ['design-system/'],
   // The local stack is the deployed Workers in one script (app/real/worker.ts), on the built engines.
   stack: ['app/', 'design-system/', 'dashboard/src/', 'contracts/', 'control/', 'deploy/gateway/', 'deploy/lib/', 'docs/site.json', 'edge/src/', 'engine/', 'flush/src/', 'ledger/src/', 'query/', 'shard/src/', 'stack/src/', 'compact/src/', 'janitor/src/', 'publisher/src/'],
+  // An MCP client connects, whole (app/real/connect/): control, the gateway and the agent surface in one script, with telemetry made for the test.
+  connect: ['app/', 'design-system/', 'dashboard/src/', 'contracts/', 'control/', 'mcp/', 'query/', 'edge/src/', 'shard/src/', 'deploy/gateway/', 'deploy/lib/', 'docs/site.json'],
 }
 /** Text that no suite reads: documentation beside the app, and the design reviews (their compositions, which are pages, are read). */
 export const UNREAD = /^app\/.*\.md$|^design-system\/reviews\/(?!.*\/compositions\/)/
@@ -65,8 +67,10 @@ export const JOBS = [
   { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 135)], clocks: true },
   { name: 'layers', ...APP, commands: [suite('node e2e/layers.cjs', 212)] },
   { name: 'errors, prod, spacing', ...APP, commands: [suite('node e2e/errors.cjs', 14), suite('node e2e/prod.cjs', 24), suite('node e2e/spacing.cjs', 479)], clocks: true },
+  { name: 'approval page', ...APP, commands: [suite('node e2e/connect.cjs', 821)], engines: false },
   { name: 'design system', ...SYSTEM, commands: [step('npm run build'), suite('node tools/check.mjs', 890), suite('node tools/audit.mjs --quick', 180)], engines: false },
   { name: 'local stack', ...STACK, install: ['app', 'design-system', 'query'], build: true, commands: [step('node real/stack.mjs start'), step('node real/stack.mjs seed'), suite('node e2e/contract.cjs', 157), suite('node e2e/real.cjs', 31)], after: ['node real/stack.mjs stop'], engines: false, clock: false },
+  { name: 'approval flow', on: 'connect', dir: 'app', install: ['app', 'design-system', 'query', 'mcp'], build: true, commands: [suite('node e2e/connect-flow.cjs', 52)], engines: false, clock: false },
 ]
 /** Only by hand or weekly: too long for a pull request. */
 export const LONG = [{ name: 'design system, every width', ...SYSTEM, commands: [step('npm run build'), suite('node tools/audit.mjs', 630)], engines: false }]
