@@ -3,24 +3,28 @@
 Written for whoever resumes this work. It lives on the development branch only and is deleted when the work
 it lists is done; it is not for `main`. Newest section first; the older ones are history.
 
-## State 2026-12-31, 17:00 UTC: resumed
+## State 2026-12-31, 23:25 UTC: resumed
 
 The work paused by the owner on 24 December goes on since 31 December, 15:26 UTC, with at most four agents at a time.
 
-**Done since.** #40 to #45 are merged. #40: the second set of end-to-end suites, and every finding of the platform review is either repaired, a marked test,
-or a row of `design/reviews/platform-2026-12/open.md`, which a test holds. #41: keys. #42: TraceQL (QRY-F1, QRY-F8). #43: the agent surface's answers. #44: a full
-buffer or an unforeseen error in ingest is a 503 that every sender repeats. #45: request bodies read up to their limit, viz over https only (D137).
+**Merged and live today:** #40 to #48, #50 to #56. The security review of the platform is published (`design/reviews/platform-2026-12/security.md`); eleven of its twelve findings are repaired, and the
+twelfth, how many requests a tenant may send, is the owner's decision (`open.md` there). 63 of the 184 findings of the platform review are repaired on `main`; each of the others is a marked test or a row of `open.md`.
 
-**Next, in this order.**
+**On the way, in the order they are to be merged.**
 
-1. The changes held back from this public repository until each is ready to merge. Four are left: notifications (its second independent review is running), the control
-   plane's keys, queue and history (independent review next), bounds for very large queries, and storage maintenance (a review's findings being repaired).
-2. `…-registration` (D111): repaired after its review, measured on a stage, 300 tenants let in after 5 s where it was 65; to be re-checked, then its pull request.
-3. The histograms branch, then the rest of ingest; monitors (MON-F2) after the notifications; operations (`…-ops`); the public demo's recording; the missing views. One pull
-   request each.
+| Branch (`…-<name>`) | What | Where it stands |
+|---|---|---|
+| `slo` | SLO buckets counted once (D117a, MON-F2, the last blocker of the review) | reviewed twice, the last repairs are being finished; not pushed yet |
+| `demo2` | the public demo with everything the app has now | the recording is made and checked; a design review rejected the pages, repairs are under way |
+| `ops` | deploying and operating safely (D120) | repaired after its review; tried on the stage `dep` tonight |
+| `consent` | the page where a person approves an MCP client (D107) | redrawn; the second design review is running; not pushed yet |
+| `histograms` | OTLP histograms and exponential histograms (D108) | reviewed twice, repairs under way |
+| `chart` | version 10 of the chart (D118) and its speed | speed sessions and a design review are left |
 
-**On Cloudflare.** Production, the public demo `viz-demo-frozen` (never destroy it) and `viz-spike-s12-reload` (waits for a test on a phone). The stages `demo` and `review` are deleted. The stage
-`reg` (S27) exists on 31 December and stops by itself at 20:45 UTC; to delete it: `node deploy/resources.mjs destroy --stage reg`.
+Then, one after another: the notifications' small findings, queries, storage maintenance, rules, the rest of ingest, the agents' tools for logs and traces, and the app's missing views (logs, traces, editing of dashboards and monitors).
+
+**On Cloudflare.** Production, the public demo `viz-demo-frozen` (never destroy it), `viz-spike-s12-reload` (waits for a test on a phone), and the stage `dep` (S32), which refuses everything after 2027-01-01 08:52 UTC; to delete
+it: `node deploy/resources.mjs destroy --stage dep`.
 
 **How to resume in a new session.** The newest `work-<time>.tgz` in the private R2 bucket `viz-work-backup` holds, for each worktree, `head` (commit and branch), `commits.bundle` (what is on no remote
 branch), `changes.patch` and `new-files.tar`; `notes/notes.tar` holds the notes: read `lead/STATE.md` first, then `BRIEF.md`, `TRIAGE.md` and `handover/`. Objects are deleted 60 days after they were written. Delete
