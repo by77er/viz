@@ -7452,16 +7452,17 @@ but control has to accept a key it did not make. It is built apart from this and
 itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
 
 **Decision, what is not held against a release.** The same checks run before the upload too. A key that `whoami` refuses, or that lacks
-`write` or `read`, is then treated as no key. A check that had failed already does not put the older release back when nothing
-else fails: the new one stays, the deploy fails and says so, and the release is not recorded as good. `no_automatic_rollback` (`VIZ_NO_ROLLBACK=1`)
+`write` or `read`, is then treated as no key. A check that had failed already does not put the release that served back when nothing
+else fails: the new one stays, the deploy fails and says so, and the release is not recorded as good. This holds only where what served is
+what the deploy would go back to: that a stopped deploy's broken half failed says nothing of the last good release, which is then put back. `no_automatic_rollback` (`VIZ_NO_ROLLBACK=1`)
 does the same whatever the smoke test finds.
 
 **Why.** An expired key would have rolled back every healthy release after minutes of serving it, and the release that repairs a stuck flush
 would have been replaced by the broken one, because a backlog drains more slowly than a smoke test waits. *Cost:* one more run of the
 checks, some seconds and 4.5 MB of log lines where viz works, up to a minute and a half where it does not (modelled from their
 time limits). *Risk taken:* a check that fails once by chance before the deploy, and then for a reason of the release's, does not roll back;
-the deploy still fails and names it. And where what serves is itself the broken half of a stopped deploy, the older release might have
-passed; the summary gives the command that puts it back.
+the deploy still fails, names it and gives the command that puts the older release back. And a second repair, after a first that stayed without
+passing, goes back to the last good release unless `no_automatic_rollback` is set: the tool cannot tell a trouble of viz's surroundings from one of the first repair's.
 
 **Alternatives.** (a) Refuse a deploy whose key does not work: then an expired key blocks a repair. (b) Only the input: whoever repairs a
 viz in a hurry has to know of it beforehand. (c) Give the checks more time: a backlog has no bound, and a release that is broken would serve longer.

@@ -423,8 +423,8 @@ export const EXIT_AS_BEFORE = 4
 
 /**
  * Asked by deploy.sh before anything is uploaded: does the key work, and which checks of the data fail already. A key that does
- * not work is then treated as none, and a check that fails already is no reason to put the release before this one back: that
- * release fails it too, and may be what this one repairs. Everything has the time it has after the deploy, so that slow is not
+ * not work is then treated as none, and a check that fails already is no reason to put the release that serves now back: it
+ * fails it too, and may be what this one repairs. Everything has the time it has after the deploy, so that slow is not
  * taken for broken. Returns the record it writes for `--compare-before`, or null without a key.
  */
 export async function before({ stage, url, key = process.env.SMOKE_KEY, check = checkData, tick }) {
@@ -442,7 +442,7 @@ export async function before({ stage, url, key = process.env.SMOKE_KEY, check = 
   const failed = checks.filter((c) => c.ok === false)
   const says = known.state === 'refused' ? `${known.why}: the smoke test goes on as without a key`
     : known.state === 'absent' ? known.why
-      : failed.length ? `FAILED ALREADY: ${failed.map((c) => c.name).join(', ')}. The deploy is not rolled back for these` : 'the data is written, stored and read'
+      : failed.length ? `FAILED ALREADY: ${failed.map((c) => c.name).join(', ')}` : 'the data is written, stored and read'
   const record = { v: 1, at: new Date().toISOString(), key: known, says, checks: checks.map(({ name, ok, said }) => ({ name, ok, said })) }
   mkdirSync(join(file, '..'), { recursive: true })
   writeFileSync(file, JSON.stringify(record, null, 2) + '\n')

@@ -601,7 +601,7 @@ exit 0
   const all = existsSync(join(at, 'calls')) ? readFileSync(join(at, 'calls'), 'utf8').split('\n').filter(Boolean) : []
   return { status: r.status, out: r.stdout + r.stderr, earlier: all.filter((c) => c.startsWith('deploy/smoke.mjs before')), calls: all.slice(all.findIndex((c) => c.startsWith('deploy/release.mjs deploy'))) }
 }
-const CAN = { rollback: { possible: true, why: [], to: 'good-1', passed: '2026-12-24T01:00:00.000Z' } }
+const CAN = { rollback: { possible: true, why: [], from: 'serving', to: 'good-1', passed: '2026-12-24T01:00:00.000Z' } }
 const FAIL_NEW = 'case "$*" in *"--expect-release new-1") exit 1 ;; esac; exit 0'
 
 test('deploy.sh: a release that passes is recorded as the last good one; without the smoke test it is not', () => {
@@ -641,11 +641,11 @@ test('deploy.sh: with nothing to go back to it says so and why, and does not try
 })
 
 test('deploy.sh: before the upload it asks what works, and says it; a check that had failed then puts nothing back', () => {
-  const found = `echo '{"says":"FAILED ALREADY: storage. The deploy is not rolled back for these"}' > "$PWD/deploy/generated/stage-trial/smoke-before.json"`
+  const found = `echo '{"says":"FAILED ALREADY: storage"}' > "$PWD/deploy/generated/stage-trial/smoke-before.json"`
   const r = shell({ release: CAN, before: found, smoke: 'exit 4', env: { SMOKE_KEY: 'dummy' } })
   assert.equal(r.status, 1, r.out)
   assert.deepEqual(r.earlier, ['deploy/smoke.mjs before --stage trial [with a key]'])
-  assert.match(r.out, /before the deploy: FAILED ALREADY: storage\. The deploy is not rolled back for these/)
+  assert.match(r.out, /before the deploy: FAILED ALREADY: storage\n/)
   assert.deepEqual(r.calls.slice(1).map((c) => c.split(' ').slice(0, 2).join(' ')), ['deploy/smoke.mjs --stage'], 'no rollback, and it is not recorded as good')
   assert.match(r.out, /rollback: NOT attempted: what failed had failed before this deploy, .*This release stays, and is not recorded .*To put release good-1 [^\n]*rollback_to, or node deploy\/release\.mjs rollback --stage trial --record deploy\/generated\/stage-trial\/previous\.json/)
   // It could not be asked: the deploy goes on, and every failure counts.
@@ -654,7 +654,11 @@ test('deploy.sh: before the upload it asks what works, and says it; a check that
   assert.ok(unasked.calls.some((c) => c.startsWith('deploy/release.mjs rollback')))
   // The release put back fails what it failed before: said as that.
   const old = shell({ release: CAN, smoke: 'case "$*" in *"--expect-release new-1") exit 1 ;; esac; exit 4' })
-  assert.match(old.out, /after rollback: release good-1 answers, and fails only what it failed before this deploy/)
+  assert.match(old.out, /after rollback: release good-1 answers, and fails only what had failed before this deploy/)
+  // What served was the broken half of a stopped deploy, and the release to go back to is another one: that it failed says nothing of it.
+  const half = shell({ release: { rollback: { ...CAN.rollback, from: 'last-good' } }, before: found, smoke: 'case "$*" in *"--expect-release new-1") exit 4 ;; esac; exit 0' })
+  assert.ok(half.calls.some((c) => c.startsWith('deploy/release.mjs rollback')), half.out)
+  assert.match(half.out, /after rollback: release good-1 answers, and passed the checks above/)
 })
 
 test('deploy.sh: asked to report and not to roll back, it reports, says how to put the release before it back, and fails', () => {

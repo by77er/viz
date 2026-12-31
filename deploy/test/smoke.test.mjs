@@ -559,7 +559,7 @@ test('a key that does not work is found before the deploy, and the smoke test th
 
 test('a check that had failed before the deploy is told apart from one that fails since: only the first alone is no reason to go back', async () => {
   const b = await asked({ faults: { neverFlushes: true } })
-  assert.equal(b.file.says, 'FAILED ALREADY: storage. The deploy is not rolled back for these')
+  assert.equal(b.file.says, 'FAILED ALREADY: storage')
   assert.match(b.log, /^ {2}storage {2}FAILED +.*nothing has written them to R2/m)
   const same = await run({ expectRelease: 'fake-1', earlier: b.file, faults: { neverFlushes: true } })
   assert.deepEqual([same.r.ok, same.r.asBefore], [false, true], same.log)

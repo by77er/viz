@@ -98,8 +98,8 @@ on a stage at 1 MB/s of log lines and 50,000 series every 15 s: log lines were r
 3. If viz-ingest throws, `npx wrangler tail viz-ingest --status error` shows it. If that began with a deploy, roll back
    ("Rollback" in `README.md`). If not, look at Cloudflare's status page for Queues, R2 and Durable Objects.
 4. If the repair is a release, deploy it as always. A backlog can take longer to drain than the smoke test waits. A deploy with
-   `SMOKE_KEY` asks beforehand what works, and does not go back for a check that had failed then: it ends with exit 1, the repair
-   stays, and its summary says so. **Where something else may fail too, or without that, start the workflow Deploy by hand with
+   `SMOKE_KEY` asks beforehand what works, and does not go back to the release that serves for a check it had failed then: it ends with exit 1, the
+   repair stays, and its summary says so. **Where something else may fail too, or for a second repair after a first that did not pass, start the workflow Deploy by hand with
    `no_automatic_rollback`** (from a shell `VIZ_NO_ROLLBACK=1`): the smoke test then only reports.
 5. Afterwards the backlog drains by itself. What became a dead letter meanwhile is taken up by the next hourly run.
 6. A release that stayed that way is not known as good, and a later deploy that fails would go back to an older one. Once the backlog

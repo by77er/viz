@@ -259,8 +259,9 @@ A deploy with a key runs the checks of the data twice: before it uploads anythin
 
 - **A key that this viz does not accept, or that lacks `write` or `read`, is treated as no key**, with the same warning. An expired key
   neither stops a deploy nor puts a release back. A key that worked before the deploy and does not after it is a fault of the release.
-- **A check that had already failed does not put the release before this one back**: that release fails it too, and this one may be its
-  repair, which needs longer to take effect than the smoke test waits. When nothing else fails, the new release stays, the
+- **A check that had already failed does not put the release that served back**: that release fails it too, and this one may be its
+  repair, which needs longer to take effect than the smoke test waits. This holds only where what served is what the deploy would go
+  back to. Over the broken half of a stopped deploy, or a release that never passed, it goes back to the last good release as always. When nothing else fails, the new release stays, the
   deploy fails, and its summary names the checks, and the command that puts the other release back all the same. A check that fails
   only since the deploy, or the web app, the hosts or the docs, rolls back as always.
 - **`VIZ_NO_ROLLBACK=1`, in the workflow the input `no_automatic_rollback`**, leaves the release where it is whatever its smoke test
@@ -1562,7 +1563,7 @@ is refused for it, and the log says which ("The web app", "Rolling viz-gateway b
 | Phase 2, after a migration was applied | a mix; nothing is rolled back | fix forward |
 | The run was killed (a cancelled job, a closed laptop) in phase 2 or during the smoke test | whatever had been promoted: often a mix of two releases, or a release nobody checked | run the deploy again, of the same commit or a repaired one. It sees that the Workers do not carry one release and, should it fail, puts the last good release back whole ("What a deploy goes back to"). To go back at once: the workflow with `rollback_to`, or `release.mjs rollback --record` with that release's record |
 | Smoke test, no migration | the last good release, restored automatically | the job fails; read the smoke output |
-| Smoke test, and only checks that had failed before the deploy; or `no_automatic_rollback` was set | the new release | wait or repair, then deploy the same commit again, which records it when it passes; or put the release before it back with the command in the summary ("What works before the deploy") |
+| Smoke test, and only checks that the release it would go back to had failed before the deploy; or `no_automatic_rollback` was set | the new release | wait or repair, then deploy the same commit again, which records it when it passes; or put the release before it back with the command in the summary ("What works before the deploy") |
 | Cloudflare could not be read after the last promotion | the new release | nothing: the record says what this run promoted, the log warns, and the smoke test decides |
 | Smoke test, with migration, or forward-only, or with no whole earlier release known | the new release | fix forward |
 
@@ -2112,6 +2113,11 @@ All measured here unless it says Cloudflare.
 
   Two of them survived a first run and are killed by tests written for them: a bootstrap that waits for another and does not hear a
   signal, and a Worker whose triggers fail and that is put back only if Cloudflare can then be asked what serves. In the app, a panel that keeps the height it was held at fails the suite's new check.
+  *After the review's repairs* (`design/reviews/d120-operations.md`), measured on the shared machine with `main` at `9dfb8185` merged: `deploy/` 431 of 431 (gateway) and
+  490 of 490 (scripts), `control/` 510, `ruler/` 633, `e2e/`'s own tests 16; `tsc` clean in the three components. Mutants, on a copy: what a deploy goes back to, says and does,
+  with one or more for each repair (`mutants-release.mjs`, "OPS-" and the first row above) 44 of 44; the checks with a key, before and after the deploy
+  (`mutants-smoke.mjs` without "drawn:") @SMOKE@; `deploy.sh`'s call after a rollback 2 of 2. The three that had survived the review's own mutants are killed. Not repeated since: the app's, `query/`'s and
+  `stack/`'s suites, bootstrap's and the start page's mutants. Not tried: a deploy over a real backlog, and the smoke test of a real viz before and after one deploy.
 - **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
   359 of 359, `tsc` clean.
   New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
