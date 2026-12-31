@@ -6871,9 +6871,12 @@ production deploy, not only by hand).
    that deadline on. "Not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
    the first second, then after a quarter of the time since it first asked, and doubles the pause only while
    the ledger fails. It has up to 64 such calls in flight, not four: calls between objects take none of its
-   six connections (measured, `spikes/s34-object-calls/`). And a ledger that does not answer holds up nobody
-   else: the first call for a stream waits two seconds at most, streams whose ledger has answered go first,
-   and ledgers that failed the last time leave a quarter of the calls to the others.
+   six connections (measured, `spikes/s34-object-calls/`). And ledgers in trouble hold up others little: the
+   first call for a stream waits two seconds at most; ledgers that failed the last time come last and leave
+   a quarter of the calls free; new streams take turns with those whose ledger has answered, since one that
+   answers and cannot log asks again and again. What is left: a new tenant waits for the first call of every
+   one that came before it, two seconds for each 64 silent ledgers (11 s behind 320 of them, 21 s behind
+   640, measured here), and after an eviction, which forgets that they failed, once more.
 3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
    release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
    edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
@@ -6882,11 +6885,10 @@ production deploy, not only by hand).
 **What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
 after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
 a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
-down or an older release. That holds for many tenants at once: after a shard of 1,000 tenants lost its storage,
-each was refused once and all were let in within three seconds (measured here, with ledgers that take 0.1 s to
-answer and 0.5 s to log). On Cloudflare, where 300 tenants came at once and none of their ledgers had ever run, half
-were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time after 33 and 65 s (S27, second
-run). A stream that holds rows is never refused, whatever state its registration is in. A
+down or an older release. When hundreds of tenants come at once it can be a few refusals: on Cloudflare, with 300
+whose ledgers had never run, half were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time
+after 33 and 65 s (S27, second run). Here, after a shard of 1,000 tenants lost its storage, each was refused once and
+all were let in within three seconds (ledgers that take 0.1 s to answer and 0.5 s to log). A stream that holds rows is never refused, whatever state its registration is in. A
 recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
 longer than the tick's retries (two to three seconds), that tick's sample is missing.
 
@@ -6900,7 +6902,10 @@ longer than the tick's retries (two to three seconds), that tick's sample is mis
   1,000 tenants was let in after 43 s, and one beside 40 new tenants whose ledgers did not answer not within
   140 s.
 - *64 at a time, whoever asked first.* Enough until hundreds of ledgers fail at once, as in a region whose R2 is
-  down; then the well ones would wait behind them again. The order costs a few lines.
+  down; then the well ones would wait behind every call to them, not only the first. The order costs a few lines.
+- *Streams whose ledger has answered always before new ones*, since one more call usually opens them: how it was built
+  first. Tenants that all come back were let in no sooner for it, and beside 600 ledgers that take 1.5 s to answer and
+  never log, a new tenant had not been let in after 100 s; in turn it was after 29 s (the second review, REG-14).
 - *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
   for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
   that cannot log behind slow writes. The refusal is what senders already repeat.

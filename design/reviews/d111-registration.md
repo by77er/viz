@@ -55,14 +55,14 @@ shard's six connections on Cloudflare, raise the four.
 
 **REG-13, minor.** Older than the repairs. It was with the lead until it was repaired; see below.
 
-### What the author did about these, 2026-12-31 (not yet looked at by the reviewer)
+### What the author did about these, 2026-12-31 (looked at by a second reviewer: `d111-registration-2.md`)
 
 | | |
 |---|---|
 | REG-9 | `docs/pages/30-ingest.md` says it in the table of statuses, at 503 |
 | REG-11 | Repaired as proposed: a refusal says at most `registerBackoffMaxMs`. A test steps the clock back by an hour |
 | REG-12 | Repaired. Calls between objects do not count against the six connections (measured on Cloudflare, `spikes/s34-object-calls/`), so a shard has up to 64 of them in flight instead of four. The reviewer's own probe again: 100, 400 and 1,000 tenants are let in after 2.0, 2.0 and 2.0 s (median) and 2.0, 2.1 and 3.0 s (last), each refused once; 400 whose ledgers take 1 s for the first question after 2.0 and 2.1 s |
-| REG-13 | Repaired. It was this: a new tenant whose ledger is well waited behind others whose ledgers do not answer, 21 s beside 4 of them, 60 s beside 12, more than 140 s beside 40; 9, 24 and 80 s beside ledgers that refuse after 2 s. Now, by the same probe: 2.0 s beside each of these, refused once. Besides the 64 calls, the first call for a stream waits two seconds at most, ledgers that have answered go first, and those that failed leave a quarter of the calls to the others |
+| REG-13 | Repaired. It was this: a new tenant whose ledger is well waited behind others whose ledgers do not answer, 21 s beside 4 of them, 60 s beside 12, more than 140 s beside 40; 9, 24 and 80 s beside ledgers that refuse after 2 s. Now, by the same probe: 2.0 s beside each of these, refused once. Besides the 64 calls, the first call for a stream waits two seconds at most, ledgers that have answered go first (since the second review they take turns with new ones, REG-14), and those that failed leave a quarter of the calls to the others |
 | The case "a minute later" of REG-13's probe (74 s beside 4 silent ledgers) | Not the shard: its object had been idle and was replaced within the minute, which loses the stand-in ledgers that the test had put into it. With them put back: 2.0 s beside 4 and beside 40 |
 
 Seven tests and ten mutants came with this (`shard/README.md`, "Tests", D111 of 2026-12-31).

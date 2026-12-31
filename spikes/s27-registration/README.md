@@ -238,3 +238,14 @@ registration also includes its first start and its log's first write to R2.
 
 So 108 rows a tenant, as in section 5, three requests more to its ledger, and one alarm for many streams instead of one for each. Control's own objects wrote 30 rows
 a tenant here, because this run also made each tenant a key for its senders. The ledgers were sampled (1.7 and 3.5), the shards nearly whole (1.5).
+
+**4. The end-to-end suites** ran against the same stage before it was deleted (all but the web app's, which this stage did not have): 16:50 to 17:29 UTC. The results are in the pull request that switches D111 on.
+
+### Created and deleted
+
+Stage `reg` from `222cdf7` at 16:45 UTC and again from `0ee5b50` (the same shard, with `main` below it and its engine) at 17:20; the probe Worker; two tenants for the limits suite and one for the others beside the 25 above.
+**Deleted on 31 December, 17:31 to 17:49 UTC**: the probe and the suites' sink first, then everything else with `resources.mjs destroy --stage reg` (the bucket's objects one at a time, about 2.5 a second). The account's inventory names nothing
+of `viz-reg-` afterwards. Keys removed. **Cost** at list prices with no included allowance, from Cloudflare's analytics: US$0.12 without the
+Durable Objects of the end-to-end suites. Of it US$0.06 is requests, CPU, R2, queues and KV from 16:45 to 17:50 UTC, and US$0.06 the objects of points 1 to 3 (60,000 rows written).
+What the suites' objects used is not known: the analytics answer nothing for the objects of a deleted stage (asked at 18:16 and 18:45 UTC). **Read the usage before deleting a stage.**
+The worst case stated before the run was US$0.30.
