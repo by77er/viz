@@ -1,18 +1,8 @@
 # S29: the stage the public demo is recorded from
 
-**Status (2026-12-24, 04:55 UTC): the stage runs, and the recording is not made yet.** Deployed from 01:26 to 01:28 UTC;
-the feeder has sent every minute since 02:00. It is kept for the recording at 10:15 UTC, or, if that is missed, at about
-14:04, 16:56 or 20:04 UTC, each in a payments incident. The ruler, the feeder and the receiver stop by themselves at 23:30 UTC;
-the rest stays until it is destroyed:
-
-```
-node --experimental-strip-types demo/scripts/demo.mjs down --state DIR   # the feeder and the receiver
-node deploy/resources.mjs destroy --stage demo                          # from the checkout that deployed it
-```
-
-The second command ends with status 1 because it finds `viz-demo-frozen`, the public demo, which must stay.
-
-**Cost so far:** US$0.04 at list prices with no included allowance, measured on Cloudflare (its analytics, 01:26 to 03:50 UTC).
+**Status (2026-12-31): the stage is gone, and no recording was made from it.** The work was paused on 24 December before
+the instant that was planned, so the public demo still needs a stage of its own, and some hours, before it can be
+recorded. What this one was good for is under "Result".
 
 What follows was written before anything was deployed (01:10 UTC).
 
@@ -61,3 +51,38 @@ stage did the same work with the same amounts and cost about US$0.014 an hour, m
 | Queues, KV | 60,000 operations, 100,000 reads | 0.03 + 0.05 |
 
 **Stated worst case: US$3.** Expected: about US$0.35.
+
+## Result
+
+| UTC | What happened |
+|---|---|
+| 24 December, 01:26 to 01:28 | `deploy/deploy.sh --stage demo` from c98a86f1; tenant `demo`, its keys, five dashboards and five monitors |
+| 01:28 to 01:30 | the hours before the stage: metrics from 00:33 on, spans and log lines from 19:28 on (6 MB in 729 requests, none refused) |
+| 01:28 to 02:00 | minutes 01:27 to 01:59 sent by a script on this side while `viz-demo-feeder` was deployed (01:39) and its cron began. From 01:30 on some were sent twice with the same bytes; the stage kept one copy |
+| 02:00 to 23:30 | the feeder, one minute at a time |
+| 01:48 to 04:02 | dashboards and monitors changed after looking at them |
+| 02:17, 04:50 | two rehearsals of the recording, each with an incident in progress |
+| 05:46 | the work was paused; the recording planned for 10:15 was not made |
+| 23:30 | the ruler, the feeder and the receiver stopped by themselves, as set |
+| 31 December, 15:33 to 15:41 | everything named above deleted |
+
+**What it cost**, from Cloudflare's analytics at list prices with no included allowance: **US$0.26** from 24 December
+01:20 to 25 December 02:00, of the US$3 stated, and US$0.03 for the days it stood idle after that.
+
+**What was learned.**
+
+- Ingest takes metrics up to an hour old, spans and log lines up to a day. So the charts of a recording go back 25
+  hours only because its metrics come from the generator; the monitors' histories begin with the stage.
+- The ruler writes the time of a monitor's last evaluation down every five minutes and keeps it in memory in
+  between. When nobody reads the list for a while, it says "evaluated four minutes ago" of a monitor that is
+  evaluated every minute: the rehearsal of 04:50 recorded four of five monitors so. The recorder now reads the list every
+  four seconds before the instant; whether that is enough has not been seen yet.
+- A minute of the feeder can be read about 45 to 60 seconds after it has ended; the recorder waits 90.
+- The two parts that stop by themselves held the cost of a forgotten stage to a few tenths of a cent a day. They do not
+  delete it: this one stood six days longer than its 24 hours.
+
+## Deleted
+
+2026-12-31, 15:33 to 15:41:27 UTC, with the two commands of `demo/README.md` ("Record again"): seven Workers, the feeder and the
+receiver, the bucket `viz-demo-lake`, the namespace `viz-demo-config`, four queues. The account was listed before and
+after: nothing else is missing. `viz-demo-frozen` and its domain stand as before.
