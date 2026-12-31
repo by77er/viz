@@ -2,7 +2,7 @@ import { readCapped } from '../../contracts/body'
 import { callTool } from './dispatch'
 import { DASHBOARD_TEMPLATE, PROMPTS, RESOURCES, readResource, renderPrompt, toolsFor } from './registry'
 import type { BudgetHook, Session } from './session'
-import { ToolError, errorResult } from './tool'
+import { ToolError, errorResult, type ToolResult } from './tool'
 import { INSTRUCTIONS, SERVER_INFO } from './mcp'
 
 /**
@@ -23,8 +23,11 @@ const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache
 const json = (status: number, body: unknown, extra: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...extra } })
 
 export function problem(status: number, code: string, detail: string, fix: string, extra: Record<string, unknown> = {}): Response {
-  return new Response(JSON.stringify({ type: `https://viz.bitcru.sh/problems/${code}`, title: code, status, code, detail, fix, ...extra }), { status, headers: { ...JSON_HEADERS, 'Content-Type': 'application/problem+json' } })
+  return new Response(JSON.stringify({ ...extra, type: `https://viz.bitcru.sh/problems/${code}`, title: code, status, code, detail, fix }), { status, headers: { ...JSON_HEADERS, 'Content-Type': 'application/problem+json' } })
 }
+
+/** A tool's refusal: the six fields of every error, and beside them what a tool's answer has (`error`, `text`, `usage`). */
+const refused = ({ error, ...rest }: ToolResult['structured'], text: string): Response => problem(error!.status, error!.code, error!.message, error!.fix, { ...rest, error, text })
 
 const MAX_BODY = 1 << 20
 
@@ -54,8 +57,7 @@ export async function serveRest(req: Request, path: string, s: Session, budget: 
     if (tm) {
       if (req.method !== 'POST') return problem(405, 'method-not-allowed', 'Call a tool with POST.', 'POST the arguments as a JSON object.')
       const r = await callTool(s, budget, tm[1]!, await body(req))
-      const { error, ...rest } = r.structured
-      if (r.isError && error) return json(error.status, { ...rest, error, text: r.text })
+      if (r.isError && r.structured.error) return refused(r.structured, r.text)
       return json(200, { ...r.structured, text: r.text })
     }
     if (sub === '/resources' && req.method === 'GET') return json(200, { resources: RESOURCES.map(({ scopes: _s, ...r }) => r), resourceTemplates: [{ uriTemplate: DASHBOARD_TEMPLATE, name: 'dashboard' }] })
@@ -75,7 +77,7 @@ export async function serveRest(req: Request, path: string, s: Session, budget: 
   } catch (e) {
     if (e instanceof ToolError) {
       const r = errorResult('rest', s, e)
-      return json(e.opts.status ?? 400, { ...r.structured, text: r.text })
+      return refused(r.structured, r.text)
     }
     throw e
   }

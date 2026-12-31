@@ -221,10 +221,16 @@ describe('tenant isolation', () => {
         expect(b.body.code).toBe('tenant-not-accepted')
       }
     }
-    // in a header, or under another name: ignored; the answer is B's own, byte for byte
+    // in a header: ignored; the answer is B's own, byte for byte
     const headers = { 'X-Scope-OrgID': w.a.tenant, 'X-Tenant': w.a.tenant, 'X-Viz-Tenant': w.a.tenant, 'X-Tenant-Id': w.a.tenant, 'CF-Tenant': w.a.tenant, Tenant: w.a.tenant }
     expect((await get(w.b.admin, '/dashboards', headers)).body).toEqual(mine)
-    expect((await get(w.b.admin, `/dashboards?tenantId=${w.a.tenant}&org=${w.a.tenant}&t=${w.a.tenant}`, headers)).body).toEqual(mine)
+    // in the query under another name: refused like any parameter the route does not take, and the answer names only what was sent
+    for (const name of ['tenantId', 'org', 't']) {
+      const res = await get(w.b.admin, `/dashboards?${name}=${w.a.tenant}`, headers)
+      expect(res.status, name).toBe(400)
+      expect(res.body).toMatchObject({ code: 'unknown-parameter', field: name })
+      expect(res.text).not.toContain(w.a.tenant)
+    }
     expect((await get(w.b.admin, '/whoami', headers)).body.tenant).toBe(w.b.tenant)
     // Basic auth with A's tenant as the username: the username is not a tenant
     const basic = await call(null, 'GET', '/whoami', undefined, { Authorization: `Basic ${btoa(`${w.a.tenant}:${w.b.admin}`)}` })

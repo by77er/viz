@@ -85,7 +85,7 @@ before(async () => {
   ok(await lokiPush(writer.key, [{ stream: { service_name: service, run: runId }, values: [[ns(now), LINE]] }]), 204)
   ok(await otlp(writer.key, 'traces', { resourceSpans: [{ resource: { attributes: attrs({ 'service.name': service }) }, scopeSpans: [{ spans: [{ traceId, spanId: hexId(8), name: 'db.pool.acquire', kind: 3, startTimeUnixNano: ns(now - 2_000), endTimeUnixNano: ns(now), status: {} }] }] }] }), 200)
   await eventually('the metrics', async () => (await prom.query(reader.key, `count(e2e_mcp_many{${run}})`)).result[0]?.value[1] === '60', { within: 60_000 })
-  onCleanup(`dashboard ${DASHBOARD}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${DASHBOARD}`, { key: target().owner, query: { confirmName: SPEC.metadata.title } }), 200, 204, 404))
+  onCleanup(`dashboard ${DASHBOARD}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${DASHBOARD}`, { key: target().owner }), 200, 204, 404))
   ok(await http('POST', '/api/v1/control/dashboards', { key: person.key, json: { spec: SPEC, message: 'e2e' } }), 201)
 }, { timeout: 180_000 })
 

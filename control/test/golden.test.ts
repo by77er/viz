@@ -5,6 +5,7 @@
  * after their shape is checked. Each file is `test/golden/formats/<format>.v<N>.json`,
  * where N is `FORMATS[<format>]` in `src/schema.ts`.
  */
+import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { revisionOf } from '../../dashboard/src/index.ts'
 import { FORMATS } from '../src/schema'
@@ -16,7 +17,7 @@ import { RESOURCE, approve, authorize, codeOf, connect, newClient, pkce, revokeA
 import { goldenFile } from './golden'
 import { decodeCursor, encodeCursor } from '../src/util'
 import { expectGolden, goldenDir } from './golden'
-import { EXAMPLES, call, makeKey, newTenant, post } from './helpers'
+import { EXAMPLES, call, makeKey, newTenant, post, stubOf } from './helpers'
 import { env } from 'cloudflare:workers'
 
 type Format = keyof typeof FORMATS
@@ -57,6 +58,8 @@ describe('golden formats: every format this component writes has a golden file f
 
   it('kv.settings and kv.pool: retention, limits and the pool map', async () => {
     const t = await newTenant('golden')
+    // Days for rollups are no longer taken; a tenant that stored some has them in its record until it leaves them out.
+    await runInDurableObject(stubOf(t.tenant), (_i, s) => void s.storage.sql.exec("INSERT INTO settings (tenant, section, version, value, updated_at, updated_by) VALUES (?, 'retention', 0, ?, 0, 'null')", t.tenant, JSON.stringify({ metric_samples_days: 30, metric_5m_days: 90 })))
     expect((await call(t.admin, 'PUT', '/settings/retention', { value: { metric_samples_days: 60, metric_5m_days: 90 } })).status).toBe(200)
     expect((await call(t.admin, 'PUT', '/settings/limits', { value: { active_series: 50_000, query_max_series: 10_000 } })).status).toBe(200)
     expect((await call(t.admin, 'PUT', '/settings/pool', { value: { pool: `tenant/${t.tenant}`, slots: 4, spread: 2 } })).status).toBe(200)
