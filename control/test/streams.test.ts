@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { TENANT_STREAMS_CALLERS, TENANT_STREAMS_ENTRYPOINT, TENANT_STREAMS_WAIT_MS, type TenantPool, type TenantStreamsResult, type TenantStreamsRpc } from '../../contracts/ingest'
 import config from '../wrangler.jsonc?raw'
 import type { Tenant } from '../src/tenant'
-import { call, env, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
+import { alarmNow, call, env, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 
 const OK: TenantStreamsResult = { v: 1, status: 'registered', streams: 6 }
 const PENDING: TenantStreamsResult = { v: 1, status: 'pending', streams: 6, registered: 4 }
@@ -198,7 +198,7 @@ describe('a new tenant', () => {
       return OK
     }
     await due(tenant)
-    expect(await runDurableObjectAlarm(stubOf(tenant))).toBe(true)
+    expect(await alarmNow(tenant)).toBe(true) // the next try of the key's record is due as well
     expect(w.asked).toHaveLength(2)
     expect(disabledWhenAsked).toBe(true)
     expect(await note(tenant)).toBeNull()

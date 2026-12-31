@@ -398,7 +398,7 @@ This one and the next three were held back until their repair was in production 
 - Other tenants' data (security review), retention itself (storage review), and the pages of the web app for all this (app
   review).
 
-A result about the default webhook is still held back, and is added here when its repair is in production, as CTL-F16 to CTL-F23 were.
+One more result is held back, and is added here when the repair of what it is about is in production, as CTL-F16 to CTL-F23 were.
 
 ## What I ran
 
