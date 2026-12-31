@@ -2,15 +2,16 @@ import { type Outcome, type Plan, type RateLimited, type RouteEnv, type Signal, 
 import { tenantSlots } from '../../shard/src/pool'
 
 /**
- * Refusing a body before it is decoded when its answer is already known (D77; S10: "A 429 costs
- * edge a full decode"). Senders retry the same bytes after a 429 (Prometheus, the OpenTelemetry
- * Collector's exporters, S10's driver), so this isolate remembers, for a body it decoded and
- * refused with 429, which batches it routed to which shards. When the same body comes back:
+ * Refusing a body before it is decoded when its answer is already known (D77; S10: a refusal cost
+ * edge a full decode). Senders send the same bytes again after a full buffer's 503 or a rate's 429
+ * (Prometheus, the OpenTelemetry Collector's exporters, S10's driver), so this isolate remembers,
+ * for a body it decoded and refused so, which batches it routed to which shards. When the same
+ * body comes back:
  *
- * - before the `Retry-After` it was given has passed: 429 with what is left of it, at once;
+ * - before the `Retry-After` it was given has passed: the same refusal with what is left of it, at once;
  * - after: each shard is asked whether it would take those batches now, holding nothing
- *   (`Shard.reserve` with `hold: false`, one call per shard, all at once). Refused: 429 with the
- *   shards' own `Retry-After`. Otherwise the body is decoded and appended as any other.
+ *   (`Shard.reserve` with `hold: false`, one call per shard, all at once). Refused: the refusal with
+ *   the shards' own `Retry-After`. Otherwise the body is decoded and appended as any other.
  *
  * So a refusal before decoding is never longer than a shard's own `Retry-After` and never rests on
  * anything but a shard's answer for exactly those batches; nothing is accepted that was not
@@ -122,7 +123,7 @@ export async function refuseKnown(env: RouteEnv, tenant: string, signal: Signal,
   return { status: 'backpressure', retryAfterMs: full, ...(e.rate ? { rate: e.rate } : {}) }
 }
 
-/** Learn from a request's outcome: a 429 marks its tenant suspect and remembers its body (if hashed); an acceptance forgets it. */
+/** Learn from a request's outcome: a full buffer or a rate marks its tenant suspect and remembers its body (if hashed); an acceptance forgets it. */
 export function noteOutcome(tenant: string, signal: Signal, key: string | null, outcome: Outcome): void {
   const now = Date.now()
   if (outcome.status === 'backpressure') {
