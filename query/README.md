@@ -85,7 +85,7 @@ password of Basic auth.
 | `/api/v1/metadata` | GET | always `{}`: no metric metadata is stored. Present because the app's client calls it |
 | `/api/v1/status/buildinfo` | GET | minimal: `version` is `0.1.0-viz`, the other fields empty |
 | `/api/v1/status/tsdb` | GET | Prometheus' cardinality statistics, over a window of the tenant's data (default the last day; `start`, `end` or `range`, viz extensions), `limit` items per list (default 10, at most 10,000). "Cardinality report" below |
-| `/api/v1/plan` | GET, POST | what a query would read and how it would run, without running it: the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, and the `refusal` the limits would give before fetching (or null). One ledger read; no shard, leaf or R2 object is touched, so the tail is not in it. Asked for by the MCP server's `validate_query` |
+| `/api/v1/plan` | GET, POST | what a query would read, how it would run and whether a limit refuses it, without running it ("What a plan says"): the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, `refusal` (or null), `warnings` and `limitsChecked`. One ledger read and the series files of the range, fetched through leaves as a query's files are (leaf calls and R2 reads); no sample is read and no shard is asked. Asked for by the MCP server's `validate_query` |
 | `/api/v1/status/cardinality` | GET | viz's report: `range` (default `1d`) before `end` (default now), `lookback` (default the range), `limit`: top metrics with the labels behind their cardinality, top label names and pairs, series created in the range |
 | `/healthz` | GET, HEAD | no key: the Worker's release and the bindings it found and lacks (`contracts/health.ts`), 503 when one it needs is missing. The gateway asks it and does not forward it |
 
@@ -202,7 +202,10 @@ key, not by cookies. A preflight (`OPTIONS`) is answered from the list without a
    row groups whose key range holds a selected series, the scan bound counts only those, and
    the series estimate is exact. The decision (one place, split, refused) is taken again with
    these numbers. One place then evaluates with the engine's **carrier** batch of the selected
-   series instead of the series files. `/api/v1/plan` does not resolve (one ledger read only).
+   series instead of the series files, unless their label sets pass 8 MiB: then it reads the series files
+   (D138). The series files count against what the isolate holds while they are gone through, and are let go
+   before the leaves of a split work. `/api/v1/plan` resolves every query that these numbers do not
+   refuse already ("What a plan says").
 4. **The scan bound.** The same call returns, per file, the rows of the row groups the
    reads touch. Summed over the reads evaluation will make (one per selector), that is an
    upper bound on the lake samples the engine decodes, known before anything is fetched.
@@ -217,6 +220,30 @@ key, not by cookies. A preflight (`OPTIONS`) is answered from the list without a
    text order, where `…-10-12-…` sorts before `…-2-9-…`, and a sample rewritten in a
    stream's 11th flush lost to its 2nd. That wrong answer, found by a test here, is what
    made the ledger assign precedence.)
+
+### What a plan says
+
+`/api/v1/plan` says what a query would read and whether a limit refuses it, without reading a sample or
+asking a shard. Its reads of series files are leaf calls and R2 reads like a query's (`X-Viz-Leaf-Calls`, `X-Viz-R2-Gets`).
+
+- The query is parsed and planned as it would be to run it: one that does not parse (`bad_data`) or uses
+  what the engine lacks (`unsupported`) is refused with the same status and words.
+- One ledger read gives the files. Unless their numbers already refuse the query, the series files of the
+  range are read (the row groups planned, at most `maxFetchBytes`) and the matchers resolved against them:
+  `seriesEstimate` is then the query's own series, summed over its selectors as `max_series` counts them,
+  not every series that shares a row group with them.
+- `refusal` is the error the query would get, or null: from the bounds on files, bytes and
+  rows before anything is fetched, then `max_series` and `max_step_points`, then
+  `max_samples` when even the least number of samples is over it (engine `foresee`; for a split query the
+  limits of all its leaves together). The series counted are at most too many: one with samples before and after
+  the range in one file and none in it is counted, and the query does not load it. In one place the words are the query's too; a split
+  that passes `max_step_points` may be refused by one of its leaves first, and then names that leaf's limit.
+- `warnings` names the limits it may pass, where only evaluating it tells: samples between two bounds, the
+  points of the answer (of a range vector too: staleness markers are read and are no points of it), and label sets
+  that the most leaves there may be do not hold (`max_label_bytes`, below). When the series files are more than a plan reads, a warning says that the series
+  are an estimate and which limits were not compared.
+- `limitsChecked` lists the limits that were compared; `max_label_bytes` only for a split whose matchers were resolved (by name alone, what the label sets take is not known). Any other can still refuse the query, and it speaks for
+  the files only: rows not flushed yet come on top.
 
 ### Fetching through leaves
 
@@ -359,7 +386,7 @@ could loosen a limit. Unknown fields are ignored. Records are cached for 30 s pe
 | Limit | Default | Error when exceeded |
 |---|---:|---|
 | `maxSamples` | 2,000,000 | 422 `query exceeded limit max_samples: N samples loaded, the limit is M` |
-| `maxSeries` | 20,000 | 422 `… max_series: N series loaded, …` |
+| `maxSeries` | 20,000 | 422 `… max_series: N series loaded, …`, and what loads fewer: another label matcher, a shorter time range, a recording rule |
 | `maxOutputPoints` | 500,000 | 422 `… max_output_points: N points in the result, …` |
 | `maxStepPoints` | 1,000,000 | 422 `… max_step_points: N step points (series x steps) for one selector, …` |
 | `maxQueryBytes` | 16,384 | 422 `… max_query_bytes: N bytes of query text, …` |
@@ -371,10 +398,11 @@ could loosen a limit. Unknown fields are ignored. Records are cached for 30 s pe
 | `timeoutMs` | 30,000 | 503 `timeout`. A `timeout` parameter can lower it, not raise it |
 | `splitAboveSamples` | 1,500,000 | (not an error) a query that decomposes is split above this scan bound |
 | `splitAboveSeries` | 15,000 | (not an error) a query that decomposes is split above this series estimate (three quarters of `maxSeries`) |
-| `maxQuerySamples`, `maxQuerySeries` | 64,000,000, 640,000 | a split query, over all leaves: 422 `… max_samples: [at least] N samples loaded, the limit is M …` (`M` is `min(this, leaves x maxSamples)`) |
+| `maxQuerySamples`, `maxQuerySeries` | 64,000,000, 640,000 | a split query, over all leaves: 422 `… max_samples: [at least] N samples loaded, the limit is M …` (`M` is `min(this, leaves x maxSamples)`). With ten ordinary labels a series the bound on label sets (`max_label_bytes`, below) comes first, from about 475,000 series on (computed) |
 | `maxQueryScanSamples` | 100,000,000 | a split query: 422 `query exceeded limit max_query_scan_samples: …` |
 | `maxQueryFetchBytes`, `maxQueryFiles` | 512 MiB, 20,000 | a split query: 422 `… max_query_fetch_bytes …`, `… max_query_files …` |
 | `maxLeaves` | 32 | (not an error) the most parts a query is split into |
+| `MAX_PART_LABEL_BYTES` (a constant, `src/leaf.ts`) | 8 MiB | `execution`, `max_label_bytes`: the label sets of one part of a split, their text and 40 bytes a label, after the query was cut into as many parts as it may be. The message names the ways out: another label matcher, fewer series in one query, fewer or shorter labels |
 | `maxCardinalitySeries`, `maxCardinalityPairs` | 1,000,000, 400,000 | the cardinality report: 422 `cardinality report exceeded limit max_series` / `max_pairs`. The pair cap was 2,000,000 until 2026-11-19: the coordinator's merge holds about 130 bytes of WASM memory per pair or triple (CARDINALITY.md) |
 | `cardinalitySplitAboveSeries` | 50,000 | (not an error) the cardinality report is counted over leaves above this many series in its series files |
 | `maxMetadataSeries` | 200,000 | the label endpoints: 422 `… max_series: N series listed, …`. They read series files only (no sample is loaded), so `maxSamples`, `maxSeries` and `maxScanSamples` do not bind them; `maxFiles` does, and `maxFetchBytes` decides one place or over leaves (each part's waves under half of it; since 2026-11-19). Over leaves `N` is the parts' distinct series added up (one place stops counting at the cap plus one) |
@@ -422,7 +450,8 @@ one-place limits. `X-Viz-Execution` and `X-Viz-Split-Reason` say which and why.
 1. **Leaves.** `L = max(ceil((scan bound + tail bytes / 20) / (0.75 x maxSamples)), ceil(series estimate / (0.75 x maxSeries)))`
    (D31; the series term and `splitAboveSeries` are new on 2026-11-19: without them a query
    over 100,000 series with few samples each was refused, CARDINALITY.md), at least
-   2, at most `maxLeaves` (32) and the pool. Part `j` owns series keys in
+   2, at most `maxLeaves` (32) and the pool. When the matchers were resolved, or the tail does not fit the coordinator, also `ceil(label bytes / 4 MiB)`
+   ("What a part holds" below). Part `j` owns series keys in
    `[j·2^64/L, (j+1)·2^64/L)` (the key is the `series_id` unless the query can change
    labels); every sample of a series reaches one leaf.
 2. **The tail** is read by the coordinator with the usual fence (refusals re-read the
@@ -481,6 +510,31 @@ once whatever happened to a retried call.
 **Cost.** Each file is read once per part (from the Cache API after the first) and its
 `series_id` column decoded once per part; a part's samples are decoded by its own readers
 only. Extracts cross RPC at 20 bytes a row (`X-Viz-Rpc-Bytes`). See "Measurements".
+
+
+### What a part holds
+
+A leaf holds the label sets of its part: decoded, and once more as they are written for the leaf that gathers them. So a
+split is sized by them too (D138). They are counted as their text and 40 bytes a label (engine `split::label_bytes`).
+
+- **The size.** When the matchers were resolved, their bytes are known (`ReadPlan.labelBytes`) and the query is cut into parts of at
+  most 4 MiB each, as far as `maxLeaves` and the pool allow. A query that selects by the metric's name alone is not resolved: it starts
+  with the parts its samples and series ask for.
+- **The bound.** A reader, and the leaf that gathers from several readers and the tail, refuse a part whose label sets pass
+  8 MiB (`max_label_bytes`). Past the bound they count on and keep nothing, so the refusal says how much the part has. The
+  coordinator then cuts the query into as many parts as that asks for, at least twice as many, twice at most; when there are no
+  more parts to have, the query is refused with 422 and the way out. Computed: 32 parts hold 256 MiB so counted, which is about 475,000 series with ten
+  ordinary labels (565 bytes counted for each) and about 170,000 with 23 labels of 680 bytes of text. For such series this bound comes before `maxQuerySeries`.
+- **A tail that does not fit the coordinator.** Every part then reads the rest of it from the shards, and all runs of a query together may use
+  `maxTailReadParts` (16) parts, so there is seldom room to cut again. The first split is therefore sized by the label sets of what was
+  read of the tail (the average of a series seen, times the series), as far as those 16 parts go. A part that is refused all the same, with no room left, is
+  refused naming both limits, and the way out that needs no other query: ask again once the tail is flushed, within minutes.
+- **How the bound was chosen.** By measuring what a leaf's engine holds, reading a part from six files and gathering it, for a few long labels and for
+  many short ones: it follows the bytes counted here more closely than the number of series. A part of very many series with short labels is bounded by `maxSeries` and
+  `maxSamples` instead. Measured here in Node; on a stage a leaf with a 32nd of 123,000 series with 23 labels held 53 MiB at most ("How it was verified").
+- **What it costs.** A refused run has read its files, and may be followed by two more. Their leaf calls, reads and bytes are in the answer's `X-Viz-*` figures. A part that found a
+  file missing, or whose leaf failed for good, is in `X-Viz-Leaf-Calls` only.
+- **Releases.** A refused part is a `refused` answer with one more field, so a coordinator of an earlier release answers 503 with the reason.
 
 ### Cardinality report
 
@@ -1515,7 +1569,8 @@ answered 200, and an unusable value answered 503.
   warnings and infos other than `limit`'s, exemplars, `/api/v1/metadata` content, `/targets`, `/rules`,
   `/alerts`, `/query_exemplars`, remote read, `DELETE` on series, native histograms.
   Everything `engine/promql/README.md` lists as not implemented returns `unsupported`
-  (422) or `bad_data`.
+  (422) or `bad_data`, from `/api/v1/plan` too, so a monitor with such an expression is refused when it
+  is saved.
 - **Label endpoints, what is left.** Over leaves (since 2026-11-19, above) every part reads
   every series file of under 100,000 series whole (one row group), so `L` parts read the
   files `L` times (from the Cache API after the first); the listing is not cut by `limit` in
@@ -1524,15 +1579,13 @@ answered 200, and an unusable value answered 503.
 - **Statistics for the label endpoints**: `X-Viz-Samples-Loaded` and `-Series-Loaded`
   are 0 for them (they load no samples; the series listed are not reported).
 - **Asked for by the app** (`app/README.md`, "Needed changes in query/"), not done here:
-  parse errors with a `line:column` position and the unexpected token (the engine's parser
-  reports neither); the step cap counts points (`steps + 1 > 11,000`) where Prometheus refuses
-  only `(end − start) / step > 11,000` (`engine/query` `check_range`); `unsupported` messages
-  that are noun phrases, not sentences; a top-level subquery in a range query is 422
+  `unsupported` messages that are noun phrases, not sentences; a top-level subquery in a range query is 422
   `execution` where Prometheus answers 400 `bad_data`; label endpoints with no default window
   (all time, as Prometheus; a default would be a decision); `/api/v1/metadata` is always `{}`
-  (above). Done: a timeout now names its length and whose limit it is (`query timed out after
-  30 s (the tenant’s limit, timeoutMs)`), and answers vary on `Accept-Encoding` as well as
-  `Origin` (the runtime compresses them).
+  (above). Done: a parse error says where it is (`1:8: parse error: unexpected identifier "job" in
+  grouping opts, expected "("`), exactly 11,000 steps are answered, a timeout names its length and
+  whose limit it is (`query timed out after 30 s (the tenant’s limit, timeoutMs)`), and answers vary
+  on `Accept-Encoding` as well as `Origin` (the runtime compresses them).
 - **Metric metadata** (type, unit, help; asked for by the MCP server): `/api/v1/metadata`
   answers `{}` because nothing stores it; the write path drops Remote Write metadata and
   OTLP descriptions. It needs a place to live first ("Needed changes", 9); the endpoint is
@@ -1590,6 +1643,52 @@ section ran on Cloudflare (the Worker itself did, in two staged trials: `deploy/
 files. New: a form body that does not end is refused at the limit and let go (`params.test.ts`), and every route, its errors, a
 preflight and `/healthz` say `no-store` and `nosniff` (`http.test.ts`); three of these tests fail on the source before. Mutants, on a copy:
 `readCapped` comparing only at the end, and the headers left out: both killed. Not run on Cloudflare.
+
+**The review of D138 (`design/reviews/d138-many-series.md`: approve with changes, no blocker, no major), 2026-12-31.** What became of each finding:
+
+| Finding | Became |
+|---|---|
+| BQ-1: a query sent back to the ledger counted its own hold against itself | fixed: the hold is let go before the series files are reserved again; the review's test is in `pruning.test.ts` |
+| BQ-2: a plan refused a range vector by a bound that staleness markers are in | fixed: a warning, "up to N points"; a test with markers in `engine/query/tests/staleness.rs` |
+| BQ-3: every series of a test's segment had the same times | fixed: each has its own; the mutant that drops the times passed over is in `tools/mutants.py` and killed |
+| BQ-4: four texts said more than is so | corrected here, in `DESIGN.md`, on the docs page and in `mcp/`; `validate_query` now passes a plan's warnings on (`may-pass-limit`) |
+| BQ-5: a part's size by the bytes of its label sets, and a bound on them | both built: "What a part holds" above |
+| BQ-6: a test's name | "reserves nothing": what is held for the files is let go, and that is what the test counts |
+| BQ-7: "inside braces" missing from a parse error | back, as Prometheus says it |
+
+Its second look (approve with changes, nothing above minor):
+
+| Finding | Became |
+|---|---|
+| SL-1: with a tail that does not fit the coordinator, a split of eight or more parts was not cut again | the first split is sized by the label sets read of the tail, up to `maxTailReadParts`; past that the refusal names both limits and says to ask again once the tail is flushed |
+| SL-2: ordinary series meet the bound below `maxQuerySeries` | said here, beside the limit and on the docs page |
+| SL-3: four mutants that no test caught | the review's two tests and two more are in `pruning.test.ts`; the mutants are in `tools/mutants.mjs`, all killed |
+| SL-4: the reads of refused runs were in no figure | they are now |
+| `limitsChecked` did not list `max_label_bytes` | it does where the plan compares it |
+
+With `main` (05659f62) merged: `npx vitest run --maxWorkers 2`: **239 of 239** in 25 files; `npx tsc --noEmit` names only the two
+git-ignored fixtures of a benchmark. The twelve mutants of `tools/mutants.mjs` named D138 that came with it and with the review, on a scratch copy: 12 of 12 killed.
+
+*On Cloudflare* (a stage of this branch with D112's, 2026-12-31, 20:10 to 20:18 UTC; one metric with 123,000 series of 23 labels, about 680 bytes a series, one sample each, 15 MiB of files;
+each question put eight times from outside, so the times are with the way there):
+
+| Question | The front held, MiB | A leaf, at most | Parts, leaf calls | Time, s |
+|---|---:|---:|---|---|
+| `count` or `sum by (le)` of all, by name and one more matcher; one step or nine | 63 | 53 | 32, 33 to 35 | 5.5 to 9.9 |
+| `count` of all, by name alone | 2 | 52 | 8, refused, then 32; 40 or 41 | 6.1 to 10.5 |
+| `sum by (job)` of every fifteenth series | 52 | - | in one place | 1.8 to 2.6 |
+| one series | 44 | - | in one place | 1.3 to 2.4 |
+| the plan of the first | - | - | 1 | 1.3 to 2.0 |
+
+A query by name alone over this many series is run twice each time: the ledger knows how many series a file has, not how many bytes their label sets take, so the first split is by series,
+and is refused.
+
+**What a plan says, and queries over many series (D138, 2026-12-31):** `npx vitest run --maxWorkers 2`: **231 of 231** in 25 files, with
+the module rebuilt; `npx tsc --noEmit` names only two git-ignored fixtures of a benchmark. `plan.test.ts` sets each limit at and one under what the query
+needs and compares the plan's refusal with the query's own; `pruning.test.ts` has a query whose label sets pass the carrier's bound
+and is answered in one place and one over more series than one place takes. Mutants 35, 41, 42 (their text followed the code) and 43 (new: no series files read when the carrier was left out),
+on a scratch copy: 4 of 4 killed. The answers of the engine module and of the one before were compared over random files, and its memory measured:
+`../engine/query/README.md`. On Cloudflare: the table above.
 
 **The review of spans and logs end to end, M-1, M-2, m-3, m-4 (2026-11-19, 13:19 to 13:21 UTC,
 load average 2.7 to 6.0):** `npx vitest run --maxWorkers=2`: **163 tests, all passing** in 19
@@ -1902,13 +2001,13 @@ previous run's last mutant); fixed, and the whole set rerun.
 | 19 | R2-M2: a search answer charged after it is written | `r2_m2_tag_names_search_answers…` |
 | 20 | R2-M2: the lines a log query keeps not charged | `r2_m2_tag_names_search_answers…` |
 
-**Registration before writes, seen through a query (D61, D111; 2026-12-24, mutants 118 and 119 of
-`tools/mutants.mjs`, scratch tree, the unmutated suite passing first):** **2 of 2 killed**, on a GitHub runner.
+**Registration before writes, seen through a query (D61, D111; 2026-12-24, the two mutants of
+`tools/mutants.mjs` named D61, scratch tree, the unmutated suite passing first):** **2 of 2 killed**, on a GitHub runner.
 
 | # | Mutant (in `shard/src/shard.ts`) | Killed by |
 |---|---|---|
-| 118 | spec F6(b): the shards take a new stream's first write before it is registered, whatever `SHARD_REGISTRATION` says | `test/fence.test.ts`: "spec F6(b): flushed and logged after the plan, then the shards lose their storage…" and "spec F6 liveness: registered and logged, never flushed…" |
-| 119 | spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one | the same two |
+| 1 | spec F6(b): the shards take a new stream's first write before it is registered, whatever `SHARD_REGISTRATION` says | `test/fence.test.ts`: "spec F6(b): flushed and logged after the plan, then the shards lose their storage…" and "spec F6 liveness: registered and logged, never flushed…" |
+| 2 | spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one | the same two |
 
 *TypeScript*, mutants 111 to 117 of `tools/mutants.mjs` (`node tools/mutants.mjs 111 … 117`, scratch
 tree, 2026-11-26): **7 of 7 killed**, the unmutated suite passing first, the shared tree's files

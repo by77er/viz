@@ -10,9 +10,9 @@
 // - a rollback says which build, or none, the restored viz-gateway serves.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
 
 // Before the deploy modules load: generated/ is this test's own.
@@ -73,25 +73,29 @@ const serveWith = (change) => {
 test('app/serve.json is read as the specification; workers.json names it, and the app as built from app/ and design-system/', () => {
   const found = A.appWorker(PLAN)
   assert.equal(found.worker.name, 'viz-gateway')
-  // dashboard/src: the app's dashboards views import the viz.dashboard/v1 model from it by relative path.
-  assert.deepEqual([found.app.dir, found.app.serve, found.app.needs], ['app', 'app/serve.json', ['design-system', 'dashboard/src']])
-  // Everything the app imports from outside app/ lies in a directory the build exports: an import
-  // of another one builds in the checkout and fails in the export (it did, for dashboard/, on 2026-11-27).
-  const outside = new Set()
-  const scan = (dir) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.name === 'node_modules' || e.name === 'dist') continue
-      const p = join(dir, e.name)
-      if (e.isDirectory()) scan(p)
-      else if (/\.(ts|tsx|css)$/.test(e.name)) for (const m of readFileSync(p, 'utf8').matchAll(/(?:from|import|url\()\s*\(?['"]((?:\.\.\/)+[^'"]+)['"]/g)) {
-        const target = relative(REPO_ROOT, join(dir, m[1])).split(sep).join('/')
-        if (!target.startsWith('app/') && !target.startsWith('..')) outside.add(target)
-      }
+  // dashboard/src: the app's dashboards views import the viz.dashboard/v1 model from it by relative path. contracts/: how the mock reads a request.
+  assert.deepEqual([found.app.dir, found.app.serve, found.app.needs], ['app', 'app/serve.json', ['design-system', 'dashboard/src', 'contracts/dry-run.ts', 'contracts/time.ts']])
+  // Everything that the build compiles (app/tsconfig.json: the pages, their tests, the mock and two files of the local stack) imports from outside
+  // app/ only what the build exports: an import of anything else builds in the checkout and fails in the export (it did for dashboard/ on 2026-11-27,
+  // and for the mock's contracts/ on 2026-12-31, when only app/src was looked at here).
+  const outside = new Map()
+  const scan = (path) => {
+    if (['node_modules', 'dist'].includes(basename(path))) return
+    if (statSync(path).isDirectory()) return readdirSync(path).forEach((e) => scan(join(path, e)))
+    if (!/\.(ts|tsx|css)$/.test(path)) return
+    for (const m of readFileSync(path, 'utf8').matchAll(/(?:from|import|url\()\s*\(?['"](\.\.?\/[^'"]+)['"]/g)) {
+      const target = relative(REPO_ROOT, join(dirname(path), m[1])).split(sep).join('/')
+      if (!target.startsWith('app/') && !target.startsWith('..')) outside.set(target, relative(REPO_ROOT, path))
     }
   }
-  scan(join(REPO_ROOT, 'app', 'src'))
-  for (const target of outside) assert.ok(found.app.needs.some((d) => target.startsWith(`${d}/`)), `app/src imports ${target}, which is in none of ${found.app.needs.join(', ')} (deploy/workers.json app.needs): the release's build would not have it`)
-  assert.ok([...outside].some((t) => t.startsWith('dashboard/src/')) && [...outside].some((t) => t.startsWith('design-system/')), [...outside].join(' '))
+  const compiled = JSON.parse(readFileSync(join(REPO_ROOT, 'app', 'tsconfig.json'), 'utf8')).include
+  assert.ok(compiled.includes('src') && compiled.includes('mock'), compiled.join(' '))
+  for (const p of compiled) scan(join(REPO_ROOT, 'app', p))
+  // What a file that is named on its own imports would have to be named too.
+  for (const d of found.app.needs) if (d.endsWith('.ts')) scan(join(REPO_ROOT, d))
+  const exported = (target) => found.app.needs.some((d) => target.startsWith(`${d}/`) || [target, `${target}.ts`].includes(d))
+  for (const [target, by] of outside) assert.ok(exported(target), `${by} imports ${target}, which is in none of ${found.app.needs.join(', ')} (deploy/workers.json app.needs): the release's build would not have it`)
+  for (const d of found.app.needs) assert.ok([...outside.keys()].some((t) => t.startsWith(`${d}/`) || `${t}.ts` === d), `nothing that the build compiles imports ${d}`)
   assert.deepEqual(SERVE.documents, RAW.documents)
   assert.equal(SERVE.assetsPrefix, RAW.assetsPrefix)
   assert.deepEqual(SERVE.headers, RAW.headers)
@@ -464,7 +468,9 @@ function toyRepo({ git = true } = {}) {
   w('design-system/dist/stale.css', 'generated, ignored')
   w('design-system/.gitignore', 'dist/\nnode_modules/\n')
   w('design-system/reviews/big.png', 'not a source')
-  const plan = { domain: 'vis.example', workers: [{ name: 'viz-gateway', component: 'deploy/gateway', app: { dir: 'app', serve: 'app/serve.json', needs: ['design-system'], not_built_from: ['app/reviews', 'design-system/reviews'], keep_builds: 3 } }] }
+  w('contracts/one.ts', 'export const one = 1\n')
+  w('contracts/other.ts', 'export const other = 2\n')
+  const plan = { domain: 'vis.example', workers: [{ name: 'viz-gateway', component: 'deploy/gateway', app: { dir: 'app', serve: 'app/serve.json', needs: ['design-system', 'contracts/one.ts'], not_built_from: ['app/reviews', 'design-system/reviews'], keep_builds: 3 } }] }
   const g = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } }).trim()
   if (git) {
     g('init', '-q')
@@ -479,9 +485,10 @@ test('sources: tracked and unignored files of app/ and what it needs, never igno
     const t = toyRepo({ git })
     const s = A.listSources(t.root, t.app)
     assert.equal(s.by, git ? 'git' : 'walk')
-    const want = ['app/.gitignore', 'app/build.mjs', 'app/package.json', 'app/prepared/assets/Editor-Fx1LazyC.js', 'app/serve.json', 'app/src/main.ts', 'design-system/.gitignore', 'design-system/tokens.json']
+    const want = ['app/.gitignore', 'app/build.mjs', 'app/package.json', 'app/prepared/assets/Editor-Fx1LazyC.js', 'app/serve.json', 'app/src/main.ts', 'contracts/one.ts', 'design-system/.gitignore', 'design-system/tokens.json']
     for (const f of want) assert.ok(s.files.includes(f), `${git ? 'git' : 'walk'}: ${f}`)
     for (const f of s.files) assert.doesNotMatch(f, /reviews\/|\/dist\/|node_modules/, f)
+    assert.ok(!s.files.includes('contracts/other.ts'), 'a file beside the one that is named')
     // git knows what is ignored; without it only the dependency and output directories are known.
     assert.equal(s.files.includes('app/local.env'), !git)
     const h = A.hashSources(t.root, s.files)
@@ -498,7 +505,7 @@ test('sources: tracked and unignored files of app/ and what it needs, never igno
     t.w('app/reviews/another.png', 'x')
     assert.equal(A.hashSources(t.root, A.listSources(t.root, t.app).files), h)
   }
-  assert.throws(() => A.listSources(scratch('empty'), toyRepo().app), /app\/ is not in this checkout/)
+  assert.throws(() => A.listSources(scratch('empty'), toyRepo().app), /^Error: app is not in this checkout/)
 })
 
 test('sources: a link is never a source, with git or without; git is asked about THIS checkout whatever GIT_ variables are inherited (m-9)', () => {

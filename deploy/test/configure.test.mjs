@@ -235,7 +235,7 @@ test('stage names that would overlap production are refused; names must start vi
 
 test('configure writes every config and a manifest in dependency order', () => {
   const m = configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true })
-  assert.deepEqual(m.order, ['viz-citest-publisher', 'viz-citest-ingest', 'viz-citest-control', 'viz-citest-query', 'viz-citest-ruler', 'viz-citest-mcp', 'viz-citest-gateway'])
+  assert.deepEqual(m.order, ['viz-citest-publisher', 'viz-citest-ingest', 'viz-citest-query', 'viz-citest-control', 'viz-citest-ruler', 'viz-citest-mcp', 'viz-citest-gateway'])
   assert.equal(m.releaseFrom, 'viz-citest-ingest')
   assert.deepEqual(m.resources.r2, ['viz-citest-lake'])
   assert.ok(m.workers.filter((w) => !w.deploy).every((w) => w.reason))
@@ -379,8 +379,8 @@ test('viz-control\'s STREAMS: viz-ingest\'s TenantStreams entrypoint with props 
     const { config, summary } = gen('viz-control', stage)
     assert.deepEqual(config.services.find((s) => s.binding === 'STREAMS'), { binding: 'STREAMS', service: stagedName('viz-ingest', stage), entrypoint: 'TenantStreams', props: { caller: 'viz-control' } })
     assert.deepEqual(summary.entrypoints, [{ binding: 'STREAMS', callee: 'viz-ingest', entrypoint: 'TenantStreams' }])
-    // The one thing viz-control binds of another Worker: this entrypoint, no class.
-    assert.deepEqual(summary.crossScript, [`STREAMS → ${stagedName('viz-ingest', stage)}#TenantStreams`])
+    // The two things viz-control binds of other Workers: this entrypoint and viz-query's API (D139), no class.
+    assert.deepEqual(summary.crossScript, [`STREAMS → ${stagedName('viz-ingest', stage)}#TenantStreams`, `QUERY → ${stagedName('viz-query', stage)}`])
   }
   const contract = readFileSync(join(REPO_ROOT, 'contracts', 'ingest.ts'), 'utf8')
   assert.equal(/TENANT_STREAMS_ENTRYPOINT = '(\w+)'/.exec(contract)[1], 'TenantStreams')

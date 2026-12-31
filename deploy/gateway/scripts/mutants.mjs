@@ -44,6 +44,8 @@ const MUTANTS = [
   ["an exact root does not cover what lies under it (/mcp/x is the app's to take)", 'API_ROOTS.exact.some((p) => path === p || path.startsWith(`${p}/`))', 'API_ROOTS.exact.some((p) => path === p)'],
   ["a prefix root does not cover itself without its slash (/api is the app's to take)", 'API_ROOTS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p)', 'API_ROOTS.prefixes.some((p) => path.startsWith(p))'],
   ['a throwing backend crashes the gateway', 'res = await env[BINDING[backend]].fetch(req)\n  } catch (e) {', 'res = await env[BINDING[backend]].fetch(req)\n  } catch (e) {\n    throw e'],
+  ['a service\'s answer passes without nosniff', "  out.headers.set('X-Content-Type-Options', 'nosniff')\n", ''],
+  ['the gateway\'s own JSON has no nosniff', "'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'x-viz-route': route", "'Cache-Control': 'no-store', 'x-viz-route': route"],
   ['monitors prefix matches /api/v1/monitorsx', 'path.startsWith(`${MONITORS_ROOT}/`)', 'path.startsWith(MONITORS_ROOT)'],
   ['/mcp matched as a prefix (/mcpx, /mcp/x reach the agent surface)', 'if (path === MCP_PATH || path === AGENT_ROOT', 'if (path.startsWith(MCP_PATH) || path === AGENT_ROOT'],
   ['agent prefix matches /api/v1/agents', 'path.startsWith(`${AGENT_ROOT}/`)', 'path.startsWith(AGENT_ROOT)'],

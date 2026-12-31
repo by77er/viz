@@ -57,6 +57,8 @@ const MUTANTS = [
   ['sources: the hash covers file names only, not contents', L, "  for (const p of files) h.update(`${p}\\0${sha256(readFileSync(join(root, p)))}\\n`)", "  for (const p of files) h.update(`${p}\\n`)"],
   ['sources: untracked files are not sources (a new file changes nothing)', L, "['ls-files', '-co', '--exclude-standard', '-z', '--', ...dirs]", "['ls-files', '-c', '-z', '--', ...dirs]"],
   ['sources: ignored, generated files are sources (and are exported into the build)', L, "['ls-files', '-co', '--exclude-standard', '-z', '--', ...dirs]", "['ls-files', '-co', '-z', '--', ...dirs]"],
+  ['sources: a file of contracts/ that the mock imports is not exported', 'workers.json', ', "contracts/dry-run.ts", "contracts/time.ts"]', ', "contracts/dry-run.ts"]'],
+  ['sources: a file that is named on its own is walked as a directory', L, '    if (lstatSync(join(root, d)).isFile()) files.push(d)\n    else walk(root, d, files)\n', '    walk(root, d, files)\n'],
   ['sources: what no build reads is hashed and exported (review images)', L, '  const excluded = (p) => app.notBuiltFrom.some((x) => p === x || p.startsWith(`${x}/`))', '  const excluded = () => false'],
   ['build: the sources are not judged before a build (another commit, changed sources, no git)', 'app.mjs', "  if (gate.length) throw new Error(gate.join('; '))\n", ''],
   ['build: production takes a build made elsewhere (--dist)', 'app.mjs', "    if (!stage) throw new Error('--dist is for a stage only", "    if (false) throw new Error('--dist is for a stage only"],

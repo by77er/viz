@@ -79,8 +79,8 @@ const CASES = [
   ['range: a step of 1.5 ms (2 ms: the fourth decimal rounds)', 'POST', '/api/v1/query_range', { query: 'up{instance="auth-5f8a1-q9xgc"}', start: '1794994200.0004', end: '1794994200.003', step: '0.0015' }, 'read', {}, { values: true }],
   ['range: a step under 1 ms', 'POST', '/api/v1/query_range', { query: 'up', start: T0, end: T0 + 1, step: '0.0004' }],
   ['range: a step of 0.9817 s over 3 h (982 ms: 10,998 points)', 'POST', '/api/v1/query_range', { query: 'up{instance="auth-5f8a1-q9xgc"}', start: T0, end: T1, step: '0.9817' }, 'read', {}, { values: true }],
-  ['range: 10,999 steps (11,000 points)', 'POST', '/api/v1/query_range', { query: '1', start: T0, end: T0 + 10999, step: 1 }, 'read', {}, { values: true }],
-  ['range: 11,000 steps (11,001 points)', 'POST', '/api/v1/query_range', { query: '1', start: T0, end: T0 + 11000, step: 1 }],
+  ['range: 11,000 steps (11,001 points)', 'POST', '/api/v1/query_range', { query: '1', start: T0, end: T0 + 11000, step: 1 }, 'read', {}, { values: true }],
+  ['range: 11,001 steps', 'POST', '/api/v1/query_range', { query: '1', start: T0, end: T0 + 11001, step: 1 }],
   ['range: RFC 3339 with digits past the millisecond', 'POST', '/api/v1/query_range', { query: 'time()', start: '2026-11-18T09:30:00.0009Z', end: '2026-11-18T09:30:01Z', step: '0.5' }, 'read', {}, { values: true }],
   ['range: +Inf', 'POST', '/api/v1/query_range', { query: '1/0', start: T0, end: T0 + 30, step: 15 }, 'read', {}, { values: true }],
   ['range: NaN', 'POST', '/api/v1/query_range', { query: '0/0', start: T0, end: T0 + 30, step: 15 }, 'read', {}, { values: true }],
@@ -89,7 +89,7 @@ const CASES = [
   ['range: parse error', 'POST', '/api/v1/query_range', { query: lib.Q_BAD, start: T0, end: T1, step: 15 }],
   ['range: unknown function', 'POST', '/api/v1/query_range', { query: 'no_such_fn(up)', start: T0, end: T1, step: 15 }],
   ['range: PromQL the backend does not implement', 'POST', '/api/v1/query_range', { query: 'limitk(1, up)', start: T0, end: T0 + 60, step: 15 }],
-  ['range: more than 11,000 points', 'POST', '/api/v1/query_range', { query: 'up', start: T0, end: T0 + 86400, step: 1 }],
+  ['range: 86,400 steps', 'POST', '/api/v1/query_range', { query: 'up', start: T0, end: T0 + 86400, step: 1 }],
   ['range: step 0', 'POST', '/api/v1/query_range', { query: 'up', start: T0, end: T1, step: 0 }],
   ['range: end before start', 'POST', '/api/v1/query_range', { query: 'up', start: T1, end: T0, step: 15 }],
   ['range: no query', 'POST', '/api/v1/query_range', { start: T0, end: T1, step: 15 }],
@@ -134,8 +134,12 @@ const DASHBOARD_CASES = [
   ['dashboards: a limit of 0', `${D}?limit=0`],
   ['dashboards: a limit of 201', `${D}?limit=201`],
   ['dashboards: deleted ones (none)', `${D}?deleted=true`],
+  ['dashboards: deleted, with a value it cannot have', `${D}?deleted=1`],
+  ['dashboards: a parameter that does not exist', `${D}?by=dana`],
+  ['dashboards: a parameter sent twice', `${D}?q=check&q=pod`],
   ['dashboards: a tenant in the query', `${D}?tenant=someone-else`],
   ['dashboard: its spec', `${D}/service_red`],
+  ['dashboard: a parameter that does not exist', `${D}/service_red?limit=5`],
   ['dashboard: twelve panels', `${D}/services_overview`],
   ['dashboard: a fragment used twice', `${D}/checkout_path`],
   ['dashboard: its outline', `${D}/pod_capacity?view=outline`],
@@ -212,7 +216,7 @@ function keyBody(json) {
   const view = (k) => {
     if (!k || typeof k !== 'object') return k
     const { id, prefix, createdAt, createdBy, rotatedAt, previousSecretValidUntil, expiresAt, ...rest } = k
-    return { ...rest, minted: { id: /^k_[A-Za-z0-9]+$/.test(id), prefix: /^viz_[A-Za-z0-9]{16}$/.test(prefix) || 'seeded', createdAt: typeof createdAt, createdBy: shape(createdBy), rotatedAt: rotatedAt === null ? null : typeof rotatedAt, previousSecretValidUntil: previousSecretValidUntil === null ? null : typeof previousSecretValidUntil, expiresAt: expiresAt === null ? null : typeof expiresAt } }
+    return { ...rest, minted: { id: /^k_[A-Za-z0-9]+$/.test(id), prefix: prefix === null ? null : /^viz_[A-Za-z0-9]{16}$/.test(prefix) || 'seeded', createdAt: typeof createdAt, createdBy: shape(createdBy), rotatedAt: rotatedAt === null ? null : typeof rotatedAt, previousSecretValidUntil: previousSecretValidUntil === null ? null : typeof previousSecretValidUntil, expiresAt: expiresAt === null ? null : typeof expiresAt } }
   }
   if (!json || typeof json !== 'object') return json
   const out = { ...json }
@@ -288,6 +292,14 @@ async function keyCases(check, keys, mockKeys, record) {
   await both('create, a name of 81 characters', 'POST', K, { name: 'n'.repeat(81), scopes: ['read'] }, 'admin', { expect: 422 })
   await both('create, a reserved name', 'POST', K, { name: 'service:query/x', scopes: ['read'] }, 'admin', { expect: 422 })
   await both('create, an expiry in the past', 'POST', K, { name: `${name}-x`, scopes: ['read'], expiresAt: '2020-01-01T00:00:00Z' }, 'admin', { expect: 422 })
+  for (const expiresAt of ['2028', '2028-01-05', '2028-01-05T00:00:00', '2028-02-30T00:00:00Z']) await both(`create, an expiry of "${expiresAt}"`, 'POST', K, { name: `${name}-x`, scopes: ['read'], expiresAt }, 'admin', { expect: 422 })
+  for (const dryRun of ['true', 1, null]) await both(`create, "dryRun": ${JSON.stringify(dryRun)}`, 'POST', K, { name: `${name}-x`, scopes: ['read'], dryRun }, 'admin', { expect: 422 })
+  await both('create, ?dryrun=true', 'POST', `${K}?dryrun=true`, { name: `${name}-x`, scopes: ['read'] }, 'admin', { expect: 422 })
+  await both('create, a parameter that does not exist', 'POST', `${K}?name=x`, { name: `${name}-x`, scopes: ['read'] }, 'admin', { expect: 400 })
+  await both('create, a dry run', 'POST', K, { name: `${name}-x`, scopes: ['read'], dryRun: true }, 'admin', { expect: 201 })
+  await both('rotate, a dry run', 'POST', (i) => `${K}/${i.made}/rotate?dryRun=true`, {}, 'admin', { expect: 200 })
+  await both('disable, a dry run', 'POST', (i) => `${K}/${i.made}/disable?dryRun=true`, {}, 'admin', { expect: 200 })
+  await both('delete, a dry run', 'DELETE', (i) => `${K}/${i.made}?dryRun=true`, { confirmName: name }, 'admin', { expect: 200 })
   await both('create, a kind that does not exist', 'POST', K, { name: `${name}-x`, scopes: ['read'], kind: 'robot' }, 'admin', { expect: 422 })
   await both('create, an unknown field', 'POST', K, { name: `${name}-x`, scopes: ['read'], colour: 'blue' }, 'admin', { expect: 422 })
   await both('create, a tenant in the body', 'POST', K, { name: `${name}-x`, scopes: ['read'], tenant: 'someone-else' }, 'admin', { expect: 400 })

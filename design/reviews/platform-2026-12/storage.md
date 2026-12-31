@@ -90,6 +90,7 @@ little chance that anybody is told.
 - **Cause:** `docs/lib/generate.mjs:100-106`, `control/src/ops-settings.ts:128-161`, `control/src/openapi.ts:357`.
 - **Fix:** take both fields out of the documentation and refuse them until rollups exist (small; a stored value that has
   them must stay readable).
+- **Repaired** (D139): both are out of the documentation and refused; what a tenant has stored may be sent back as it is.
 
 ### STO-F3, major: a user cannot reach their own Iceberg tables, and nothing says so
 
@@ -151,6 +152,7 @@ little chance that anybody is told.
 - **Expected:** `effective` "is what applies" (`control/src/ops-settings.ts:109`).
 - **Cause:** it is the stored value or `DEFAULTS`, never filled in from `KEPT_WHEN_ABSENT` (`ops-settings.ts:95`, `:139`).
 - **Fix:** fill it in (small).
+- **Repaired** (D139): with CTL-F9.
 
 ### STO-F8, minor: a rewritten sample can appear twice in the published tables until its files are merged
 

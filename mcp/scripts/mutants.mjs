@@ -267,6 +267,14 @@ const MUTANTS = [
     name: 'An answer that is cut off ends in the middle of an event',
     changes: [['src/mcp.ts', "return whole < 0 ? '' : text.slice(0, whole + 2)", 'return text']],
   },
+  {
+    name: 'D139: the 401 of the JSON API is not problem details',
+    changes: [['src/index.ts', `mcp ? 'application/json; charset=utf-8' : 'application/problem+json'`, `'application/json; charset=utf-8'`]],
+  },
+  {
+    name: 'D139: a refused body of the JSON API is answered as a result, not as problem details',
+    changes: [['src/rest.ts', `      return refused(r.structured, r.text)\n    }\n    throw e`, `      return json(e.opts.status ?? 400, { ...r.structured, text: r.text })\n    }\n    throw e`]],
+  },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
 

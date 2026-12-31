@@ -402,7 +402,7 @@ and time.
 |---|---|---|---|
 | `metric_series` | series per day | `metric_name, series_id` | promoted label columns + full label map |
 | `metric_samples` | sample | `metric_name, series_id, ts` | `series_id` is a plain 64-bit hash of all labels (`contracts/BATCH.md`). Putting hashes of `namespace` and `job` in its top 24 bits was measured on 200,000 series: a `{namespace=…}` query reads 1.3–2.6× fewer bytes by row group (6–17× only with page-level pruning, which the engine does in memory but does not fetch, D41), a full-metric scan is no better, and 40 bits are left to tell series apart, which is not enough (D19). Locality is to come from the sort key instead: a promoted-label column before `series_id` |
-| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control stores `metric_5m_days` and `metric_1h_days` and nothing reads them (S20, D89) |
+| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control refuses to set days for it (D139) |
 | `spans` | span | `service_name` (nulls first), `span_name`, `start_unix_nano` | hour partitions (keys `…/day=D/hour=HH/`); promoted attributes + typed residual maps; bloom filter on `trace_id` (`contracts/TRACES.md`; written by flush through `engine/wasm`, listed by the ledger: stage 2) |
 | `trace_index` | trace per flush unit (a fragment), files per day | `trace_id` | root, start, end, counts, and the **hour partitions** that hold its spans (logical references survive compaction); fragments merge at read and compaction |
 | `logs` | record | `service_name, stream_id, ts, line, metadata` | day partitions; `stream_id` hashes the stream labels as `series_id` does; labels as canonical JSON per row (dictionary-encoded), structured metadata, OTLP severity and trace ids; OTLP stream labels from a fixed list of resource attributes (D58); an advisory per-file token filter written at compaction, inside the Parquet object between the last row group and the footer (`contracts/LOGS.md` §6, D65; built, not yet read by query) |
@@ -479,8 +479,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   and nudge (§5.3) of every tenant in its batch: a merge is what can end an invocation at its CPU limit,
   and then nothing after it runs (D113). The compaction Workflow is built but not
   started.
-- **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
-  fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
+- **Rollups** (not built: no rollup table is written or read; control refuses
+  days for the tiers, D139) are to be written when an hour closes, so the trailing day already has them. An hour
   closes when the accept window has passed *and* every stream's watermark is past the end
   of the hour, so no row for it is still in a tail. Nothing later can change it.
 - **Retention** is per tenant, per signal and per tier (raw, 5-minute, 1-hour). Expiry
@@ -507,8 +507,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   copy expires nothing with it and is retried; after five deliveries (about six minutes after the
   change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
   storage and sent apart from its KV outbox, so a queue outage holds back no other
-  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
-  `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
+  publication (review of D89). The tiers are not built: only the raw tables exist, and control
+  refuses to set `metric_5m_days` and `metric_1h_days` (D139). On Cloudflare (S20, 2026-12-05) this path ran
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
   leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
@@ -613,7 +613,9 @@ with label-based access rules. A caller cannot omit it.
   sums rounded once; `avg` as sum and count; `topk` per part then merged), so a split answer
   is byte-identical to one place. Partials travel in the engine's own binary form, not Arrow
   IPC. `L` covers both the samples (scan bound) and the series (estimated from the series
-  files) at three quarters of one isolate's limits. Queries that do not decompose run in one
+  files) at three quarters of one isolate's limits, and, where the series' matchers were resolved, their
+  label sets at half of what a leaf may hold of them (8 MiB, D138; a part that turns out to have more has the
+  query cut into more parts, and past the most parts it is refused). Queries that do not decompose run in one
   place. Approximate quantiles are not built.
 - A tail read is a filtered scan over a shard's unsealed and unflushed segments. Segments
   are bounded by seal size, so the shard needs no query engine and no second index. The
@@ -799,8 +801,9 @@ another signal refuses the query, never misread).
 Bytes to scan and shards touched are known after planning. They are returned with every
 result, limited per tenant, and exposed to agents through `validate_query`. As built, the
 query Worker returns them as `X-Viz-*` headers on every answer, and `/api/v1/plan` returns
-what a query would read (files, bytes, scan bound, series estimate, split and leaves, the
-refusal it would get) from one ledger read, touching no shard, leaf or R2 object.
+what a query would read (files, bytes, scan bound, its series, split and leaves), the refusal it
+would get and the limits it may pass, from one ledger read and the series files of its range,
+which it fetches through leaves as a query does; no sample is read and no shard is asked.
 
 ## 7. Monitors
 

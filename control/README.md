@@ -18,6 +18,7 @@ data path never calls it.
 | `src/kept.ts` | What is kept of dashboards and proposals, and what gives way when a cap is reached (D114 (e)) |
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
+| `src/querycheck.ts` | Puts the PromQL that a write brings to viz-query (`QUERY`, `/api/v1/plan`) and adds what cannot be read to `lint`; without an answer it counts what was not checked (D139) |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
 | `src/streams.ts` | Has viz-ingest register a tenant's streams before its senders write: for a new tenant and for a changed pool map (D111) |
 | `src/ops-audit.ts` | The audit log's two read routes |
@@ -272,7 +273,7 @@ instead), recorded as `kv.refused` in the audit log, and the response says `"kv"
 **Usage.** `Tenant.recordUsage(tenant, [{ keyId, at, samples }, …])` is the interface, to be
 called with batches (one call per flush interval, not per request). It keeps hourly
 buckets, so "samples in the last 24 h" is to the hour. Until something calls it,
-`lastUsedAt` and `samples24h` are `null` for every key. Nothing calls it today.
+`lastUsedAt` and `samples24h` are `null` for every key, and so is `usage` in the list. Nothing calls it today.
 
 ### Dashboards (screens 1 and 7)
 
@@ -290,10 +291,20 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
 | `GET …/revisions`, `GET …/revisions/{n}` | Who, when, message, kind, diff summary, proposal and proposer if any |
 | `PUT …/owner` | The owner column of screen 1 is control-plane metadata, not part of the spec |
 
-- **Dry run.** Every write takes `dryRun: true` (or `?dryRun=true`). The same code runs
+- **Dry run** (D139). Every write takes `dryRun: true` in the body or `?dryRun=true` in the query, by the rule
+  all of viz's APIs share (`contracts/dry-run.ts`, read once for every route in `askedOf`, `src/tenant.ts`): any
+  other value or spelling, or `true` in one place and `false` in the other, is a 422 and changes nothing. The same code runs
   inside the same transaction, which is then rolled back, so the report (validation, lint,
-  diff summary, new revision id and number) is what the real call does. A dry-run key
-  creation returns `secret: null`.
+  diff summary, new revision id and number) is what the real call does. The answer begins with `dryRun: true`. It
+  has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`. A dashboard has the `revision` and `number`
+  that the change would give it. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
+- **Queries** (D139). After the object has answered a write of a dashboard or a proposal, a dry run too, the Worker puts each new or changed PromQL query to viz-query with the
+  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen). It asks for a plan at the beginning of 1970: whether an expression can be read is the same
+  then, and viz-query finds no files to read. Measured on Cloudflare (`spikes/s35-notify-stage/README.md`), over a metric of 123,000 series: a dashboard of ten queries is answered in 0.6 to 1.0 s and one of thirty in 1.4 to 1.9 s, each query checked; planned for now it was 3.4 to 5.5 s and 4.3 to 5.9 s, most of them not checked. One that cannot be read is a
+  warning in `lint`; `queriesNotChecked` counts those it could not ask about. Nothing is refused. Neither checked nor counted: LogQL and TraceQL, a query that the defaults of its variables do not fill in (`lint` has `bare-variable`), and
+  the uses of a fragment after its first. A query that names its own time (`@`) is planned for that time, and may have files read.
+- **Search** compares names, ids, intents, owners and tags in NFC and without regard to case, in every script (`list`,
+  `src/ops-dashboards.ts`), and `tag` with a whole tag.
 - **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`), and what is kept (`src/kept.ts`, D114 (e)):
   - *Refused*: a spec over 256 KiB (413); more than 2,000 dashboards in use, 200 keys, or open proposals past 50 a
     dashboard, 100 or 4 MiB a proposer, 1,000 or 16 MiB a tenant (409 `too-many-proposals`, with `per` saying which). Whoever is
@@ -384,23 +395,29 @@ a person for review instead of describing it in text.
 `{ value, version?, confirmShorter?, dryRun? }`. Each section has a version, counted from 1;
 `version` in the request makes the write conditional (409 `stale-version`).
 
+**What a section says (D139).** `value` is what was set, null when nothing was. `effective` is what applies: the value, the
+default of each field it leaves out, and, for `limits`, the ingest rates as the ceilings cap them. A field that is stored and that nothing
+applies is not in `effective`, and `notApplied` names it (`NOT_APPLIED`, `src/ops-settings.ts`). `{}` is a value: every field at its default.
+A PUT may send back the whole document as it was read with `value` changed; a field beside `value` that differs from
+what it is now is a 422. `webhookSecretSetAt`, inside `value`, and always viz's to set, does not refuse the rest: the answer's `ignored` names it.
+
 | Section | Value | Published to KV |
 |---|---|---|
 | `general` | `{ agentsMayApply, proposalTtlDays }` | no |
-| `retention` | `{ metric_samples_days, metric_5m_days?, metric_1h_days?, log_days?, trace_days? }`, 1 to 3650 days, coarser tiers not shorter than finer ones. The value replaces the stored one, so a field left out returns to its default. Any change that shortens what is kept needs `confirmShorter: true`, a field left out included (below) | `retention:<tenant>`, the value as is |
+| `retention` | `{ metric_samples_days?, log_days?, trace_days? }`, 1 to 3650 days, 30 when left out. `metric_5m_days` and `metric_1h_days` are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and goes when it is left out. The value replaces the stored one, so a field left out returns to its default. Any change that shortens what is kept needs `confirmShorter: true`, a field left out included (below) | `retention:<tenant>`, the value, always with `metric_samples_days` |
 | `limits` | `{ active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes }`, any subset (the last six since D85: "Trace and log limits" below). `LIMIT_CEILINGS` (JSON, operator) caps them, and fills a left-out ingest rate | `limits:<tenant>`, the value as is |
 | `pool` | `{ pool, slots, spread }`. The pool must be the tenant's dedicated pool, `dedicatedPool(tenant)`: `tenant/<id>` with `_` written `-`, or the shared pool of `DEFAULT_POOL`, and one edge accepts (`validBasePool`: `POOL_NAME`, and no `/traces` or `/logs` suffix; D66, below) | `pool:<tenant>` → `{ pool, slots, spread, epoch }` |
 | `notifications` | `{ email[], webhookUrl, webhookFormat, sendResolved, webhookSecret }`. `webhookUrl` is held to `contracts/webhook.ts` when it is saved (https, a public host name, no user name or password; D112); one stored before that goes on as it is until the section is next saved. `webhookFormat` is `alertmanager` (default) or `json` (`viz.notification/v1`); `webhookSecret` (16–512 characters) is **write-only**: kept in `tenant_meta`, never in the value, so no read, list or audit entry holds it; the value shows `webhookSecretSetAt` instead. Left out, the secret is kept while `webhookUrl` is unchanged and dropped when it changes; `null` removes it. The ruler's notifier sends to this webhook as its receiver `viz:default` (below). `email` is stored, not acted on | no: read over the binding (`notificationTarget`), so the secret is not in KV |
 
 **Retention.** A PUT replaces the stored value, as in every section, so a field it leaves out
 returns to its reader's default: 30 days for `trace_days` and `log_days` (the janitor's
-`DEFAULT_SIGNAL_DAYS`), and nothing known for a rollup tier, which has no reader yet. Whether a PUT
+`DEFAULT_SIGNAL_DAYS`) and for `metric_samples_days`. Whether a PUT
 shortens retention is judged on what is kept before and after, field by field, with those
-defaults (`KEPT_WHEN_ABSENT` in `src/ops-settings.ts`; D63, revised after review B-1 of
+defaults (`DEFAULTS.retention` in `src/ops-settings.ts`; D63, revised after review B-1 of
 `design/reviews/signals-end-to-end.md`). So `{"metric_samples_days": 60}` over `{30, trace_days:
 365, log_days: 400}` is refused with 422 `confirmation-required`, `shortened` and `leftOut` both
 `["log_days", "trace_days"]`, and a `fix` that says to send them too. A signal set for the first
-time below 30 days is a shortening as well, and so is a rollup tier that was set and is left out.
+time below 30 days is a shortening as well.
 Until this change only the fields the new value named were compared: that PUT was accepted, and
 the janitor then kept traces and logs 30 days.
 
@@ -491,10 +508,9 @@ ingest ceiling at least 1,024 (the floor rates have). Anything else makes a PUT 
 `limit-ceilings-unusable` naming the variable; before, a parse error here read as "no ceilings" while
 edge refused every tenant's writes. Configure refuses a release with such a value.
 
-*What applies (re-check m-10).* A GET of `limits` (and the answer to a PUT) shows `value`, as
-stored, and `effective`: each ingest rate capped by its ceiling, or the ceiling where the value sets
-none, as edge enforces them. When the ceilings cannot be read, `effective` is the stored value and
-`limitCeilingsError` says why.
+*What applies (re-check m-10).* In `effective`, each ingest rate is capped by its ceiling, or is the ceiling where the value sets
+none, as edge enforces them. When the ceilings cannot be read, `effective` has the stored rates and
+`limitCeilingsError` says why. A stored limit above a ceiling that was set later may be sent back unchanged; any other value above it is refused.
 
 *The lowest ingest rate is 1,024 bytes a second (review m-4; `MIN_INGEST_RATE` in
 `contracts/limits.mjs`).* A few bytes a second, a typo for kilobytes, would hold a tenant to one small
@@ -1063,7 +1079,8 @@ without them, as such a deployment does.
 ### Audit log
 
 `GET /audit` (filters: `action`, `targetType`, `targetId`, `subject`, `kind`, `since`,
-`until`) and `GET /audit/{id}`. Each entry: who (subject, kind, name), when, action, target,
+`until`) and `GET /audit/{id}`. `targetId` with the id of a dashboard also finds the entries of the
+proposals for it (by `dashboard` in what the entry says; the entries of a proposal declined or expired before D139 do not have it). Each entry: who (subject, kind, name), when, action, target,
 before and after. It is written only inside the transaction of the mutation it describes;
 the mutation wrapper throws unless the handler wrote exactly one row. No route writes to
 it, no code updates or deletes it, and two SQLite triggers abort any `UPDATE` or `DELETE`
@@ -1073,6 +1090,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ### HTTP
 
 - JSON under `/api/v1/control/…`; `GET /api/v1/control/openapi.json` needs no credential.
+- `HEAD` is answered wherever `GET` is, without the body. `OPTIONS` names the methods of the path in `Allow`.
+- A query parameter that the route does not take (`query` in `src/routes.ts`) is a 400 `unknown-parameter`; a value outside a parameter's list, or a name sent twice, a 400
+  `bad-parameter`. Only `var.<name>` has several values so (`mayRepeat`), and `dryRun` may be repeated with the same value. Times are RFC 3339 with a zone (`timeOf`, `contracts/time.ts`): 422 in a body, 400 `bad-time` in a query (D139).
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
   (the gateway never forwards `/healthz`, so it is not public). It answers with the Worker's release
@@ -1081,7 +1101,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   `MAINT_QUEUE` it is 200 and names it as absent. It
   calls no Tenant object and no KV: without a credential there is no tenant to ask, and a
   probe object would be storage of its own to migrate on every release.
-- Errors are problem details (`application/problem+json`) with `code` and `fix`.
+- Errors are problem details (`application/problem+json`) with `code` and `fix`. What a refusal adds never replaces one of the six fields that every error has.
+- `"kv": "pending"` comes with a `note` that says what it means for the next requests.
 - Lists return `items` and `next`, an opaque cursor.
 - `ETag` on dashboard reads and writes; `If-Match: "<revision>"` instead of `baseRevision`.
 - CORS: `CORS_ALLOW_ORIGINS`, a comma-separated allow-list; other origins get no CORS headers.
@@ -1185,8 +1206,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **A caller of `recordUsage`.** The shard does not know which key a batch came from.
 - **A reader** of every `limits` and `retention` field except
   `active_series`, `metric_samples_days`, `trace_days` and `log_days` (the janitor reads the last
-  three). `metric_5m_days` and `metric_1h_days` are validated and stored, and nothing reads them: no
-  rollup tier is built (S20 checked on a stage; DESIGN §5.1).
+  three). The limits among them are shown under `notApplied`. No rollup tier is built (S20 checked on a stage; DESIGN §5.1), so its days are refused.
 - **A partial update of a settings section.** PUT replaces the section's value; a client sends
   every field it wants kept (a retention field left out is a shortening, confirmed or refused).
 - **Replacing a stored pool map that edge refuses** (one published by an earlier control: an id
@@ -1198,7 +1218,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Idempotency keys.** A retry after a lost response is refused (name taken, dashboard
   exists, stale revision) rather than recognised as the same request. The exceptions are
   proposals that create a dashboard (the same caller and spec get the open proposal back)
-  and applying any proposal twice (409 `proposal-closed` says `applied` and `appliedNumber`).
+  and applying any proposal twice (409 `proposal-closed` has `proposalStatus: "applied"` and `appliedNumber`).
 - **Editing a key's name or scopes**; create a new key instead.
 - **Email notifications** are stored only (the webhook is used by the ruler's notifier, above).
   **Rule definitions**, which DESIGN §3.1 lists under `Tenant`, are not here.
@@ -1241,6 +1261,85 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   limits on the OAuth endpoints: D70, above.)
 
 ## Verification
+
+2026-12-31, what a request asks for is done or refused, and an answer says what applies (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite,
+556 of 556 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
+`test/helpers.ts` holds every answer that a test gets, and every request that was accepted, against `openapi.json`. On its first run that found a field, a status (500) and a type that the document did not have. One test is let off: it puts a dashboard
+without an intent into storage. viz-query itself behind `QUERY`: on the local stack (`app/README.md`) and on a stage (`spikes/s35-notify-stage/README.md`), where the suites `control`, `docs`, `storage`, `mcp` and `security` ran against this change. Mutants on a copy whose unmutated files passed first: 68 of 68 killed. The one about the id of an edited
+proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 395 of 395.
+Six of the 68, and three of the tests, came with the independent review (`design/reviews/d139-control-api.md`), which found three properties that no test held. Once a thousand revisions went, `makeRoom` looks at no further dashboard: leaving that
+stop out of the loop changes no answer, only what is read, and no test holds it.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D139 dry run: the query is not read | requests (19) |
+| D139 dry run: one asked for in a way that is refused is carried out | requests (19) |
+| D139 dry run: a body that is not an object counts as none | requests (19) |
+| D139 dry run: another value than true or false is ignored | requests (19) |
+| D139 dry run: another spelling of the name is ignored | requests (19) |
+| D139 dry run: true in one place and false in the other makes the change | requests (19) |
+| D139 query: a parameter the route does not take is ignored | requests (1) |
+| D139 query: a value outside the list of a parameter is ignored | requests (1) |
+| D139 times: any that JavaScript can read | requests (2) |
+| D139 times: a day its month does not have is one of the next month | requests (2) |
+| D139 times: the audit log reads since and until in its own way | requests (1) |
+| D139 settings: what viz sets beside the value is an unknown field | settings (4) |
+| D139 settings: a change to what viz sets beside the value is not noticed | settings (1) |
+| D139 settings: a document of another section is not noticed before its version | settings (1) |
+| D139 settings: a section nobody has set cannot be saved as it reads | settings (1) |
+| D139 settings: null is taken where there is a value | settings (1) |
+| D139 settings: what viz does not say now may be sent as anything | settings (1) |
+| D139 settings: a pool map cannot be sent with its epoch | settings (1) |
+| D139 settings: another epoch than the current one is not noticed | settings (1) |
+| D139 settings: another webhookSecretSetAt is dropped without a word | settings (1) |
+| D139 settings: webhookSecretSetAt is taken from what is sent | settings (1) |
+| D139 settings: a section with a value of its own says nothing of the defaults | settings, siglimits (5) |
+| D139 settings: a limit that nothing applies is shown as one that applies | settings (2) |
+| D139 settings: nobody is told that a stored field does nothing | settings (2) |
+| D139 settings: retention of rollups is taken | settings (1) |
+| D139 settings: retention of rollups is refused where it is stored, too | settings (1) |
+| D139 settings: a stored limit is refused when it is sent back under a lower ceiling | settings (1) |
+| D139 settings: a limit above the ceiling is taken from whoever has another one stored | settings (2) |
+| D139 settings: the janitor's record has no days for metrics when they are left out | settings (3) |
+| D139 usage: the list says where last use comes from while nothing reports it | keys (1) |
+| D139 openapi: a write answers a field that the document does not have | keys (6) |
+| D139 openapi: a limit has another range than the document says | openapi (1) |
+| D139 kept: one change takes away as many revisions as are too many | kept (1) |
+| D139 outbox: a transaction that is rolled back forgets what others queued | outbox (1) |
+| D139 queries: a query that cannot be read is not said | querycheck (2) |
+| D139 queries: a service that is away reads as if all were fine | querycheck (2) |
+| D139 queries: a dry run does not ask | querycheck (1) |
+| D139 queries: a change asks about the whole dashboard | querycheck (1) |
+| D139 queries: a service that hangs is waited for | querycheck (1) |
+| D139 queries: they are planned for now (each reads the files that describe its series) | querycheck (3) |
+| D139 audit: the entries of a dashboard leave out the proposals for it | proposals (1) |
+| D139 audit: a declined proposal does not say which dashboard it was for | proposals (1) |
+| D139 answers: a dry run says so last | requests (19) |
+| D139 answers: a dry run has the ETag of a revision that was not made | dashboards, requests (6) |
+| D139 answers: a dry run of a new key names a key | requests (1) |
+| D139 answers: a dry run of a rotation names the prefix of a secret | requests (1) |
+| D139 answers: a dry run says it shows a secret once | requests (2) |
+| D139 answers: a dry run of a proposal names one | proposals, requests (3) |
+| D139 answers: an edit tried by a dry run loses the id of its proposal | proposals (1) |
+| D139 answers: what an error adds takes the place of its status | requests (1) |
+| D139 answers: the word of a closed proposal is nowhere in its error | creation, proposals (4) |
+| D139 answers: a base that is not known is one the dashboard has changed since | dashboards (1) |
+| D139 answers: who proposes a taken id is told to decline a proposal | creation (1) |
+| D139 answers: a creation is refused without the way to propose it | dashboards (1) |
+| D139 answers: a deletion is refused with a way to propose it, which there is not | dashboards (1) |
+| D139 answers: a key that may propose is told only which scope is missing | dashboards (1) |
+| D139 http: HEAD is a method that no path has | http (1) |
+| D139 http: OPTIONS does not say which methods there are | http (1) |
+| D139 search: only the letters of ASCII are the same in both cases | dashboards (1) |
+| D139 search: an accent that is a character of its own is another text | dashboards (1) |
+| D139 search: a part of a tag is the tag | dashboards (1) |
+| D139 answers: "pending" without what that means | durability (1) |
+| D139 kept: a change is refused when the most that may go at once went in the last dashboard with history | kept (1) |
+| D139 query: of a parameter that is sent twice the first counts | requests (1) |
+| D139 query: a variable cannot have several values | requests (1) |
+| D139 queries: the answer to a proposal does not count what was not checked | querycheck (1) |
+| D139 queries: one that its variables do not fill in is asked about | querycheck (1) |
+| D139 answers: an unchanged answer has no ETag | dashboards (1) |
 
 2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 484 of 484 in 36 files (with `main` at 05659f62), `tsc` clean. New: the test in
 `service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
@@ -2668,6 +2767,7 @@ ratelimit (1).
 
 ## Known risks
 
+- **A JSON body with the field `dryRun` twice** counts as the last of them says (D139): the runtime's parser drops the others, so a difference cannot be seen.
 - **A refusal is an outage for that tenant's control plane**, until the newer release serves
   the object again: safe (nothing written), not available. It happens only after a rollback
   across a forward-only release (`contracts/COMPATIBILITY.md` §6).
@@ -2722,7 +2822,7 @@ ratelimit (1).
   Replacing it is a pool change, refused with 409 (and raising `spread` is refused too, since the
   stored pool is no longer one control accepts); it needs the drain-and-handover protocol (DESIGN
   §4.1) or an operator. None is known to exist: no viz-control has served in production.
-- **Control's copy of the janitor's retention defaults** (`KEPT_WHEN_ABSENT`, 30 days for spans
+- **Control's copy of the janitor's retention defaults** (`DEFAULTS.retention`, 30 days for spans
   and logs) is a second statement of `DEFAULT_SIGNAL_DAYS`. The settings property test fails if
   they disagree in this tree; it cannot see a janitor deployed at another release with another
   default.
@@ -3081,11 +3181,10 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    `edge/src/route.ts`, `janitor/src/janitor.ts`). A
    `contracts/config.ts` with the four shapes would let writer and readers share one type, and,
    for `retention:`, the defaults of absent fields, which control now copies from the janitor
-   (`KEPT_WHEN_ABSENT`, tied by a test; D63). The pool map's validity rule is shared code since
+   (`DEFAULTS.retention`, tied by a test; D63). The pool map's validity rule is shared code since
    review M-5 (`validBasePool` in `shard/src/pool.ts`), not a contract text.
 3. **`limits:<tenant>` has one reader field, `retention:<tenant>` three** (`active_series`;
    `metric_samples_days`, `trace_days`, `log_days`, the last two read by the janitor since D63).
-   The other field names published here (`samples_per_second`, `query_*`, `metric_5m_days`,
-   `metric_1h_days`) are this component's proposal, not an agreed contract.
+   The other field names published here (`samples_per_second`, `query_*`) are this component's proposal, not an agreed contract.
 4. **Key expiry is in edge's record since D114** (`expiresAt`). Before, only the record's KV
    expiration carried it, which cannot be less than 60 s away.

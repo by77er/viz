@@ -115,6 +115,7 @@ describe('routing', () => {
     const res = await handle(new Request(`${BASE}${path}`), { ...(env as unknown as Env), VIZ_APP: undefined })
     expect(res.status).toBe(404)
     expect(res.headers.get('x-viz-route')).toBe('gateway')
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(res.headers.get('Content-Type')).toMatch(/^application\/json/)
     expect(res.headers.get('x-fake-backend')).toBeNull()
     const body = (await res.json()) as { entrypoints: typeof ENTRYPOINTS }
@@ -200,6 +201,7 @@ describe('transparency', () => {
     expect(res.headers.get('WWW-Authenticate')).toBe('Bearer realm="viz"')
     expect(res.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/'])
     expect(res.headers.get('x-viz-route')).toBe('query')
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff') // the gateway's: the fake service does not send it
     if (code !== 204) expect(await res.text()).toBe(`status ${code}`)
   })
 

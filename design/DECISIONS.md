@@ -668,7 +668,7 @@ total orders for `min`/`max`/`topk`), so a split answer is byte-identical to one
 bound (plus tail) over `maxSamples`, and the series the query loads, estimated from the
 series files' row groups before any fetch, over `maxSeries`. A query splits when either is
 above its threshold (`splitAboveSamples`, `splitAboveSeries`), or its files do not fit one
-place. `/api/v1/plan` returns that decision from the ledger alone.
+place. `/api/v1/plan` returns that decision from the ledger and, since D138, the series files of the range.
 
 **Why.** Sized by samples alone, a query over many series with few samples each ran in one
 place, or on too few leaves, and was refused by `max_series`: measured here, `sum by (job)`
@@ -2824,7 +2824,7 @@ the query sends a time range). `INGEST_SIGNALS`
 must stay off in any deployment with a publisher until the publisher reads these tables (it
 stops a tenant at the first change naming one). (Since 2026-11-19 the publisher reads them and
 `removedFiles` is typed `LedgerTable`: D64, which also gives the rule for turning the flag on.)
-Control holds its own copy of the readers' defaults (`KEPT_WHEN_ABSENT` in
+Control holds its own copy of the readers' defaults (`DEFAULTS.retention` in
 `control/src/ops-settings.ts`), not the janitor's constant: importing the janitor's source would
 bring compaction and flush into control's Worker, and `contracts/` has no type for the record yet
 (control README, "Contract issues"). A control test runs random PUT sequences, with days on both
@@ -7541,3 +7541,117 @@ protocol to change to on the same connection (RFC 9110 §15.5.22), which is not 
 
 **Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
 sender turns out to retry a 403 without end.
+
+## D138. A query over many series: its series files are read in pieces, and past 8 MiB of label sets the evaluating place reads them itself
+
+**Decision.** A series file is decoded 1,024 rows at a time, labels only where a series is not decided yet. Resolving a query's matchers
+keeps an id a series, a mark a row group, and the label sets of the selected series (the carrier) only up to 8 MiB; past that the
+carrier is let go, and whoever evaluates reads the series files as before D41. A plan (`/api/v1/plan`) resolves the matchers too, so
+that it can say what `max_series`, `max_step_points` and `max_samples` will answer.
+
+A leaf of a split holds the label sets of its own part, at most 8 MiB of them (their text and 40 bytes a label). A split is cut for 4 MiB
+a part where the matchers were resolved; a part that turns out to have more is refused by its leaf before anything is written, with the
+whole number, and the query is cut again, at most twice. When there are no more parts to have, the query is refused
+(`max_label_bytes`) and the refusal says what loads fewer.
+
+The bound comes before `maxQuerySeries` for ordinary series: 32 parts hold 256 MiB so counted, about 475,000 series with ten ordinary labels (computed;
+565 bytes counted for each). When the tail does not fit the coordinator, at most `maxTailReadParts` (16) parts, over all runs, may read it (D54): the first
+split is then sized by the label sets of what was read of the tail, and a query that needs more than those parts is refused, naming both limits, until the
+tail is flushed. The reads of refused runs are in the answer's figures.
+
+**Why.** What one isolate holds must not grow with the label sets it passes. Measured here: resolving
+123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"), and as much on a stage, whose leaves held 53 at most. The carrier saves one
+place a second parse; a query over more series than fit in it mostly runs over leaves, which read their own parts. A leaf's memory
+follows the bytes of its label sets more closely than their number, for a few long labels as for many short ones (measured here), and a leaf
+shares its isolate with others, so the bound leaves room (`query/README.md`, "What a part holds").
+
+**Alternatives.** (a) A lower `max_query_series`: it bounds what a query loads, not what finding its series holds. (b) No
+carrier at all: every query that is resolved would parse its label sets twice. (c) Resolve in the leaves: one more round of calls
+for every such query. (d) A plan from the ledger alone, as before: it counted every series that shares a row group with the query's own.
+(e) Only the size of the split, no bound: a query that selects by name alone is not resolved, so the size is not known before the leaves
+read. (f) Only the bound: most queries over many series would run twice. (g) Resolve every query first: a round of reads and a parse of
+all its label sets for queries that do not need it. (h) An estimate from the series files' sizes: how far labels compress depends on what is in them.
+(i) More than `maxTailReadParts` readers for such a query: each scans the shards' tails on the object
+that acknowledges writes.
+
+**Would change if.** Queries in one place over 10,000 to 20,000 series with long labels turn out to be common and the second parse to
+matter (then a larger bound), or series files get an index of labels; for the leaves, if `max_label_bytes` refuses queries people need
+(then more leaves, or parts evaluated one after another); or if queries by name alone over so many series are common: each is run twice, 6 to 10 s for
+123,000 series on a stage (then the ledger keeps the bytes of a file's label sets, so that the first split is right).
+
+## D139. The control API does what a request asks for or refuses it, and an answer says what applies
+
+**Decision.** (a) *One way to ask for a dry run* (`contracts/dry-run.ts`), for control and the monitors API: `dryRun`, `true` or `false`,
+in the body or the query of every write. Another value, another spelling of the name, `true` in one place and `false` in the other, or a body that cannot hold the field
+is a 422 and changes nothing. It is read once, for every route, before the operation runs.
+
+(b) *Nothing in a query is ignored.* The route table (`control/src/routes.ts`) names the parameters of each route. Any other is a 400
+(`unknown-parameter`), as is a value outside a parameter's list, or a name that is sent twice and has one value
+(`bad-parameter`). Only a variable (`var.<name>`) has several values so, and `dryRun` keeps the rule of (a): every value must be the same. A time is RFC 3339 with a zone (`contracts/time.ts`, with which the app's mock reads one too).
+
+(c) *The answer to a dry run cannot be taken for the change.* `"dryRun": true` is its first field, the rest is what the change would answer. A key or a proposal that would have been made has
+no id, prefix or secret there, and the answer no `ETag`. A dashboard has the `revision` and the `number` that the change would give it: a revision follows from the content, so the change itself, made from the same
+state, gets the same, and a script can compare the two. The exception is `POST /oauth/approve`: the approval page shows a person its dry run.
+
+(d) *A settings section says what applies.* `effective` is the value with the default of every field left out and without the fields that nothing
+applies; `notApplied` names those. `{}` is a value: every field at its default. The document may be sent back as it was read with `value` changed. What viz sets beside `value`
+must then be as it is now, or be left out. `webhookSecretSetAt`, which is inside `value`, is never taken from the request, and `ignored` in the answer says so when it differs.
+
+(e) *Days for rollups are refused*, since viz makes none. A tenant that stored some may send them back unchanged, and they go when they are left out.
+The record `retention:<tenant>` always has `metric_samples_days`, because the janitor expires nothing by a record without it.
+
+(f) *An extra field of an error never replaces one of the six that every error has.* The state of a closed proposal is `proposalStatus`.
+Whoever may propose and tries to apply is told the request that proposes the same, or that there is none.
+
+(g) *The audit log of a dashboard has its proposals.* `targetId` with its id also finds the entries of the proposals for it, which name it in `after`. No column was
+added: a filter by target already reads the log from its end, since none of the filters has an index.
+
+(h) *Every error of the agent JSON API is problem details*, a tool's refusal too, with the tool's own fields beside the six.
+
+(i) *A PromQL query that a write brings is put to the query service* (`/api/v1/plan`, `control/src/querycheck.ts`), and one that cannot be read is a warning beside those
+of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. It asks for a plan at the
+beginning of 1970, where no tenant has data: a plan for now reads the files that describe the selected series (D138), and what is asked is only whether the expression can be read. What it could not ask, past the thirty, without an answer or
+without the scope `read`, is counted in `queriesNotChecked`, and nothing is refused. Four things are neither checked nor counted: LogQL and TraceQL; a query that the defaults of its variables do not fill in (`lint` has `bare-variable` for it);
+the uses of a fragment after its first, which differ in their arguments only; and what only the data can tell. A query that names its own time (`@`) is planned for that time, so files may be read for it, within the three seconds. viz-control therefore binds viz-query and is deployed after it.
+
+(j) *The OpenAPI document describes everything the control API takes and answers*: the schema of `viz.dashboard/v1` itself, taken from `dashboard/src/schema.ts`, one schema for the
+value of each section, every status, every field. `control/test/helpers.ts` holds every answer of every test against it with the reader that the suites use on a deployment (`e2e/lib/contract.mjs`),
+so a field that is added without a word there fails.
+
+(k) *The list of keys says where last use comes from only when something reports it.* `usage` is null until then, which is so for every tenant today.
+
+**Why.** A script that quotes `true`, or a filter with a typing error, got an answer that looked right: the key was deleted, the whole log was returned.
+Whoever set a limit that nothing reads was told that it applied. A refusal costs one more request; an answer that misleads costs what it was asked to protect.
+
+**Alternatives.** (a) *Take `"true"` and `1` as a dry run*: the next spelling is carried out again. *Take every other value as a dry run*: a change somebody
+wants is then not made, and `"false"` would be one. (b) *Ignore and warn in the answer*: a program does not read warnings. (c) *An outcome of its own* (`would-apply`): every client that reads the outcome would need to know two
+words for each. (d) *Refuse the six limits that nothing applies*: values that tenants have stored could no longer be sent back, and
+a limit set today is meant to apply once a reader exists. For rollups that is different: a person who shortens raw days because hourly ones are kept for a year loses the year. (i) *Parse in control*: a second parser would accept other queries than the one that runs them, and control's Worker would carry the engine. *Refuse a query that cannot be read*: a dashboard could not be saved while the query service is away, and one with a single broken query could not be repaired panel by panel. *Ask with a key of control's own*: a caller without `read` would learn what the engine says of the tenant's data. (d) *Refuse the document when `webhookSecretSetAt` differs*: it
+differs whenever somebody set the secret in between, and nothing is lost by the rest. (f) *Allow dry runs with `dashboards:write` for every change*: the
+answer to a dry run of applying or deleting is what a person with that right would see; scopes stay exact, and the documentation says which changes need `dashboards:apply`.
+
+**Compatibility.** No storage or record version changes. Requests that worked by being ignored are now refused: an unknown parameter, one sent twice, `?dryRun=1`, a date without a time. `status` of `proposal-closed` was a word and is 409.
+
+**Known limit.** A JSON body that has the field `dryRun` twice counts as its last one says: the parser of the runtime keeps no other, so nobody can see that they differ.
+
+**Would change if.** Something applies one of the limits (then its name leaves `NOT_APPLIED`), or rollups are built.
+
+## D140. A name or a value is built up to its limit, and refused with the first reason that is met
+
+**Decision.** Ingest builds a label name, a label value, a metadata name or value, a log line and the JSON of a nested value up to its own limit and at most a
+piece of 1,024 characters more. A point's labels are read up to one more than a series may have, the metadata of a log level up to one more than a record may have,
+a resource's labels up to the size of a batch. What comes after that is not read. No limit changes, and what was stored before is stored
+byte for byte as before, but for the second case below. The contract is `contracts/BATCH.md`, "Decode limits".
+
+Two things follow for a sender. A point or a record that breaks two rules is refused with the one that is met first, which can now be the number of its labels. And a
+resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
+
+**Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
+was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.
+
+**Alternatives.** (a) A lower limit for the whole body: it refuses large ordinary requests and leaves the relation of one value to its limit as it was. (b) A budget of bytes built for each
+request: one number for everything, but which record is refused then depends on what stood before it in the same request. (c) Measure each value first and build it afterwards: two readings of every
+ordinary value to save work on the rare one. (d) Truncate instead of refuse: a sender would not learn that its data changed.
+
+**Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
+pay for the pieces (measured here: no difference beyond the noise).

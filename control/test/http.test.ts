@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BASE, call, createDashboard, env, get, newTenant, post } from './helpers'
 import worker from '../src/index'
+import { ROUTES } from '../src/routes'
 
 const raw = async (init: RequestInit & { path: string }) => worker.fetch!(new Request(BASE + init.path, init) as never, env as never, {} as ExecutionContext)
 
@@ -106,6 +107,34 @@ describe('HTTP surface', () => {
     expect(other.headers.get('Access-Control-Allow-Origin')).toBe('https://b.example')
   })
 
+  it('HEAD is GET without the body wherever there is a GET; OPTIONS says what a path takes; a path that is not there has nothing to say', async () => {
+    const t = await newTenant()
+    await createDashboard(t.admin, 'red')
+    for (const r of ROUTES) {
+      const path = r.path.replace('{dashboard}', 'red').replace('{number}', '1').replace('{section}', 'general').replace('{key}', t.adminId).replace(/\{[a-z]+\}/g, 'x')
+      const methods = ROUTES.filter((o) => o.path === r.path).map((o) => o.method)
+      const asked = await raw({ path, method: 'OPTIONS' })
+      expect(asked.status, path).toBe(204)
+      expect(asked.headers.get('Allow'), path).toBe([...methods, 'OPTIONS'].join(', '))
+
+      const head = await raw({ path, method: 'HEAD', headers: { Authorization: `Bearer ${t.admin}` } })
+      expect(await head.text(), path).toBe('')
+      if (methods.includes('GET')) {
+        const got = await get(t.admin, path)
+        expect(head.status, path).toBe(got.status)
+        for (const h of ['Content-Type', 'ETag', 'Cache-Control']) expect(head.headers.get(h), `${path} ${h}`).toBe(got.headers.get(h))
+      } else {
+        expect(head.status, path).toBe(405)
+        expect(head.headers.get('Allow'), path).toBe(methods.join(', '))
+      }
+    }
+    expect((await raw({ path: '/whoami', method: 'HEAD' })).status).toBe(401)
+    expect((await raw({ path: '/openapi.json', method: 'HEAD' })).status).toBe(200)
+    expect((await raw({ path: '/openapi.json', method: 'OPTIONS' })).headers.get('Allow')).toBe('GET, OPTIONS')
+    expect((await raw({ path: '/nope', method: 'HEAD', headers: { Authorization: `Bearer ${t.admin}` } })).status).toBe(404)
+    expect((await raw({ path: '/nope', method: 'OPTIONS' })).headers.get('Allow')).toBeNull()
+  })
+
   it('GET /healthz answers without a credential, outside the API, as viz-ingest and viz-query do; 503 when a binding is missing', async () => {
     const at = (method: string, e: unknown = env, path = '/healthz') => worker.fetch!(new Request(`https://control.internal${path}`, { method }) as never, e as never, {} as ExecutionContext)
     const ok = await at('GET')
@@ -122,9 +151,9 @@ describe('HTTP surface', () => {
     expect(noTenant.status).toBe(503)
     expect(await noTenant.json()).toMatchObject({ ok: false, missing: ['TENANT'] })
     // Without the maintenance queue a change of retention waits for the next run, and without viz-ingest's entrypoint a new
-    // tenant's streams wait for the first write: named, not a failure.
-    for (const [name, other] of [['MAINT_QUEUE', { STREAMS: {} }], ['STREAMS', {}]] as const) {
-      const without = await at('GET', { ...env, ...other, [name]: undefined })
+    // tenant's streams wait for the first write; without viz-query a dashboard's queries are saved unchecked: named, not a failure.
+    for (const name of ['MAINT_QUEUE', 'STREAMS', 'QUERY']) {
+      const without = await at('GET', { ...env, STREAMS: {}, QUERY: {}, [name]: undefined })
       expect([without.status, await without.json()]).toMatchObject([200, { absent: [name] }])
     }
     expect((await at('GET', { ...env, CONFIG: undefined })).status).toBe(503)

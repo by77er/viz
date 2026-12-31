@@ -170,6 +170,7 @@ The page asks for this so that the key is not on a command line others can see. 
   number, and a new key gets 201, an id and `"shownOnce":true`.
 - **Fix, small.** Title "Keep logs for 14 days (dry run)", and "remove `dryRun` to do it". In the API, an outcome of
   its own (`would-apply`), or `dryRun` as the first member.
+- **Repaired** (D139): the title says "dry run", the text above says how to make the change, and the answer to every dry run of the control plane begins with `"dryRun": true`.
 
 ### DOC-F4 (major): a client generated from `/openapi.json` cannot read a trace
 
@@ -286,6 +287,8 @@ The page asks for this so that the key is not on a command line others can see. 
 least one limit is required", `retention` wants `metric_samples_days`, and `DELETE` is 405. A tenant that once set a
 rate can only raise it. **Reproduce.** DOC-34. **Cause.** `control/src/ops-settings.ts:155,239`. **Fix, small.** Accept
 the empty value: it is what the page promises and what `general` and `notifications` do.
+
+**Repaired** (D139): `{}` is taken for `general`, `retention`, `limits` and `notifications`.
 
 ### DOC-F13 (minor): "a request that names a tenant is refused" holds for two of five APIs
 

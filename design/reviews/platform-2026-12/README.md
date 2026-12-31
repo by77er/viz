@@ -8,7 +8,7 @@ looked at, with plain GETs.
 number, or, where no such test can show it, listed in [open.md](open.md). The change that repairs a finding takes the mark or
 the row away and says "Repaired" under the finding; `npm test` in `e2e/` holds the three to each other. Apart from that the reports below
 describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
-repair is out, with the repair's number (STO-F13, OPS-F19 and F20, CTL-F16 to F23, MCP-F22 to F26, and defects 7 to 9 of the data path's code).
+repair is out, with the repair's number (STO-F13, OPS-F19 and F20, CTL-F16 to F23, MCP-F22 to F26, defects 7 to 9 of the data path's code, and the security review).
 
 ## In short
 
@@ -54,8 +54,9 @@ A row is one thing a user can do, tried on the stage. "Not there": a user would 
 | [Monitors and who is told](monitors.md) | 50 | 23 | 10 | 15 | 2 | 2, 12, 8 |
 | [The web app](app.md) | 89 | 43 | 11 | 19 | 16 | 0, 5, 20 |
 | [Deploying and operating a viz](ops.md) | 40 | 16 | 15 | 5 | 4 | 0, 8, 9 |
+| [Security](security.md) | 45 | 31 | 5 | 8 | 1 | 0, 1, 11 |
 
-The security review is published when the repairs of what it found are in production.
+The security review was published on 2026-12-31, when its repairs were in production.
 
 ## Can it be read?
 

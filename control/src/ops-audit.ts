@@ -1,12 +1,19 @@
+import { timeOf } from '../../contracts/time'
 import { Problem, notFound } from './errors'
+import type { Actor } from './identity'
 import type { Op } from './tenant'
-import { decodeCursor, encodeCursor, iso, pageLimit } from './util'
+import { decodeCursor, encodeCursor, iso, oneOf, pageLimit } from './util'
 
 /**
  * The audit log: who did what, when, and the state before and after. It is written only
  * inside a mutation's transaction (Tenant.audit) and never updated or deleted: no code
  * path does either, and two SQLite triggers abort any statement that tries.
  */
+
+/** What an entry can be about: `target.type`, and what `targetType` may ask for. */
+export const TARGET_TYPES = ['key', 'dashboard', 'proposal', 'setting', 'tenant', 'oauth-grant', 'oauth-client', 'outbox'] as const
+export type TargetType = (typeof TARGET_TYPES)[number]
+const KINDS = ['user', 'agent', 'key', 'system'] as const satisfies readonly Actor['kind'][]
 
 interface AuditRow {
   seq: number
@@ -36,8 +43,8 @@ const view = (r: AuditRow): Record<string, unknown> => ({
 
 function time(raw: string | undefined, field: string): number | null {
   if (raw === undefined) return null
-  const ms = Date.parse(raw)
-  if (!Number.isFinite(ms)) throw new Problem(400, 'bad-time', `"${field}" must be an RFC 3339 time.`, 'Send e.g. 2026-11-18T00:00:00Z.')
+  const ms = timeOf(raw)
+  if (ms === null) throw new Problem(400, 'bad-time', `"${field}" must be an RFC 3339 time with a zone.`, 'Send e.g. 2026-11-18T00:00:00Z. A "+" in a query is a space: write %2B02:00.', { field })
   return ms
 }
 
@@ -47,6 +54,8 @@ const list: Op = (t, c) => {
   const after = decodeCursor(q.cursor?.[0], ['number'])
   const where = ['tenant = ?', 'seq < ?']
   const bind: (string | number)[] = [t.tenant, (after?.[0] as number) ?? Number.MAX_SAFE_INTEGER]
+  oneOf(q.targetType?.[0], 'targetType', TARGET_TYPES)
+  oneOf(q.kind?.[0], 'kind', KINDS)
   const eq = (param: string, column: string): void => {
     const v = q[param]?.[0]
     if (v !== undefined) {
@@ -56,7 +65,13 @@ const list: Op = (t, c) => {
   }
   eq('action', 'action')
   eq('targetType', 'target_type')
-  eq('targetId', 'target_id')
+  // A dashboard's own entries and those of the proposals for it, which name it in what they say: a change that came as a proposal is one
+  // of the dashboard's too. Neither has an index: a filtered page reads the log from its end until it is full.
+  const id = q.targetId?.[0]
+  if (id !== undefined) {
+    where.push("(target_id = ? OR (target_type = 'proposal' AND json_extract(after, '$.dashboard') = ?))")
+    bind.push(id, id)
+  }
   eq('subject', 'subject')
   eq('kind', 'kind')
   const since = time(q.since?.[0], 'since')

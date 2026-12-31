@@ -1,12 +1,13 @@
 import { readCapped } from '../../contracts/body'
 import { HEALTH_PATH, answerHealth } from '../../contracts/health'
-import { deeperThan } from '../../dashboard/src/index.ts'
+import { type Issue, deeperThan } from '../../dashboard/src/index.ts'
 import { Problem, invalid } from './errors'
 import { BINDINGS } from './bindings'
 import { type Identity, type IdentityEnv, identify } from './identity'
 import { OAUTH_PATHS, serveOAuth } from './oauth-http'
 import { deadListStatus } from './deadlist'
 import { LIMITERS, type RateLimitEnv, limiterStatus } from './ratelimit'
+import { checkQueries } from './querycheck'
 import { type OpInput, type OpName, type OpResult, PREFIX, matchRoute } from './routes'
 import type { TenantEnv } from './tenant'
 import spec from '../openapi.json'
@@ -33,6 +34,8 @@ export { clearAuthCache } from '../../edge/src/auth'
 export interface Env extends IdentityEnv, TenantEnv, RateLimitEnv {
   /** Comma-separated origins allowed to call from a browser. */
   CORS_ALLOW_ORIGINS?: string
+  /** viz-query, asked whether the queries of a dashboard can be read. Without it they are answered as not checked. */
+  QUERY?: Fetcher
 }
 
 /** A dashboard's state as screen 1 shows it. It is computed from data, which the control plane never holds. */
@@ -71,14 +74,26 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
   }
 }
 
-function respond(result: OpResult, cors: Record<string, string>): Response {
-  return new Response(JSON.stringify(result.body), { status: result.status, headers: { ...JSON_HEADERS, ...cors, ...(result.headers ?? {}) } })
+function respond(req: Request, result: OpResult, cors: Record<string, string>): Response {
+  return new Response(req.method === 'HEAD' ? null : JSON.stringify(result.body), { status: result.status, headers: { ...JSON_HEADERS, ...cors, ...(result.headers ?? {}) } })
+}
+
+/** HEAD is GET without the body, wherever there is a GET (RFC 9110), so no list of methods names it. */
+const methodOf = (req: Request): string => (req.method === 'HEAD' ? 'GET' : req.method)
+
+/** The methods a path takes, for an answer to OPTIONS; nothing for a path that is not there. */
+function allowOf(pathname: string): Record<string, string> {
+  if (!pathname.startsWith(`${PREFIX}/`)) return {}
+  const path = pathname.slice(PREFIX.length)
+  const match = matchRoute('OPTIONS', path)
+  const allow = path === '/openapi.json' ? ['GET'] : match.kind === 'method' ? match.allow : []
+  return allow.length ? { Allow: [...allow, 'OPTIONS'].join(', ') } : {}
 }
 
 const problemResult = (p: Problem): OpResult => ({ status: p.status, body: p.body(), headers: { ...p.headers, 'Content-Type': 'application/problem+json' } })
 
 async function readBody(req: Request): Promise<unknown> {
-  if (req.method === 'GET' || !req.body) return undefined
+  if (methodOf(req) === 'GET' || !req.body) return undefined
   // Read with a cap: a body without Content-Length is never buffered past it.
   const bytes = await readCapped(req, MAX_BODY_BYTES)
   if (bytes === null) throw new Problem(413, 'body-too-large', `The request body may be at most ${MAX_BODY_BYTES} bytes.`, 'Send a smaller request.')
@@ -127,21 +142,29 @@ function healthLines(env: Env): string[] {
   return [`OAUTH_CLIENT_KEY: ${oauthKey}`, ...LIMITERS.map((n) => `${n}: ${limits[n]}`), `OAUTH_DEAD_LIST: ${deadListStatus(env)}`]
 }
 
+/** Add what the query service said to the warnings of the write, which stand beside its result or, for a proposal, in its review. */
+function addWarnings(body: unknown, issues: Issue[], notChecked: number): void {
+  const b = body as { lint?: Issue[]; review?: { result: { lint: Issue[] } | null } }
+  const at = (b.lint ? b : b.review?.result) as { lint: Issue[]; queriesNotChecked?: number } | null | undefined
+  if (!at) return
+  at.lint.push(...issues)
+  if (notChecked) at.queriesNotChecked = notChecked
+}
+
 export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
   async function handle(req: Request, env: Env): Promise<OpResult> {
     const url = new URL(req.url)
     if (!url.pathname.startsWith(`${PREFIX}/`)) throw new Problem(404, 'not-found', 'No such resource.', `The control API lives under ${PREFIX}/; see ${PREFIX}/openapi.json.`)
     const path = url.pathname.slice(PREFIX.length)
-    if (path === '/openapi.json' && req.method === 'GET') return { status: 200, body: spec }
-    const match = matchRoute(req.method, path)
+    if (path === '/openapi.json' && methodOf(req) === 'GET') return { status: 200, body: spec }
+    const match = matchRoute(methodOf(req), path)
     if (match.kind === 'none') throw new Problem(404, 'not-found', 'No such resource.', `See ${PREFIX}/openapi.json for the routes.`)
     if (match.kind === 'method') throw new Problem(405, 'method-not-allowed', `${req.method} is not supported here.`, `Use one of: ${match.allow.join(', ')}.`, {}, { Allow: match.allow.join(', ') })
 
     const identity: Identity = await identify(req, env)
 
     if (url.searchParams.has('tenant')) throw tenantNotAccepted('query string')
-    const query: Record<string, string[]> = {}
-    for (const [k, v] of url.searchParams) (query[k] ??= []).push(v)
+    const query: Record<string, string[]> = Object.fromEntries([...new Set(url.searchParams.keys())].map((k) => [k, url.searchParams.getAll(k)]))
     const body = await readBody(req)
     if (typeof body === 'object' && body !== null && !Array.isArray(body) && 'tenant' in body) throw tenantNotAccepted('body')
     const input: OpInput = { params: match.params, query, body, ifMatch: ifMatch(req) }
@@ -150,7 +173,11 @@ export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
     const tenant = env.TENANT.get(env.TENANT.idFromName(identity.tenant))
     // (The RPC stub's mapped type cannot express `unknown` bodies, hence the plain signature.)
     const rpc = tenant as unknown as { invoke(id: Identity, op: OpName, input: OpInput): Promise<OpResult> }
-    const result = await rpc.invoke(identity, match.route.op as OpName, input)
+    const { queries, ...result } = await rpc.invoke(identity, match.route.op as OpName, input)
+    if (queries?.length) {
+      const { issues, notChecked } = await checkQueries(env.QUERY, req.headers.get('Authorization'), queries)
+      addWarnings(result.body, issues, notChecked)
+    }
 
     if (match.route.op === 'dashboards.list' && result.status === 200 && hooks.dashboardStates) {
       const page = result.body as { items: { id: string; state: DashboardState | null }[] }
@@ -166,14 +193,14 @@ export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
       if (pathname === HEALTH_PATH) return answerHealth(req, env, BINDINGS, () => healthLines(env))
       if (OAUTH_PATHS.has(pathname)) return serveOAuth(req, env, ctx)
       const cors = corsHeaders(req, env)
-      if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+      if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...allowOf(pathname), ...cors } })
       try {
-        return respond(await handle(req, env), cors)
+        return respond(req, await handle(req, env), cors)
       } catch (e) {
-        if (e instanceof Problem) return respond(problemResult(e), cors)
+        if (e instanceof Problem) return respond(req, problemResult(e), cors)
         // Never echo an internal error: it could carry another request's data.
         console.error('control: unhandled error', e instanceof Error ? e.message : String(e))
-        return respond(problemResult(new Problem(500, 'internal', 'Something went wrong on our side. Nothing was changed.', 'Retry. If it keeps failing, report the time of the request.')), cors)
+        return respond(req, problemResult(new Problem(500, 'internal', 'Something went wrong on our side. Nothing was changed.', 'Retry. If it keeps failing, report the time of the request.')), cors)
       }
     },
   }
