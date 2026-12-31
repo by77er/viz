@@ -87,7 +87,7 @@ password of Basic auth.
 | `/api/v1/status/tsdb` | GET | Prometheus' cardinality statistics, over a window of the tenant's data (default the last day; `start`, `end` or `range`, viz extensions), `limit` items per list (default 10, at most 10,000). "Cardinality report" below |
 | `/api/v1/plan` | GET, POST | what a query would read and how it would run, without running it: the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, and the `refusal` the limits would give before fetching (or null). One ledger read; no shard, leaf or R2 object is touched, so the tail is not in it. Asked for by the MCP server's `validate_query` |
 | `/api/v1/status/cardinality` | GET | viz's report: `range` (default `1d`) before `end` (default now), `lookback` (default the range), `limit`: top metrics with the labels behind their cardinality, top label names and pairs, series created in the range |
-| `/healthz` | GET, HEAD | no key: the Worker's release and the bindings it found and lacks (`contracts/health.ts`), 503 when one it needs is missing. The gateway asks it and does not forward it |
+| `/healthz` | GET, HEAD | no key |
 
 - **Parameters as Prometheus parses them.** Times are Unix seconds (`1795003200`,
   `1795003200.123`, `1.7950032e9`) or RFC 3339 with fraction and offset. `step` and
@@ -1404,7 +1404,9 @@ Deleting the first file again (mutant T1 below) reproduces the CI failure every 
 elsewhere", R2 item 2): `fence.test.ts` "registration before writes (D61)": spec F6(b) (shards in
 mode `logged`; flushed and logged after the plan, then the shards lose their storage: the exact
 answer, `Plan-Attempts` 2) and the F6 liveness trace (never flushed, storage lost: 200 without the
-rows in two attempts, then one), both against the real coordinator.
+rows in two attempts, then one), both against the real coordinator. Since D111 the whole suite runs its
+shards in mode `logged` by the Worker's variable, as production does (`test/wrangler.jsonc`), with each
+tenant's streams registered through viz-ingest's `TenantStreams` before it writes (`test/world.ts`).
 
 **Mutants (on a scratch tree, `node tools/mutants.mjs 74 75 76 77 78 79 80`)**: 7 of 7 killed,
 after two findings ("Mutation check", rows 74 to 80). With the review of D54 ported, 74 to 76
@@ -1785,7 +1787,7 @@ both tenants. Plus 10 label-endpoint calls per tenant.
 
 | Property | Test | Result |
 |---|---|---|
-| **Invariance.** Every query and label call, both tenants, over HTTP, at three moments: (1) everything in shard tails, one sealed and unflushed segment and one unsealed, the ledgers knowing no stream; (2) the first segment flushed: lake + tail, the tail overlapping the lake in time and rewriting samples that are in it; (3) everything flushed and discarded by the shards: all lake | `invariance.test.ts` | 79 calls x 2 tenants x 3 moments = **474 responses, every one equal to the reference** (parsed JSON; values are strings, so exact), error type, message and HTTP status included; and the response **bytes are identical** across the three moments |
+| **Invariance.** Every query and label call, both tenants, over HTTP, at three moments: (1) everything in shard tails, one sealed and unflushed segment and one unsealed; tenant a's streams registered before it wrote, as control does it (D111), so its ledger names them at sequence 0; tenant b's written in the registration mode production ran before, so its ledger knows no stream; (2) the first segment flushed: lake + tail, the tail overlapping the lake in time and rewriting samples that are in it; (3) everything flushed and discarded by the shards: all lake | `invariance.test.ts` | 79 calls x 2 tenants x 3 moments = **474 responses, every one equal to the reference** (parsed JSON; values are strings, so exact), error type, message and HTTP status included; and the response **bytes are identical** across the three moments |
 | The same from the Cache API only | `invariance.test.ts` | identical; every file a cache hit, 0 R2 GETs |
 | The same table with the lake in 15 flush units per shard (one per metric name, then slices of time; up to 60 files), read in rounds on a pool of 8 leaves, with pruning in force; and the first 15 queries with every file read in 700-byte ranges | `leaves.test.ts` | identical |
 | **Tenant isolation.** Two tenants sharing both shard objects (asserted), the bucket, the leaves and the cache. 14 calls covering every endpoint, each tenant, at the three moments: the other tenant's metric name, label name, label value and owner never appear, and the tenant's own do | `isolation.test.ts` | no leak. The series with identical labels returns `120` to one tenant and `1120` to the other at every moment |
@@ -1899,6 +1901,14 @@ previous run's last mutant); fixed, and the whole set rerun.
 | 18 | R2-M2: search results not charged as they are made | `r2_m2_tag_names_search_answers…` |
 | 19 | R2-M2: a search answer charged after it is written | `r2_m2_tag_names_search_answers…` |
 | 20 | R2-M2: the lines a log query keeps not charged | `r2_m2_tag_names_search_answers…` |
+
+**Registration before writes, seen through a query (D61, D111; 2026-12-24, mutants 118 and 119 of
+`tools/mutants.mjs`, scratch tree, the unmutated suite passing first):** **2 of 2 killed**, on a GitHub runner.
+
+| # | Mutant (in `shard/src/shard.ts`) | Killed by |
+|---|---|---|
+| 118 | spec F6(b): the shards take a new stream's first write before it is registered, whatever `SHARD_REGISTRATION` says | `test/fence.test.ts`: "spec F6(b): flushed and logged after the plan, then the shards lose their storage…" and "spec F6 liveness: registered and logged, never flushed…" |
+| 119 | spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one | the same two |
 
 *TypeScript*, mutants 111 to 117 of `tools/mutants.mjs` (`node tools/mutants.mjs 111 … 117`, scratch
 tree, 2026-11-26): **7 of 7 killed**, the unmutated suite passing first, the shared tree's files
@@ -2403,9 +2413,9 @@ measured on Cloudflare (spikes S1, S2, S4; DO call 10 to 70 ms; a round of up to
 |---|---|---:|
 | ledger, 2 `plan` calls and 580 files | 2 x 10..70 + 580 x 0.025..0.04 | 35 to 163 |
 | tail, 1 call deep | 10..70 | 10 to 70 |
-| leaves: one DO call, then their 776 reader calls at once | 10..70 + **1 to 25 rounds** x 55..203 (1 if each call has its own six connections, 776 / 32 if calls to one object share them: not measured) | 65 to 5,145 |
+| leaves: one DO call, then their 776 reader calls at once | 10..70 + **25 rounds** x 55..203 (776 calls / 32 objects: calls to one object share its six connections, `spikes/s34-object-calls/`) | 1,385 to 5,145 |
 | CPU on the critical path | 2 x (slowest leaf's own engine 2,061 + readers: longest call 240 .. all 10,105 ms over 32 objects = 316 + merge 37) | 4,676 to 4,828 |
-| **total, warm objects** | | **about 4.8 to 10.2 s** |
+| **total, warm objects** | | **about 6.1 to 10.2 s** |
 
 With the median leaf instead of the slowest (1,050 ms own) and this machine's load taken
 out (the same run's 1-hour query was 2.4 times its quiet-machine engine time), the CPU part
@@ -2418,8 +2428,8 @@ capped at `maxLeaves` = **32 leaves of about 1.58 M samples**, so about **70 MiB
 It fits the limits (scan bound 50.4 M of `maxQueryScanSamples` 100 M; 4,060 files of
 `maxQueryFiles` 20,000; 181 MiB of `maxQueryFetchBytes` 512 MiB). **But with ten-minute
 flush files it is not fast:** every leaf reads every file, so 32 x 677 file groups = about
-21,700 reader calls and 130,000 file reads; at 1 to 677 rounds of 55 to 203 ms that is
-0.1 to 137 s of I/O, and the readers decode every file's `series_id` column 32 times
+21,700 reader calls and 130,000 file reads; at 677 rounds of 55 to 203 ms that is
+37 to 137 s of I/O, and the readers decode every file's `series_id` column 32 times
 (about 32 x 7 x 11 s / 5 of local reader time spread over 32 objects: 15 s each, 31 s at
 twice local). Over the 30 s time limit. Compacted day files (16 MB, a handful per day)
 cut the groups to about 10 per leaf; row-group reads by key range ("Needed changes", 2)
@@ -2813,9 +2823,10 @@ New with split execution, each with its alternative:
 
 - **Split execution reads every file once per part.** With whole-file reads of
   ten-minute flush files, `L` parts mean `L` reads of each file (Cache API hits after the
-  first) and `L` decodes of its `series_id` column; whether calls to one leaf object
-  share its six connections (which would serialise reader calls per object) was not
-  measured. See "Measurements" and "Needed changes", 2.
+  first) and `L` decodes of its `series_id` column. Reader calls to one leaf object share its
+  six connections (measured on Cloudflare, `spikes/s34-object-calls/`), so they go one after
+  another: 16 calls of six small reads each took 2.1 s where one takes 0.15 s. See "Measurements"
+  and "Needed changes", 2.
 - **Leaves share an engine instance per isolate** (`leafEngine`, separate from the
   coordinator's): a split leaf's gathering session lives in it, so it is never reset
   while a session is open, and a trap in one call (it drops the instance) fails every

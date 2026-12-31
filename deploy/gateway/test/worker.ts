@@ -1,11 +1,10 @@
 /**
  * The test Worker's main module: the gateway itself as the default export, the REAL control
  * plane's Tenant object (so /api/v1/bootstrap is tested against control/'s `provision`), and
- * fake backends reached through service bindings to this same Worker, as the gateway reaches
- * viz-ingest, viz-query, viz-control, viz-ruler, viz-mcp and viz-publisher in production.
+ * five fake backends reached through service bindings to this same Worker, as the gateway
+ * reaches viz-ingest, viz-query, viz-control, viz-ruler and viz-mcp in production.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { answerHealth } from '../../../contracts/health'
 import control from '../../../control/src/index'
 
 export { default } from '../src/index'
@@ -36,7 +35,7 @@ async function echo(name: string, req: Request): Promise<Response> {
     return new Response(ts.readable, { headers: { 'x-fake-backend': name, 'Content-Type': 'text/plain' } })
   }
   if (url.pathname.endsWith('/__fake/throw')) throw new Error('fake backend failure')
-  if (url.pathname === '/healthz') return answerHealth(req, { VIZ_RELEASE: 'test' }, { needs: [] })
+  if (url.pathname === '/healthz') return new Response('ok', { headers: { 'x-fake-backend': name } })
   // Default: describe the request exactly.
   let bytes = 0
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', req.body ? await new Response(req.body).arrayBuffer().then((b) => ((bytes = b.byteLength), b)) : new ArrayBuffer(0)))
@@ -73,10 +72,5 @@ export class FakeRuler extends WorkerEntrypoint {
 export class FakeMcp extends WorkerEntrypoint {
   fetch(req: Request) {
     return echo('mcp', req)
-  }
-}
-export class FakePublisher extends WorkerEntrypoint {
-  fetch(req: Request) {
-    return echo('publisher', req)
   }
 }

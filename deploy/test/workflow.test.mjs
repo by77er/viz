@@ -143,18 +143,16 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   // Only a stage may go without the app, and configure is then told so.
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then\n {2}\[ -n "\$STAGE" \] \|\| \{ echo "VIZ_WITHOUT_APP=1 is for a stage only/)
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then CONFIGURE_ARGS\+=\(--without-app\); fi/)
-  // After an automatic rollback the manifest is not of what serves: that smoke test expects what was put back (test/smoke.test.mjs).
-  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --after-rollback; then/)
+  // After an automatic rollback the manifest's app is not what serves: that check is health only.
+  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --no-hosts --no-app --no-docs --health-timeout/)
   const yml = readFileSync(WORKFLOW, 'utf8')
   const deployJob = jobsOf(yml).find((j) => j.name === 'deploy').text
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)
   assert.match(deployJob, /deploy\/generated\/production\/app\.json/)
   assert.match(deployJob, /fetch-depth: 0/)
-  // A manual rollback may restore any older release: its smoke test expects that one and gets the one key it needs.
+  // A manual rollback may restore a release from before D75 or D98: its smoke test skips the hosts and the docs, and only those.
   const rollbackJob = jobsOf(yml).find((j) => j.name === 'rollback').text
-  assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --after-rollback'])
-  const [, smokeEnv] = /- name: Smoke test\n {8}env:\n((?: {10}.*\n)+)/.exec(rollbackJob)
-  assert.deepEqual([...smokeEnv.matchAll(/^ {10}(\w+):/gm)].map((m) => m[1]), ['SMOKE_KEY', 'SHA'])
+  assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --no-hosts --no-docs'])
   // The job never builds in app/ itself, never hands deploy.sh a bare dist/, and production never goes without the app.
   assert.doesNotMatch(yml, /working-directory: app|cd app|--dist|VIZ_WITHOUT_APP/)
 })
@@ -210,7 +208,7 @@ test('M-1: the web app is built in a job that is given no secret and no environm
     }
   }
   assert.deepEqual(holders, {
-    deploy: ['Acknowledgements', 'deploy/deploy.sh'],
+    deploy: ['Migration acknowledgements', 'deploy/deploy.sh'],
     // The record is found with the workflow's own token (actions: read); the two Cloudflare steps follow it.
     rollback: ['Find the release record of ${{ inputs.rollback_to }}', 'Roll back (callers first; refused across a Durable Object migration)', 'Smoke test'],
   })
@@ -230,7 +228,7 @@ test('M-1: the web app is built in a job that is given no secret and no environm
     assert.ok(i >= 0, `the deploy job has no step ${re}`)
     return i
   }
-  const [download, install, acks, run] = [idx(/^The web app's build \(made by app-build/), idx(/^npm ci \(deploy tooling and the deployed components; no secrets, no install scripts\)/), idx(/^Acknowledgements$/), idx(/^deploy\/deploy\.sh$/)]
+  const [download, install, acks, run] = [idx(/^The web app's build \(made by app-build/), idx(/^npm ci \(deploy tooling and the deployed components; no secrets, no install scripts\)/), idx(/^Migration acknowledgements/), idx(/^deploy\/deploy\.sh$/)]
   assert.deepEqual([download, install, acks, run], [...[download, install, acks, run]].sort((x, y) => x - y), 'download, install, then the steps that hold the token')
   assert.match(dSteps[download], /name: app-build-\$\{\{ github\.sha \}\}\n(\s+#.*\n)*\s+path: \$\{\{ runner\.temp \}\}\/app-build/)
   assert.doesNotMatch(dSteps[download], /run-id|repository:|github-token/, 'the artifact of this run, and no other')
