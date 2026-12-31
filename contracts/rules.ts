@@ -481,7 +481,9 @@ export interface WarmupStatus {
  *   { good, total }   bad = total - good; a series in `good` without one in `total` is an error;
  *                     a `total` series without a `good` one counts as all bad. As the good count may arrive
  *                     after the total, an alert must also hold without the newest bucket: it fires one
- *                     group interval later than with { bad, total }
+ *                     group interval later than with { bad, total }. A bucket that was read only at its own
+ *                     evaluation counts as missing until it is read again, so while the engine refuses to
+ *                     read more than one bucket such an alert has too few and does not fire (`message` says so)
  *   { bad, total }    a `total` series without a `bad` one counts as no errors
  *   { error_ratio }   one value per bucket, each bucket weighted equally (time-weighted, not by events). A
  *                     bucket without events has no ratio and is missing, so a window counts only while
