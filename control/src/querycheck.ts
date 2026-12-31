@@ -19,6 +19,11 @@ export interface AskedQuery {
 const MOST = 30
 /** At once. A Worker called through a service binding spends its caller's six connections (AGENTS.md). */
 const AT_ONCE = 3
+/**
+ * The time each is planned for. Whether an expression can be read does not depend on it, and what a plan costs does:
+ * for now, it reads the files that describe the selected series (D138), which takes seconds where there are very many.
+ */
+const BEFORE_ANY_DATA = '0'
 /** For all of them together. An answer that is already right does not wait longer for advice. */
 const PATIENCE_MS = 3_000
 
@@ -39,7 +44,7 @@ async function ask(service: Fetcher, authorization: string, q: AskedQuery, signa
       new Request('https://query.internal/api/v1/plan', {
         method: 'POST',
         headers: { Authorization: authorization, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': 'viz-control' },
-        body: new URLSearchParams({ query: q.expr }).toString(),
+        body: new URLSearchParams({ query: q.expr, time: BEFORE_ANY_DATA }).toString(),
         signal,
       }),
     )

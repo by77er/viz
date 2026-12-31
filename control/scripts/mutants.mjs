@@ -458,6 +458,7 @@ const mutants = [
   ["D139 queries: a dry run does not ask", [["src/tenant.ts", ", ...(queries ? { queries } : {}) }, committed: false }", " }, committed: false }"]]],
   ["D139 queries: a change asks about the whole dashboard", [["src/querycheck.ts", "!known.has(q.expr) && ", ""]]],
   ["D139 queries: a service that hangs is waited for", [["src/querycheck.ts", "        signal,\n", ""]]],
+  ["D139 queries: they are planned for now (each reads the files that describe its series)", [["src/querycheck.ts", ", time: BEFORE_ANY_DATA }", " }"]]],
   ["D139 audit: the entries of a dashboard leave out the proposals for it", [["src/ops-audit.ts", "(target_id = ? OR (target_type = 'proposal' AND json_extract(after, '$.dashboard') = ?))", "(target_id = ? AND ? <> '')"]]],
   ["D139 audit: a declined proposal does not say which dashboard it was for", [["src/ops-proposals.ts", "{ dashboard: row.dashboard, status: 'declined', reason }", "{ status: 'declined', reason }"]]],
   ["D139 answers: a dry run says so last", [["src/tenant.ts", "{ dryRun: c.dryRun, ...body }", "{ ...body, dryRun: c.dryRun }"]]],

@@ -299,7 +299,8 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
   has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`: nothing in it can be looked up
   or used. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
 - **Queries** (D139). After the object has answered a write of a dashboard or a proposal, a dry run too, the Worker puts each new or changed PromQL query to viz-query with the
-  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen, not measured; viz-query plans each one). One that cannot be read is a
+  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen). It asks for a plan at the beginning of 1970: whether an expression can be read is the same
+  then, and viz-query finds no files to read. On Cloudflare (stage `notify`, 2026-12-31) such a plan took 0.2 to 0.4 s, and one for now 2.0 s over a metric of 123,000 series, of which ten queries got only two or three checked. One that cannot be read is a
   warning in `lint`; `queriesNotChecked` counts the rest. Nothing is refused. LogQL and TraceQL are not checked.
 - **Search** compares names, ids, intents, owners and tags in NFC and without regard to case, in every script (`list`,
   `src/ops-dashboards.ts`), and `tag` with a whole tag.
@@ -1261,8 +1262,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 2026-12-31, what a request asks for is done or refused, and an answer says what applies (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite,
 553 of 553 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
 `test/helpers.ts` holds every answer that a test gets, and every request that was accepted, against `openapi.json`. On its first run that found a field, a status (500) and a type that the document did not have. One test is let off: it puts a dashboard
-without an intent into storage. Not tested: a stage; viz-query itself behind `QUERY`, but for the local stack (`app/README.md`). Mutants on a copy whose unmutated files passed first: 61 of 61 killed. The one about the id of an edited
-proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 388 of 388.
+without an intent into storage. Not tested: a stage; viz-query itself behind `QUERY`, but for the local stack (`app/README.md`). Mutants on a copy whose unmutated files passed first: 62 of 62 killed. The one about the id of an edited
+proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 389 of 389.
 
 | Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
 |---|---|
@@ -1305,6 +1306,7 @@ proposal survived a first run, and `proposals.test.ts` has a test for it since. 
 | D139 queries: a dry run does not ask | querycheck (1) |
 | D139 queries: a change asks about the whole dashboard | querycheck (1) |
 | D139 queries: a service that hangs is waited for | querycheck (1) |
+| D139 queries: they are planned for now (each reads the files that describe its series) | querycheck (3) |
 | D139 audit: the entries of a dashboard leave out the proposals for it | proposals (1) |
 | D139 audit: a declined proposal does not say which dashboard it was for | proposals (1) |
 | D139 answers: a dry run says so last | requests (19) |

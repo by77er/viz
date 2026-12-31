@@ -7516,7 +7516,8 @@ added: a filter by target already reads the log from its end, since none of the 
 (h) *Every error of the agent JSON API is problem details*, a tool's refusal too, with the tool's own fields beside the six.
 
 (i) *A PromQL query that a write brings is put to the query service* (`/api/v1/plan`, `control/src/querycheck.ts`), and one that cannot be read is a warning beside those
-of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. What was not checked is counted in
+of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. It asks for a plan at the
+beginning of 1970, where no tenant has data: a plan for now reads the files that describe the selected series (D138), and what is asked is only whether the expression can be read. What was not checked is counted in
 `queriesNotChecked`, and nothing is refused. viz-control therefore binds viz-query and is deployed after it.
 
 (j) *The OpenAPI document describes everything the control API takes and answers*: the schema of `viz.dashboard/v1` itself, taken from `dashboard/src/schema.ts`, one schema for the

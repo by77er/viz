@@ -13,7 +13,8 @@ function service(answer?: (q: string) => Response | Promise<Response>) {
   const asked: Asked[] = []
   const fetch = async (req: Request): Promise<Response> => {
     expect([req.method, new URL(req.url).pathname]).toEqual(['POST', '/api/v1/plan'])
-    const query = new URLSearchParams(await req.text()).get('query')!
+    const form = new URLSearchParams(await req.text()), query = form.get('query')!
+    expect(form.get('time')).toBe('0') // a plan for now would read the files that describe the series
     asked.push({ query, authorization: req.headers.get('Authorization') })
     if (answer) return answer(query)
     if (query.startsWith('sum(up')) return Response.json({ status: 'error', errorType: 'bad_data', error: 'parse error: unclosed left parenthesis' }, { status: 400 })
