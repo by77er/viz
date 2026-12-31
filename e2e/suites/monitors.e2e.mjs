@@ -222,7 +222,9 @@ describe('defining monitors', { concurrency: true }, () => {
     const { id } = await made({ name: named('export'), group: named('export'), expr: 'e2e_none == 7' })
     const res = ok(await api.raw('GET', '/rulefile'), 200)
     await api.remove(id)
-    const rule = res.text.split(/^(?=\s*- (?:alert|record):)/m).find((b) => b.includes(named('export')))
+    // By the rule's own first line: the group's name stands at the end of the rule before it.
+    const rule = res.text.split(/^(?=\s*- (?:alert|record):)/m).find((b) => /^\s*- alert:/.test(b) && b.split('\n', 1)[0].includes(named('export')))
+    assert.ok(rule, `the rule is in the file:\n${res.text.slice(0, 2_000)}`)
     const keys = [...rule.matchAll(/^ {8}(\w+):/gm)].map((m) => m[1])
     assert.deepEqual(keys.filter((x) => !['record', 'alert', 'expr', 'for', 'keep_firing_for', 'labels', 'annotations'].includes(x)), [])
   })
