@@ -280,6 +280,7 @@ export const corpus = [
   { id: 'G21', what: "one view's colours given to another as the same map: what one chart colours, the other takes", run: 'page', edit: chart("maps[to] = JSON.parse(JSON.stringify(map))", "maps[to] = map") },
   { id: 'G22', what: 'the colours of a draw not written when the page is left before it was idle', run: 'page', edit: chart("addEventListener('pagehide', saveAll); ", "") },
   { id: 'G23', what: 'the colours of a draw written only when the page is left', run: 'page', edit: chart("else if (first) typeof requestIdleCallback", "else if (false) typeof requestIdleCallback") },
+  { id: 'G24', what: 'the page holds on to a part of a chart while it scrolls (scroll anchoring), which moves when a skipped chart is laid out', run: 'audit', edit: css('.vz-chart > * { overflow-anchor: none; }\n', ''), args: ['--reload-only', 'reviews/system-v9/compositions/dashboard.html'], all: [/the chart moves -?\d+ px after the jump/] },
   // ---- how a line is written ----
   { id: 'K1', what: 'the place of a hidden series far outside the axis written with more digits than are counted: no path', run: 'page', edit: chart("const FAR = 2e7", "const FAR = Infinity") },
   { id: 'K2', what: 'the thousands of a place left out: a wide chart folds back on itself', run: 'page', edit: chart("if (whole > 999) bytes[used++] = 48 + ((whole / 1000) | 0); ", "") },

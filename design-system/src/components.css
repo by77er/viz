@@ -315,6 +315,10 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
    once drawn. Its paint is clipped at its box plus space-3, more than the reach of a ring (2 strokes) and of a small control's 44 px hit area
    (10 px), so neither is cut (overflow-clip-margin takes no calc() in Chromium). */
 .vz-chart { content-visibility: auto; contain-intrinsic-size: auto none; overflow-clip-margin: var(--space-3); }
+/* While it is skipped, what is inside a chart stands where it was last laid out. A browser that keeps something in view while the page changes
+   (scroll anchoring) may hold on to a row of the legend, and moves the page when the chart is laid out: a jump to a chart landed 147 px
+   beside it on a phone. The page holds on to the chart itself, whose height does not change. */
+.vz-chart > * { overflow-anchor: none; }
 /* A chart reserves its whole height before its data arrives, including on first load: the plot, strip, foot and legend head always, and
    the rows and note lines it knows from its last result (--legend-rows: coloured series, plus Other and the legend's action row when there
    is an Other; --legend-notes: shared labels, and Other's sentence), set inline or from a stylesheet. Without them it reserves its fixed parts. */
