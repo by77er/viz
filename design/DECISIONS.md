@@ -6546,10 +6546,11 @@ answers as of one instant T, in the middle of an incident of a synthetic shop.
   one: it reads the element before it draws, and asks nothing for it. A deployment without the element
   (production, every stage) gets the app exactly as it is, with no request more.
 - **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
-  earlier than the metrics do. It says "A recording of the synthetic demo shop as of" T under the bar
+  earlier than the metrics do. It says "A made-up shop in a payments outage, recorded" T "Not live, read-only." under the bar
   on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
   nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
-  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry.
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry. A query over
+  the limit is not a refusal: the page says when it is asked again, and asks.
 - **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
   CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
 

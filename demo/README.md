@@ -16,8 +16,8 @@ Everything here is viz's own code. No third-party code, data or tests.
 
 ## Reading the public demo
 
-It opens on the dashboard **Shop overview**. A line under the bar says what it is: "A recording of the
-synthetic demo shop as of 31 Dec 21:31 UTC.", in the reader's time zone. That instant is "now" on every
+It opens on the dashboard **Shop overview**. A line under the bar says what it is: "A made-up shop
+in a payments outage, recorded 31 Dec 21:31 UTC. Not live, read-only.", in the reader's time zone. That instant is "now" on every
 page: a range ends there, nothing refreshes, and ages count from it.
 
 - **Dashboards**: five. Shop overview is where to start; Service drilldown opens one service;
@@ -28,7 +28,12 @@ page: a range ends there, nothing refreshes, and ages count from it.
 - **Monitors**: five, as the ruler had them at the instant, with their histories.
 
 There is no sign-in, and nothing can be changed. Where the recording has no answer, the page says "Not
-in this recording" and leads back.
+in this recording" and leads back; so does an address the demo has no page at.
+
+A figure that stands on several pages has one value: it is taken over 5 minutes everywhere, as the monitors take it. The exception
+is a count that moves: the orders that wait to be charged are 276 at the instant, 257 on a page whose last point is a minute earlier,
+and fewer on a monitor evaluated before that. Their panels say that about 25 more wait each minute (24 a minute over the ten minutes
+before the instant, measured here on the recording's metrics).
 
 ## What is implemented
 
@@ -36,14 +41,15 @@ in this recording" and leads back.
 
 | File | What it does |
 |---|---|
-| `src/worker.ts` | The Worker. Serves the app's build by `app/serve.json`, as the gateway does, and adds to the document the `meta` element that makes the app behave as a recording's (`contracts/public.ts`). Limits engine queries to 120 a minute for each address. Leads viz's documentation paths to `https://viz.bitcru.sh`. Asks not to be indexed. From `EXPIRES_AT` on, every path is 410. Refuses to run if the instant in its configuration is not that of the recording and of the metrics. |
+| `src/worker.ts` | The Worker. Serves the app's build by `app/serve.json`, as the gateway does, and adds to the document the `meta` element that makes the app behave as a recording's (`contracts/public.ts`). Limits engine queries to 120 a minute for each address. Leads viz's documentation paths to `https://viz.bitcru.sh`. An address with no page is 404, with a page that leads to the demo. Asks not to be indexed. From `EXPIRES_AT` on, every path is 410. Refuses to run if the instant in its configuration is not that of the recording and of the metrics. |
 | `src/api.ts` | The read-only API. Metric queries go to the query engine (`engine/wasm-query`) over the bundled Parquet files, with viz-query's own reading of parameters. Everything else is looked up in the recording by path and parameters, in any order; lists of dashboards and rules are filtered as control and the ruler do. No answer: 404 `not_recorded`. A write: 405 `read_only`. |
-| `src/ended.ts` | The page after the end, from the design system's tokens. |
+| `src/pages.ts` | The Worker's own two pages, from the design system's tokens: after the end, with links to viz and its documentation; and for an address the demo has no page at, with a link to its first. |
 | `requests.mjs` | The list of what is recorded: one entry for each request ("Add a view's answers"). |
-| `scripts/frozen.mjs` | The operator's commands: `record`, `snapshot`, `assets`, `config`, `rate-id`, `verify`, `destroy`. |
+| `scripts/frozen.mjs` | The operator's commands: `record`, `reword`, `snapshot`, `assets`, `config`, `rate-id`, `verify`, `destroy`. |
 | `scripts/record.mjs` | `record`: asks the stage for everything in the list at the instant, and checks what it got: every answer 200, no key and no key's id, the monitors of one moment, and a scene that is alive (a monitor firing, one quiet, every one evaluated within two minutes, traces found). |
+| `scripts/reword.mjs` | `reword`: puts the dashboards as `src/catalog.ts` has them now into the recording ("Change the words of a dashboard"). |
 | `scripts/snapshot.ts` | `snapshot`: the shop's metrics for the 25 hours up to the instant as Parquet files, made by the generator through the code a stage's data goes through (edge's decoder and collector, the storage engine). |
-| `recording/recording.json` | The recorded answers. |
+| `recording/recording.json` | The recorded answers. The documents of three dashboards were reworded after the instant ("Change the words of a dashboard"). |
 | `recording/live-queries.json` | 13 metric reads as the stage answered them. The tests hold the bundled metrics to them, byte for byte. |
 | `e2e/tour.mjs` | A visitor's tour of every page in a browser, in both themes, at 1440 and 400 px. |
 | `scripts/mutants.mjs` | Breaks the Worker's and the recorder's properties one at a time, on a copy. |
@@ -117,6 +123,25 @@ answer them as metrics are answered: the engine bundled into the Worker also eva
 (`SignalEngine` in `contracts/engine.ts`), and the generator can make the spans and log lines of any hour
 again, so files of them could be bundled beside the metrics'. That is not built; the Worker has about 5 MB
 left under Cloudflare's limit of 10 MB (compressed).
+
+## Change the words of a dashboard
+
+Titles, notes, descriptions and queries of the five dashboards may change without a new recording: what a dashboard draws comes
+from the engine, over the bundled metrics. Change `src/catalog.ts`, then:
+
+```
+(cd demo/frozen && node --no-warnings scripts/frozen.mjs reword)
+```
+
+It replaces the document of each dashboard and what the list says of it (name, intent, tags, number of panels), and leaves
+everything else byte for byte: who changed a dashboard and when, its revision and number, the monitors, traces, logs and metric reads. The suite
+fails when recording and catalogue differ. A dashboard more or fewer, or any change to a monitor, takes a new recording.
+
+This was done once, on 31 December after the design review: Shop overview, Orders and stock and the runbook. So their revision and
+number are those of the text the stage held, not of the text shown.
+
+A monitor's runbook link stays a whole address (`DEMO_ORIGIN`), as the ruler takes no other. On `demo.viz.bitcru.sh` it opens in
+place; in a copy on your machine it opens the public demo in a new tab.
 
 ## Record again
 

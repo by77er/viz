@@ -292,6 +292,17 @@ holding the descriptor of `contracts/public.ts`. **Without that element nothing 
 makes the same requests, draws the same pages and says the same words as if this section did not exist.
 The gateway never writes the element.
 
+Three things did change on every deployment, on purpose, after the design review of the demo
+(`design-system/reviews/public-demo-on-main/review-1.md`):
+
+1. A monitor's page says "The ruler runs the same query, which is why the monitor cannot be evaluated" only when the query
+   is refused for what it says (400, 422), and not for an answer that has nothing to do with the ruler
+   (`src/monitors/ChartFailure.tsx`; APP-F20 of the platform review).
+2. A list in a note whose every item begins with a link is drawn as the system's list of links (`vz-links`): 44 px
+   each for a finger (`src/dashboards/Note.tsx`).
+3. A link in a note, and a monitor's runbook, that leads to the app's own origin opens in the same tab, and a note may
+   write it as a path (`/monitors`). Every other site still opens a new tab (`src/shell/AppLink.tsx`).
+
 ### What is implemented (recording)
 
 - **What it is** (`src/lib/recording.ts`): the descriptor is read from the document once, before anything
@@ -302,20 +313,24 @@ The gateway never writes the element.
   code that measures how long something took uses the real clock.
 - **Who is in** (`src/shell/session.tsx`): every tab, as the recording's tenant, with the scopes to read
   and no others. `whoami` is not asked, and a key the tab held is forgotten. So no page offers signing in or
-  out, acknowledging or silencing.
-- **What it says** (`src/shell/RecordingBanner.tsx`): "A recording of the synthetic demo shop as of 31 Dec
-  21:31 UTC." under the bar on every page, in the reader's zone. Help opens with "This demo" and leaves out
+  out, acknowledging or silencing. Whether somebody had acknowledged an alert is a fact of the incident and stays: "Not
+  acknowledged", "Nobody yet", and at the head of the page "Acknowledged by ana at" the time.
+- **What it says** (`src/shell/RecordingBanner.tsx`): "A made-up shop in a payments outage, recorded 31 Dec
+  21:31 UTC. Not live, read-only." under the bar on every page, in the reader's zone: two lines at 400 px. The first phrase is
+  the recording's (`notice`), the rest is the app's. Help opens with "This demo" and leaves out
   keys and actions; Settings shows when it was recorded and until when it is shown, in place of the key.
 - **Time ranges**: "Show later" stops at the instant, "Show earlier" where the metrics begin, and no preset
   is longer than the recording. A link may still ask for more: the range is drawn with what there is, and
-  its line says from when to when the recording goes. Nothing refreshes, and there is no Refresh.
+  its line says from when to when the recording goes. A date is said with its year when the reader's year is another
+  one, or when it is more than half a year from the instant (`src/lib/timeInput.ts`). Nothing refreshes, and there is no Refresh.
 - **Where to begin** (`src/explore/ExplorePage.tsx`): before the first query, Explore lists the queries the
   recording offers, as it lists the mock's. A live deployment's data is not known to the app, so it lists none.
 - **Refusals** (`src/shell/RecordingRefusal.tsx`): `not_recorded`, `read_only` and `recording_ended` are an
   empty state with a way back ("Not in this recording"), never a fault, and never asked again.
-- **The limit for each address** (`src/dashboards/store.ts`, `LoadSummary.tsx`): when it refuses a
-  dashboard's panels, the page says so once with the seconds left, and asks for those panels again by itself.
-  On any other deployment a 429 is one panel's error with its own Retry, as before.
+- **The limit for each address** (`src/shell/Limited.tsx`, `src/dashboards/store.ts`, `LoadSummary.tsx`): a query it
+  refuses is not a failure. The page says what the limit is and in how many seconds it asks again, and asks by itself: a
+  dashboard once for all its panels (as text too) and for a variable's values, a monitor's page for its chart, Explore for its
+  result. On any other deployment a 429 is an error with a Retry, as before.
 
 A new view works in the demo when it takes the time from `now()`, shows `RecordingRefusal` for an error
 whose kind is `recording`, and has its requests recorded (`demo/README.md`, "Add a view's answers").
@@ -330,7 +345,9 @@ whose kind is `recording`, and has its requests recorded (`demo/README.md`, "Add
 Main is c98a86f1, the commit this was built on. Both trees were run the same way on GitHub's runners (Ubuntu
 24.04, 4 cores, Chromium of Playwright 1.63), on 2026-12-24, each with its own production build.
 
-**A page that is not a recording is main's page.**
+**A page that is not a recording is main's page**, but for the three things above. What follows was measured before they
+were made, and holds for everything else; the mock's notes, monitors and refusals show none of the three (its suites count the
+same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.ts`).
 
 - *The same pages.* Main's build and this one were served behind one address over the same mock, at the same
   instant, and 25 pages (sign-in, every view, an empty, a wrong and an outdated query, a dashboard and a monitor

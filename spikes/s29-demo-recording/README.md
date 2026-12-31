@@ -1,6 +1,6 @@
 # S29: the stage the public demo is recorded from
 
-**Status (2026-12-31): done.** The public demo's recording was made from the second stage, on 31 December at 21:31 UTC ("The second stage", below), and @@DEL2@@.
+**Status (2026-12-31): done.** The public demo's recording was made from the second stage, on 31 December at 21:31 UTC ("The second stage", below), and the stage was deleted the same evening, 22:04 to 22:13 UTC.
 The first stage, of 24 December, was paused before its instant, and no recording was made from it; what it was good for is under "Result".
 
 What follows was written before anything was deployed (01:10 UTC).
@@ -104,6 +104,10 @@ recording is made and checked.
 | 17:24 | a rehearsal of the recording |
 | 21:27 | a script acknowledged the alert about slow payments with the key of the shop's made-up person on call |
 | 21:31:00 | the recording: ten answers asked within 0.55 s of the instant, the other 54 and 13 metric reads until 21:32:34. Three monitors fire, one is pending, one is fine, as the schedule says |
-| 21:33 | the feeder's minutes end with the instant's; @@DEL2B@@ |
+| 21:33 | the feeder's minutes end with the instant's; nothing more is sent |
+| 22:04 to 22:13 | the stage deleted (nine Workers, the feeder and the receiver, the bucket, the KV namespace, four queues). Listed afterwards: nothing named `viz-demo-` but `viz-demo-frozen` is left |
 
-**What it cost**, from Cloudflare's analytics at list prices with no included allowance: @@COST2@@
+**Changed in the recording afterwards**, on this side, after the design review: the text and six queries of three dashboards (Shop overview, Orders and stock, the runbook), with `frozen.mjs reword`
+(`demo/README.md`, "Change the words of a dashboard"). No time, revision, monitor, trace, log line or metric read was touched, and the stage was not asked again.
+
+**What it cost**, from Cloudflare's analytics at list prices with no included allowance: **US$0.067** for 17:05 to 22:00 UTC, read at 22:03: rows written 0.033 (33,242), R2 writes 0.008 (1,769), Durable Object requests 0.006 (39,895) and time 0.005 (424 GB-s), CPU 0.004 (224 s), Worker requests 0.003 (10,516), the rest 0.007.

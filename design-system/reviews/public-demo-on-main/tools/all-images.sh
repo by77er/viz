@@ -28,7 +28,7 @@ shots http://127.0.0.1:18961 pages pages
 shots http://127.0.0.1:18961 special special
 (cd design-system && node tools/shots.mjs compare "$W/before" "$W/after" "$W/compare" "Before: main, signed in" "After: the recording")
 bash "$X/reduce.sh" "$W/compare" "$O/compare"
-bash "$X/sheets.sh" "$W/states" "$O/states" explore-empty explore-7d explore-before explore-wrong monitor-refused dashboard-refused dashboard-text commands
-bash "$X/sheets.sh" "$W/special" "$O/states" limited ended
+bash "$X/sheets.sh" "$W/states" "$O/states" explore-empty explore-7d explore-before explore-2-jan explore-wrong monitor-refused dashboard-refused dashboard-text commands no-such-page
+bash "$X/sheets.sh" "$W/special" "$O/states" limited monitor-limited ended
 bash "$X/sheets.sh" "$W/pages" "$O/dashboards" drilldown infrastructure orders runbook
 ls "$W/before" | wc -l; ls "$W/after" | wc -l; du -sh "$O"/*/
