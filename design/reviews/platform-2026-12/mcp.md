@@ -212,6 +212,9 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
 - **Fix:** declare `listChanged: false` for tools, resources and prompts: one line, tried. The lists change only with a
   release.
 - **Repaired in #43** (D135): `listChanged` is `false` for all three lists, and a subscription is acknowledged and ends.
+  Conformance suite 0.2.0 again, against a stage with that release on 31 December: the four failures of this finding are gone (105 checks pass, 66
+  fail, 3 warn; at 2025-11-25 and with 0.1.16 as before). One warning is new and not repaired: the error for a resource that does not exist names
+  its address as `test[://]…`, because it is cleaned like text of a tenant, and MCP says that `data.uri` SHOULD be the address asked for.
 
 
 ### MCP-F4 (major): a quantile over `sum(…)` without `by (le)` passes the check, and `query` then says the series are not there
