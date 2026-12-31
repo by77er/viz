@@ -959,11 +959,12 @@ impl<'a> Parser<'a> {
                             return Err(self.verr(p, format!("cannot compare {ta:?} with {tb:?} using {}", op.text())));
                         }
                         if *op == BinOp::Eq {
-                            // Every span has each intrinsic and a service name, so asking for
-                            // spans without one is a mistake; `!= nil` holds.
+                            // Every span has the intrinsics of a span and of its trace, and a service name, so
+                            // asking for one without is a mistake. An event's or a link's may be missing;
+                            // Tempo refuses to ask for that too. `!= nil` holds for what has a value.
                             let never_nil = |e: &FieldExpr| matches!(e, FieldExpr::Intrinsic(..)) || is_service_name(e);
                             if let Some(e) = [(ta, &**b), (tb, &**a)].iter().find(|(t, e)| *t == Type::Nil && never_nil(e)) {
-                                return Err(self.verr(p, format!("{} is never nil", crate::eval::expr_text(e.1))));
+                                return Err(self.verr(p, format!("{} cannot be compared with nil using =, only with !=", crate::eval::expr_text(e.1))));
                             }
                         }
                         Type::Bool

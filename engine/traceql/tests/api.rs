@@ -175,7 +175,7 @@ fn every_span_has_its_intrinsics_and_a_service_name() {
     // `= nil` of what is never missing is a mistake, and says so.
     for f in ["resource.service.name", "name", "duration", "status", "kind", "event:name", "trace:rootService", "nestedSetParent"] {
         for q in [format!("{{ {f} = nil }}"), format!("{{ nil = {f} }}"), format!("{{ ({f}) = nil }} | rate()")] {
-            assert!(matches!(parse(&q), Err(Error::Validation { ref msg, .. }) if msg.contains("is never nil")), "{q}: {:?}", parse(&q));
+            assert!(matches!(parse(&q), Err(Error::Validation { ref msg, .. }) if msg.contains("cannot be compared with nil using =, only with !=")), "{q}: {:?}", parse(&q));
         }
     }
     for q in ["{ duration > nil }", "{ name < nil }"] {
