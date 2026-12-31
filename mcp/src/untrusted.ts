@@ -118,10 +118,11 @@ export function clean(value: unknown, opts: CleanOptions = {}): string {
 export const cell = (value: unknown, max: number = MAX.label): string => clean(value, { max }).replace(/\|/g, '¦')
 
 /**
- * A cell in quotes: cleaned first, quoted afterwards. This is the one way to quote tenant text, because
- * `clean` has to see the text itself and not its escaped form.
+ * Tenant text in quotes: cleaned first, quoted afterwards. This is the one way to quote it, because `clean` has
+ * to see the text itself and not its escaped form. A bar stays as it is, since a selector's regular expression
+ * may have one (`code=~"5..|4.."`); what goes into a cell of a table passes through `cell` as a whole.
  */
-export const quoted = (value: unknown, max: number = MAX.label): string => JSON.stringify(cell(value, max))
+export const quoted = (value: unknown, max: number = MAX.label): string => JSON.stringify(clean(value, { max }))
 
 /** Clean every string in a JSON value (keys too), for structured output. Depth- and size-bounded. */
 export function cleanDeep(value: unknown, max: number = MAX.text, depth = 0): unknown {

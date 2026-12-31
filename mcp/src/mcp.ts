@@ -159,8 +159,8 @@ async function batchTooLarge(req: Request): Promise<Response | null> {
 const ANSWER_GRACE_MS = 10_000
 
 /**
- * What a stream holds when it ends, or after `ms`: an answer ends also when a request in it stays unanswered, as one
- * does that its own batch cancels.
+ * What a stream holds when it ends, or its whole events after `ms`: an answer ends also when a request in it stays
+ * unanswered, as one does that its own batch cancels.
  */
 export async function readWithin(body: ReadableStream<Uint8Array>, ms: number): Promise<string> {
   const reader = body.getReader()
@@ -175,7 +175,8 @@ export async function readWithin(body: ReadableStream<Uint8Array>, ms: number): 
       const next = await Promise.race([reader.read(), late])
       if (next === null) {
         void reader.cancel().catch(() => {})
-        break
+        const whole = text.lastIndexOf('\n\n')
+        return whole < 0 ? '' : text.slice(0, whole + 2)
       }
       if (next.done) break
       text += decoder.decode(next.value, { stream: true })

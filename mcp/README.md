@@ -622,7 +622,7 @@ read normally); `[INST]`-style role tags, `|im_start|`-style tokens (also with t
 that name a role (`♯♯♯ System`) are broken; runs of three backticks or tildes (which could close the block) become
 look-alikes; addresses of every scheme are defanged (`hxxps[://]`, `cursor[://]`, `javascript[:]`, `www[.]`, `] (`, `! [`) so
 nothing renders or follows them; long values are cut with `…[+N chars]`. A value is cleaned before it is
-quoted (`quoted()`), so that a word after a line break is seen as one. The time grows with the length of the
+quoted (`quoted()`), so that a word after a line break is seen as one; a bar stays, except in a table's cell (`cell()`). The time grows with the length of the
 text, not with its square: every repeat in the expressions is bounded or stands alone. The same cleaning
 applies to `structuredContent`, where every such string is under `data`; server-written
 fields (counts, enums, revisions, proposal ids, numbers) are beside it. The SDK's own
@@ -707,11 +707,12 @@ with a deadline and partial results; the budget hook.
 ## Verification
 
 2026-12-24, what tools say of tenant text and how a request is bounded (D135): `npx vitest run --maxWorkers=2` with a fresh
-`--fsModuleCachePath`: 265 of 265 in 13 files, with `main` as of #41; `tsc` clean. 14 tests are new (13 of them and four older ones, over the
-longer corpus or with a new line, fail on the source before; "leaves a word alone" holds on both). The new entries of the corpus are a word right
+`--fsModuleCachePath`: 266 of 266 in 13 files, with `main` as of #41; `tsc` clean. 15 tests are new (13 of them and four older ones, over the
+longer corpus or with a new line, fail on the source before; "leaves a word alone" and "shows a selector as it was written" hold on both). The new entries of the corpus are a word right
 after a line break or an escape, addresses of programs, other ways to write a role, special tokens with the fullwidth bar, and
 characters that show as nothing. **Mutants** 8, 11, 12 and 13, whose code changed, and 44 to 51 (new), on a copy outside git
-after the three suites concerned were green there (129 of 129), each run with a module cache of its own: 12 of 12 killed. Not
+after the three suites concerned were green there (129 of 129), each run with a module cache of its own: 12 of 12 killed. After the
+review of #43, on a copy whose whole suite was green: 46 and 51 again, 52 and 53 (new), 4 of 4 killed. Not
 tested: on Cloudflare; how the two official clients' models read the changed instructions; the conformance suite was not run again.
 
 2026-12-10, D102–D105 (branch `…-mcpauth`): `npx vitest run --maxWorkers=2` with a fresh
@@ -776,9 +777,9 @@ the list of its own that `src/untrusted.ts` had, put back, by `units.test.ts` an
 
 ```
 npm install
-npm test               # 265 tests in 13 files, in workerd (npx vitest run --maxWorkers=2)
+npm test               # 266 tests in 13 files, in workerd (npx vitest run --maxWorkers=2)
 npx tsc --noEmit       # clean
-npm run mutants        # 51 mutants, in a copy outside git only (it refuses a work tree: AGENTS.md); vitest with at most 2 workers
+npm run mutants        # 53 mutants, in a copy outside git only (it refuses a work tree: AGENTS.md); vitest with at most 2 workers
 npm run conformance    # the official conformance suite against wrangler dev on 127.0.0.1:8921
 npm run oauth-client   # the whole OAuth flow with the official SDK v2 client, against wrangler dev on 127.0.0.1:8922
 npm run measure        # read_dashboard tokens and wall time per example and budget
@@ -825,7 +826,7 @@ the cap gets the same answer chunked as with its length, not the 403, and under 
 | File | Tests | What |
 |---|---|---|
 | `protocol.test.ts` | 31 | Raw HTTP on 2026-07-28 (8, added 2026-12-10: `server/discover`; `tools/call` with `Mcp-Name` plain and `=?base64?…?=`; `Mcp-Name` missing or naming another tool, 400 -32020 and the tool not run; `Mcp-Method` missing or wrong, -32020; header and `_meta` naming different versions, -32020; an unsupported version, -32022 with `{ supported, requested }`; the 2025-era `initialize` and an envelope-less request on the same server; 401 first without a credential). Raw JSON-RPC on the 2025 path (initialize for three revisions, an unknown revision, initialized, ping, tools/list byte-stable and scope-filtered, tools/call, tool errors as `isError`, argument errors with did-you-mean, resources incl. the template, prompts, -32601, -32700, -32600, 405 for GET/DELETE, 401 for missing/wrong/altered keys, Origin); the official SDK v1 client (2025) and v2 client (2026-07-28) doing everything |
-| `tools.test.ts` | 35 | Every tool's paths against the fake query service and ruler and the REAL control plane imported from `control/`: matches, entities, near names, not-available-yet, positions and carets, suggestions, rate-on-gauge, histogram without `le`, digest/instant/scalar/table/series, no data, service errors with positions, the series limit, the deadline, dashboards in three views, paging across the control plane's pages, revisions, schema pages that reassemble exactly, monitors with and without scope and binding, annotate, the REST surface, MCP and REST giving identical results; `validate_query`'s plan (one `/api/v1/plan` call with the caller's tenant, its numbers in text and structure, nothing run; a refusal the plan foresees is the warning `would-be-refused`; a query service without the endpoint leaves the series estimate with a note); `/healthz` (200 with the five bindings, `TENANT` included, 503 naming missing ones, 405) |
+| `tools.test.ts` | 36 | Every tool's paths against the fake query service and ruler and the REAL control plane imported from `control/`: matches, entities, near names, not-available-yet, positions and carets, suggestions, rate-on-gauge, histogram without `le`, digest/instant/scalar/table/series, no data, service errors with positions, the series limit, the deadline, dashboards in three views, paging across the control plane's pages, revisions, schema pages that reassemble exactly, monitors with and without scope and binding, annotate, the REST surface, MCP and REST giving identical results; `validate_query`'s plan (one `/api/v1/plan` call with the caller's tenant, its numbers in text and structure, nothing run; a refusal the plan foresees is the warning `would-be-refused`; a query service without the endpoint leaves the series estimate with a note); `/healthz` (200 with the five bindings, `TENANT` included, 503 naming missing ones, 405) |
 | `oauth.test.ts` | 15 | Below (12 before D70's 3; this row said 9 after the review of D44 added 3) |
 | `examples.test.ts` | 10 | The three `dashboard/examples` dashboards via `read_dashboard`: each fits 2,000 tokens, breaching panels first in text and structure; CRIT/failed/not-available panels; narrowing by panels and variables; deadline (returns in under 2 s with 3 s queries); ≤ 3 in flight with the limit at 3 and every query run once; the panel limit; the measurements below |
 | `write.test.ts` | 15 | Dry runs write nothing for agent, agent-with-apply and person keys (control-plane snapshot unchanged); preview with data; the wrong metric caught with its near name; schema errors with suggestions; stale base; new specs; sanitized copies; proposals with named changes; base required; invalid refused unwritten; a new dashboard proposed (held by the control plane, nothing created, a retry returns the same proposal with nothing stored, an invalid spec refused unwritten, an agent with the apply scope refused by the control plane, a person applies, `list_revisions` names both); agents refused for apply and create with nothing written and no proposal made behind their back; apply sends no dry run: a refusal sends no write and a person's apply exactly one `PATCH`; a person applies; `agentsMayApply` lets an agent apply; no apply tool exists |
@@ -1077,6 +1078,8 @@ the dry-run probe that `mayApply` replaced).
 | 49 | A batch of any size the SDK takes | protocol (1) |
 | 50 | List changes are promised | protocol (2) |
 | 51 | An answer is waited for without end | protocol, units (2) |
+| 52 | A selector is shown as a cell of a table is: the bars of its regular expressions become other characters | tools (1) |
+| 53 | An answer that is cut off ends in the middle of an event | units (1) |
 
 42 and 43 (control's rate limits, D70), with 29 and 32 because their code sits next to the change
 (the JSON surface's refusal of tokens, the line before the new mapping), were run on 2026-11-19 in a

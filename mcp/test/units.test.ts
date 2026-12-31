@@ -2,7 +2,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { resolve } from '../../dashboard/src/index.ts'
 import { PromQLSyntaxError, parsePromQL, selectorText, selectorsOf } from '../src/promql'
-import { cell, clean, dataRegions, fenced, quoted } from '../src/untrusted'
+import { clean, dataRegions, fenced, MAX, quoted } from '../src/untrusted'
 import { didYouMean, distance } from '../src/suggest'
 import { readWithin } from '../src/mcp'
 import { EXAMPLES, elapsed } from './helpers'
@@ -196,7 +196,7 @@ describe('clean and the data block', () => {
   it('quotes what it has cleaned', () => {
     fc.assert(
       fc.property(fc.string({ maxLength: 300, unit: 'binary' }), (s) => {
-        expect(JSON.parse(quoted(s))).toBe(cell(s))
+        expect(JSON.parse(quoted(s))).toBe(clean(s, { max: MAX.label }))
       }),
       { numRuns: 1000 },
     )
@@ -210,14 +210,18 @@ describe('clean and the data block', () => {
 })
 
 describe('the answer of a stream', () => {
-  it('is all of it when it ends, and what has come by then when it does not', async () => {
-    const bytes = new TextEncoder().encode('caffè')
-    const of = (ends: boolean) => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(bytes.slice(0, 5)), c.enqueue(bytes.slice(5)), ends ? c.close() : undefined), cancel: () => void (cancelled = true) })
+  it('is all of it when it ends, and the whole events that have come by then when it does not', async () => {
+    const of = (text: string, ends: boolean) => {
+      const bytes = new TextEncoder().encode(text)
+      return new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(bytes.slice(0, 11)), c.enqueue(bytes.slice(11)), ends ? c.close() : undefined), cancel: () => void (cancelled = true) })
+    }
     let cancelled = false
-    expect(await readWithin(of(true), 60_000)).toBe('caffè')
+    // The first piece ends inside the two bytes of the è.
+    expect(await readWithin(of('data: caffè\n\ndata: hal', true), 60_000)).toBe('data: caffè\n\ndata: hal')
     expect(cancelled).toBe(false)
-    expect(await readWithin(of(false), 50)).toBe('caffè')
+    expect(await readWithin(of('data: caffè\n\ndata: hal', false), 50)).toBe('data: caffè\n\n')
     expect(cancelled).toBe(true)
+    expect(await readWithin(of('data: only a half', false), 50)).toBe('')
   })
 })
 

@@ -259,6 +259,14 @@ const MUTANTS = [
     name: 'An answer is waited for without end',
     changes: [['src/mcp.ts', 'setTimeout(() => resolve(null), ms)', 'setTimeout(() => {}, ms)']],
   },
+  {
+    name: 'A selector is shown as a cell of a table is: the bars of its regular expressions become other characters',
+    changes: [['src/untrusted.ts', 'JSON.stringify(clean(value, { max }))', 'JSON.stringify(cell(value, max))']],
+  },
+  {
+    name: 'An answer that is cut off ends in the middle of an event',
+    changes: [['src/mcp.ts', "return whole < 0 ? '' : text.slice(0, whole + 2)", 'return text']],
+  },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
 

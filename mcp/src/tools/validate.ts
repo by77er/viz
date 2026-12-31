@@ -6,7 +6,7 @@ import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
 import { cell, clean, MAX, quoted } from '../untrusted'
-import { errorKind, cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText } from './common'
+import { cursorOf, errorKind, looksLikeCounter, pinRange, rangeOf, rangeText } from './common'
 
 export const EXPR_ARG = { type: 'string', minLength: 1, maxLength: 10000, description: 'The query expression.' } as const
 export const LANG_ARG = { type: 'string', enum: ['promql', 'traceql', 'logql'], default: 'promql', description: 'Query language. Only PromQL is available yet.' } as const
