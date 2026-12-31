@@ -86,6 +86,13 @@ function validUtf8(buf: Uint8Array, s: number, e: number): boolean {
   }
 }
 
+/**
+ * How many entries, or bytes of them, a request may have compared in vain to find its series again
+ * (contracts/BATCH.md, "Decode limits"). Ordinary ones stay below a hundred: of 100,000 series about five
+ * pairs share a hash of 30 bits, and each such pair costs one or a few for a point.
+ */
+export const MAX_COMPARED = 1 << 17
+
 const pad8 = (n: number): number => (n + 7) & ~7
 
 /**
@@ -111,6 +118,10 @@ export class Collector {
   private readonly routeByHash = new Map<number, number>()
   private readonly byHash = new Map<number, number>()
   private nextSameHash: number[] = []
+  /** Mixed into the key of `byHash`, another for each request, so that which series share one is nobody's choice. */
+  private readonly seed = crypto.getRandomValues(new Int32Array(2))
+  /** Of `MAX_COMPARED`. */
+  private compared = 0
   /** The labels `measure` kept, in the order they are stored, and how many. */
   private order = new Int32Array(64)
   private kept = 0
@@ -124,7 +135,7 @@ export class Collector {
   rowVal = new Uint8Array(8 * 1024)
   private valView = new DataView(this.rowVal.buffer)
 
-  /** Label bytes read so far, each label with what it was compared with to sort it: against `limits.maxLabelBytes`. */
+  /** Label bytes read so far, each label with what it was compared with to sort it and one for itself: against `limits.maxLabelBytes`. */
   labelBytes = 0
 
   /** Samples/points seen, accepted or not. */
@@ -159,8 +170,8 @@ export class Collector {
   finish(): void {
     this.byHash.clear()
     this.nextSameHash = []
-    // Not for a small gain: it is one more copy.
-    if (4 * this.arenaLen < 3 * this.arena.length) this.arena = moved(this.arena, this.arenaLen)
+    // Not for a small gain: it is one more copy of the table.
+    if (this.arena.length - this.arenaLen > 2 << 20) this.arena = moved(this.arena, this.arenaLen)
   }
 
   /** Bytes of the series table, against `limits.maxDecodedBytes`. */
@@ -234,6 +245,7 @@ export class Collector {
       const at = offs[o]!
       const nameLen = offs[o + 1]! - at
       const valueLen = offs[o + 3]! - offs[o + 2]!
+      this.labelBytes++
       if (valueLen === 0) continue
       if (nameLen === 0) return -Reject.InvalidLabel
       if (nameLen > L.maxLabelNameBytes) return -Reject.LabelNameTooLong
@@ -375,19 +387,18 @@ export class Collector {
 
     // Same series seen earlier in this request? Compare the whole entry, not just the id.
     // 30 bits, so the Map key stays a small integer.
-    const key = (lo ^ hi) & 0x3fffffff
+    let key = Math.imul(lo ^ this.seed[0]!, 0x9e3779b1)
+    key = Math.imul(key ^ (key >>> 15) ^ hi ^ this.seed[1]!, 0x85ebca6b)
+    key = Math.imul(key ^ (key >>> 13), 0xc2b2ae35)
+    key = (key ^ (key >>> 16)) & 0x3fffffff
     const first = this.byHash.get(key)
     for (let s = first; s !== undefined && s >= 0; s = this.nextSameHash[s]) {
-      if (this.entryLen[s] !== bytes) continue
       const so = this.entryOff[s]!
-      let same = true
-      for (let i = 0; i < bytes; i++) {
-        if (out[so + i] !== out[start + i]) {
-          same = false
-          break
-        }
-      }
-      if (same) return s
+      let same = 0
+      if (this.entryLen[s] === bytes) while (same < bytes && out[so + same] === out[start + same]) same++
+      if (same === bytes) return s
+      this.compared += same + 1
+      if (this.compared > MAX_COMPARED) throw tooLarge('request has series whose hashes are the same, too often to tell them apart; send them in separate requests')
     }
     if (this.entryOff.length >= L.maxSeries) throw tooLarge(`more than ${L.maxSeries} series in one request`)
     // A resource's labels are copied into every series of it: a small body can name far more

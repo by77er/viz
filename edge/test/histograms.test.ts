@@ -139,6 +139,10 @@ describe('an explicit-bucket histogram becomes a classic Prometheus histogram', 
     expect(store(request([histogram({ count: '18446744073709551615', bucketCounts: [a, b, b, '18437736874454810621'], explicitBounds: [1, 2, 3] })])).rows).toEqual([
       'h_bucket{le="1.0"} 9007199254740992', 'h_bucket{le="2.0"} 9007199254740992', 'h_bucket{le="3.0"} 9007199254740994', 'h_bucket{le="+Inf"} 18446744073709552000', 'h_count 18446744073709552000',
     ])
+    // Buckets that add up to more than 2^64 - 1, which no count can be: they wrap, as Prometheus' do.
+    expect(store(request([histogram({ count: '7', bucketCounts: ['18446744073709551615', '4', '1'], explicitBounds: [1, 2] })])).rows).toEqual([
+      'h_bucket{le="1.0"} 18446744073709552000', 'h_bucket{le="2.0"} 3', 'h_bucket{le="+Inf"} 7', 'h_count 7',
+    ])
   })
 
   it('keeps the sum\'s bytes: a NaN with a payload from protobuf, the special values from JSON', () => {

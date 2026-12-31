@@ -402,7 +402,7 @@ export class OtlpMapper {
     return this.lastSeries
   }
 
-  /** Whether the request has had all the label bytes read that it may (contracts/BATCH.md, "Decode limits"). Asked before a point's labels are read. */
+  /** Whether the request has had all the label bytes read that it may (contracts/BATCH.md, "Decode limits"). Asked before the labels of a series are read. */
   private get spent(): boolean {
     return this.c.labelBytes >= this.c.limits.maxLabelBytes
   }
@@ -484,7 +484,7 @@ export class OtlpMapper {
     if (this.partSeries.length < rows) this.partSeries = new Int32Array(2 * rows)
     for (let i = 0; i < rows && refused === 0; i++) {
       row(i)
-      const series = c.addSeries(this.buf, offs, n + 1)
+      const series = this.spent ? -Reject.RequestFull : c.addSeries(this.buf, offs, n + 1)
       if (series < 0) refused = -series
       else this.partSeries[i] = series
     }

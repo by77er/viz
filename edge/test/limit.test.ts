@@ -344,38 +344,28 @@ describe('at the limit one batch is settled before the next (contracts/BATCH.md,
 
   it('sends a batch at most five times, and then the sender is asked to send the request again', async () => {
     const t = await tenantWith(20)
-    /** A shard that, once told to, refuses the last series of whatever it is sent. */
-    const never = () => {
+    /** A shard that refuses the last series of whatever it is sent, but for the first `taken` batches. */
+    const never = (taken = 0) => {
       const m = meters()
       const real = m.env.SHARD.get('' as unknown as DurableObjectId) as unknown as { append(b: AppendRequest): Promise<unknown> }
       const sent: number[] = []
-      let refusing = false
       const append = async (b: AppendRequest) => {
         sent.push(b.seriesIds!.length)
-        return refusing ? { status: 'series_limit', limit: b.seriesLimit, current: 1, refused: b.seriesIds!.slice(-1) } : real.append(b)
+        return sent.length > taken ? { status: 'series_limit', limit: b.seriesLimit, current: 1, refused: b.seriesIds!.slice(-1) } : real.append(b)
       }
       const SHARD = { idFromName: (n: string) => n, get: () => ({ ...real, append }) } as unknown as DurableObjectNamespace<Shard>
-      return { sent, env: { ...m.env, SHARD }, refuse: () => void (refusing = true) }
+      return { sent, env: { ...m.env, SHARD } }
     }
     const one = batched([narrow(9)])
     const alone = never()
-    alone.refuse()
     // Nothing of the request is stored, and the sender is told so.
     expect(await appendAll(alone.env, t.tenant, one.c, 'metrics', one.build)).toMatchObject({ status: 'backpressure', retryAfterMs: 1000 })
     expect(alone.sent).toEqual([9, 8, 7, 6, 5])
 
     // A batch before it is.
     const two = batched([narrow(2), narrow(9, 2)])
-    const after = never()
-    const build: BuildBatches = (slots, max) => {
-      const [a, b] = two.build(slots, max).get(0)!
-      const make = () => {
-        if (after.sent.length > 0) after.refuse()
-        return b!.make()
-      }
-      return new Map([[0, [a!, { ...b!, make }]]])
-    }
-    expect(await appendAll(after.env, t.tenant, two.c, 'metrics', build)).toMatchObject({ status: 'unavailable', retryAfterMs: 1000 })
+    const after = never(1)
+    expect(await appendAll(after.env, t.tenant, two.c, 'metrics', two.build)).toMatchObject({ status: 'unavailable', retryAfterMs: 1000 })
     expect(after.sent).toEqual([2, 9, 8, 7, 6, 5])
   })
 })

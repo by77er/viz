@@ -347,8 +347,8 @@ interface SlotBatches {
   planned: PlannedBatch[]
   /** What the shard is asked for room for. */
   ids: ReservedBatch[]
-  /** The first of them, if it is kept as it was made for its fingerprint. */
-  first: Batch | null
+  /** Those of them that are kept as they were made for their fingerprints. */
+  kept: (Batch | undefined)[]
 }
 
 /** What the shards refused of one attempt for the active-series limit. */
@@ -363,18 +363,21 @@ interface Refused {
 const discard = (b: Batch): void => void moved(b.bytes, 0)
 
 /**
- * The fingerprint and the size of every batch. Each is made for that and made again when it is sent, but
- * for those that are sent first: together they can be several times what the request decoded into
- * (edge/README.md, "Memory per request").
+ * The fingerprint and the size of every batch. Each is made for that, and made again when it is sent unless
+ * it is kept: all of a request's are if they are no more than are in memory anyway while it is appended,
+ * as an ordinary one's are, else those that are sent first. Together they can be several times what the
+ * request decoded into (edge/README.md, "Memory per request").
  */
 async function identify(bySlot: Map<number, PlannedBatch[]>): Promise<SlotBatches[]> {
   const out: SlotBatches[] = []
+  let batches = 0
+  for (const planned of bySlot.values()) batches += planned.length
   for (const [slot, planned] of bySlot) {
-    const s: SlotBatches = { slot, planned, ids: [], first: null }
+    const s: SlotBatches = { slot, planned, ids: [], kept: [] }
     for (const p of planned) {
       const b = p.make()
       s.ids.push({ fingerprint: await sha256Hex(b.bytes), bytes: b.bytes.byteLength })
-      if (out.length < AT_ONCE && s.ids.length === 1) s.first = b
+      if (batches <= AT_ONCE || (out.length < AT_ONCE && s.ids.length === 1)) s.kept.push(b)
       else discard(b)
     }
     out.push(s)
@@ -422,8 +425,7 @@ async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, s: SlotBa
     stub = env.SHARD.get(env.SHARD.idFromName(shardName(map, s.slot)))
     for (let i = 0; i < s.planned.length; i++) {
       let left: PlannedBatch | null = s.planned[i]!
-      let batch = s.first ?? left.make()
-      s.first = null
+      let batch = s.kept[i] ?? left.make()
       let fingerprint = s.ids[i]!.fingerprint
       let limit = seriesLimit
       for (let sends = 1; left !== null; sends++) {
