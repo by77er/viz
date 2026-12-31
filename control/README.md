@@ -1393,7 +1393,8 @@ each test says. The same calls against the real entrypoint, shards and ledger, f
 'streams (D111)'`, on a GitHub runner, in a full copy of the checkout without `.git` in which the unmutated file
 passed first, a fresh module cache each): **20 of 20 killed**, one of them only after a test was added. "The alarm
 asks before it writes to KV" survived, since a key's change publishes itself; what the order protects is a change
-that KV refused the first time.
+that KV refused the first time. Again 2026-12-31 with D114 below it (`7bd3bbd4`, a GitHub runner): **509 passed (37 files)**, 20 of 20
+killed; the test of the alarm's order now makes the next try of the refused KV name due as well.
 
 | Mutant | Caught by (tests failed) |
 |---|---|
@@ -1413,8 +1414,7 @@ that KV refused the first time.
 | asked again before it is due; asked for ever | "asked less and less often while it fails, never while it is not due, and not for ever" (1 each) |
 | the answer for an older map settles a newer one | "a map changed while the alarm asks for the one before: its note is not taken for done" (1) |
 
-Seven older patterns of `scripts/mutants.mjs` do not apply to the present source. They did not before this
-change either, and nothing here re-ran them.
+All 327 patterns of `scripts/mutants.mjs` apply to the present source (`--check`, 2026-12-31).
 
 2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
 with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and

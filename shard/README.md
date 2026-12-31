@@ -64,13 +64,16 @@ dedicated tenants run the same code.
     or in `lazy` mode) keeps accepting while it is confirmed in the background: refusing it
     would remove no exposure.
   - The registration: at most one call per stream at a time (single-flight), and at most
-    `maxRegistrations` (64) calls per shard in flight over all tenants. A call to another object takes
+    `maxRegistrations` (64) calls per shard at once over all tenants; one given up at its deadline no longer
+    counts, though the object it asked may still be busy with it. A call to another object takes
     none of a shard's six outbound connections (`spikes/s34-object-calls/`), so this only bounds what
     starts at the same moment; it was 4 while that was not known (review m-5). The first call for a stream
     waits at most `registerFirstTimeoutMs` (2 s), later ones `registerTimeoutMs` (5 s). When more streams
-    wait than that, those whose ledger has answered before go first, then new ones, then those whose ledger
-    failed the last time, which leave a quarter of the calls to the others: tenants whose ledgers do not
-    answer hold up each other and nobody else. On
+    wait than that, new ones and those whose ledger has answered before take turns, and those whose ledger
+    failed the last time come after both and leave a quarter of the calls to the others. So beside ledgers
+    that do not answer, a new tenant waits for the first call of each that came before it: two seconds for
+    64 of them, 11 s behind 320, 21 s behind 640 (measured here); no longer once those have failed, and
+    again after an eviction, which forgets that they did. On
     `logged: true` the incarnation is written to `stream.registered` (one row write) and the
     schedule dropped. What must be registered is rebuilt from storage in `load()`. An answer
     without `logged` (a ledger of the release before) is not logged.
@@ -915,12 +918,14 @@ node --experimental-strip-types --no-warnings bench/walk.node.mjs   # the bounds
 node --experimental-strip-types --no-warnings bench/skipread.node.mjs  # where the bounds are kept: bytes read to skip, rows written (workerd)
 ```
 
-**D111 again, 2026-12-31 (many new streams at once; REG-11 to REG-13 of `design/reviews/d111-registration.md`): 217 passed, 0 failed (17 files); `tsc --noEmit` clean** (a GitHub runner, `cd5c839c`).
-Seven tests more in *Ledgers that are slow, silent or failing*: 300 tenants of a shard that lost its storage are let in
+**D111 again, 2026-12-31 (many new streams at once; REG-11 to REG-13 of `design/reviews/d111-registration.md`, REG-14 to REG-20 of
+`d111-registration-2.md`): 221 passed, 0 failed (17 files); `tsc --noEmit` clean** (a GitHub runner, `53bec4e8`).
+Eleven tests more in *Ledgers that are slow, silent or failing*: 300 tenants of a shard that lost its storage are let in
 together; twelve new tenants with silent ledgers do not hold up the thirteenth, and are asked one thing, not two;
-ledgers that failed leave a quarter of the calls to the others; a failing one gives its place back; a stream whose
-ledger has answered goes before new ones; the pause does not count the wait for the first call; a refusal never says to
-wait longer than the longest pause, whatever the clock does.
+ledgers that failed leave a quarter of the calls to the others, wait for the new ones, give their place back, and have
+their turn even with one call at a time; new streams and those whose ledger has answered take turns, so forty tenants whose ledgers
+answer and cannot log do not hold up another; a refusal after an unanswered call is looked at; the pause does not count the wait for the first call;
+after the clock has stepped back an hour the next write asks at once; the defaults.
 
 **What it does, measured here** in workerd with stand-in ledgers (0.1 s an answer, logged 0.5 s after the first question), and senders that do as
 `Retry-After` says. One run each, by the reviewer's probe:
@@ -975,18 +980,20 @@ listed below, run again because production now depends on them. Those of D111:
 | a stream with one batch is taken for one that holds nothing | "…one that is written to is looked after as any other" |
 | a first refusal says to come back before a registration can be done; every refusal says to wait for a whole registration | "`backpressure` with scope `registering`…; it says to come back when the registration is usually done, then every registerRetryAfterMs…" |
 
-Those of 2026-12-31 (`node scripts/mutants.mjs 'D111 turns'`, `'D111: four'` and `'D111: a refusal says to wait for a clock'`). They and all of the above were run on a GitHub runner at `cd5c839c`, on a copy in which the
-unmutated file had passed: **40 of 40 killed** (29 of D111, 11 of D61).
+Those of 2026-12-31 (`node scripts/mutants.mjs 'D111 turns'`, `'D111: four'` and `'D111: nobody asks'`). They and all of the above were run on GitHub's runners at `53bec4e8`, on a copy in which the
+unmutated file had passed: **45 of 45 killed** (34 of D111, 11 of D61).
 
 | Mutant (`src/shard.ts`) | Caught by |
 |---|---|
 | four registration calls at once, as before | "a shard that has lost its storage lets all its tenants back in together…" |
-| new streams go before those whose ledger has answered; the pause counts the wait for the first call | "a stream whose ledger has answered is asked about again before the ledgers of new ones…" |
+| new streams always go first; those whose ledger has answered always do; the pause counts the wait for the first call | "new streams and those whose ledger has answered take turns…"; the second also "beside forty tenants whose ledgers answer and cannot log…" |
+| a ledger that failed goes before the new ones; with one slot it is never asked again | "a ledger that failed waits for the new ones, and with one slot it still has its turn". Both survived the reviewer's run, before that test |
+| by default the first call waits a minute; a refusal is looked at only as the first answer to the first call | "by default 64 registrations are asked at once…"; "a ledger that did not answer at first and then refuses…". Both survived until then too |
 | ledgers that failed may take every call; they leave one only | "ledgers that failed the last time leave a quarter of the slots free…" |
 | a ledger that failed waits among the new ones | the same |
 | a failing ledger does not give back its place | "a slot that a failing ledger leaves is free for the next one that failed" |
 | the first call waits as long as any; a ledger that said nothing is asked a second thing | "beside twelve new tenants whose ledgers never answer…" |
-| a refusal says to wait for a clock that stepped back | "a refusal never says to wait longer than the longest pause…" |
+| nobody asks until a clock that stepped back has caught up | "a clock that has stepped back an hour holds up nobody…" |
 
 **Last run, 2026-11-26, after the re-check of D72
 (`design/reviews/d72-shard-bounds-r2.md`): 120 passed, 0 failed (13 files); `tsc --noEmit` clean.**
@@ -1650,8 +1657,9 @@ killed it. `node scripts/mutants.mjs --check`: all 108 patterns apply.
 - **Registration ahead of senders is control's** (review m-4, done by D111): a new tenant's streams and
   those of a changed pool map. Nobody registers ahead for a tenant created before D111 that writes to a
   slot it never used, for a change of the deployment's `DEFAULT_POOL`, or for a shard that lost its
-  storage: the first write there is refused once, for about two seconds, however many tenants there are
-  (up to 1,000 measured here; "Tests", D111 of 2026-12-31).
+  storage: the first write there is refused for about two seconds, or for a few more when hundreds of
+  tenants come at once (1,000 within three seconds here, 300 within 5.4 and 6.1 s on Cloudflare; "Tests",
+  D111 of 2026-12-31).
 - **Long-poll** (the review's suggestion that the ledger answer once logged): not done. The
   shard asks a few times, 250 ms apart, for a stream nobody registered ahead, and the sender's
   `Retry-After` dominates its first acknowledgement.
