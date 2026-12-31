@@ -10,7 +10,7 @@
  *
  * NOTHING IN THE SHARED TREE IS EVER WRITTEN (AGENTS.md, "Tests must have teeth": others
  * commit and snapshot the tree while this runs, and a mutant applied in place once reached
- * a pull request). The tool builds a scratch tree first: copies of `query/`,
+ * a pull request). The tool builds a scratch tree first: copies of `query/`, `shard/`,
  * `engine/query` and `engine/wasm-query` (the directories mutants touch and the module a
  * Rust mutant rebuilds), and symbolic links to everything else (other components,
  * `query/node_modules`), so relative imports resolve as in the real tree. Mutants are
@@ -33,14 +33,14 @@ import { fileURLToPath } from 'node:url'
 
 /** The shared tree: read, never written. */
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../..')
-const COPIED = ['query', 'engine/query', 'engine/wasm-query']
+const COPIED = ['query', 'shard', 'engine/query', 'engine/wasm-query']
 const SKIP = /(^|\/)(node_modules|target|\.wrangler)(\/|$)/
 
 /** A scratch tree: COPIED are copies, everything else is a link into the shared tree. */
 function scratchTree(dir) {
   mkdirSync(join(dir, 'engine'), { recursive: true })
   for (const top of readdirSync(repo)) {
-    if (top === '.git' || top === 'query' || top === 'engine') continue
+    if (top === '.git' || top === 'engine' || COPIED.includes(top)) continue
     symlinkSync(join(repo, top), join(dir, top))
   }
   for (const e of readdirSync(join(repo, 'engine'))) {
@@ -314,8 +314,8 @@ const MUTANTS = [
     name: 'A split query’s merged result is checked against the share of one leaf instead of the query’s budget',
     tests: ['test/split.test.ts'],
     file: 'src/coordinator.ts',
-    find: 'const limits: QueryLimits = { ...c.limits, maxSamples: qSamples, maxSeries: qSeries, maxStepPoints: L * c.limits.maxStepPoints }',
-    replace: 'const limits: QueryLimits = { ...c.limits, maxSamples: share(qSamples, L, 0), maxSeries: qSeries, maxStepPoints: L * c.limits.maxStepPoints }',
+    find: '  const limits = splitLimits(c, L)\n',
+    replace: '  const limits = { ...splitLimits(c, L), maxSamples: share(splitLimits(c, L).maxSamples, L, 0) }\n',
   },
   {
     name: 'A shard status this release does not know falls through to the stream-mismatch path (contracts/COMPATIBILITY.md)',
@@ -354,17 +354,24 @@ const MUTANTS = [
   },
   {
     name: 'The plan-only answer leaves out the refusal the query would get',
-    tests: ['test/split.test.ts'],
+    tests: ['test/split.test.ts', 'test/plan.test.ts'],
     file: 'src/coordinator.ts',
-    find: 'refusal: refusal && { errorType: refusal.errorType, error: refusal.message } })',
-    replace: 'refusal: null })',
+    find: 'refusal: refusal && { errorType: refusal.errorType, error: refusal.message },',
+    replace: 'refusal: null,',
   },
   {
     name: 'The plan-only endpoint reads the tail before answering (wakes every shard)',
     tests: ['test/split.test.ts'],
     file: 'src/coordinator.ts',
-    find: '      const refusal = refusalBeforeFetch(c, splitting, scan, wanted.length, lakeBytesAll)\n',
-    replace: '      const refusal = refusalBeforeFetch(c, splitting, scan, wanted.length, lakeBytesAll)\n      if (explain) await Promise.all((await shardsOf(c, snap.watermarks)).map((s) => readTail(c, s, snap.watermarks.find((w) => w.shard === s), known)))\n',
+    find: '      const { splitting, refusal } = verdict()\n',
+    replace: '      const { splitting, refusal } = verdict()\n      if (explain) await readTails(c, await shardsOf(c, snap.watermarks), snap.watermarks, known, refused, filter, c.limits.maxFetchBytes)\n',
+  },
+  {
+    name: 'D138: a selection past what the carrier holds is evaluated without its series files',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: 'fetchFiles(c, carrier ? samplePlans : [...seriesPlans, ...samplePlans], have)',
+    replace: "fetchFiles(c, c.cost.pruning === 'series' ? samplePlans : [...seriesPlans, ...samplePlans], have)",
   },
   {
     name: 'The cardinality report ignores its series estimate (one place whatever the series, until the files pass maxFetchBytes)',
@@ -905,6 +912,105 @@ const MUTANTS = [
     find: 'rf.refused, msRange(bound.lo, bound.hi), c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
     replace: 'rf.refused, {}, c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
   },
+  // Registration before writes (D61, D111): the shard's rule, broken in the shard, seen through a query.
+  {
+    name: 'D61, spec F6(b): the shards take a new stream\'s first write before it is registered (`lazy`, whatever SHARD_REGISTRATION says)',
+    tests: ['test/fence.test.ts'],
+    file: '../shard/src/shard.ts',
+    find: "    if (!this.ledgerNs) return 'lazy'\n    const v = this.env.SHARD_REGISTRATION\n",
+    replace: "    if (!this.ledgerNs || Date.now() > 0) return 'lazy'\n    const v = this.env.SHARD_REGISTRATION\n",
+  },
+  {
+    name: 'D61, spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one',
+    tests: ['test/fence.test.ts'],
+    file: '../shard/src/shard.ts',
+    find: '        const fresh = this.createStream(tenant, 0, incarnation)\n',
+    replace: "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)\n",
+  },
+  {
+    name: 'D138: a query sent back to the ledger keeps its reservation while it reserves the series files',
+    file: 'src/coordinator.ts',
+    find: `        release?.()\n        release = undefined\n`,
+    replace: ``,
+    tests: ['test/pruning.test.ts'],
+  },
+  {
+    name: 'D138: a split is not cut for the label sets of its series',
+    file: 'src/coordinator.ts',
+    find: `Math.ceil((labelBytes ?? 0) / (partLabelBytes() / 2)), `,
+    replace: ``,
+    tests: ['test/split.test.ts', 'test/pruning.test.ts'],
+  },
+  {
+    name: 'D138: a part refused for its label sets is not cut again',
+    file: 'src/coordinator.ts',
+    find: `n < 2 && r.status === 'labels'`,
+    replace: `n < 0 && r.status === 'labels'`,
+    tests: ['test/pruning.test.ts'],
+  },
+  {
+    name: 'D138: a leaf gathers label sets without a bound',
+    file: 'src/leaf.ts',
+    find: `{ ...req.budget, labelBytes: partLabelBytes() }`,
+    replace: `{ ...req.budget, labelBytes: Number.MAX_SAFE_INTEGER }`,
+    tests: ['test/pruning.test.ts'],
+  },
+  {
+    name: 'D138: a refusal for label sets loses its numbers on the way (any other refusal)',
+    file: 'src/leaf.ts',
+    find: `e.limit?.name === 'max_label_bytes' ?`,
+    replace: `e.limit?.name === 'max_label_byte' ?`,
+    tests: ['test/pruning.test.ts'],
+  },
+  {
+    name: 'D138: the tail stays cut for the parts of the refused run',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `      if (parts <= L) {\n        readers = room < most\n        break\n      }\n      recut(parts)\n`,
+    replace: `      if (parts <= L) {\n        readers = room < most\n        break\n      }\n      L = parts\n`,
+  },
+  {
+    name: 'D138: the parts that may read the tail do not bound a new cut',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `rests.some((x) => x !== null) ? Math.min(most, c.limits.maxTailReadParts - ran) : most`,
+    replace: `most`,
+  },
+  {
+    name: 'D138: a refused query is cut again once, not twice',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `n < 2 && r.status === 'labels'`,
+    replace: `n < 1 && r.status === 'labels'`,
+  },
+  {
+    name: 'D138: a new cut does not count the parts of the run before as readers of the tail',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `      recut(parts)\n      ran += L\n`,
+    replace: `      recut(parts)\n`,
+  },
+  {
+    name: 'D138: label sets refused when a stopped leaf runs again go unnoticed',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `const labels = mostLabels(rerun)`,
+    replace: `const labels = mostLabels([])`,
+  },
+  {
+    name: 'D138: a split over a tail that does not fit is not sized by the label sets read of it',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `labelBytes ?? (est.labelBytes ?? 0) * nSeries`,
+    replace: `labelBytes ?? 0`,
+  },
+  {
+    name: 'D138: the reads of a refused part are in no figure',
+    tests: ['test/pruning.test.ts'],
+    file: 'src/coordinator.ts',
+    find: `if (a.status === 'refused' && a.reads) {`,
+    replace: `if (a.status === 'refused' && a.reads && !a.labels) {`,
+  },
 ]
 
 /** What a mutant changes in its file: [find, replace] pairs, applied in order. */
@@ -966,7 +1072,7 @@ for (const m of chosen) apply(readFileSync(rel(m.file), 'utf8'), m)
 // Only errors in the copied directories count: other components are links into the shared tree,
 // which other engineers edit while this runs (a type error in flush/ appearing mid-run made every
 // mutant INVALID on 2026-11-19); a mutant can add errors only where it changes something.
-const tscErrors = () => new Set(run('npx', ['tsc', '--noEmit']).stdout.split('\n').filter((l) => /error TS\d+/.test(l) && !/^\.\.\/(?!engine\/(query|wasm-query)\/)/.test(l)))
+const tscErrors = () => new Set(run('npx', ['tsc', '--noEmit']).stdout.split('\n').filter((l) => /error TS\d+/.test(l) && !/^\.\.\/(?!shard\/|engine\/(query|wasm-query)\/)/.test(l)))
 const baseline = tscErrors()
 if (baseline.size > 0) console.log(`tsc reports ${baseline.size} error(s) before any mutant (not counted against mutants):\n  ${[...baseline].slice(0, 3).join('\n  ')}`)
 

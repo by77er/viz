@@ -715,7 +715,7 @@ recovery codes.
 |---|---|
 | `contracts/` | New `accounts.ts`: roles and `ROLE_SCOPES`, the code and session formats (`vzs1`, `vzi1`, `vzu1`, `vzq1`), the `Account` and `Directory` RPCs, membership outbox messages, cookie names, the `ses` key-id convention. `control.ts`: `provisionWorkspace`, `acceptInvite`, `mintSessionKey`, `members`. `oauth.ts`: `OAuthActor` kind `user` approvers, and grants following members |
 | `control` | The `Account` and `Directory` classes; `Tenant` schema 4; WebAuthn verification (a small verifier without attestation, or `@simplewebauthn/server` if it runs in workerd, MIT: R14 §1); routes `/api/v1/auth/*`, `/api/v1/account/*`, `/api/v1/control/members`, `/api/v1/control/invites`; `resolveKey`'s membership check; step-up; the approver check following `user:`; the outbox's `Account` target; new rate limits; OpenAPI |
-| `edge` | None. Optionally a reader of `revocation:<tenant>`, to shorten data-path revocation (§10) |
+| `edge` | None. Optionally a reader of a record that says since when a tenant's sessions are void, to shorten data-path revocation (§10). (`revocation:<tenant>` was written for that and read by nobody; D114 removed it, because it held up the changes behind it) |
 | gateway | Cookie translation and stripping, the `viz_ses` refusal, `Set-Cookie` only from control's two prefixes; `/oauth/authorize`'s 303 to `/connect` is control's; new documents in `serve.json` |
 | `app` | Sign-in (passkey, autofill UI), `/join`, `/connect`, account page (passkeys, recovery codes, sessions), workspace switcher, members and invites screens; the key form moved behind "Use an API key"; `X-Viz-Session` on every call; no credential in `sessionStorage`. **A design change**: the design system's process applies in full (AGENTS.md, "Design changes"): new flow screens, before-and-after images, expert review |
 | `mcp` | None for sessions (the gateway never translates at `/mcp`). The in-app assistant, when built, must act as kind `agent`, not as the person (D29), an open point |
@@ -846,7 +846,7 @@ requires):
   Cloudflare's analytics for the window. This replaces §8 A's modelled ranges.
 - **S15b, revocation latency.** Remove a member on a stage, then probe the query API from clients in
   several locations until the first 401. It measures the modelled 0–120 s, and decides whether
-  S2 (§5.1) or a `revocation:` reader is needed.
+  S2 (§5.1) or a revocation record with a reader in edge is needed.
 - **S15c, the capped workspace.** A trial-plan workspace driven at its caps for 24 hours. It
   replaces §6.1's $1–5 a month.
 - **S15d, the bindings.** Upload a control with six plus five Rate Limiting bindings and read them
@@ -858,7 +858,7 @@ requires):
 - The people expected mostly lack passkey-capable devices (Linux desktops without a phone or
   password manager): then add B in slice 1.
 - S15b shows data-path revocation well above 120 s, or the owner needs it under a minute: then S2
-  tickets, or a `revocation:<tenant>` reader in edge.
+  tickets, or a revocation record with a reader in edge.
 - Cloudflare's Email Sending leaves beta and the owner accepts the DNS change: email moves earlier,
   for invites and notices, never for sign-in.
 - Workers stop allowing more Rate Limiting bindings: then exact limits in the objects only, or a

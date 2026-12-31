@@ -240,7 +240,7 @@ function git(root, args) {
 
 /**
  * The files a build is made from: everything under the app's directory and the directories it
- * needs, except what workers.json says it is not built from (review images, measurements). In a git
+ * needs (`needs` may name a single file too), except what workers.json says it is not built from (review images, measurements). In a git
  * work tree: tracked files and untracked ones git does not ignore, so that a generated, ignored file
  * lying in a checkout can never reach a build; elsewhere: every file but dependency and build
  * output directories; `by` is then "walk" and `why` says what git answered. That fallback is for a
@@ -251,7 +251,7 @@ function git(root, args) {
  */
 export function listSources(root, app) {
   const dirs = [app.dir, ...app.needs]
-  for (const d of dirs) if (!existsSync(join(root, d))) throw new Error(`${d}/ is not in this checkout, and the app is built from it`)
+  for (const d of dirs) if (!existsSync(join(root, d))) throw new Error(`${d} is not in this checkout, and the app is built from it`)
   const excluded = (p) => app.notBuiltFrom.some((x) => p === x || p.startsWith(`${x}/`))
   const top = git(root, ['rev-parse', '--show-toplevel'])
   // Only when `root` is the work tree itself: a copy of the tree inside some other repository is not one.
@@ -266,7 +266,10 @@ export function listSources(root, app) {
   }
   const why = top === null ? `git: ${gitError || 'no answer'}` : `${root} is inside another work tree (${top.trim()}), not one itself`
   const files = []
-  for (const d of dirs) walk(root, d, files)
+  for (const d of dirs) {
+    if (lstatSync(join(root, d)).isFile()) files.push(d)
+    else walk(root, d, files)
+  }
   return { files: files.filter((p) => !excluded(p)).sort(), commit: null, dirty: null, dirtyFiles: [], by: 'walk', why }
 }
 

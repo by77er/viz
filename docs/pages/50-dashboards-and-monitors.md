@@ -29,7 +29,9 @@ curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/service_red \
   -d '{"baseRevision": "0123456789abcdef0123456789abcdef", "ops": [{"op": "replace", "path": "/panels/p_latency/title", "value": "Latency p99"}], "dryRun": true}'
 ```
 
-Every write takes `"dryRun": true`: it runs every check and reports exactly what would happen, and changes nothing.
+Every write takes `"dryRun": true`, or `?dryRun=true`: it runs every check and reports exactly what would happen, and changes nothing. The answer begins with `"dryRun": true`, and what it would have made has no id and no secret there. Only `true` and `false` are taken; any other value or spelling is refused with 422, and nothing changes.
+
+A write that brings a new or changed PromQL query asks the query service whether it can be read, with the variables at their defaults and the key of the request. A query that cannot be read is a warning in `lint` (`query-invalid` or `query-unsupported`), and the dashboard is stored all the same. `queriesNotChecked` counts the queries nobody could check: a key without the scope `read`, a query service that does not answer, or more than 30 at once. LogQL and TraceQL are not checked, nor is a query that the defaults of its variables do not fill in, for which `lint` has a warning of its own.
 
 ### Proposals {#proposals}
 
@@ -48,7 +50,7 @@ A monitor is one alerting rule with how it is shown and who is told. It is one o
 - an anomaly: `query` and `anomaly`, scored by a detector (`GET /api/v1/monitors/detectors` says what each is for, with the evidence behind its defaults);
 - an SLO, with no query of its own.
 
-Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field).
+Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field, also of a `DELETE`): `true` reports what would happen and changes nothing. Anything but `true` or `false` is refused, and so is another spelling of the name.
 
 ```sh title=Create_a_threshold_monitor_dry_run check=curl
 curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
@@ -67,7 +69,15 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 ### Notifications {#notifications}
 
-`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only: `GET` shows every secret redacted.
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only, and the path of an address is often a credential too, so `GET` shows neither: `has_secret`, and for an address where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`. The mark is the same wherever the same address stands. Sent back in that form, an address keeps its stored value and secret, so what `GET` answers can be changed and `PUT` again. A field viz does not use is refused.
+
+A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name, a password or a fragment (`#`) in it. Redirects are not followed: a delivery that is answered with one has failed, the monitor's history says so, and because the message may have arrived it is sent there again only after `repeat_interval` (the end of an alert after four hours at the latest, for a day), or when the settings change. A receiver has at most 16 destinations.
+
+A destination has been told once it answered 2xx. Until then viz tries again, after seconds at first and every few minutes at last, for as long as there is something to say. A receiver that was away hears one message with the state now, not one for each change, and nothing about alerts that came and went meanwhile. Each firing alert of a monitor, and the monitor itself, carries `lastNotifiedAt`, when somebody was last told, and `lastFailure`: which destination has not been told, why, and when it is tried next. A message is sent again when its answer is lost, comes too late or is an error, also if the receiver has acted on it. Every copy has the same `Idempotency-Key` header: a receiver compares that, so that it acts once.
+
+When the settings change, every destination they name hears at once what fires, unless it has been told already. A destination is its address: it can move to another receiver without hearing everything again. Change `group_by` and routes while the receivers answer: one that is away during such a change may never hear that an alert it was told about is over.
+
+Very long labels and annotations are shortened, and a message holds at most 500 alerts and 1 MB. The message says so: the annotation `viz_truncated` names what was shortened, and `truncatedAlerts` counts the alerts that are left out. The monitor's history has both. Two alerts whose labels differ only in what was cut off stay two alerts but read the same, and a silence made from one silences both.
 
 ### Routes {#monitor-routes}
 

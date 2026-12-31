@@ -394,7 +394,7 @@ export function cutByKey(payload: Uint8Array, parts: number, without: readonly s
  * The series ids in `VZB1` batches (contracts/BATCH.md: a 16-byte header, then per series
  * `u64 series_id, u32 n_labels`, labels as `u16 len, bytes` pairs). Only to size a split.
  */
-export function seriesIdsOf(batches: Uint8Array[], into: Set<string> = new Set()): Set<string> {
+export function seriesIdsOf(batches: Uint8Array[], into: Set<string> = new Set(), labelled?: { series: number; bytes: number }): Set<string> {
   for (const b of batches) {
     if (b.byteLength < 16) continue
     const dv = new DataView(b.buffer, b.byteOffset, b.byteLength)
@@ -404,7 +404,13 @@ export function seriesIdsOf(batches: Uint8Array[], into: Set<string> = new Set()
       into.add(`${dv.getUint32(p + 4, true)}:${dv.getUint32(p, true)}`)
       const labels = dv.getUint32(p + 8, true)
       p += 12
+      const at = p
       for (let l = 0; l < 2 * labels && p + 2 <= b.byteLength; l++) p += 2 + dv.getUint16(p, true)
+      if (labelled) {
+        // Two bytes of length before each name and value are not text.
+        labelled.series++
+        labelled.bytes += p - at - 4 * labels + 40 * labels
+      }
     }
   }
   return into
@@ -416,16 +422,19 @@ export function seriesIdsOf(batches: Uint8Array[], into: Set<string> = new Set()
  * not fit (`through` minus its sequence number) at the bytes kept per stored batch examined so
  * far (or, without that batch, the older rule: the batches not examined at the average stored
  * size times the share kept); and the distinct series seen (a lower bound). An unknown end adds
- * nothing (the coordinator learns every end before it splits: review M-1, m-3). Only to size a
- * split, never to refuse or to answer.
+ * nothing (the coordinator learns every end before it splits: review M-1, m-3). `labelBytes`: what
+ * the label sets of a series seen take on average, as the engine counts them (`split::label_bytes`:
+ * the text and 40 bytes a label); null when no series was seen. Only to size a split, never to refuse or to answer.
  */
-export function tailEstimate(reads: TailRead[]): { bytes: number; series: number } {
+export function tailEstimate(reads: TailRead[]): { bytes: number; series: number; labelBytes: number | null } {
   let bytes = 0
+  const labels = { series: 0, bytes: 0 }
   const ids = new Set<string>()
   for (const r of reads) {
     seriesIdsOf(
       r.batches.map((b) => b.payload),
       ids,
+      labels,
     )
     bytes += r.bytes + r.overBytes
     if (r.complete || r.through === null) continue
@@ -441,7 +450,7 @@ export function tailEstimate(reads: TailRead[]): { bytes: number; series: number
   }
   // Series seen, not scaled: batches of later scrapes repeat the same series (measured: scaling
   // by bytes asked for 15 leaves where 9 suffice, test/tail.bench.ts dataset B).
-  return { bytes, series: ids.size }
+  return { bytes, series: ids.size, labelBytes: labels.series === 0 ? null : Math.ceil(labels.bytes / labels.series) }
 }
 
 /**

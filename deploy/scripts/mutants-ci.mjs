@@ -26,7 +26,7 @@ const MUTANTS = [
   // Which suites a pull request gets
   ['a suite is dropped from its job', B, "suite('node e2e/monitors.cjs', 88)", "suite('node e2e/keys.cjs', 88)", browsers],
   ['the design system\'s check loses its rendered part', B, "suite('node tools/check.mjs', 890)", "suite('node tools/check.mjs --no-render', 890)", browsers],
-  ['a change to the dashboard model starts no app suite', B, "app: ['app/', 'design-system/', 'dashboard/src/', 'contracts/'],", "app: ['app/', 'design-system/', 'contracts/'],", browsers],
+  ['a change to the dashboard model starts no app suite', B, "app: ['app/', 'design-system/', 'dashboard/src/', ", "app: ['app/', 'design-system/', ", browsers],
   ['a file the gateway imports is not among the local stack\'s', B, "'deploy/lib/', 'docs/site.json',", "'deploy/lib/',", browsers],
   ['a change to this tooling starts nothing', B, "'deploy/ci/browsers.mjs', 'deploy/ci/browsers/'],", "'deploy/ci/browsers/'],", browsers],
   ['the whole design system counts as text nobody reads', B, '|^design-system\\/reviews\\/(?!', '|^design-system\\/(?!', browsers],

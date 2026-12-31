@@ -52,11 +52,11 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | OPS-F12 | [ops](ops.md) | Log streams without a `job` or `instance` label all go to one shard |
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
 | ING-F6 | [ingest](ingest.md) | One service can use half of a tenant's log or trace rate, and nothing in the settings says so |
-| CTL-F3 | [control](control.md) | A new key can be refused, on and off, for a minute or more |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |
 | MON-F19 | [monitors](monitors.md) | With an inhibition rule, a resolved alert is reported again |
 | MON-F21 | [monitors](monitors.md) | Saving a large rule group is one request of up to two minutes |
 | MON-F22 (major), OPS-F17 | [monitors](monitors.md), [ops](ops.md) | A healthy monitor looks as if it had not been evaluated for minutes. OPS-09 in `ops.e2e.mjs` allows for it |
+| SEC-F10 | [security](security.md) | A tenant may send any number of requests: their size has limits, their number has none (CTL-F4 has the settings that nothing reads) |
 
 ## Only a test inside a component, or another program, shows it
 

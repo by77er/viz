@@ -156,7 +156,7 @@ describe('mock PromQL: range queries and errors', () => {
   })
   it('reports parse errors with a position', () => {
     expect(() => parse('sum by (')).toThrow(PromQLError)
-    expect(() => parse('sum(rate(c_total[5m]')).toThrow('1:21: parse error: unclosed left parenthesis')
+    expect(() => parse('sum(rate(c_total[5m]')).toThrow('1:21: parse error: unclosed left parenthesis (opened at 1:9)')
     expect(() => parse('c_total{a=}')).toThrow(/1:11: parse error: unexpected "}" in label matching, expected string/)
     expect(() => parse('')).toThrow('no expression found in input')
     expect(() => parse('foo(c_total)')).toThrow(/unknown function with name 'foo'/)
@@ -166,11 +166,10 @@ describe('mock PromQL: range queries and errors', () => {
     expect(() => parse('c_total and g')).toThrow(expect.objectContaining({ errorType: 'unsupported', message: 'set operator "and" (not implemented by the viz mock backend)' }))
     expect(() => parse('{}')).toThrow(/at least one non-empty matcher/)
   })
-  it('enforces the 11,000 point limit, in the real API\'s words, counting points as the real engine does', () => {
+  it('enforces the limit of 11,000 steps, in the real API\'s words, counting as the real engine does', () => {
     expect(() => queryRange(store, 'g', 0, 11001, 1)).toThrow('exceeded maximum resolution of 11000 points per timeseries. Try decreasing the query resolution (?step=XX)')
-    // 11,000 steps are 11,001 points: refused by the real API (engine/query check_range), though Prometheus takes them.
-    expect(() => queryRange(store, '1', 0, 11000, 1)).toThrow(/exceeded maximum resolution/)
-    expect(queryRange(store, '1', 0, 10999, 1).result[0]!.values).toHaveLength(11000)
+    // Exactly 11,000 steps are answered, by the real API (engine/query check_range) and by Prometheus: 11,001 points.
+    expect(queryRange(store, '1', 0, 11000, 1).result[0]!.values).toHaveLength(11001)
   })
   it('evaluates on a grid of whole milliseconds, as the real API does', () => {
     const r = queryRange(store, 'time()', 1794994200, 1794994200.5, 0.1)
@@ -234,8 +233,7 @@ describe('mock API over synthetic data', () => {
   it('returns Prometheus-style errors', () => {
     const r = api.handle('POST', '/api/v1/query_range', `query=${encodeURIComponent('sum by (')}&start=${t - 60}&end=${t}&step=15`)
     expect(r.status).toBe(400)
-    // No position: the real API gives none (README, "Needed changes in query/").
-    expect(r.body).toEqual({ status: 'error', errorType: 'bad_data', error: 'parse error: unexpected end of input in grouping opts, expected label' })
+    expect(r.body).toEqual({ status: 'error', errorType: 'bad_data', error: '1:9: parse error: unexpected end of input in grouping opts, expected label' })
     expect(api.handle('GET', `/api/v1/query_range?query=up&start=x&end=1&step=1`).status).toBe(400)
     expect(api.handle('GET', '/nope')).toMatchObject({ status: 404, body: { status: 'error', errorType: 'not_found', error: 'not found' } })
   })
@@ -285,7 +283,7 @@ describe('mock API: the real API\'s HTTP surface (e2e/contract.cjs checks it aga
     const deep = api.handle('POST', '/api/v1/query_range', range('('.repeat(120) + 'up' + ')'.repeat(120)), { ...auth, ...form })
     expect(deep).toMatchObject({ status: 422, body: { errorType: 'execution' } })
     expect(api.handle('POST', '/api/v1/query_range', range('up and up'), { ...auth, ...form })).toMatchObject({ status: 422, body: { errorType: 'unsupported' } })
-    expect(api.handle('POST', '/api/v1/query_range', range('no_such_fn(up)'), { ...auth, ...form })).toMatchObject({ status: 400, body: { error: "parse error: unknown function with name 'no_such_fn'" } })
+    expect(api.handle('POST', '/api/v1/query_range', range('no_such_fn(up)'), { ...auth, ...form })).toMatchObject({ status: 400, body: { error: "1:1: parse error: unknown function with name 'no_such_fn'" } })
     expect(api.handle('POST', '/api/v1/query_range', '', { ...auth, ...form })).toMatchObject({ status: 400, body: { error: 'invalid parameter "query": the query is empty' } })
     expect(api.handle('POST', '/api/v1/query', '{"query":"1"}', { ...auth, 'content-type': 'application/json' })).toMatchObject({ status: 400 })
   })

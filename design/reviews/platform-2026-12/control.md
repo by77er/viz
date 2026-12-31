@@ -166,6 +166,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - **Cause:** `control/src/tenant.ts:613` compares with `=== true` and `=== 'true'` and ignores the rest.
 - **Fix:** 422 for any other value, and for a query parameter that is not known (CTL-F12). Small. The monitors API has
   the same defect: MON-F9.
+- **Repaired** (D139): `true` and `false` only, in the body or the query, by the one function of `contracts/dry-run.ts`, which the monitors API uses too; any other way to ask is a 422 (`control/test/requests.test.ts`, on every route that writes).
 
 ### CTL-F2, major: a rotation with `overlapSeconds: 60` ends the old secret at once
 
@@ -178,6 +179,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   deleted instead of written. The record of a 60 s overlap always has less.
 - **Fix:** give the record at least 61 s, so that the old secret lives a second or two longer, or make 120 s the shortest
   overlap. Small. Also ING-F4.
+- **Repaired in #48** (D114): the record itself says when its secret ends, and its KV expiration, never nearer than 90 s, only clears it away. CTL-13 passes on a stage (2026-12-31).
 
 ### CTL-F4, major: six of the thirteen limits do nothing, and the answer says they apply
 
@@ -190,6 +192,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   nothing reads it yet", but whoever sets a limit by API or by an agent does not see it.
 - **Fix:** leave them out of `effective`, or refuse them until something reads them. Small. Applying them is the real
   work: `query_timeout_seconds` and `query_max_range_days` look small, the others not.
+- **Repaired** (D139): `effective` leaves the six out, and `notApplied` names those that are stored. They are still taken, and applying them is still to be done (`control/README.md`, "Not implemented").
 
 ### CTL-F7, major: the OpenAPI document does not have what a client needs to write
 
@@ -202,6 +205,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - **Also:** public descriptions send the reader to "the README" and name internal decisions (D84, D88, D89).
 - **Fix:** put the schema of `viz.dashboard/v1`, which `get_schema` already serves, and one for each section into
   `control/src/openapi.ts`, and add the statuses and fields. Medium; the test then keeps it true.
+- **Repaired** (D139): the document has the schema of a dashboard and the value of each settings section, every status and every field, and no pointer into the repository. Every answer that a test of `control/` gets is held against it (`control/test/helpers.ts`), as the suites do on a deployment.
 
 ### CTL-F3, minor: a new key can be refused, on and off, for a minute or more
 
@@ -211,6 +215,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   means is in the OpenAPI document only, and not that the key may be refused meanwhile.
 - **Cause**, and a sure way to reproduce it: with the lead.
 - **Fix:** say in the answer that a pending key may be refused for now. Small.
+- **Repaired** (D139): an answer with `"kv": "pending"` has a `note` that says so, and the page says what to expect until then. That a key can be pending at all is how KV works.
 
 ### CTL-F5, minor: no page says how many dashboards, revisions, proposals and keys there may be
 
@@ -218,6 +223,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   in `control/README.md` only. "Limits" in `/docs/errors-and-limits` has a row for keys that leads to a page without a number.
 - **Should:** that page says "where each limit is documented".
 - **Fix:** a table generated from `control/src/caps.ts`. Small.
+- **Repaired** (D139): "How much there may be" on the page of the settings, generated from `control/src/caps.ts`; "Limits" leads there.
 
 ### CTL-F6, minor: the error for a closed proposal has a word where every error has its status
 
@@ -225,6 +231,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - **Should:** `status` is the HTTP status (RFC 9457; the OpenAPI document says integer; `/docs/errors-and-limits`).
 - **Cause:** `control/src/errors.ts:43` spreads the extra fields over the standard ones; `ops-proposals.ts:457` sends `status`.
 - **Fix:** call it `proposalStatus`, and let no extra field replace a standard one. Small.
+- **Repaired** (D139): `proposalStatus`, and no extra field of an error replaces one of the six that each has.
 
 ### CTL-F8, minor: `dashboards:write` is told the wrong way out, and cannot dry-run everything
 
@@ -234,6 +241,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - **Should:** `/docs/keys-and-scopes`: "Proposing dashboard changes and dry runs".
 - **Cause:** `control/src/ops-dashboards.ts:144-149`; only creating asks `!c.dryRun` first (line 292).
 - **Fix:** name `POST /api/v1/control/proposals`, and allow the dry runs or say which there are. Small.
+- **Repaired** (D139): the refusal names the request that proposes the same, or says that there is none. Scopes stay exact for dry runs, and the page says which changes need `dashboards:apply`.
 
 ### CTL-F9, minor: `effective` leaves out the defaults of `active_series`, `log_days` and `trace_days`
 
@@ -241,6 +249,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   30 days; and as soon as any other limit is set, it no longer has the 1,000,000 active series (CTL-75). Also STO-F7.
 - **Should:** "What applies: the value, or the default when never set" (OpenAPI).
 - **Cause:** `control/src/ops-settings.ts:95` takes the stored value, or the defaults, never both. **Fix:** merge. Small.
+- **Repaired** (D139): `effective` has the default of every field that is left out.
 
 ### CTL-F10, minor: when a key was last used is always `null`
 
@@ -248,24 +257,28 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   as if something reported them (CTL-19). So nobody can tell which old key is safe to delete.
 - **Cause:** nothing calls `Tenant.recordUsage` (`control/src/ops-keys.ts:271`; `control/README.md`, "Not implemented").
 - **Fix:** leave the fields out until edge, query and the others report; reporting an hourly "used" is medium.
+- **Now** (D139): `usage` is null until something reports, and the description says that null does not mean unused. Reporting is still to be built.
 
 ### CTL-F11, minor: the audit log of a dashboard leaves out what was proposed and applied
 
 - **Does:** `GET /audit?targetId=<dashboard>` has direct changes only. Applying a proposal is an entry of the proposal, with
   the dashboard inside `after` (CTL-82). The revisions of the dashboard are complete, with both names.
 - **Cause:** `control/src/ops-proposals.ts:337` and `:521`. **Fix:** a second target, or let the filter find both. Small.
+- **Repaired** (D139): `targetId` with the id of a dashboard finds the entries of the proposals for it as well, also those from before the repair, but for a proposal that was declined or expired before it.
 
 ### CTL-F12, minor: a misspelled query parameter or value is ignored, and the answer looks right
 
 - **Does:** `GET /audit?by=<name>` gives the whole log, `GET /dashboards?deleted=1` the ones that are not deleted,
   `?sort=…` nothing special, `GET /audit?kind=robot` an empty list (CTL-87). A wrong field of a body is refused by name.
 - **Fix:** refuse unknown parameters, and values outside a list, with 400 and the ones there are. Small.
+- **Repaired** (D139): 400 `unknown-parameter` with the parameters there are, and 400 `bad-parameter` with the values.
 
 ### CTL-F13, minor: `expiresAt` takes whatever JavaScript can read as a date
 
 - **Does:** `"2028"`, `"Jan 5 2028"`, `"2028-01-05"` and `"2028-01-05T00:00:00"` make keys (CTL-08); `/audit?since=2026`
   works too. **Should:** "RFC 3339" (documentation, OpenAPI). A time without a zone is read as UTC, and nobody is told.
 - **Cause:** `Date.parse` in `control/src/ops-keys.ts:62` and `ops-audit.ts:39`. **Fix:** check the form first. Small.
+- **Repaired** (D139): RFC 3339 with a zone, on a day that exists, for `expiresAt`, `since` and `until`.
 
 ### CTL-F14, minor: a query that cannot be parsed is saved without a word
 
@@ -273,11 +286,13 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   (CTL-43). `dashboard/README.md` lists query parsing under "Not implemented"; the documentation does not mention it, and
   the dry run "runs every check".
 - **Fix:** parse with the parser the query service has, as a lint warning. Medium.
+- **Repaired** (D139) for PromQL: the query service is asked about every query that a write brings, and what it cannot read is a warning (`control/src/querycheck.ts`). LogQL and TraceQL are not checked, which the documentation says. A time range that ends before it starts is the warning `empty-time-range`.
 
 ### CTL-F15, minor: some errors of the agent API have the wrong content type
 
 - **Does:** 401 (`mcp/src/index.ts:124`) and 415 are `application/json`, 404 is `application/problem+json` (CTL-84).
 - **Should:** `application/problem+json` for the agent JSON API (`docs/pages/70-errors-and-limits.md`). **Fix:** small.
+- **Repaired** (D139): every error of the agent JSON API is problem details with the six fields; a tool's refusal has `error` and `text` beside them.
 
 ### CTL-F16, major, repaired in #41: an agent could apply what another agent had proposed
 
@@ -312,18 +327,64 @@ This one and the next three were held back until their repair was in production 
   list of keys and the audit log tell people and programs apart by this name.
 - **Repair:** such a character is refused, by name, in the name of a key and in that of a dashboard's owner (`contracts/text.ts`). Names stored before stay.
 
+### CTL-F20, major, repaired in #41 and #48: a key that was disabled or replaced worked for up to 102 s, not 60
+
+This one and the next three were held back until their repair was in production (`05659f62`, 2026-12-31).
+
+- **Should:** "A change to a key reaches every service within 60 s" (`/docs/keys-and-scopes`).
+- **Did:** 18 changes in two runs, each service asked every 0.7 s with the old secret, the last time it was still taken, in seconds after the change (run 1 / run 2):
+
+| Change | Ingest | Query | Monitors |
+|---|---|---|---|
+| Disabled | 102 / 55 | 60 / 53 | 58 / 58 |
+| Rotated without overlap | 98 / 61 | 57 / 63 | 56 / 76 |
+| Deleted | 66 / 90 | 94 / 77 | 95 / 61 |
+
+  So 20 of 108 took longer than 60 s. Control and MCP refused at once. An overlap after a rotation, and a key's expiry, ended as late for the same reason.
+- **Cause:** each instance keeps what it read of a key for 60 s, on top of the 60 s for which KV may answer with an old value; and the end of a secret was only KV's own expiration.
+- **Repair:** an instance keeps a key for 20 s and takes it from KV's cache at most 30 s old, so a change is seen everywhere 50 s after KV has it (#41); and the record says when its
+  secret ends, so every copy ends with it (#48, D114).
+
+### CTL-F21, major, repaired in #48: after many changes to keys at once, the next ones waited for minutes
+
+- **Did:** a script deleted some keys, then disabled one more and made a new one, as somebody does who cleans up after a leak. Measured on Cloudflare, one run each:
+
+| Deleted before | Answered `"kv": "published"` | The disabled key was last taken by monitors / ingest / query, s | The new key was last refused, s |
+|---|---|---|---|
+| 10 in 6.5 s | all | 0.5 / 0.5 / 0.4 | never |
+| 10 at once | all | 0.5 / 62 / 0 | never |
+| 60 in 23 s | the first 11; the other 49 and both later changes `pending` | 152 / 186 / 201 | 161 |
+| about 400 in a minute | few | not tried | 553 |
+
+- **Cause:** each change also wrote one record of the tenant's own, always under the same name, and Workers KV takes about one write a second for a name. The queue to KV was one line: the first refusal
+  stopped everything behind it for 30 s. Nothing ever read that record.
+- **Repair:** the record is gone, each name has a queue of its own that holds the newest value only, and what KV refuses is tried again after a second, then at longer pauses (D114). This was also what lay behind CTL-F3 in a
+  tenant with many changes.
+
+### CTL-F22, major, repaired in #48: after 500 changes a dashboard could not be changed any more
+
+- **Did:** 499 changes of one dashboard took 41 s; every later change, revert and apply was a 409 `too-many-revisions`. Deleting it and making it again under its id was refused for 30 days. The limit of 2,000
+  dashboards counted deleted ones too, for 30 days (seen with the limit set to 2 on a copy).
+- **Repair:** old revisions go to make room, by a rule that keeps the current one, what open proposals are based on, and the last state of each of the last seven days and five weeks; deleted dashboards no longer count (D114).
+
+### CTL-F23, major, repaired in #48: proposals could fill a tenant's storage for good
+
+- **Did:** a tenant's 64 MiB held revisions and proposals, and nothing removed a proposal, whether it was applied, declined or out of date. On a copy with the limits as they are, 566 proposals from a key that may only propose filled
+  it: from then on every change to a dashboard of the tenant was a 409 `tenant-storage-full`. Declining all of them changed nothing, nor did 40 days. In ordinary use it was a slow leak.
+- **Repair:** closed proposals go after 30 days or sooner, open ones have a limit for each proposer and for the tenant, and neither counts towards the room for dashboards (D114).
+
 ### Small things
 
 - The `type` of every control-plane error, `https://viz.bitcru.sh/problems/<code>`, is a 404, in production too.
-- Searching dashboards ignores case for ASCII letters only: `ärger` does not find `Ärger`.
+- Searching dashboards ignores case for ASCII letters only: `ärger` does not find `Ärger`. Repaired (D139).
 - Disabling a disabled key answers 200 and writes another audit entry.
-- `HEAD` is 405 on every path, and `OPTIONS` 204 without `Allow`.
+- `HEAD` is 405 on every path, and `OPTIONS` 204 without `Allow`. Repaired (D139).
 - `webhookSecretSetAt` is a number of milliseconds; every other time is RFC 3339.
 - A query past a limit of the tenant is told another name than the setting's: `max_fetch_bytes`, or `max_query_fetch_bytes`,
   for `log_query_max_bytes` and `trace_query_max_bytes`.
-- `"version": "2"` for a setting at version 2 is refused with "at version 2, not 2".
-- A `baseRevision` that never existed is answered "The dashboard changed since".
-- Proposing a new dashboard under an id that is taken says "Decline this proposal"; none was made.
+- `"version": "2"` for a setting at version 2 is refused with "at version 2, not 2". Repaired (D139).
+- A `baseRevision` that never existed is answered "The dashboard changed since". Repaired (D139).
+- Proposing a new dashboard under an id that is taken says "Decline this proposal"; none was made. Repaired (D139).
 - `/docs/control` lists `pool` among the sections and does not explain it.
 - `control/README.md`, "Not implemented", still says nothing reads the two ingest rates and the four log and trace limits.
 
@@ -352,7 +413,8 @@ This one and the next three were held back until their repair was in production 
 - Other tenants' data (security review), retention itself (storage review), and the pages of the web app for all this (app
   review).
 
-Some results are still held back, and are added here when the repair of what they are about is in production, as CTL-F16 to CTL-F19 were.
+The last result that was held back here is SEC-F6 of the [security review](security.md): control took an address for the
+default destination that no message could reach. Repaired in #50.
 
 ## What I ran
 

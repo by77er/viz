@@ -241,7 +241,7 @@ test('DOC-25 the command that makes an agent key makes one, and shows it once', 
   assert.ok(!('secret' in ok(await http('GET', `${CONTROL}/keys/${made.key.id}`, { key: owner }), 200).json))
 })
 
-test('DOC-26 a printed command that only tries a change says so in its title', { todo: 'DOC-F3: "Keep logs for 14 days" sends "dryRun": true and is answered "outcome": "applied"; nothing on the page says that nothing changed' }, async () => {
+test('DOC-26 a printed command that only tries a change says so in its title', async () => {
   const silent = []
   for (const page of await pages()) for (const s of samples(await markdown(page)).filter((s) => s.checked && /dryRun/.test(s.code) && !/dry run/i.test(s.title))) silent.push(`${page}: ${s.title}`)
   assert.deepEqual(silent, [])
@@ -267,7 +267,9 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
 
 test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
   const [traceql, logql] = ['traceql', 'logql'].map((lang) => async () => samples(await markdown('/docs/query')).find((s) => s.lang === lang).code)
-  ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql() } }), 200)
+  // The last minute only: a search over an hour in which another suite sent many spans is refused (QRY-F2), and that is not the page's fault.
+  const now = Math.floor(Date.now() / 1000)
+  ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql(), start: now - 60, end: now } }), 200)
   const line = 'payment provider timed out'
   ok(await lokiPush(guide, [{ stream: { service_name: 'checkout', level: `error-${runId}` }, values: [[ns(Date.now() - 2_000), line]] }]), 204)
   const { value } = await eventually('the line in the printed query', async () => ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query: await logql() } }), 200).json.data.result.find((r) => r.metric.level === `error-${runId}`), { within: 30_000 })
@@ -378,7 +380,7 @@ test('DOC-33 a limit that a refusal names is on the page of the limits', { todo:
 // The next three have two right ends: the deployment does what the page says, or the page stops saying it.
 const says = async (page, sentence) => (await markdown(page)).includes(sentence)
 
-test('DOC-34 a setting that is left out of a PUT returns to its default, as the page says', { todo: 'DOC-F12: retention wants metric_samples_days and limits wants one field, so a limit once set cannot be cleared' }, async () => {
+test('DOC-34 a setting that is left out of a PUT returns to its default, as the page says', async () => {
   const answers = await each(['general', 'retention', 'limits'], async (section) => [section, (await http('PUT', `${CONTROL}/settings/${section}`, { key: owner, json: { value: {}, confirmShorter: true, dryRun: true } })).status])
   assert.equal(answers[0][1], 200)
   if (await says('/docs/control', 'a field left out returns to its default')) assert.deepEqual(answers, [['general', 200], ['retention', 200], ['limits', 200]])
@@ -421,7 +423,7 @@ test('DOC-37 the MCP server offers as many tools, resources and prompts as its p
   assert.match(past.text, /11,?000/)
 })
 
-test('DOC-38 what the page says of a request refused in part is what happens', { todo: 'DOC-F7: "A refused request stores nothing", but when one line of a push is refused with 400 the others are stored' }, async () => {
+test('DOC-38 what the page says of a request refused in part is what happens', async () => {
   const stream = { service_name: `docs-part-${runId}` }
   const at = Date.now() - 1_000
   ok(await lokiPush(guide, [{ stream, values: [[ns(at), 'good'], [ns(at + 1), 'x'.repeat(257 * 1024)]] }]), 400)

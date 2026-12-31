@@ -51,9 +51,9 @@ export const MUTANTS = [
   {
     name: 'notify before the transaction commits (send from inside the flush transaction)',
     edits: one('src/notifier.ts',
-      't, nextId++, g.key, g.route.receiver, d.integration.key, d.integration.url, idem, JSON.stringify(body), now, now, subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null)\n',
-      't, nextId++, g.key, g.route.receiver, d.integration.key, d.integration.url, idem, JSON.stringify(body), now, now, subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null)\n' +
-        "            void this.fetcher()(d.integration.url, { method: 'POST', headers: { [IDEMPOTENCY_HEADER]: idem }, body: JSON.stringify(body) }).catch(() => {})\n"),
+      'subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null, JSON.stringify(about))\n',
+      'subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null, JSON.stringify(about))\n' +
+        "          void this.fetcher()(integration.url, { method: 'POST', headers: { [IDEMPOTENCY_HEADER]: idem }, body: JSON.stringify(body) }).catch(() => {})\n"),
     tests: ['test/exactly-once.test.ts'],
   },
   {
@@ -68,7 +68,7 @@ export const MUTANTS = [
   },
   {
     name: 'ignore silences',
-    edits: one('src/notifier.ts', 'if (silencedBy(this.compiledSilences(), a.labels, tick).length > 0) return true', 'if (silencedBy(this.compiledSilences(), a.labels, tick).length < 0) return true'),
+    edits: one("src/notifier.ts", "return silencedBy(this.compiledSilences(), a.labels, tick).length > 0 || inhibited(a.labels, tick)", "return inhibited(a.labels, tick)"),
     tests: ['test/notifier.test.ts'],
   },
   {
@@ -94,12 +94,12 @@ export const MUTANTS = [
   },
   {
     name: 'hand-off row written outside the transition transaction (dropped on a crash in between)',
-    edits: one('src/ruler.ts', "        this.enqueueHandoff(updates, ts)\n        this.fault('commit')\n      })\n      this.noteHandoff(updates, ts)", "        this.fault('commit')\n      })\n      this.fault('after-commit')\n      this.enqueueHandoff(updates, ts)\n      this.noteHandoff(updates, ts)"),
+    edits: one("src/ruler.ts", "        const handoff = this.enqueueHandoff(updates, ts)\n        this.fault('commit')\n        return handoff\n      })\n      this.noteHandoff(rows, ts)", "        this.fault('commit')\n      })\n      this.fault('after-commit')\n      this.noteHandoff(this.enqueueHandoff(updates, ts), ts)\n      void rows"),
     tests: ['test/exactly-once.test.ts'],
   },
   {
     name: 'treat a retryable receiver failure as delivered (at-most-once)',
-    edits: one('src/notifier.ts', '      if (ok) {\n        this.ctx.storage.transactionSync(() => {\n          this.exec(`DELETE FROM outbox', '      if (ok || !permanent) {\n        this.ctx.storage.transactionSync(() => {\n          this.exec(`DELETE FROM outbox'),
+    edits: one('src/notifier.ts', 'if (answer.ok) this.accepted(', 'if (answer.ok || !answer.refused) this.accepted('),
     tests: ['test/exactly-once.test.ts', 'test/notifier.test.ts'],
   },
   {
@@ -109,7 +109,7 @@ export const MUTANTS = [
   },
   {
     name: 'inhibit without checking the `equal` labels',
-    edits: one('src/amconfig.ts', 'if (labelValue(s.labels, n) !== labelValue(target, n)) {', 'if (n === "\\u0000") {'),
+    edits: one("src/amconfig.ts", "JSON.stringify(rule.equal.map((n) => labelValue(labels, n)))", "(void labelValue(labels, rule.equal[0] ?? ''), '')"),
     tests: ['test/unit.test.ts', 'test/notifier.test.ts'],
   },
   {
@@ -124,14 +124,14 @@ export const MUTANTS = [
   },
   {
     name: 'group_interval ignored (flush a changed group as soon as an alarm runs)',
-    edits: one('src/notifier.ts', "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick)) continue\n      if (this.firingAsOf(a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick)) continue\n      if (a.status === 'firing') firing.push(fp)"),
+    edits: one("src/notifier.ts", "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (this.firingAsOf(a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (a.status === 'firing') firing.push(fp)"),
     tests: ['test/notifier.test.ts'],
   },
 
   // ───────────── this task: the ten asked for, and the ones around them ─────────────
   {
     name: 'acknowledge does not stop repeats',
-    edits: one('src/notifier.ts', 'payloadFiring = firing.filter((fp) => !this.alerts.get(fp)?.ack)', 'payloadFiring = firing'),
+    edits: one('src/notifier.ts', 'const untaken = firing.filter((fp) => !this.alerts.get(fp)?.ack)', 'const untaken = firing'),
     tests: ['test/ack.test.ts'],
   },
   {
@@ -217,8 +217,8 @@ export const MUTANTS = [
     edits: [
       {
         file: 'src/http.ts',
-        find: "      const segments = url.pathname.split('/').slice(1)\n",
-        replace: "      let segments = url.pathname.split('/').slice(1)\n      let pathTenant = null\n      if (segments[0] === 't' && segments.length > 2) {\n        pathTenant = decodeURIComponent(segments[1])\n        segments = segments.slice(2)\n      }\n",
+        find: "    const segments = url.pathname.split('/').slice(1)\n",
+        replace: "    let segments = url.pathname.split('/').slice(1)\n    let pathTenant = null\n    if (segments[0] === 't' && segments.length > 2) {\n      pathTenant = decodeURIComponent(segments[1])\n      segments = segments.slice(2)\n    }\n",
       },
       { file: 'src/http.ts', find: 'new Call(req, env, principal.tenant,', replace: 'new Call(req, env, pathTenant ?? principal.tenant,' },
     ],
@@ -236,17 +236,17 @@ export const MUTANTS = [
   },
   {
     name: 'dryRun ignored on writes',
-    edits: one('src/http.ts', "    const q = this.url.searchParams.get('dryRun')\n", "    return false\n    const q = this.url.searchParams.get('dryRun')\n"),
+    edits: one('src/http.ts', 'if (def.dryRun) call.dryRun = dryRunOf(', 'if (def.dryRun) void dryRunOf('),
     tests: ['test/http.test.ts', 'test/monitors.test.ts'],
   },
   {
     name: 'unbounded timeline (the ruler keeps every transition)',
-    edits: one('src/ruler.ts', 'const over = log.entries.length - this.cfg.timelineLimit', 'const over = 0'),
+    edits: one("src/ruler.ts", "historyBody(log, this.cfg.timelineLimit)", "historyBody(log, Infinity)"),
     tests: ['test/monitors.test.ts'],
   },
   {
     name: 'unbounded notification log (the notifier keeps every entry)',
-    edits: one('src/notifier.ts', 'const over = log.entries.length - DEFAULT_NOTIFIER_LIMITS.logLimit', 'const over = 0'),
+    edits: one("src/notifier.ts", "historyBody(log, DEFAULT_NOTIFIER_LIMITS.logLimit)", "historyBody(log, Infinity)"),
     tests: ['test/monitors.test.ts'],
   },
   {
@@ -292,7 +292,7 @@ export const MUTANTS = [
   },
   {
     name: 'the webhook secret is returned by the API (redaction removed)',
-    edits: one('src/amconfig.ts', '      delete w.secret\n      w.has_secret = had\n', '      w.has_secret = had\n'),
+    edits: one('src/amconfig.ts', '...known(w, WEBHOOK_FIELDS), url:', '...known({ ...w, secret }, WEBHOOK_FIELDS), url:'),
     tests: ['test/monitors.test.ts'],
   },
   {
@@ -305,7 +305,7 @@ export const MUTANTS = [
   },
   {
     name: 'a retry is signed with the time of the first attempt (a replayable signature)',
-    edits: one('src/notifier.ts', 'await signatureHeader(secret, now, row.idem_key, row.body)', 'await signatureHeader(secret, row.created_at, row.idem_key, row.body)'),
+    edits: one('src/notifier.ts', 'await signatureHeader(to.secret, this.now(), row.idem_key, row.body)', 'await signatureHeader(to.secret, row.created_at, row.idem_key, row.body)'),
     tests: ['test/monitors.test.ts'],
   },
 
@@ -345,7 +345,7 @@ export const MUTANTS = [
   },
   {
     name: 'Notifier accepts hand-offs onto storage a newer release wrote (refusal dropped)',
-    edits: one('src/notifier.ts', "    const refused = refusalOf(this.schema)\n    if (refused) return refused\n    return this.tenant !== ''", "    return this.tenant !== ''"),
+    edits: one("src/notifier.ts", "    const refused = refusalOf(this.schema)\n    if (refused) return refused\n    if (!this.loaded) this.load()\n", "    if (!this.loaded) this.load()\n"),
     tests: ['test/compat.test.ts'],
   },
   {
@@ -371,7 +371,7 @@ export const MUTANTS = [
   },
   {
     name: 'the idempotency key derivation changes without a format version (a receiver would process a retry twice)',
-    edits: one('src/notifier.ts', 'const idem = hash64(seed) + hash64(`viz-notification\\n${seed}`)', 'const idem = hash64(`viz-notification\\n${seed}`) + hash64(seed)'),
+    edits: one('src/notifier.ts', 'return hash64(seed) + hash64(`viz-notification\\n${seed}`)', 'return hash64(`viz-notification\\n${seed}`) + hash64(seed)'),
     tests: ['test/golden.test.ts'],
   },
   {
@@ -520,7 +520,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, no secret in bodies: the plain JSON body carries the receiver URL (as externalURL)',
-    edits: one('src/notifier.ts', ": d.integration.format === 'json' ? jsonPayload(group, alerts, idem, cap)", ": d.integration.format === 'json' ? jsonPayload({ ...group, externalUrl: d.integration.url }, alerts, idem, cap)"),
+    edits: one('src/notifier.ts', ": integration.format === 'json' ? jsonPayload(group, alerts, idem, cap)", ": integration.format === 'json' ? jsonPayload({ ...group, externalUrl: integration.url }, alerts, idem, cap)"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -530,7 +530,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, no secret in logs: each delivery is logged with its URL',
-    edits: one('src/notifier.ts', '        const res = await this.fetcher()(row.url, {', "        console.log('notifier: delivering', row.receiver, row.integration, row.url)\n        const res = await this.fetcher()(row.url, {"),
+    edits: one('src/notifier.ts', '      const res = await this.fetcher()(to.url, {', "      console.log('notifier: delivering', row.receiver, row.integration, to.url)\n      const res = await this.fetcher()(to.url, {"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -540,7 +540,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, retries: the JSON body is rebuilt for each attempt (an attempt counter in it), so a retry is not the same notification',
-    edits: one('src/notifier.ts', '          body: row.body,\n', "          body: row.body.replace('{\"version\"', `{\"attempt\":${row.attempts},\"version\"`),\n"),
+    edits: one('src/notifier.ts', '        body: row.body,\n', "        body: row.body.replace('{\"version\"', `{\"attempt\":${row.attempts},\"version\"`),\n"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -1282,6 +1282,908 @@ export const MUTANTS = [
     name: 'D95 (review R2-3): only a flag of exactly 1 is a flag (a later release\'s raised flag deletes its rows after a rollback)',
     edits: one('src/ruler.ts', "(typeof cursor.ruleHealth === 'number' && cursor.ruleHealth >= 1)", '(cursor.ruleHealth === 1)'),
     tests: ['test/health.test.ts'],
+  },
+  // ───────────── destinations (README part 17): waiting notifications when the configuration changes ─────────────
+  {
+    name: 'destinations: a saved config leaves the waiting notifications as they are',
+    edits: one("src/notifier.ts", "    const undone = this.settle(bodies, before)\n", "    const undone = new Set<string>()\n    void before\n"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: another destination in control leaves the waiting notifications as they are until they are due',
+    edits: one('src/notifier.ts', 'this.adopt(cfg, own !== null && cfg === null, now)', 'this.cfg = cfg; this.rebuildGroups(this.storedGroups())'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'destinations: a hand-off that brings another destination from control but no news of its own does not set the alarm',
+    edits: [
+      ...one('src/notifier.ts', 'if (await this.refreshControl(this.now())) await this.rearm(this.now())', 'await this.refreshControl(this.now())'),
+      ...one('src/notifier.ts', "      await this.rearm(now)\n      return { status: 'ok', applied: 0 }", "      return { status: 'ok', applied: 0 }"),
+    ],
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'destinations: a pass sends what waited when it began, whatever the settings say meanwhile',
+    edits: [
+      ...one('src/notifier.ts', "  private async deliver(ids: number[]): Promise<void> {\n    for (const id of ids) {\n", "  private async deliver(ids: number[]): Promise<void> {\n    const rows = ids.map((id) => this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0])\n    const at = this.cfg\n    for (const row of rows) {\n"),
+      ...one('src/notifier.ts', "      const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]\n      const to = row ? byAddress(this.cfg?.receivers", "      const to = row ? byAddress(at?.receivers"),
+    ],
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a neighbour that moved up is taken for a replacement (it is notified twice)',
+    edits: one("src/notifier.ts", "for (const match of [(a: Integration, b: Integration) => a.key === b.key && sameMessages(a, b), sameMessages, sameDestination]) {", "for (const match of [(a: Integration, b: Integration) => a.key === b.key]) {"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: an address that moved in the list is not found again',
+    edits: one("src/notifier.ts", "        if (to.key !== row.integration) this.exec(`UPDATE outbox SET integration = ? WHERE tenant = ? AND id = ?`, to.key, t, row.id)\n", ""),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a notification given up on leaves no reason in the history',
+    edits: one('src/notifier.ts', "    this.markLog(rows.map((row) => ({ row, failed: [row.last_error ?? this.failing.get(row.url)?.why, why].filter(Boolean).join('; ') })))\n", '    void why\n'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a failure is recorded whatever became of the row meanwhile',
+    edits: one('src/notifier.ts', "AND status = 'pending' AND url = ?`, t, sent.id, url)[0]", "AND status = 'pending' AND url = ?`, t, sent.id, url)[0] ?? sent"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: under a config this release cannot use, the alarm is armed for the waiting notifications all the same',
+    edits: one('src/notifier.ts', 'at = Math.min(at, this.unusable ? Math.max(this.dueAt(row), now + UNUSABLE_CONFIG_RETRY_MS) : this.dueAt(row))', 'at = Math.min(at, this.dueAt(row))'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a notification is sent to an address that nothing can arrive at',
+    edits: one('src/notifier.ts', "unreachable === null ? 'pending' : 'dead'", "'pending'"),
+    tests: ['test/destinations.test.ts'],
+  },
+  // ───────────── alarms that fail (README part 18) ─────────────
+  {
+    name: 'alarms: a notifier alarm that failed is set again without a pause',
+    edits: one("src/notifier.ts", "await this.rearm(this.now(), failed ? pause() : undefined)", "await this.rearm(this.now())"),
+    tests: ['test/exactly-once.test.ts'],
+  },
+  {
+    name: 'alarms: an alarm that worked does not start the count of failures again',
+    edits: one("src/notifier.ts", "this.alarmFailures = failed ? failures : 0", "this.alarmFailures = failures"),
+    tests: ['test/exactly-once.test.ts'],
+  },
+  {
+    name: 'alarms: the notifier asks control before it is sure to set the next alarm',
+    edits: one("src/notifier.ts", "    try {\n      if (!this.loaded) this.load()\n      await this.refreshControl(now)\n", "    await this.refreshControl(now)\n    try {\n      if (!this.loaded) this.load()\n"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'alarms: after a tick that died, hand-off rows are due at once',
+    edits: one('src/ruler.ts', 'else await this.reschedule(now, now + TICK_RETRY_MAX_MS)', 'else await this.reschedule(now)'),
+    tests: ['test/exactly-once.test.ts'],
+  },
+  // ───────────── every answer, and the log line of an unexpected failure (README part 2) ─────────────
+  {
+    name: 'answers: a cache may keep them',
+    edits: one('src/http.ts', "  res.headers.set('Cache-Control', 'no-store')\n", ''),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'answers: an unexpected failure is answered and not logged',
+    edits: one('src/http.ts', '  if (status === 500) logUnexpected(route, e)\n', ''),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'answers: the log line prints the message of any error, whatever it quotes',
+    edits: one('src/http.ts', 'const known = e instanceof ApiError ||', 'const known = err !== null ||'),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'answers: the log line holds the path as it was sent, not the route',
+    edits: one('src/http.ts', "def ? `${def.method} ${def.path}` : 'routing'", '`${req.method} ${url.pathname}`'),
+    tests: ['test/http.test.ts'],
+  },
+  // ───────────── what others put into a message, a link and an export (README parts 2 and 5) ─────────────
+  {
+    name: "Slack: a message's title is not escaped",
+    edits: one("src/payload.ts", "  const title = slackText(beginning(", "  const title = (beginning("),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: "Slack: an alert's line is not escaped",
+    edits: one("src/payload.ts", "${slackText(beginning(what || name, SLACK_LINE_CHARS, 'line', cut))}", "${beginning(what || name, SLACK_LINE_CHARS, 'line', cut)}"),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: "Slack: the receiver's name is not escaped",
+    edits: one('src/payload.ts', 'footer: slackText(g.receiver)', 'footer: g.receiver'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'Slack: the ampersand is escaped last, so the other two are escaped twice',
+    edits: one('src/payload.ts', "s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')", "s.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/&/g, '&amp;')"),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: "export: a name's line break ends the comment it is written in",
+    edits: one("src/yaml.ts", "return `# ${escaped(whole(text))}\\n`", "return `# ${whole(text)}\\n`"),
+    tests: ['test/yaml.test.ts', 'test/monitors.test.ts'],
+  },
+  {
+    name: 'export: a value keeps the characters that make readers refuse the file',
+    edits: one("src/yaml.ts", "return plainOk(s) ? s : escaped(JSON.stringify(whole(s)))", "return plainOk(s) ? s : JSON.stringify(whole(s))"),
+    tests: ['test/yaml.test.ts'],
+  },
+  {
+    name: 'export: a text of several lines keeps them too',
+    edits: one('src/yaml.ts', 'return lines.every((line) => escaped(line) === line && !/\\s$/.test(line))', 'return lines.every((line) => !/\\s$/.test(line))'),
+    tests: ['test/yaml.test.ts'],
+  },
+  {
+    name: 'runbook: the annotation is not checked when a monitor is saved',
+    edits: one('src/monitors.ts', "  runbook('annotations.runbook_url', annotations.runbook_url)\n", ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'runbook: a read passes on whatever the annotation holds as the link',
+    edits: one('src/monitors.ts', "runbookUrl: runbookLink(rule.annotations.runbook_url ?? ''),", "runbookUrl: rule.annotations.runbook_url ?? '',"),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'runbook: the address may begin with a template',
+    edits: one('src/monitors.ts', "/^https?:\\/\\/\\S+$/i.test(v.replace(/\\{\\{.*?\\}\\}/gs, 'x'))", "/^https?:\\/\\/\\S+$/i.test(v.replace(/\\{\\{.*?\\}\\}/gs, (_t, at) => (at === 0 ? 'https://x' : 'x')))"),
+    tests: ['test/monitors.test.ts'],
+  },
+  // ───────────── what one receiver may spend (README part 17) ─────────────
+  {
+    name: 'destinations: a receiver may have any number of them',
+    edits: one('src/amconfig.ts', 'if (list.length > MAX_DESTINATIONS) c.late(', 'if (list.length > 1e9) c.late('),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'destinations: a stored receiver with more than the limit takes the whole config with it',
+    edits: one('src/amconfig.ts', 'if (list.length > MAX_DESTINATIONS) c.late(', 'if (list.length > MAX_DESTINATIONS) c.err('),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'delivery: a value outside its bounds is saved',
+    edits: one('src/amconfig.ts', '  if (ms < min || ms > max) c.late(path, `must be from', '  if (ms < 0) c.late(path, `must be from'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'delivery: a stored value outside its bounds is used as it is',
+    edits: one('src/amconfig.ts', '  return Math.min(max, Math.max(min, ms))', '  return ms'),
+    tests: ['test/unit.test.ts'],
+  },
+  // ───────────── dryRun, read in one place (README part 2) ─────────────
+  {
+    name: 'dryRun: a value that is neither true nor false is taken for false',
+    edits: one('../contracts/dry-run.ts', "else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })", "else if (typeof value !== 'boolean') given.add(false)"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: another spelling of the name is ignored',
+    edits: one('../contracts/dry-run.ts', "if (name.replace(/[^a-z]/gi, '').toLowerCase() !== 'dryrun') continue", "if (name !== 'dryRun') continue"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: true in one place and false in the other makes the change',
+    edits: one('../contracts/dry-run.ts', "  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })\n", '  if (given.size === 2) given.delete(true)\n'),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: "dryRun: a DELETE's body is not read",
+    edits: one('src/http.ts', 'if (def.dryRun) call.dryRun = dryRunOf(url.searchParams, def.handler === importFile && !call.sendsJson() ? {} : await call.object())', "if (def.dryRun) call.dryRun = dryRunOf(url.searchParams, req.method === 'DELETE' || (def.handler === importFile && !call.sendsJson()) ? {} : await call.object())"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: a body that is not an object is taken for an empty one',
+    edits: one('src/http.ts', "if (typeof body !== 'object' || body === null || Array.isArray(body)) throw invalid(", "if (typeof body !== 'object' || body === null || Array.isArray(body)) return {}\n    if (body === undefined) throw invalid("),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: a route is a write only if it is not a DELETE',
+    edits: one('src/http.ts', "dryRun: method !== 'GET' && scope !== 'monitors:read'", "dryRun: method !== 'GET' && method !== 'DELETE' && scope !== 'monitors:read'"),
+    tests: ['test/http.test.ts'],
+  },
+  // ───────────── where a webhook may point (README part 17, D112) ─────────────
+  {
+    name: 'addresses: a saved config is not held to the rule',
+    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)', 'void path'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a stored config is held to the rule when it is loaded (one old address takes every notification with it)',
+    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)', 'if (problem) c.err(path, problem.message, problem.fix)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a stored one that nothing can arrive at is tried like any other',
+    edits: one('src/amconfig.ts', "return i.problem && i.problem.kind !== 'unsafe' ?", "return i.problem && i.key === '' ?"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a stored http one is no longer sent to',
+    edits: one('src/amconfig.ts', "return i.problem && i.problem.kind !== 'unsafe' ?", 'return i.problem ?'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "addresses: control's destination is not held to the rule",
+    edits: one('src/amconfig.ts', 'url: target.url, problem: webhookUrlProblem(target.url),', 'url: target.url, problem: null,'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: what is wrong with a stored one is not shown',
+    edits: one('src/amconfig.ts', 'problem: addressProblem(i) }', 'problem: null }'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: redirects are followed',
+    edits: one('src/notifier.ts', "        redirect: 'manual',\n", ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a redirect does not count as failed until it was tried again and again',
+    edits: one('src/notifier.ts', 'refused: status < 500 && status !== 408', 'refused: status >= 400 && status < 500 && status !== 408'),
+    tests: ['test/destinations.test.ts'],
+  },
+  // ───────────── what a read shows of the config, and what is sent back (README part 17) ─────────────
+  {
+    name: 'shown: the path of an address is in the answer',
+    edits: one('src/amconfig.ts', '`${new URL(url).origin}/`', '`${new URL(url).origin}${new URL(url).pathname}`'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: the outbox RPC returns the address itself',
+    edits: one('src/notifier.ts', 'url: shownAddress(r.url, marks)', 'url: r.url'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: no marks (two addresses on one host look the same, and one sent back takes the first)',
+    edits: one("src/amconfig.ts", "${mark === undefined ? '' : `#${mark}${SHORTENED}`}", ""),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: a mark is made anew at every read',
+    edits: one('src/notifier.ts', 'marks.set(url, old.get(url) ?? fresh())', 'marks.set(url, fresh())'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: a mark is computed from the address (it can be tried against a guess)',
+    edits: one('src/notifier.ts', 'const mark = crypto.randomUUID().slice(0, 8)', "const mark = taken.size.toString(16).padStart(8, '0')"),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: the value of a field viz does not use is in the answer',
+    edits: one('src/amconfig.ts', 'typeof v === fields[k] ? v : SHORTENED', 'typeof v === fields[k] || !(k in fields) ? v : SHORTENED'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: a known field of another type is in the answer',
+    edits: one('src/amconfig.ts', 'typeof v === fields[k] ? v : SHORTENED', 'k in fields ? v : SHORTENED'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: a shown address is not put back',
+    edits: one("src/amconfig.ts", "      if (shown !== undefined) w.url = shown\n", ""),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: an address moved to another receiver loses its secret',
+    edits: one("src/amconfig.ts", "const known = own.length > 0 || shown !== undefined || says === true ? all : []", "const known = own"),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: the secret goes with the place in the list',
+    edits: one("src/amconfig.ts", "const all = held.filter((h) => h.url === w.url)", "const all = held"),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: a field viz does not use is accepted in silence',
+    edits: one("src/amconfig.ts", "if (!Object.hasOwn(fields, k)) c.late(", "if (k === null) c.late("),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: a dry run does not know the stored addresses',
+    edits: one("src/notifier.ts", "    const next = this.completed(config)\n    return next.ok ?", "    const compiled = compileConfig(config, this.control?.target ?? null)\n    const next = compiled.ok ? { ok: true as const, compiled: compiled.config } : compiled\n    return next.ok ?"),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'the rule: an IPv4 address is a host name like another',
+    edits: one('../contracts/webhook.ts', "host.startsWith('[') || /^\\d+(\\.\\d+){3}$/.test(host)", "host.startsWith('[')"),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: an IPv6 address is a host name like another',
+    edits: one('../contracts/webhook.ts', "host.startsWith('[') || /^\\d+(\\.\\d+){3}$/.test(host)", '/^\\d+(\\.\\d+){3}$/.test(host)'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a final dot is part of the name (a valid address is refused)',
+    edits: one('../contracts/webhook.ts', "url.hostname.replace(/\\.$/, '')", 'url.hostname'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: reserved and private top-level names are accepted',
+    edits: one('../contracts/webhook.ts', 'if (PRIVATE_TLDS.has(tld)) return', 'if (tld === null) return'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a name without a dot is accepted',
+    edits: one('../contracts/webhook.ts', 'if (labels.length < 2) return', 'if (labels.length < 1) return'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a name that is no valid host name is accepted',
+    edits: one('../contracts/webhook.ts', 'if (host.length > 253 || !labels.every((l) => LABEL.test(l)) || /^\\d+$/.test(tld)) return', 'if (host.length > 1e9) return'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: http is accepted',
+    edits: one('../contracts/webhook.ts', "if (url.protocol === 'http:') return problem(", "if (url.protocol === 'gopher:') return problem("),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a password without a user name is accepted',
+    edits: one('../contracts/webhook.ts', "if (url.username !== '' || url.password !== '') return", "if (url.username !== '') return"),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: the shortened form viz shows is taken for an address',
+    edits: one("../contracts/webhook.ts", "if (value.includes(SHORTENED) || value.toUpperCase()", "if (value === SHORTENED || value.toUpperCase()"),
+    tests: ['test/webhook.test.ts'],
+  },
+  // ───────────── when somebody has been told (README part 19) ─────────────
+  {
+    name: 'told: a notification counts as told from the moment it is decided',
+    edits: one("src/notifier.ts", "const told = open ? open.about.told : last && { ...last, maybe: undefined }", "const told = last && { ...last, maybe: undefined }"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the repeat counts from the decision, not from the acceptance',
+    edits: one('src/notifier.ts', 'resolved: union(last.resolved, missed), ts: tick, at }', 'resolved: union(last.resolved, missed), ts: last.ts, at }'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a notification that waits is never decided again',
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o) continue'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a notification that is due is decided again before it is tried',
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o && o.last.ts === tick) continue'),
+    tests: ['test/delivery.test.ts', 'test/exactly-once.test.ts', 'test/ack.test.ts'],
+  },
+  {
+    name: 'told: an alert that began again after the tick is missing from what that tick decides',
+    edits: one('src/notifier.ts', '    if (open && [...open.last.firing, ...open.about.lists.resolved].some((fp) => received(fp) > tick)) return null\n', ''),
+    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: 'told: a try without an answer counts as not arrived',
+    edits: one('src/notifier.ts', 'return unanswered ? { firing: union(', 'return false ? { firing: union('),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an object that stops with a request out forgets that it was sent',
+    edits: one('src/notifier.ts', 'if (about) this.exec(`UPDATE outbox SET about = ?', 'if (!about) this.exec(`UPDATE outbox SET about = ?'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: every notification of a pass that worked counts as sent without an answer',
+    edits: one("src/notifier.ts", "throw end.reason\n    this.dropMeta('sending')\n", "throw end.reason\n"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a gateway that gave up on the receiver counts as the receiver refusing',
+    edits: one("src/notifier.ts", "unanswered: parked || UNANSWERED.has(status),", "unanswered: parked,"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a destination that was away is told the end of what it never heard of',
+    edits: one('src/notifier.ts', 'knows.has(fp) || ends.has(fp) === (open !== undefined))', 'knows.has(fp) || open !== undefined || !ends.has(fp))'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: and is told it right after it is back',
+    edits: one('src/notifier.ts', 'return a.receivedAt <= tick && !this.firingAsOf(a, tick) && !knows.has(fp)', 'return a === undefined'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: and is told it when nothing else is left to say',
+    edits: one('src/notifier.ts', '{ ...told, resolved: settled(), n: open.last.n }', '{ ...told, n: open.last.n }'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an end is told again after the alert was muted for a while',
+    edits: one('src/notifier.ts', 'return union((told?.resolved ?? []).filter((fp) => g.members.has(fp) && !fires.has(fp)), over)', 'return over.filter((fp) => !fires.has(fp))'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an end that perhaps arrived is not taken back when the alert fires again',
+    edits: one('src/notifier.ts', 'const takenBack = new Set(maybe.resolved)', 'const takenBack = new Set<string>()'),
+    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: 'told: the same notification is replaced at every tick (a new key each time)',
+    edits: one('src/notifier.ts', 'if (open && same(open.last.firing, firing) && same(', "if (open && open.row.status === 'none' && same("),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a notification lists an alert that began again as it was before',
+    edits: one('src/notifier.ts', ' && !firing.some((fp) => received(fp) > open.last.ts)) {', ') {'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: every notification that waits asks its address on its own',
+    edits: one("src/notifier.ts", "    return Math.max(row.next_attempt_at, wait)\n", "    return row.attempts < 0 ? wait : row.next_attempt_at\n"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: one message that is refused holds up those that were never tried',
+    edits: one("src/notifier.ts", "const wait = row.attempts > 0 ? address.next : address.away ? Math.min(address.next, address.at + PROMPT_MS) : 0", "const wait = address.next"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the pause does not grow with the outage',
+    edits: one('src/notifier.ts', 'const PATIENCE = 100\n', 'const PATIENCE = Infinity\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the pause grows to `max_backoff` at once',
+    edits: one('src/notifier.ts', 'const PROMPT_MS = 60_000\n', 'const PROMPT_MS = Infinity\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an address that works again keeps its pause',
+    edits: one('src/notifier.ts', 'if (this.failing.delete(url)) this.putFailing()', 'void url'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the end of an alert is not kept for a destination that is away',
+    edits: one('src/notifier.ts', 'return owed.has(a.fingerprint) ? Math.max(at, end + END_KEPT_MS) : at', 'return at'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: nor for one that was told of it in between',
+    edits: one('src/notifier.ts', '    for (const g of undecided) for (const fp of g.members) out.add(fp)\n', ''),
+    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: 'told: alerts that are kept take the room of new ones',
+    edits: one('src/notifier.ts', "if (kept.length < excess) return { status: 'overloaded', retryAfterMs: 30_000 }", "return { status: 'overloaded', retryAfterMs: 30_000 }"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: what waits for an address that failed `max_attempts` times does not say so',
+    edits: one('src/notifier.ts', 'if (n + 1 === delivery.maxAttempts) for', 'if (n + 1 < 0) for'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: nor does what is decided after that',
+    edits: one('src/notifier.ts', '(address && address.n >= cfg.delivery.maxAttempts ? address.why : null)', 'null'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a refusal does not count as failed at once',
+    edits: one('src/notifier.ts', 'const lost = refused || attempts >= delivery.maxAttempts', 'const lost = attempts >= delivery.maxAttempts'),
+    tests: ['test/notifier.test.ts'],
+  },
+  {
+    name: 'told: what was told stays with the place in the list, not with the address',
+    edits: one("src/notifier.ts", "        if (to !== undefined) log[to] = entry\n", "        log[integration] = entry\n"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a key can name two notifications after destinations have moved',
+    edits: one('src/notifier.ts', 'n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }', 'n0: 0 }'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a receiver that its route no longer names is told all the same',
+    edits: one("src/notifier.ts", "if (to && (!word || word.last.firing.length === 0 || this.groups.get(row.gkey)?.route.receiver === row.receiver)) {", "if (to) {"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the pause of an address outlives its removal',
+    edits: one("src/notifier.ts", "    for (const url of over) this.failing.delete(url)\n    this.putFailing()\n", ""),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: their destination has heard nothing',
+    edits: one('src/notifier.ts', 'maybe: { firing: union(last.firing, last.resolved), resolved: [] }, lists:', 'maybe: { firing: [], resolved: [] }, lists:'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: what was given up on stays so although the alert fires',
+    edits: one('src/notifier.ts', "const again = open.row.status === 'dead' && ", "const again = open.about.parked && "),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: one that was overtaken arrives after the newer one',
+    edits: one('src/notifier.ts', 'if (row) this.withdraw(this.exec<Waiting>(', 'if (!row) this.withdraw(this.exec<Waiting>('),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: one that belongs to no group is tried without end',
+    edits: one('src/notifier.ts', '        if (open || !lost) {', '        if (open || row) {'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: one that belongs to no group and is not tried stays for good',
+    edits: one('src/notifier.ts', 'const stale = loose.filter((row) => row.created_at + END_KEPT_MS <= now)', 'const stale = loose.filter((row) => row.id < 0)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page says that somebody was told when it was only decided',
+    edits: one('src/notifier.ts', 'const told = o ? o.about.told : g.body.log[integration.key]', 'const told = g.body.log[integration.key]'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page announces a repeat for a destination that something waits for',
+    edits: one('src/notifier.ts', 'if (!o) next = Math.min(', 'if (next !== undefined) next = Math.min('),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page does not name the failure of what was not tried itself',
+    edits: one('src/notifier.ts', 'const last = address && !(own && own.at >= address.at) ? address : own', 'const last = own'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page does not say which channel',
+    edits: one('src/notifier.ts', 'integration: integration.key, channel: integration.channel, reason: last.why,', 'integration: integration.key, channel: null, reason: last.why,'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a refusing receiver gets the oldest notification again and again, and the others never',
+    edits: one('src/notifier.ts', '.sort((a, b) => a.attempts - b.attempts || a.id - b.id)', '.sort((a, b) => a.id - b.id)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a group that has something to say after a delivery waits for its next tick',
+    edits: one('src/notifier.ts', '      if (undecided.has(g)) {\n        at = Math.min(at, now)\n        continue\n      }\n', ''),
+    tests: ['test/delivery.test.ts'],
+  },
+  // ───────────── what one row holds ─────────────
+  {
+    name: "sizes: an alert is stored with labels of any length",
+    edits: one("src/notifier.ts", "const { labels, annotations } = boundAlert(u.labels, u.annotations)", "const { labels, annotations } = u"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: the ruler keeps labels of any length",
+    edits: one("src/statemachine.ts", "...boundAlert(labels, annotations, RULER_LABELS_BYTES),", "labels, annotations,"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a body takes any number of alerts, however long",
+    edits: one("src/payload.ts", "    if (bytes > MAX_BODY_BYTES && alerts.length > 0) break\n", ""),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: what a body leaves out is not counted",
+    edits: one("src/payload.ts", "    truncatedAlerts: all.length - shown.length,\n", "    truncatedAlerts: maxAlerts > 0 ? Math.max(0, all.length - maxAlerts) : 0,\n"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a line of a Slack message is as long as its text",
+    edits: one("src/payload.ts", "const SLACK_LINE_CHARS = 5000", "const SLACK_LINE_CHARS = 5_000_000"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a message does not say what was shortened",
+    edits: one("src/sizes.ts", "  if (cut.length === 0) return { labels, annotations }\n", "  if (cut.length >= 0) return { labels: l.value, annotations: a.value }\n"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: the history does not say it",
+    edits: one("src/notifier.ts", "...(tooLong.length > 0 ? { shortened: tooLong } : {})", "...(tooLong.length < 0 ? { shortened: tooLong } : {})"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: the history does not say how many alerts the message only counts",
+    edits: one("src/notifier.ts", "...(truncatedAlerts > 0 ? { truncatedAlerts } : {}),", ""),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a character that JSON escapes counts as one byte",
+    edits: one("src/sizes.ts", "  if (c < 0x20) return 6\n", "  if (c < 0x20) return 1\n"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: names of labels do not count",
+    edits: one("src/sizes.ts", "    if (fixed <= max / 2) break\n    if (x.k === 'alertname') continue\n", "    if (fixed > 0) break\n    if (x.k === 'alertname') continue\n"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a history has a number of entries, but any size",
+    edits: one("src/sizes.ts", "    if (bytes > MAX_HISTORY_BYTES && kept.length > 0) break\n", ""),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: the entries that make room are not counted",
+    edits: one("src/sizes.ts", "${log.dropped + log.entries.length - kept.length}", "${log.dropped}"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a hand-off row has 200 updates, however long",
+    edits: one("src/sizes.ts", "(chunk.length === most || bytes + n > maxBytes)", "chunk.length === most"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: the numbers of the hand-off rows count updates, not rows",
+    edits: one("src/ruler.ts", "    this.handoffNextSeq += rows\n", "    this.handoffNextSeq += 1\n"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: a rule keeps any number of long alerts",
+    edits: one("src/statemachine.ts", "if (alertsExceed(result.values(), MAX_RULE_ALERTS_BYTES)) {", "if (alertsExceed(result.values(), Infinity)) {"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: an SLO rule keeps the labels of its series whatever they take",
+    edits: one("src/slo.ts", "  if (bytes > MAX_SLO_LABELS_BYTES) {", "  if (bytes > Infinity) {"),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: "sizes: series of an SLO rule that are gone do not make room",
+    edits: one("src/slo.ts", "  if (held > MAX_SLO_LABELS_BYTES) {", "  if (held > Infinity) {"),
+    tests: ['test/sizes.test.ts'],
+  },
+  // ───────────── destinations that move, redirect, fail or never answer ─────────────
+  {
+    name: "moves: a notification stays although the settings ask for other messages",
+    edits: one("src/notifier.ts", "const to = there && (!from || (link && sameMessages(from, there))) ? there : undefined", "const to = there"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "moves: a new link in every message is no reason to decide again",
+    edits: one("src/notifier.ts", "const link = !before || before.externalUrl === this.cfg?.externalUrl", "const link = true"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "moves: what may have been heard is forgotten when the settings change",
+    edits: one("src/notifier.ts", "if (maybe.firing.length + maybe.resolved.length > 0) body.log", "if (maybe.firing.length < 0) body.log"),
+    tests: ['test/delivery.test.ts', 'test/destinations.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: "moves: what waits is tried when it was due, not when the settings change",
+    edits: one("src/notifier.ts", "    this.exec(`UPDATE outbox SET next_attempt_at = ? WHERE tenant = ? AND status = 'pending' AND next_attempt_at > ?`, now, t, now)\n", ""),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "moves: the pause of an address outlasts a change of the settings",
+    edits: one("src/notifier.ts", "    for (const [url, f] of this.failing) this.failing.set(url, { ...f, next: now })\n", ""),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "memory: a failed read of storage counts as an empty one",
+    edits: one("src/notifier.ts", "    if (!this.loaded) this.load()\n    return this.tenant !== ''", "    return this.tenant !== ''"),
+    tests: ['test/exactly-once.test.ts'],
+  },
+  {
+    name: "memory: the alarm goes on with it",
+    edits: one("src/notifier.ts", "      if (!this.loaded) this.load()\n      await this.refreshControl(now)\n", "      await this.refreshControl(now)\n"),
+    tests: ['test/exactly-once.test.ts', 'test/delivery.test.ts'],
+  },
+  {
+    name: "sent back: of several secrets the first is taken",
+    edits: one("src/amconfig.ts", "if (secrets.length > 1) c.err(", "if (secrets.length > 99) c.err("),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: "sent back: has_secret says what is not stored, and nobody is told",
+    edits: one("src/amconfig.ts", "if (fit.length === 0 && says === true) c.err(", "if (fit.length < 0) c.err("),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: "the rule: an address may have a fragment",
+    edits: one("../contracts/webhook.ts", "if (value.includes('#')) return", "if (value === '#') return"),
+    tests: ['test/webhook.test.ts', 'test/shown.test.ts'],
+  },
+  {
+    name: "export: half a character is written as it is",
+    edits: one("src/yaml.ts", "s.replace(/\\p{Surrogate}/gu, '\\ufffd')", "s"),
+    tests: ['test/yaml.test.ts'],
+  },
+  {
+    name: "redirect: the same message is sent again and again",
+    edits: one("src/notifier.ts", "parked ? 'dead' : 'pending', attempts,", "'pending', attempts,"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "redirect: the next tick takes it up again",
+    edits: one("src/notifier.ts", "this.takenUpAt(open) <= tick", "true"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "redirect: a message answered with one counts as not arrived",
+    edits: one("src/notifier.ts", "unanswered: parked || UNANSWERED", "unanswered: UNANSWERED"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "redirect: it is not sent again when the settings change",
+    edits: one("src/notifier.ts", "      if (parked) this.exec(", "      if (parked === null) this.exec("),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "pause: `max_backoff` holds for as long as an address fails",
+    edits: one("src/notifier.ts", "n > delivery.maxAttempts ? Math.max(most, PROMPT_MS) : most", "most"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: "pause: where nothing answers, a new notification waits as long as the old ones",
+    edits: one("src/notifier.ts", "address.away ? Math.min(address.next, address.at + PROMPT_MS) : 0", "address.away ? address.next : 0"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: "pause: a receiver that cannot take one message is taken for one that is away",
+    edits: one("src/notifier.ts", "away: isAway(status),", "away: status >= 500,"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: "sending: one address after the other",
+    edits: one("src/notifier.ts", "Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane)", "Array.from({ length: 1 }, lane)"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: "sending: a batch that comes again sets no alarm",
+    edits: one("src/notifier.ts", "      // A batch that comes again may have been stored by a call that ended before it set the alarm.\n      await this.rearm(now)\n", ""),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "sending: an alert that came under a config that cannot be used never gets a group",
+    edits: one("src/notifier.ts", "if (a.status === 'firing') this.ungrouped = true", "if (a.status === 'firing') this.ungrouped = false"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "sending: nothing wakes the notifier for it",
+    edits: one("src/notifier.ts", "let at = this.unusable && this.alerts.size > 0 ? now + UNUSABLE_CONFIG_RETRY_MS : Infinity", "let at = Infinity"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "alarms: one that cannot work out when to come back does not come back",
+    edits: one("src/notifier.ts", "          this.alarmFailures = failures\n          await this.ctx.storage.setAlarm(pause())\n          throw e", "          throw e"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "inhibition: a source that is a target too inhibits its peers",
+    edits: one("src/amconfig.ts", "(matchesAll(rule.source, target) ? only : any)", "any"),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: "inhibition: the sources are gone over for every target",
+    edits: one("src/amconfig.ts", "    indexes.set(rule, (index = { any: new Map(), only: new Map() }))\n    list ??= [...sources()]", "    index = { any: new Map(), only: new Map() }\n    list = [...sources()]"),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'told: the try that makes the address fail for good is not marked itself',
+    edits: one('src/notifier.ts', 'if (lost || n + 1 === delivery.maxAttempts) failed.push', 'if (lost) failed.push'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'redirect: it is never taken up again',
+    edits: one('src/notifier.ts', 'this.takenUpAt(open) <= tick', '!open.about.parked'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'redirect: nothing wakes the notifier to take it up',
+    edits: one('src/notifier.ts', '        if (again > now) at = Math.min(at, again)\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'redirect: an end waits for as long as a repeat',
+    edits: one('src/notifier.ts', 'const every = firing.length > 0 ? g.route.repeatIntervalMs : END_AGAIN_MS\n    return (about.triedAt as number) + (resolved.length > 0 ? Math.min(every, END_AGAIN_MS) : every)', 'return (about.triedAt as number) + g.route.repeatIntervalMs'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'redirect: taken up again although somebody has the alert',
+    edits: one('src/notifier.ts', 'again && !(open.about.parked && ended.length === 0 && firing.every((fp) => this.alerts.get(fp)?.ack))', 'again'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'inhibition: a source inhibits after its end',
+    edits: one('src/notifier.ts', 'until: a.status === \'resolved\' ? (a.resolvedReceivedAt as number) : Infinity', 'until: Infinity'),
+    tests: ['test/notifier.test.ts'],
+  },
+  {
+    name: 'inhibition: a source inhibits before its beginning',
+    edits: one('src/amconfig.ts', 'return span && span.from <= at ? span.by : null', 'return span ? span.by : null'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'inhibition: the end of a source counts as a time at which it fires',
+    edits: one('src/amconfig.ts', '.until > at) hi = mid', '.until >= at) hi = mid'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'inhibition: a source that began while another fired is forgotten',
+    edits: one('src/amconfig.ts', 'const from = Math.max(s.from, spans.at(-1)?.until ?? -Infinity)\n    if (s.until > from)', 'const from = s.from\n    if (s.from >= (spans.at(-1)?.until ?? -Infinity) && s.until > from)'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'stored: an alert is taken from storage as long as it is',
+    edits: one('src/notifier.ts', '{ ...a, ...boundAlert(a.labels, a.annotations) }', 'a'),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'storage: an answer is recorded in an empty memory',
+    edits: one('src/notifier.ts', '    if (!this.loaded) this.load()\n    const t = this.tenant\n    const { why, refused', '    const t = this.tenant\n    const { why, refused'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'storage: a pass ends with the first address whose answer cannot be stored',
+    edits: one('src/notifier.ts', '    const ends = await Promise.allSettled(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n    for (const end of ends) if (end.status === \'rejected\') throw end.reason\n', '    await Promise.all(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: six addresses at a time',
+    edits: one('src/notifier.ts', 'maxDeliveries: 5,', 'maxDeliveries: 6,'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'ends: a group that goes says nothing',
+    edits: one('src/notifier.ts', 'if (cfg) this.lastWords(cfg, now)', 'if (!cfg) this.lastWords(cfg!, now)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: only a group that goes speaks to a destination that the route leaves',
+    edits: one('src/notifier.ts', 'speaksTo.get(g.key)?.some((to) => sameDestination(i, to))', 'speaksTo.has(g.key)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: a request that is out when the groups change counts as not sent',
+    edits: one('src/notifier.ts', 'o && sending.has(o.row.id) ?', 'o && !o ?'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: one that waits is told although the alert fires again',
+    edits: one('src/notifier.ts', '      if (begun.length > 0) this.takeBackEnds(new Set(begun.map((a) => a.fingerprint)))\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: one that waits is told although the alert fired again before the change',
+    edits: one('src/notifier.ts', '    this.takeBackEnds(new Set([...this.alerts.values()].filter((a) => a.status === \'firing\').map((a) => a.fingerprint)))\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'sizes: the name of the alert may be left out',
+    edits: one('src/sizes.ts', '    if (x.k === \'alertname\') continue\n', ''),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'sizes: the series of an SLO that were there last make room first',
+    edits: one('src/slo.ts', '(a.seenAt ?? 0) - (b.seenAt ?? 0)', '(b.seenAt ?? 0) - (a.seenAt ?? 0)'),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'redirect: an end beside a firing alert waits for as long as a repeat',
+    edits: one('src/notifier.ts', 'resolved.length > 0 ? Math.min(every, END_AGAIN_MS) : every', 'every'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: one that comes in the millisecond of a decided tick is dropped while the message waits',
+    edits: one('src/notifier.ts', '...o.about.lists.firing, ...o.about.lists.resolved]) out.add(fp)', '...o.about.lists.resolved]) out.add(fp)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'sizes: stored annotations are read as they are',
+    edits: one('src/notifier.ts', '...a, ...boundAlert(a.labels, a.annotations) }', '...a, ...boundAlert(a.labels, a.annotations), annotations: a.annotations }'),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'ends: a message of several goes only when all of its alerts fire again',
+    edits: one('src/notifier.ts', '.lists.resolved.some((fp) => firing.has(fp))', '.lists.resolved.every((fp) => firing.has(fp))'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'http: a backtest takes any JSON for a body',
+    edits: one('src/http.ts', "const body = (await c.object()) as { monitor?: unknown;", "const body = (await c.body()) as { monitor?: unknown;"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'http: the backtest of a saved monitor takes any JSON for a body',
+    edits: one('src/http.ts', "const body = (await c.object()) as { fromMs?: unknown;", "const body = (await c.body()) as { fromMs?: unknown;"),
+    tests: ['test/http.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

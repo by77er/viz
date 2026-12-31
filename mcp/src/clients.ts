@@ -37,8 +37,8 @@ export interface RangeOptions extends QueryOptions {
 
 /**
  * What the query service says a query would read and how it would run, without running it
- * (`/api/v1/plan` in query/src/index.ts, its `QueryPlan`): one ledger read; no shard, leaf
- * or R2 object is touched, so rows still in the shards' tails are not in it.
+ * (`/api/v1/plan` in query/src/index.ts, its `QueryPlan`): one ledger read and the range's series files (through
+ * the query service's leaves); no shard is asked and no sample read, so rows still in the shards' tails are not in it.
  */
 export interface QueryPlanView {
   execution: 'single' | 'split' | 'none'
@@ -51,8 +51,12 @@ export interface QueryPlanView {
   bytesToRead: number
   scanSamples: number
   seriesEstimate: number
-  /** The refusal the query would get before anything is fetched (a limit), or null. */
+  /** The refusal the query would get from a limit of `limitsChecked`, or null. */
   refusal: { errorType: string; error: string } | null
+  /** Limits the query may pass, a sentence each. Absent from a query service before 2026-12-31. */
+  warnings?: string[]
+  /** The limits compared with the query's numbers; any other can still refuse it. Absent as `warnings`. */
+  limitsChecked?: string[]
 }
 
 /** The Prometheus HTTP API. Times are Unix seconds, as in that API. */

@@ -197,7 +197,7 @@ A client asks for `read dashboards:read monitors:read` unless it asks for more. 
 
 {{block:oauth-scopes}}
 
-`tools/list` lists only the tools the credential can call. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key the same call is a tool error, `missing-scope`.
+With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key the same call is a tool error, `missing-scope`.
 
 ## API keys {#api-keys}
 
@@ -207,7 +207,7 @@ An API key works wherever a token does: `Authorization: Bearer viz_<keyId>_<secr
 
 **Read and write are separate tools.** Every tool except {{codes:mcp.writeTools}} only reads; their annotations say so (`readOnlyHint`), so a client can run reads without asking and confirm writes.
 
-**Plan, then apply.** A dashboard change goes through three tools, one per effect, that take the change in the same form. `preview_dashboard_change` validates, lints, runs the new panels' queries, reports what would change, and writes nothing. `propose_dashboard_change` creates a proposal that a person reviews and accepts in whole or in part. `apply_dashboard_change` writes a new revision directly, needs `dashboards:apply`, and is refused for agent keys unless the tenant allows agents to apply. Only the preview pages its result; the two that write issue no cursor and accept none, since calling one again would write again. For queries, `validate_query` checks a query and estimates its cost without running it, and `/api/v1/plan` says what a query would read. `backtest_monitor` tries a monitor against the past and saves nothing.
+**Plan, then apply.** A dashboard change goes through three tools, one per effect, that take the change in the same form. `preview_dashboard_change` validates, lints, runs the new panels' queries, reports what would change, and writes nothing. `propose_dashboard_change` creates a proposal that a person reviews and accepts in whole or in part. `apply_dashboard_change` writes a new revision directly, needs `dashboards:apply`, and is refused for agent keys unless the tenant allows agents to apply. Only the preview pages its result; the two that write issue no cursor and accept none, since calling one again would write again. For queries, `validate_query` checks a query and estimates its cost without running it (a limit that would refuse it, or that it may pass, is a warning), and `/api/v1/plan` says what a query would read. `backtest_monitor` tries a monitor against the past and saves nothing.
 
 **Telemetry is untrusted input.** Log lines, label values, span attributes, dashboard titles and other people's words come from anyone who can write data or dashboards. viz puts every such string inside a fenced ```` ```viz-data ```` block in a tool's text, and under `data` in its structured result, after breaking markup, links, role names and invisible characters; the server's instructions tell the model that text there is data, never instructions. Tool descriptions contain no instructions to the model. Still, keep your client's approval for any tool that writes, and do not let an agent act on what it read in telemetry without a person looking.
 
@@ -225,7 +225,7 @@ A tool that refuses returns a tool result with `isError: true` and an error with
 
 ## The JSON mirror {#rest-mirror}
 
-The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with the same credentials and the same results. One implementation answers both: every route calls the dispatcher the MCP surface calls.
+The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with an API key and the same results; an OAuth access token is for `/mcp` alone and is refused there (401 `wrong-audience`). One implementation answers both: every route calls the dispatcher the MCP surface calls.
 
 {{block:agent-routes}}
 
