@@ -90,6 +90,7 @@ describe('keys', () => {
     const now = Date.now()
     const row = async () => (await get(t.admin, `/keys/${k.id}`)).body.key
     expect(await row()).toMatchObject({ lastUsedAt: null, samples24h: null })
+    expect((await get(t.admin, '/keys')).body.usage).toBeNull()
     // a batch from the data path: two recent reports, one older than 24 h, one for a key id nobody has
     const r = await stubOf(t.tenant).recordUsage(t.tenant, [
       { keyId: k.keyId, at: now - 5_000, samples: 1200 },
@@ -98,6 +99,7 @@ describe('keys', () => {
       { keyId: 'nosuchkeyid', at: now, samples: 5 },
     ])
     expect(r).toEqual({ accepted: 3, unknown: 1 })
+    expect((await get(t.admin, '/keys')).body.usage).toEqual({ source: 'Tenant.recordUsage', resolution: '1h' })
     expect(await row()).toMatchObject({ lastUsedAt: new Date(now - 5_000).toISOString(), samples24h: 1500 })
     // reported with the wrong tenant, or to another tenant's object: nothing is recorded
     expect(await stubOf(other.tenant).recordUsage(other.tenant, [{ keyId: k.keyId, at: now, samples: 7 }])).toEqual({ accepted: 0, unknown: 1 })

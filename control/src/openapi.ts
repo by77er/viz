@@ -317,7 +317,7 @@ const DRY_RUN_QUERY = { description: 'The same as "dryRun" in the body: true rep
 const operations: Record<string, OpDoc> = {
   'GET /whoami': { summary: 'Who the credential is', description: 'Tenant, subject, kind, name, scopes, and mayApply: whether direct dashboard writes by this caller take effect.', scopes: ANY, ok: [200, 'The caller', ref('Identity')] },
 
-  'GET /keys': { summary: 'List API keys', description: 'Never includes a secret. lastUsedAt and samples24h are null until the data path reports usage.', scopes: ADMIN, query: PAGING, ok: [200, 'Keys, oldest first', page(ref('Key'), { usage: { ...obj({ source: str(), resolution: str() }), description: 'Where lastUsedAt and samples24h come from.' } })] },
+  'GET /keys': { summary: 'List API keys', description: 'Never includes a secret. lastUsedAt and samples24h are null until the data path reports usage.', scopes: ADMIN, query: PAGING, ok: [200, 'Keys, oldest first', page(ref('Key'), { usage: { anyOf: [obj({ source: str(), resolution: str() }), { type: 'null' }], description: 'Where lastUsedAt and samples24h come from. Null while nothing has reported use for any key: null in both then says nothing about whether a key is used.' } })] },
   'POST /keys': {
     summary: 'Create an API key',
     description: 'The full key is in this response and nowhere else, ever. Only the SHA-256 of its secret is stored.',

@@ -250,7 +250,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     const page = rows.slice(0, n)
     const last = page[page.length - 1]
     const next = rows.length > n && last ? Buffer.from(JSON.stringify([last.createdAt, last.id])).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : null
-    return ok(200, { items: page.map(view), next, usage: { source: 'Tenant.recordUsage', resolution: '1h' } })
+    return ok(200, { items: page.map(view), next, usage: ordered().some((k) => k.lastUsedAt !== null) ? { source: 'Tenant.recordUsage', resolution: '1h' } : null })
   }
 
   function create(body: unknown, actor: Actor): MockResponse {

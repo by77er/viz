@@ -167,16 +167,23 @@
                       ]
                     },
                     "usage": {
-                      "type": "object",
-                      "properties": {
-                        "source": {
-                          "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "source": {
+                              "type": "string"
+                            },
+                            "resolution": {
+                              "type": "string"
+                            }
+                          }
                         },
-                        "resolution": {
-                          "type": "string"
+                        {
+                          "type": "null"
                         }
-                      },
-                      "description": "Where lastUsedAt and samples24h come from."
+                      ],
+                      "description": "Where lastUsedAt and samples24h come from. Null while nothing has reported use for any key: null in both then says nothing about whether a key is used."
                     }
                   },
                   "required": [

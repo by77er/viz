@@ -273,7 +273,7 @@ instead), recorded as `kv.refused` in the audit log, and the response says `"kv"
 **Usage.** `Tenant.recordUsage(tenant, [{ keyId, at, samples }, …])` is the interface, to be
 called with batches (one call per flush interval, not per request). It keeps hourly
 buckets, so "samples in the last 24 h" is to the hour. Until something calls it,
-`lastUsedAt` and `samples24h` are `null` for every key. Nothing calls it today.
+`lastUsedAt` and `samples24h` are `null` for every key, and so is `usage` in the list. Nothing calls it today.
 
 ### Dashboards (screens 1 and 7)
 

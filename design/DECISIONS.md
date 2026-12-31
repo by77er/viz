@@ -7486,6 +7486,8 @@ of `lint`. The Worker asks after the tenant's object has answered, with the call
 value of each section, every status, every field. `control/test/helpers.ts` holds every answer of every test against it with the reader that the suites use on a deployment (`e2e/lib/contract.mjs`),
 so a field that is added without a word there fails.
 
+(k) *The list of keys says where last use comes from only when something reports it.* `usage` is null until then, which is so for every tenant today.
+
 **Why.** A script that quotes `true`, or a filter with a typing error, got an answer that looked right: the key was deleted, the whole log was returned.
 Whoever set a limit that nothing reads was told that it applied. A refusal costs one more request; an answer that misleads costs what it was asked to protect.
 

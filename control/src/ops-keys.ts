@@ -256,8 +256,8 @@ const list: Op = (t, c) => {
     body: {
       items: page.map((row) => keyView(t, row, c.now)),
       next: rows.length > limit && last ? encodeCursor([last.created_at, last.id]) : null,
-      // Until the data path calls Tenant.recordUsage, lastUsedAt and samples24h are null for every key.
-      usage: { source: 'Tenant.recordUsage', resolution: '1h' },
+      // Null until something has reported use for a key of this tenant: nothing calls Tenant.recordUsage yet (CTL-F10).
+      usage: t.one('SELECT 1 AS x FROM keys WHERE tenant = ? AND last_used_at IS NOT NULL LIMIT 1', t.tenant) ? { source: 'Tenant.recordUsage', resolution: '1h' } : null,
     },
   }
 }

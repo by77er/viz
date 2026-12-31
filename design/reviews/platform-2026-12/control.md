@@ -257,6 +257,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   as if something reported them (CTL-19). So nobody can tell which old key is safe to delete.
 - **Cause:** nothing calls `Tenant.recordUsage` (`control/src/ops-keys.ts:271`; `control/README.md`, "Not implemented").
 - **Fix:** leave the fields out until edge, query and the others report; reporting an hourly "used" is medium.
+- **Now** (D139): `usage` is null until something reports, and the description says that null does not mean unused. Reporting is still to be built.
 
 ### CTL-F11, minor: the audit log of a dashboard leaves out what was proposed and applied
 
