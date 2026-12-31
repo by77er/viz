@@ -348,8 +348,9 @@ describe('logs and traces: names and values on their way into a row', () => {
   })
 
   it('a label string is read to its end, its value kept up to the limit', () => {
-    const got = parseLabelSet(`{a="${'\\n'.repeat(500_000)}", b="${'x'.repeat(VALUE)}"}`) as [string, string][]
-    expect(got.map(([n]) => n)).toEqual(['a', 'b'])
+    const got = parseLabelSet(`{a="${'\\n'.repeat(500_000)}", b="${'x'.repeat(VALUE)}", c="\\n${'x'.repeat(500_000)}"}`) as [string, string][]
+    expect(got.map(([n]) => n)).toEqual(['a', 'b', 'c'])
+    expect(got[2]![1].length).toBe(VALUE + 1)
     expect(got[0]![1].length).toBe(VALUE + 1)
     expect(got[1]![1].length).toBe(VALUE)
     expect(parseLabelSet(`{a="${'x'.repeat(20_000)}`)).toBe(null)

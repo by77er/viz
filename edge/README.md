@@ -1200,7 +1200,8 @@ with names and values around the limits or with damaged bytes. 8,058 have identi
 14 are the same but for the reason of a refusal, none is different. Most of the random rows are refused;
 257,015 Remote Write samples and 3,729 other rows of them are stored. No limit changes.
 Where a point or a record breaks two rules at once and one of them is the number of its labels
-or metadata entries, the reason given can be the number, because the rest is no longer read; a resource
+or metadata entries, the reason given can be the number, because the rest is no longer read
+(`contracts/BATCH.md`, "Decode limits"); a resource
 with more label bytes than a batch holds is refused as "label set too large to fit one batch", also
 where the points replace so many of its labels that the rest would fit (D140).
 
@@ -1222,8 +1223,8 @@ Not measured: the memory of an isolate on Cloudflare. How V8 keeps a string insi
 only its length.
 
 Mutants (`node scripts/mutants.mjs "text: " -- test/names.test.ts test/text.test.ts test/logs.test.ts
-test/decode.test.ts test/otlp.test.ts`): 44 of 44 caught, the last ten with `test/names.test.ts` alone;
-seven of the ten are mutants of the independent review that the tests of its day let pass. The first
+test/decode.test.ts test/otlp.test.ts`): 45 of 45 caught, the last eleven with `test/names.test.ts` alone;
+seven of the eleven are mutants of the independent review that the tests of its day let pass. The first
 test that failed for each:
 
 | Test | Mutants it catches |
@@ -1241,7 +1242,7 @@ test that failed for each:
 | metadata from a list of many keys is named up to the limit of a name, and of their number | a metadata name carried whole into every leaf; metadata past the most a record may have collected; metadata collected up to the most a record may have |
 | values joined under one metadata name stop at the limit | a metadata value joined without its limit |
 | a line, a metadata value and a stream label made of a list stop at their limits | a metadata value's JSON written whole; a log line's JSON written whole; a stream label's JSON written whole; a routing value's JSON written whole |
-| a label string is read to its end, its value kept up to the limit | a value of a label string kept whole |
+| a label string is read to its end, its value kept up to the limit | a value of a label string, or a run of it without escapes, kept whole |
 | an error names a long label by its start | an error carries a label's whole name |
 | attributes of a span, an event, a link and a scope made of a list stop at their limits | an attribute's typed JSON written whole; a listed attribute's typed JSON written whole |
 | UTF-8 is checked without making a string of each name and value | UTF-8 checked by decoding |
