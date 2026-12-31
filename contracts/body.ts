@@ -1,8 +1,6 @@
 /**
- * How every service reads a request body it bounds: from the stream, no further than the bound.
- * `await req.arrayBuffer()` and `await req.text()` hold the whole body before its size can be
- * compared with anything, so a limit checked after them bounds the answer and not the memory. A
- * service that must answer 413 (or 400) for a body too large reads it with this.
+ * How every service reads a request body it bounds: from the stream, no further than the bound, so
+ * that the limit holds for what is kept in memory too. The caller answers 413 (or 400) to a null.
  */
 
 /**
