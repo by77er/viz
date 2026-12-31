@@ -6922,6 +6922,23 @@ the name they need without a joiner. (d) KV gets a conditional write, or a
 tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
 or the audit log gets a limit of its own.
 
+## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+
+**Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
+400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
+with nothing honoured and ends. (3) The answer of any request ends at the latest 10 s after the longest a tool may take.
+
+**Why.** Only MCP 2025-03-26 has batches; later revisions removed them, and neither official SDK's client sends any
+(1.32.2 and 2.4.0, read in their sources), so 10 is room for a client nobody here has seen. The lists
+change only with a release or with the credential, and a stateless server has no connection to say so on, so it does not promise
+to. An answer ends whether or not every request in it was answered: a client may cancel one in the same batch.
+
+**Alternatives.** (a) Refuse batches altogether: simpler, but 2025-03-26 is a revision this server says it speaks. (b) The SDK's own
+bound, 100: more than any client needs. (c) Hand the subscriber's stream on as it is: a connection on which nothing would be said.
+
+**Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
+something to announce.
+
 ## D136. An instant TraceQL metrics answer is Tempo's: one `value` a series, and no `samples`
 
 **Decision.** `GET /api/metrics/query` answers `{"series":[{"labels":[…],"value":0.2}]}`, as Tempo 3.1.2 was seen to do, and leaves

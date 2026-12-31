@@ -115,7 +115,8 @@ export function page(spec: PageSpec): Page {
  * A cursor is base64url JSON: the tool, a hash of the arguments it was issued for, the next
  * offset and whatever the call pinned (an absolute time range, a revision) so that later
  * pages read the same data. It carries no tenant data and needs no secret: a forged cursor
- * can only ask for a different page of the caller's own results.
+ * can only ask for a different page of the caller's own results. A refusal is one of the sentences
+ * below as they stand, like every other sentence outside of a data block.
  */
 export interface CursorState {
   t: string
@@ -151,7 +152,7 @@ export function decodeCursor(raw: string, tool: string, args: Record<string, unk
   }
   const c = v as Partial<CursorState>
   if (typeof c !== 'object' || c === null || typeof c.t !== 'string' || typeof c.a !== 'string' || !Number.isSafeInteger(c.o) || (c.o as number) < 0) throw bad('The cursor is not one this server issued.')
-  if (c.t !== tool) throw bad(`The cursor belongs to "${c.t}", not "${tool}".`)
+  if (c.t !== tool) throw bad('The cursor belongs to another tool.')
   if (c.a !== argsHash(args)) throw bad('The cursor was issued for different arguments; send the same arguments with it.')
   if (c.p !== undefined && (typeof c.p !== 'object' || c.p === null || Array.isArray(c.p))) throw bad('The cursor is not one this server issued.')
   return c as CursorState

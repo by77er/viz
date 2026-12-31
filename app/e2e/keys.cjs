@@ -87,7 +87,11 @@ async function main() {
     await page.goto(`${APP}/settings`)
     return { ctx, page, errors, w }
   }
-  const ready = (page) => page.waitForSelector('[data-testid=keys-table]', { timeout: 15000 })
+  // The rows that the window shows are drawn first, the others a frame later: until then the caption says "6 of 10 keys".
+  const ready = async (page) => {
+    await page.waitForSelector('[data-testid=keys-table]', { timeout: 15000 })
+    await page.waitForFunction(() => /^\s*\d+ keys? in /.test(document.querySelector('[data-testid=keys-caption]')?.textContent ?? ''), null, { timeout: 15000 })
+  }
   const menu = async (page, name) => {
     await rowOf(page, name).locator('button[aria-haspopup=menu]').click()
     await page.waitForSelector('[data-testid=key-menu][data-open]')

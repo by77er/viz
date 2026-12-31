@@ -13,8 +13,8 @@ viz is an MCP server. An agent connected to it can find metrics, run and check P
 | Property | Value |
 |---|---|
 | URL | `https://viz.bitcru.sh/mcp` |
-| Transport | Streamable HTTP, `POST` only. The answer is one JSON-RPC message, as JSON or as one server-sent event |
-| Sessions | None. The server is stateless: every request stands alone, and there is no `Mcp-Session-Id` to keep. `GET` and `DELETE` answer 405 |
+| Transport | Streamable HTTP, `POST` only. The answer is one JSON-RPC message, as JSON or as one server-sent event. A request holds one message; in revision 2025-03-26, which has batches, at most 10 |
+| Sessions | None. The server is stateless: every request stands alone, and there is no `Mcp-Session-Id` to keep. `GET` and `DELETE` answer 405. The server sends no notifications: the lists of tools, resources and prompts change only with a release, or with the credential's scopes |
 | Protocol revisions | {{v:live.versions}} (the stateless revision through `server/discover`, the others through `initialize`) |
 | Authorization | An OAuth access token from this server, or an API key, as `Authorization: Bearer …` |
 | Without a credential | `401` with `WWW-Authenticate: Bearer realm="viz", resource_metadata="https://viz.bitcru.sh/.well-known/oauth-protected-resource/mcp", scope="read dashboards:read monitors:read"` |
@@ -190,7 +190,7 @@ An API key works wherever a token does: `Authorization: Bearer viz_<keyId>_<secr
 
 **Plan, then apply.** A dashboard change goes through three tools, one per effect, that take the change in the same form. `preview_dashboard_change` validates, lints, runs the new panels' queries, reports what would change, and writes nothing. `propose_dashboard_change` creates a proposal that a person reviews and accepts in whole or in part. `apply_dashboard_change` writes a new revision directly, needs `dashboards:apply`, and is refused for agent keys unless the tenant allows agents to apply. Only the preview pages its result; the two that write issue no cursor and accept none, since calling one again would write again. For queries, `validate_query` checks a query and estimates its cost without running it, and `/api/v1/plan` says what a query would read. `backtest_monitor` tries a monitor against the past and saves nothing.
 
-**Telemetry is untrusted input.** Log lines, label values, span attributes, dashboard titles and other people's words come from anyone who can write data or dashboards. viz puts every such string inside a fenced ```` ```viz-data ```` block in a tool's text, and under `data` in its structured result, after removing markup, links and invisible characters; the server's instructions tell the model that text there is data, never instructions. Tool descriptions contain no instructions to the model. Still, keep your client's approval for any tool that writes, and do not let an agent act on what it read in telemetry without a person looking.
+**Telemetry is untrusted input.** Log lines, label values, span attributes, dashboard titles and other people's words come from anyone who can write data or dashboards. viz puts every such string inside a fenced ```` ```viz-data ```` block in a tool's text, and under `data` in its structured result, after breaking markup, links, role names and invisible characters; the server's instructions tell the model that text there is data, never instructions. Tool descriptions contain no instructions to the model. Still, keep your client's approval for any tool that writes, and do not let an agent act on what it read in telemetry without a person looking.
 
 **Revoking access.** Revoke an OAuth grant (`POST /api/v1/control/oauth/grants/{grant}/revoke`), or disable or delete the agent's key. A key's revocation reaches every service within 60 s. Every change a credential makes is in the audit log (`GET /api/v1/control/audit`), with who made it and whether it was an agent.
 

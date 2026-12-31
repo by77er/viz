@@ -220,13 +220,13 @@ test('MCP-13 only POST: GET and DELETE answer 405, and a made-up session id chan
   assert.deepEqual((await rpc(reader.key, 'ping', undefined, { headers: { 'Mcp-Session-Id': 'made-up' } })).result, {})
 })
 
-test('MCP-14 a batch of 100 is answered whole, 101 are refused', async () => {
+test('MCP-14 a batch of 10 is answered whole, 11 are refused', async () => {
   const pings = (n) => Array.from({ length: n }, (_, id) => ({ jsonrpc: '2.0', id, method: 'ping' }))
-  const all = await post(reader.key, pings(100), { version: '2025-03-26' })
-  assert.deepEqual(all.messages.map((m) => m.id).sort((a, b) => a - b), pings(100).map((p) => p.id))
-  const over = await post(reader.key, pings(101), { version: '2025-03-26' })
+  const all = await post(reader.key, pings(10), { version: '2025-03-26' })
+  assert.deepEqual(all.messages.map((m) => m.id).sort((a, b) => a - b), pings(10).map((p) => p.id))
+  const over = await post(reader.key, pings(11), { version: '2025-03-26' })
   assert.deepEqual([over.status, over.messages[0].error.code], [400, -32600])
-  assert.match(over.messages[0].error.message, /100/)
+  assert.match(over.messages[0].error.message, /at most 10 messages/)
 })
 
 test('MCP-15 a web page’s request is refused with 403, even with a key', async () => {
@@ -243,7 +243,7 @@ test('MCP-16 notifications are taken with 202 and no body, a cancellation among 
   }
 })
 
-test('MCP-17 a client that asks to hear about list changes is answered within 5 s, or told there are none', { todo: 'MCP-F3: listChanged is declared, and a client that subscribes hears nothing' }, async () => {
+test('MCP-17 a client that asks to hear about list changes is answered within 5 s, or told there are none', async () => {
   const { capabilities } = (await rpc(reader.key, 'server/discover', undefined, { version: STATELESS_REVISION })).result
   if (!capabilities.tools?.listChanged) return
   const heard = await firstWords(reader.key, 'subscriptions/listen', { notifications: { toolsListChanged: true } })
@@ -380,7 +380,7 @@ test('MCP-38 text from telemetry that tries to close its fence stays inside it',
 test('MCP-39 a wrong argument is named, with the values that would do', async () => {
   const cases = [
     [{ expr: 'up', limit: 5 }, /\/limit is not a known argument \(known arguments: expr, /], [{ expr: 'up', format: 'chart' }, /\/format must be one of "digest", "table", "series"/],
-    [{ expr: 'up', from: 'yesterday' }, /"yesterday" is not a time\.\nFix: Use "now", "now-1h", an RFC 3339 time/], [{ expr: 'up', from: 'now', to: 'now-1h' }, /\/to must be after "from"/],
+    [{ expr: 'up', from: 'yesterday' }, /Argument \/from is not a time\.\nFix: Use "now", "now-1h", an RFC 3339 time/], [{ expr: 'up', from: 'now', to: 'now-1h' }, /\/to must be after "from"/],
     [{ expr: 'up', from: 'now-1h', step: '1ms' }, /Use a step of at least 1s/], [{}, /\/expr is required/],
   ]
   for (const [args, says] of cases) {
