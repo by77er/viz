@@ -1219,10 +1219,24 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
+2026-12-31, review of what is kept, of the queue and of the end of a secret (somebody who did not write them; two majors, none in the queue or in the end of a secret). What became of it:
+
+| Finding | |
+|---|---|
+| What stays was reckoned back from each removal, so a state of three days ago could go and be missing when it was a week old | Changed: the ends of the last seven days and of the last five weeks stay, which are fixed in time (`moments` in `src/kept.ts`). A test edits a dashboard 219 times over more than 60 days with 13 revisions kept, and finds each of these states after every edit |
+| At 64 MiB, a change read the open proposals once for each dashboard | Changed: they are read once. 2,000 dashboards of four revisions that all have to stay, 1,000 open proposals, one change: 21,012 rows and 2,010 statements, before 2,020,012 and 4,009 (measured here). A test counts the rows with 300 of each |
+| No test for dashboards in use beside deleted ones (`trimDeleted`), nor for the most that one change removes | Tests added; both mutants are in the script and killed |
+| `restorableUntil` and the 30 days of a closed proposal can become shorter; the history of all dashboards has one limit for all keys; what the release before refuses after a rollback | Said in the documentation, above, and in D114 (e), with why it is accepted |
+| Five writes to KV that never end hold up all names | Said under "Known risks" |
+| Older rows of a name when its newest is set aside: held by a test that reads the source (`rules.test.ts`), by none of the behaviour | Not changed |
+
+On the reviewed source three of the six new tests fail (what it was at the end of a day, the same over months, the rows read); the two for the missing cases pass there, as they should, and the sixth is about `moments` itself, which
+was not there. Mutants on a copy: all 39 of `D114 kept` killed (table below); `--check` 304 of 304.
+
 2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
-`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 475 of 475 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 481 of 481 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
 New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
-Against the source before each change, the three cases of `keys.test.ts` fail, and all 15 of `kept.test.ts`.
+Against the source before each change, the three cases of `keys.test.ts` fail, and all of the first 15 of `kept.test.ts` (the review below added six).
 `outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
 One key change reads about 125 rows in a tenant with 21 keys, whether 5 or 500 records wait (`outbox.test.ts`); 88 of them are the tenant's secrets, read four times, so the number grows with the keys (200 at most).
 
@@ -1272,13 +1286,20 @@ Versions 4 and 5 do not touch the audit log. The first alarm after the upgrade, 
 | D114 queue: what a rolled-back change queued is left for the next request | outbox (2) |
 | D114 queue: the queue is counted for every change | outbox (1) |
 | D114 kept: the oldest revisions go first, however long they were current | kept (3) |
-| D114 kept: the revisions that were current for the shortest time go first, those in the place of others too | kept (2) |
+| D114 kept: the revisions that were current for the shortest time go first, those in the place of others too | kept (1) |
 | D114 kept: the newest revisions go with the rest | kept (1) |
-| D114 kept: what a dashboard was a day, a week and a month ago may go | kept (1) |
-| D114 kept: revisions past their number stay | kept (3) |
-| D114 kept: a full tenant refuses a change while there is history to remove | kept (2) |
+| D114 kept: what an open proposal is based on may go | kept (1) |
+| D114 kept: what a dashboard was at the end of a day or a week may go | kept (5) |
+| D114 kept: the moments are counted back from now | kept (2) |
+| D114 kept: only the last five days stay | kept (2) |
+| D114 kept: only what it was four weeks back stays | kept (2) |
+| D114 kept: the open proposals are read again for every dashboard | kept (1) |
+| D114 kept: one change removes any number of revisions | kept (1) |
+| D114 kept: dashboards in use are given up with the deleted ones | kept (1) |
+| D114 kept: revisions past their number stay | kept (5) |
+| D114 kept: a full tenant refuses a change while there is history to remove | kept (3) |
 | D114 kept: history goes from the dashboard with the least first | kept (1) |
-| D114 kept: a tenant may hold any number of bytes | kept (2) |
+| D114 kept: a tenant may hold any number of bytes | kept (4) |
 | D114 kept: the bytes of a deleted dashboard count until it is purged | kept (2) |
 | D114 kept: a deleted dashboard counts as one until it is purged | kept (1) |
 | D114 kept: a dashboard is restored past the number a tenant may have | kept (1) |
@@ -1301,9 +1322,8 @@ Versions 4 and 5 do not touch the audit log. The first alarm after the upgrade, 
 | D114 kept: the proposals closed last go first | kept (1) |
 | D114 kept: only a decline makes room among the closed | kept (1) |
 | D114 kept: the audit log repeats all that a proposal holds | kept (1) |
-| D114 kept: the size of a dashboard does not follow what is removed | compat, kept (7) |
+| D114 kept: the size of a dashboard does not follow what is removed | compat, kept (8) |
 | D114 kept: an upgrade starts every size at nothing | compat (2) |
-| D114 kept: what an open proposal is based on may go | kept (1) |
 
 `what an open proposal is based on may go` survived the first run and is killed since a test of its own was added; so is `D114 queue: the record is read before the wait for a lane`. Mutants in the older tables below
 whose text is gone were taken out of the script: the revocation generation (its record is not written any more), and the revision and byte caps that refused.
