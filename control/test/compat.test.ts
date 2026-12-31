@@ -161,7 +161,7 @@ describe('versioned storage: opening storage made by other code', () => {
       // It serves: the old proposal reads as a change to an existing dashboard; a new dashboard can be proposed and applied.
       const adminKeyId = V0.rows.key_secrets!.find((r) => r.key === V0.admin.id)!.key_id as string
       const admin: Identity = { tenant, subject: `key:${V0.admin.id}`, kind: 'key', scopes: ['admin'], keyId: adminKeyId }
-      const invoke = async (op: OpName, i: Partial<OpInput>) => (await stub.invoke(admin, op, { params: {}, query: {}, body: null, ...i })) as unknown as OpResult & { body: any }
+      const invoke = async (op: OpName, i: Partial<OpInput>) => (await stub.invoke(admin, op, { params: {}, query: {}, body: undefined, ...i })) as unknown as OpResult & { body: any }
       const old = await invoke('proposals.get', { params: { proposal: V0.rows.proposals![0]!.id as string } })
       expect(old.status).toBe(200)
       expect(old.body.proposal).toMatchObject({ kind: 'patch', dashboard: 'red' })

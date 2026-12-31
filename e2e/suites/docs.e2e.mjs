@@ -241,7 +241,7 @@ test('DOC-25 the command that makes an agent key makes one, and shows it once', 
   assert.ok(!('secret' in ok(await http('GET', `${CONTROL}/keys/${made.key.id}`, { key: owner }), 200).json))
 })
 
-test('DOC-26 a printed command that only tries a change says so in its title', { todo: 'DOC-F3: "Keep logs for 14 days" sends "dryRun": true and is answered "outcome": "applied"; nothing on the page says that nothing changed' }, async () => {
+test('DOC-26 a printed command that only tries a change says so in its title', async () => {
   const silent = []
   for (const page of await pages()) for (const s of samples(await markdown(page)).filter((s) => s.checked && /dryRun/.test(s.code) && !/dry run/i.test(s.title))) silent.push(`${page}: ${s.title}`)
   assert.deepEqual(silent, [])
@@ -380,7 +380,7 @@ test('DOC-33 a limit that a refusal names is on the page of the limits', { todo:
 // The next three have two right ends: the deployment does what the page says, or the page stops saying it.
 const says = async (page, sentence) => (await markdown(page)).includes(sentence)
 
-test('DOC-34 a setting that is left out of a PUT returns to its default, as the page says', { todo: 'DOC-F12: retention wants metric_samples_days and limits wants one field, so a limit once set cannot be cleared' }, async () => {
+test('DOC-34 a setting that is left out of a PUT returns to its default, as the page says', async () => {
   const answers = await each(['general', 'retention', 'limits'], async (section) => [section, (await http('PUT', `${CONTROL}/settings/${section}`, { key: owner, json: { value: {}, confirmShorter: true, dryRun: true } })).status])
   assert.equal(answers[0][1], 200)
   if (await says('/docs/control', 'a field left out returns to its default')) assert.deepEqual(answers, [['general', 200], ['retention', 200], ['limits', 200]])

@@ -4,8 +4,9 @@ import { env } from 'cloudflare:workers'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { dedicatedPool, slotFor, tenantSlots, validBasePool } from '../../shard/src/pool'
-import { clearMapCache, poolMap, type RouteEnv } from '../../edge/src/route'
-import { DEFAULT_SIGNAL_DAYS, parseRetention, readRetention } from '../../janitor/src/janitor'
+import { activeSeriesLimit, clearMapCache, ingestRate, poolMap, type RouteEnv } from '../../edge/src/route'
+import { DEFAULT_RETENTION, DEFAULT_SIGNAL_DAYS, parseRetention, readRetention } from '../../janitor/src/janitor'
+import { SECTIONS } from '../src/ops-settings'
 import { ROUTES } from '../src/routes'
 import { authorize, newClient, pkce } from './oauth'
 import { auditOf, call, example, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
@@ -37,39 +38,230 @@ describe('settings', () => {
     const all = await get(t.admin, '/settings')
     expect(all.body.items.map((s: any) => [s.section, s.version, s.value])).toEqual([['general', 0, null], ['retention', 0, null], ['limits', 0, null], ['pool', 0, null], ['notifications', 0, null]])
     expect((await get(t.admin, '/settings/general')).body.effective).toEqual({ agentsMayApply: false, proposalTtlDays: 30 })
-    expect((await get(t.admin, '/settings/retention')).body.effective).toEqual({ metric_samples_days: 30 })
+    expect((await get(t.admin, '/settings/retention')).body.effective).toEqual({ metric_samples_days: 30, log_days: 30, trace_days: 30 })
+    expect((await get(t.admin, '/settings/limits')).body.effective).toEqual({ active_series: 1_000_000 })
     expect((await get(t.admin, '/settings/nope')).status).toBe(404)
     for (const k of ['retention', 'limits', 'pool']) expect(await kvGet(`${k}:${t.tenant}`)).toBeNull()
   })
 
-  it('retention: per signal and tier, published as retention:<tenant>; shortening has to be confirmed', async () => {
+  it('read a section, change one field, save it: with the value alone or the whole document, and starting from what applies when nothing was set', async () => {
+    const t = await newTenant()
+    const plus1 = (k: string) => (v: any) => ({ [k]: v[k] + 1 })
+    /** For each section: a whole value, and how to change one field of what was read. */
+    const cases: Record<(typeof SECTIONS)[number], { all: object; change: (value: any) => object }> = {
+      general: { all: { agentsMayApply: true, proposalTtlDays: 10 }, change: plus1('proposalTtlDays') },
+      retention: { all: { metric_samples_days: 60, log_days: 45, trace_days: 40 }, change: plus1('metric_samples_days') },
+      limits: {
+        all: { active_series: 5000, log_ingest_bytes_per_second: 50_000, trace_ingest_bytes_per_second: 60_000, log_query_max_rows: 10, log_query_max_bytes: 11, trace_query_max_spans: 12, trace_query_max_bytes: 13 },
+        change: plus1('active_series'),
+      },
+      pool: { all: { pool: dedicatedPool(t.tenant, 1, 0).pool, slots: 8, spread: 2 }, change: plus1('spread') },
+      notifications: {
+        all: { email: ['a@example.com', 'b@example.com'], webhookUrl: 'https://hooks.example.com/a?token=x', webhookFormat: 'json', sendResolved: false, webhookSecret: 'a secret of more than 16 characters' },
+        change: (v) => ({ sendResolved: !v.sendResolved }),
+      },
+    }
+    expect(Object.keys(cases).sort()).toEqual([...SECTIONS].sort())
+    for (const section of SECTIONS) {
+      const { all, change } = cases[section]
+      const read = async () => (await get(t.admin, `/settings/${section}`)).body
+      const never = await read()
+      expect([never.version, never.value]).toEqual([0, null])
+      expect((await put(t.admin, section, never)).body, `${section}, never set, as it was read`).toMatchObject({ outcome: 'unchanged', version: 0, value: null })
+      if (never.effective !== null) {
+        const value = { ...never.effective, ...change(never.effective) }
+        const r = await put(t.admin, section, { ...never, value })
+        expect(r.status, `${section}, never set: ${r.text}`).toBe(200)
+        expect(r.body).toMatchObject({ outcome: 'applied', version: 1, value })
+      }
+      expect((await put(t.admin, section, { value: all })).status, section).toBe(200)
+      const nothing = await put(t.admin, section, { ...(await read()), value: null })
+      expect([nothing.status, nothing.body.field], `${section}: null is no value once there is one`).toEqual([422, 'value'])
+
+      for (const [what, bodyOf] of [
+        ['the value', (_doc: any, value: object) => ({ value })],
+        ['the value and its version', (doc: any, value: object) => ({ value, version: doc.version })],
+        ['the document', (doc: any, value: object) => ({ ...doc, value })],
+      ] as const) {
+        const doc = await read()
+        const next = { ...doc.value, ...change(doc.value) }
+        expect((await put(t.admin, section, bodyOf(doc, doc.value))).body, `${section}: ${what}, as it was read`).toMatchObject({ outcome: 'unchanged', version: doc.version, value: doc.value })
+        const dry = await put(t.admin, section, { ...bodyOf(doc, next), dryRun: true })
+        expect(dry.status, `${section}: ${what}, a dry run: ${dry.text}`).toBe(200)
+        expect(await read()).toEqual(doc)
+        const saved = await put(t.admin, section, bodyOf(doc, next))
+        expect(saved.status, `${section}: ${what}, one field changed: ${saved.text}`).toBe(200)
+        expect(saved.body).not.toHaveProperty('ignored')
+        // That field is another one, and nothing else, but for the epoch, which goes up with the spread.
+        expect(await read(), `${section}: ${what}`).toMatchObject({ version: doc.version + 1, value: { ...next, ...(section === 'pool' ? { epoch: doc.value.epoch + 1 } : {}) } })
+        expect(Object.keys((await read()).value)).toEqual(Object.keys(doc.value))
+      }
+    }
+  })
+
+  it('what viz sets in a section is never taken from what is sent: the same is accepted, anything else refused or named as ignored', async () => {
+    const t = await newTenant()
+    const other = (await get(t.admin, '/settings/general')).body
+    const secret = 'a secret of more than 16 characters'
+    const before = (await get(t.admin, '/settings/notifications')).body
+    await put(t.admin, 'notifications', { value: { webhookUrl: 'https://hooks.example.com/a', webhookSecret: secret } })
+    const doc = (await get(t.admin, '/settings/notifications')).body
+    const target = async () => (await stubOf(t.tenant).notificationTarget(t.tenant) as any).target
+
+    // Beside the value: refused, by a dry run as by the real call, and nothing is saved.
+    for (const [field, value] of Object.entries({ section: 'general', effective: { ...doc.effective, sendResolved: false }, updatedAt: '2020-01-01T00:00:00.000Z', updatedBy: { ...doc.updatedBy, name: 'somebody else' }, publishedTo: 'notifications:<tenant>', notApplied: ['email'], limitCeilingsError: 'x' })) {
+      for (const extra of [{ dryRun: true }, {}]) {
+        const r = await put(t.admin, 'notifications', { ...doc, [field]: value, ...extra })
+        expect(r.status, `${field} ${r.text}`).toBe(422)
+        expect(r.body).toMatchObject({ code: 'invalid', field })
+      }
+    }
+    expect((await put(t.admin, 'notifications', other)).body).toMatchObject({ code: 'invalid', field: 'section' }) // another section's document
+    expect((await get(t.admin, '/settings/notifications')).body).toEqual(doc)
+    // A document that is no longer the current one says so by its version.
+    expect((await put(t.admin, 'notifications', before)).body.code).toBe('stale-version')
+    const text = await put(t.admin, 'notifications', { ...doc, version: String(doc.version) })
+    expect([text.status, text.body.code, text.body.field]).toEqual([422, 'invalid', 'version'])
+    // The order of the fields is the client's business.
+    const turned = (o: any): any => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).reverse().map(([k, v]) => [k, turned(v)])) : o)
+    expect((await put(t.admin, 'notifications', turned(doc))).body.outcome).toBe('unchanged')
+
+    // In the value: when the secret was set. The current secret stays, and the answer says that the field was not used.
+    for (const webhookSecretSetAt of [doc.value.webhookSecretSetAt - 1, 12345, null, 'yesterday']) {
+      for (const sendResolved of [false, true]) {
+        const r = await put(t.admin, 'notifications', { value: { ...doc.value, webhookSecretSetAt, sendResolved } })
+        expect(r.status, r.text).toBe(200)
+        expect(r.body.value).toEqual({ ...doc.value, sendResolved })
+        expect(r.body.ignored).toEqual([{ field: 'webhookSecretSetAt', reason: expect.stringContaining('"webhookSecret"') }])
+        expect(await target()).toMatchObject({ secret, sendResolved })
+      }
+    }
+    expect((await put(t.admin, 'notifications', { value: { ...doc.value, webhookSecretSetAt: 1 } })).body).toMatchObject({ outcome: 'unchanged', ignored: [{ field: 'webhookSecretSetAt' }] })
+    // So what was read before a webhook was set can be saved again, and takes its secret away with it.
+    const back = await put(t.admin, 'notifications', { value: before.effective })
+    expect(back.body).toMatchObject({ outcome: 'applied', value: before.effective, ignored: [{ field: 'webhookSecretSetAt' }] })
+    expect(await target()).toBeNull()
+    // ... and what was read before the secret was replaced does not bring the old one back.
+    const restored = await put(t.admin, 'notifications', { value: doc.value })
+    expect(restored.body).toMatchObject({ value: { webhookUrl: doc.value.webhookUrl, webhookSecretSetAt: null }, ignored: [{ field: 'webhookSecretSetAt' }] })
+    expect(await target()).toMatchObject({ url: doc.value.webhookUrl, secret: null })
+  })
+
+  it('what applies is shown for every field, set or not: `effective` has the default of each one left out, as its reader has it, and leaves out what nothing applies', async () => {
+    const t = await newTenant()
+    const r = await put(t.admin, 'retention', { value: { log_days: 45 } })
+    expect(r.body).toMatchObject({ value: { log_days: 45 }, effective: { metric_samples_days: 30, log_days: 45, trace_days: 30 } })
+    expect(r.body.effective).toEqual(await janitorKeeps(t.tenant))
+    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 30, log_days: 45, revision: 1 })
+
+    const unread = { samples_per_second: 50_000, query_max_series: 100_000, query_max_samples: 1, query_timeout_seconds: 60, query_max_range_days: 1, query_concurrency: 1 }
+    const l = await put(t.admin, 'limits', { value: { ...unread, trace_query_max_spans: 1000 } })
+    expect(l.status, l.text).toBe(200)
+    expect(l.body.value).toEqual({ ...unread, trace_query_max_spans: 1000 })
+    expect(l.body.effective).toEqual({ active_series: 1_000_000, trace_query_max_spans: 1000 })
+    expect(l.body.notApplied).toEqual(Object.keys(unread))
+    // Somebody who sends back what applies sets nothing that does not.
+    const again = await put(t.admin, 'limits', { value: l.body.effective })
+    expect(again.body.value).toEqual({ active_series: 1_000_000, trace_query_max_spans: 1000 })
+    expect(again.body).not.toHaveProperty('notApplied')
+  })
+
+  it('an empty value sets a section back to its defaults, everywhere it is read', async () => {
+    const t = await newTenant()
+    const set = { general: { agentsMayApply: true, proposalTtlDays: 7 }, retention: { metric_samples_days: 60, log_days: 45, trace_days: 40 }, limits: { active_series: 5000, log_ingest_bytes_per_second: 50_000 }, notifications: { webhookUrl: 'https://hooks.example.com/a' } }
+    const edgeLimits = async () => {
+      clearMapCache()
+      const e = { CONFIG: env.CONFIG } as unknown as RouteEnv
+      return [await activeSeriesLimit(e, t.tenant), await ingestRate(e, t.tenant, 'logs')]
+    }
+    for (const [section, value] of Object.entries(set)) {
+      const never = (await get(t.admin, `/settings/${section}`)).body.effective
+      expect((await put(t.admin, section, { value })).status, section).toBe(200)
+      if (section === 'limits') expect(await edgeLimits()).toEqual([5000, 50_000])
+      for (const dryRun of [true, false]) {
+        const r = await put(t.admin, section, { value: {}, confirmShorter: true, dryRun })
+        expect(r.status, `${section}: ${r.text}`).toBe(200)
+        expect(r.body).toMatchObject({ outcome: 'applied', version: 2, effective: never })
+      }
+      expect((await get(t.admin, `/settings/${section}`)).body.effective).toEqual(never)
+    }
+    expect(await janitorKeeps(t.tenant)).toEqual({ metric_samples_days: 30, trace_days: 30, log_days: 30 })
+    expect(await edgeLimits()).toEqual([1_000_000, null])
+    // Back to 30 days is a shortening like any other.
+    await put(t.admin, 'retention', { value: { metric_samples_days: 90 } })
+    expect((await put(t.admin, 'retention', { value: {} })).body).toMatchObject({ code: 'confirmation-required', shortened: ['metric_samples_days'], leftOut: ['metric_samples_days'] })
+  })
+
+  it('days for rollups, which viz does not make, are refused; ones stored while they were taken are shown as not applied and stand in the way of nothing', async () => {
+    const t = await newTenant()
+    for (const extra of [{ metric_5m_days: 90 }, { metric_1h_days: 365 }, { metric_5m_days: null }, { metric_1h_days: 'x' }]) {
+      const r = await put(t.admin, 'retention', { value: { metric_samples_days: 60, ...extra } })
+      expect(r.status, JSON.stringify(extra)).toBe(422)
+      expect(r.body).toMatchObject({ code: 'invalid', field: Object.keys(extra)[0], detail: expect.stringContaining('viz makes no rollups') })
+    }
+    expect((await put(t.admin, 'retention', { value: { samples: 1 } })).body.fix).toBe('Known: metric_samples_days, log_days, trace_days.')
+
+    const old = { metric_samples_days: 60, metric_5m_days: 180, metric_1h_days: 730, log_days: 45 }
+    await runInDurableObject(stubOf(t.tenant), (_i, s) => void s.storage.sql.exec("INSERT INTO settings (tenant, section, version, value, updated_at, updated_by) VALUES (?, 'retention', 3, ?, 1, ?)", t.tenant, JSON.stringify(old), JSON.stringify({ subject: 'key:k', kind: 'key', name: 'k' })))
+    const doc = (await get(t.admin, '/settings/retention')).body
+    expect(doc).toMatchObject({ version: 3, value: old, effective: { metric_samples_days: 60, log_days: 45, trace_days: 30 }, notApplied: ['metric_5m_days', 'metric_1h_days'] })
+    expect(doc.effective).not.toHaveProperty('metric_5m_days')
+    // Read, change one field, save: also past the days of the rollups, which kept that from working.
+    const saved = await put(t.admin, 'retention', { ...doc, value: { ...doc.value, metric_samples_days: 400 } })
+    expect(saved.body, saved.text).toMatchObject({ outcome: 'applied', version: 4, value: { ...old, metric_samples_days: 400 } })
+    expect(await janitorKeeps(t.tenant)).toEqual({ metric_samples_days: 400, trace_days: 30, log_days: 45 })
+    expect((await put(t.admin, 'retention', { value: { ...saved.body.value, metric_1h_days: 731 } })).body).toMatchObject({ code: 'invalid', field: 'metric_1h_days' })
+    // Leaving them out deletes nothing, so nothing has to be confirmed. After that they are refused.
+    const { metric_5m_days, metric_1h_days, ...rest } = saved.body.value
+    const without = await put(t.admin, 'retention', { value: rest })
+    expect(without.body, without.text).toMatchObject({ outcome: 'applied', version: 5, value: rest })
+    expect(without.body).not.toHaveProperty('notApplied')
+    expect((await put(t.admin, 'retention', { value: { ...rest, metric_5m_days } })).status).toBe(422)
+    expect(metric_1h_days).toBe(730)
+  })
+
+  it('a limit stored above a ceiling that was set later can be saved as it is, with the others changed; another value above it cannot', async () => {
+    const t = await newTenant()
+    const old = { active_series: 5_000_000, log_query_max_rows: 100, trace_ingest_bytes_per_second: 9_000_000 }
+    expect((await put(t.admin, 'limits', { value: old })).status).toBe(200)
+    await runInDurableObject(stubOf(t.tenant), (i) => void Object.defineProperty(i, 'limitCeilings', { get: () => ({ active_series: 1_000_000, trace_ingest_bytes_per_second: 5_000_000 }) }))
+    const doc = (await get(t.admin, '/settings/limits')).body
+    expect(doc).toMatchObject({ value: old, effective: { active_series: 5_000_000, trace_ingest_bytes_per_second: 5_000_000 } })
+    expect((await put(t.admin, 'limits', doc)).body.outcome).toBe('unchanged')
+    expect((await put(t.admin, 'limits', { ...doc, value: { ...doc.value, log_query_max_rows: 200 } })).body).toMatchObject({ outcome: 'applied', value: { ...old, log_query_max_rows: 200 } })
+    for (const active_series of [4_999_999, 5_000_001]) expect((await put(t.admin, 'limits', { value: { active_series } })).body).toMatchObject({ code: 'invalid', field: 'active_series', ceiling: 1_000_000 })
+    expect((await put(t.admin, 'limits', { value: { active_series: 1_000_000 } })).status).toBe(200)
+    expect((await put(t.admin, 'limits', { value: { active_series: 5_000_000 } })).status).toBe(422) // no longer the stored one
+  })
+
+  it('retention: per signal, published as retention:<tenant>; shortening has to be confirmed', async () => {
     const t = await newTenant()
     // Logs 14 days and traces 7 are shorter than the 30 days the janitor keeps without a record
     // (review B-1: judged on what the readers keep, not on the fields the old value names).
-    const unconfirmed = await put(t.admin, 'retention', { value: { metric_samples_days: 45, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 } })
+    const unconfirmed = await put(t.admin, 'retention', { value: { metric_samples_days: 45, log_days: 14, trace_days: 7 } })
     expect(unconfirmed.body).toMatchObject({ code: 'confirmation-required', shortened: ['log_days', 'trace_days'] })
     expect(await kvGet(`retention:${t.tenant}`)).toBeNull()
-    const r1 = await put(t.admin, 'retention', { value: { metric_samples_days: 45, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 }, confirmShorter: true })
+    const r1 = await put(t.admin, 'retention', { value: { metric_samples_days: 45, log_days: 14, trace_days: 7 }, confirmShorter: true })
     expect(r1.status, r1.text).toBe(200)
     expect(r1.body).toMatchObject({ outcome: 'applied', version: 1, kv: 'published', publishedTo: 'retention:<tenant>' })
-    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 45, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7, revision: 1 })
+    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 45, log_days: 14, trace_days: 7, revision: 1 })
 
-    for (const value of [{}, { metric_samples_days: 0 }, { metric_samples_days: 1.5 }, { metric_samples_days: '30' }, { metric_samples_days: 30, metrics_days: 3 }, { metric_samples_days: 90, metric_5m_days: 30 }, { metric_samples_days: 30, metric_5m_days: 400, metric_1h_days: 300 }, { metric_samples_days: 4000 }]) {
+    for (const value of [{ metric_samples_days: 0 }, { metric_samples_days: 1.5 }, { metric_samples_days: '30' }, { metric_samples_days: null }, { metric_samples_days: 30, metrics_days: 3 }, { metric_samples_days: 4000 }, { log_days: 0 }]) {
       const res = await put(t.admin, 'retention', { value, confirmShorter: true })
       expect(res.status, JSON.stringify(value)).toBe(422)
       expect(res.body.fix).toBeTruthy()
     }
     expect((await put(t.admin, 'retention', { value: [] })).status).toBe(422)
 
-    const shorter = await put(t.admin, 'retention', { value: { metric_samples_days: 7, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 } })
+    const shorter = await put(t.admin, 'retention', { value: { metric_samples_days: 7, log_days: 14, trace_days: 7 } })
     expect(shorter.status).toBe(422)
     expect(shorter.body).toMatchObject({ code: 'confirmation-required', shortened: ['metric_samples_days'] })
     expect((await kvGet(`retention:${t.tenant}`)).metric_samples_days).toBe(45)
-    const confirmed = await put(t.admin, 'retention', { value: { metric_samples_days: 7, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 }, confirmShorter: true })
+    const confirmed = await put(t.admin, 'retention', { value: { metric_samples_days: 7, log_days: 14, trace_days: 7 }, confirmShorter: true })
     expect(confirmed.body).toMatchObject({ outcome: 'applied', version: 2 })
     expect((await kvGet(`retention:${t.tenant}`)).metric_samples_days).toBe(7)
     // unchanged: no new version, no audit entry
-    const same = await put(t.admin, 'retention', { value: { metric_samples_days: 7, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 } })
+    const same = await put(t.admin, 'retention', { value: { metric_samples_days: 7, log_days: 14, trace_days: 7 } })
     expect(same.body).toMatchObject({ outcome: 'unchanged', version: 2 })
     // the first setting below the 30-day default is a shortening too
     const t2 = await newTenant()
@@ -106,13 +298,10 @@ describe('settings', () => {
     expect(await janitorKeeps(t.tenant)).toEqual({ metric_samples_days: 60, trace_days: 365, log_days: 400 })
     // Dropping one field to its default is refused for that field only.
     expect((await put(t.admin, 'retention', { value: { metric_samples_days: 60, trace_days: 365 } })).body).toMatchObject({ code: 'confirmation-required', shortened: ['log_days'] })
-    // A rollup tier that was set and is left out: nothing says what its reader would keep, so it counts as shortened.
-    expect((await put(t.admin, 'retention', { value: { metric_samples_days: 60, metric_5m_days: 90, trace_days: 365, log_days: 400 } })).status).toBe(200)
-    const tier = await put(t.admin, 'retention', { value: { metric_samples_days: 60, trace_days: 365, log_days: 400 } })
-    expect(tier.body).toMatchObject({ code: 'confirmation-required', shortened: ['metric_5m_days'], leftOut: ['metric_5m_days'] })
-    expect(tier.body.detail).toContain('metric_5m_days: 90 → not set')
+    // Metrics too, on their own.
+    expect((await put(t.admin, 'retention', { value: { trace_days: 365, log_days: 400 } })).body).toMatchObject({ code: 'confirmation-required', shortened: ['metric_samples_days'], leftOut: ['metric_samples_days'], detail: expect.stringContaining('metric_samples_days: 60 → 30 (left out: the default)') })
     // Confirmed, the replace goes through and the janitor then keeps spans and logs its default.
-    expect((await put(t.admin, 'retention', { value: { metric_samples_days: 60 }, confirmShorter: true })).body).toMatchObject({ outcome: 'applied', version: 4 })
+    expect((await put(t.admin, 'retention', { value: { metric_samples_days: 60 }, confirmShorter: true })).body).toMatchObject({ outcome: 'applied', version: 3 })
     expect(await janitorKeeps(t.tenant)).toEqual({ metric_samples_days: 60, trace_days: DEFAULT_SIGNAL_DAYS, log_days: DEFAULT_SIGNAL_DAYS })
 
     // A signal set for the first time below the default is a shortening too; at or above it, not.
@@ -129,10 +318,9 @@ describe('settings', () => {
     const D = DEFAULT_SIGNAL_DAYS
     const days = fc.constantFrom(1, D - 1, D, D + 1, 400)
     const step = fc.record({
-      metric_samples_days: days,
+      metric_samples_days: fc.option(days, { nil: undefined, freq: 10 }),
       trace_days: fc.option(days, { nil: undefined }),
       log_days: fc.option(days, { nil: undefined }),
-      metric_5m_days: fc.option(fc.constantFrom(400, 500), { nil: undefined }),
       confirm: fc.boolean(),
     })
     const seen = { applied: 0, refused: 0, confirmed: 0 }
@@ -143,7 +331,7 @@ describe('settings', () => {
           const value = Object.fromEntries(Object.entries(raw).filter(([, x]) => x !== undefined))
           const before = await janitorKeeps(t.tenant)
           const stored = await kvGet(`retention:${t.tenant}`)
-          const parsed = parseRetention(JSON.stringify(value))
+          const parsed = parseRetention(JSON.stringify({ metric_samples_days: DEFAULT_RETENTION.metric_samples_days, ...value }))
           if (parsed.status !== 'ok') throw new Error(`the janitor cannot read ${JSON.stringify(value)}`)
           const after = parsed.policy
           const shortens = JANITOR_FIELDS.filter((k) => after[k]! < before[k]!)
@@ -158,9 +346,9 @@ describe('settings', () => {
             expect(res.status, res.text).toBe(422)
             expect(res.body.code).toBe('confirmation-required')
             expect(confirm).toBe(false)
-            // Exactly the janitor's shortened fields, plus a rollup tier left out; nothing stored.
-            expect((res.body.shortened as string[]).filter((k) => k !== 'metric_5m_days'), `${JSON.stringify(stored)} → ${JSON.stringify(value)}`).toEqual([...shortens].sort((a, b) => ['metric_samples_days', 'log_days', 'trace_days'].indexOf(a) - ['metric_samples_days', 'log_days', 'trace_days'].indexOf(b)))
-            if (shortens.length === 0) expect(res.body.shortened).toEqual(['metric_5m_days'])
+            // Exactly the janitor's shortened fields; nothing stored.
+            expect(res.body.shortened, `${JSON.stringify(stored)} → ${JSON.stringify(value)}`).toEqual(['metric_samples_days', 'log_days', 'trace_days'].filter((k) => (shortens as string[]).includes(k)))
+            expect(shortens.length).toBeGreaterThan(0)
             expect(await kvGet(`retention:${t.tenant}`)).toEqual(stored)
             seen.refused++
           }
@@ -179,7 +367,7 @@ describe('settings', () => {
     const r = await put(t.admin, 'limits', { value: { active_series: 250_000, samples_per_second: 50_000, query_max_series: 100_000, query_timeout_seconds: 60 }, version: 0 })
     expect(r.status, r.text).toBe(200)
     expect(await kvGet(`limits:${t.tenant}`)).toEqual({ active_series: 250_000, samples_per_second: 50_000, query_max_series: 100_000, query_timeout_seconds: 60 })
-    for (const value of [{}, { active_series: 0 }, { active_series: -1 }, { active_series: 2e9 }, { active_series: 1, burst: 2 }, { query_timeout_seconds: 601 }]) expect((await put(t.admin, 'limits', { value })).status, JSON.stringify(value)).toBe(422)
+    for (const value of [{ active_series: 0 }, { active_series: -1 }, { active_series: 2e9 }, { active_series: 1, burst: 2 }, { query_timeout_seconds: 601 }]) expect((await put(t.admin, 'limits', { value })).status, JSON.stringify(value)).toBe(422)
 
     const stale = await put(t.admin, 'limits', { value: { active_series: 1 }, version: 0 })
     expect(stale.status).toBe(409)
@@ -224,6 +412,9 @@ describe('settings', () => {
     const wider = await put(t.admin, 'pool', { value: { pool: mine, slots: 4, spread: 3 } })
     expect(wider.body.value).toEqual({ pool: mine, slots: 4, spread: 3, epoch: 3 })
     expect(await kvGet(`pool:${t.tenant}`)).toEqual({ pool: mine, slots: 4, spread: 3, epoch: 3 })
+
+    // The epoch may come back as it was read; a caller that holds another one holds an old map.
+    for (const epoch of [2, 4, null]) expect((await put(t.admin, 'pool', { value: { pool: mine, slots: 4, spread: 4, epoch } })).body, String(epoch)).toMatchObject({ status: 422, field: 'epoch' })
 
     for (const value of [{ pool: mine, slots: 4, spread: 2 }, { pool: mine, slots: 8, spread: 3 }, { pool: mine, slots: 3, spread: 3 }, { pool: 'shared/c1', slots: 8, spread: 3 }]) {
       const res = await put(t.admin, 'pool', { value })

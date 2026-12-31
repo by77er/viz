@@ -164,11 +164,14 @@ export async function loadFacts() {
     return m[1]
   }
   const num = (t) => (t.trim() === 'MIN_INGEST_RATE' ? limits.MIN_INGEST_RATE : t.trim() === 'null' ? null : Number(t.trim().replace(/_/g, '')))
+  const caps = await imp('control/src/caps.ts')
   const settings = {
+    caps: caps.DEFAULT_CAPS,
     sections: [...grab(/export const SECTIONS = \[([^\]]*)\]/, 'SECTIONS').matchAll(/'([a-z]+)'/g)].map((m) => m[1]),
     limitRanges: Object.fromEntries([...grab(/const LIMIT_KEYS: Record<string, \[number, number\]> = \{([\s\S]*?)\n\}/, 'LIMIT_KEYS').matchAll(/^\s*([a-z_]+): \[([^,]+), ([^\]]+)\],$/gm)].map((m) => [m[1], [num(m[2]), num(m[3])]])),
-    retentionKeys: [...grab(/const RETENTION_KEYS = \[([^\]]*)\]/, 'RETENTION_KEYS').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
-    retentionWhenAbsent: Object.fromEntries([...grab(/const KEPT_WHEN_ABSENT: Record<RetentionKey, number \| null> = \{([^}]*)\}/, 'KEPT_WHEN_ABSENT').matchAll(/([a-z0-9_]+): (\w+)/g)].map((m) => [m[1], num(m[2])])),
+    retentionKeys: [...grab(/const KEPT_KEYS = \[([^\]]*)\]/, 'KEPT_KEYS').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
+    limitsNotApplied: [...grab(/const NOT_APPLIED[^=]*= \{[\s\S]*?\n  limits: \[([^\]]*)\]/, 'NOT_APPLIED.limits').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
+    retentionWhenAbsent: Object.fromEntries([...grab(/\n  retention: \{ ([^}]*) \},/, 'the default retention').matchAll(/([a-z0-9_]+): (\w+)/g)].map((m) => [m[1], num(m[2])])),
     defaultActiveSeries: num(grab(/limits: \{ active_series: ([0-9_]+) \}/, 'the default active_series')),
   }
   // The scope each data service checks (edge/src/auth.ts `authenticate(req, kv, scope)`): one per service, read from its calls.

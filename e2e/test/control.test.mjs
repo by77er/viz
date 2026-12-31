@@ -42,8 +42,20 @@ test('each keyword accepts what it allows and names the place of what it does no
 })
 
 test('a keyword or a format it does not know is an error, not a pass', () => {
-  assert.throws(() => errors({ type: 'string', maxLength: 3 }, 'abcd'), /does not know: maxLength/)
+  assert.throws(() => errors({ type: 'number', multipleOf: 3 }, 4), /does not know: multipleOf/)
   assert.throws(() => errors({ type: 'string', format: 'ipv4' }, 'x'), /does not know: ipv4/)
+})
+
+test('a size, a form and a name that a rule does not allow are found, and a rule speaks of its own type only', () => {
+  const cases = [
+    [{ maxLength: 3 }, 'abcd', 'abc'], [{ minLength: 1 }, '', 'a'], [{ pattern: '^[a-z]+$' }, 'A', 'a'], [{ minimum: 1 }, 0, 1], [{ maximum: 9 }, 10, 9],
+    [{ minItems: 1 }, [], [1]], [{ maxItems: 1 }, [1, 2], [1]], [{ uniqueItems: true }, [{ a: 1 }, { a: 1 }], [{ a: 1 }, { a: 2 }]], [{ maxProperties: 1 }, { a: 1, b: 1 }, { a: 1 }],
+    [{ propertyNames: { pattern: '^[a-z]$' } }, { A: 1 }, { a: 1 }],
+  ]
+  for (const [rule, bad, good] of cases) {
+    assert.equal(errors(rule, bad).length, 1, JSON.stringify(rule))
+    assert.deepEqual([errors(rule, good), errors(rule, null)], [[], []], JSON.stringify(rule))
+  }
 })
 
 test('a field no schema describes is found, in lists and through $ref, allOf and anyOf; a bare object describes nothing', () => {

@@ -149,7 +149,18 @@ export class Outbox {
     this.queued.add(name)
   }
 
-  /** The names queued since the last call. In the turn of a commit they are that change's; after a rollback they mean nothing. */
+  /** What is queued now, for `backTo` when a transaction that begins here is rolled back. */
+  mark(): readonly string[] {
+    return [...this.queued]
+  }
+
+  /** Forget what was queued since `mark`: its rows are gone. What was queued before it is somebody else's, and stays. */
+  backTo(mark: readonly string[]): void {
+    this.queued.clear()
+    for (const name of mark) this.queued.add(name)
+  }
+
+  /** The names queued since the last call. In the turn of a commit they are that change's. */
   taken(): string[] {
     const names = [...this.queued]
     this.queued.clear()

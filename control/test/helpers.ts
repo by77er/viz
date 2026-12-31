@@ -1,5 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
+import openapi from '../openapi.json'
+import { contractProblems } from '../../e2e/lib/contract.mjs'
 import worker, { clearAuthCache, createWorker, type Hooks } from '../src/index'
 import type { Tenant } from '../src/tenant'
 import k8s from '../../dashboard/examples/k8s-node-overview.json'
@@ -51,6 +53,9 @@ export interface Res<T = any> {
   text: string
 }
 
+/** Set by a test that puts something into storage that viz does not write, and reads it back. */
+export const undocumented = { now: false }
+
 export async function call(key: string | null, method: string, path: string, body?: unknown, headers: Record<string, string> = {}, hooks?: Hooks): Promise<Res> {
   const init: RequestInit = { method, headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers } }
   if (body !== undefined) init.body = typeof body === 'string' ? body : JSON.stringify(body)
@@ -63,6 +68,10 @@ export async function call(key: string | null, method: string, path: string, bod
   } catch {
     parsed = text
   }
+  // Every answer that any test gets is held against the OpenAPI document, and every request that was accepted (CTL-F7, D139).
+  const url = new URL(BASE + path)
+  const problems = contractProblems(openapi, method, url.pathname, { ...(typeof body === 'string' ? { body } : { json: body }), query: Object.fromEntries(url.searchParams) }, { status: res.status, headers: res.headers, json: parsed })
+  if (problems.length && !undocumented.now) throw new Error(`openapi.json and the answer to ${method} ${path} differ: ${problems.join('; ')}`)
   return { status: res.status, body: parsed, headers: res.headers, text }
 }
 

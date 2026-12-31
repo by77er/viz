@@ -615,8 +615,8 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 - Renaming a key, or changing its scopes or expiry (control has no route for it: a new key is made).
 - Usage: control reports `lastUsedAt` and `samples24h` only once the data path calls
-  `Tenant.recordUsage`, which nothing calls yet. On a real tenant the column says "Not reported" for
-  every key; the mock reports some, so the images show both.
+  `Tenant.recordUsage`, which nothing calls yet, and says so with `usage: null` (D139). On a real tenant the column says "Not reported" for
+  every key, and the caption that none is shown; the mock with many keys reports some, so the images show both.
 - A separate admin-only sign-in, so that the owner key need never sit in a tab (review d83-keys m-9):
   only the daily-key offer exists.
 - A status mark for "ended". Expired reuses the unknown dash, and Disabled the silenced bars; the reuse
@@ -2639,6 +2639,7 @@ behind the gateway.
 - **The app's build needs `dashboard/src`** next to `app/` and `design-system/` (it is
   imported by relative path, with no build step of its own). `deploy/`'s builder had already
   added it to `deploy/workers.json` (`app.needs`) in their working tree when this was written.
+  Since D139 it needs two files of `contracts/` as well (`dry-run.ts`, `time.ts`): the mock reads a request with them.
 - The policy is unchanged: the dashboards views add no inline script and load nothing from
   another origin; they do set style attributes (a reserved table's row count), which the
   policy's existing allowance for inline styles covers.
