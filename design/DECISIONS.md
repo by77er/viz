@@ -6890,8 +6890,8 @@ says that a change to a key reaches every service within 60 s: the two times are
 
 (d) KV takes about one write a second for a name and refuses more. Changes to one name that come faster have to be joined, and a refusal of one name says nothing about another.
 
-(e) Work should not stop because of what was done before, and the removal of history must not lose what a person may want back: whatever is done to a
-dashboard in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
+(e) Nobody should have to tidy up before they can work, and the removal of history must not lose what a person may want back: however often a
+dashboard is changed in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
 Simulated with hourly edits and 12 of 60 kept, the largest gap is 10 h, against 49 h for the two orders below; after 40 good versions and a script
 that writes each minute for two days, all 40 are kept, against 3 for oldest first.
 
@@ -6904,8 +6904,8 @@ document after each operation*: exact, and serialises the whole document up to 5
 what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same. (d) *One queue in order, with a time for the next try on each row*: finding the
 next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
 own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
-request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody has
-to notice, and until then nothing can be changed. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
+request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody
+has to see to it each time. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
 
 **Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
 the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
