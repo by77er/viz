@@ -62,6 +62,8 @@ let json = query_range(&input, "sum by (job) (rate(http_requests_total[5m]))", s
 | `catalog::for_each_series`, `for_each_series_with` | A series-only read of `metric_series` files (whole, or a sparse file of the row groups fetched); `_with` decodes a row group's `labels` only when it holds an id the caller has not seen. |
 | `file_plan(indexes, ranges, gap)` | **Reading part of a file**: per fragment, the row groups the ranges can touch by name and time (exactly `scan_rows`), as a `FilePlan`: skip, the whole object, or byte ranges (the footer and those row groups, joined under `gap`; whole when they would cover half the file or the fragment has no `foot`). |
 | `sample_plan(series_files, indexes, reads, part, gap)` | **Series-level pruning** (CARDINALITY.md item 2): resolve each read's matchers against the series files, keep a split part's series if asked, and plan each sample file to read only the row groups whose key range can hold a selected series (`viz_storage::RowGroupIndex::may_hold`). Returns the plans, the exact series count (per file in each read's window, summed over reads), and a **carrier** batch of the selected series to evaluate with instead of the series files. A series whose labels carry a `without` label is placed by its labels (found without a parse: `"name":` occurs in canonical JSON only as a key). |
+| `counted_plan(series_files, indexes, reads, pairs, gap)` | `sample_plan` for a query that is only planned: the series of each read (`per_read`) and, in `sure`, the stored samples the reads certainly load (row groups that lie inside a read's times and hold no series it does not select); no carrier. With the files' `rows` this bounds the samples from both sides |
+| `foresee(query, start_ms, end_ms, step_ms, opts, known) -> Foresight` | **What the limits will say of a query before a sample is read**: the refusal evaluation would give, in its words, for `max_series` and `max_step_points` (known exactly from the series files) and for `max_samples` when even the least number is over it; a warning where only the most is, or where the answer may pass `max_output_points`. It speaks for the files: rows not flushed yet come on top |
 | `part_plan`, `part_sids` | One split part's row groups from the fragments alone: its `series_id` range (`part_sids`: exactly the ids `SplitKey::part_of` gives it, one or two intervals in `i64` order). |
 | `cardinality::State`, `Summary` | The cardinality report: one part's counts, merged, rendered as `/api/v1/status/tsdb` and `/api/v1/status/cardinality`. |
 
@@ -100,7 +102,7 @@ over a limit does not depend on where its rows are stored (the invariance test c
 | `max_output_points` | 500,000 | points in the result |
 | `max_query_bytes` | 16,384 | length of the query text |
 | `max_depth` | 100 | nesting depth: an upper bound on the depth of the syntax tree, computed from the text with no recursion before the parser runs |
-| `EvalOptions::max_steps` (in `viz-promql`) | 11,000 | steps of a range query; reported here as `bad_data`, as the Prometheus API does |
+| `EvalOptions::max_steps` (in `viz-promql`) | 11,000 | steps of a range query from start to end (a range of exactly 11,000 steps, 11,001 points, is answered, as Prometheus does); reported here as `bad_data`, as the Prometheus API does |
 
 Where they live: samples, series and step points in `StorageSource` (it wraps every
 `select`); output points after evaluation; query bytes and depth in
@@ -119,9 +121,9 @@ storage hands over.
 
 | `errorType` | When | HTTP in Prometheus |
 |---|---|---|
-| `bad_data` | parse errors, invalid regular expressions, `end < start`, `step <= 0`, too many steps, not a series selector, an unselective `match[]` | 400 |
+| `bad_data` | parse errors (`1:8: parse error: …`, with the place as Prometheus gives it: `engine/promql/README.md`, "Where a typing error is"), invalid regular expressions, `end < start`, `step <= 0`, too many steps, not a series selector, an unselective `match[]` | 400 |
 | `execution` | PromQL evaluation errors with Prometheus' wording (many-to-many matching, duplicate series, a string in a range query), and every limit | 422 |
-| `unsupported` | valid PromQL this engine does not implement (native histograms, `limitk`, …). Never a wrong answer. | not a Prometheus type; suggest 422 |
+| `unsupported` | valid PromQL this engine does not implement (native histograms, `limitk`, …). Never a wrong answer, and told by every call that takes a query, `selectors` and `split_plan` included, before anything is read. | not a Prometheus type; suggest 422 |
 | `internal` | the input is broken: a corrupt Parquet file, a wrong-schema file, an invalid `VZB1` batch | 500 |
 
 ### Order-independent aggregations
@@ -171,8 +173,8 @@ fragments and everything above them runs at the coordinator over the merged frag
 binary operators between aggregates, `histogram_quantile` over `sum by (le)`, `quantile`,
 `scalar`, `sort`, `absent` of an aggregate, an aggregation of aggregations. Otherwise
 (`rate(x[5m])` alone, `quantile(0.9, x)`, `sum(a + b)`, `sum(x) / x`, an aggregation in a
-subquery, `limitk`, a top-level range vector, delayed name removal) the query runs in one
-place and `split_plan` says why.
+subquery, a top-level range vector, delayed name removal) the query runs in one place and
+`split_plan` says why.
 
 **The split key: by series.** A series' key is the FNV-1a hash of its labels without
 `SplitKey::without` — exactly its `series_id` when it carries none of them — and part `j`
@@ -280,6 +282,35 @@ a file"; `design/DECISIONS.md` D41; numbers in `query/CARDINALITY.md`.
   the window). A row group's `labels` column is decoded only if it holds a series not seen in
   an earlier file.
 
+### Many series
+
+A metric can have a hundred thousand series in the window and a row group of a series file 100,000 label sets. What a call holds does not
+grow with the label sets it passes (D138; `src/catalog.rs`, `src/prune.rs`, `viz_storage::select`):
+
+- A row group is decoded 1,024 rows at a time, every column beside the others; the labels of a piece only when it holds a series that
+  is not decided yet, and a page that holds none of the rows wanted is not decompressed.
+- `sample_plan` and `counted_plan` keep an id and one number a series and a mark a row group. The carrier is written one series at a time
+  and dropped when it passes `CARRIER_MOST_BYTES` (8 MiB); `ReadPlan::carrier` is then `None` and the caller evaluates with the series files.
+- `split::extract` writes its batches one series at a time. It does hold the label sets of its own part, and `extract_within` and `Gathered`
+  (`LeafBudget::label_bytes`) refuse a part with more than the caller allows (`Limit::MaxLabelBytes`): past the bound they count and keep
+  nothing, so the refusal has the whole number. `ReadPlan::label_bytes` says what the selected series take, for the caller to cut by.
+- The label calls keep only what they were asked for of each series.
+- A query over more than `max_series` series is refused, and the refusal says what selects fewer.
+
+WebAssembly memory of a fresh instance after one call, measured here (Node, 2026-12-31; one selector with a second matcher; MiB):
+
+| Series, labels each | Resolve (`sample_plan`) | For a plan (`counted_plan`) | One place, name only |
+|---|---:|---:|---:|
+| 15,000, about 680 bytes | 38 | 7 | 8 |
+| 82,000 | 53 | 26 | 28 |
+| 123,000 | 63 | 40 | 42 |
+| 123,000 in 15 files | 49 | 26 | 30 |
+| 123,000, one short label | 25 | 14 | 15 |
+| 400,000, one short label | 57 | 30 | 33 |
+
+A leaf holds its part's own label sets, and the caller bounds them (`query/README.md`, "What a part holds"). Not measured on Cloudflare: a stage with 123,000 series would settle it
+(`X-Viz-Wasm-Memory-Bytes`).
+
 ### Cardinality
 
 `src/cardinality.rs`. From `metric_series` files (`catalog`) and tail batches' series
@@ -337,6 +368,20 @@ own report.
 
 All numbers measured here (Linux x86-64, 4 cores shared with other builds, rustc
 1.97.0, Node 22.23), not on Cloudflare.
+
+**2026-12-31, after the review of D138 (`../../design/reviews/d138-many-series.md`; findings in `../../query/README.md`):**
+`cargo test -j 2 -- --test-threads=2`: **67 tests** here and 35 in `engine/promql` (one ignored), all passing. New: a part refused by the bytes of its labels, by a
+reader and by the leaf that gathers, with the whole number whatever the order (`split.rs`), what such a refusal holds (`many_series.rs`), and a plan of a
+range vector with staleness markers (`staleness.rs`). The answers of the module were compared again with those of `main`'s, over the same seeds as below: the same but for the two differences by intent.
+
+**2026-12-31, many series, `foresee`, places of parse errors (D138, ABI 13):** `cargo test -j 2 -- --test-threads=2` in `engine/storage`
+(78 tests), `engine/promql` (34, one ignored) and here (**65 tests**): all passing, at a load average of 6 to 7. New: `tests/many_series.rs`
+(4: every row keeps its labels whatever the piece, also after pieces that were passed over; the plan is the one made by looking at
+every series; what is held does not grow with the label sets, against bounds set from the measurements) and `foresee` against
+evaluation in `tests/pruning.rs`. The answers of the WebAssembly module and of the
+one before it were compared over random files (seeds 7, 11, 12, 21 and 33; 2,000 to 3,000 series, three segments and a tail): 705 queries
+in one place, 1,300 with the carrier, 4,020 plans, 2,010 extracts, the label calls and the cardinality parts are the same. Different by
+intent: a parse error has its place, and `limitk` is refused when it is planned. The label sets inside a carrier may come in another order.
 
 **2026-11-19, foreign series in the extract (ABI 5):** `cargo test -j 2 --release` (the release
 profile, to spare a shared disk): **60 tests, all passing** in 12 targets (the 57 below and
@@ -571,6 +616,18 @@ Stack needed at depth 100, measured with `examples/stack_probe.rs` and
 | native debug | between 1 and 2 MiB | 2 MiB (test threads get 4 MiB in debug builds for this test) |
 
 ### 6. Mutation check
+
+**After the review of D138 (2026-12-31, mutants 54 and 60 to 66, on a scratch copy): 8 of 8 killed**: the times of a piece passed over by name
+(`every_row_keeps…`, since every series has its own times), a range vector refused by its upper bound (`a_plan_does_not_count_markers…`), and six in
+the label bytes of a part and of a plan (`a_part_is_refused_by_the_bytes_of_its_labels…`, `what_is_held…`, `the_plan_is_the_one_made…`). In `engine/promql`, mutant 28 (a character
+not said to stand inside braces): killed.
+
+**Many series (2026-12-31, mutants 13 and 42 to 58 as then numbered, on a scratch copy): 18 of 18 killed**, one of them only since a test was added for it. New are
+52 to 58: a whole row group decoded at once, a listing keeping the memory of what it dropped (both `what_is_held_does_not_grow…`), a refusal that does not
+say what loads fewer (`max_series`), and three in the plan (54 to 56). **53 survived at first** (labels read after a piece that was passed over were
+that piece's): no file of the tests had 1,024 rows in a row that were all known. `labels_are_the_series_own_after_pieces_that_were_passed_over` has, and kills it,
+in `catalog.rs` and in `viz_storage::select`. By hand on a copy, killed too: `PIECE_ROWS` as large as a row group in `engine/storage`, and a row group
+of several metrics counted as certain though a name is pinned (`the_plan_is_the_one_made…`).
 
 **Series-level pruning and the series-only read (2026-11-19, mutants 42 to 51, on a scratch
 copy, with `--test pruning`; 04:29 to 04:52 UTC, load average 8 to 10): 10 of 10 killed**, the
@@ -856,9 +913,12 @@ the module; `internal` is a fourth error type.
 
 ## Known risks
 
+- **A part of a split holds its own label sets** ("Many series"): the caller sets the bound (`query/`: 8 MiB). `extract` without `_within` has none.
+- **The label bytes of a query by name alone are not known before its parts are read**: nothing resolves it, so `ReadPlan::label_bytes` is `None`.
 - **A resolved query parses labels twice in a split.** The coordinator's `sample_plan` parses
   every label set of the metric in the window, and each split reader's extract parses its
-  series files' again; one place avoids the second parse with the carrier, a split does not.
+  series files' again; one place avoids the second parse with the carrier
+  (up to 8 MiB of it), a split does not.
 - **Partial reads rest on the planners.** A row group left out of a sparse file is skipped
   without an error; `may_hold`, `part_sids` and `strays` are what make that safe (property
   tests and mutants above and in `engine/storage`).
