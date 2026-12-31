@@ -18,7 +18,8 @@ createServer(async (req, res) => {
       const chunks = []
       for await (const c of req) chunks.push(c)
       const r = await fetch(frozen + req.url, { method: req.method, headers: req.headers['content-type'] ? { 'Content-Type': req.headers['content-type'] } : {}, body: chunks.length ? Buffer.concat(chunks) : undefined })
-      return send(r.status, r.headers.get('content-type') ?? 'application/json', Buffer.from(await r.arrayBuffer()))
+      // Main's notes take whole addresses only, as the demo's were written until the design review.
+      return send(r.status, r.headers.get('content-type') ?? 'application/json', (await r.text()).replaceAll('](/', '](https://demo.viz.bitcru.sh/'))
     }
     if (DOCS.includes(u.pathname)) return send(200, TYPES['.html'], readFileSync(join(dist, 'index.html'), 'utf8').replace('<head>', `<head>${seed}`))
     const f = join(dist, u.pathname)
