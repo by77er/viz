@@ -168,7 +168,7 @@ function duration(c: Ctx, v: unknown, path: string, fallback: number, min: numbe
   return ms
 }
 
-/** Destinations of one receiver. Each of them is a row and up to `max_attempts` requests for every notification. */
+/** Destinations of one receiver. Each of them is a row for every group that has something to say, and requests until it is accepted. */
 export const MAX_DESTINATIONS = 16
 
 /** A duration of `delivery`. Earlier releases had no upper bound: what they stored counts as the nearest value inside. */
@@ -250,7 +250,7 @@ function onlyKnown(c: Ctx, o: Record<string, unknown>, fields: Fields, path: str
 /** An address under the one rule for them (contracts/webhook.ts). A stored one the rule refuses keeps its place, with the problem. */
 function address(c: Ctx, v: unknown, path: string): { url: string; problem: WebhookUrlProblem | null } {
   const problem = webhookUrlProblem(v)
-  if (problem) c.late(path, problem.message, problem.fix)
+  if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)
   return { url: typeof v === 'string' ? v : '', problem }
 }
 
@@ -418,6 +418,14 @@ export function groupKey(route: Route, group: Labels): string {
   return `${route.key}:{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`
 }
 
+/** An alert that may inhibit others: it fires from `from` on, and no more at `until`. */
+export interface InhibitSource {
+  fingerprint: string
+  labels: Labels
+  from: number
+  until: number
+}
+
 /**
  * Which of `sources` (the firing alerts) inhibits a target, or null: one question, asked for many targets.
  * alertmanager/inhibit/inhibit.go: a source inhibits when the rule's source matchers match
@@ -426,42 +434,72 @@ export function groupKey(route: Route, group: Labels): string {
  * sides of a rule cannot be inhibited by a source that also matches both sides, which
  * stops an alert from inhibiting itself.
  *
- * The sources are gone over once for each rule, when it is first needed; after that a target is a
- * lookup by its `equal` labels. So many targets cost the number of alerts, not its square.
+ * The sources are gone over once for each rule, when it is first needed, and a target's rules once;
+ * after that an answer is a search in a sorted list, whatever the time that is asked for. So many
+ * targets, each asked about at a time of its own, cost the number of alerts, not its square.
  */
-export function inhibitors(rules: InhibitRule[], sources: () => Iterable<{ fingerprint: string; labels: Labels }>): (target: Labels) => string | null {
-  /** By the values of the `equal` labels: the first source there is, and the first that is not a target too. */
-  type Index = { any: Map<string, string>; only: Map<string, string> }
+export function inhibitors(rules: InhibitRule[], sources: () => Iterable<InhibitSource>): (target: Labels, at: number) => string | null {
+  /** Who inhibits when, in order and without overlap. */
+  type Spans = { from: number; until: number; by: string }[]
+  /** By the values of the `equal` labels: all sources there are, and those that are not targets too. */
+  type Index = { any: Map<string, Spans>; only: Map<string, Spans> }
   const indexes = new Map<InhibitRule, Index>()
-  let list: { fingerprint: string; labels: Labels }[] | null = null
+  let list: InhibitSource[] | null = null
   const equal = (rule: InhibitRule, labels: Labels): string => JSON.stringify(rule.equal.map((n) => labelValue(labels, n)))
+  /** `s` comes after all that are there; what it adds is the time they do not cover. */
+  const add = (index: Map<string, Spans>, key: string, s: InhibitSource): void => {
+    const spans = index.get(key) ?? []
+    if (spans.length === 0) index.set(key, spans)
+    const from = Math.max(s.from, spans.at(-1)?.until ?? -Infinity)
+    if (s.until > from) spans.push({ from, until: s.until, by: s.fingerprint })
+  }
   const indexOf = (rule: InhibitRule): Index => {
     let index = indexes.get(rule)
     if (index) return index
     indexes.set(rule, (index = { any: new Map(), only: new Map() }))
-    list ??= [...sources()]
+    list ??= [...sources()].sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
     for (const s of list) {
       if (!matchesAll(rule.source, s.labels)) continue
       const key = equal(rule, s.labels)
-      if (!index.any.has(key)) index.any.set(key, s.fingerprint)
-      if (!index.only.has(key) && !matchesAll(rule.target, s.labels)) index.only.set(key, s.fingerprint)
+      add(index.any, key, s)
+      if (!matchesAll(rule.target, s.labels)) add(index.only, key, s)
     }
     return index
   }
-  return (target) => {
+  const spansAt = (spans: Spans, at: number): string | null => {
+    let [lo, hi] = [0, spans.length]
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if ((spans[mid] as Spans[number]).until > at) hi = mid
+      else lo = mid + 1
+    }
+    const span = spans[lo]
+    return span && span.from <= at ? span.by : null
+  }
+  const known = new Map<Labels, Spans[]>()
+  const spansFor = (target: Labels): Spans[] => {
+    const out: Spans[] = []
     for (const rule of rules) {
       if (!matchesAll(rule.target, target)) continue
       const { any, only } = indexOf(rule)
-      const by = (matchesAll(rule.source, target) ? only : any).get(equal(rule, target))
-      if (by !== undefined) return by
+      const spans = (matchesAll(rule.source, target) ? only : any).get(equal(rule, target))
+      if (spans) out.push(spans)
+    }
+    known.set(target, out)
+    return out
+  }
+  return (target, at) => {
+    for (const spans of known.get(target) ?? spansFor(target)) {
+      const by = spansAt(spans, at)
+      if (by !== null) return by
     }
     return null
   }
 }
 
-/** The same question for one target. */
+/** The same question for one target and sources that all fire. */
 export function inhibitedBy(rules: InhibitRule[], target: Labels, sources: Iterable<{ fingerprint: string; labels: Labels }>): string | null {
-  return inhibitors(rules, () => sources)(target)
+  return inhibitors(rules, () => [...sources].map((s) => ({ ...s, from: 0, until: Infinity })))(target, 0)
 }
 
 export interface CompiledSilence {

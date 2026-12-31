@@ -6,8 +6,8 @@ import { env } from 'cloudflare:workers'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import spec from '../openapi.json'
-import { goTime, promFloat, ROUTES, type ApiEnv } from '../src/http'
-import { health } from '../src/index'
+import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
+import worker, { health } from '../src/index'
 import { ALL_SCOPES, apiKey, call } from './api'
 import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
@@ -15,6 +15,25 @@ import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil
 const amConfig = {
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
   receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
+}
+
+/** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
+function endless(): { body: ReadableStream<Uint8Array>; asked: () => number; cancelled: () => boolean } {
+  let bytes = 0
+  let cancelled = false
+  const chunk = new Uint8Array(64 << 10).fill(0x20)
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (bytes >= 64 << 20) return ctl.close()
+        bytes += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    }),
+    asked: () => bytes,
+    cancelled: () => cancelled,
+  }
 }
 
 /** Fill a path template with something that reaches the handler. */
@@ -127,6 +146,49 @@ describe('every answer, and what a failure nobody planned for leaves behind', ()
       expect(logged).toEqual([])
     } finally {
       spy.mockRestore()
+    }
+  })
+})
+
+describe('headers of every answer', () => {
+  it('every route, whatever it answers, says no-store and nosniff', async () => {
+    const key = await apiKey(newTenant('headers'))
+    const asked = [...ROUTES.map((r) => [r.method, concrete(r.path)] as const), ['GET', '/healthz'], ['POST', '/healthz'], ['GET', '/api/v1/nope'], ['PATCH', '/api/v1/monitors'], ['OPTIONS', '/api/v1/monitors']] as const
+    const statuses = new Set<number>()
+    for (const [method, path] of asked) {
+      for (const auth of [{ Authorization: key.auth }, {}]) {
+        const body = method === 'POST' || method === 'PUT' ? '{}' : undefined
+        const res = await worker.fetch(new Request(`https://viz.test${path}`, { method, headers: { ...auth, 'Content-Type': 'application/json' } as Record<string, string>, body }) as never, env as never)
+        await res.arrayBuffer()
+        statuses.add(res.status)
+        expect([method, path, res.headers.get('Cache-Control'), res.headers.get('X-Content-Type-Options')]).toEqual([method, path, 'no-store', 'nosniff'])
+      }
+    }
+    expect([...statuses].sort()).toEqual(expect.arrayContaining([200, 401, 404, 405, 422]))
+  })
+})
+
+describe('request bodies', () => {
+  it('a body that never ends is refused at 4 MiB, and no more of it is read', async () => {
+    const key = await apiKey(newTenant('body'))
+    for (const path of ['/api/v1/monitors', '/api/v1/monitors/rulefile']) {
+      const e = endless()
+      const res = await api.fetch(new Request(`https://viz.test${path}`, { method: 'POST', headers: { Authorization: key.auth, 'Content-Type': 'application/json' }, body: e.body }), env as unknown as ApiEnv)
+      expect(res.status, path).toBe(413)
+      expect(await res.json()).toEqual({ error: { code: 'too_large', message: `the request body is larger than ${4 << 20} bytes` } })
+      expect(e.asked(), path).toBeLessThanOrEqual((4 << 20) + (4 * 64 << 10))
+      expect(e.cancelled(), path).toBe(true)
+    }
+  })
+
+  // The writes read their body for `dryRun` first, and "dryRun on every write" sends them the same.
+  it('a backtest with a body that is no object is refused, and says why', async () => {
+    const a = await populate('noobject')
+    for (const path of ['/api/v1/monitors/backtest', `/api/v1/monitors/${a.id}/backtest`]) {
+      for (const body of ['null', '[]', '"x"', '3', 'true']) {
+        const res = await call(a.key.auth, 'POST', path, body, { 'content-type': 'application/json' })
+        expect([res.status, res.json.problems], `${path} with ${body}: ${res.text.slice(0, 200)}`).toEqual([422, [{ path: '', message: 'the request body must be a JSON object', fix: expect.any(String) }]])
+      }
     }
   })
 })

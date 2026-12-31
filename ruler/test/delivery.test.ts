@@ -431,6 +431,17 @@ describe('a try that was not answered may have arrived', () => {
     await t.nothingLeft()
   })
 
+  it('an end that may have arrived, and is not asked for again before the alert fires: that it fires is said once more', async () => {
+    const t = await start()
+    t.answers((r) => (r.at >= T0 + MIN && r.at < T0 + 11 * MIN ? 'timeout' : r.at >= T0 + 11 * MIN && r.at < T0 + 16 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a')
+    await t.send(T0 + 6 * MIN, 'resolved', 'a')
+    await t.send(T0 + 12 * MIN, 'firing', 'a')
+    await t.run(T0 + 18 * MIN)
+    expect(t.taken.map(([, what]) => what)).toEqual(['firing:a', 'firing:a'])
+    await t.nothingLeft()
+  })
+
   it('so may one that was out when the object stopped: its end is told, whatever a later try brought', async () => {
     const t = await start()
     // The receiver has the first request; the object dies before it can write that down, and every later try is refused.
@@ -648,6 +659,102 @@ describe('what a failing receiver costs, and whom', () => {
     over = true
     await alarm
     expect(await t.rows(`SELECT k FROM meta WHERE k = 'sending'`)).toEqual([])
+  })
+
+  /** Storage that fails when told to: the next `n` statements, or none; `from` the first that matches. */
+  const failing = async (t: Awaited<ReturnType<typeof start>>) => {
+    const left: { n: number; from?: RegExp } = { n: 0 }
+    await runInDurableObject(t.stub, (o) => {
+      const it = o as unknown as { exec: (...a: unknown[]) => unknown }
+      const exec = it.exec.bind(o)
+      it.exec = (...a) => {
+        if (left.n === 0 || (left.from && !left.from.test(a[0] as string))) return exec(...a)
+        left.n--
+        delete left.from
+        throw new Error('a storage error')
+      }
+    })
+    return left
+  }
+
+  it('five requests are out at most: an object may have six, and one stays free', async () => {
+    const t = await start(config(Array.from({ length: 9 }, (_, i) => ({ url: hook(`s${i}`) }))))
+    let [out, most, over] = [0, 0, false]
+    t.w.respond = async () => {
+      most = Math.max(most, ++out)
+      while (!over) await new Promise((done) => setTimeout(done, 5))
+      out--
+      return 200
+    }
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', T0, 'a')]))
+    const alarm = runDurableObjectAlarm(t.stub)
+    await expect.poll(() => out).toBeGreaterThanOrEqual(5)
+    await new Promise((done) => setTimeout(done, 50))
+    expect(out).toBe(5)
+    over = true
+    await alarm
+    expect(most).toBe(5)
+    expect(new Set(t.w.received.map((r) => r.url)).size).toBe(9)
+  })
+
+  it('what one address answered cannot be stored: the pass waits for the other requests that are out', async () => {
+    const t = await start(config([{ url: hook('a') }, { url: hook('b') }]))
+    const storage = await failing(t)
+    let [answer, ended] = [false, false]
+    t.w.respond = async (r) => {
+      if (r.url === hook('a')) {
+        if (t.w.received.length > 2) return 200
+        await new Promise((done) => setTimeout(done, 20))
+        storage.n = 1
+      } else while (!answer) await new Promise((done) => setTimeout(done, 5))
+      return 200
+    }
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', T0, 'a')]))
+    const alarm = runDurableObjectAlarm(t.stub).catch((e: unknown) => String(e)).finally(() => (ended = true))
+    await expect.poll(() => t.w.received.length).toBe(2)
+    await new Promise((done) => setTimeout(done, 50))
+    expect(ended).toBe(false)
+    answer = true
+    expect(await alarm).toContain('a storage error')
+    await t.run(T0 + HOUR)
+    expect(t.w.received.map((r) => r.url).sort()).toEqual([hook('a'), hook('a'), hook('b')])
+    await t.nothingLeft()
+  })
+
+  it('storage fails twice while a hand-off is stored, and an alarm is the next to come: it decides what is due', async () => {
+    const t = await start()
+    await t.send(T0, 'firing', 'a')
+    await t.send(T0 + MIN, 'firing', 'b')
+    const storage = await failing(t)
+    Object.assign(storage, { n: 2, from: /^INSERT/ })
+    world.now = T0 + 2 * MIN
+    const c = runInDurableObject(t.stub, (o) => o.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', world.now, 'c')]).then(() => 'stored', String))
+    expect(await c).toContain('a storage error')
+    world.now = T0 + 5 * MIN
+    expect(await runDurableObjectAlarm(t.stub)).toBe(true)
+    expect(t.taken).toEqual([[0, 'firing:a'], [300, 'firing:a+b']])
+  })
+
+  it.each([[404, 8], [500, 1], [200, 8]])('storage fails twice while another request is out, which is then answered %i (max_attempts %i): both are told', async (status, max_attempts) => {
+    const t = await start(config([{ url: hook('a') }, { url: hook('b') }], {}, { delivery: { max_attempts } }))
+    const storage = await failing(t)
+    let asked = 0
+    t.w.respond = async (r) => {
+      if (++asked > 2) return 200
+      if (r.url === hook('a')) {
+        await new Promise((done) => setTimeout(done, 20))
+        storage.n = 2
+        return 200
+      }
+      await new Promise((done) => setTimeout(done, 60))
+      return status
+    }
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', T0, 'a')]))
+    expect(await runDurableObjectAlarm(t.stub).catch((e: unknown) => String(e))).toContain('a storage error')
+    await t.run(T0 + HOUR)
+    // Not known to be stored, so asked again; the other only if it did not take it.
+    expect(t.w.received.slice(2).map((r) => r.url).sort()).toEqual(status === 200 ? [hook('a')] : [hook('a'), hook('b')])
+    await t.nothingLeft()
   })
 
   it('kept alerts make room: a receiver that is away does not keep new alerts out', async () => {

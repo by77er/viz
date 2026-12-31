@@ -83,9 +83,9 @@ describe('where a webhook may point', () => {
   it('an answer never quotes the address, says what is wrong after the field\'s name, and ends with what to do', () => {
     for (const url of ['http://hooks.example.com/T0K3N', 'https://T0K3N:T0K3N@hooks.example.com/T0K3N', 'https://T0K3N/T0K3N', 'https://10.0.0.1/T0K3N', 'T0K3N', 'https://T0K3N.internal/', `https://example.com/T0K3N${'x'.repeat(WEBHOOK_URL_MAX)}`, `https://example.com/T0K3N${SHORTENED}`, 'https://example.com/T0K3N#T0K3N']) {
       const p = webhookUrlProblem(url)!
-      expect(`${p.message} ${p.fix}`.toLowerCase(), url.slice(0, 60)).not.toContain('t0k3n')
+      expect(`${p.message} ${p.fix} ${p.shown}`.toLowerCase(), url.slice(0, 60)).not.toContain('t0k3n')
       expect(p.message, url.slice(0, 60)).toMatch(/^(must|is) /)
-      expect(p.fix).toMatch(/^[A-Z].*\.$/)
+      for (const says of [p.fix, p.shown ?? p.fix]) expect(says, 'one sentence').toMatch(/^[A-Z](?!.*\. ).*\.$/)
     }
   })
 })

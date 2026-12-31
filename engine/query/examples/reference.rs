@@ -50,7 +50,7 @@ fn envelope(r: Result<J, Error>) -> J {
         Ok(data) => json!({"status": "success", "data": data}),
         Err(e) => {
             let (t, m) = match e {
-                Error::Parse(m) => ("bad_data", format!("parse error: {m}")),
+                Error::Parse(m) => ("bad_data", m),
                 Error::Unsupported(m) => ("unsupported", m),
                 Error::Eval(m) => ("execution", m),
                 Error::Source(m) => ("internal", m),

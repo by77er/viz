@@ -134,6 +134,9 @@ and the first frames of its stack. The line has the error's message only when th
 error as its own (a lost connection, an object that was reset or is overloaded) or the text is a
 constant of `src/http.ts`; any other message may quote a rule or a label, and is left out.
 
+A body is read from the stream up to 4 MiB (`readCapped`, `contracts/body.ts`); a longer one is
+refused there with 413 and the rest is not read.
+
 **Prometheus-compatible, read-only.** `GET /api/v1/rules` (with `type`, `rule_name[]`,
 `rule_group[]`, `file[]`, `exclude_alerts`, `group_limit`, `group_next_token`) and
 `GET /api/v1/alerts`, in Prometheus' envelope `{status, data}` and error form
@@ -588,8 +591,8 @@ its Prometheus HTTP API over the `QUERY` service binding: each request of a batc
 `POST /api/v1/query` with `query` and `time` (the evaluation time in seconds, exact to the
 millisecond), in order; a failing request fails alone (its rule `err`, alerts untouched); a
 request after the group's budget is spent fails with the abort reason. Backtests use
-`/api/v1/query_range`; save-time validation uses `/api/v1/plan` (parse and plan, one ledger
-read, nothing fetched or evaluated): `bad_data` and `unsupported` refuse the save with the
+`/api/v1/query_range`; save-time validation uses `/api/v1/plan` (parse and plan: one ledger
+read and the range's series files, nothing evaluated): `bad_data` and `unsupported` refuse the save with the
 engine's message at the expression's path; any other failure (an outage, a key not yet
 propagated) saves without blocking, as before. Matrices and strings are refused as a rule
 result. An `EVALUATOR` RPC binding, when one exists, wins.
@@ -763,7 +766,7 @@ format `store.warmup` v1) in the save's transaction. At its group's first tick, 
    window begins in) and the rest of the compliance window as coarse buckets, each with `$window` at
    its own width. A detector without history (the threshold) is `not_needed`.
 2. **The cost, first**: every read, cut into pieces of at most 11,000 steps, is planned with
-   viz-query's `/api/v1/plan` (`start`, `end`, `step`; one ledger read, nothing fetched). Over
+   viz-query's `/api/v1/plan` (`start`, `end`, `step`; one ledger read and the range's series files, no sample). Over
    `RulerLimits.maxWarmupScanSamples` (3,000,000) or `maxWarmupBytes` (16 MiB) summed, or when any
    plan carries the engine's own refusal, the warm-up is **refused whole**: nothing is fetched, the
    rule starts cold, and its status says why with the plan's numbers and the budget. A plan without
@@ -1116,8 +1119,8 @@ destination). `https:` to a public host name: not an IP address in any spelling,
 dot or under a reserved or private top-level name, and no user name or password in it. A config that
 breaks the rule is a 422 with the path of the entry and what to do. Redirects are not followed: a 3xx
 is a delivery that failed, and the history says to save the address the receiver points to. The message
-may have arrived all the same (some receivers take a form and answer 302), so it is sent there once and
-not again until the settings change (part 19).
+may have arrived all the same (some receivers take a form and answer 302), so it is sent there again no
+sooner than a repeat would be, or when the settings change (part 19).
 
 An address stored before the rule takes nothing else with it. The config is compiled as it was
 accepted (`compileConfig`, `stored`), and the address keeps its place in the list:
@@ -1180,6 +1183,10 @@ is called:
   every message is told as soon as its `format`, `channel`, `max_alerts` or address is put right. The
   history of each monitor says why: "the settings were changed before this could be delivered", "the
   routes were changed …" or "the destination was removed …".
+- **A group that will not speak to a destination any more** (it goes with a change of `group_by`, or its
+  route leads elsewhere) first tells it which alerts are over since its last tick (`Notifier.lastWords`):
+  the groups of the new settings are made of what fires. An end that waits like that, and has no group,
+  is withdrawn when its alert fires again (`takeBackEnds`).
 - **Nothing can arrive at its address:** the row stays (`dead`) and is not tried; the history has the
   reason. It goes when the address is replaced, or when there is nothing left to say.
 
@@ -1245,7 +1252,11 @@ error of its own has not taken it.
 |---|---|
 | for the first time | `base_backoff` (1 s), then twice as long each time, up to a minute |
 | for longer than 100 minutes | a hundredth of that time, up to `max_backoff` (5 min) |
-| with a 3xx | not again, until the settings change or the group has something else to say |
+| with a 3xx | `repeat_interval` (4 h); 4 h (`END_AGAIN_MS`) at most for a message that tells of an end, and always for one that tells only of ends |
+
+After a 3xx the message may be there, so its copies come no closer than repeats, under the same key: six
+a day at the default, and the end of an alert for a day. A change of the settings, or something new to say,
+does not wait for that. While somebody has acknowledged the alerts it is about, no copy is sent.
 
 A `max_backoff` below a minute holds for the first `max_attempts` tries; from then on the longest wait
 is at least a minute.
@@ -1278,7 +1289,8 @@ carries the latest of the first and the newest of the last, so a list can say th
 
 **Stored.** `outbox.about` (schema version 2) holds what it takes to decide again; a row of an earlier
 release has none, and counts as one whose destination may have heard anything. One that such a release
-had given up on is tried again if its alert still fires. After a rollback that release goes on with the
+had given up on is tried again if its alert still fires, from the first alarm on: the upgrade itself sets
+none, so that is the next change, repeat or dead-man's switch. After a rollback that release goes on with the
 rows by its own rules: `max_attempts` ends them.
 
 ### 20. What a row holds (D112)
@@ -1289,7 +1301,7 @@ Cloudflare documented for long (its page said 8 MB on 2026-12-24; local workerd 
 
 | What | At most | What becomes of the rest |
 |---|---|---|
-| the labels of one alert, as JSON | 120,000 bytes (110,000 where the ruler keeps them, before the external labels) | the longest values are shortened until all fit; each ends in how much of it is there, "… (900 of 8000 characters)". `alertname` and the names of labels stay |
+| the labels of one alert, as JSON | 120,000 bytes (110,000 where the ruler keeps them, before the external labels) | the longest values are shortened until all fit; each ends in `…`, and `viz_truncated` says how much of it is there. `alertname` stays, and so do the names of the others unless the names alone take more than half |
 | its annotations | 80,000 bytes | the same |
 | the body of one notification | 1,000,000 bytes, one alert at least | the alerts that do not fit are counted in `truncatedAlerts`, as those over `max_alerts` are |
 | a line and the title of a Slack message | 5,000 and 1,000 characters; 20 lines | shortened, with how much is there; "… and 7 more" |
@@ -1299,7 +1311,8 @@ Cloudflare documented for long (its page said 8 MB on 2026-12-24; local workerd 
 | the labels of an SLO rule's series | 1,000,000 bytes | series that are gone make room, oldest first; if those that are there are too long, `series_cap_exceeded` names the longest |
 
 **Which alert it is** is decided from the whole labels, so two that differ only in what is cut off stay
-two alerts. Routes, silences and inhibition rules see the shortened values.
+two alerts, though they read the same. Routes, silences and inhibition rules see the shortened values, so a
+silence made from one of the two silences both. An alert stored by an earlier release is shortened when it is read.
 
 **What was cut is said where people read it:** in the message, by an annotation `viz_truncated` that names
 what was shortened (20 names at most, then how many more), and in the monitor's history, by
@@ -1572,14 +1585,18 @@ data names the tenant.
 
 ## Verification
 
+Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
+tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`
+comparing only at the end, `nosniff` on success only) are killed.
+
 ```
-npm test                # 609 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 1a09d992, in two halves side by side
+npm test                # 633 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 05659f62, in two halves side by side
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
 npx tsc --noEmit        # clean (2026-12-31)
 cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
 node scripts/alertmanager.mjs <binary>   # what the released Alertmanager does with the failing receivers of test/fixtures/outages.json, in real time (about 6 minutes; needs no network): writes test/fixtures/outages.alertmanager-0.29.0.json, which test/alertmanager.test.ts compares with. The binary is the one in alertmanager-0.29.0.linux-amd64.tar.gz of the official release (Apache-2.0; sha256 of the binary 8eb573815ff19c822427b2c8f0028774cef6446501fc64fb18aa4a09ff22a6b4), fetched by hand and never committed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
-npm run mutants         # 379 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition), on a scratch copy; vitest runs with at most 2 workers
+npm run mutants         # 404 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
 VIZ_SCRATCH=<scratch> bash tools/anomaly-default/smd-window.sh        # SMD at window 1,500, post hoc, on a scratch copy of anomaly/ (about 5 minutes; needs anomaly/bench/fetch-smd.sh)
 npm run bench           # the measurements below
@@ -1603,10 +1620,10 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `property.test.ts` | 3 | fast-check against an independent reference model |
 | `bench.test.ts` | 4 | measurements, single-call and batch form |
 | `batch.test.ts` | 17 | part 1 and part 7 |
-| `http.test.ts` | 24 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
+| `http.test.ts` | 27 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
 | `monitors.test.ts` | 22 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
 | `ack.test.ts` | 12 | exactly-once with acknowledge and silence |
-| `delivery.test.ts` | 50 | part 19: receivers that are away and come back (told within a minute, one message with the state now, nothing about what came and went, the end of what was told before, given up on after a day); what counts as told, for the repeat, on the page and in the history; tries without an answer, whose end is told and taken back; an end told once although the alert is kept; what a dead or a refusing receiver costs, itself and others; destinations that move, are added, or are no longer routed to; rows of the release before; one message that a receiver chokes on, a short `max_backoff`, and receivers that never answer |
+| `delivery.test.ts` | 57 | part 19: receivers that are away and come back (told within a minute, one message with the state now, nothing about what came and went, the end of what was told before, given up on after a day); what counts as told, for the repeat, on the page and in the history; tries without an answer, whose end is told and taken back; an end told once although the alert is kept; what a dead or a refusing receiver costs, itself and others; destinations that move, are added, or are no longer routed to; rows of the release before; one message that a receiver chokes on, a short `max_backoff`, and receivers that never answer; five requests out at most; an answer that cannot be stored, while another request is out |
 | `belief.test.ts` | 1 | part 19, at random: 24 seeds of 90 minutes with outages, refusals, lost requests, lost answers, crashes at three points and evictions; ten calm minutes later each receiver believes what fires and nothing else, and nothing waits |
 | `alertmanager.test.ts` | 12 | part 19 against the released Alertmanager 0.29.0: 11 scenarios of failing receivers, what each accepted compared, with the two cases where viz means to differ named |
 | `nodata.test.ts` | 19 | part 3, in the pure function and in the object |
@@ -1624,9 +1641,9 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `anomalystore.test.ts` | 25 | part 8, `store.anomaly-state` v2, readers first: this release (the gate as shipped) writes v1, the next (the gate on) reads it and writes v2, and rolled back to this release v2 is read and rewritten as v1, alerts and state as a run that never changed; the suite's gate switch takes effect; Float64 through base64 bit for bit (−0 as 0, not Float32); the library's robust z and seasonal states (six configurations, gaps, missing values, points off the grid) written and read back equal what JSON gives back; the ruler's evaluation from v2 rows equals it from v1 rows at every tick of 700–2,200 (gaps, evictions, replays), two rows a steady tick; one series gone quiet keeps no other's old entries, within the estimates; the caps in effect follow the version written (18 now, 55 with v2; the 4,000-point window within the limit with v2) and the CPU and memory models price robust z by its JSON size either way (D51 unchanged, 4,000 points 921 µs); through the Ruler object, the anomaly fixtures and today's defaults over 1,700 random ticks with evictions and replays: the same alerts, annotations and state as an object writing v1; two rows a tick at 18 and at 100 series;  v3 rows refused, kept and moved; a move carrying v2 rows, continued off the grid (explicit pairs); rows renumbered by a release without v2 read and rewritten whole; **after the review of D60 (m-12), 5 more**: the head lists the blocks the rows hold and their entries in all, and intact rows read whole (240 points); a missing block row (first, middle, last) refused naming it; a partial block (one series' entry gone), an entry cut short, a block the head does not list, a head without the list, and a list naming absurdly many blocks, each refused; 400 incremental ticks with a global gap, a series pruned and returning, every write's rows read back without an error; through the Ruler object (gate on), a block row deleted or cut to one series after 130 ticks: `state_unreadable` with the reason, and the rows kept exactly as they were |
 | `health.test.ts` | 27 | part 16 (D95): the reported bug through HTTP (monitors list, each monitor, `/api/v1/rules`: the same after `evictDurableObject`, and the next tick agrees); rows written per tick (0 steady, 1 for a change of health, of the error text or of the no-data flag, 3 for an outage across a 450-rule group and 3 for its end); a restored time the later of the row's and the cursor's (both directions); exact durations and no-data with `heartbeatMs: 0`; errors cut to 500 characters alike in memory and storage; an alarm replayed before and after eviction writing nothing; a crash inside the commit (nothing stored, memory not ahead) and after it (stored, back without a re-run); storage at version 3 migrated with every rule `unknown` until the next tick, the old cursor replaced at that tick; rows under a cursor without `ruleHealth` (a roll forward) not trusted; a row of another version read as nothing and rewritten; an entry for a rule the group no longer has ignored; another tenant's row neither read nor touched; a rule added since the last tick `unknown`; a removed and re-added rule `unknown`; a deleted group's rows gone; a save keeping a recording rule's and a failing rule's health; a moved group keeping health, and an older bundle `unknown`; the review of D95: the reviewer's F1 (two groups, a roll forward, only the fast group due), F2 and F4 (a rule over its limit: 0 rows a tick), a group reordered under rows a writer did not move, orphan and past-the-end rows deleted at load, release and the dead-man's switch (off, and an interval change), a save under a gone group's name; round 2: the reviewer's mask probes (HTTP 429 → 400, 10.0.0.1 → 10.0.0.2: each a change, shown after a restart), `errorKey` on each of the ruler's own messages, another tenant's row surviving the roll-forward delete, a raised flag (`ruleHealth: 2`) read as a flag |
 | `shown.test.ts` | 15 | part 17, what a read shows and what is sent back: no path, query or secret in 13 answers over HTTP, to a writer's and a reader's key, and 6 RPCs; marks the same for one address, different for two on a host, kept across reads, saves and an eviction, and other for another tenant; a shown config saved as it is, reordered, with an entry taken out, with its receiver renamed (every address and secret stays with its entry); a secret not passed on to another address in the same place; one address with two secrets, `has_secret` that says something else than what is stored, and random moves, copies and removals (what is accepted signs with a secret stored for its address); shown forms that stand for nothing, one of them another tenant's, or that a tool has changed, refused by save and dry run; a dry run and a save agreeing; unknown fields refused with their paths, and in a stored config named without their values |
-| `destinations.test.ts` | 34 | part 17: the settings changed because a receiver does not answer, in the ways a review tried on Alertmanager 0.29.0 too (another address, format, channel, receiver name, place, one more, one taken out and put back): whoever is named then is told at once, and once; a change while a request is out, which then fails, is refused or is accepted, and what waits behind it; rows an earlier release left (address replaced, receiver renamed, destination gone); a stored config this release cannot use: kept, looked at every 15 minutes, sent once it can, with the alerts that came meanwhile; a stored config with addresses the rule refuses: http and a password still sent to, an IP address failed at once with the reason, each named in the receiver, refused with its path when saved again; the same for control's destination; the five redirects: not followed, failed at the first, sent once, sent again only after a change of the settings; the alarm of a batch that is handed over twice, and one that cannot work out when to come back |
+| `destinations.test.ts` | 46 | part 17: the settings changed because a receiver does not answer, in the ways a review tried on Alertmanager 0.29.0 too (another address, format, channel, receiver name, place, one more, one taken out and put back): whoever is named then is told at once, and once; a change while a request is out, which then fails, is refused or is accepted, and what waits behind it; rows an earlier release left (address replaced, receiver renamed, destination gone); a stored config this release cannot use: kept, looked at every 15 minutes, sent once it can, with the alerts that came meanwhile; a stored config with addresses the rule refuses: http and a password still sent to, an IP address failed at once with the reason, each named in the receiver, refused with its path when saved again; the same for control's destination; the five redirects: not followed, failed at the first, sent again as a repeat or after a change of the settings; the alarm of a batch that is handed over twice, and one that cannot work out when to come back; a redirect that passes: told again after `repeat_interval`, repeats that go on, an end for a day, not while acknowledged; an end between two ticks when `group_by` or the route changes, and one that waits when its alert fires again |
 | `webhook.test.ts` | 9 | part 17, the rule for addresses itself (`contracts/webhook.ts`): what may be saved; IP addresses in 22 spellings and 300 random mixes of octal, decimal and hexadecimal parts; reserved, private, single-label and malformed names; http, user names and passwords and length told apart from what cannot be reached; values that are no address; no answer quotes the address |
-| `sizes.test.ts` | 14 | part 20: labels, annotations, messages, hand-off rows, histories, a rule's alerts and an SLO's series of any length, through the ruler and the notifier: every row fits, everybody is told, the other rules of the group are evaluated, and what was cut is counted and named; the byte counts against `JSON.stringify` |
+| `sizes.test.ts` | 16 | part 20: labels, annotations, messages, hand-off rows, histories, a rule's alerts and an SLO's series of any length, through the ruler and the notifier: every row fits, everybody is told, the other rules of the group are evaluated, and what was cut is counted and named; the byte counts against `JSON.stringify`; an alert stored longer than one may be |
 | `app-mock-render.test.ts` | 2 | the annotation rendering of the app's mock against the ruler's own |
 
 The first seven files held the 123 tests that existed before this task; all still pass.
@@ -2046,7 +2063,7 @@ the new "dryRun on every write" test.
 | 305 | told: and is told it right after it is back | delivery: "…ck an alert that came and went while a notification waited is not spoken of after it, although it is kept" |
 | 306 | told: and is told it when nothing else is left to say | delivery: "…mes back an alert that came and went meanwhile is not spoken of, neither by itself nor beside what is new" (+1 more) |
 | 307 | told: an end is told again after the alert was muted for a while | delivery: "an end is told once although it was silenced when a notification after it was withdrawn" |
-| 308 | told: an end that perhaps arrived is not taken back when the alert fires again | belief: "90 minutes of outages, refusals, lost answers, crashes, evictions and changed settings, and ten calm minutes" |
+| 308 | told: an end that perhaps arrived is not taken back when the alert fires again | delivery: "…t may have arrived, and is not asked for again before the alert fires: that it fires is said once more" |
 | 309 | told: the same notification is replaced at every tick (a new key each time) | delivery: "…s back down for ten minutes: it is told within a minute after it is back, and the repeat counts from then" (+10 more) |
 | 310 | told: a notification lists an alert that began again as it was before | delivery: "…rt that ended and fired again before it was told of at all: the notification says since when it fires now" |
 | 311 | told: every notification that waits asks its address on its own | delivery: "…with forty notifications waiting it is asked as often as with one, and when it is back all of them arrive" (+1 more) |
@@ -2065,7 +2082,7 @@ the new "dryRun on every write" test.
 | 324 | told: a receiver that its route no longer names is told all the same | delivery: "…oves with it a route that names another receiver: that one is told, and the first one hears no more of it" |
 | 325 | told: the pause of an address outlives its removal | delivery: "…d comes back an alert that was over before it was back: nobody is told anything, and the history says why" (+6 more) |
 | 326 | told: old rows: their destination has heard nothing | delivery: "…e still waiting, and the alert is over: the end is told, because nobody knows what the receiver had heard" |
-| 327 | told: old rows: what was given up on stays so although the alert fires | delivery: "rows of the release before given up on, and the alert still fires: it is told after all, under the key it had" |
+| 327 | told: old rows: what was given up on stays so although the alert fires | delivery: "…he release before given up on, and the alert still fires: it is told after all, under the key it had" |
 | 328 | told: old rows: one that was overtaken arrives after the newer one | delivery: "rows of the release before an earlier one of the same group never arrives after a later one" |
 | 329 | told: old rows: one that belongs to no group is tried without end | delivery: "…on has been told moves with it an end that waits when its route goes away is still told, but not for ever" (+1 more) |
 | 330 | told: old rows: one that belongs to no group and is not tried stays for good | delivery: "…g to no group any more: one that waits is tried as often as it was then, one given up on goes after a day" |
@@ -2098,15 +2115,15 @@ the new "dryRun on every write" test.
 | 357 | moves: what waits is tried when it was due, not when the settings change | destinations: "…uration changes nothing about its destination changed: it stays, with its key, and is tried again at once" |
 | 358 | moves: the pause of an address outlasts a change of the settings | destinations: "…uration changes nothing about its destination changed: it stays, with its key, and is tried again at once" |
 | 359 | memory: a failed read of storage counts as an empty one | exactly-once: "…not be written, and storage cannot be read again either: nothing is decided or answered from empty memory" (+2 more) |
-| 360 | memory: the alarm goes on with it | exactly-once: "…not be written, and storage cannot be read again either: nothing is decided or answered from empty memory" (+2 more) |
+| 360 | memory: the alarm goes on with it | delivery: "…fails twice while a hand-off is stored, and an alarm is the next to come: it decides what is due" |
 | 361 | sent back: of several secrets the first is taken | shown: "…eiver keeps its secret, wherever else the address stands; when that leaves two, the secret has to be sent" (+2 more) |
 | 362 | sent back: has_secret says what is not stored, and nobody is told | shown: "… with its address, not with its place: another address there does not get it, and an empty one removes it" (+1 more) |
 | 363 | the rule: an address may have a fragment | shown: "… was shown whatever a tool has made of a shown address, it is refused: the stored one and its secret stay" (+3 more) |
 | 364 | export: half a character is written as it is | yaml: "…a text that was cut in the middle of one, is written as U+FFFD: no reader takes it, also not as an escape" |
-| 365 | redirect: the same message is sent again and again | destinations: "…he notification counts as failed at once, and the history says what to do without quoting where it points" (+2 more) |
-| 366 | redirect: the next tick takes it up again | destinations: "…e result gets each message once: the beginning, what is new, and the end, and nothing is left a day later" (+1 more) |
-| 367 | redirect: a message answered with one counts as not arrived | destinations: "…e result gets each message once: the beginning, what is new, and the end, and nothing is left a day later" |
-| 368 | redirect: it is not sent again when the settings change | destinations: "…sult is sent it again when the settings change, whatever changed in them, and an eviction changes nothing" |
+| 365 | redirect: the same message is sent again and again | destinations: "…tification counts as failed at once, and the history says what to do without quoting where it points" (+2 more) |
+| 366 | redirect: the next tick takes it up again | destinations: "…what is new at once, each again after `repeat_interval`, the end for a day, and nothing is left then" (+2 more) |
+| 367 | redirect: a message answered with one counts as not arrived | destinations: "…what is new at once, each again after `repeat_interval`, the end for a day, and nothing is left then" |
+| 368 | redirect: it is not sent again when the settings change | destinations: "…is sent it again when the settings change, whatever changed in them, and an eviction changes nothing" |
 | 369 | pause: `max_backoff` holds for as long as an address fails | delivery: "… `max_backoff` holds while a failure is new; after `max_attempts` tries the pauses are those of everybody" |
 | 370 | pause: where nothing answers, a new notification waits as long as the old ones | delivery: "…okes on holds up no other, for days, and nothing new waits for more than a minute once a receiver is back" |
 | 371 | pause: a receiver that cannot take one message is taken for one that is away | delivery: "…okes on holds up no other, for days, and nothing new waits for more than a minute once a receiver is back" |
@@ -2115,9 +2132,92 @@ the new "dryRun on every write" test.
 | 374 | sending: an alert that came under a config that cannot be used never gets a group | destinations: "the alarm is armed only for work it will do an alert that comes under such a config is told once it can be" |
 | 375 | sending: nothing wakes the notifier for it | destinations: "the alarm is armed only for work it will do an alert that comes under such a config is told once it can be" |
 | 376 | alarms: one that cannot work out when to come back does not come back | destinations: "the alarm is armed only for work it will do one that cannot work out when to come back comes back all the same" |
-| 377 | inhibition: a source that is a target too inhibits its peers | unit: "…hibits targets that share the `equal` labels with a firing source, and never lets an alert inhibit itself" (+1 more) |
-| 378 | inhibition: the sources are gone over for every target | unit: "…inhibition, silences (pure) answers for many targets as for one at a time, and goes over the sources once" |
+| 377 | inhibition: a source that is a target too inhibits its peers | unit: "…s targets that share the `equal` labels with a firing source, and never lets an alert inhibit itself" (+1 more) |
+| 378 | inhibition: the sources are gone over for every target | unit: "…ences (pure) answers for many targets and times as for one at a time, and goes over the sources once" |
 | 379 | told: the try that makes the address fail for good is not marked itself | delivery: "…ts` tries at an address, whatever waits for it says that it failed, also what was tried less often itself" |
+| 380 | redirect: it is never taken up again | destinations: "…what is new at once, each again after `repeat_interval`, the end for a day, and nothing is left then" (+2 more) |
+| 381 | redirect: nothing wakes the notifier to take it up | destinations: "…what is new at once, each again after `repeat_interval`, the end for a day, and nothing is left then" (+2 more) |
+| 382 | redirect: an end waits for as long as a repeat | destinations: "…ars of an end that met one, however often alerts are repeated, but not of one that is over for a day" |
+| 383 | redirect: taken up again although somebody has the alert | destinations: "a receiver that redirects for a while is not sent it again while somebody has acknowledged the alert" |
+| 384 | inhibition: a source inhibits after its end | notifier: "…a firing source mutes matching targets with equal labels; they are notified once the source resolves" |
+| 385 | inhibition: a source inhibits before its beginning | unit: "…ences (pure) answers for many targets and times as for one at a time, and goes over the sources once" |
+| 386 | inhibition: the end of a source counts as a time at which it fires | unit: "…ences (pure) answers for many targets and times as for one at a time, and goes over the sources once" |
+| 387 | inhibition: a source that began while another fired is forgotten | unit: "…ences (pure) answers for many targets and times as for one at a time, and goes over the sources once" |
+| 388 | stored: an alert is taken from storage as long as it is | sizes: "…about an alert that was stored longer than one may be: it is told, shortened, and so is the next one" |
+| 389 | storage: an answer is recorded in an empty memory | delivery: "…fails twice while another request is out, which is then answered 404 (max_attempts 8): both are told" (+1 more) |
+| 390 | storage: a pass ends with the first address whose answer cannot be stored | delivery: "… whom what one address answered cannot be stored: the pass waits for the other requests that are out" (+1 more) |
+| 391 | sending: six addresses at a time | delivery: "…g receiver costs, and whom five requests are out at most: an object may have six, and one stays free" |
+| 392 | ends: a group that goes says nothing | destinations: "…es: whoever heard the beginning hears it at once, and only that; what fires is told by the new group" (+2 more) |
+| 393 | ends: only a group that goes speaks to a destination that the route leaves | destinations: "…he route goes to another receiver between two ticks: the first is told the end, the other what fires" |
+| 394 | ends: a request that is out when the groups change counts as not sent | destinations: "… says that it fires is out when the groups change, and is not answered: its end is told all the same" |
+| 395 | ends: one that waits is told although the alert fires again | destinations: "… that waits is not told once the alert fires again, whether that comes before the change or after it" |
+| 396 | ends: one that waits is told although the alert fired again before the change | destinations: "… that waits is not told once the alert fires again, whether that comes before the change or after it" |
+| 397 | sizes: the name of the alert may be left out | sizes: "… too: the longest are left out when the names alone take more than half, never the name of the alert" |
+| 398 | sizes: the series of an SLO that were there last make room first | sizes: "the ruler an SLO rule whose series come and go: those that are gone make room, the oldest first" |
+| 399 | redirect: an end beside a firing alert waits for as long as a repeat | destinations: "…ars of an end within four hours when the message tells of a firing alert too, however long `repeat_interval` is" |
+| 400 | ends: one that comes in the millisecond of a decided tick is dropped while the message waits | destinations: "… in the millisecond of a tick that is decided, and the message then has to wait: told after the beginning" |
+| 401 | sizes: stored annotations are read as they are | sizes: "… annotations were stored longer than they may be: they are shortened when it is read, and the message says so" |
+| 402 | ends: a message of several goes only when all of its alerts fire again | destinations: "two ends wait in one message and one of the alerts fires again: the message goes, so nobody hears that this one is over" |
+| 403 | http: a backtest takes any JSON for a body | http: "a backtest with a body that is no object is refused, and says why" |
+| 404 | http: the backtest of a saved monitor takes any JSON for a body | the same |
+
+**On Cloudflare** (a stage of this branch without the app, 2026-12-31, 19:18 to 19:47 UTC; `e2e/run.mjs --only monitors` with a receiver
+of its own): 30 tests passed, 11 are known defects, and one failed: a backtest with the body `null` was answered 500 (MON-12). Three marks for
+defects were stale (MON-03, MON-46, MON-54). On the repaired source MON-03, 12, 46 and 54 pass, and so does MON-55, which is new: a redirect is
+not followed, the monitor says so, and the receiver is told at the next repeat. What stays: a new alert waits as long as a slow receiver takes
+(MON-47: 14.8 s late), and a route added in front of others sends their messages again (MON-51).
+
+**A backtest's body: mutants 403 and 404** (`node scripts/mutants.mjs 403 404`, on a scratch copy, 2026-12-31): 2 of 2 killed; all
+404 match exactly once (`--check`).
+
+**The second look of D112's second review: mutants 399–402, and 291, 308, 366, 380–383, 388, 392–396 re-run** (`VIZ_SCRATCH=<scratch>
+node scripts/mutants.mjs <numbers>`, in two parts, each on its own scratch copy, 2026-12-31): **17 of 17 killed** on the first run. 382's
+pattern follows the new source; all matched exactly once (`--check`).
+
+**The second review of D112: mutants 380–398, and those near the changed lines re-run** (`VIZ_SCRATCH=<scratch>
+node scripts/mutants.mjs <numbers>`, in parts side by side, each on its own scratch copy, 2026-12-31): 380–398 and 15,
+18, 327, 365–368, 377, 378: **28 of 28 killed** on the first run. The other 84 of D112 (and before it) that change
+`src/notifier.ts` were run again too: 82 killed, and 308 and 360 survived, because what had killed them now comes about in another
+order (308) or was held twice (360). Each has a test of its own now, and both are killed. 327's and 366's patterns follow the new source;
+all 398 matched exactly once (`--check`).
+
+What that review, by somebody who had written neither the change nor the first review, found, and what became of it:
+
+| Finding | Now |
+|---|---|
+| a receiver that answers with a redirect once is not told again for as long as the alert fires | told again after `repeat_interval`, the end of an alert after 4 h at the latest, for a day (part 19); 366, 380–383, 399 |
+| control took a default destination that the ruler would never send to | control applies `contracts/webhook.ts` when it is saved (`control/test/service.test.ts`, one mutant there) |
+| what inhibition rules cost a pass | one index for all alerts and ticks (`inhibitors`). A pass over 4,900 alerts, each its own group with its own ticks, takes 0.27, 0.29 and 0.57 s with 1, 5 and 64 rules, and 0.30 s without any (measured here, wall clock, one run each); 378, 384–387 |
+| the bounds hold for alerts as they arrive | they hold for those an earlier release stored, too: shortened when read; 388 |
+| two storage errors at one address, and the answer of another can be lost | before an answer is recorded, memory is loaded again if it was lost. A test holds that for a failed try (389), not for a success or for the start of a request |
+| after a change of `group_by`, an old "resolved" can arrive after the new "firing" | withdrawn when the alert fires again; 395, 396 |
+| an end between two ticks is told to nobody when `group_by` changes then | the group tells it before it goes, also when only its route changes; 392–394 |
+| texts that were not true, and nothing on the users' page about alerts that differ only in what is cut off | corrected; `docs/pages/50-dashboards-and-monitors.md` |
+| four promises that no test held | 390, 391, 397, 398 |
+
+The same reader looked at the repairs once more (`design/reviews/d112-notifications-2.md`): approve with changes, all minor.
+
+| Finding | Now |
+|---|---|
+| R2-9: an end that shares its message with a firing alert waited `repeat_interval` after a redirect, and with 24 h or more it was lost | sent again after 4 h at the latest; 382, 399 |
+| R2-12: an end in the very millisecond of a tick that is decided was dropped when the message had to wait | the alert is kept until the message is settled; 400 |
+| two promises that no test held | stored annotations are bounded when read (401); a message with several ends goes when one of the alerts fires again (402) |
+| R2-10, R2-11: ends that are not told when the settings change while a receiver is away | open, below |
+
+**Not covered: an end that is not told.** The receiver has to be away, or redirect, while the settings change. It then goes on believing that the alert fires.
+
+- `group_by` or a route changes while the alert fires, and the alert ends before the receiver has accepted the first message of its new
+  group: that group does not know what the receiver heard from the old one (R2-10).
+- An end that waits and whose group has gone is withdrawn when its alert fires again. The ends of other alerts in the same message go with it.
+- The last message of a group that goes is tried `max_attempts` times, about two minutes at the default, and only once if it is
+  answered with a redirect or refused with a 4xx. Then it is given up, and the history says so (R2-11).
+
+What would close them is named in D112 ("Not covered") and was not tried.
+
+That review's random histories (its own test, what each receiver heard; 1,020 with redirects among the answers and repeats every
+20 minutes, and 1,020 without redirects) were run again on this source: no alert that fires was left untold in any of them.
+It still reports ends of silenced alerts, ends of alerts that were over before they could be told, and repeats of what was
+known, as before; the review had read a part of those and found them intended, and they were not read again here.
 
 **Destinations, delivery, sizes, inhibition (D112): mutants 228–379, and 7, 12, 15, 18, 30, 33, 34, 35, 43, 45,
 52, 86 re-run** (`VIZ_SCRATCH=<scratch> node scripts/mutants.mjs <numbers>`, in parts side by side, each on its
@@ -2872,9 +2972,12 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
   bytes** (part 20). The largest one measured here fits the bound of 2 MB.
 - **New alerts are decided when the pass that is out has ended** (part 19), and a pass waits
   up to `timeout` for a receiver that does not answer. Measured here with the default `timeout`: 10 s in
-  the median, 25 s at most.
-- **A receiver that answers with a redirect and has not taken the message** hears it again only when its
-  group has something new to say or the settings change. The monitor's history and `lastFailure` say so.
+  the median, 25 s at most. The second review measured 10 and 27 s with sixteen such receivers, and 58 and
+  90 s with a `timeout` of 30 s.
+- **A receiver that answers with a redirect and has not taken the message** (a maintenance or sign-in page
+  in front of it) hears it again after `repeat_interval`, when its group has something new to say, or when
+  the settings change; with a `repeat_interval` of days that is days. One that has taken
+  it hears it as often. The monitor's history and `lastFailure` say so.
 - **A receiver that was renamed under the release before, while an alert fired,** hears that alert once
   more at the first save after the upgrade: that release kept the old name in its groups.
 

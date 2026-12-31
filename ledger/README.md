@@ -505,7 +505,7 @@ tell.
 
 - **F6, liveness after a shard's storage loss: closed by D61** (`shard/README.md`): a read
   naming the lost incarnation makes the shard start and register a fresh one, which the next
-  plan names. F6(b) is closed only where shards run in mode `logged` (release B).
+  plan names. F6(b) is closed where shards run in mode `logged`, as production's do since D111.
 - **A ledger that cannot log refuses its tenant's new streams** (D61, shards in mode
   `logged`): until the drain works again, plus its backoff (up to 60 s). `logStatus` shows
   `registrationsPending` and `pendingSince`; nothing pages on them yet.

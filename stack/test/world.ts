@@ -8,6 +8,7 @@ import { type PoolMap, shardName, slotFor } from '../../shard/src/pool'
 import { type PrwSeries, STALE_NAN, bitsOf, call, makeKey, otlpProto, setPool, snappyCompress, writeRequest } from '../../edge/test/helpers'
 import { Sent, ledgerStub, shardStub } from '../../flush/test/helpers'
 import type { Ledger } from '../../ledger/src/ledger'
+import { registerAhead } from './paths'
 
 let n = 0
 
@@ -42,6 +43,7 @@ export async function world(): Promise<World> {
   const map: PoolMap = { pool: `e2e-${id}`, slots: 2, spread: 2, epoch: 1 }
   const mk = async (prefix: string): Promise<Tenant> => {
     const name = `${prefix}-${id}`
+    await registerAhead(name, map)
     await setPool(name, map) // both tenants: the SAME pool, so they share both shard objects
     return { name, key: await makeKey(name), sent: new Sent(), prw: [] }
   }

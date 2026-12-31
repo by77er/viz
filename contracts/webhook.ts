@@ -57,19 +57,21 @@ export interface WebhookUrlProblem {
   kind: 'invalid' | 'unreachable' | 'unsafe'
   /** Follows the name of the field, or "the address": "must be an https URL". Never quotes the address, which can hold a credential. */
   message: string
-  /** What to do about it, as a sentence. */
+  /** What to do about it, in one sentence. */
   fix: string
+  /** What else holds where addresses are shown shortened and may be sent back in that form, in one sentence. */
+  shown?: string
 }
 
 const LABEL = /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/
 
 /** Why this value may not be saved as a webhook's address; null when it may. */
 export function webhookUrlProblem(value: unknown): WebhookUrlProblem | null {
-  const problem = (kind: WebhookUrlProblem['kind'], message: string, fix: string): WebhookUrlProblem => ({ kind, message, fix })
+  const problem = (kind: WebhookUrlProblem['kind'], message: string, fix: string, shown?: string): WebhookUrlProblem => ({ kind, message, fix, ...(shown && { shown }) })
   const notUrl = problem('invalid', 'must be an https URL', 'Give the full https:// address of the receiving endpoint.')
   if (typeof value !== 'string') return notUrl
   if (value.includes(SHORTENED) || value.toUpperCase().includes(SHORTENED_IN_URL)) {
-    return problem('invalid', 'is the shortened form viz shows, not the address itself', 'Give the full address of the receiving endpoint. An address that is to stay can be sent back exactly as it was shown.')
+    return problem('invalid', 'is the shortened form viz shows, not the address itself', 'Give the full address of the receiving endpoint.', 'An address that is to stay can be sent back exactly as it was shown.')
   }
   let url: URL
   try {
@@ -91,8 +93,8 @@ export function webhookUrlProblem(value: unknown): WebhookUrlProblem | null {
   if (host.length > 253 || !labels.every((l) => LABEL.test(l)) || /^\d+$/.test(tld)) return unreachable('must name a public host: this is not a valid host name')
 
   if (url.protocol === 'http:') return problem('unsafe', 'must be https: over http, anyone on the way can read and change what is sent', 'Give the https:// address of the receiving endpoint.')
-  if (url.username !== '' || url.password !== '') return problem('unsafe', 'must not hold a user name or a password', 'Take them out. A receiver can check who is sending by the signature (set a secret), or by a token in the path or the query.')
-  if (value.includes('#')) return problem('unsafe', 'must not have a fragment ("#" and what follows): it is never sent', 'Take it out, or write %23 if the receiver needs a "#". If this is how viz shows an address, give the full one, or send it back exactly as it was shown.')
+  if (url.username !== '' || url.password !== '') return problem('unsafe', 'must not hold a user name or a password', 'Take them out; a receiver can check who is sending by the signature (set a secret), or by a token in the path or the query.')
+  if (value.includes('#')) return problem('unsafe', 'must not have a fragment ("#" and what follows): it is never sent', 'Take it out, or write %23 if the receiver needs a "#".', 'If this is how viz shows an address, give the full one, or send it back exactly as it was shown.')
   if (value.length > WEBHOOK_URL_MAX) return problem('unsafe', `must be at most ${WEBHOOK_URL_MAX} characters`, 'Use a shorter address.')
   return null
 }

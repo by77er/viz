@@ -1,6 +1,7 @@
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { PROPOSAL_TTL_DAYS } from './caps'
+import { oweStreams, settleStreams } from './streams'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
 import { fields, int, isRecord, iso } from './util'
 
@@ -20,6 +21,7 @@ import { fields, int, isRecord, iso } from './util'
  * (`webhookSecretSetAt`).
  */
 import type { NotificationTargetResult, WebhookFormat } from '../../contracts/control'
+import { webhookUrlProblem } from '../../contracts/webhook'
 import { DERIVED_SIGNALS, dedicatedPool, validBasePool } from '../../shard/src/pool'
 import { INGEST_RATE_FIELDS, MIN_INGEST_RATE } from '../../contracts/limits.mjs'
 
@@ -326,13 +328,9 @@ function validateNotifications(v: Record<string, unknown>, before: Notifications
   if (!Array.isArray(email) || email.length > 20 || !email.every((e) => typeof e === 'string' && /^[^\s@]{1,64}@[^\s@]{1,255}$/.test(e))) throw invalid('"email" must be a list of at most 20 addresses.', 'Send e.g. ["oncall@example.com"].', { field: 'email' })
   let webhookUrl: string | null = null
   if (o.webhookUrl !== undefined && o.webhookUrl !== null) {
-    let ok = false
-    try {
-      ok = typeof o.webhookUrl === 'string' && o.webhookUrl.length <= 2000 && new URL(o.webhookUrl).protocol === 'https:'
-    } catch {
-      ok = false
-    }
-    if (!ok) throw invalid('"webhookUrl" must be an https URL.', 'Send an https:// URL, or null.', { field: 'webhookUrl' })
+    // One that is stored from before this rule goes on as it is until the section is next saved.
+    const problem = webhookUrlProblem(o.webhookUrl)
+    if (problem) throw invalid(`"webhookUrl" ${problem.message}.`, `${problem.fix} Or send null for none.`, { field: 'webhookUrl' })
     webhookUrl = o.webhookUrl as string
   }
   const format = o.webhookFormat ?? 'alertmanager'
@@ -436,6 +434,12 @@ const put: Op = (t, c) => {
   // maintenance request names, so a run can tell an older copy from the change (contracts/maintenance.ts).
   if (section === 'retention') t.publish(`${section}:${t.tenant}`, { ...(value as Record<string, number>), revision: version + 1 }, c.now)
   else if (section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
+  // Its streams were registered before this transaction (`Tenant.registerAhead`), unless viz-ingest did
+  // not say so, or this is not the map it was asked about: then the alarm asks again (D111).
+  if (section === 'pool') {
+    if (c.prepared === text) settleStreams(t)
+    else oweStreams(t, Date.now())
+  }
   t.audit(c.actor, c.now, `settings.${section}`, 'setting', section, { version, value: before }, { version: version + 1, value })
   return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section), t) } }
 }

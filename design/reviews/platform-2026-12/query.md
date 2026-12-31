@@ -187,6 +187,8 @@ query is at the 300 ms median, and a trace by id is inside one second without th
   counts every series of the files in range (its comment says so).
 - **Fix:** say in the answer and on the page which limits the plan knows: small. Count the steps and take the metric's
   own series, which the cardinality report has: medium.
+- **Repaired** (D138): the plan counts the query's own series and its steps, says which limit will refuse it, which it may pass, and which
+  were compared. It still takes PromQL only.
 
 ### QRY-F5 (major): the documentation gives no number for any query limit
 
@@ -219,6 +221,7 @@ query is at the 300 ms median, and a trace by id is inside one second without th
 - **Should:** be as good as viz's own LogQL and TraceQL errors, which name line and column.
 - **Cause:** the messages come from the parser crate, `promql-parser` 0.11 (`engine/promql/Cargo.toml:13`).
 - **Fix:** find the place by lexing again up to the first token that does not fit. Medium.
+- **Repaired** (D138), that way (`engine/promql/src/place.rs`): the messages have line and column.
 
 ### QRY-F8 (minor): `{ resource.service.name != nil }` is an error
 

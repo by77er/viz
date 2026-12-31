@@ -7,7 +7,8 @@
  *   - a notification is only ever sent to an address the tenant's settings hold when it is sent;
  *   - one that is given up on leaves the reason in the monitor's history;
  *   - an address stored before the rule for them costs nobody else a notification, and is named;
- *   - a redirect is not followed, and what was answered with one is not sent there again until the settings change;
+ *   - a redirect is not followed, and what was answered with one is sent there again after `repeat_interval`, or when the settings change;
+ *   - whoever was told that an alert fires is told that it is over, also when its group or its route goes in between;
  *   - the alarm is never armed for a time already past by work it will not do.
  *
  * control's destination under the same changes is in `wiring.test.ts`, against control's real object.
@@ -15,7 +16,7 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AlertUpdateV2 as AlertUpdate, ReceiverSummary, WebhookPayload } from '../contracts-proposal/rules.v2'
-import { DESTINATION_REMOVED, GIVEN_UP, UNUSABLE_CONFIG_RETRY_MS } from '../src/notifier'
+import { DESTINATION_REMOVED, END_KEPT_MS, GIVEN_UP, UNUSABLE_CONFIG_RETRY_MS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
 import { fingerprint } from '../src/util'
 import { T0, tenantWorld, world, type Received } from './harness'
@@ -224,6 +225,8 @@ describe('a notification still waiting when the configuration changes', () => {
     // The first retry is out (to a) when both destinations go; it then fails, or is refused.
     for (const status of [503, 404]) {
       const s = await waiting(config([{ url: hook('a') }, { url: hook('b') }]))
+      // Their pauses are drawn; the second is to be the longer one, or both requests are out.
+      await runInDurableObject(s.stub, (_i, st) => void st.storage.sql.exec(`UPDATE outbox SET next_attempt_at = next_attempt_at + 2000 WHERE id = (SELECT MAX(id) FROM outbox)`))
       s.w.respond = async () => {
         await saveMeanwhile(s.tenant, other)
         saved++
@@ -379,17 +382,21 @@ describe('a receiver that does its work and then redirects to the result', () =>
   }
   const at = (instance: string, now: number, status: 'firing' | 'resolved' = 'firing'): AlertUpdate => ({ ...down(now, 'm_1', { alertname: 'Down', instance }), status, endsAt: status === 'resolved' ? now : null })
 
-  it('gets each message once: the beginning, what is new, and the end, and nothing is left a day later', async () => {
+  it('gets the beginning and what is new at once, each again after `repeat_interval`, the end for a day, and nothing is left then', async () => {
     const s = await start()
     await s.ingest(at('a', T0))
-    await s.until(T0 + 12 * 60 * MIN)
-    expect(s.heard()).toEqual([[0, 'firing', 'a']])
-    expect(ok(await s.stub.describe(s.tenant, [{ ref: 'm', labels: {}, fingerprints: [at('a', T0).fingerprint] }])).results[0]!.alerts[0]).toMatchObject({ lastNotifiedAt: null, lastFailure: { reason: expect.stringMatching(/^HTTP 302: the receiver points to another address/), nextAttemptAt: null } })
+    await s.until(T0 + 7 * 60 * MIN)
+    expect(s.heard()).toEqual([[0, 'firing', 'a'], [240, 'firing', 'a']])
+    expect(ok(await s.stub.describe(s.tenant, [{ ref: 'm', labels: {}, fingerprints: [at('a', T0).fingerprint] }])).results[0]!.alerts[0]).toMatchObject({ lastNotifiedAt: null, lastFailure: { reason: expect.stringMatching(/^HTTP 302: the receiver points to another address/), nextAttemptAt: T0 + 8 * 60 * MIN } })
     await s.ingest(at('b', world.now))
-    await s.until(T0 + 13 * 60 * MIN)
+    await s.until(T0 + 9 * 60 * MIN)
     await s.ingest(at('a', world.now, 'resolved'), at('b', world.now, 'resolved'))
+    const over = world.now
     await s.until(T0 + 40 * 60 * MIN)
-    expect(s.heard().map(([, ...what]) => what)).toEqual([['firing', 'a'], ['firing', 'a+b'], ['resolved', 'a+b']])
+    const heard = s.heard().map(([, ...what]) => what.join(' '))
+    expect([heard.slice(0, 3), [...new Set(heard.slice(3))], heard.length]).toEqual([['firing a', 'firing a', 'firing a+b'], ['resolved a+b'], 3 + 7])
+    expect(s.w.received.at(-1)!.at).toBeLessThanOrEqual(over + END_KEPT_MS)
+    // Whoever tells copies apart by their key does so.
     expect(new Set(s.w.received.map((r) => r.key)).size).toBe(3)
     expect(ok(await s.stub.health(s.tenant))).toMatchObject({ alerts: { firing: 0, resolved: 0 }, outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
   })
@@ -405,6 +412,198 @@ describe('a receiver that does its work and then redirects to the result', () =>
     ok(await s.stub.setConfig(s.tenant, config([{ url: hook('script') }], { delivery: { max_attempts: 5 } })))
     await s.until(T0 + 180 * MIN)
     expect(s.heard()).toEqual([[0, 'firing', 'a'], [120, 'firing', 'a']])
+  })
+})
+
+describe('a receiver that redirects for a while', () => {
+  const HOUR = 60 * MIN
+  const run = async (answer: (at: number, n: number) => number, route: Record<string, unknown> = {}) => {
+    const tenant = newTenant('dest')
+    const [stub, w] = [notifierStub(tenant), tenantWorld(tenant)]
+    w.respond = (r, n) => answer(r.at - T0, n)
+    ok(await stub.setConfig(tenant, { ...config([{ url: hook('ops') }]), route: { ...config([]).route, ...route } }))
+    ok(await stub.ingest(tenant, `${tenant}/0`, [down(T0)]))
+    const heard = () => w.received.map((r) => [(r.at - T0) / HOUR, (r.body as WebhookPayload).status])
+    return { tenant, stub, w, heard, until: (h: number) => runNotifierUntil(stub, tenant, T0 + h * HOUR), over: async () => ok(await stub.ingest(tenant, `${tenant}/0`, [{ ...down(world.now), status: 'resolved', endsAt: world.now }])) }
+  }
+
+  it('is told after `repeat_interval`, and then as often as anybody', async () => {
+    const s = await run((at) => (at < 2 * MIN ? 302 : 200))
+    await s.until(3)
+    await evictDurableObject(s.stub)
+    await s.until(17)
+    expect(s.heard()).toEqual([0, 4, 8, 12, 16].map((h) => [h, 'firing']))
+    // The first two are one notification; the others are repeats of their own.
+    expect(new Set(s.w.received.map((r) => r.key)).size).toBe(4)
+  })
+
+  it('a repeat that meets a redirect does not end the repeats', async () => {
+    const s = await run((_at, n) => (n === 1 ? 302 : 200))
+    await s.until(13)
+    expect(s.heard()).toEqual([0, 4, 8, 12].map((h) => [h, 'firing']))
+  })
+
+  it('hears of an end that met one, however often alerts are repeated, but not of one that is over for a day', async () => {
+    for (const repeat_interval of ['1m', '7d']) {
+      world.now = T0
+      const s = await run((at) => (at >= 30 * MIN && at < HOUR ? 302 : 200), { repeat_interval })
+      await s.until(0.5)
+      const n = s.w.received.length
+      await s.over()
+      await s.until(48)
+      expect(s.heard().slice(n), repeat_interval).toEqual([[expect.closeTo(0.5, 1), 'resolved'], [expect.closeTo(4.5, 1), 'resolved']])
+      expect(ok(await s.stub.health(s.tenant))).toMatchObject({ alerts: { resolved: 0 }, outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
+    }
+  })
+
+  it('hears of an end within four hours when the message tells of a firing alert too, however long `repeat_interval` is', async () => {
+    const other = (): AlertUpdate => down(world.now, 'm_1', { alertname: 'Other' })
+    for (const [repeat_interval, h] of [['1h', 1], ['25h', 4], ['7d', 4]] as const) {
+      world.now = T0
+      const s = await run((at) => (at >= 30 * MIN && at < HOUR ? 302 : 200), { repeat_interval, group_by: ['zone'] })
+      ok(await s.stub.ingest(s.tenant, `${s.tenant}/0`, [other()]))
+      await s.until(0.5)
+      const n = s.w.received.length
+      await s.over()
+      await s.until(30)
+      const ends = s.w.received.slice(n).filter((r) => (r.body as WebhookPayload).alerts.some((a) => a.status === 'resolved')).map((r) => (r.at - T0) / HOUR)
+      expect(ends, repeat_interval).toEqual([expect.closeTo(0.5, 1), expect.closeTo(0.5 + h, 1)])
+    }
+  })
+
+  it('is not sent it again while somebody has acknowledged the alert', async () => {
+    const s = await run(() => 302)
+    await s.until(1)
+    ok(await s.stub.acknowledge(s.tenant, [down(T0).fingerprint], 'x'))
+    await s.until(9)
+    expect(s.heard()).toHaveLength(1)
+    ok(await s.stub.unacknowledge(s.tenant, [down(T0).fingerprint], 'x'))
+    await s.until(10)
+    expect(s.heard()).toHaveLength(2)
+  })
+
+  it('a redirect, and then a receiver that is down: tried again as any other', async () => {
+    const s = await run((at) => (at < MIN ? 302 : at < 5 * HOUR ? 503 : 200))
+    await s.until(6)
+    const times = s.w.received.map((r) => (r.at - T0) / HOUR)
+    expect(times.slice(0, 2)).toEqual([0, 4])
+    expect(times.length).toBeGreaterThan(10)
+    expect(times.at(-1)).toBeLessThan(5 + 2 / 60)
+  })
+})
+
+describe('the end of an alert, when groups or routes change', () => {
+  const fires = (alertname: string, zone = 'z') => down(world.now, 'm_1', { alertname, zone })
+  const over = (alertname: string, zone = 'z'): AlertUpdate => ({ ...fires(alertname, zone), status: 'resolved', endsAt: world.now })
+  const by = (group_by: string[], hooks = ['a']) => named({ ops: hooks }, 'ops', { group_by })
+  const start = async (cfg: unknown) => {
+    const tenant = newTenant('dest')
+    const [stub, w] = [notifierStub(tenant), tenantWorld(tenant)]
+    ok(await stub.setConfig(tenant, cfg))
+    const says = (r: Received) => `${r.url === hook('a') ? 'a' : 'b'}: ${(r.body as WebhookPayload).alerts.map((x) => `${x.status} ${x.labels.alertname}`).sort().join(', ')}`
+    return {
+      tenant, stub, w,
+      ingest: async (...u: AlertUpdate[]) => ok(await stub.ingest(tenant, `${tenant}/0`, u)),
+      save: async (next: unknown) => ok(await stub.setConfig(tenant, next)),
+      until: (sec: number) => runNotifierUntil(stub, tenant, T0 + sec * SEC),
+      heard: (from = 0) => w.received.slice(from).map(says),
+    }
+  }
+
+  it('it fell between two ticks of a group that goes: whoever heard the beginning hears it at once, and only that; what fires is told by the new group', async () => {
+    const s = await start(by(['zone']))
+    await s.ingest(fires('Down'), fires('Slow'))
+    await s.until(30)
+    await s.ingest(over('Down'))
+    // Nobody ever heard of this one.
+    await s.ingest(fires('Late', 'y'))
+    await s.ingest(over('Late', 'y'))
+    await s.until(36)
+    await s.save(by(['alertname']))
+    await s.until(30 * 3600)
+    expect(s.heard().slice(0, 3).sort()).toEqual(['a: firing Down, firing Slow', 'a: firing Slow', 'a: resolved Down'])
+    expect([...new Set(s.heard().slice(3))]).toEqual(['a: firing Slow'])
+    expect(s.w.received[1]!.at - T0).toBe(36 * SEC)
+  })
+
+  it('the route goes to another receiver between two ticks: the first is told the end, the other what fires', async () => {
+    const two = (to: string) => named({ ops: ['a'], other: ['b'] }, to, { group_by: ['zone'] })
+    const s = await start(two('ops'))
+    await s.ingest(fires('Down'), fires('Slow'))
+    await s.until(30)
+    await s.ingest(over('Down'))
+    await s.save(two('other'))
+    await s.until(3600)
+    expect(s.heard(1).filter((x) => x.startsWith('a'))).toEqual(['a: resolved Down'])
+    expect(s.heard().at(-1)).toMatch(/^b: firing Slow/)
+  })
+
+  it('a request that says that it fires is out when the groups change, and is not answered: its end is told all the same', async () => {
+    const s = await start(by(['zone']))
+    s.w.respond = async (_r, n) => {
+      if (n > 0) return 200
+      const stub = notifierStub(s.tenant)
+      world.now += SEC
+      ok(await stub.ingest(s.tenant, `${s.tenant}/0`, [over('Down')]))
+      ok(await stub.setConfig(s.tenant, by(['alertname'])))
+      return 'timeout'
+    }
+    await s.ingest(fires('Down'))
+    await s.until(3600)
+    expect(s.heard()).toEqual(['a: firing Down', 'a: resolved Down'])
+  })
+
+  it('an end that waits is not told once the alert fires again, whether that comes before the change or after it', async () => {
+    for (const before of [false, true]) {
+      world.now = T0
+      const s = await start(by(['zone']))
+      await s.ingest(fires('Down'))
+      await s.until(30)
+      s.w.respond = () => 503
+      await s.ingest(over('Down'))
+      await s.until(62)
+      if (before) await s.ingest(fires('Down'))
+      await s.save(by(['alertname']))
+      world.now += SEC
+      if (!before) await s.ingest(fires('Down'))
+      await s.until(64)
+      s.w.respond = () => 200
+      const n = s.w.received.length
+      await s.until(3600)
+      expect(s.heard(n), String(before)).toEqual(['a: firing Down'])
+      expect(ok(await s.stub.notificationLog(s.tenant, 'm_1')).entries.flatMap((e) => (e.kind === 'notified' ? [e.failed] : []))).toContain(`HTTP 503; ${GIVEN_UP.again}`)
+    }
+  })
+
+  it('two ends wait in one message and one of the alerts fires again: the message goes, so nobody hears that this one is over', async () => {
+    const s = await start(by(['zone']))
+    await s.ingest(fires('Down'), fires('Slow'))
+    await s.until(30)
+    s.w.respond = () => 503
+    await s.ingest(over('Down'), over('Slow'))
+    await s.until(62)
+    await s.save(by(['alertname']))
+    world.now += SEC
+    await s.ingest(fires('Down'))
+    await s.until(64)
+    s.w.respond = () => 200
+    const n = s.w.received.length
+    await s.until(3600)
+    expect(s.heard(n)).toEqual(['a: firing Down'])
+  })
+
+  it('it comes in the millisecond of a tick that is decided, and the message then has to wait: told after the beginning', async () => {
+    const s = await start(by(['zone']))
+    let end = true
+    s.w.respond = async () => {
+      if (!end) return 200
+      end = false
+      ok(await notifierStub(s.tenant).ingest(s.tenant, `${s.tenant}/0`, [over('Down')]))
+      return 503
+    }
+    await s.ingest(fires('Down'))
+    await s.until(3600)
+    expect(s.heard()).toEqual(['a: firing Down', 'a: firing Down', 'a: resolved Down'])
   })
 })
 

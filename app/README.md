@@ -2927,10 +2927,10 @@ is the move to design system v9 (2026-11-26).
 | 1 | Time limit | 30 s (`timeoutMs`), lowered by `timeout`: 503 `timeout` "query timed out", no `Retry-After` | no limit | app: not retried; the advice names the time limit; mock: the same 503 at 30 s or at `timeout`; `stall=1` delays as a stalled connection (the app's own 60 s stop) |
 | 1 | Query limits | 422 `execution` "query exceeded limit max_query_bytes …", "… max_depth …" and the other limits | a 25 KB query was a 500 "Maximum call stack size exceeded"; no depth limit | mock: both limits, same words |
 | 2 | Query limits, as a person reads them | each limit names itself (`max_query_bytes`, `max_depth`, `max_output_points`, `max_samples`, …) | (same) | app: the advice depends on the limit; it told a person whose query text was over 16 KiB to "narrow the time range or select fewer series" |
-| 2 | Too many points | 400 `bad_data` "exceeded maximum resolution of 11000 points per timeseries" when ⌊(end − start) / step⌋ + 1 > 11,000 (`engine/query` `check_range`): 11,000 steps, 11,001 points, are refused | refused only above 11,000 steps, on the unrounded seconds | mock: counted as the real engine counts; app: the advice is about the step ("The step is too small for this time range …") and the button clears it ("Use the automatic step"); it said "Change the query" and offered "Run the query again", which is refused again |
+| 2 | Too many points | 400 `bad_data` "exceeded maximum resolution of 11000 points per timeseries" when ⌊(end − start) / step⌋ > 11,000 (`engine/query` `check_range`): exactly 11,000 steps, 11,001 points, are answered, as in Prometheus (since D138; refused before) | counted on the unrounded seconds | mock: counted as the real engine counts; app: the advice is about the step ("The step is too small for this time range …") and the button clears it ("Use the automatic step"); it said "Change the query" and offered "Run the query again", which is refused again |
 | 2 | Times and steps | start and end rounded to the millisecond on the digits (the fourth decimal rounds half up), RFC 3339 cut after the millisecond, the step floored to a whole millisecond (0.4 ms is a step of 0: 400), evaluation on a grid of whole milliseconds (`1794994200.1`) | float seconds: a 0.1 s step from `1794994200.0000002` (what the app sent then) answered `1794994200.0000002`, `1794994200.1000001`, …, five points where the API gives six; a 0.4 ms step was accepted; a 0.9817 s step over 3 h was refused (the API rounds it to 982 ms: 10,998 points) | mock: the real parsing and grid; app: the window is computed in whole milliseconds, and a sample is on the grid when within 5 µs of a grid time (a tolerance of 1e-6 *steps* put the API's answers to steps of a few milliseconds off the grid, where a missing step is not drawn as a gap; at a 0.1 s step the window computed in fractional seconds was what moved the grid) |
 | 1 | PromQL it does not run | 422 `unsupported` ("limitk / limit_ratio aggregations") | 400 `bad_data` "… is not supported by the viz mock backend" | app: advice "viz does not run this part of PromQL yet"; mock: 422 `unsupported` for valid PromQL it lacks, 400 for a function that does not exist |
-| 1 | Parse errors | `parse error: unclosed left parenthesis`: **no position** | `invalid parameter "query": 1:48: parse error: …` | app: "Go to character N" asks the editor's own parser where the error is when the API gives no position; mock: the real API's form and words. Needed in `query/` (below) |
+| 1 | Parse errors | `1:48: parse error: unclosed left parenthesis (opened at 1:18)` (since D138; without a position before) | `invalid parameter "query": 1:48: parse error: …` | app: "Go to character N" goes to the API's position, and asks the editor's own parser when a message has none; mock: the real API's form and words |
 | 1 | Parameter errors | `invalid parameter "step": zero or negative …`, `invalid parameter "end": end timestamp must not be before start time`, `invalid parameter "query": the query is empty` | other words | mock: the real words |
 | 1 | Methods, paths, body | `query`, `query_range`, `labels`, `series` take GET and POST; `label/<n>/values`, `metadata`, `status/buildinfo` GET only (405 with `Allow`); unknown paths 404; only form bodies (a JSON body is 400) | any GET or POST; other errors | mock: the same table |
 | 1 | Label endpoints | bounded by `start` and `end`; without them, all time, which reads every data file of the tenant | ignored `start` and `end` | app: every autocomplete lookup sends the page's window, widened to whole hours; mock: honours them |
@@ -2958,18 +2958,11 @@ and are struck through; the others were not checked again. Each item is a reques
 holds every answer of the last contract run). Prometheus' behaviour is training knowledge
 from its source and documentation, not checked against a running Prometheus.
 
-1. **Parse errors carry no position.** `query=sum by (service) (rate(http_requests_total[5m])`
-   answers `400 bad_data "parse error: unclosed left parenthesis"`; Prometheus says
-   `invalid parameter "query": 1:49: parse error: unclosed left parenthesis`. Without
-   `line:column` a client cannot point at the error; the app asks its editor's parser
-   instead, which can disagree with the engine's. Some messages say nothing: `query=foo bar`
-   answers `parse error: invalid promql query`, where Prometheus names the unexpected token.
-2. **One point fewer than Prometheus allows.** `query=1&step=1&end=start+11000` (11,000 steps,
-   11,001 points) answers `400 "exceeded maximum resolution of 11000 points per timeseries"`;
-   Prometheus refuses only when `(end − start) / step > 11000`, so it answers this one.
-   `engine/query/src/lib.rs` `check_range` counts points (`steps + 1 > max_steps`). A Grafana
-   panel that asks for exactly 11,000 intervals works on Prometheus and fails on viz. Wanted:
-   Prometheus' rule, or the message saying "more than 11,000 steps".
+1. **Parse errors carried no position.** Repaired in `query/` (D138): `query=sum by (service) (rate(http_requests_total[5m])`
+   answers `400 bad_data "1:48: parse error: unclosed left parenthesis (opened at 1:18)"`, and `query=foo bar` names the
+   token that does not fit. The app goes to the character the API names.
+2. **One step fewer than Prometheus allows.** Repaired in `query/` (D138): `query=1&step=1&end=start+11000` (11,000 steps,
+   11,001 points) is answered, and refused is what has more steps, as in Prometheus.
 3. **`unsupported` messages are fragments.** `query=limitk(1, up)` answers
    `422 unsupported "limitk / limit_ratio aggregations"`: no verb. Wanted: a sentence, e.g.
    "limitk and limit_ratio are not supported by viz".
@@ -3071,7 +3064,8 @@ Cross-Origin-Opener-Policy: same-origin
   `e2e/prod.cjs` runs the app under this exact string with no violation, and under the same
   string without `'unsafe-inline'` it reports violations, so the check can fail.
 - `Referrer-Policy: no-referrer`: the address holds the query, which is a tenant's own.
-- `Strict-Transport-Security` if the zone does not already send it (not checked here).
+- `Strict-Transport-Security`: the gateway adds it to every answer of the canonical host (`deploy/README.md`,
+  "Schemes"), so `serve.json` does not name it.
 
 **Headers on `/assets/*`:** `Cache-Control: public, max-age=31536000, immutable`,
 `X-Content-Type-Options: nosniff`, and the type by extension: `.js` `text/javascript;
