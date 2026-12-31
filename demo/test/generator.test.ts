@@ -17,8 +17,9 @@ const increase = (series: Series[]) => series.reduce((n, s) => n + (s.samples.at
 const lastOf = (name: string, t: number) => find(metricsForMinute(SEED, t), name)[0]!.samples.at(-1)![1]
 
 /** The bad incident of each kind in the evening that was recorded, and the minute in its middle. */
-const bad = (kind: IncidentKind) => windowsBetween(at(20, 0), at(22, 0)).find((w) => w.kind === kind && w.peak > 0.8 && w.end - w.start >= 10 * MINUTE)!
-const middle = (w: IncidentWindow) => Math.floor((w.start + w.end) / 2 / MINUTE) * MINUTE
+const bad = (kind: IncidentKind) => windowsBetween(at(20, 0), at(22, 0)).find((w) => w.kind === kind && w.peak > 0.8 && w.end - w.start >= 10 * MINUTE)
+// Without one a test says so ("determinism"); the file has to load for that.
+const middle = (w: IncidentWindow | undefined) => (w ? Math.floor((w.start + w.end) / 2 / MINUTE) * MINUTE : at(21, 0))
 const PAYMENTS = middle(bad('payments'))
 const DATABASE = middle(bad('database'))
 /** An hour of the same day with nothing wrong in it nor in the hour before, and its first minute. */
@@ -26,6 +27,11 @@ const QUIET_HOUR = Array.from({ length: 60 }, (_, i) => at(6, 30) + i * MINUTE)
 const QUIET = QUIET_HOUR[0]!
 
 describe('determinism', () => {
+  it('the evening that was recorded has its two bad incidents: the seed of the schedule is the recording\'s', () => {
+    expect(bad('payments')).toBeDefined()
+    expect(bad('database')).toBeDefined()
+  })
+
   it('the same seed and minute give the same samples, bytes included', () => {
     const a = metricsForMinute(SEED, at(17, 25))
     const b = metricsForMinute(SEED, at(17, 25))
@@ -153,7 +159,7 @@ describe('the incident schedule', () => {
   })
 
   it('a window is found from any of its minutes, and the last one from after it', () => {
-    const w = bad('payments')
+    const w = bad('payments')!
     expect(windowAt('payments', w.start - 1)).toBeNull()
     expect(windowAt('payments', w.start)).toEqual(w)
     expect(windowAt('payments', w.end - 1)).toEqual(w)
@@ -162,7 +168,7 @@ describe('the incident schedule', () => {
   })
 
   it('severity is 0 outside a window, near its peak in the middle, and builds up and lets go at the edges', () => {
-    const w = bad('payments')
+    const w = bad('payments')!
     expect(severity('payments', w.start - MINUTE)).toBe(0)
     expect(severity('payments', w.end)).toBe(0)
     expect(severity('payments', middle(w))).toBeGreaterThan(0.8 * w.peak)
@@ -189,7 +195,7 @@ describe('the incident schedule', () => {
     // More than 1% of payments' requests slower than 1 s: its p99 is above 1 s.
     expect(slow(PAYMENTS - 2 * MINUTE)).toBeGreaterThan(0.05)
     expect(slow(QUIET)).toBeLessThan(0.01)
-    expect(lastOf('checkout_orders_queue_depth', bad('payments').end)).toBeGreaterThan(120)
+    expect(lastOf('checkout_orders_queue_depth', bad('payments')!.end)).toBeGreaterThan(120)
     expect(lastOf('checkout_orders_queue_depth', QUIET)).toBeLessThan(20)
     expect(lastOf('pg_connections_active', DATABASE) / lastOf('pg_connections_max', DATABASE)).toBeGreaterThan(0.9)
     expect(lastOf('pg_connections_active', QUIET) / lastOf('pg_connections_max', QUIET)).toBeLessThan(0.7)
