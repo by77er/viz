@@ -11,10 +11,10 @@
 //   traces    a trace of 3 spans by OTLP; it comes back whole by its id, and TraceQL finds it, and only it
 //   storage   4.5 MB of log lines, more than an ingest shard keeps to itself: they must be flushed to R2, listed by the
 //             ledger and read back from the file. A viz that acknowledges and never stores passes every check but this one
-//   control   whoami names the tenant and the scopes of the key
+//   control   whoami knows the key and its scopes
 //   agents    the tool `query` of /mcp computes something
-//   rules     a recording rule made for this run is evaluated, and its result comes back as a sample. With a key that may only
-//             read rules: the tenant's own watchdog is evaluated again
+//   rules     with a key that may write rules (monitors:write): a recording rule made for this run is evaluated, and its
+//             result comes back as a sample. With one that may only read them: the tenant's own watchdog is evaluated again
 import { randomBytes } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { instantQuery, remoteWrite } from './prw.mjs'
@@ -63,8 +63,7 @@ function asker(base, key, timeoutMs = 20 * SECOND) {
 
 /**
  * Calls `attempt` until it gives something other than text (text says what is still wrong) or `deadline` has passed. A location
- * may still run the version before for some seconds, and a key made moments ago may still be on its way, so every wrong answer
- * is asked for again.
+ * may still run the version before for some seconds, so every wrong answer is asked for again.
  */
 async function until(deadline, everyMs, attempt) {
   const start = Date.now()
@@ -229,18 +228,17 @@ export async function checkStorage({ ask, run, mayBeOff = false, within = WITHIN
 
 // ─────────────────────────────── control, agents ───────────────────────────────
 
-/** `tenant`: the tenant the key must belong to, or null when that is not known (a key given to us). */
-export async function checkControl({ ask, tenant = null, within = WITHIN_MS, tick = SECOND }) {
+/** Which tenant the key belongs to is not said: the log may be public. */
+export async function checkControl({ ask, within = WITHIN_MS, tick = SECOND }) {
   const start = Date.now()
   const r = await until(start + within.control, 2 * tick, async () => {
     const w = await ask('GET', '/api/v1/control/whoami')
     if (w.status !== 200 || !w.json) return `whoami answered ${answered(w)}`
     if (typeof w.json.tenant !== 'string' || !Array.isArray(w.json.scopes)) return `whoami answered without a tenant and scopes: ${answered(w)}`
-    if (tenant !== null && w.json.tenant !== tenant) return `whoami names another tenant than ${tenant}`
     return { scopes: w.json.scopes }
   })
   if (!r.ok) return failed('control', r.last, r.ms)
-  return passed('control', `whoami knows the key${tenant === null ? '' : ` (tenant ${tenant})`}, with the scopes ${r.got.scopes.join(', ')}`, r.ms, { scopes: r.got.scopes })
+  return passed('control', `whoami knows the key, with the scopes ${r.got.scopes.join(', ')}`, r.ms, { scopes: r.got.scopes })
 }
 
 export async function checkAgents({ ask, within = WITHIN_MS, tick = SECOND }) {
@@ -269,7 +267,7 @@ export async function checkAgents({ ask, within = WITHIN_MS, tick = SECOND }) {
 const MONITORS = '/api/v1/monitors'
 const age = (nowMs, at) => `${Math.max(0, Math.round((nowMs - at) / SECOND))} s ago`
 
-/** `mayWrite`: the key may keep a rule of its own (a deploy's own key; a key given to us is asked for less). */
+/** `mayWrite`: the key may keep a rule of the check's own while it runs (scope monitors:write); without that it is asked for less. */
 export async function checkRules({ ask, base, key, run, mayWrite, within = WITHIN_MS, tick = SECOND }) {
   const start = Date.now()
   const deadline = start + within.rules
@@ -322,12 +320,10 @@ export async function checkRules({ ask, base, key, run, mayWrite, within = WITHI
 // ─────────────────────────────── all of them ───────────────────────────────
 
 /**
- * Every check, side by side. `own`: the key is one this deploy made (its tenant, `tenant`, is known, and it may keep a rule).
- * `mayBeOff`: a release that does not take logs or traces is not a fault (after a rollback, or with the signal switched off).
- * `only`: the names of the checks to make; the others say why not (`why`). `settleMs`: how long a key this deploy made is left
- * alone first. `tick`: the shortest pause between two questions.
+ * Every check, side by side. `mayBeOff`: a release that does not take logs or traces is not a fault (after a rollback, or with
+ * the signal switched off). `tick`: the shortest pause between two questions.
  */
-export async function checkData({ base, key, own = false, tenant = null, mayBeOff = {}, only = null, why = '', within = WITHIN_MS, tick = SECOND, lines, settleMs = 3 * SECOND }) {
+export async function checkData({ base, key, mayBeOff = {}, within = WITHIN_MS, tick = SECOND, lines }) {
   const run = `${Date.now().toString(36)}${randomBytes(4).toString('hex')}`
   const ask = asker(base, key)
   const on = { ask, base, key, run, within, tick }
@@ -336,12 +332,12 @@ export async function checkData({ base, key, own = false, tenant = null, mayBeOf
     logs: () => checkLogs({ ...on, mayBeOff: mayBeOff.logs }),
     traces: () => checkTraces({ ...on, mayBeOff: mayBeOff.traces }),
     storage: () => checkStorage({ ...on, mayBeOff: mayBeOff.logs, lines }),
-    control: () => checkControl({ ...on, tenant }),
+    control: () => control,
     agents: () => checkAgents(on),
-    rules: () => checkRules({ ...on, mayWrite: own }),
+    // What the key may do is what control says of it. Where control does not answer, the check that writes nothing is made.
+    rules: async () => checkRules({ ...on, mayWrite: (await control).scopes?.includes('monitors:write') === true }),
   }
   const make = async (name, check) => {
-    if (only && !only.includes(name)) return notMade(name, why)
     const start = Date.now()
     try {
       return await check()
@@ -350,11 +346,7 @@ export async function checkData({ base, key, own = false, tenant = null, mayBeOf
       return failed(name, redact(`the check itself broke: ${e.message}`), Date.now() - start)
     }
   }
-  // A key made a moment ago: a location that asks Cloudflare's KV for it too early is told for up to a minute that there is no
-  // such key. So nobody asks at once, and the others wait until control has seen it, or long enough if control is what is broken.
-  if (own) await sleep(settleMs)
-  const control = make('control', all.control)
-  if (own) await Promise.race([control, new Promise((r) => setTimeout(r, 15 * SECOND).unref())])
-  const checks = await Promise.all(Object.entries(all).map(([name, check]) => (name === 'control' ? control : make(name, check))))
+  const control = make('control', () => checkControl(on))
+  const checks = await Promise.all(Object.entries(all).map(([name, check]) => make(name, check)))
   return { ok: checks.every((c) => c.ok !== false), checks, samples: checks.find((c) => c.name === 'metrics')?.samples ?? null }
 }

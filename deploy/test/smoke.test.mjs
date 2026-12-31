@@ -338,23 +338,22 @@ test('the command line: --no-docs reaches smoke() (the rollbacks pass it), and w
 
 // ─────────────────────────────── the key, and what is expected of which release ───────────────────────────────
 
-const OWN = `viz_${'O'.repeat(16)}_${'o'.repeat(40)}`
+const KEY = `viz_${'O'.repeat(16)}_${'o'.repeat(40)}`
 const SCOPES = ['write', 'read', 'monitors:read', 'monitors:write']
 const STAGE = 'smoketest'
 const stageDir = join(tmp, 'generated', `stage-${STAGE}`)
 const ROLES = ['publisher', 'ingest', 'control', 'query', 'ruler', 'mcp', 'gateway']
 const stageManifest = { target: `stage-${STAGE}`, stage: STAGE, release: 'fake-1', order: ROLES.map((r) => `viz-${STAGE}-${r}`), workers: ROLES.map((r) => ({ name: `viz-${STAGE}-${r}`, canonical: `viz-${r}`, public: r === 'gateway' })) }
 
-/** Runs smoke() against a small viz that takes the key `OWN`, as a key this run made. `{ r, log, asked, ended }`. */
+/** Runs smoke() against a small viz that takes the key `KEY`, which this run is given. `{ r, log, asked }`: `asked` is what the check of the data was given. */
 async function run({ health = {}, faults = {}, github = false, ingest = null, ...opts } = {}) {
   mkdirSync(stageDir, { recursive: true })
   writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify(stageManifest))
   if (ingest) writeFileSync(join(stageDir, 'viz-ingest.jsonc'), JSON.stringify(ingest))
   else rmSync(join(stageDir, 'viz-ingest.jsonc'), { force: true })
-  const viz = await fakeViz({ keys: { [OWN]: { tenant: 'smoke', scopes: SCOPES } }, faults, health })
+  const viz = await fakeViz({ keys: { [KEY]: { tenant: 'smoke', scopes: SCOPES } }, faults, health })
   const saved = { error: console.error, github: process.env.GITHUB_ACTIONS }
   const lines = []
-  let ended = 0
   const asked = []
   console.error = (...a) => lines.push(a.join(' '))
   if (github) process.env.GITHUB_ACTIONS = 'true'
@@ -362,11 +361,11 @@ async function run({ health = {}, faults = {}, github = false, ingest = null, ..
   try {
     const r = await smoke({
       stage: STAGE, url: viz.url, healthTimeoutMs: 0, checkWebApp: false, checkTheDocs: false, hosts: false,
-      keyFor: async () => ({ key: OWN, own: true, end: async () => (ended++, null) }),
-      check: (o) => (asked.push(o), checkData({ ...o, tick: 5, settleMs: 0, lines: 60, within: { control: 400, metrics: 400, logs: 400, traces: 400, storage: 400, agents: 400, rules: 400 } })),
+      key: KEY,
+      check: (o) => (asked.push(o), checkData({ ...o, tick: 5, lines: 60, within: { control: 400, metrics: 400, logs: 400, traces: 400, storage: 400, agents: 400, rules: 400 } })),
       ...opts,
     })
-    return { r, log: lines.join('\n'), asked: asked[0], ended }
+    return { r, log: lines.join('\n'), asked: asked[0] }
   } finally {
     console.error = saved.error
     if (saved.github === undefined) delete process.env.GITHUB_ACTIONS
@@ -376,64 +375,58 @@ async function run({ health = {}, faults = {}, github = false, ingest = null, ..
 }
 const backends = (over = {}) => Object.fromEntries(['ingest', 'query', 'control', 'ruler', 'mcp', 'publisher'].map((n) => [n, { ok: true, status: 200, ms: 1, release: n in over ? over[n] : 'fake-1', missing: [], absent: [] }]))
 
-test('with a key it made, smoke() checks the data as the deploy\'s own tenant, says each result, and deletes the key, also when a check fails', async () => {
+test('with SMOKE_KEY, smoke() checks the data and says each result; the key is printed and written down nowhere', async () => {
   const good = await run({ expectRelease: 'fake-1' })
   assert.equal(good.r.ok, true, good.log)
-  assert.deepEqual([good.asked.own, good.asked.tenant, good.asked.only], [true, 'smoke', undefined])
-  assert.match(good.log, /smoke: the data, with a key made for this run \(tenant smoke\):\n {2}metrics {2}ok /)
+  assert.match(good.log, /smoke: the data, with the key in SMOKE_KEY:\n {2}metrics {2}ok /)
   assert.equal(good.log.match(/^ {2}\w+ +ok /gm).length, 7)
-  assert.equal(good.ended, 1)
   assert.ok(!good.log.includes('o'.repeat(40)))
   const bad = await run({ expectRelease: 'fake-1', faults: { neverFlushes: true } })
   assert.equal(bad.r.ok, false)
   assert.match(bad.log, /^ {2}storage {2}FAILED {6}/m)
-  assert.equal(bad.ended, 1)
   const { record } = writeSmokeRecord(STAGE, bad.r, { release: 'fake-1' })
-  assert.deepEqual([record.ok, record.data.ok, record.data.key, record.data.checks.filter((c) => c.ok === false).map((c) => c.name)], [false, false, 'made', ['storage']])
+  assert.deepEqual([record.ok, record.data.ok, record.data.checks.filter((c) => c.ok === false).map((c) => c.name)], [false, false, ['storage']])
   assert.equal(record.says, 'data checked: metrics, logs, traces, control, agents, rules; FAILED: storage')
   assert.equal(writeSmokeRecord(STAGE, good.r).record.says, 'data checked: metrics, logs, traces, storage, control, agents, rules')
-  assert.ok(!JSON.stringify(record).includes(OWN))
-  // A check that throws where nobody foresaw it is a failure, not a pass, and the key still goes.
+  assert.ok(!JSON.stringify(record).includes(KEY))
+  // A check that throws where nobody foresaw it is a failure, not a pass.
   const broke = await run({ expectRelease: 'fake-1', check: async () => { throw new Error('out of order') } })
   assert.equal(broke.r.ok, false)
   assert.match(broke.log, /data +FAILED +the check itself broke: out of order/)
-  assert.equal(broke.ended, 1)
 })
 
-test('where nobody can check the data, the smoke test passes on the rest and warns: in the log, in the run\'s summary and in its record', async () => {
-  const none = { keyFor: async () => ({ why: 'no key could be made for the check: Cloudflare API 403\n  the token' }) }
-  const r = await run({ expectRelease: 'fake-1', github: true, ...none })
-  assert.deepEqual([r.r.ok, r.r.data], [true, 'skipped'])
-  assert.match(r.log, /smoke: WARNING: nobody checked whether this viz stores and answers anything: no key could be made/)
-  assert.match(r.log, /^::warning title=Data not checked::Nobody checked whether this viz stores and answers anything: no key could be made for the check: Cloudflare API 403 the token$/m, 'on one line, as a workflow command must be')
-  assert.doesNotMatch((await run({ expectRelease: 'fake-1', ...none })).log, /::warning/)
-  const { record } = writeSmokeRecord(STAGE, r.r, { release: 'fake-1' })
-  assert.deepEqual([record.ok, record.data], [true, 'skipped'])
-  assert.match(record.dataWhy, /no key could be made/)
-  assert.equal(record.says, 'WARNING: NOBODY CHECKED WHETHER DATA FLOWS (no key could be made for the check: Cloudflare API 403)', 'deploy.sh puts this in its summary')
-  assert.match(writeSmokeRecord(STAGE, { ok: false, health: { ok: false } }).record.says, /the smoke test ended before that/)
-})
-
-test('the key is SMOKE_KEY where that is set, else one made with the deploy\'s credentials; without them, for a bare --url, or when making it fails, there is none and it says why', async () => {
-  const made = []
-  const make = async (plan, stage) => (made.push([plan.resources.kv.CONFIG, stage]), { key: OWN, end: async () => null })
-  const cf = { CLOUDFLARE_API_TOKEN: 'x', CLOUDFLARE_ACCOUNT_ID: 'y' }
-  const given = await keyForChecks({ stage: 's', make, env: { ...cf, SMOKE_KEY: 'viz_a_b' } })
-  assert.deepEqual([given.key, given.own, await given.end(), made.length], ['viz_a_b', false, null, 0])
-  const own = await keyForChecks({ stage: 's', make, env: { ...cf, SMOKE_KEY: '' } })
-  assert.deepEqual([own.key, own.own, made], [OWN, true, [['viz-config', 's']]])
-  assert.match((await keyForChecks({ url: 'https://x', make, env: cf })).why, /with --url no key is made/)
-  for (const env of [{}, { CLOUDFLARE_API_TOKEN: 'x' }, { CLOUDFLARE_ACCOUNT_ID: 'y' }]) assert.match((await keyForChecks({ make, env })).why, /without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID no key can be made/)
-  const failed = await keyForChecks({ make: async () => { throw new Error('there is no KV namespace viz-config') }, env: cf })
-  assert.deepEqual([failed.key, failed.why], [undefined, 'no key could be made for the check: there is no KV namespace viz-config'])
-  assert.equal(made.length, 1)
+test('without SMOKE_KEY the smoke test passes on the rest and warns, in the log, on the run\'s page and in its record, naming what nobody checked and how to set the key', async () => {
+  const saved = process.env.SMOKE_KEY
+  const WARNS = /SMOKE_KEY is not set: nothing was written or read, .*: control, metrics, logs, traces, storage, agents, rules were not checked\. To have it checked, give the smoke test a key with the scopes write, read and monitors:read: as the secret SMOKE_KEY of the GitHub environment "production"/
+  try {
+    for (const unset of [undefined, '']) {
+      // '' is what a workflow gives for a secret that does not exist.
+      if (unset === undefined) delete process.env.SMOKE_KEY
+      else process.env.SMOKE_KEY = unset
+      const r = await run({ expectRelease: 'fake-1', github: true, key: undefined })
+      assert.deepEqual([r.r.ok, r.r.data, r.asked], [true, 'skipped', undefined])
+      assert.match(r.log, new RegExp(`^smoke: WARNING: ${WARNS.source}`, 'm'))
+      assert.match(r.log, new RegExp(`^::warning title=Data not checked::${WARNS.source}.*$`, 'm'), 'on one line, as a workflow command must be')
+      const { record } = writeSmokeRecord(STAGE, r.r, { release: 'fake-1' })
+      assert.deepEqual([record.ok, record.data, record.dataWhy], [true, 'skipped', 'SMOKE_KEY is not set'])
+      assert.match(record.says, new RegExp(`^WARNING, DATA NOT CHECKED: ${WARNS.source}`), 'deploy.sh puts this in its summary')
+      assert.doesNotMatch(record.says, /\n/)
+    }
+    assert.doesNotMatch((await run({ expectRelease: 'fake-1', key: undefined })).log, /::warning/)
+    process.env.SMOKE_KEY = KEY
+    assert.equal((await run({ expectRelease: 'fake-1', key: undefined })).asked.key, KEY)
+  } finally {
+    if (saved === undefined) delete process.env.SMOKE_KEY
+    else process.env.SMOKE_KEY = saved
+  }
+  assert.equal(writeSmokeRecord(STAGE, { ok: false, health: { ok: false } }).record.says, 'WARNING, DATA NOT CHECKED: the smoke test ended before that')
 })
 
 test('after a deploy every Worker behind the gateway must serve the release, and one that does not say is wrong; what /healthz notes is printed', async () => {
   const mixed = await run({ expectRelease: 'fake-1', health: { backends: backends({ query: 'a'.repeat(40), mcp: null }) } })
   assert.equal(mixed.r.ok, false)
   assert.match(mixed.log, /last: healthy, but query serves release a{12}, not fake-1; mcp does not say which release it serves/)
-  assert.equal(mixed.ended, 0, 'no key is made for a viz that is not the release')
+  assert.equal(mixed.asked, undefined, 'nothing is written to a viz that is not the release')
   assert.match((await run({ expectRelease: 'fake-2' })).log, /last: healthy, but release fake-1 is answering, not fake-2/)
   const noted = await run({ expectRelease: 'fake-1', health: { status: 'degraded', notes: ['control runs without MAINT_QUEUE'] } })
   assert.equal(noted.r.ok, true, noted.log)
@@ -482,17 +475,6 @@ test('after a rollback it expects what the rollback put back, asks nothing of th
   assert.match((await rolled({})).log, /release fake-1 is answering, not older/)
   // What a record says of a Worker that this checkout does not know is no expectation.
   assert.deepEqual(restoredReleases({ answers: null, workers: [worker('gateway', 'x'), { name: 'viz-gone', release: 'y' }] }, stageManifest), { gateway: undefined, backends: { gateway: 'x' } })
-})
-
-test('a control from before it took on a deploy\'s key: the data path is checked with it, and what asks control is not', async () => {
-  const back = await run({ health: { backends: backends({ control: null }) } })
-  assert.equal(back.r.ok, true, back.log)
-  assert.deepEqual(back.asked.only, ['metrics', 'logs', 'traces', 'storage'])
-  assert.equal(writeSmokeRecord(STAGE, back.r).record.says, 'data checked: metrics, logs, traces, storage; not checked: control, agents, rules')
-  assert.match(back.log, /^ {2}agents {3}not checked the control that serves is from before it took on the key a deploy makes$/m)
-  // A key given to us is an ordinary one: every control knows it.
-  const given = await run({ health: { backends: backends({ control: null }) }, keyFor: async () => ({ key: OWN, own: false, end: async () => null }) })
-  assert.deepEqual([given.asked.only, given.asked.own, given.asked.tenant], [undefined, false, null])
 })
 
 test('a signal that this release was configured without may be off, and no other', async () => {

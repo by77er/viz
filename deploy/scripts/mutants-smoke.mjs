@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Mutation check for what a deploy asks of the viz it has just deployed (design/DECISIONS.md D120; AGENTS.md, "Tests must have
-// teeth"): the checks of the data and the parts (lib/checks.mjs), the key they are made with (lib/smoke-key.mjs), which
-// releases and which key smoke.mjs expects, what it says when nobody checked, the API client under it (lib/cf.mjs), and whether
+// teeth"): the checks of the data and the parts (lib/checks.mjs), which
+// releases smoke.mjs expects, what it says when nobody checked, the API client under it (lib/cf.mjs), and whether
 // the web app draws anything (lib/drawn.mjs, asked by app.mjs before a build is released). Each
 // mutant is one text replacement; the test files it names must fail with it. The file is restored after every mutant, also on
 // failure. (The smoke test's checks of the web app, the hosts and the docs are mutated by mutants-app.mjs.)
@@ -19,7 +19,6 @@ import { join } from 'node:path'
 import { DEPLOY_DIR } from '../lib/common.mjs'
 
 const C = 'lib/checks.mjs'
-const K = 'lib/smoke-key.mjs'
 const S = 'smoke.mjs'
 const CHECKS = ['test/checks.test.mjs']
 const SMOKE = ['test/smoke.test.mjs']
@@ -59,7 +58,6 @@ const MUTANTS = [
   ['traces: a search that finds every trace passes', C, 'return found.length === 1 && found[0] === traceId(id) ? true :', 'return found.includes(traceId(id)) ? true :', CHECKS],
   ['storage: what is still in the ingest buffer counts as stored', C, "return files > 0 ? { files } : 'they are", "return true ? { files } : 'they are", CHECKS],
   ['storage: rows lost on the way to a file are not missed', C, '    if (count !== lines) return', '    if (count === 0) return', CHECKS],
-  ['control: a key taken for another tenant\'s passes', C, 'if (tenant !== null && w.json.tenant !== tenant) return', 'if (false) return', CHECKS],
   ['agents: a tool that failed passes', C, '    if (said.result.isError === true) return', '    if (false) return', CHECKS],
   ['agents: what the tool computed is not looked at', C, 'return /\\b42\\b/.test(text) ? true :', 'return true ? true :', CHECKS],
   ['agents: an answer as an event stream is not read', C, "l.startsWith('data:')", "l.startsWith('json:')", CHECKS],
@@ -72,9 +70,9 @@ const MUTANTS = [
   ['a signal that is gone passes as switched off', C, '    if (r.status === 404 && mayBeOff) return { off: true }', '    if (r.status === 404) return { off: true }', CHECKS],
   ['a signal that may be off is a failure', C, '    if (r.status === 404 && mayBeOff) return { off: true }\n', '', CHECKS],
   ['a check that was not made passes as made', C, 'const notMade = (name, said) => ({ name, ok: null, said, ms: 0 })', 'const notMade = (name, said) => ({ name, ok: true, said, ms: 0 })', CHECKS],
-  ['a check the serving release cannot pass yet is made all the same', C, '    if (only && !only.includes(name)) return notMade(name, why)\n', '', CHECKS],
-  ['a key given to us keeps a rule in its tenant', C, 'rules: () => checkRules({ ...on, mayWrite: own }),', 'rules: () => checkRules({ ...on, mayWrite: true }),', CHECKS],
-  ['the tenant of a key given to us is named in the log', C, "`whoami knows the key${tenant === null ? '' : ` (tenant ${tenant})`}", '`whoami knows the key (tenant ${tenant})', CHECKS],
+  ['a key that may not write rules is asked to', C, "mayWrite: (await control).scopes?.includes('monitors:write') === true", 'mayWrite: true', CHECKS],
+  ['a key that may write rules is only asked for the watchdog', C, "mayWrite: (await control).scopes?.includes('monitors:write') === true", 'mayWrite: false', CHECKS],
+  ['the tenant of the key is named in the log', C, '`whoami knows the key, with', '`whoami knows the key (tenant ${JSON.stringify(r.got)}), with', CHECKS],
   // ── what a check leaves behind ──
   ['the rule of a check stays', C, "      const d = await ask('DELETE', `${MONITORS}/groups/${name}`)", '      const d = { status: 200 }', CHECKS],
   ['the rules of a killed check stay for good', C, "    if (made && start - Number(made[1]) * SECOND > GROUP_LEFT_MS) await ask(", '    if (false) await ask(', CHECKS],
@@ -82,21 +80,11 @@ const MUTANTS = [
   ["somebody else's rules are deleted", C, "const GROUP = /^viz-deploy-(\\d{10})-[a-z0-9]+$/", 'const GROUP = /viz-deploy-(\\d{10})-[a-z0-9]+$/', CHECKS],
   // ── the key ──
   ['the key is printed by a check that quotes an answer', C, "const redact = (s) => String(s).replace(/viz_[A-Za-z0-9]{1,64}_[A-Za-z0-9_-]{8,}/g, 'viz_…')", 'const redact = (s) => String(s)', CHECKS],
-  ['a new key is asked for at once', C, '  if (own) await sleep(settleMs)\n', '', CHECKS],
-  ['a new key is asked for by every check before control has seen it', C, '  if (own) await Promise.race([control,', '  if (false) await Promise.race([control,', CHECKS],
-  ['the secret itself goes to Cloudflare', K, "deployKeyRecord(createHash('sha256').update(secret).digest('hex'), endsAt)", "{ ...deployKeyRecord(createHash('sha256').update(secret).digest('hex'), endsAt), secret }", CHECKS],
-  ['the record of the key stays for good', K, '`${valuePath(namespace, key)}?expiration_ttl=${ttlS}`', 'valuePath(namespace, key)', CHECKS],
-  ['the end of the record is not the end control goes by', K, 'const endsAt = now + DEPLOY_KEY_TTL_S * 1000', 'const endsAt = now + DEPLOY_KEY_TTL_S * 2000', CHECKS],
-  ["a stage's key goes to production's namespace", K, 'stagedName(plan.resources.kv.CONFIG, stage ?? undefined)', 'stagedName(plan.resources.kv.CONFIG, undefined)', CHECKS],
-  ['a namespace whose title only ends alike is taken', K, '.find((n) => n.title === title)', '.find((n) => n.title.endsWith(title))', CHECKS],
-  ['some letters are likelier than others', K, 'if (b < 248 && out.length < n)', 'if (out.length < n)', CHECKS],
-  ['a namespace that is not there passes for a key', K, '  if (namespace === null) throw', '  if (false) throw', CHECKS],
-  ['the key is not deleted after the checks', S, '    const left = await k.end()\n', '    const left = null\n', SMOKE],
-  ['SMOKE_KEY is not used where it is set', S, '  if (env.SMOKE_KEY) return', '  if (false) return', SMOKE],
-  ['a key that cannot be made ends the smoke test', S, '    return { why: `no key could be made for the check: ${e.message}` }', '    throw e', SMOKE],
-  ['a deploy without a key says nothing of it', S, "    log(`smoke: WARNING: nobody checked whether this viz stores and answers anything: ${step2.why}`)\n", '', SMOKE],
+  ['a deploy without a key says nothing of it', S, '    log(`smoke: WARNING: ${step2.why}: ${NOT_CHECKED}. ${SET_THE_KEY}`)\n', '', SMOKE],
+  ['a deploy without a key does not say how to set it', S, '${NOT_CHECKED}. ${SET_THE_KEY}` : ', '${NOT_CHECKED}` : ', SMOKE],
+  ['SMOKE_KEY is not used where it is set', S, 'key = process.env.SMOKE_KEY, check', 'key, check', SMOKE],
   ["the run's summary on GitHub does not show it", S, '    if (process.env.GITHUB_ACTIONS) log(', '    if (false) log(', SMOKE],
-  ["deploy.sh's summary does not show it", S, "  if (!result.data || result.data === 'skipped') return `WARNING: ", "  if (!result.data || result.data === 'skipped') return `data: ", SMOKE],
+  ["deploy.sh's summary does not show it", S, 'return result.dataWhy ? `WARNING, DATA NOT CHECKED: ', 'return result.dataWhy ? `data: ', SMOKE],
   ["a check that failed is left out of deploy.sh's summary", S, "[false, 'FAILED: '], ", '', SMOKE],
   // ── which release answers ──
   ['a Worker behind the gateway on another release passes', S, 'const wrong = expectRelease && parsed.release !== expectRelease ? [`release ${parsed.release} is answering, not ${expectRelease}`] : wrongReleases(parsed, backends)', 'const wrong = expectRelease && parsed.release !== expectRelease ? [`release ${parsed.release} is answering, not ${expectRelease}`] : []', SMOKE],
@@ -106,8 +94,7 @@ const MUTANTS = [
   ['after a rollback the release put back is not expected', S, 'const expected = restored ? restored.gateway : expectRelease', 'const expected = expectRelease', SMOKE],
   ['only the word "healthy" passes for 200', S, "if (res.status === 200 && typeof parsed?.status === 'string') {", "if (res.status === 200 && parsed?.status === 'healthy') {", SMOKE],
   ['what /healthz notes is not printed', S, "  for (const note of h.body.notes ?? []) log(`smoke: /healthz notes: ${note}`)\n", '', SMOKE],
-  ['an older control is asked for a key it cannot know', S, "const knows = !k.own || typeof health.backends?.control?.release === 'string'", 'const knows = true', SMOKE],
-  ['a signal this release was configured with may be missing', S, 'mayBeOff: { logs: afterRollback || !taken.logs, traces: afterRollback || !taken.traces },', 'mayBeOff: { logs: true, traces: true },', SMOKE],
+  ['a signal this release was configured with may be missing', S, 'mayBeOff: { logs: afterRollback || !taken.logs, traces: afterRollback || !taken.traces } })', 'mayBeOff: { logs: true, traces: true } })', SMOKE],
   ['a smoke test after a rollback is written down as one of the release', S, "    if (!args['no-app'] && !back) writeSmokeRecord(", "    if (!args['no-app']) writeSmokeRecord(", SMOKE],
   // ── the API client ──
   ["cf: a body is sent as JSON where it is text", 'lib/cf.mjs', '      init.body = text ? body : JSON.stringify(body)', '      init.body = JSON.stringify(body)', API],

@@ -6827,7 +6827,7 @@ protecting (then the image by digest); a runner of known speed exists (the budge
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
 
-## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; and every deploy checks what it deployed with a key it makes for itself
+## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
 
 **Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
 versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
@@ -6851,42 +6851,44 @@ history separately. (b) The artifact of the last successful workflow run: 90 day
 not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
 rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
 
-**Decision, the key a deploy checks itself with.** The smoke test makes a key for the tenant `smoke`, which belongs to the
-deploy: its secret, 40 random letters and digits (238 bits), never leaves the process's memory. It writes only the SHA-256 of
-that to KV, as an ordinary key record
-with the scopes `write`, `read`, `monitors:read` and `monitors:write`, that ends by itself after 15 minutes, and deletes it
-when the checks are done. The write path, the query service and the ruler take their keys from KV, so they take this one.
-control's object is the authority on its own keys and has never heard of it: it **adopts** a key whose record says that a
-deploy made it, only in the tenant `smoke`, only until the record's end and never for more than an hour, with those four
-scopes whatever the record says, and with an entry in the tenant's audit log. Those scopes open one route of control:
-`whoami`. If `SMOKE_KEY` is set, that key is used instead and none is made. Where no key can be had, the deploy says in its
-summary, as a warning, that nobody checked whether data flows.
+**Decision, what a deploy checks.** With a key in `SMOKE_KEY` the smoke test asks what a sender, a person, an agent and a rule
+would (`deploy/lib/checks.mjs`): samples, log lines and a trace are written and must come back, exactly; 4.5 MB of log lines, more
+than an ingest shard keeps to itself, must come back from a file in R2, because a viz that acknowledges and never stores passes
+every other check; `whoami` and one tool of `/mcp` must answer; and the tenant's rules must be evaluated. With a key that may
+write rules the check keeps a recording rule of its own while it runs, and its result must come back; with one that may only read them
+it asks when the tenant's watchdog was last evaluated. Everything written carries the run's id and leaves with the tenant's
+retention. Without a key the deploy passes on the rest, and its summary, the run's annotations and `smoke.json` carry a warning
+that names what was not checked and how to set the key.
 
-With the key it asks what a sender, a person, an agent and a rule would (`deploy/lib/checks.mjs`): samples, log lines and a
-trace are written and must come back, exactly; 4.5 MB of log lines, more than an ingest shard keeps to itself, must come back
-from a file in R2, because a viz that acknowledges and never stores passes every other check; `whoami` and one tool of `/mcp`
-must answer; and a recording rule of its own must be evaluated and its result stored. Everything written carries the run's id
-and leaves with the tenant's retention. The rule is deleted at the end; one that a killed check left is deleted by the next.
-After the first check the ruler keeps its watchdog for the tenant, evaluated once a minute for good (modelled: US$0.1 to 0.3 a
-month; the bill of a tenant with one rule would settle it).
+**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that stored
+nothing would have been called healthy, and one line of a log said so.
 
-**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that
-stored nothing would have been called healthy. A step that waits for the owner stays undone. Whoever can write that KV
-namespace can already make a data key for any tenant, and can deploy any code, so the design adds no power to anyone: what is
-new is that such a key can ask control who it is, in a tenant that holds nothing but the deploy's own test data. The same
-command works at any time from a laptop with the deploy's credentials, also after a rollback, without anybody keeping a key.
+**Alternatives.** (a) A deploy without a key fails: then nobody can release until the owner has set it, also a repair. (b) The
+one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just released, each taking up
+to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for one secret. (c) A key the
+deploy makes for itself with the credentials it has, for a tenant of its own: no chore and nothing long-lived outside Cloudflare,
+but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
+itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
 
-**Alternatives.** (a) Only `SMOKE_KEY`, and a warning without it: a long-lived key outside Cloudflare, and a chore. It stays
-as a choice. (b) The one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just
-released, each taking up to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for
-one secret. (c) A hash in the variables of the gateway version being released: the same route, and nothing to check a
-rollback with. (d) An admin key of `smoke` kept in KV or in a Worker secret: long-lived, and readable by whoever reads that.
-(e) viz checks itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path
-from outside works, and it is what is being tested. (f) The KV record without control's part: the tools for agents, which ask
-control who the caller is, could not be checked, and the ruler, which asks control for the key it reads with, would not
-evaluate a rule of a tenant control does not know.
+**Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
+binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
+anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
+workflow's input, or `VIZ_ACK_MIGRATIONS` in a shell.
 
-**Would change if.** Keys stop being read from KV on the data path (then the deploy needs another way in, probably (b) or a
-service binding from a Worker of its own); people sign in, and a deploy can be a principal of its own; the token loses the
-right to write KV; a customer wants the tenant id `smoke`; or the last good release has to be known to something that does not
-hold the deploy's token.
+**Why.** A Worker without its queue or its cron answers every request and stores nothing. Nobody removes one by accident and
+notices it in a log.
+
+**Alternatives.** (a) Only a warning: a deploy from the workflow has no reader. (b) A list of allowed losses in `workers.json`: it
+would have to be emptied again after each release, or the next loss of the same name passes. (c) Compare with the last release's
+config in Git: it says what was meant, not what serves.
+
+**Decision, whether the start page draws.** The build is opened in Chrome where it is made, and its description says what the page
+drew. A build whose page draws nothing is not handed over. The machine that holds the Cloudflare token never opens it. Where there
+is no Chrome the build passes, with a warning in the log and again in the smoke test's.
+
+**Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
+root element in the document: it is there also when the script throws.
+
+**Would change if.** The key of (c) above passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
+deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
+release has to be known to something that does not hold the deploy's token.

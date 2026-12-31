@@ -8,11 +8,9 @@
 //    --expect-release, until the gateway and every Worker behind it serve the release just promoted: right after a promotion
 //    some locations still run the previous version for a while. What /healthz notes without calling it unhealthy is printed.
 // 2. With a key: does what is written come back, is it stored, and do the parts answer that a person, an agent and a rule
-//    need (lib/checks.mjs: metrics, logs, traces, storage, control, agents, rules)? The key is SMOKE_KEY where that is set
-//    (scopes write and read, and monitors:read for the last check). Otherwise this run makes one for the tenant `smoke`, which
-//    belongs to the deploy, with the Cloudflare credentials of the deploy: it stays in this process, and is gone when the
-//    checks are done (lib/smoke-key.mjs, design/DECISIONS.md D120). Where there is neither, the smoke test passes on the rest
-//    and warns that nobody checked whether data flows.
+//    need (lib/checks.mjs: metrics, logs, traces, storage, control, agents, rules)? The key is SMOKE_KEY (scopes write and
+//    read; monitors:read for the last check, and with monitors:write it evaluates a rule of its own). Without it the smoke
+//    test passes on the rest and warns what nobody checked and how to give it a key (design/DECISIONS.md D120).
 // 3. Production (D75): the public URL is the manifest's domain (viz.bitcru.sh), whose OAuth metadata
 //    names it as issuer; each alias of the manifest (vis.bitcru.sh) answers a data-path request
 //    itself (no redirect, x-viz-route ingest, Deprecation and Link headers) and answers
@@ -39,21 +37,18 @@
 //    /mcp answered 401 with a challenge that names the protected-resource metadata and the scopes. Not with --no-docs.
 // Steps 2 to 5 all run whatever the others found, and every result is reported (m-8).
 // --after-rollback: what answers is a release this checkout did not build, so steps 3 to 5, which compare with the manifest or
-// ask for what an older release may not have, are left out; step 1 expects the releases that rollback.json says were put back;
-// and step 2 leaves out what that release cannot do yet.
+// ask for what an older release may not have, are left out; and step 1 expects the releases that rollback.json says were put back.
 // Exit 0 when everything ran and passed; non-zero otherwise. A key is never printed.
 // The result is also written to deploy/generated/<target>/smoke.json (no key, no body), not after a rollback.
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DEPLOY_TENANT } from '../contracts/deploy-key.mjs'
 import { underApiRoot, underSiteRoot } from './lib/app.mjs'
 import { workersSubdomain } from './lib/cf.mjs'
-import { checkData } from './lib/checks.mjs'
-import { DEPLOY_DIR, GENERATED_DIR, checkStage, log, parseArgs, readJson, readJsonc, targetName } from './lib/common.mjs'
+import { WITHIN_MS, checkData } from './lib/checks.mjs'
+import { GENERATED_DIR, checkStage, log, parseArgs, readJson, readJsonc, targetName } from './lib/common.mjs'
 import { drawnWords } from './lib/drawn.mjs'
-import { makeSmokeKey } from './lib/smoke-key.mjs'
 import { loadManifest } from './release.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -415,39 +410,18 @@ function signalsTaken(stage) {
   }
 }
 
-/** The key for step 2: SMOKE_KEY, or one made for this run. `{ key, own, end }`, or `{ why }` when there is none to be had. */
-export async function keyForChecks({ stage, url, make = makeSmokeKey, env = process.env }) {
-  if (env.SMOKE_KEY) return { key: env.SMOKE_KEY, own: false, end: async () => null }
-  if (url) return { why: 'SMOKE_KEY is not set, and with --url no key is made' }
-  if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) return { why: 'SMOKE_KEY is not set, and without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID no key can be made' }
-  try {
-    return { own: true, ...(await make(readJson(join(DEPLOY_DIR, 'workers.json')), stage)) }
-  } catch (e) {
-    return { why: `no key could be made for the check: ${e.message}` }
-  }
-}
+/** What nobody checked where there is no key, and how to have it checked: for the log, the annotation and the summary. */
+export const NOT_CHECKED = `nothing was written or read, so nobody knows whether this viz stores and answers: ${Object.keys(WITHIN_MS).join(', ')} were not checked`
+export const SET_THE_KEY = 'To have it checked, give the smoke test a key with the scopes write, read and monitors:read: as the secret SMOKE_KEY of the GitHub environment "production", or in the variable SMOKE_KEY of the shell (deploy/README.md, "The key of the smoke test")'
 
-/** Step 2 (lib/checks.mjs). Returns `checkData`'s answer with `key`: 'given' or 'made'; or `{ why }` when nothing was checked. */
-async function dataStep({ base, stage, url, health, afterRollback, keyFor, check }) {
-  const k = await keyFor({ stage, url })
-  if (!k.key) return { why: k.why }
+/** Step 2 (lib/checks.mjs) with the key in SMOKE_KEY. Returns `checkData`'s answer; or `{ why }` when nothing was checked. */
+async function dataStep({ base, stage, afterRollback, key, check }) {
+  if (!key) return { why: 'SMOKE_KEY is not set' }
   const taken = signalsTaken(stage)
-  // control takes on a key that a deploy made since it says its release at /healthz (D120). Before that, only the data path does.
-  const knows = !k.own || typeof health.backends?.control?.release === 'string'
-  try {
-    const r = await check({
-      base, key: k.key, own: k.own, tenant: k.own ? DEPLOY_TENANT : null,
-      mayBeOff: { logs: afterRollback || !taken.logs, traces: afterRollback || !taken.traces },
-      ...(knows ? {} : { only: ['metrics', 'logs', 'traces', 'storage'], why: 'the control that serves is from before it took on the key a deploy makes' }),
-    })
-    return { ...r, key: k.own ? 'made' : 'given' }
-  } finally {
-    const left = await k.end()
-    if (left) log(`smoke: the key this run made: ${left}`)
-  }
+  return check({ base, key, mayBeOff: { logs: afterRollback || !taken.logs, traces: afterRollback || !taken.traces } })
 }
 
-export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelease, afterRollback = false, hosts: checkTheHosts = !afterRollback, appTimeoutMs = 60_000, checkWebApp = !afterRollback, checkTheDocs = !afterRollback, keyFor = keyForChecks, check = checkData, fetchImpl = fetch }) {
+export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelease, afterRollback = false, hosts: checkTheHosts = !afterRollback, appTimeoutMs = 60_000, checkWebApp = !afterRollback, checkTheDocs = !afterRollback, key = process.env.SMOKE_KEY, check = checkData, fetchImpl = fetch }) {
   const base = url ?? (await publicUrl(stage))
   const restored = afterRollback ? restoredReleases(readJson(join(GENERATED_DIR, targetName(stage), 'rollback.json')), loadManifest(stage)) : null
   const expected = restored ? restored.gateway : expectRelease
@@ -460,7 +434,7 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
   log(`smoke: /healthz ${h.body.status} after ${h.attempts} attempt(s) (release ${h.body.release}; ${Object.entries(h.body.backends).map(([k, v]) => `${k} ${v.status} ${v.ms} ms`).join(', ')})`)
   for (const note of h.body.notes ?? []) log(`smoke: /healthz notes: ${note}`)
   // Step 2 runs beside the others: it waits for a flush and a rule, and they wait for nothing it does.
-  const checking = dataStep({ base, stage, url, health: h.body, afterRollback, keyFor, check }).catch((e) => ({ ok: false, checks: [{ name: 'data', ok: false, said: `the check itself broke: ${e.message}`, ms: 0 }] }))
+  const checking = dataStep({ base, stage, afterRollback, key, check }).catch((e) => ({ ok: false, checks: [{ name: 'data', ok: false, said: `the check itself broke: ${e.message}`, ms: 0 }] }))
   // The web app (D74), where this release serves one.
   const { app, why } = checkWebApp ? manifestApp(loadManifest(stage)) : { app: null, why: afterRollback ? 'what serves is not the release of this manifest' : 'not asked (--no-app)' }
   // The hostnames (D75), production only. A failure here does not stop the checks after it: each is reported (m-8).
@@ -512,10 +486,10 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
   const step2 = await checking
   const data = step2.checks ? step2 : 'skipped'
   if (data === 'skipped') {
-    log(`smoke: WARNING: nobody checked whether this viz stores and answers anything: ${step2.why}`)
-    if (process.env.GITHUB_ACTIONS) log(`::warning title=Data not checked::Nobody checked whether this viz stores and answers anything: ${step2.why.replace(/\s+/g, ' ')}`)
+    log(`smoke: WARNING: ${step2.why}: ${NOT_CHECKED}. ${SET_THE_KEY}`)
+    if (process.env.GITHUB_ACTIONS) log(`::warning title=Data not checked::${step2.why}: ${NOT_CHECKED}. ${SET_THE_KEY}`)
   } else {
-    log(`smoke: the data${data.key === 'made' ? `, with a key made for this run (tenant ${DEPLOY_TENANT})` : data.key === 'given' ? ', with the key in SMOKE_KEY' : ''}:`)
+    log('smoke: the data, with the key in SMOKE_KEY:')
     for (const c of data.checks) log(`  ${c.name.padEnd(8)} ${c.ok === true ? 'ok         ' : c.ok === false ? 'FAILED     ' : 'not checked'} ${c.said}`)
   }
   const dataOk = data === 'skipped' || data.ok
@@ -529,7 +503,7 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
 
 /** Which checks of the data were made, in words for a deploy's summary. */
 export function dataWords(result) {
-  if (!result.data || result.data === 'skipped') return `WARNING: NOBODY CHECKED WHETHER DATA FLOWS (${String(result.dataWhy ?? 'the smoke test ended before that').split('\n')[0]})`
+  if (!result.data || result.data === 'skipped') return result.dataWhy ? `WARNING, DATA NOT CHECKED: ${result.dataWhy}: ${NOT_CHECKED}. ${SET_THE_KEY}` : 'WARNING, DATA NOT CHECKED: the smoke test ended before that'
   const names = (ok) => (result.data.checks ?? []).filter((c) => c.ok === ok).map((c) => c.name).join(', ')
   return [[true, 'data checked: '], [false, 'FAILED: '], [null, 'not checked: ']].flatMap(([ok, word]) => (names(ok) ? [word + names(ok)] : [])).join('; ')
 }
@@ -539,7 +513,7 @@ export function writeSmokeRecord(stage, result, { release = null, base = null, a
   const dir = join(GENERATED_DIR, targetName(stage))
   mkdirSync(dir, { recursive: true })
   const web = result.web && result.web !== 'skipped' ? { ok: result.web.ok, checked: result.web.checked, problems: result.web.problems.slice(0, 20), draws: result.web.draws ?? null } : 'skipped'
-  const data = result.data && result.data !== 'skipped' ? { ok: result.data.ok, samples: result.data.samples ?? null, key: result.data.key ?? null, checks: (result.data.checks ?? []).map(({ name, ok, said, ms }) => ({ name, ok, said, ms })) } : (result.data ?? null)
+  const data = result.data && result.data !== 'skipped' ? { ok: result.data.ok, samples: result.data.samples ?? null, checks: (result.data.checks ?? []).map(({ name, ok, said, ms }) => ({ name, ok, said, ms })) } : (result.data ?? null)
   const hosts = result.hosts && result.hosts !== 'skipped' ? { ok: result.hosts.ok, problems: result.hosts.problems.slice(0, 20) } : 'skipped'
   const docs = result.docs && result.docs !== 'skipped' ? { ok: result.docs.ok, checked: result.docs.checked, problems: result.docs.problems.slice(0, 20) } : 'skipped'
   const record = { v: 1, at, target: targetName(stage), release: result.health?.body?.release ?? release, expected: release, base, ok: result.ok === true, healthy: result.health?.ok === true, hosts, web, docs, data, ...(result.dataWhy ? { dataWhy: result.dataWhy } : {}), says: dataWords(result) }

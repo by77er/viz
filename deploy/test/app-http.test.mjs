@@ -195,13 +195,13 @@ test('smoke: a failed app check does not hide the data check; both are run and r
     process.env.SMOKE_KEY = DUMMY
     const calls = []
     const CHECKS = [{ name: 'metrics', ok: true, said: '9 samples written, and returned by PromQL 0.9 s later', ms: 950 }, { name: 'rules', ok: null, said: 'the key lacks the scope monitors:read', ms: 0 }]
-    const passes = async ({ base, key, own }) => (calls.push([base, key === DUMMY, own]), { ok: true, samples: 9, checks: CHECKS })
-    const fails = async ({ base, key, own }) => (calls.push([base, key === DUMMY, own]), { ok: false, samples: 9, checks: [{ name: 'metrics', ok: false, said: '9 samples were accepted (204), and 60.0 s later PromQL answered 503 unavailable', ms: 60_000 }] })
+    const passes = async ({ base, key }) => (calls.push([base, key === DUMMY]), { ok: true, samples: 9, checks: CHECKS })
+    const fails = async ({ base, key }) => (calls.push([base, key === DUMMY]), { ok: false, samples: 9, checks: [{ name: 'metrics', ok: false, said: '9 samples were accepted (204), and 60.0 s later PromQL answered 503 unavailable', ms: 60_000 }] })
     // The page is broken, the data path works: the operator learns both.
     await against(brokenPage, async (s) => {
       const out = await run(s, passes)
       assert.deepEqual([out.r.ok, out.r.web.ok, out.r.data.ok], [false, false, true])
-      assert.deepEqual(calls, [[s.url, true, false]], 'the data check ran although the app check failed')
+      assert.deepEqual(calls, [[s.url, true]], 'the data check ran although the app check failed')
       assert.match(out.log, /smoke: FAILED at the web app .*\n {2}- GET \/: Content-Security-Policy is null/)
       assert.match(out.log, /smoke: the data, with the key in SMOKE_KEY:\n {2}metrics {2}ok {10}9 samples written, and returned by PromQL 0\.9 s later\n {2}rules {4}not checked the key lacks the scope monitors:read/)
       assert.match(out.log, /smoke: the web app FAILED; the data path PASSED \(writes and reads work\)\./)
@@ -234,7 +234,7 @@ test('smoke: a failed app check does not hide the data check; both are run and r
       assert.deepEqual([out.r.web.draws, writeSmokeRecord(STAGE, drawn.r).record.web.draws.said], [null, 'Sign in'])
       // What it found is kept for the record of a stage (no key, no body).
       const { file, record } = writeSmokeRecord(STAGE, out.r, { release: 'http-1', base: s.url, at: '2026-11-28T09:05:00.000Z' })
-      assert.deepEqual([record.ok, record.release, record.web.ok, record.web.checked, record.data, record.target], [true, 'http-1', true, out.r.web.checked, { ok: true, samples: 9, key: 'given', checks: CHECKS }, `stage-${STAGE}`])
+      assert.deepEqual([record.ok, record.release, record.web.ok, record.web.checked, record.data, record.target], [true, 'http-1', true, out.r.web.checked, { ok: true, samples: 9, checks: CHECKS }, `stage-${STAGE}`])
       assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), record)
       assert.equal(record.says, 'data checked: metrics; not checked: rules')
       assert.doesNotMatch(readFileSync(file, 'utf8'), new RegExp(DUMMY))
@@ -244,10 +244,10 @@ test('smoke: a failed app check does not hide the data check; both are run and r
     await against(brokenPage, async (s) => {
       const out = await run(s)
       assert.deepEqual([out.r.ok, out.r.data], [false, 'skipped'])
-      assert.match(out.log, /smoke: WARNING: nobody checked whether this viz stores and answers anything: SMOKE_KEY is not set, and with --url no key is made/)
+      assert.match(out.log, /smoke: WARNING: SMOKE_KEY is not set: nothing was written or read/)
       assert.match(out.log, /the web app FAILED; the data path was not checked \(see above\)/)
       const { record } = writeSmokeRecord(STAGE, out.r, { release: 'http-1' })
-      assert.deepEqual([record.ok, record.data, record.dataWhy], [false, 'skipped', 'SMOKE_KEY is not set, and with --url no key is made'])
+      assert.deepEqual([record.ok, record.data, record.dataWhy], [false, 'skipped', 'SMOKE_KEY is not set'])
     })
   } finally {
     if (savedKey === undefined) delete process.env.SMOKE_KEY

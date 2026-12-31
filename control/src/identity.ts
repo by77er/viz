@@ -1,4 +1,3 @@
-import { DEPLOY_TENANT, deployKeyOf } from '../../contracts/deploy-key.mjs'
 import { TENANT_ID } from '../../contracts/ledger'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
@@ -57,13 +56,7 @@ export async function identify(req: Request, env: IdentityEnv): Promise<Identity
   if (!principal) throw new Problem(403, 'no-scopes', 'The API key has no scope this API knows.', 'Create a key with at least one of: ' + SCOPES.join(', ') + '.')
   if (!TENANT_ID.test(principal.tenant)) throw unauthenticated('The API key is not usable.')
   const tenant = env.TENANT.get(env.TENANT.idFromName(principal.tenant))
-  let live = await tenant.resolveKey(principal.tenant, principal.keyId)
-  if (live === null && principal.tenant === DEPLOY_TENANT) {
-    // Perhaps the key of a deploy that is checking itself (contracts/deploy-key.mjs, D120): KV says so, the object decides.
-    // The caller has shown above that it holds the secret, and no other tenant's keys are ever looked at this way.
-    const mark = deployKeyOf(await env.CONFIG.get(`key:${principal.keyId}`), Date.now())
-    if (mark) live = await tenant.adoptDeployKey(principal.tenant, principal.keyId, mark)
-  }
+  const live = await tenant.resolveKey(principal.tenant, principal.keyId)
   if (!live) throw unauthenticated('The API key is missing, malformed, unknown, disabled or expired.')
   // The tenant's object is held by a newer release (contracts/COMPATIBILITY.md §2.4): not a "no", a "later".
   if ('status' in live) throw schemaProblem(live)

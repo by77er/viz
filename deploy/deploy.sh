@@ -11,9 +11,9 @@
 #   VIZ_RELEASE_SHA        the release id (CI: the git SHA; default GITHUB_SHA)
 #   VIZ_ACK_MIGRATIONS     what the release may do, by name: Durable Object migrations it applies, "viz-ingest@v2", and what it
 #                          takes away from a Worker that serves, "viz-ingest/OLD_QUEUE" (deploy/README.md)
-#   SMOKE_KEY              optional: an API key with the scopes write, read and monitors:read, for the smoke
-#                          test's data check. Without it the smoke test makes a key of its own, which lives
-#                          as long as the check does (design/DECISIONS.md D120)
+#   SMOKE_KEY              an API key with the scopes write, read and monitors:read, for the smoke test. Without it
+#                          nobody checks whether data flows, and the summary warns of it (deploy/README.md, "The key
+#                          of the smoke test")
 #   VIZ_WASM_PREBUILT=1    use the .wasm modules already in place (CI: built and tested by the checks)
 #   VIZ_SKIP_NPM_CI=1      use node_modules as they are (a shared checkout where others are working; or
 #                          the workflow, after --install-only). An app build made HERE then links app/'s

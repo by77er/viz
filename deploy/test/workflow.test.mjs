@@ -150,11 +150,11 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)
   assert.match(deployJob, /deploy\/generated\/production\/app\.json/)
   assert.match(deployJob, /fetch-depth: 0/)
-  // A manual rollback may restore any older release: its smoke test expects that one, and has the credentials to make itself a key (D120).
+  // A manual rollback may restore any older release: its smoke test expects that one and gets the one key it needs.
   const rollbackJob = jobsOf(yml).find((j) => j.name === 'rollback').text
   assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --after-rollback'])
   const [, smokeEnv] = /- name: Smoke test\n {8}env:\n((?: {10}.*\n)+)/.exec(rollbackJob)
-  assert.deepEqual([...smokeEnv.matchAll(/^ {10}(\w+):/gm)].map((m) => m[1]), ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'SMOKE_KEY', 'SHA'])
+  assert.deepEqual([...smokeEnv.matchAll(/^ {10}(\w+):/gm)].map((m) => m[1]), ['SMOKE_KEY', 'SHA'])
   // The job never builds in app/ itself, never hands deploy.sh a bare dist/, and production never goes without the app.
   assert.doesNotMatch(yml, /working-directory: app|cd app|--dist|VIZ_WITHOUT_APP/)
 })

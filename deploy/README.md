@@ -39,7 +39,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs`, of the rate-limit ids in `resources.mjs`, of phase 2's retry of a version or a Worker Cloudflare does not find yet, and of what a deploy goes back to (`lib/good.mjs`, `deploy.sh`) (run on a copy; a mutant may name the test files that hold it) |
 | `scripts/mutants-ci.mjs` | Mutation check of the browser jobs' choice and running, "CI passed", `e2e.sh`, and the rules the workflow files keep (run on a copy) |
 | `scripts/mutants-bootstrap.mjs` | Mutation check of `bootstrap.mjs`, `lib/owner.mjs` and `lib/keyfile.mjs`: the hand-over of the keys, the wait, a run stopped by a signal (run on a copy) |
-| `lib/checks.mjs`, `lib/smoke-key.mjs`, `test/checks.test.mjs`, `test/fake-viz.mjs`, `scripts/mutants-smoke.mjs` | What the smoke test asks with a key, the key it makes for that ("What the smoke test checks"), their tests against a small viz that is broken in one way after another, and the mutation check |
+| `lib/checks.mjs`, `test/checks.test.mjs`, `test/fake-viz.mjs`, `scripts/mutants-smoke.mjs` | What the smoke test asks with a key ("What the smoke test checks"), its tests against a small viz that is broken in one way after another, and the mutation check |
 | `scripts/mutants-secrets.mjs` | Mutation check of the generated secrets (`lib/secrets.mjs`, its use in `release.mjs`, stdin in `lib/wrangler.mjs`, the API timeout in `lib/cf.mjs`, D70's gate on the key; run on a copy) |
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
 | `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"), run on the release before the signals switch; the switch release over it refused by the floors, and after a release at the floors, allowed ("The signals switch (D91)"); the fixture holds the vars fb77292's own configure.mjs generates for production |
@@ -184,6 +184,8 @@ nothing, or a cron that never fires, leaves it `healthy`. That is what the smoke
 
 ## What the smoke test checks
 
+What this table says of data, control, agents and rules is asked only where the smoke test has a key ("The key of the smoke test").
+
 `smoke.mjs` runs after every deploy and after every rollback, over the public address, and by hand at any time: `node
 deploy/smoke.mjs`, with `--stage <name>` for a stage. First it waits until `/healthz` answers 200 and the gateway and every
 Worker behind it serve the release just promoted. Then everything below runs side by side, each for a minute or a minute and a
@@ -195,24 +197,34 @@ half at most, and every result is reported; one failure fails the deploy.
 | `logs` | three records sent by OTLP come back from LogQL, line for line |
 | `traces` | a trace of three spans sent by OTLP comes back whole by its id, and TraceQL finds it and only it |
 | `storage` | 4,500 log lines (4.5 MB, about a tenth of that on the wire) are flushed to R2, listed by the ledger and read back from the file, all of them (`X-Viz-Files-Read`). An ingest shard answers reads of what it holds itself, so without this a viz that never stores anything passes |
-| `control` | `whoami` knows the key, its tenant and its scopes |
+| `control` | `whoami` knows the key and its scopes |
 | `agents` | the tool `query` of `/mcp` computes what it is asked |
-| `rules` | a recording rule made for this run is evaluated within a minute and a half, and its result comes back as a sample; the answer names the age of the tenant's last evaluation. The rule is deleted again |
+| `rules` | the tenant's rules are evaluated within a minute and a half of the question. With a key that may write rules: a recording rule made for this run is evaluated, and its result comes back as a sample |
 | the web app, the hosts, the docs | they are served as "The web app (D74)", "Hostnames (D75)" and "The public docs (D98)" say; these three need no key |
 
-**The key.** The smoke test makes one for the tenant `smoke`, which belongs to the deploy, with the deploy's own Cloudflare
-credentials (`lib/smoke-key.mjs`, `contracts/deploy-key.mjs`, D120). Its secret stays in the memory of the process; Cloudflare's
-KV holds the hash, for 15 minutes at the longest, and the record is deleted when the checks are done. There is nothing to set up,
-nothing to keep, and nothing to clean up after a run that was killed. `SMOKE_KEY`, where it is set, is used instead (scopes
-`write`, `read` and `monitors:read`): the checks then run in that key's tenant, and `rules` asks for the last evaluation of that
-tenant's own rules, since a key somebody else keeps has no business writing any. Where there is neither, the smoke test passes
-on the rest and says so where it is seen: as a warning in its log, in the deploy's summary, on GitHub as an annotation of the
-run, and in `smoke.json`.
+### The key of the smoke test
+
+`SMOKE_KEY` is an API key of any tenant, with the scopes `write`, `read` and `monitors:read`: `bootstrap.mjs --smoke-key-file` makes
+one ("One-time setup"). A tenant of its own is best, since every deploy leaves some megabytes in it until its retention removes
+them. For production it is the secret `SMOKE_KEY` of the GitHub environment `production`:
+
+```
+gh secret set SMOKE_KEY --env production --repo <owner>/<repository> < ./smoke.key
+```
+
+For a deploy from a shell it is the variable `SMOKE_KEY`: `SMOKE_KEY="$(cat ./smoke.key)" deploy/deploy.sh …`. The
+file is read by the shell, so the key is in no command line that a process listing shows. The key is never printed, nor is its tenant.
+
+- **Without it nothing of the table above is checked** but the web app, the hosts and the docs: a release that stores nothing
+  passes. The smoke test then passes on the rest and says so: as a warning in its log, in the deploy's summary, on GitHub as an
+  annotation of the run, and in `smoke.json`. The warning names the checks that were not made and how to set the key.
+- `rules` asks when the tenant's watchdog was last evaluated. A tenant in which no rule was ever saved has none, and the check is
+  then "not checked". With the scope `monitors:write` besides, the check saves a recording rule of its own (`viz-deploy-…`), waits
+  for its result and deletes it, which works in any tenant. Give that scope only to a key of a tenant kept for this.
 
 **After a rollback** (`--after-rollback`, which `deploy.sh` and the workflow use) it expects the releases that `rollback.json`
 says were put back, and leaves out what compares with this checkout's manifest or asks for what an older release may not have:
-the hosts, the web app and the docs, and where control is from before D120 the checks that ask it. The data path is checked
-after every rollback.
+the hosts, the web app and the docs. With a key, the data path is checked after every rollback.
 
 ## Hostnames (D75)
 
@@ -753,7 +765,7 @@ the token is therefore not `buildEnv`, but where it runs:
 | The workflow, job `app-build` | the app's and the design system's `npm ci` (with install scripts, as `npm ci` runs them by default; whether the app would build without them was not tried, and here it does not matter) and `npm run build` | **no secret**: the job names none, has no `environment` (the Cloudflare secrets are the `production` environment's, "One-time setup"), and its checkout leaves no token on disk (`persist-credentials: false`). The workflow's own token for that job is read-only on contents. It can produce any build: see "what is trusted" below |
 | The workflow, job `deploy`, the step `deploy.sh --install-only` | `npm ci --ignore-scripts` in `deploy/` and the deployed components: no package's script runs; files are unpacked | no secret in the step's environment, and none in the job's (`env` is set per step). But the unpacked files stay: **a locked dependency could carry a file that a later, token-holding step loads** (`wrangler` and what it imports run with the token, by design; so do esbuild and workerd, which wrangler starts) |
 | The workflow, job `deploy`, the steps `Acknowledgements` and `deploy/deploy.sh` | viz's own scripts and `wrangler` | the token and the account id; `SMOKE_KEY` in the second. These steps run no `npm` and no code of `app/` or `design-system/`: the build arrives as an artifact, outside the checkout, and is read, hashed and copied |
-| The workflow, job `rollback` | `npm ci --ignore-scripts` in `deploy/` (no secret); then `release.mjs rollback` and `smoke.mjs` (the token, with which the second makes itself a key; no package's code runs in it) | as for `deploy` |
+| The workflow, job `rollback` | `npm ci --ignore-scripts` in `deploy/` (no secret); then `release.mjs rollback` and `smoke.mjs` (`SMOKE_KEY` only) | as for `deploy` |
 | `deploy.sh` on a person's machine (a stage, or production by hand) | the installs and `app.mjs handover`, each started with every credential removed from its environment by name (`CLOUDFLARE_*`, `CF_API*`, `WRANGLER_*`, `SMOKE_KEY`, and any name with TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY) | **weaker**: the same user, the same machine, and `deploy.sh` and the shell above it hold the token in their environment. The scrub keeps a credential out of the build's own environment and logs; it does not stop code that goes looking. That is the trust a local deploy places in the locked dependencies; production should come from the workflow |
 
 What is trusted, plainly:
@@ -1519,7 +1531,7 @@ that happens, dispatch it again.
    creates `viz-lake`, `viz-config` and the four queues, deploys the seven Workers and attaches
    the custom domains of `workers.json` (`viz.bitcru.sh`, and `vis.bitcru.sh` while D75's transition lasts). It also generates viz-control's `OAUTH_CLIENT_KEY` right after viz-control's
    first `wrangler deploy` ("Worker secrets the deploy generates"); nothing to set by hand.
-   The smoke test needs no key from you ("What the smoke test checks").
+   Without `SMOKE_KEY` the smoke test does not check whether data flows, and says so (step 4).
 3. **First tenant**, from a machine with the two Cloudflare variables set and `npm ci` done
    in `deploy/`:
    ```
@@ -1535,12 +1547,12 @@ that happens, dispatch it again.
    it. Prefer `--key-file ./owner.key`: the file (new, mode 0600, never a link) holds the first key
    and then the owner key, and nothing is printed. What could not be done is said in the log
    (`lib/owner.mjs`). To also make a data key: add `--smoke-key-file ./smoke.key` (a key named
-   `smoke` with the `write` and `read` scopes, written to a new 0600 file, never printed); other
+   `smoke` with the scopes `write`, `read` and `monitors:read`, written to a new 0600 file, never printed); other
    keys are made in Settings or with `POST /api/v1/control/keys`. If the run is interrupted, do
    not rerun it blind: a rerun answers 409 for a tenant that has keys; the keys are in the key
    file or the terminal of the interrupted run ("Known risks").
-4. **`SMOKE_KEY` is not needed.** To have the deploys check a tenant of yours instead of their own, store a key of it (scopes
-   `write`, `read` and `monitors:read`) as the secret `SMOKE_KEY` of the environment `production`.
+4. **`SMOKE_KEY`**: store the key of `--smoke-key-file` as the secret `SMOKE_KEY` of the environment `production` and delete the
+   file ("The key of the smoke test"). Until then every deploy ends with a warning that nobody checked whether data flows.
 
 ### Bootstrap, and why it holds no long-lived secret
 

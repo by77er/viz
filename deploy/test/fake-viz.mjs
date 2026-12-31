@@ -163,7 +163,7 @@ export async function fakeViz({ keys, faults = {}, arrivesMs = 5, flushMs = 20, 
     }
     if (what === 'GET /api/v1/control/whoami') {
       if (faults.control500) return send(res, 500, { type: 'x', title: 'control broken' })
-      return send(res, 200, { tenant: faults.otherTenant ? 'somebody-else' : who.tenant, kind: 'key', scopes: who.scopes })
+      return send(res, 200, { tenant: who.tenant, kind: 'key', scopes: who.scopes })
     }
     if (what === 'POST /mcp') {
       if (faults.mcp404) return send(res, 404, { error: 'not found' })

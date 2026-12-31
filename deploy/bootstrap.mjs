@@ -34,7 +34,7 @@
 //    dashboards:read, monitors:read and monitors:ack (D83; lib/owner.mjs), and hands it over the
 //    moment it exists (--key-file is replaced, or it is printed), before removing the first key.
 // 7. With --smoke-key-file it also creates a key named "smoke" with the scopes write, read and
-//    monitors:read (for SMOKE_KEY, where a deploy is not to make its own: deploy/smoke.mjs) and
+//    monitors:read (for SMOKE_KEY: deploy/smoke.mjs) and
 //    writes it there; it is printed only if that write fails.
 // Every request has a timeout. Each key is printed to stdout or written to its file, never to the log.
 import { randomBytes, createHash } from 'node:crypto'

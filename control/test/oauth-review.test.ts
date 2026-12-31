@@ -99,14 +99,13 @@ describe('M-1: the agent surface asks control through OAuthIntrospection only', 
     expect(await env.MCP_OAUTH.introspectAccessToken(c.refresh, RESOURCE)).toEqual({ v: 1, status: 'inactive', reason: 'unknown' })
   })
 
-  it('it offers nothing else: invoke, provision, adoptDeployKey, serviceKey, notificationTarget, resolveKey, recordUsage are not there', async () => {
+  it('it offers nothing else: invoke, provision, serviceKey, notificationTarget, resolveKey, recordUsage are not there', async () => {
     const { tenant } = await newTenant('ep2')
     const ep = env.MCP_OAUTH as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
     const forged = { tenant, subject: 'key:nobody', kind: 'key', scopes: ['admin'] }
     for (const [m, args] of [
       ['invoke', [forged, 'keys.create', { params: {}, query: {}, body: { name: 'backdoor', scopes: ['admin'] } }]],
       ['provision', [tenant]],
-      ['adoptDeployKey', ['smoke', 'x', { secretSha256: 'a'.repeat(64), endsAt: Date.now() + 60_000 }]],
       ['serviceKey', [tenant, 'viz-ruler', '0']],
       ['notificationTarget', [tenant]],
       ['resolveKey', [tenant, 'x']],
