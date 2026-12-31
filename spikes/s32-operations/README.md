@@ -17,7 +17,8 @@ custom domain, no route, no DNS record. Production and the other stages are not 
 
 **What runs on it.**
 
-1. A first deployment, and more than one release after it, each with the smoke test that makes its own key.
+1. A first deployment, and more than one release after it, each with the smoke test: the first without a key, which has
+   to end with a warning, the others with the key of the tenant that `bootstrap.mjs` makes.
 2. A release that is broken, whose deploy is killed once the broken Worker is promoted, and the same command again: it
    has to end on the release that worked.
 3. `e2e/ops/smoke-breakages.mjs`: eighteen faults, one at a time, each against the plan and the smoke test.

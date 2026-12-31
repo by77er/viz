@@ -68,7 +68,8 @@ variable are those the workflows and `lib/cf.mjs` read.
 A cancelled job, a closed laptop, a runner that died.
 
 **What shows it.** `/healthz` has notes such as `query serves release …, and the gateway …`. `node deploy/release.mjs status` (`--stage
-<name>` for a stage) lists each Worker's release, and the last release that passed its smoke test.
+<name>` for a stage) lists each Worker's release, and the last release that passed its smoke test. Where nothing was deployed from this
+checkout, run `node deploy/configure.mjs --ids-optional > /dev/null` first, with the same `--stage`.
 
 **What to do.** Run the deploy again, of the same commit or a repaired one. If it fails its smoke test it puts back the last release that
 passed, every Worker of it, not the mix it found (`README.md`, "What a deploy goes back to"). To go back at once: the workflow Deploy with
@@ -81,7 +82,7 @@ If the plan says `NO AUTOMATIC ROLLBACK`, it says why; the usual reasons are a m
 ## Data is no longer stored: the flush queue is stuck
 
 **What shows it.** Messages wait in `viz-flush`. Dashboards become slow within minutes, since every query then reads all that waits in the
-buffers; after that senders get `429 ingest buffer is full; retry the whole request`. How long that takes depends on the load. Measured
+buffers; after that senders get `503 ingest buffer is full; nothing was stored; retry the whole request`. How long that takes depends on the load. Measured
 on a stage at 1 MB/s of log lines and 50,000 series every 15 s: log lines were refused after 69 s, metrics after about 3 minutes.
 `/healthz` stays healthy.
 
@@ -141,11 +142,11 @@ component did not answer` and stays, see "Storage needs repair".
 
 ## A tenant is over its limits
 
-**What shows it.** Only the sender sees it: `429` with `Retry-After`, or a partial refusal, that names the limit, its value and how much is
-used. Nothing tells the operator.
+**What shows it.** Only the sender sees it: a refusal that names the limit, its value and how much is
+used; for the ingest rate it is a `429` with `Retry-After`. Nothing tells the operator.
 
 **What to do.** The tenant's limits are under Settings, General (`docs/pages/65-control.md`, "Limits"). A changed limit is in force after
-about a minute. `429 ingest buffer is full` is not a limit of the tenant's: that is the stuck queue above, or more than two shards take.
+about a minute. `503 ingest buffer is full` is not a limit of the tenant's: that is the stuck queue above, or more than two shards take.
 
 **Tried** on a stage (`e2e/ops/over-limits.mjs`): a new limit was in force after 60 to 62 s.
 
