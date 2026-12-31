@@ -669,21 +669,25 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
   it('new streams and those whose ledger has answered take turns, and the pause does not count the wait for the first slot', async () => {
     const { s } = await setup({ maxRegistrations: 1, registerBackoffMs: 20, registerBackoffMaxMs: 30_000 })
     const tenants = Array.from({ length: 16 }, () => `t-${id()}`)
+    const last = tenants.at(-1)!
     const asked: string[] = []
-    const pause = new Map<string, number>()
+    // Read where it is set: it is over after some 25 ms, and a busy machine would look too late.
+    let pause: number | undefined
+    const shard = Shard.prototype as unknown as { askAgain(tenant: string, r: Reg, failed: boolean): void }
+    const real = shard.askAgain
+    vi.spyOn(shard, 'askAgain').mockImplementation(function (this: Shard, tenant, r, failed) {
+      real.call(this as never, tenant, r, failed)
+      if (tenant === last) pause ??= r.at - Date.now()
+    })
     await useLedgers(s, wrappedLedgers((t) => ({ registerStream: async () => { asked.push(t); await sleep(100); return { logged: false } as never } })))
     for (const t of tenants) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
-    const last = tenants.at(-1)!
-    for (const until = Date.now() + 20_000; !pause.has(last); await sleep(10)) {
-      expect(Date.now(), 'the last one is never asked about').toBeLessThan(until)
-      await runInDurableObject(s, (i: Shard) => { const r = reg(i, last); if (r?.attempts === 1 && !r.inFlight) pause.set(last, r.at - Date.now()) })
-    }
+    for (const until = Date.now() + 20_000; pause === undefined; await sleep(10)) expect(Date.now(), 'the last one is never asked about').toBeLessThan(until)
     // How many of those that had been asked before had another question while the new ones had their first.
     const again = asked.indexOf(last) + 1 - tenants.length
     expect(again, 'they wait until the last new one has been asked').toBeGreaterThanOrEqual(5)
     expect(again, 'they go before the new ones').toBeLessThanOrEqual(tenants.length)
     // It waited 1.5 s or longer for its slot, and its ledger took 0.1 s: a quarter of that, not of all.
-    expect(pause.get(last)!).toBeLessThan(200)
+    expect(pause).toBeLessThan(200)
   })
 
   it('beside forty tenants whose ledgers answer and cannot log, a new one is asked about at once', async () => {
