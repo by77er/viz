@@ -267,7 +267,9 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
 
 test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
   const [traceql, logql] = ['traceql', 'logql'].map((lang) => async () => samples(await markdown('/docs/query')).find((s) => s.lang === lang).code)
-  ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql() } }), 200)
+  // The last minute only: a search over an hour in which another suite sent many spans is refused (QRY-F2), and that is not the page's fault.
+  const now = Math.floor(Date.now() / 1000)
+  ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql(), start: now - 60, end: now } }), 200)
   const line = 'payment provider timed out'
   ok(await lokiPush(guide, [{ stream: { service_name: 'checkout', level: `error-${runId}` }, values: [[ns(Date.now() - 2_000), line]] }]), 204)
   const { value } = await eventually('the line in the printed query', async () => ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query: await logql() } }), 200).json.data.result.find((r) => r.metric.level === `error-${runId}`), { within: 30_000 })
