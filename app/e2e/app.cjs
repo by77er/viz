@@ -362,14 +362,26 @@ async function main() {
       check('an 800 ms wait shows the line only after 400 ms', w.shown - w.press >= 395, `${Math.round(w.shown - w.press)} ms`)
       timed('… and within 700 ms of the press', w.shown - w.press < 700, `${Math.round(w.shown - w.press)} ms`)
       check('an 800 ms wait: the line stays until the answer', w.gone - w.shown >= 295, `${Math.round(w.gone - w.shown)} ms`)
-      // 480 ms: the answer comes just after the line appeared; the line is kept 300 ms all the same, so it never flashes.
+      // 480 ms: the answer comes just after the line appeared. The line goes in the frame that draws the answer: no frame says "Waiting for the query."
+      // over a result that is there (until version 10 of the system the line was kept 300 ms, whatever came). A frame is read where the page draws it.
       await setMockDelay(480)
-      await page.evaluate(() => Object.assign(window.__wait, { press: 0, shown: 0, gone: 0 }))
+      await page.evaluate(() => {
+        const log = (window.__frames = { written: 0, line: 0, both: 0, after: 0, on: true })
+        new MutationObserver((records) => { if (records.some((r) => r.target.closest?.('svg.vz-plot'))) log.written++ }).observe(document.querySelector('[data-testid=chart]'), { subtree: true, childList: true, attributes: true, attributeFilter: ['d'] })
+        const frame = () => {
+          if (!log.on) return
+          const line = !!document.querySelector('[data-testid=progress]')
+          if (line) log.line++
+          if (line && log.written) log.both++
+          if (!line && log.written) log.after++
+          requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      })
       await page.click('[data-testid=run]')
-      await page.waitForFunction(() => document.querySelector('[data-testid=run]').getAttribute('aria-busy') === 'false')
-      await page.waitForFunction(() => window.__wait.shown === 0 || window.__wait.gone > 0, null, { timeout: 5000 })
-      const brief = await page.evaluate(() => window.__wait)
-      check('a line that was shown is kept at least 300 ms, also when the answer comes 80 ms after it appeared', brief.shown > 0 && brief.gone - brief.shown >= 295, `shown ${Math.round(brief.shown - brief.press)} ms after the press, kept ${Math.round(brief.gone - brief.shown)} ms`)
+      await page.waitForFunction(() => window.__frames.after >= 20, null, { timeout: 5000 })
+      const brief = await page.evaluate(() => { window.__frames.on = false; return window.__frames })
+      check('an answer that comes 80 ms after the line appeared takes the line away in the frame that draws it', brief.line > 0 && brief.both === 0, `${brief.line} frames with the line, ${brief.both} of them over the new chart`)
       // 3 s: Cancel from 2 s, which aborts the request.
       await setMockDelay(3000)
       const aborted = []

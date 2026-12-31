@@ -8,8 +8,6 @@ import { momentText } from '../lib/timeInput'
 export const WAIT = {
   /** Under this, nothing but the busy control. */
   showAfter: 400,
-  /** Once shown, the progress line stays at least this long, so it never flashes. */
-  minShown: 300,
   /** Cancel is offered from here. */
   cancelAfter: 2000,
   /** From here the line names the cheaper alternative. */
@@ -19,15 +17,17 @@ export const WAIT = {
 } as const
 
 /**
- * Whether the progress line is shown for a wait, and how long the wait has run.
- * `shown` turns true after `showAfter` ms of continuous waiting and stays true for at least
- * `minShown` ms.
+ * Whether the progress line is shown for a wait, and how long the wait has run. `shown` turns true
+ * after `showAfter` ms of continuous waiting, and false in the render that shows what was waited for.
+ *
+ * Until version 10 of the system the line stayed at least 300 ms, so that it never flashed. An answer
+ * that came inside them was drawn with "Waiting for the query." over it (up to 300 ms, D118c): the
+ * change that ends a wait is the answer, and nothing on the page may still say that it is awaited.
  */
 export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number } {
   const [shown, setShown] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
   const startedAt = useRef(0)
-  const shownAt = useRef(0)
 
   useEffect(() => {
     if (!active) return
@@ -39,24 +39,6 @@ export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number
     return () => clearTimeout(show)
   }, [active])
 
-  // The minimum is counted from the moment the line is in the document, not from the timer.
-  useEffect(() => {
-    shownAt.current = shown ? performance.now() : 0
-  }, [shown])
-
-  // Hide when the wait is over, but not before the line has been up for minShown.
-  useEffect(() => {
-    if (active || !shown) return
-    let hide: ReturnType<typeof setTimeout>
-    const tryHide = () => {
-      const left = WAIT.minShown - (performance.now() - shownAt.current)
-      if (left <= 0) setShown(false)
-      else hide = setTimeout(tryHide, left + 1) // timers may fire a little early; check again
-    }
-    tryHide()
-    return () => clearTimeout(hide)
-  }, [active, shown])
-
   // The running time, ten times a second, only while the line is up and the wait is on.
   useEffect(() => {
     if (!active || !shown) return
@@ -64,16 +46,10 @@ export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number
     return () => clearInterval(tick)
   }, [active, shown])
 
-  // The wait is over and the line has been up for minShown: it goes in the render that shows
-  // the result, not in one after it. Left to the effect above, the line stayed for one more
-  // frame over the new result, and the page rendered twice for one answer (15 to 20 ms at 4x
-  // CPU: design-system/reviews/chart-speed). The effect still hides a line that has to stay
-  // a little longer. `shownAt` is 0 until the line is in the document.
-  if (!active && shown && shownAt.current > 0 && performance.now() - shownAt.current >= WAIT.minShown) {
-    setShown(false)
-    return { shown: false, elapsedMs }
-  }
-  return { shown, elapsedMs }
+  // In this render and not in an effect after it: an effect would leave the line over the answer for a
+  // frame, and render the page twice for one answer (15 to 20 ms at 4x CPU: design-system/reviews/chart-speed).
+  if (!active && shown) setShown(false)
+  return { shown: active && shown, elapsedMs }
 }
 
 /**

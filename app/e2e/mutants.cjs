@@ -99,7 +99,7 @@ const LIST = [
   m('the table puts series with no value first', U, 'src/explore/ResultTable.tsx', 'return Number(Number.isNaN(x)) - Number(Number.isNaN(y))', 'return Number(Number.isNaN(y)) - Number(Number.isNaN(x))'),
   // ---- waiting, touch, keyboard
   m('the waiting line is shown after 100 ms', ['waiting'], 'src/explore/waiting.tsx', 'showAfter: 400,', 'showAfter: 100,'),
-  m('the waiting line is not held for 300 ms', ['waiting'], 'src/explore/waiting.tsx', 'minShown: 300,', 'minShown: 0,'),
+  m('the waiting line stays for a frame over the answer', ['waiting'], 'src/explore/waiting.tsx', '  if (!active && shown) setShown(false)\n  return { shown: active && shown, elapsedMs }', '  useEffect(() => { if (!active && shown) { const t = setTimeout(() => setShown(false), 50); return () => clearTimeout(t) } }, [active, shown])\n  return { shown, elapsedMs }'),
   m('a second press while the query runs sends it again', ['waiting'], 'src/explore/ExplorePage.tsx', 'if (loadingRef.current) return', 'if (false) return'),
   m('Cancel does not abort the request', ['waiting'], 'src/explore/ExplorePage.tsx', 'void queryClient.cancelQueries({ queryKey: keyRef.current })', 'void 0'),
   m('B2: the editor keeps its own type size in the touch-height well', ['touch'], 'src/editor/PromqlEditor.tsx', "'.cm-content': { padding: '0', caretColor: 'var(--ink)', font: 'inherit' },", "'.cm-content': { padding: '0', caretColor: 'var(--ink)', font: 'var(--text-code)' },"),

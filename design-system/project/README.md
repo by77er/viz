@@ -104,7 +104,7 @@ The shell loads in at most 200 KB of compressed script. Layout shift stays under
 |---|---|
 | under 100 ms | nothing but the result |
 | 100 to 400 ms | nothing new in the region; the control that started it is `aria-busy`: it holds its pressed fill and ignores a second press |
-| over 400 ms | `vz-progress` over the top strip of the region (below), kept at least 300 ms once shown; the panel head says "Showing the previous query" if the query changed |
+| over 400 ms | `vz-progress` over the top strip of the region (below), gone in the frame that shows what was waited for; the panel head says "Showing the previous query" if the query changed |
 | over 2 s | the same, plus Cancel |
 | over 10 s | the same, plus the cheaper alternative (a shorter range, a rollup) |
 | over 60 s | stop, keep what arrived, and say so: "Showing 31 of 40 files. 9 timed out." with Retry |
