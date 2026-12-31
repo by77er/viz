@@ -280,38 +280,87 @@ impl Row {
 /// decodes, and the same rules apply (sorted unique labels, `__name__`, indexes in range).
 /// `series_id` values are written as given.
 pub fn encode(series: &[SeriesDef], rows: &[Row]) -> Result<Vec<u8>, BatchError> {
-    let n_rows = u32::try_from(rows.len()).map_err(|_| BatchError::TooLarge)?;
-    let n_series = u32::try_from(series.len()).map_err(|_| BatchError::TooLarge)?;
-    let mut out = Vec::with_capacity(32 + series.len() * 64 + rows.len() * 20);
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&[SIGNAL_METRICS, 0, 0, 0]);
-    out.extend_from_slice(&n_rows.to_le_bytes());
-    out.extend_from_slice(&n_series.to_le_bytes());
-    for (si, s) in series.iter().enumerate() {
-        let si = si as u32;
-        out.extend_from_slice(&s.series_id.to_le_bytes());
-        let n_labels = u32::try_from(s.labels.len()).map_err(|_| BatchError::TooLarge)?;
-        out.extend_from_slice(&n_labels.to_le_bytes());
-        for (n, v) in &s.labels {
+    let mut e = Encoder::new();
+    e.out.reserve(series.len() * 64 + rows.len() * 20);
+    for s in series {
+        e.series(s.series_id, &s.labels)?;
+    }
+    e.finish(rows)
+}
+
+/// [`encode`], one series at a time: for a caller that should not hold a [`SeriesDef`] of every
+/// series at once. All series first, then [`Encoder::finish`] with the rows. After an error it is
+/// of no more use.
+#[derive(Debug)]
+pub struct Encoder {
+    out: Vec<u8>,
+    n_series: u32,
+}
+
+impl Default for Encoder {
+    fn default() -> Encoder {
+        Encoder::new()
+    }
+}
+
+impl Encoder {
+    pub fn new() -> Encoder {
+        let mut out = Vec::with_capacity(32);
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&[SIGNAL_METRICS, 0, 0, 0]);
+        // The numbers of rows and series, known at the end.
+        out.extend_from_slice(&[0; 8]);
+        Encoder { out, n_series: 0 }
+    }
+
+    /// Bytes held so far.
+    pub fn bytes(&self) -> usize {
+        self.out.len()
+    }
+
+    /// Series added so far.
+    pub fn n_series(&self) -> u32 {
+        self.n_series
+    }
+
+    /// Add a series to the series table; the index its rows name it by.
+    pub fn series(&mut self, series_id: i64, labels: &[(String, String)]) -> Result<u32, BatchError> {
+        let si = self.n_series;
+        let next = si.checked_add(1).ok_or(BatchError::TooLarge)?;
+        self.out.extend_from_slice(&series_id.to_le_bytes());
+        let n_labels = u32::try_from(labels.len()).map_err(|_| BatchError::TooLarge)?;
+        self.out.extend_from_slice(&n_labels.to_le_bytes());
+        for (n, v) in labels {
             for part in [n, v] {
                 let l = u16::try_from(part.len()).map_err(|_| BatchError::LabelTooLong { series: si })?;
-                out.extend_from_slice(&l.to_le_bytes());
-                out.extend_from_slice(part.as_bytes());
+                self.out.extend_from_slice(&l.to_le_bytes());
+                self.out.extend_from_slice(part.as_bytes());
             }
         }
+        self.n_series = next;
+        Ok(si)
     }
-    let pad = |out: &mut Vec<u8>| out.resize(out.len().div_ceil(8) * 8, 0);
-    pad(&mut out);
-    for r in rows {
-        out.extend_from_slice(&r.series_idx.to_le_bytes());
+
+    /// The batch of the series added and `rows`, validated with [`decode`].
+    pub fn finish(self, rows: &[Row]) -> Result<Vec<u8>, BatchError> {
+        let Encoder { mut out, n_series } = self;
+        let n_rows = u32::try_from(rows.len()).map_err(|_| BatchError::TooLarge)?;
+        out[8..12].copy_from_slice(&n_rows.to_le_bytes());
+        out[12..16].copy_from_slice(&n_series.to_le_bytes());
+        out.reserve_exact(rows.len() * 20 + 16);
+        let pad = |out: &mut Vec<u8>| out.resize(out.len().div_ceil(8) * 8, 0);
+        pad(&mut out);
+        for r in rows {
+            out.extend_from_slice(&r.series_idx.to_le_bytes());
+        }
+        pad(&mut out);
+        for r in rows {
+            out.extend_from_slice(&r.ts.to_le_bytes());
+        }
+        for r in rows {
+            out.extend_from_slice(&r.value_bits.to_le_bytes());
+        }
+        decode(&out)?;
+        Ok(out)
     }
-    pad(&mut out);
-    for r in rows {
-        out.extend_from_slice(&r.ts.to_le_bytes());
-    }
-    for r in rows {
-        out.extend_from_slice(&r.value_bits.to_le_bytes());
-    }
-    decode(&out)?;
-    Ok(out)
 }

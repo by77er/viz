@@ -150,7 +150,7 @@ async function write(env: RecordedEnv, caller: unknown, tenant: unknown, batches
   if (c.nRows === 0) return
   const outcome = await appendAll(env, t, c)
   if (outcome.status === 'backpressure') refuse('backpressure', `ingest buffer is full; retry after ${outcome.retryAfterMs} ms`)
-  if (outcome.status === 'overloaded') refuse('overloaded', `ingest shard is overloaded; retry after ${outcome.retryAfterMs} ms`)
+  if (outcome.status === 'overloaded') refuse('overloaded', `${outcome.registering ? 'a new stream is being registered' : 'ingest shard is overloaded'}; retry after ${outcome.retryAfterMs} ms`)
   if (outcome.status !== 'ok') refuse('unavailable', `${outcome.reason}; retry`)
   const ok = outcome as Extract<typeof outcome, { status: 'ok' }>
   if (ok.limited) {

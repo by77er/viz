@@ -109,3 +109,17 @@ test('QRY-50 no answer changes when its data moves from memory to files, and one
   const found = both(await http('GET', SEARCH, { key: read, query: { q: `{ resource.service.name = "cross-${runId}" && name = "step 0" } >> { status = error }`, ...traces } }))
   assert.equal(found.traces.length, 1, 'an ancestor in a file and its descendant in memory')
 })
+
+// After the test above, whose rows are in files by now: a plan speaks for the files, not for what a tenant sent in the last minutes.
+test('QRY-16 the plan says beforehand that a query will be refused', { timeout: 25 * 60_000 }, async () => {
+  const q = { query: `qry_wide{${R}}`, start: sec(150) - 500, end: sec(150) + 500, step: 0.1 } // refused in QRY-13
+  const { value: plan } = await eventually('the plan to count the series in files', async () => {
+    const p = ok(await http('GET', '/api/v1/plan', { key: read, query: q }), 200).json.data
+    return p.seriesEstimate > 0 && p
+  }, { within: 15 * 60_000, every: 5_000 })
+  assert.equal(plan.seriesEstimate, 120, 'the series of this query, not all that share its files')
+  assert.match(plan.refusal?.error ?? 'none', /max_step_points/)
+  assert.ok(plan.limitsChecked.includes('max_step_points'))
+  const refused = await http('GET', RANGE, { key: read, query: q })
+  assert.deepEqual([refused.status, refused.json.error], [422, plan.refusal.error], 'the query is refused in the words of its plan')
+})

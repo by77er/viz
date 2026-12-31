@@ -330,7 +330,7 @@ fn query_section(n: usize, unit: &Unit, runs: usize) {
                 extract_bytes += ex.batch.len();
                 extracts.push(ex.batch);
             }
-            let budget = LeafBudget { samples: share(q_samples, parts as u64, j as u64), series: share(q_series, parts as u64, j as u64), step_points: 1_000_000 };
+            let budget = LeafBudget { samples: share(q_samples, parts as u64, j as u64), series: share(q_series, parts as u64, j as u64), step_points: 1_000_000, label_bytes: u64::MAX };
             let (out, t, p) = once(|| {
                 let mut g = Gathered::new(&ranges, budget).unwrap();
                 for (rank, b) in extracts.iter().enumerate() {

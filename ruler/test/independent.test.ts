@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest'
 import edgeCases from './fixtures/edge-cases.yaml?raw'
 import kubernetesApps from './fixtures/kubernetes-apps.yaml?raw'
 import nodeExporter from './fixtures/node-exporter.yaml?raw'
+import oddNames from './fixtures/odd-names.yaml?raw'
 import recording from './fixtures/recording.yaml?raw'
 import { apiKey, call } from './api'
 import { hash64 } from '../src/util'
@@ -114,7 +115,7 @@ describe('captures for tools/promcheck', () => {
   })
 
   it('each fixture rule file as imported, and as exported with and without viz\'s fields', async () => {
-    for (const [name, text] of [['kubernetes-apps', kubernetesApps], ['node-exporter', nodeExporter], ['recording', recording], ['edge-cases', edgeCases]] as const) {
+    for (const [name, text] of [['kubernetes-apps', kubernetesApps], ['node-exporter', nodeExporter], ['recording', recording], ['edge-cases', edgeCases], ['odd-names', oddNames]] as const) {
       world.now = T0
       const tenant = newTenant('capfile')
       ok(await rulerStub(tenant).configure(tenant, { deadman: false }))

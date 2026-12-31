@@ -3,7 +3,7 @@
  "info": {
   "title": "viz ruler API",
   "version": "1.0.0",
-  "description": "Two faces over a tenant's rules and alerts. `/api/v1/rules` and `/api/v1/alerts` return Prometheus' own response shapes, read-only. `/api/v1/monitors/...` is viz's API. The tenant is always the one the API key belongs to; no path, query, header or body field selects it. Every write accepts `dryRun` (query parameter, or a `dryRun: true` body field): it validates and reports what would happen and changes nothing."
+  "description": "Two faces over a tenant's rules and alerts. `/api/v1/rules` and `/api/v1/alerts` return Prometheus' own response shapes, read-only. `/api/v1/monitors/...` is viz's API. The tenant is always the one the API key belongs to; no path, query, header or body field selects it. Every write accepts `dryRun` (query parameter, or a `dryRun: true` body field, a DELETE's too): it validates and reports what would happen and changes nothing. A `dryRun` that is not `true` or `false`, that is spelled another way, or that differs between the query and the body is refused with 422, so that a dry run is never carried out by mistake."
  },
  "servers": [
   {
@@ -480,6 +480,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -497,7 +500,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/rulefile": {
@@ -718,6 +736,7 @@
    "get": {
     "operationId": "getNotifierConfig",
     "summary": "The notifier config (Alertmanager shape) with every secret redacted",
+    "description": "A webhook's `secret` is shown as `has_secret`. An address is shown as where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`: its path or query can be a credential. The mark is random, and the same wherever the same address stands. A field viz does not use (a config saved by an earlier release can hold one) is shown as `…`.",
     "tags": [
      "notifier"
     ],
@@ -764,6 +783,7 @@
    "put": {
     "operationId": "putNotifierConfig",
     "summary": "Replace the notifier config. A webhook `secret` is write-only: omitted, the stored one is kept; empty, it is removed",
+    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery, and as the message may have arrived all the same, it is sent there again only after `repeat_interval` (one that tells of an end after four hours at the latest), or when the settings change. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. Every destination the new config names hears at once what fires, unless it has been told already. A notification still waiting for an address that is gone, or that gets other messages now, is given up on, with the reason in the monitor's history, and decided again.",
     "tags": [
      "notifier"
     ],
@@ -997,6 +1017,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -1019,7 +1042,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/{id}": {
@@ -1183,6 +1221,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -1200,7 +1241,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/{id}/acknowledge": {
@@ -1227,6 +1283,9 @@
         }
        }
       }
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1282,6 +1341,9 @@
         }
        }
       }
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1491,7 +1553,7 @@
    "dryRun": {
     "name": "dryRun",
     "in": "query",
-    "description": "Validate and report what would happen; change nothing.",
+    "description": "Validate and report what would happen; change nothing. `true` or `false`: any other value is refused. A write takes it as a field of its JSON body as well.",
     "schema": {
      "type": "boolean",
      "default": false
@@ -2021,7 +2083,7 @@
      },
      "runbookUrl": {
       "type": "string",
-      "format": "uri"
+      "description": "An http(s) address. The rule holds for the annotation `runbook_url` too. It may contain a template, but not begin with one."
      },
      "owner": {
       "type": "string"
@@ -2192,9 +2254,62 @@
         },
         "signed": {
          "type": "boolean"
+        },
+        "problem": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "description": "What is wrong with an address that was saved before the rule for them (https, a public host name), and whether it is still sent to; else null"
         }
        }
       }
+     }
+    }
+   },
+   "DeliveryFailure": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "description": "A destination that should have been told that an alert fires, and has not accepted a notification of it: the last try there. Null when nothing is outstanding.",
+    "required": [
+     "at",
+     "receiver",
+     "integration",
+     "channel",
+     "reason",
+     "nextAttemptAt"
+    ],
+    "properties": {
+     "at": {
+      "type": "integer",
+      "description": "When it was last tried, unix milliseconds"
+     },
+     "receiver": {
+      "type": "string"
+     },
+     "integration": {
+      "type": "string",
+      "description": "`webhook[0]`, `slack[1]`: the kind and the place in the receiver's list"
+     },
+     "channel": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The Slack channel; null for a webhook"
+     },
+     "reason": {
+      "type": "string",
+      "description": "For example `HTTP 503`; never quotes the address"
+     },
+     "nextAttemptAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "When it is tried again; null when it is not, because nothing can arrive at its address"
      }
     }
    },
@@ -2268,14 +2383,17 @@
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When a destination last accepted a notification that lists the alert as firing, unix milliseconds; null when none has"
      },
      "nextRepeatAt": {
       "type": [
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When it is notified again if nothing changes, unix milliseconds; null when nothing will repeat"
+     },
+     "lastFailure": {
+      "$ref": "#/components/schemas/DeliveryFailure"
      },
      "handedOff": {
       "type": "boolean"
@@ -2381,7 +2499,8 @@
       "type": "string"
      },
      "runbookUrl": {
-      "type": "string"
+      "type": "string",
+      "description": "The annotation `runbook_url` if it is an http(s) address, else empty: safe to make a link of."
      },
      "owner": {
       "type": "string"
@@ -2455,6 +2574,16 @@
        "null"
       ],
       "description": "Unix milliseconds"
+     },
+     "lastNotifiedAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "The latest `lastNotifiedAt` of its firing alerts"
+     },
+     "lastFailure": {
+      "$ref": "#/components/schemas/DeliveryFailure"
      },
      "alerts": {
       "type": "array",
@@ -2580,13 +2709,25 @@
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When the receiver accepted it (2xx), unix milliseconds; null until then"
      },
      "failed": {
       "type": [
        "string",
        "null"
-      ]
+      ],
+      "description": "Why it has not arrived. Set once the receiver refused it or `delivery.max_attempts` tries failed; while its alerts fire it is still tried, and this is null again once it arrives. A notification that is given up on also says what came between: the alert was over, a newer notification took its place, the destination was removed."
+     },
+     "truncatedAlerts": {
+      "type": "integer",
+      "description": "Alerts the message only counts: over the receiver's `max_alerts`, or more than one message holds. Absent when it names all"
+     },
+     "shortened": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Labels, annotations and lines that the message holds only in part, because they were too long. Absent when none"
      },
      "until": {
       "type": "integer",

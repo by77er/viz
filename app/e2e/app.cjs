@@ -295,7 +295,7 @@ async function main() {
         states: document.querySelectorAll('[data-testid=error-state]').length,
       }))
       check('B1 after an error: the message lies over the plot; the legend keeps the previous figures and unit, inert; the head says whose they are (Chart, States)', errored.note === 'Showing the previous query' && errored.inert && errored.dataError && errored.rows === 3 && errored.lastHead === 'Last, cores' && errored.plot === 'hidden' && errored.states === 1, JSON.stringify(errored))
-      check('B1 after an error: the text form says first that the latest query failed and whose result follows', errored.form.startsWith('The latest query failed: parse error') && errored.form.includes("previous query's result"), errored.form)
+      check('B1 after an error: the text form says first that the latest query failed and whose result follows', /^The latest query failed: 1:\d+: parse error/.test(errored.form) && errored.form.includes("previous query's result"), errored.form)
       await page.click('[data-testid=error-fix]')
       check('the error\'s button goes to the character the editor\'s parser points at', (await text(page, '[data-testid=error-fix]')).startsWith('Go to character') && (await page.evaluate(() => !!document.activeElement.closest('.query-well'))))
       await page.click('[data-testid=view-table]')

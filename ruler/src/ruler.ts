@@ -59,6 +59,7 @@ import { healthBody, MAX_ERROR_CHARS, readHealthBody, readHealthEntry, RULE_HEAL
 import { ANOMALY_STATE_WRITE, RULER_SCHEMA } from './schema'
 import { compileAlertRule, DEADMAN_ALERT, DEADMAN_GROUP, deadmanGroup, parseRuleFile, type CompiledAlertRule } from './rules'
 import { evalAlertingRule, evalRecordingRule, isNoDataAlert, toSeries, type AlertEvalResult, type Series } from './statemachine'
+import { historyBody, jsonChunks, MAX_HANDOFF_BYTES } from './sizes'
 import { alignedTick, backoffMs, byteLength, formatDuration, hash64, mapLimit, parseDuration, resolveObjectName } from './util'
 
 /**
@@ -165,7 +166,7 @@ export const DEFAULT_RULER_CONFIG: RulerConfig = {
 /** After the group's time budget is spent the evaluator gets this long to hand back what it has. */
 const ABORT_GRACE_MS = 25
 
-/** Alert updates per hand-off row. Keeps a row far below the 2 MB value cap. */
+/** Alert updates per hand-off row, at most; their size counts too (`MAX_HANDOFF_BYTES`). */
 const HANDOFF_CHUNK = 200
 const HANDOFF_ROWS_PER_TICK = 32
 /** Calls of one flush of recorded samples: the first and two retries (retryable failures only). */
@@ -173,6 +174,8 @@ const SINK_ATTEMPTS = 3
 /** The longest a retry waits for an overloaded ingest's hint; the group's time budget bounds it too. */
 const SINK_MAX_WAIT_MS = 5_000
 const MAX_TICK_RETRIES = 5
+/** The longest wait between two tries of a tick that died. */
+const TICK_RETRY_MAX_MS = 30_000
 
 /** A rule's health and last evaluation: in memory exactly what `rule_health` holds, apart from the times (`health.ts`). */
 type RuleRt = RuleHealth
@@ -680,11 +683,16 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     if (cur === null || at < cur) await this.setAlarm(at)
   }
 
-  /** After a tick: one alarm at the earliest deadline, or none when there is nothing to do. */
-  private async reschedule(now: number): Promise<void> {
+  /**
+   * After a tick: one alarm at the earliest deadline, or none when there is nothing to do. Hand-off
+   * rows that wait are due at once (a tick sends the next `HANDOFF_ROWS_PER_TICK`), unless the
+   * notifier refused them (`handoffRetryAt`), or the tick died and may not have come to them: then
+   * not before `handoffFrom`, or a tick that dies every time would run without a pause.
+   */
+  private async reschedule(now: number, handoffFrom = now): Promise<void> {
     let at = Infinity
     for (const g of this.groups.values()) at = Math.min(at, this.nextDue(g, now))
-    if (this.handoffDepth > 0) at = Math.min(at, this.handoffRetryAt ?? now)
+    if (this.handoffDepth > 0) at = Math.min(at, this.handoffRetryAt ?? handoffFrom)
     if (at === Infinity) await this.ctx.storage.deleteAlarm()
     else await this.setAlarm(at)
   }
@@ -739,8 +747,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       // platform's alarm retry alone: come back shortly, a bounded number of times, and
       // after that on the normal schedule (the missed evaluations are then counted).
       this.ticking = false
-      if (++this.tickFailures <= MAX_TICK_RETRIES) await this.setAlarm(now + backoffMs(this.tickFailures, 1000, 30_000, `${this.tenant}/${this.shard}/tick`))
-      else await this.reschedule(now)
+      if (++this.tickFailures <= MAX_TICK_RETRIES) await this.setAlarm(now + backoffMs(this.tickFailures, 1000, TICK_RETRY_MAX_MS, `${this.tenant}/${this.shard}/tick`))
+      else await this.reschedule(now, now + TICK_RETRY_MAX_MS)
       throw e
     }
     this.ticking = false
@@ -963,7 +971,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     if (transitioned || chunks.size > 0) {
       const t = this.tenant
       const updates: AlertUpdate[] = []
-      this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.transactionSync(() => {
         for (const { rule, result } of staged) {
           for (const fp of result.dirty) {
             const a = result.alerts.get(fp)
@@ -990,10 +998,11 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         for (const { rule, slo } of staged) if (slo?.ev.changed) this.writeSloTick(g, rule as SloRule, slo.rt)
         // Rule health: a changed chunk is written whole, with this tick's values for the rules it evaluated.
         for (const c of chunks) this.putHealth(g, c, (key) => health.get(key) ?? g.rules.get(key))
-        this.enqueueHandoff(updates, ts)
+        const handoff = this.enqueueHandoff(updates, ts)
         this.fault('commit')
+        return handoff
       })
-      this.noteHandoff(updates, ts)
+      this.noteHandoff(rows, ts)
     }
     for (const [key, h] of health) g.rules.set(key, h)
     for (const { rule, result, anomaly, slo } of staged) {
@@ -1226,7 +1235,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
 
   /**
    * Inside a transaction: add entries to a monitor's transition log. The log is one row,
-   * read and rewritten here, holding at most `timelineLimit` entries; what falls off the
+   * read and rewritten here, holding at most `timelineLimit` entries and no more than fits; what falls off the
    * front is counted in `dropped`, so a reader can tell a complete history from a cut one.
    */
   private appendTimeline(monitor: string, entries: TimelineEntry[]): void {
@@ -1237,25 +1246,18 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       // Replays and re-imports must not write an entry twice.
       if (!log.entries.some((x) => sameEntry(x, e))) log.entries.push(e)
     }
-    const over = log.entries.length - this.cfg.timelineLimit
-    if (over > 0) {
-      log.entries.splice(0, over)
-      log.dropped += over
-    }
-    this.exec(`INSERT INTO timeline (tenant, monitor, body) VALUES (?, ?, ?) ON CONFLICT (tenant, monitor) DO UPDATE SET body = excluded.body`, this.tenant, monitor, JSON.stringify(log))
+    this.exec(`INSERT INTO timeline (tenant, monitor, body) VALUES (?, ?, ?) ON CONFLICT (tenant, monitor) DO UPDATE SET body = excluded.body`, this.tenant, monitor, historyBody(log, this.cfg.timelineLimit))
   }
 
-  /** Inside a transaction: store alert updates for the notifier. */
-  private enqueueHandoff(updates: AlertUpdate[], now: number): void {
-    for (let i = 0; i < updates.length; i += HANDOFF_CHUNK) {
-      this.exec(`INSERT INTO handoff (tenant, seq, created_at, updates) VALUES (?, ?, ?, ?)`,
-        this.tenant, this.handoffNextSeq + i / HANDOFF_CHUNK, now, JSON.stringify(updates.slice(i, i + HANDOFF_CHUNK)))
-    }
+  /** Inside a transaction: store alert updates for the notifier, in as many rows as they need. The number is for `noteHandoff`. */
+  private enqueueHandoff(updates: AlertUpdate[], now: number): number {
+    const rows = jsonChunks(updates, HANDOFF_CHUNK, MAX_HANDOFF_BYTES)
+    rows.forEach((row, i) => this.exec(`INSERT INTO handoff (tenant, seq, created_at, updates) VALUES (?, ?, ?, ?)`, this.tenant, this.handoffNextSeq + i, now, row))
+    return rows.length
   }
 
   /** After the transaction committed: reflect the new hand-off rows in memory. */
-  private noteHandoff(updates: AlertUpdate[], now: number): void {
-    const rows = Math.ceil(updates.length / HANDOFF_CHUNK)
+  private noteHandoff(rows: number, now: number): void {
     if (rows === 0) return
     this.handoffNextSeq += rows
     this.handoffDepth += rows
@@ -1280,11 +1282,11 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         if (a.state === 'firing') updates.push(this.toUpdate(dm, rule, a, 'firing', dm.lastEvalMs))
       }
     }
-    this.ctx.storage.transactionSync(() => {
+    const rows = this.ctx.storage.transactionSync(() => {
       this.putMeta('cursor', cursor)
-      this.enqueueHandoff(updates, now)
+      return this.enqueueHandoff(updates, now)
     })
-    this.noteHandoff(updates, now)
+    this.noteHandoff(rows, now)
     this.lastHeartbeatMs = now
     this.cursorKeepsHealth = true
     this.registrationDue = true
@@ -1295,9 +1297,10 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     if (this.handoffDepth === 0) return
     if (this.handoffRetryAt !== null && now < this.handoffRetryAt) return
     const t = this.tenant
-    const rows = this.exec<{ seq: number; updates: string }>(
-      `SELECT seq, updates FROM handoff WHERE tenant = ? ORDER BY seq LIMIT ?`, t, HANDOFF_ROWS_PER_TICK)
-    for (const row of rows) {
+    for (let i = 0; i < HANDOFF_ROWS_PER_TICK; i++) {
+      // One at a time: together they may be many megabytes.
+      const row = this.exec<{ seq: number; updates: string }>(`SELECT seq, updates FROM handoff WHERE tenant = ? ORDER BY seq LIMIT 1`, t)[0]
+      if (!row) break
       try {
         const r = await this.notifier().ingest(`${this.tenant}/${this.shard}`, JSON.parse(row.updates) as AlertUpdate[])
         if (r.status !== 'ok') throw new Error(`notifier answered ${r.status}`)
@@ -1480,7 +1483,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     const t = this.tenant
     const built: GroupRt[] = []
     const updates: AlertUpdate[] = []
-    this.ctx.storage.transactionSync(() => {
+    const rows = this.ctx.storage.transactionSync(() => {
       this.activate(now)
       for (const spec of groups) {
         const old = this.groups.get(spec.name)
@@ -1549,9 +1552,9 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
           ON CONFLICT (tenant, name) DO UPDATE SET spec = excluded.spec, not_before = excluded.not_before`, t, spec.name, JSON.stringify(spec), g.notBefore)
         built.push(g)
       }
-      this.enqueueHandoff(updates, now)
+      return this.enqueueHandoff(updates, now)
     })
-    this.noteHandoff(updates, now)
+    this.noteHandoff(rows, now)
     for (const g of built) this.groups.set(g.spec.name, g)
     this.syncDeadman()
     return result
@@ -1648,16 +1651,16 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     if (!g || name === DEADMAN_GROUP) return { status: 'ok' as const, existed: false }
     const now = this.now()
     const updates: AlertUpdate[] = []
-    this.ctx.storage.transactionSync(() => {
+    const rows = this.ctx.storage.transactionSync(() => {
       this.exec(`DELETE FROM rule_group WHERE tenant = ? AND name = ?`, this.tenant, name)
       this.exec(`DELETE FROM anomaly_state WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM slo_state WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)
       for (const [key, alerts] of g.alerts) this.dropRuleAlerts(g, key, alerts, now, updates)
-      this.enqueueHandoff(updates, now)
+      return this.enqueueHandoff(updates, now)
     })
-    this.noteHandoff(updates, now)
+    this.noteHandoff(rows, now)
     this.groups.delete(name)
     await this.afterMutation(now)
     return { status: 'ok' as const, existed: true }

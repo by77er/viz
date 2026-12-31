@@ -727,9 +727,9 @@ function ErrorState({
 }) {
   const api = error instanceof PromApiError ? error : null
   const kind = errorKind(error)
-  // Parse errors carry "line:column" from Prometheus; queries are one line, so the column is
-  // the character. The viz API gives no position (README, "Needed changes in query/"): the
-  // editor's parser, which underlines the same error, says where it is.
+  // Parse errors carry "line:column", from Prometheus and from the viz API; queries are one line,
+  // so the column is the character. For a message without it, the editor's parser, which
+  // underlines the same error, says where it is.
   const at = /\b1:(\d+): parse error/.exec(error.message)
   const fromEditor = !at && kind === 'query' && /parse error/.test(error.message) ? syntaxErrorAt() : null
   const character = at ? Number(at[1]) : fromEditor !== null ? fromEditor + 1 : null

@@ -31,7 +31,6 @@ function scrub(text: string, tenant: string): string {
   return text
     .replaceAll(tenant, '<tenant>')
     .replace(/"secretSha256":"[0-9a-f]{64}"/g, '"secretSha256":"<sha256>"')
-    .replace(/"revokedBefore":\d{13}/g, '"revokedBefore":"<ms>"')
 }
 
 describe('golden formats: every format this component writes has a golden file for its current version', () => {
@@ -47,15 +46,13 @@ describe('golden formats: every format this component writes has a golden file f
     }
   })
 
-  it('kv.key and kv.revocation: the records edge reads, as written (enabled, then disabled)', async () => {
+  it('kv.key: the record edge reads, as written (enabled, then disabled)', async () => {
     const t = await newTenant('golden')
     const k = await makeKey(t.admin, ['write'], { name: 'collectors' })
     const enabled = scrub(await raw(`key:${k.keyId}`), t.tenant)
     await post(t.admin, `/keys/${k.id}/disable`)
     const disabled = scrub(await raw(`key:${k.keyId}`), t.tenant)
-    const revocation = scrub(await raw(`revocation:${t.tenant}`), t.tenant)
     expectGolden(file('kv.key'), { format: 'kv.key', version: FORMATS['kv.key'], enabled, disabled })
-    expectGolden(file('kv.revocation'), { format: 'kv.revocation', version: FORMATS['kv.revocation'], afterDisable: revocation })
   })
 
   it('kv.settings and kv.pool: retention, limits and the pool map', async () => {

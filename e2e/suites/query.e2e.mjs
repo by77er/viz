@@ -129,7 +129,7 @@ test('QRY-10 a request that is wrong is refused with 400 bad_data and what is wr
   assert.match(await promError('/api/v1/query_range', { ...q, start: sec(0) - 11_001, step: 1 }, 400, 'bad_data'), /11000 points/)
 })
 
-test('QRY-11 a typing error in PromQL is answered with where it is, as Prometheus, and as LogQL and TraceQL here', { todo: 'QRY-F7: PromQL parse errors carry no position, and many say only "invalid promql query"' }, async () => {
+test('QRY-11 a typing error in PromQL is answered with where it is, as Prometheus, and as LogQL and TraceQL here', async () => {
   // Prometheus 3.17.0: `1:8: parse error: unexpected identifier "job" in grouping opts, expected "("`
   const message = await promError('/api/v1/query', { query: 'sum by job (up)' }, 400, 'bad_data')
   assert.match(message, /\b1:8\b|col 8/)
@@ -149,13 +149,6 @@ test('QRY-13 a query over a limit is refused whole with the limit named, and the
   assert.equal(plan.headers.get('x-viz-samples-loaded'), '0', 'the plan reads no data')
   assert.equal(plan.json.data.refusal, null)
   for (const k of ['execution', 'filesToRead', 'bytesToRead', 'seriesEstimate', 'scanSamples']) assert.ok(k in plan.json.data, k)
-})
-
-test('QRY-16 the plan says beforehand that a query will be refused', { todo: 'QRY-F4: the plan knows the limits on files, bytes and stored samples, not those on series, steps and points, and its refusal is null' }, async () => {
-  const q = { query: `qry_wide{${R}}`, start: sec(150) - 500, end: sec(150) + 500, step: 0.1 } // refused in QRY-13
-  const { refusal, seriesEstimate } = await prom.get(read, 'plan', q)
-  assert.match(refusal?.error ?? 'none', /max_step_points/)
-  assert.ok(seriesEstimate < 1000, `120 series, estimated as ${seriesEstimate}`)
 })
 
 test('QRY-17 a query is stopped after the time its "timeout" allows, and says so', async () => {
