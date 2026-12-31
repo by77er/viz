@@ -7,7 +7,7 @@
  *   - a long series, group or history delays nobody: neither another rule of its group nor another alert;
  *   - what was shortened or left out is counted and named, in the message and in the monitor's history.
  */
-import { runInDurableObject } from 'cloudflare:test'
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import type { AlertUpdateV2 as AlertUpdate, JsonNotification, WebhookPayload } from '../contracts-proposal/rules.v2'
 import { boundLabels, CUT_ANNOTATION, jsonBytes, MAX_ANNOTATIONS_BYTES, MAX_LABELS_BYTES, ROW_BYTES } from '../src/sizes'
@@ -86,6 +86,28 @@ describe('a notification', () => {
     expect(small).not.toHaveProperty('shortened')
   })
 
+  it('about an alert that was stored longer than one may be: it is told, shortened, and so is the next one', async () => {
+    const t = await start()
+    t.w.respond = () => 500
+    const [big, long] = [upd({ alertname: 'Big' }), wide(125, '\u0001'.repeat(8192))]
+    await t.send(big)
+    await runInDurableObject(t.stub, (_i, st) => {
+      const a = JSON.parse(st.storage.sql.exec(`SELECT body FROM alert`).one().body as string) as AlertUpdate
+      st.storage.sql.exec(`UPDATE alert SET body = ?`, JSON.stringify({ ...a, labels: { ...a.labels, ...long } }))
+    })
+    await evictDurableObject(t.stub)
+    t.w.respond = () => 200
+    world.now += 1000
+    // It goes on firing, too.
+    await t.send({ ...big, labels: { ...big.labels, ...long }, value: 2, at: world.now }, upd({ alertname: 'Small' }))
+    await t.run(T0 + 20 * MIN)
+    expect([t.about('Big').length, t.about('Small').length]).toEqual([1, 1])
+    const [alert] = (t.about('Big')[0]!.body as WebhookPayload).alerts
+    expect([alert!.fingerprint, alert!.labels.l000!.endsWith('…')]).toEqual([fingerprint({ alertname: 'Big' }), true])
+    expect(alert!.annotations[CUT_ANNOTATION]).toMatch(/^label l000: \d+ of 8192 characters; /)
+    expect(await longest(t.stub)).toBeLessThan(ROW_BYTES)
+  })
+
   it('grouped by labels of any length', async () => {
     const t = await start(undefined, { group_by: ['...'] })
     await t.send(upd({ alertname: 'Big', ...wide(120, '\u0001"'.repeat(4000)) }, { description: '\u0002'.repeat(60_000) }), upd({ alertname: 'Small' }))
@@ -125,6 +147,10 @@ describe('labels and annotations', () => {
     const r = boundLabels({ alertname: 'A', ...many }, MAX_LABELS_BYTES, 'label')
     expect(byteLength(JSON.stringify(r.value))).toBeLessThanOrEqual(MAX_LABELS_BYTES)
     expect(r.value.alertname).toBe('A')
+    // Also when it is among the longest.
+    const short = boundLabels({ alertname: 'A', ...Object.fromEntries(Array.from({ length: 15_000 }, (_, i) => [`n${i}`, ''])) }, MAX_LABELS_BYTES, 'label')
+    expect(short.value.alertname).toBe('A')
+    expect(short.cut.length).toBeGreaterThan(100)
     expect(r.cut.length).toBe(128 - Object.keys(r.value).length)
     expect(r.cut[0]).toMatch(/: left out$/)
   })
@@ -235,12 +261,16 @@ describe('the ruler', () => {
     r.w.evaluate = () => vec(...Array.from({ length: 6 }, (_, i): [Labels, number][] => [[{ pod: `p${from + i}`, ...text, viz_slo_part: 'total' }, 10], [{ pod: `p${from + i}`, ...text, viz_slo_part: 'bad' }, 1]]).flat())
     ok(await r.stub.saveGroups(r.tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ ...SLO, slo: { ...SLO.slo, max_series: 20 } }] }] }))
     const kept: (number | undefined)[] = []
+    const pods = () => runInDurableObject(r.stub, (_i, st) => [...new Set(st.storage.sql.exec(`SELECT body FROM slo_state`).toArray().flatMap((x) => [...(x.body as string).matchAll(/"pod":"p(\d+)"/g)].map((m) => Number(m[1]))))])
     for (from = 0; from < 24; from += 6) {
       await nextTick(r.stub, r.tenant)
       const [rule] = ok(await r.stub.rules(r.tenant)).rules
       expect(rule!.lastError).toBeNull()
       kept.push(rule!.slo?.stateSeries)
       expect(await longest(r.stub)).toBeLessThan(1_100_000)
+      // Those that are there, and of the others those that were there last.
+      expect(await pods()).toHaveLength(rule!.slo!.stateSeries!)
+      expect(Math.min(...(await pods()))).toBeGreaterThanOrEqual(from - 6)
     }
     expect(kept).toEqual([6, 10, 10, 10])
   })

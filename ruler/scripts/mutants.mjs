@@ -1795,7 +1795,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: old rows: what was given up on stays so although the alert fires',
-    edits: one("src/notifier.ts", "return open.row.status === 'dead' && !open.about.parked && unsendable(integration) === null ? { do: 'revive', integration, open } : null", "return null"),
+    edits: one('src/notifier.ts', "const again = open.row.status === 'dead' && ", "const again = open.about.parked && "),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1992,7 +1992,7 @@ export const MUTANTS = [
   },
   {
     name: "redirect: the next tick takes it up again",
-    edits: one("src/notifier.ts", "'dead' && !open.about.parked && unsendable", "'dead' && unsendable"),
+    edits: one("src/notifier.ts", "this.takenUpAt(open) <= tick", "true"),
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -2059,6 +2059,101 @@ export const MUTANTS = [
     name: 'told: the try that makes the address fail for good is not marked itself',
     edits: one('src/notifier.ts', 'if (lost || n + 1 === delivery.maxAttempts) failed.push', 'if (lost) failed.push'),
     tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'redirect: it is never taken up again',
+    edits: one('src/notifier.ts', 'this.takenUpAt(open) <= tick', '!open.about.parked'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'redirect: nothing wakes the notifier to take it up',
+    edits: one('src/notifier.ts', '        if (again > now) at = Math.min(at, again)\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'redirect: an end waits for as long as a repeat',
+    edits: one('src/notifier.ts', '(about.lists.firing.length > 0 ? g.route.repeatIntervalMs : END_AGAIN_MS)', 'g.route.repeatIntervalMs'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'redirect: taken up again although somebody has the alert',
+    edits: one('src/notifier.ts', 'again && !(open.about.parked && ended.length === 0 && firing.every((fp) => this.alerts.get(fp)?.ack))', 'again'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'inhibition: a source inhibits after its end',
+    edits: one('src/notifier.ts', 'until: a.status === \'resolved\' ? (a.resolvedReceivedAt as number) : Infinity', 'until: Infinity'),
+    tests: ['test/notifier.test.ts'],
+  },
+  {
+    name: 'inhibition: a source inhibits before its beginning',
+    edits: one('src/amconfig.ts', 'return span && span.from <= at ? span.by : null', 'return span ? span.by : null'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'inhibition: the end of a source counts as a time at which it fires',
+    edits: one('src/amconfig.ts', '.until > at) hi = mid', '.until >= at) hi = mid'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'inhibition: a source that began while another fired is forgotten',
+    edits: one('src/amconfig.ts', 'const from = Math.max(s.from, spans.at(-1)?.until ?? -Infinity)\n    if (s.until > from)', 'const from = s.from\n    if (s.from >= (spans.at(-1)?.until ?? -Infinity) && s.until > from)'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'stored: an alert is taken from storage as long as it is',
+    edits: one('src/notifier.ts', '{ ...a, ...boundAlert(a.labels, a.annotations) }', 'a'),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'storage: an answer is recorded in an empty memory',
+    edits: one('src/notifier.ts', '    if (!this.loaded) this.load()\n    const t = this.tenant\n    const { why, refused', '    const t = this.tenant\n    const { why, refused'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'storage: a pass ends with the first address whose answer cannot be stored',
+    edits: one('src/notifier.ts', '    const ends = await Promise.allSettled(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n    for (const end of ends) if (end.status === \'rejected\') throw end.reason\n', '    await Promise.all(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: six addresses at a time',
+    edits: one('src/notifier.ts', 'maxDeliveries: 5,', 'maxDeliveries: 6,'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'ends: a group that goes says nothing',
+    edits: one('src/notifier.ts', 'if (cfg) this.lastWords(cfg, now)', 'if (!cfg) this.lastWords(cfg!, now)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: only a group that goes speaks to a destination that the route leaves',
+    edits: one('src/notifier.ts', 'speaksTo.get(g.key)?.some((to) => sameDestination(i, to))', 'speaksTo.has(g.key)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: a request that is out when the groups change counts as not sent',
+    edits: one('src/notifier.ts', 'o && sending.has(o.row.id) ?', 'o && !o ?'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: one that waits is told although the alert fires again',
+    edits: one('src/notifier.ts', '      if (begun.length > 0) this.takeBackEnds(new Set(begun.map((a) => a.fingerprint)))\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: one that waits is told although the alert fired again before the change',
+    edits: one('src/notifier.ts', '    this.takeBackEnds(new Set([...this.alerts.values()].filter((a) => a.status === \'firing\').map((a) => a.fingerprint)))\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'sizes: the name of the alert may be left out',
+    edits: one('src/sizes.ts', '    if (x.k === \'alertname\') continue\n', ''),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'sizes: the series of an SLO that were there last make room first',
+    edits: one('src/slo.ts', '(a.seenAt ?? 0) - (b.seenAt ?? 0)', '(b.seenAt ?? 0) - (a.seenAt ?? 0)'),
+    tests: ['test/sizes.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
