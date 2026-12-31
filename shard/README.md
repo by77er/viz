@@ -915,7 +915,7 @@ node --experimental-strip-types --no-warnings bench/walk.node.mjs   # the bounds
 node --experimental-strip-types --no-warnings bench/skipread.node.mjs  # where the bounds are kept: bytes read to skip, rows written (workerd)
 ```
 
-**D111 again, 2026-12-31 (many new streams at once; REG-11 to REG-13 of `design/reviews/d111-registration.md`): `registration.test.ts` 37 of 37, `bounds.recheck.test.ts` 11 of 11, `tsc --noEmit` clean.**
+**D111 again, 2026-12-31 (many new streams at once; REG-11 to REG-13 of `design/reviews/d111-registration.md`): 217 passed, 0 failed (17 files); `tsc --noEmit` clean** (a GitHub runner, `cd5c839c`).
 Seven tests more in *Ledgers that are slow, silent or failing*: 300 tenants of a shard that lost its storage are let in
 together; twelve new tenants with silent ledgers do not hold up the thirteenth, and are asked one thing, not two;
 ledgers that failed leave a quarter of the calls to the others; a failing one gives its place back; a stream whose
@@ -975,7 +975,8 @@ listed below, run again because production now depends on them. Those of D111:
 | a stream with one batch is taken for one that holds nothing | "…one that is written to is looked after as any other" |
 | a first refusal says to come back before a registration can be done; every refusal says to wait for a whole registration | "`backpressure` with scope `registering`…; it says to come back when the registration is usually done, then every registerRetryAfterMs…" |
 
-Those of 2026-12-31 (`node scripts/mutants.mjs 'D111 turns'`, `'D111: four'` and `'D111: a refusal says to wait for a clock'`; the whole suite and these mutants have not been run yet):
+Those of 2026-12-31 (`node scripts/mutants.mjs 'D111 turns'`, `'D111: four'` and `'D111: a refusal says to wait for a clock'`). They and all of the above were run on a GitHub runner at `cd5c839c`, on a copy in which the
+unmutated file had passed: **40 of 40 killed** (29 of D111, 11 of D61).
 
 | Mutant (`src/shard.ts`) | Caught by |
 |---|---|

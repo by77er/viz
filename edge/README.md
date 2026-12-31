@@ -977,7 +977,8 @@ and through control in `stack/test/gateway/registration.e2e.test.ts`.
 
 **Mutants** (`node scripts/mutants.mjs 'streams (D111)'` and `'D61: a'`, on a GitHub runner, in a full copy of the
 checkout without `.git` in which the unmutated tests passed first, a fresh module cache each): **18 of 18
-killed.**
+killed.** Run again on 2026-12-31 at `cd5c839c`: the suite 192 of 192, the 14 of `'streams (D111)'` killed. For the shard that hangs, that run had
+no result, because the test then ended by its own time limit; its stand-in hangs for three seconds now, and the mutant fails on what the test expects.
 
 | Mutant (`src/streams.ts` unless named) | Caught by |
 |---|---|
