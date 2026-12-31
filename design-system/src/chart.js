@@ -208,6 +208,9 @@ function windowOf(series, from, to, atEnd) {
 }
 /* A series' value at a step as it came: also one that is not drawn. */
 const valueAt = (s, i) => s.v[i] ?? s.odd?.get(i) ?? null
+/* A band widened to hold a series' drawn values. A function of its own, with the one loop: called once for each member of Other, it is
+   compiled after a few of them, which a loop inside the model is not. */
+function widen(lo, hi, v) { for (let i = 0, len = Math.min(lo.length, v.length); i < len; i++) { const x = v[i]; if (x != null) { if (x < lo[i]) lo[i] = x; if (x > hi[i]) hi[i] = x } } }
 /* The model of a result as drawn: every series in it with its figures over the window, the slots, what the legend lists (the result less
    what the view's filter hides), the Other band, the scale and the words for figures. Pure: the page and the tests both call it. */
 function chartModel(spec, map, view) {
@@ -219,7 +222,7 @@ function chartModel(spec, map, view) {
   const coloured = listed.filter((s) => s.slot).sort((a, b) => a.slot - b.slot), other = listed.filter((s) => !s.slot).sort(byRank)
   // the band: the lowest and highest folded value at each step, gathered series by series (each series' values lie together in memory)
   const bn = Math.max(0, n), bl = new Float64Array(bn).fill(Infinity), bh = new Float64Array(bn).fill(-Infinity)
-  for (let k = 0; k < other.length; k++) { const v = other[k].v; for (let i = 0, len = Math.min(bn, v.length); i < len; i++) { const p = v[i]; if (p != null) { if (p < bl[i]) bl[i] = p; if (p > bh[i]) bh[i] = p } } }
+  for (const s of other) widen(bl, bh, s.v)
   const band = { lo: [], hi: [] }, top = { lo: Infinity, tiny: Infinity }
   for (let i = 0; i < n; i++) { const x = bh[i]; band.lo.push(bl[i] === Infinity ? null : bl[i]); if (x === -Infinity) { band.hi.push(null); continue } band.hi.push(x); if (x < top.lo) top.lo = x; const a = x < 0 ? -x : x; if (a > 0 && a < top.tiny) top.tiny = a }
   const smallest = coloured.length ? Math.min(...coloured.map((s) => s.rank)) : null, larger = smallest == null ? [] : other.filter((s) => s.rank > smallest)
@@ -329,6 +332,24 @@ function textLines(m, vis, facts, spec, o) {
   return lines
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+/* The text of a path, written as bytes: positions in whole tenths of a pixel, the first of a stroke absolute and each after it as a step from
+   the one before. Of the ways that were compared (reviews/chart-v10/tools/paths.mjs) this is the quickest to write and the shortest to
+   read: a result of many series is thousands of points, and joining strings was the larger part of drawing them. One writer for the page:
+   a path is written from `pathStart` to `pathText` with nothing between. */
+let bytes = new Uint8Array(1 << 14), used = 0, fromX = 0, fromY = 0, inStroke = false; const utf8 = new TextDecoder()
+const pathRoom = () => { if (used + 32 > bytes.length) { const more = new Uint8Array(bytes.length * 2); more.set(bytes); bytes = more } }
+function putTenths(t) {
+  if (t < 0) { bytes[used++] = 45; t = -t }
+  const whole = (t / 10) | 0, tenth = t - whole * 10
+  if (whole > 9999) { for (const c of String(whole)) bytes[used++] = c.charCodeAt(0) }
+  else { if (whole > 999) bytes[used++] = 48 + ((whole / 1000) | 0); if (whole > 99) bytes[used++] = 48 + (((whole / 100) | 0) % 10); if (whole > 9) bytes[used++] = 48 + (((whole / 10) | 0) % 10); if (whole || !tenth) bytes[used++] = 48 + (whole % 10) }
+  if (tenth) { bytes[used++] = 46; bytes[used++] = 48 + tenth }
+}
+const pathStart = () => { used = 0; inStroke = false }
+const pathMove = (x, y) => { pathRoom(); bytes[used++] = 77; putTenths(x); bytes[used++] = 32; putTenths(y); fromX = x; fromY = y; inStroke = false }
+const pathTo = (x, y) => { pathRoom(); bytes[used++] = inStroke ? 32 : 108; putTenths(x - fromX); bytes[used++] = 32; putTenths(y - fromY); fromX = x; fromY = y; inStroke = true }
+const pathClose = () => { bytes[used++] = 90; inStroke = false }
+const pathText = () => utf8.decode(bytes.subarray(0, used))
 const PATTERNS = ['solid', 'dash', 'dot'] // a member of Other picked out: ink, in this pattern, in the order picked; at most three at once
 /* The colour map of each view, kept in the tab's session, so a reload keeps colours. A chart whose view is null keeps its map to itself. */
 const STORE = 'vz-series8:', maps = {}
@@ -405,22 +426,23 @@ function vzChart(root, spec, options = {}) {
     const R = labels ? t.gutter : t.sp(2), plotW = W - L - R, x = (i) => L + plotW * i / Math.max(1, m.n - 1), xt = (tm) => L + plotW * (tm - st.t0) / (st.t1 - st.t0)
     return { m, vis, L, T, B, R, plotW, plotH, x, xt, y, ax, labels, tick: tickFormat(ax), long: isLong(st.t0, st.t1), seconds: spec.step % MIN !== 0 || spec.t0 % MIN !== 0, sig: ax.top + '|' + ax.bottom + '|' + ax.step + '|' + !!labels }
   }
-  /* Path data. Every series of a draw shares its x positions, so each is written as text once per draw (`xs`), not once per series; a y
-     is written once per value (`ys`, when the caller has them already: the band's edges are also its area's outline). The text is the
-     same as before, character for character: `x(i).toFixed(1) + ' ' + y(p).toFixed(1)`. A step with no element at all (a sparse array)
-     is skipped without lifting the pen, as `forEach` skipped it. */
-  const xText = (gg) => { if (!gg.xs) { const n = gg.m.n, xs = (gg.xs = new Array(n)); for (let i = 0; i < n; i++) xs[i] = gg.x(i).toFixed(1) } return gg.xs }
-  const path = (v, xs, y, ys) => { let d = '', pen = false, dots = ''
+  /* The plot's lines. Positions are whole tenths of a pixel: every series of a draw shares its x (`xTenths`, made once a draw). A step with no
+     element at all (a sparse array) is skipped without lifting the pen; a value with a gap on both sides is a dot, since a line of one
+     point draws nothing. A path's text is not in the markup of the plot: `paths` collects it and `drawPlot` gives each to its element,
+     which spares the page's parser the longest attributes there are. */
+  const xTenths = (gg) => { if (!gg.xs) { const n = gg.m.n, xs = (gg.xs = new Int32Array(n)); for (let i = 0; i < n; i++) xs[i] = Math.round(gg.x(i) * 10) } return gg.xs }
+  const line = (v, xs, y) => { let dots = '', pen = false; pathStart()
     for (let i = 0, len = v.length; i < len; i++) { const p = v[i]; if (p == null) { if (p === undefined && !(i in v)) continue; pen = false; continue }
-      const px = xs[i], py = ys ? ys[i] : y(p).toFixed(1)
-      if (v[i - 1] == null && v[i + 1] == null) dots += `<circle cx="${px}" cy="${py}" r="2"/>`; d += (pen ? 'L' : 'M') + px + ' ' + py; pen = true }
-    return { d, dots } }
-  const lineMarkup = (s, ds, pattern, xs, y, hidden) => { const p = path(s.v, xs, y); return `<g class="vz-series-g" data-key="${esc(s.key)}"${hidden ? ' display="none"' : ''}><path class="vz-line" data-series="${ds}"${pattern ? ` data-pattern="${pattern}"` : ''} d="${p.d}"/>${p.dots ? `<g class="vz-dot" data-series="${ds}">${p.dots}</g>` : ''}</g>` }
+      const px = xs[i], py = Math.round(y(p) * 10); if (v[i - 1] == null && v[i + 1] == null) dots += `<circle cx="${px / 10}" cy="${py / 10}" r="2"/>`
+      if (pen) pathTo(px, py); else pathMove(px, py); pen = true }
+    return { d: pathText(), dots } }
+  let paths = []
+  const lineMarkup = (s, ds, pattern, xs, y, hidden) => { const { d, dots } = line(s.v, xs, y); paths.push(d); return `<g class="vz-series-g" data-key="${esc(s.key)}"${hidden ? ' display="none"' : ''}><path class="vz-line" data-series="${ds}"${pattern ? ` data-pattern="${pattern}"` : ''}/>${dots ? `<g class="vz-dot" data-series="${ds}">${dots}</g>` : ''}</g>` }
   const patternOf = (k) => PATTERNS[pickedOther(cache.m).map((s) => s.key).indexOf(k)]
 
   /* The plot: every layer rebuilt. Called when the geometry, the range, the data or the value axis changes; a toggle that keeps the axis does not call it. */
   function drawPlot(gg) {
-    const t = tokens(), { m, vis, L, T, plotW, plotH, xt, y, ax, tick, long } = gg, xs = xText(gg), word = T - t.sp(3); let o = '<g aria-hidden="true">' // the axes' words are one group, not read out figure by figure: the chart's name says its range and unit
+    const t = tokens(), { m, vis, L, T, plotW, plotH, xt, y, ax, tick, long } = gg, xs = xTenths(gg), word = T - t.sp(3); paths = []; let o = '<g aria-hidden="true">' // the axes' words are one group, not read out figure by figure: the chart's name says its range and unit
     for (const v of ax.ticks) o += `<line class="${v === 0 ? 'vz-baseline' : 'vz-gridline'}" x1="${L}" x2="${L + plotW}" y1="${y(v * m.unit.div)}" y2="${y(v * m.unit.div)}"/><text x="${L - t.sp(2)}" y="${y(v * m.unit.div) + 4}" text-anchor="end">${tick(v)}</text>`
     // the unit: over the tick numbers when it fits the axis gutter, else from the chart's left edge into the strip, never off the page
     const uw = measure(m.unit.unit, t.micro), ufits = uw <= L - t.sp(2)
@@ -449,13 +471,14 @@ function vzChart(root, spec, options = {}) {
       let lines = [s.label]; if (over && end - t.sp(1) - wide(s.label) < a) { lines = [first]; for (const part of rest) { const more = lines.at(-1) + ' ' + part; if (wide(more) <= room) lines[lines.length - 1] = more; else lines.push(part) } if (lines.length > 2 || lines.some((line) => wide(line) > room)) lines = [first] }
       lines.forEach((line, i) => { const right = a + t.sp(1) + wide(line) > end; words += `<text class="vz-on-plot" x="${right ? end - t.sp(1) : a + t.sp(1)}" y="${T + t.sp(3) + i * t.micro.lh}" text-anchor="${right ? 'end' : 'start'}">${esc(line)}</text>` }) }
     o += words + '<g data-layer="labels" aria-hidden="true">' + labelMarkup(gg) + '</g><g class="vz-cursor"></g>'
-    svg.setAttribute('viewBox', `0 0 ${lastW} ${lastH}`); svg.innerHTML = o
+    svg.setAttribute('viewBox', `0 0 ${lastW} ${lastH}`); svg.innerHTML = o; svg.querySelectorAll('path').forEach((el, i) => el.setAttribute('d', paths[i])); paths = []
     if (st.emph) emphasise(st.emph)
   }
-  function bandMarkup(gg) { const { m, y } = gg, { lo, hi } = m.band; if (!m.other.length) return ''; let area = ''
-    const xs = xText(gg), yh = new Array(m.n), yl = new Array(m.n); for (let i = 0; i < m.n; i++) { yh[i] = hi[i] == null ? null : y(hi[i]).toFixed(1); yl[i] = lo[i] == null ? null : y(lo[i]).toFixed(1) }
-    for (let i = 0, start = -1; i <= m.n; i++) { if (i < m.n && hi[i] != null) { if (start < 0) start = i } else if (start >= 0) { let d = ''; for (let k = start; k < i; k++) d += (k === start ? 'M' : 'L') + xs[k] + ' ' + yh[k]; for (let k = i - 1; k >= start; k--) d += 'L' + xs[k] + ' ' + yl[k]; area += d + 'Z'; start = -1 } }
-    return `<path class="vz-other-band" d="${area}"/><path class="vz-other-edge" d="${path(hi, xs, y, yh).d}"/><path class="vz-other-edge" d="${path(lo, xs, y, yl).d}"/>` }
+  function bandMarkup(gg) { const { m, y } = gg, { lo, hi } = m.band; if (!m.other.length) return ''
+    const xs = xTenths(gg), at = (p) => Math.round(y(p) * 10); pathStart()
+    for (let i = 0, start = -1; i <= m.n; i++) { if (i < m.n && hi[i] != null) { if (start < 0) start = i } else if (start >= 0) { pathMove(xs[start], at(hi[start])); for (let k = start + 1; k < i; k++) pathTo(xs[k], at(hi[k])); for (let k = i - 1; k >= start; k--) pathTo(xs[k], at(lo[k])); pathClose(); start = -1 } }
+    paths.push(pathText(), line(hi, xs, y).d, line(lo, xs, y).d)
+    return '<path class="vz-other-band"/><path class="vz-other-edge"/><path class="vz-other-edge"/>' }
   function labelMarkup(gg) { if (!gg.labels) return ''; const t = tokens(), x1 = gg.L + gg.plotW, room = gg.R - t.sp(4) - t.sp(1); let o = ''
     for (const e of gg.labels) { const text = fit([gg.m.names.order.map((k) => e.s.labels[k] ?? '')[0]], room, (s) => measure(s, t.small))
       o += `<polyline class="vz-leader" points="${x1 + 2},${e.want.toFixed(1)} ${x1 + t.sp(2)},${e.at.toFixed(1)} ${x1 + t.sp(3)},${e.at.toFixed(1)}"/><text class="vz-direct" x="${x1 + t.sp(4)}" y="${(e.at + 4).toFixed(1)}">${esc(text)}</text>` }
