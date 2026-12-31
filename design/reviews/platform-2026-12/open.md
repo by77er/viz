@@ -54,7 +54,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
 | ING-F6 | [ingest](ingest.md) | One service can use half of a tenant's log or trace rate, and nothing in the settings says so |
 | CTL-F3 | [control](control.md) | A new key can be refused, on and off, for a minute or more |
-| DOC-F16 | [docs](docs.md) | A change to a key can take longer than the 60 s that the page gives |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |
 | MON-F19 | [monitors](monitors.md) | With an inhibition rule, a resolved alert is reported again |
 | MON-F21 | [monitors](monitors.md) | Saving a large rule group is one request of up to two minutes |
