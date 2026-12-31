@@ -32,8 +32,8 @@ export const NOW = '2026-12-16T10:24:00Z'
  */
 export const PATHS = {
   ci: ['.github/workflows/ci.yml', '.github/workflows/browser-suites.yml', 'deploy/ci/browsers.mjs', 'deploy/ci/browsers/'],
-  // The app's suites run its production build against its mock.
-  app: ['app/', 'design-system/', 'dashboard/src/'],
+  // The app's suites run its production build against its mock, which reads a request with the two files of contracts/.
+  app: ['app/', 'design-system/', 'dashboard/src/', 'contracts/dry-run.ts', 'contracts/time.ts'],
   system: ['design-system/'],
   // The local stack is the deployed Workers in one script (app/real/worker.ts), on the built engines.
   stack: ['app/', 'design-system/', 'dashboard/src/', 'contracts/', 'control/', 'deploy/gateway/', 'deploy/lib/', 'docs/site.json', 'edge/src/', 'engine/', 'flush/src/', 'ledger/src/', 'query/', 'shard/src/', 'stack/src/', 'compact/src/', 'janitor/src/', 'publisher/src/'],

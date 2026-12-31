@@ -123,7 +123,7 @@ first, or a rollback put the reader back); "newer reader" the opposite. Status c
 | `RecordedSamples.write(tenant, batches)` | `contracts/ingest.ts` | ruler → viz-ingest (`SINK`: entrypoint `RecordedSamples`, `props.caller`) | yes (F1) | an ingest release without the entrypoint fails the call without a refusal word; for one release the ruler then sends the same batches by Remote Write with its service key (D52). A refusal word is never bypassed |
 | `Tenant.oauthToken/oauthRevoke/introspectAccessToken` | `contracts/oauth.ts` | control Worker; mcp asks `introspectAccessToken` on every OAuth request (`script_name` viz-control) | yes | answers carry `v` 1 (golden `rpc.oauth`), and mcp refuses a `v` it does not know (503); added within version 1 since (D70): the `rate_limited` answer, which mcp turns into 429 with `Retry-After`, and `RevokeResult.dead`, which an older reader ignores; a control release without these methods cannot check a token, so OAuth requests to `/mcp` fail and are never served, while API keys are unaffected (D44) |
 | Engine JS face | `contracts/engine.ts` | compiled into each script | none within a script; across scripts the *data* it reads (Parquet, `VZB1`) crosses releases | see §3.2 |
-| mcp → viz-query, viz-control, viz-ruler; gateway → viz-ingest, viz-query, viz-control | service bindings, `fetch` | yes (F1); overrides work for `fetch` | HTTP contracts below |
+| control → viz-query (`/api/v1/plan`, D139); mcp → viz-query, viz-control, viz-ruler; gateway → viz-ingest, viz-query, viz-control | service bindings, `fetch` | yes (F1); overrides work for `fetch` | HTTP contracts below |
 
 ### 3.5 KV records (namespace `viz-config`, binding `CONFIG`)
 
@@ -162,7 +162,7 @@ first, or a rollback put the reader back); "newer reader" the opposite. Status c
 
 ```
  t0  upload all versions (nothing serves)
- t1  promote callees first: viz-ingest, viz-control, viz-query, viz-gateway   (deploy/workers.json)
+ t1  promote callees first: viz-ingest, viz-query, viz-control, viz-gateway   (deploy/workers.json)
        each promotion: new requests to stateless Workers run N+1 at once;
        each active Durable Object keeps N until it hibernates or 30 s pass (F4);
        queue consumers and crons: either release (U1)

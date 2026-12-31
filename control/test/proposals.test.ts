@@ -113,6 +113,26 @@ describe('proposed changes', () => {
     expect(audit[0].after.proposedBy).toMatchObject({ kind: 'agent', name: 'investigator' })
   })
 
+  it('the audit log of a dashboard has what happened to the proposals for it, page by page, and nothing of another dashboard', async () => {
+    const { t, r1, agent, dana } = await setup()
+    const title = (value: string) => ({ baseRevision: r1, message: value, ops: [{ op: 'replace', path: `/panels/${P0}/title`, value }] })
+    const no: string = (await propose(agent.key, title('no'))).body.proposal.id
+    await post(dana.key, `/proposals/${no}/decline`, { reason: 'not now' })
+    const yes: string = (await propose(agent.key, title('yes'))).body.proposal.id
+    expect((await post(dana.key, `/proposals/${yes}/apply`)).status).toBe(200)
+    const other = structuredClone((await current(t.admin)).spec)
+    other.metadata.id = 'another'
+    expect((await post(t.admin, '/dashboards', { spec: other, message: 'made' })).status).toBe(201)
+
+    const all = await auditOf(t.admin, '&targetId=checkout_api')
+    expect(all.map((a) => [a.action, a.target.id])).toEqual([['proposal.apply', yes], ['proposal.create', yes], ['proposal.decline', no], ['proposal.create', no], ['dashboard.create', 'checkout_api']])
+    const one = (await get(t.admin, '/audit?targetId=checkout_api&limit=2')).body
+    const two = (await get(t.admin, `/audit?targetId=checkout_api&limit=200&cursor=${one.next}`)).body
+    expect([...one.items, ...two.items].map((a: any) => a.id)).toEqual(all.map((a) => a.id))
+    expect((await auditOf(t.admin, '&targetId=checkout_api&targetType=dashboard')).map((a) => a.action)).toEqual(['dashboard.create'])
+    expect((await auditOf(t.admin, '&targetId=another')).map((a) => a.action)).toEqual(['dashboard.create'])
+  })
+
   it('partial application: only the chosen changes are applied, in the proposal\'s order; a selection that depends on a change left out is refused', async () => {
     const { t, r1, agent, dana } = await setup()
     const id: string = (await propose(agent.key, { message: 'three things', baseRevision: r1, changes: screen7Changes() })).body.proposal.id
@@ -284,6 +304,8 @@ describe('proposed changes', () => {
     const stranger = await makeKey(t.admin, ['dashboards:read', 'dashboards:write'], { name: 'stranger' })
     expect((await call(stranger.key, 'PUT', `/proposals/${id}`, { ops: [{ op: 'replace', path: `/panels/${P0}/title`, value: 'hijack' }] })).status).toBe(403)
     expect((await call(dana.key, 'PUT', `/proposals/${id}`, { ops: [{ op: 'replace', path: '/panels/nope/title', value: 'x' }] })).status).toBe(422)
+    const tried = await call(dana.key, 'PUT', `/proposals/${id}`, { ops: [{ op: 'replace', path: `/panels/${P0}/title`, value: 'tried' }], dryRun: true })
+    expect([tried.status, tried.body.dryRun, tried.body.outcome, tried.body.proposal.id], tried.text).toEqual([200, true, 'edited', id]) // it exists, unlike one that a dry run proposes
     const edit = await call(dana.key, 'PUT', `/proposals/${id}`, { message: 'agent idea, reworded', changes: [{ name: 'title', reason: 'Dana prefers this', ops: [{ op: 'replace', path: `/panels/${P0}/title`, value: 'dana wording' }] }] })
     expect(edit.status, edit.text).toBe(200)
     expect(edit.body.proposal).toMatchObject({ by: { name: 'investigator' }, editedBy: [{ name: 'Dana' }], message: 'agent idea, reworded' })
@@ -330,7 +352,7 @@ describe('proposed changes', () => {
     await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec('UPDATE proposals SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1000, t.tenant, id))
     // before any alarm has run it already counts as expired
     expect((await get(dana.key, `/proposals/${id}`)).body.proposal.status).toBe('expired')
-    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ code: 'proposal-closed', status: 'expired' })
+    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ status: 409, code: 'proposal-closed', proposalStatus: 'expired' })
     expect((await get(dana.key, '/proposals')).body.items.map((p: any) => p.id)).toEqual([second])
     expect((await get(dana.key, '/proposals?status=expired')).body.items.map((p: any) => p.id)).toEqual([id])
 
@@ -370,7 +392,7 @@ describe('proposed changes', () => {
     expect(dry.status).toBe(202)
     expect(dry.body).toMatchObject({ dryRun: true, outcome: 'proposed', review: { needsRebase: false, result: { number: 2 } } })
     expect((await get(dana.key, '/proposals?status=all')).body.items).toHaveLength(0)
-    expect((await get(dana.key, `/proposals/${dry.body.proposal.id}`)).status).toBe(404)
+    expect(dry.body.proposal).toMatchObject({ id: null, dashboard: 'checkout_api', status: 'open', by: { name: 'investigator' } })
 
     // someone who could apply directly may still ask for review
     const asked = await call(dana.key, 'PATCH', '/dashboards/checkout_api', { ops, baseRevision: r1, propose: true, message: 'second opinion please' })

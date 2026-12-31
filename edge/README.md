@@ -18,6 +18,7 @@ Durable Object.
 | `src/route.ts` | Pool maps, routing, room reserved on every shard before a multi-batch request appends (D77), concurrent appends, epoch refetch |
 | `src/early.ts` | Refusing a body this isolate saw refused (a full buffer, or the tenant's rate) before it is decoded, while its shards would still refuse it (D77) |
 | `src/pb.ts`, `src/snappy.ts` | Protobuf wire reader and snappy block decompressor; no dependencies |
+| `src/text.ts` | Names, values and JSON text built up to a limit |
 | `src/limits.ts` | Limits and the accept window, with defaults |
 | `src/recorded.ts` | `RecordedSamples`: the entrypoint the ruler writes recording-rule samples to over a service binding (contracts/ingest.ts) |
 | `src/streams.ts` | `TenantStreams`: the entrypoint through which control has a tenant's streams registered before its senders write (contracts/ingest.ts, D111) |
@@ -369,8 +370,7 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   push, protobuf and JSON) counts each key-value entry and array element, at any depth, against
   its item (`src/meter.ts`) before building it. At 65,536 the item is refused, the decoder builds
   nothing more of it and reads the rest only to check the wire, so a malformed body is still 400.
-  Items under the limit are checked exactly as before. `BUILT` counts what the decoders build, for
-  the tests.
+  `BUILT` counts what the decoders build, for the tests.
 - **No offsets per child.** A protobuf level is read twice (first what its children need and
   how many there are, then the children), so an empty scope, span or record costs its two bytes
   and nothing more. A resource is encoded once for all its scopes.
@@ -379,6 +379,19 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   `maxDecodedBytes`. A request's entries, streams, rows and series table count against that limit.
   Nothing refers to the body after decoding, and `index.ts` lets it go before the shards are
   written.
+- **Names and values up to their limits** (`src/text.ts`). A label name, a label value, a metadata name
+  or value, a log line, an attribute's typed or plain JSON is built up to its own limit and at most a
+  piece of 1,024 characters more: that is enough to refuse it, and what follows is not built. The JSON
+  of a nested value is exactly `JSON.stringify`'s below the limit. Attributes that become one label are
+  joined first and written once. A point's labels are read up to one more than a series may have, a log
+  level's metadata names up to one more than a record may have, a resource's labels up to
+  `maxBatchBytes`. Between requests only label names of keys up to 128 characters are remembered, at
+  most 4,096 of them. UTF-8 is checked on the bytes, without a string for each name and value.
+- **Metadata of a resource and a scope, once** (`Level` in `src/logs.ts`). What they give to every log
+  record is named, checked and measured once, and put in order and written once, when the first record
+  that is stored needs it. A record is refused or measured by what it brings itself; when it is stored,
+  the written entries are copied and its own put in their places. A scope without attributes uses
+  its resource's.
 - **JSON** is refused (413) above `maxJsonTokens` structural characters before `JSON.parse`, which
   builds every value at once; realistic OTLP and Loki JSON has one per 10 to 35 bytes (measured
   on the bodies below), hostile JSON one per 1.5.
@@ -1177,6 +1190,110 @@ the two lines that let the body go in `remoteWrite` and `otlpMetrics`; tests `te
 patch, no conflicts): `npx tsc --noEmit` clean, `npx vitest run --maxWorkers=2` **84 passed**
 (main's 71 and these 13), and `bench/differential.mjs origin/main` above shows the decoded batches
 equal `main`'s. Its contract text is `contracts/BATCH.md`, "Decode limits" (the metrics bullets).
+
+### Names and values up to their limits (2026-12-31)
+
+`test/names.test.ts` looks at what is built and held: the size of the metrics mapper's scratch buffer,
+the strings put into maps, the characters `JSON.stringify` writes, the calls of `TextDecoder`, for
+metrics, logs, Loki pushes and traces. `test/text.test.ts` compares the bounded JSON writer with
+`JSON.stringify` on 3,000 random values, each at five limits.
+
+The same requests before and after (`node bench/differential.mjs origin/main --seeds 1,2`, before =
+83e88423, measured here): 8,072 requests of every signal in protobuf and JSON, 7,000 of them random
+with names and values around the limits or with damaged bytes. 8,058 have identical answers and batches,
+14 are the same but for the reason of a refusal, none is different. Most of the random rows are refused;
+257,015 Remote Write samples and 3,729 other rows of them are stored. No limit changes.
+Where a point or a record breaks two rules at once and one of them is the number of its labels
+or metadata entries, the reason given can be the number, because the rest is no longer read
+(`contracts/BATCH.md`, "Decode limits"); a resource
+with more label bytes than a batch holds is refused as "label set too large to fit one batch", also
+where the points replace so many of its labels that the rest would fit (D140).
+
+Ordinary bodies take as long as before. Decoding 8,200 rows, both versions by turns in one process,
+median of 40, milliseconds (measured here, 2026-12-31, on a machine shared with other work):
+
+| Body | Before | After |
+|---|---|---|
+| OTLP metrics, protobuf | 25.4 | 26.7 |
+| OTLP metrics, JSON | 32.4 | 32.8 |
+| OTLP traces, protobuf | 43.3 | 42.8 |
+| OTLP traces, JSON | 78.0 | 78.4 |
+| OTLP logs, protobuf | 32.7 | 32.6 |
+| OTLP logs, JSON | 56.5 | 56.6 |
+| Loki push, protobuf | 12.4 | 12.0 |
+| Loki push, JSON | 13.5 | 13.2 |
+
+Not measured: the memory of an isolate on Cloudflare. How V8 keeps a string inside is not looked at,
+only its length.
+
+Mutants (`node scripts/mutants.mjs "text: " -- test/names.test.ts test/text.test.ts test/logs.test.ts
+test/decode.test.ts test/otlp.test.ts`): 45 of 45 caught, the last eleven with `test/names.test.ts` alone;
+seven of the eleven are mutants of the independent review that the tests of its day let pass. The first
+test that failed for each:
+
+| Test | Mutants it catches |
+|---|---|
+| attributes that become one label are written once, joined | a joined label written at every attribute; a value replacing a resource's not restored; a joined label counted twice |
+| a point stops at one label more than a series may have | a point's attributes read to the end |
+| a name and a value are written up to one character over their limits | a label's value written whole; a value over a resource's written whole; cut at the limit, not one over |
+| keys are remembered from one request to the next only when they are short | a long key remembered; a run of other characters over the end of a piece kept twice |
+| names are built up to their limit | metric label names built whole; log label and metadata names built whole |
+| values at their limits are stored, one over is refused | a metric name built up to the limit of a value, without room for what it loses |
+| a resource stops at a batch's size, and its points are refused | a resource read to its end; a resource's joined values counted each time; a resource stops at half a batch |
+| a value inside a list is written as JSON up to the limit | a nested value's JSON written whole (metrics); JSON of a long string without its limit |
+| is what JSON.stringify writes, or longer than the limit where that is | a piece ends inside a surrogate pair |
+| base64 joins its pieces without padding between them | base64 in pieces that are not whole groups |
+| metadata from a list of many keys is named up to the limit of a name, and of their number | a metadata name carried whole into every leaf; metadata past the most a record may have collected; metadata collected up to the most a record may have |
+| values joined under one metadata name stop at the limit | a metadata value joined without its limit |
+| a line, a metadata value and a stream label made of a list stop at their limits | a metadata value's JSON written whole; a log line's JSON written whole; a stream label's JSON written whole; a routing value's JSON written whole |
+| a label string is read to its end, its value kept up to the limit | a value of a label string, or a run of it without escapes, kept whole |
+| an error names a long label by its start | an error carries a label's whole name |
+| attributes of a span, an event, a link and a scope made of a list stop at their limits | an attribute's typed JSON written whole; a listed attribute's typed JSON written whole |
+| UTF-8 is checked without making a string of each name and value | UTF-8 checked by decoding |
+| a point of as many labels as a series may have is read to its end | a point stops before the labels a series may have; a label without a value counted |
+| at most 4,096 short keys are remembered, and each is still named by itself | remembered keys without a most |
+| a metric after one of the same name has its own unit and kind | a metric's name kept for one of another unit, of another kind, of another name |
+| bytes become base64, whole up to the limit of a value | bytes cut before the limit of a value |
+| the attributes of an event, a link and a scope are stored whole, over the limit of one value together | an event's, a link's, a scope's attributes built up to the limit of one value |
+| a unit loses its annotations in one pass | a unit's annotations searched from every opening brace |
+| a metadata value is measured in bytes | a string of three bytes a character measured by its characters |
+
+### Metadata of a resource and a scope, once (2026-12-31)
+
+`test/levels.test.ts` compares what is stored with a plain model of the mapping (three lists, the more
+specific wins, the limits looked at for the whole record) for 400 random resources in protobuf and
+JSON: 823 records stored and 1,651 refused; 44 of the stored replace a value of their resource or
+scope that would have refused them. It counts what is written into buffers, copied and put into maps, for
+records that are stored and for records that are refused for each reason.
+
+The same requests before and after (`node bench/differential.mjs origin/main --seeds 1,2`, measured
+here): every batch is the same, byte for byte, and no other record is stored or refused. Of a record that
+breaks two rules, another one can be named than before (`contracts/BATCH.md`, "Decode limits").
+
+Decoding and building batches, both versions by turns in one process, median of 41 (the realistic
+bodies of `bench/bodies.mjs`) or of 15, milliseconds (measured here, 2026-12-31, Node 22, on a machine
+shared with other work):
+
+| Body | Before | After |
+|---|---|---|
+| OTLP logs, protobuf, 8,200 records | 37.3 | 31.3 |
+| OTLP logs, JSON, 8,200 records | 56.8 | 51.3 |
+| Loki push, JSON, 8,200 entries | 16.1 | 15.9 |
+| 20,000 records with 2 entries of their own under a resource with 8 | 95.5 | 49.3 |
+| 20,000 records with 2 entries of their own under a resource with 20 | 157.5 | 59.8 |
+| 1,400 records with 1 entry of their own under a resource with 100 | 73.3 | 20.7 |
+
+Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 20 of 20 caught. The first run left three
+alive, all about a value that is replaced (counted beside the new one, or still refusing the record);
+the test for that was added then. The first test that failed for each:
+
+| Test | Mutants it catches |
+|---|---|
+| is what the three lists make together, for 400 random resources | a scope does not see its resource; a scope's value counted beside the one it replaces; a scope's value does not make up for the resource's; a value over the limit is not remembered; a record under a value over the limit is stored; a record's value does not make up for the one above; a record's value counted beside the one it replaces; a name given twice counted twice; values counted as characters; values that count as characters refused for what they could be; a replaced value is written too; a name in the wrong place; an entry's place off by the ones before it; a name that breaks the rule is kept; a scope's attributes in the order they came |
+| may have 128 entries and 64 KiB together, counted in bytes | one entry more than allowed; one byte less than allowed |
+| is written once for all records, and copied into each | written again for every record |
+| costs a scope only what it brings itself | a scope without attributes writes the resource's again |
+| a data message without points names nothing | a data message without points names its metric |
 
 ### Decode throughput
 

@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { after, test } from 'node:test'
 import { remoteWriteBody } from '../../deploy/lib/prw.mjs'
+import { deliver } from '../lib/storage.mjs'
 import { cleanup, eventually, hexId, http, loki, lokiPush, mint, ns, ok, onCleanup, otlp, prom, remoteWrite, runId, sleep, target, tempo } from '../lib/viz.mjs'
 
 after(cleanup)
@@ -218,10 +219,10 @@ test('SEC-11 logs and traces: neither tenant finds the other’s, and one trace 
   const alone = hexId(16)
   const spans = (traceId, mark) => ({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: mark } }] }, scopeSpans: [{ spans: [{ traceId, spanId: hexId(8), name: mark, kind: 2, startTimeUnixNano: ns(t - 20), endTimeUnixNano: ns(t) }] }] }] })
   for (const [k, mark, names] of [[a, mine.a, B], [b, mine.b, A]]) {
-    ok(await lokiPush(k.key, [{ stream: { service_name: mark, tenant: names }, values: [[ns(t), `line ${mark}`]] }], naming(names)), 204)
-    ok(await otlp(k.key, 'traces', spans(shared, mark), { headers: naming(names) }), 200)
+    await deliver(() => lokiPush(k.key, [{ stream: { service_name: mark, tenant: names }, values: [[ns(t), `line ${mark}`]] }], naming(names)), 204)
+    await deliver(() => otlp(k.key, 'traces', spans(shared, mark), { headers: naming(names) }), 200)
   }
-  ok(await otlp(a.key, 'traces', spans(alone, mine.a)), 200)
+  await deliver(() => otlp(a.key, 'traces', spans(alone, mine.a)), 200)
   for (const [k, mark] of [[a, mine.a], [b, mine.b]]) {
     await eventually('its own log line', async () => (await loki.range(k.key, `{service_name="${mark}"}`)).result.length === 1)
     await eventually('its own trace', async () => (await tempo.trace(k.key, shared)).text.includes(mark))
