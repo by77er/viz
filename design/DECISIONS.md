@@ -6869,8 +6869,8 @@ point. The ruler applies it to every receiver of a notifier config, control to t
 2. **Redirects are not followed.** A 3xx is a delivery that failed, and the monitor's history says to
    save the address the receiver points to. The message may have arrived there all the same, so it is sent
    there again as a repeat would be, after `repeat_interval`: at the default six times a day at most. A
-   message that tells only of ends, which are not repeated, is sent again after 4 h, for the day that an end
-   is kept. It goes at once when the settings change or its group has something new to say.
+   message that tells of an end is sent again after 4 h at the latest, because an end is not repeated and is
+   kept for a day only. It goes at once when the settings change or its group has something new to say.
 3. **An address stored before the rule** does not take the rest of the config with it. One over
    http, with a user name or a password, or too long is still sent to, but nothing in its config can
    be saved until it is replaced, because a config is checked and saved whole. One where nothing can
@@ -6969,9 +6969,17 @@ delivery, and so tells the receiver when it is back. A person who opens a monito
 nobody was told.
 
 **Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
-an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds. An
-end that is withdrawn because its alert fires again takes with it the ends of other alerts in the same
-message, when its group has gone with a change of the settings.
+an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
+Three cases, all with a receiver that is away while the settings are changed, in which it is not told that
+an alert is over and goes on believing that it fires: (a) `group_by` or a route changes while the alert
+fires, and the alert ends before the receiver has accepted the first message of its new group. That group
+does not know what the receiver heard from the old one. (b) An end waits without a group, and is withdrawn because another
+alert in the same message fires again. (c) The last message of a group that goes is tried
+`max_attempts` times (about two minutes at the default), and only once if it is answered with a redirect or
+a 4xx; then it is given up, and the history says so.
+(a) and (b) would go if new groups were given what their destinations had been told, (c) if such a message were kept
+for a day like any other end. Both change what is decided or kept after every change of the settings, so they are
+left for a change of their own.
 
 **Alternatives.** (a) Alertmanager's own way: try for one `group_interval`, stop at once at a 4xx, and
 decide again at the next flush. A receiver that answers 404 for a minute while it is deployed is then

@@ -1219,7 +1219,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
-2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 432 of 432, `tsc` clean. New: the test in
+2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 484 of 484 in 36 files (with `main` at 05659f62), `tsc` clean. New: the test in
 `service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
 
 2026-12-31, review of what is kept, of the queue and of the end of a secret (somebody who did not write them; two majors, none in the queue or in the end of a secret). What became of it:
