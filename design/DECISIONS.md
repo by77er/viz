@@ -6884,7 +6884,9 @@ after it, on a stream that nobody registered ahead: a slot that a tenant from be
 a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
 down or an older release. That holds for many tenants at once: after a shard of 1,000 tenants lost its storage,
 each was refused once and all were let in within three seconds (measured here, with ledgers that take 0.1 s to
-answer and 0.5 s to log). A stream that holds rows is never refused, whatever state its registration is in. A
+answer and 0.5 s to log). On Cloudflare, where 300 tenants came at once and none of their ledgers had ever run, half
+were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time after 33 and 65 s (S27, second
+run). A stream that holds rows is never refused, whatever state its registration is in. A
 recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
 longer than the tick's retries (two to three seconds), that tick's sample is missing.
 

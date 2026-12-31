@@ -933,6 +933,9 @@ wait longer than the longest pause, whatever the clock does.
 | one new tenant beside 12 whose ledgers never answer; beside 40 | 60; more than 140 | 2.0; 2.0 |
 | one new tenant beside 40 whose ledgers refuse after 2 s | 80 | 2.0 |
 
+On Cloudflare (`spikes/s27-registration/README.md`, "Second run") a shard that knew none of 300 tenants, whose ledgers had never run, had all of them registered
+after 5.4 and 6.1 s with 64 calls at once, and after 64.8 s with four.
+
 **D111, 2026-12-24 (production in mode `logged`): 201 passed, 0 failed (16 files); `tsc --noEmit` clean**
 (CI, commit `72eac9c2`). New, in `test/registration.test.ts`:
 
