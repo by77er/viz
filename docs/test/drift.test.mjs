@@ -81,6 +81,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
     'remote_write', // Prometheus's name for it
+    ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required'],
   ])
   const unknown = new Set()

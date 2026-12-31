@@ -17,7 +17,9 @@ use common::*;
 use proptest::prelude::*;
 use std::sync::Arc;
 use viz_query::split::{self, Gathered, Grid, LeafBudget, LeafOutput, SplitKey, SplitPlan};
-use viz_query::{split_plan, EvalOptions, Limits, Options};
+use viz_query::{split_plan, EvalOptions, Limit, Limits, Options};
+use viz_storage::batch::{self, Row, SeriesDef};
+use viz_storage::{encode_segment, Table};
 
 /// Aggregation-heavy queries over the common pool's series (`m` gauges, `n` counters,
 /// `h_bucket` histograms).
@@ -84,7 +86,8 @@ const NOT_SPLIT: &[(&str, &str)] = &[
     ("1 + 1", "no selector"),
     ("sum(m)[1m:15s]", "range vector"),
     ("sum(m offset 1m) + rate(n[1m])", "outside"),
-    ("limitk(1, m)", "does not decompose"),
+    // Not a query this engine evaluates: refused where it is parsed (`viz_promql::parse`).
+    ("limitk(1, m)", "unsupported: limitk"),
 ];
 
 fn opts() -> Options {
@@ -147,7 +150,7 @@ fn distributed(s: &Stored, q: &str, grid: Grid, parts: u32, groups: usize, o: &O
     }
 }
 
-const UNLIMITED: LeafBudget = LeafBudget { samples: u64::MAX, series: u64::MAX, step_points: u64::MAX };
+const UNLIMITED: LeafBudget = LeafBudget { samples: u64::MAX, series: u64::MAX, step_points: u64::MAX, label_bytes: u64::MAX };
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(24), failure_persistence: None, ..ProptestConfig::default() })]
@@ -327,7 +330,7 @@ fn a_leaf_stops_at_its_budget_and_a_rerun_with_the_rest_is_identical() {
     let grid = Grid::Range { start: T0 + 120_000, end: T0 + 500_000, step: 30_000 };
     let (want, _) = one_place(&s, q, grid, &o);
     // Budgets far below a leaf's share: every leaf stops while gathering.
-    let tiny = LeafBudget { samples: 10, series: u64::MAX, step_points: u64::MAX };
+    let tiny = LeafBudget { samples: 10, ..UNLIMITED };
     let SplitPlan::Split { key, fragments } = split_plan(q, &o) else { panic!() };
     let ranges = viz_query::plan_with(q, T0 + 120_000, T0 + 500_000, 30_000, &o).unwrap();
     let all: Vec<&[u8]> = s.sample_files.iter().map(|f| f.as_slice()).collect();
@@ -356,7 +359,7 @@ fn a_leaf_stops_at_its_budget_and_a_rerun_with_the_rest_is_identical() {
     let outs: Vec<LeafOutput> = (0..2).map(|p| leaf(p, tiny)).collect();
     assert!(split::merge_range(q, T0 + 120_000, T0 + 500_000, 30_000, &o, &outs).is_err());
     // A series budget below what a leaf holds stops it too.
-    let evals: Vec<LeafOutput> = (0..2).map(|p| leaf(p, LeafBudget { samples: u64::MAX, series: 1, step_points: u64::MAX })).collect();
+    let evals: Vec<LeafOutput> = (0..2).map(|p| leaf(p, LeafBudget { series: 1, ..UNLIMITED })).collect();
     assert!(evals.iter().any(|o| o.status == split::LEAF_ABORTED && o.aborted.unwrap().0.as_str() == "max_series"));
     // Re-run with the rest of the query's budget: identical to one place.
     let outs: Vec<LeafOutput> = (0..2).map(|p| leaf(p, UNLIMITED)).collect();
@@ -473,4 +476,63 @@ fn min_by_group_over_signed_zeros_regression() {
             assert_eq!(bits(&viz_query::agg::finish(&m)), bits(&whole), "parts {sides:?} merged in order {order:?}");
         }
     }
+}
+
+/// What the label sets of a part may take is a bound on the reader and on the leaf that gathers from
+/// several: at the bound everything is as without it, one byte under it the part is refused with the
+/// whole number, whatever the order of the batches.
+#[test]
+fn a_part_is_refused_by_the_bytes_of_its_labels_with_the_whole_number() {
+    let def = |i: usize| SeriesDef::new([("__name__", "m".to_string()), ("i", i.to_string()), ("text", "t".repeat(i % 50))]);
+    // Three segments: the series of the first and the second are others, the third has some of both.
+    let held: [Vec<usize>; 3] = [(0..100).collect(), (100..200).collect(), (50..150).collect()];
+    let files: Vec<_> = held
+        .iter()
+        .enumerate()
+        .map(|(k, held)| {
+            let defs: Vec<SeriesDef> = held.iter().map(|i| def(*i)).collect();
+            let rows: Vec<Row> = (0..held.len()).map(|j| Row::new(j as u32, T0 + k as i64 * 1000, 1.0)).collect();
+            encode_segment(&[&batch::encode(&defs, &rows).unwrap()]).unwrap()
+        })
+        .collect();
+    let of = |k: usize, t: Table| files[k].iter().find(|f| f.table == t).unwrap().bytes.as_slice();
+    let ranges = viz_query::plan_with("count(m)", T0, T0 + 10_000, 1000, &Options::default()).unwrap();
+    let (key, parts) = (SplitKey::default(), 2);
+    for part in 0..parts {
+        let bytes = |list: &[usize]| list.iter().map(|i| def(*i)).filter(|d| key.part(&d.labels, parts) == part).map(|d| split::label_bytes(&d.labels)).sum::<u64>();
+        let extracts: Vec<_> = (0..3)
+            .map(|k| {
+                let (series, samples) = ([of(k, Table::MetricSeries)], [of(k, Table::MetricSamples)]);
+                let need = bytes(&held[k]);
+                let free = split::extract(&series, &samples, &key, part, parts, &ranges).unwrap();
+                assert!(free.series > 30);
+                assert_eq!(split::extract_within(&series, &samples, &key, part, parts, &ranges, need).unwrap(), free);
+                for most in [need - 1, need / 3, 0] {
+                    let e = split::extract_within(&series, &samples, &key, part, parts, &ranges, most).unwrap_err();
+                    assert_eq!((e.error_type.as_str(), e.limit), ("execution", Some((Limit::MaxLabelBytes, most, need))));
+                    assert_eq!(e.message, format!("query exceeded limit max_label_bytes: {need} bytes of labels in one part of the query, the limit is {most}. Select fewer series with another label matcher, aggregate fewer of them in one query, or send fewer or shorter labels"));
+                }
+                free.batch
+            })
+            .collect();
+        let need = bytes(&(0..200).collect::<Vec<_>>());
+        for order in [[0usize, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            for (most, refused) in [(need, false), (need - 1, true), (need / 3, true)] {
+                let mut g = Gathered::new(&ranges, LeafBudget { label_bytes: most, ..UNLIMITED }).unwrap();
+                for k in order {
+                    g.add(&extracts[k], k as u32).unwrap();
+                }
+                assert_eq!(g.refusal().map(|e| e.limit), refused.then_some(Some((Limit::MaxLabelBytes, most, need))), "{order:?} {most}");
+                assert_eq!(g.aborted, None);
+                if !refused {
+                    assert_eq!(g.counts(), (extracts.iter().map(|b| batch::decode(b).unwrap().n_rows() as u64).sum(), 200 - other(&key, parts, part, &def)));
+                }
+            }
+        }
+    }
+}
+
+/// Of 200 series, those of other parts.
+fn other(key: &SplitKey, parts: u32, part: u32, def: &dyn Fn(usize) -> SeriesDef) -> u64 {
+    (0..200).filter(|i| key.part(&def(*i).labels, parts) != part).count() as u64
 }

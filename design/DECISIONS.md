@@ -668,7 +668,7 @@ total orders for `min`/`max`/`topk`), so a split answer is byte-identical to one
 bound (plus tail) over `maxSamples`, and the series the query loads, estimated from the
 series files' row groups before any fetch, over `maxSeries`. A query splits when either is
 above its threshold (`splitAboveSamples`, `splitAboveSeries`), or its files do not fit one
-place. `/api/v1/plan` returns that decision from the ledger alone.
+place. `/api/v1/plan` returns that decision from the ledger and, since D138, the series files of the range.
 
 **Why.** Sized by samples alone, a query over many series with few samples each ran in one
 place, or on too few leaves, and was refused by `max_series`: measured here, `sum by (job)`
@@ -7450,3 +7450,40 @@ protocol to change to on the same connection (RFC 9110 §15.5.22), which is not 
 
 **Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
 sender turns out to retry a 403 without end.
+
+## D138. A query over many series: its series files are read in pieces, and past 8 MiB of label sets the evaluating place reads them itself
+
+**Decision.** A series file is decoded 1,024 rows at a time, labels only where a series is not decided yet. Resolving a query's matchers
+keeps an id a series, a mark a row group, and the label sets of the selected series (the carrier) only up to 8 MiB; past that the
+carrier is let go, and whoever evaluates reads the series files as before D41. A plan (`/api/v1/plan`) resolves the matchers too, so
+that it can say what `max_series`, `max_step_points` and `max_samples` will answer.
+
+A leaf of a split holds the label sets of its own part, at most 8 MiB of them (their text and 40 bytes a label). A split is cut for 4 MiB
+a part where the matchers were resolved; a part that turns out to have more is refused by its leaf before anything is written, with the
+whole number, and the query is cut again, at most twice. When there are no more parts to have, the query is refused
+(`max_label_bytes`) and the refusal says what loads fewer.
+
+The bound comes before `maxQuerySeries` for ordinary series: 32 parts hold 256 MiB so counted, about 475,000 series with ten ordinary labels (computed;
+565 bytes counted for each). When the tail does not fit the coordinator, at most `maxTailReadParts` (16) parts, over all runs, may read it (D54): the first
+split is then sized by the label sets of what was read of the tail, and a query that needs more than those parts is refused, naming both limits, until the
+tail is flushed. The reads of refused runs are in the answer's figures.
+
+**Why.** What one isolate holds must not grow with the label sets it passes. Measured here: resolving
+123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"), and as much on a stage, whose leaves held 53 at most. The carrier saves one
+place a second parse; a query over more series than fit in it mostly runs over leaves, which read their own parts. A leaf's memory
+follows the bytes of its label sets more closely than their number, for a few long labels as for many short ones (measured here), and a leaf
+shares its isolate with others, so the bound leaves room (`query/README.md`, "What a part holds").
+
+**Alternatives.** (a) A lower `max_query_series`: it bounds what a query loads, not what finding its series holds. (b) No
+carrier at all: every query that is resolved would parse its label sets twice. (c) Resolve in the leaves: one more round of calls
+for every such query. (d) A plan from the ledger alone, as before: it counted every series that shares a row group with the query's own.
+(e) Only the size of the split, no bound: a query that selects by name alone is not resolved, so the size is not known before the leaves
+read. (f) Only the bound: most queries over many series would run twice. (g) Resolve every query first: a round of reads and a parse of
+all its label sets for queries that do not need it. (h) An estimate from the series files' sizes: how far labels compress depends on what is in them.
+(i) More than `maxTailReadParts` readers for such a query: each scans the shards' tails on the object
+that acknowledges writes.
+
+**Would change if.** Queries in one place over 10,000 to 20,000 series with long labels turn out to be common and the second parse to
+matter (then a larger bound), or series files get an index of labels; for the leaves, if `max_label_bytes` refuses queries people need
+(then more leaves, or parts evaluated one after another); or if queries by name alone over so many series are common: each is run twice, 6 to 10 s for
+123,000 series on a stage (then the ledger keeps the bytes of a file's label sets, so that the first split is right).

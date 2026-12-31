@@ -613,7 +613,9 @@ with label-based access rules. A caller cannot omit it.
   sums rounded once; `avg` as sum and count; `topk` per part then merged), so a split answer
   is byte-identical to one place. Partials travel in the engine's own binary form, not Arrow
   IPC. `L` covers both the samples (scan bound) and the series (estimated from the series
-  files) at three quarters of one isolate's limits. Queries that do not decompose run in one
+  files) at three quarters of one isolate's limits, and, where the series' matchers were resolved, their
+  label sets at half of what a leaf may hold of them (8 MiB, D138; a part that turns out to have more has the
+  query cut into more parts, and past the most parts it is refused). Queries that do not decompose run in one
   place. Approximate quantiles are not built.
 - A tail read is a filtered scan over a shard's unsealed and unflushed segments. Segments
   are bounded by seal size, so the shard needs no query engine and no second index. The
@@ -799,8 +801,9 @@ another signal refuses the query, never misread).
 Bytes to scan and shards touched are known after planning. They are returned with every
 result, limited per tenant, and exposed to agents through `validate_query`. As built, the
 query Worker returns them as `X-Viz-*` headers on every answer, and `/api/v1/plan` returns
-what a query would read (files, bytes, scan bound, series estimate, split and leaves, the
-refusal it would get) from one ledger read, touching no shard, leaf or R2 object.
+what a query would read (files, bytes, scan bound, its series, split and leaves), the refusal it
+would get and the limits it may pass, from one ledger read and the series files of its range,
+which it fetches through leaves as a query does; no sample is read and no shard is asked.
 
 ## 7. Monitors
 

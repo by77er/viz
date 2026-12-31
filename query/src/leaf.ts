@@ -29,6 +29,15 @@ export const MAX_READS_PER_CALL = 6
  */
 export const MAX_BYTES_PER_CALL = 24 << 20
 
+/**
+ * What the label sets of one part of a split may take (`split::label_bytes` of the engine: their text
+ * and 40 bytes a label). Chosen by measuring what a leaf holds for few long labels and for many short ones
+ * (query/README.md, "What a part holds"). The coordinator cuts a query for half of it (`leafCount`); a part with more is
+ * refused before anything is written, and the coordinator cuts again.
+ */
+export const MAX_PART_LABEL_BYTES = 8 << 20
+export const partLabelBytes = (): number => leafHooks.partLabelBytes ?? MAX_PART_LABEL_BYTES
+
 /** One read: a whole object, or `length` bytes from `offset` (the seam for row-group reads). */
 export interface ReadItem {
   key: string
@@ -69,6 +78,8 @@ function maybeReset(): void {
 
 /** Test hooks. Empty in production. */
 export const leafHooks: {
+  /** Overrides `MAX_PART_LABEL_BYTES` (and with it what the coordinator cuts a split for). */
+  partLabelBytes?: number
   /** Drop the engine instance before a split leaf starts, so its memory figure is its own peak. */
   resetBeforeEvaluate?: boolean
   /** Called before a split leaf asks a reader; may throw to simulate a failure. */
@@ -116,10 +127,25 @@ export interface ExtractRequest {
   seriesByPart?: boolean
 }
 
+/**
+ * A part's label sets are more than `partLabelBytes()`. `labels`: `reached` is what they take as far as
+ * the one that refuses saw them (a reader sees one group of files, the split leaf all of them). A
+ * `refused` like any other, so a release that does not know the field answers 503 with the reason.
+ */
+export interface LabelsRefused {
+  status: 'refused'
+  reason: string
+  labels: { max: number; reached: number }
+  /** What was read before the refusal, for the query's figures (absent: a leaf that does not say). */
+  reads?: { readerCalls: number; cacheHits: number; r2Gets: number; extractBytes: number; tail?: TailStats }
+}
+
+const labelsRefused = (e: unknown): LabelsRefused | null => (e instanceof QueryError && e.limit?.name === 'max_label_bytes' ? { status: 'refused', reason: e.message, labels: { max: e.limit.max, reached: e.limit.reached } } : null)
+
 export type ExtractAnswer =
   | { status: 'ok'; batch: Uint8Array; rows: number; series: number; bytesRead: number; cacheHits: number; r2Gets: number; engineMs: number; foreign?: number }
   | { status: 'missing'; key: string }
-  | { status: 'refused'; reason: string }
+  | { status: 'refused'; reason: string; labels?: LabelsRefused['labels']; reads?: LabelsRefused['reads'] }
 
 /** A split leaf's job: one part of a split query. */
 export interface EvaluateRequest {
@@ -134,7 +160,7 @@ export interface EvaluateRequest {
   groups: { series: FileRef[]; samples: FileRef[] }[]
   /** This part's tail batches, in order. */
   tails: Uint8Array[]
-  budget: LeafBudget
+  budget: Omit<LeafBudget, 'labelBytes'>
   limits: QueryLimits
   cacheTtlS: number
   pool: number
@@ -259,7 +285,7 @@ export interface EvaluateStats {
   foreignUnknown: boolean
 }
 
-export type EvaluateAnswer = { status: 'ok'; answer: Uint8Array; stats: EvaluateStats; tail?: TailStats } | { status: 'missing'; key: string } | { status: 'refused'; reason: string } | TailRefusal
+export type EvaluateAnswer = { status: 'ok'; answer: Uint8Array; stats: EvaluateStats; tail?: TailStats } | { status: 'missing'; key: string } | { status: 'refused'; reason: string; labels?: LabelsRefused['labels']; reads?: LabelsRefused['reads'] } | TailRefusal
 
 /**
  * Cache key of a read. The object key is content-hashed (contracts/TABLES.md: `hash8` of
@@ -440,7 +466,7 @@ export class Leaf extends DurableObject<LeafEnv> {
         sampleBytes = samplesAt.filter((k) => k >= 0).map((k) => r.bytes[k]!)
         if (optimistic) {
           // The id range is enough unless one of the part's series lies outside it.
-          const ex = own(() => leafEngine.extract(seriesBytes, sampleBytes, req.without, req.part, req.parts, req.ranges))
+          const ex = own(() => leafEngine.extract(seriesBytes, sampleBytes, req.without, req.part, req.parts, req.ranges, partLabelBytes()))
           if (ex.strays === 0) return { status: 'ok', batch: ex.batch, rows: ex.rows, series: ex.series, bytesRead: stats.bytesRead, cacheHits: stats.cacheHits, r2Gets: stats.r2Gets, engineMs, foreign: ex.foreign }
         }
         // What the part's series need, now that their labels are known; a sample file whose
@@ -473,8 +499,13 @@ export class Leaf extends DurableObject<LeafEnv> {
           sampleBytes.push(k !== undefined ? more[k]! : r.bytes[samplesAt[i]!]!)
         })
       }
-      const ex = own(() => leafEngine.extract(seriesBytes, sampleBytes, req.without, req.part, req.parts, req.ranges))
+      const ex = own(() => leafEngine.extract(seriesBytes, sampleBytes, req.without, req.part, req.parts, req.ranges, partLabelBytes()))
       return { status: 'ok', batch: ex.batch, rows: ex.rows, series: ex.series, bytesRead: stats.bytesRead, cacheHits: stats.cacheHits, r2Gets: stats.r2Gets, engineMs, foreign: ex.foreign }
+    } catch (e) {
+      // An answer, not an exception: another leaf would say the same.
+      const r = labelsRefused(e)
+      if (r) return { ...r, reads: { readerCalls: 0, cacheHits: stats.cacheHits, r2Gets: stats.r2Gets, extractBytes: 0 } }
+      throw e
     } finally {
       maybeReset()
     }
@@ -531,13 +562,16 @@ export class Leaf extends DurableObject<LeafEnv> {
       : null
     // Awaited below; a rejection before then (another failure first) must not go unhandled.
     tailRead?.catch(() => undefined)
-    const handle = leafEngine.gatherNew(req.ranges, req.budget)
+    const handle = leafEngine.gatherNew(req.ranges, { ...req.budget, labelBytes: partLabelBytes() })
     openSessions++
     let open = true
+    let tailStats: TailStats | undefined
+    const readsOf = (): LabelsRefused['reads'] => ({ readerCalls: stats.readerCalls, cacheHits: stats.cacheHits, r2Gets: stats.r2Gets, extractBytes: stats.extractBytes, ...(tailStats ? { tail: tailStats } : {}) })
     try {
       let aborted = false
       let missing: string | null = null
       let refused: string | null = null
+      let labels: LabelsRefused | null = null
       const stub = (n: number) => this.env.LEAF.get(this.env.LEAF.idFromName(`leaf/${this.env.CELL}/${n % req.pool}`))
       await Promise.all(
         req.groups.map(async (g, gi) => {
@@ -557,7 +591,12 @@ export class Leaf extends DurableObject<LeafEnv> {
             answer = await call(1)
           }
           if (answer.status === 'missing') missing ??= answer.key
-          else if (answer.status === 'refused') refused ??= answer.reason
+          else if (answer.status === 'refused') {
+            stats.cacheHits += answer.reads?.cacheHits ?? 0
+            stats.r2Gets += answer.reads?.r2Gets ?? 0
+            if (!answer.labels) refused ??= answer.reason
+            else if (!labels || answer.labels.reached > labels.labels.reached) labels = { status: 'refused', reason: answer.reason, labels: answer.labels }
+          }
           else {
             stats.extractBytes += answer.batch.byteLength
             stats.extractRows += answer.rows
@@ -571,13 +610,15 @@ export class Leaf extends DurableObject<LeafEnv> {
             else if (req.seriesByPart) stats.foreignUnknown = true
             // Gathered as it arrives, with its group's precedence: arrival order does not matter.
             const batch = answer.batch
-            if (!aborted && missing === null && refused === null && batch.byteLength > 0) aborted = own(() => leafEngine.gatherAdd(handle, gi, batch).aborted)
+            if (!aborted && missing === null && refused === null && labels === null && batch.byteLength > 0) aborted = own(() => leafEngine.gatherAdd(handle, gi, batch).aborted)
           }
         }),
       )
       const tail = tailRead ? await tailRead : null
+      if (tail && tail.status !== 'tail') tailStats = tail.stats
       if (missing !== null) return { status: 'missing', key: missing }
       if (refused !== null) return { status: 'refused', reason: refused }
+      if (labels !== null) return { ...(labels as LabelsRefused), reads: readsOf() }
       if (tail && tail.status === 'tail') return tail
       // Shards in order, each in sequence order: later batches win (ranks above every extract's).
       const tails = tail ? tail.batches : req.tails
@@ -590,6 +631,10 @@ export class Leaf extends DurableObject<LeafEnv> {
       stats.wasmMemoryBytes = leafEngine.memoryBytes()
       stats.ms = Date.now() - t0
       return tail ? { status: 'ok', answer, stats, tail: tail.stats } : { status: 'ok', answer, stats }
+    } catch (e) {
+      const r = labelsRefused(e)
+      if (r) return { ...r, reads: readsOf() }
+      throw e
     } finally {
       if (open) {
         openSessions--

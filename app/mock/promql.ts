@@ -201,7 +201,11 @@ class Parser {
   }
   private expect(text: string): Tok {
     // The real API's (and Prometheus') wording for a bracket left open at the end.
-    if (text === ')' && this.peek().type === 'eof') this.fail(this.peek(), 'unclosed left parenthesis')
+    if (text === ')' && this.peek().type === 'eof') {
+      const open: number[] = []
+      for (const t of this.toks) if (t.type === 'op') t.text === '(' ? open.push(t.pos) : t.text === ')' && open.pop()
+      this.fail(this.peek(), `unclosed left parenthesis (opened at ${position(this.src, open.at(-1)!)})`)
+    }
     if (!this.isOp(text)) this.fail(this.peek(), `unexpected ${this.describe(this.peek())}, expected "${text}"`)
     return this.next()
   }
@@ -915,9 +919,9 @@ export function queryRange(storage: Storage, query: string, start: number, end: 
   const endMs = Math.round(end * 1000)
   const stepMs = Math.floor(step * 1000 + 1e-6)
   if (!(stepMs > 0)) throw new PromQLError('invalid parameter "step": zero or negative query resolution step widths are not accepted. Try a positive integer')
-  // Points, counted as the real engine counts them (engine/query check_range): one more than
-  // whole steps, so 11,000 steps (11,001 points) are refused.
-  if (Math.floor((endMs - startMs) / stepMs) + 1 > MAX_POINTS)
+  // The steps from start to end, as Prometheus and the real engine count them (engine/query check_range): 11,000
+  // steps, which are 11,001 points, are answered.
+  if (Math.floor((endMs - startMs) / stepMs) > MAX_POINTS)
     throw new PromQLError(`exceeded maximum resolution of ${MAX_POINTS} points per timeseries. Try decreasing the query resolution (?step=XX)`)
   const node = parse(query)
   if (node.type === 'string') throw new PromQLError('invalid expression type "string" for range query, must be Scalar or instant Vector')
