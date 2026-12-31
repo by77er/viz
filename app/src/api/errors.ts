@@ -75,7 +75,8 @@ export function retryDelayMs(error: unknown, failures: number): number {
  * and only when the retry would be sent before the stop.
  */
 export function shouldRetry(error: unknown, failures: number, elapsedMs: number, budgetMs: number): boolean {
-  if (errorKind(error) !== 'busy') return false
+  // A recording's limit has a way of its own (shell/Limited.tsx), however short the wait.
+  if (errorKind(error) !== 'busy' || isLimited(error)) return false
   if (failures >= RETRY.retries) return false
   return elapsedMs + retryDelayMs(error, failures) < budgetMs
 }

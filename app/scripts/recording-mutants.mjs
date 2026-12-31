@@ -18,6 +18,7 @@ import { join, relative, resolve } from 'node:path'
 /** [name, file, text in the file, what replaces it] */
 const MUTANTS = [
   ['live: a 429 is asked again by itself', 'src/api/errors.ts', 'isFrozen() && e instanceof PromApiError && e.status === 429', 'e instanceof PromApiError && e.status === 429'],
+  ['limit: a short wait is a busy API\'s', 'src/api/errors.ts', "errorKind(error) !== 'busy' || isLimited(error)", "errorKind(error) !== 'busy'"],
   ['live: a date far away carries its year', 'src/lib/timeInput.ts', '(isFrozen() && (y !==', '(true && (y !=='],
   ['live: any error in the common envelope is read as a refusal', 'src/api/client.ts', "b.status === 'error' && RECORDING_REFUSALS.includes(b.errorType as string) ?", "b.status === 'error' ?"],
   ['live: "/" opens another page than Explore', 'src/router.tsx', "    throw redirect({ to: '/explore' })\n", "    throw redirect({ to: '/dashboards' })\n"],

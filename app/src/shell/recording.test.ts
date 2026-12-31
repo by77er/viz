@@ -186,6 +186,12 @@ describe('a recording', () => {
 
   it('takes its limit for what it is: the query waits and is asked again once by itself, when the API said to; a live 429 is an error', () => {
     const limited = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 60_000)
+    // One way, however short the wait: the line of a busy API, with its retries that end, is a live deployment's.
+    const soon = new PromApiError('rate_limited', limited.message, 429, 6_000)
+    expect(shouldRetry(soon, 0, 0, 60_000)).toBe(false)
+    setRecording(null)
+    expect(shouldRetry(soon, 0, 0, 60_000)).toBe(true)
+    setRecording(REC)
     vi.useFakeTimers()
     let asked = 0
     const plan = askAgainLater(limited, () => void asked++)!
