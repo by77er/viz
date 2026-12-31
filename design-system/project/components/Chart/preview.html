@@ -532,9 +532,11 @@ function vzChart(root, spec, options = {}) {
     const uw = measure(m.unit.unit, t.micro), ufits = uw <= L - t.sp(2)
     o += `<text class="vz-axis-unit" x="${ufits ? L - t.sp(2) : 0}" y="${word}" text-anchor="${ufits ? 'end' : 'start'}">${esc(m.unit.unit)}</text>`
     const range = st.t1 - st.t0, tstep = TSTEPS.find((s) => plotW / (range / s) >= (long ? 56 : 64)) || 7 * D, tl = (tm) => (long && times.midnight(tm) ? day(tm) : clock(tm)), ty = T + plotH + t.sp(4)
-    const endW = measure(stamp(st.t1, long), t.micro) + t.sp(4), startW = measure(stamp(st.t0, long), t.micro) + t.sp(4)
+    // a time between the ends has its tick where its words keep a gap to the first and the last time's, by what each of them measures: less
+    // than ticks 64px apart leave, so an axis that begins at a round time does not begin with a hole
+    const wide = (words) => measure(words, t.micro), from = L + wide(stamp(st.t0, long)) + t.sp(2), to = L + plotW - wide(stamp(st.t1, long)) - t.sp(2)
     o += `<text x="${L}" y="${ty}">${stamp(st.t0, long)}</text><text x="${L + plotW}" y="${ty}" text-anchor="end">${stamp(st.t1, long)}</text>`
-    for (const tm of times.ticks(st.t0, st.t1, tstep)) { const px = xt(tm); if (px - L < startW + t.sp(4) || L + plotW - px < endW + t.sp(4)) continue; o += `<line class="vz-gridline" x1="${px}" x2="${px}" y1="${T + plotH}" y2="${T + plotH + t.sp(1)}"/><text x="${px}" y="${ty}" text-anchor="middle">${tl(tm)}</text>` }
+    for (const tm of times.ticks(st.t0, st.t1, tstep)) { const px = xt(tm), half = wide(tl(tm)) / 2; if (px - half < from || px + half > to) continue; o += `<line class="vz-gridline" x1="${px}" x2="${px}" y1="${T + plotH}" y2="${T + plotH + t.sp(1)}"/><text x="${px}" y="${ty}" text-anchor="middle">${tl(tm)}</text>` }
     o += '</g>'; for (const s of spec.spans || []) { const a = Math.max(L, xt(s.from)), b = Math.min(L + plotW, xt(s.to)); if (b < L || a > L + plotW) continue; const w = Math.max(t.stroke, b - a)
       o += `<rect class="vz-span" x="${a}" y="${T}" width="${w}" height="${plotH}"/><line class="vz-span-edge" x1="${a}" x2="${a}" y1="${T}" y2="${T + plotH}"/><line class="vz-span-edge" x1="${a + w}" x2="${a + w}" y1="${T}" y2="${T + plotH}"/>` }
     if (st.brush) o += `<rect class="vz-brush" x="${Math.min(st.brush.a, st.brush.b)}" y="${T}" width="${Math.abs(st.brush.b - st.brush.a)}" height="${plotH}"/>`

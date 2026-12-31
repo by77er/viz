@@ -281,6 +281,8 @@ export const corpus = [
   { id: 'G22', what: 'the colours of a draw not written when the page is left before it was idle', run: 'page', edit: chart("addEventListener('pagehide', saveAll); ", "") },
   { id: 'G23', what: 'the colours of a draw written only when the page is left', run: 'page', edit: chart("else if (first) typeof requestIdleCallback", "else if (false) typeof requestIdleCallback") },
   { id: 'G24', what: 'the page holds on to a part of a chart while it scrolls (scroll anchoring), which moves when a skipped chart is laid out', run: 'audit', edit: css('.vz-chart > * { overflow-anchor: none; }\n', ''), args: ['--reload-only', 'reviews/system-v9/compositions/dashboard.html'], all: [/the chart moves -?\d+ px after the jump/] },
+  { id: 'G25', what: "a round time dropped 16 px from an end label's words, not 8: at some widths the axis begins and ends with a hole", run: 'page', edit: chart("+ t.sp(2), to = L + plotW - wide(stamp(st.t1, long)) - t.sp(2)", "+ t.sp(4), to = L + plotW - wide(stamp(st.t1, long)) - t.sp(4)") },
+  { id: 'G26', what: "a round time measured from its middle, not from its words: they run into the end label's", run: 'page', edit: chart("half = wide(tl(tm)) / 2;", "half = 0;") },
   // ---- how a line is written ----
   { id: 'K1', what: 'the place of a hidden series far outside the axis written with more digits than are counted: no path', run: 'page', edit: chart("const FAR = 2e7", "const FAR = Infinity") },
   { id: 'K2', what: 'the thousands of a place left out: a wide chart folds back on itself', run: 'page', edit: chart("if (whole > 999) bytes[used++] = 48 + ((whole / 1000) | 0); ", "") },

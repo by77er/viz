@@ -186,6 +186,23 @@ test('text that a person spaces out (WCAG 1.4.12) is measured as it is drawn: th
   await p.page.addStyleTag({ content: '*{letter-spacing:0.12em!important;word-spacing:0.16em!important}' }); await p.page.waitForTimeout(150)
   assert.ok(await width() > before + 20, `the legend is as wide as before: ${before} and ${await width()}`); assert.deepEqual(await cut(), []); await p.close()
 })
+test('the time axis: every round time of a range that begins and ends at one, at any width, and no two words closer than 8 px', { skip }, async () => {
+  const p = await open(), seen = new Set()
+  for (const [round, minute] of [[true, 0], [false, 34], [false, 47]]) {
+    await p.page.evaluate((t0) => window.chart.setData({ ...window.make(1), t0 }), Date.UTC(2026, 10, 18, 6, minute))
+    for (let width = 620; width <= 980; width += 6) {
+      const words = await p.page.evaluate(async (width) => {
+        document.querySelector('main').style.width = width + 'px'; for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+        return [...document.querySelectorAll('svg.vz-plot text')].filter((t) => /^\d\d:\d\d$/.test(t.textContent)).map((t) => { const b = t.getBoundingClientRect(); return [t.textContent, b.left, b.right] }).sort((a, b) => a[1] - b[1])
+      }, width)
+      for (let i = 1; i < words.length; i++) assert.ok(words[i][1] - words[i - 1][2] >= 7.5, `at ${width} px ${words[i - 1][0]} and ${words[i][0]} are ${(words[i][1] - words[i - 1][2]).toFixed(1)} px apart`)
+      if (!round) continue
+      const minutes = words.map(([t]) => t.slice(0, 2) * 60 + +t.slice(3)), steps = new Set(minutes.slice(1).map((m, i) => m - minutes[i]))
+      assert.equal(steps.size, 1, `at ${width} px: ${words.map(([t]) => t).join(' ')}`); seen.add([...steps][0])
+    }
+  }
+  assert.ok(seen.size > 1, 'the widths cover more than one distance between ticks'); await p.close()
+})
 test('the words round the plot: the unit clear of the top tick, the axes one group nobody has to listen to, what is marked still said', { skip }, async () => {
   const p = await open(); await p.page.evaluate(() => window.chart.setData({ ...window.make(4), threshold: { value: 500, label: '500 req/s limit' }, markers: [{ t: window.make(1).t0 + 3600000, label: 'Deploy 10:30' }], spans: [{ from: window.make(1).t0 + 7200000, to: window.make(1).t0 + 1e8, label: 'Firing since 11:30' }] }))
   const [unit, tick] = await p.page.evaluate(() => { const box = (e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom] }, ticks = [...document.querySelectorAll('svg.vz-plot > g[aria-hidden] > text[text-anchor=end]:not(.vz-axis-unit)')].filter((t) => /^[\d,]+$/.test(t.textContent)); return [box(document.querySelector('.vz-axis-unit')), box(ticks.at(-1))] })
