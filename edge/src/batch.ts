@@ -1,5 +1,6 @@
 import { tooLarge } from './errors'
 import { CONTRACT, type Limits } from './limits'
+import { validUtf8 } from './pb'
 
 /**
  * The `VZB1` columnar batch (contracts/BATCH.md): canonical labels, series ids, and the
@@ -63,7 +64,6 @@ const REASONS: Record<number, string> = {
   [Reject.SeriesTooLarge]: 'label set too large to fit one batch',
 }
 
-const utf8Strict = new TextDecoder('utf-8', { fatal: true })
 const utf8 = new TextDecoder()
 
 function cmpBytes(buf: Uint8Array, aS: number, aE: number, bS: number, bE: number): number {
@@ -80,15 +80,6 @@ function isAscii(buf: Uint8Array, s: number, e: number, lit: string): boolean {
   if (e - s !== lit.length) return false
   for (let i = 0; i < lit.length; i++) if (buf[s + i] !== lit.charCodeAt(i)) return false
   return true
-}
-
-function validUtf8(buf: Uint8Array, s: number, e: number): boolean {
-  try {
-    utf8Strict.decode(buf.subarray(s, e))
-    return true
-  } catch {
-    return false
-  }
 }
 
 /** Accumulates the validated series and rows of one request. */
