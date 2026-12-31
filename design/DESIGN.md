@@ -875,7 +875,7 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   says which windows burned, how fast, and how much budget is left. A bucket is the difference of a
   counter's values at its two ends, not PromQL's extrapolated `increase` inside it, so every event is in
   exactly one, with samples less than five minutes apart that arrive within about two minutes. An alert of good
-  and total events must also hold without the newest bucket, since the good count can arrive after the total. A
+  and total events must also hold without the newest bucket, since the good count can arrive after the total, and a bucket seen only once does not count. A
   rule with no events to judge says so and is not `ok` (D117a). A new anomaly or SLO rule is **warmed from history** before its first
   evaluation: its look-back is read at its interval, its series counted first when the rule's
   bound would cut it into windows, every query it fetches planned first (viz-query's

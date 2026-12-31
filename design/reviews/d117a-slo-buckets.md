@@ -1,6 +1,6 @@
 # Review: SLO buckets that hold every event once (D117a, MON-F2)
 
-By somebody who had not written the change, 31 December 2026, for the commit `5ed08d4a` against `a169d7f5`. The text is the reviewer's; what became of each finding stands under it as "**Became:**". "[run]" was run here, in local workerd with viz's own query engine over raw samples, on a fake clock; "[read]" is from the code alone.
+By somebody who had not written the change, 31 December 2026, for the commit `5ed08d4a` against `a169d7f5`. The repairs were looked at again (`d117a-slo-buckets-2.md`): SLO-1 and SLO-2 needed more, and what stands under them says so. The text is the reviewer's; what became of each finding stands under it as "**Became:**". "[run]" was run here, in local workerd with viz's own query engine over raw samples, on a fake clock; "[read]" is from the code alone.
 "Pure" means the ruler's own functions (`sloRequest`, `evalSlo`) called tick by tick; "object" means the `Ruler` Durable Object of the test harness. Line numbers are those of the head.
 
 ## Verdict: approve with changes
@@ -27,7 +27,7 @@ Two different series of one scrape may well travel in different requests: Promet
 *Cause:* `bucketsOf` (`slo.ts`) takes a missing or old good count as "all bad", and `judge` counts the newest bucket like any other, though `LATE_MS` says that it is not complete. At a sample a minute the whole minute comes with one sample; before this change that bucket was empty.
 *Fix, tried in a copy:* for `good_total`, a flag must also hold for the windows that end one bucket earlier. No false page in any row of the table. It costs one interval of delay for this kind of SLI only. I did not run the author's tests on it.
 
-**Became:** Repaired as proposed (`windowsBefore` in `ruler/src/slo.ts`): five cases of the table and the outage are tests in `ruler/test/slo-count.test.ts`; three of the five page on the source reviewed. One interval of delay for `{ good, total }`, said in D117, the contract and on the page. Mutants 422 and 423.
+**Became:** Repaired as proposed (`windowsBefore` in `ruler/src/slo.ts`): five cases of the table and the outage are tests in `ruler/test/slo-count.test.ts`; three of the five page on the source reviewed. One interval of delay for `{ good, total }`, said in D117, the contract and on the page. Mutants 422 and 423. The second look found that it paged still while reads were refused (S2-1): a bucket read only once is now left out.
 
 **SLO-2. After two reads that the engine refused as over a limit, a rule reads only its own bucket until the object is rebuilt, and then samples that come a few seconds after their tick are never counted.** [run, pure and object]
 Samples once a minute, each 3 s late. Ticks 2 and 3 are answered `query exceeded limit max_series`; all later ones are fine. Every request fails from minute 10 on:
@@ -40,7 +40,7 @@ Samples once a minute, each 3 s late. Ticks 2 and 3 are answered `query exceeded
 `noteRefusal` counts `narrow` up and nothing counts it down; it is in memory only, so an eviction ends it, but an object that ticks every minute may not be evicted for long. The refusals need not have to do with the rule's buckets: `max_series`, `max_files` or `max_tail_read_parts` match `/exceeded limit/` too, and asking for fewer buckets does not help there. They need not follow each other either.
 *Fix:* widen again after some answered reads. In a copy I took one off for every good answer, and the page came at tick 12; a slower way back would avoid asking in vain every other tick where the limit is real. And say in the status that late samples are not being counted.
 
-**Became:** Repaired: a longer read is asked for again after 5 answers, and after 10, 20, 40 and then every 60 where it is refused again; then what was not read again meanwhile is read. The status says it while late samples are not counted, and all of it is stored, so an eviction changes nothing. With the reviewer's two refusals the page comes at tick 12. Mutants 424 to 428.
+**Became:** Repaired: a longer read is asked for again after 5 answers, and after 10, 20, 40 and then every 60 where it is refused again; then what was not read again meanwhile is read. The status says it while late samples are not counted, and all of it is stored, so an eviction changes nothing. That held only from the next answered evaluation on (S2-2), and each refusal cost a bucket (S2-3): the same tick now asks for less. With the reviewer's two refusals the page comes at tick 12. Mutants 424 to 428.
 
 **SLO-3. An `{ error_ratio }` SLO still never fires when samples come about as seldom as buckets.** [run, pure] The SLI is `sum(rate(bad[$window])) / sum(rate(all[$window]))`, twenty minutes in which every request fails:
 
