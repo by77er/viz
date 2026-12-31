@@ -88,9 +88,8 @@ tenant has a key for its senders.
 2.4 s after it was first sent. Nobody who had written before was refused at any time: not while the release went out,
 not after a rollback, not after the roll-forward; and a query answered every stored request exactly once.
 
-**Not measured:** the shard's repairs of the same day (it asks a slow ledger again at a steadier pace, and its alarm
-no longer waits for the calls it starts; commit `bf8a3fa`). B is commit `cfd77ea`, "B again" is `f53a077`. The
-repairs change how often a shard asks and sets its alarm (section 5), not what is refused.
+B is commit `cfd77ea`, "B again" is `f53a077`. The shard was repaired afterwards (it asks a slow ledger again at a steadier
+pace, its alarm no longer waits for the calls it starts, and it has 64 of them in flight): "Second run", below, has that code.
 
 ### 1. From creating a tenant to its first stored write
 
@@ -193,7 +192,7 @@ that bucket only, emptied it (the 4,222 objects left, in one request) and was de
 `resources.mjs leftovers --stage reg` then found nothing, and the account's inventory names no `viz-reg-` resource
 that was not there before. The tenants' keys and the probe's are removed from the scratch area.
 
-## Second run: the repaired shard (planned 2026-12-31, before anything was deployed)
+## Second run: the repaired shard, 2026-12-31
 
 **Question.** The shard was changed after the first run: it asks a ledger again sooner, has 64 such calls in flight and not four, and
 puts ledgers that do not answer last (D111; `design/reviews/d111-registration.md`, REG-1 to REG-13). On Cloudflare, with this code:
@@ -206,3 +205,25 @@ puts ledgers that do not answer last (D111; `design/reviews/d111-registration.md
 **Names, expiry, deletion**: as in the plan above (`viz-reg-*`), from an export of the branch's head; `VIZ_STAGE_EXPIRES_AT` and the probe's deadline four hours after the start.
 **Worst-case cost, modelled:** 25 tenants of six streams and 600 streams of the bursts with a ledger each, one hour: about 100,000 rows written (US$0.10), 8,000 R2 writes and
 lists (US$0.04), requests, CPU and duration US$0.10: **under US$0.30**; expected about US$0.10.
+
+Everything above in this section was written before anything was deployed.
+
+### What was measured
+
+On Cloudflare, 2026-12-31, 16:47 to 16:50 UTC, commit `222cdf7`, driven from this repository's build machine.
+
+**1. New tenants.** 25 tenants, 250 first requests (as in section 1 of the first run): **none refused, one attempt each**. Creating a tenant took
+2,090 / 2,398 / 2,499 ms (p50 / p90 / max; B: 1,918 / 2,266 / 2,377), the first request was stored 2,688 / 3,052 / 3,450 ms after the start of that,
+the last of ten 2,741 / 3,120 / 3,552 ms.
+
+**2. A shard that knows none of its tenants**, 300 at once, every ledger running for the first time. Until the stream is registered, s:
+
+| Calls to ledgers at once | First | Median | p90 | Last |
+|---|---|---|---|---|
+| 64, as it is now | 1.3 | 3.3 | 4.9 | 5.4 |
+| 64, a second shard and 300 other tenants | 1.1 | 3.3 | 4.9 | 6.1 |
+| 4, as it was | 1.6 | 32.5 | 58.5 | 64.8 |
+
+The tenants were asked for by one Worker, each again a quarter of a second after it was not registered yet, and none needed more than four
+questions. With stand-in ledgers in workerd the same change was from 43 s to 3 s for 1,000 tenants (D111); here a ledger's first
+registration also includes its first start and its log's first write to R2.
