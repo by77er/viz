@@ -35,6 +35,7 @@
 // that Cloudflare code (100146: "The requested Worker version could not be found"), the deployment
 // changed first when `applied` (a deploy that took effect although wrangler reported a failure).
 // Every version keeps its `--message` (the API's `workers/message`), and its config's `ratelimits` (D70).
+// `restoreErrors: { <worker>: n }` makes the next n rollbacks (`versions deploy … --name`) of that Worker fail.
 // A first deployment (seen on Cloudflare, S10 and 2026-12-24): `newWorkerErrors: { <worker>: [code, …] }` makes the next `wrangler
 // deploy` commands of that Worker fail, one code each, after they made the Worker and deployed the version, as wrangler does
 // when Cloudflare does not know the Worker yet (10007).
@@ -129,6 +130,10 @@ if (state.failOn && line.startsWith(state.failOn)) {
   fail(`✘ [ERROR] fake wrangler refuses "${state.failOn}" (it was given: ${stdin})`)
 }
 
+if (line.startsWith('versions deploy') && opt('name') && state.restoreErrors?.[opt('name')] > 0) {
+  state.restoreErrors[opt('name')]--
+  fail('✘ [ERROR] A request to the Cloudflare API failed. fake: Service unavailable [code: 10013]')
+}
 const [a, b, c] = args
 if (a === 'versions' && b === 'upload') {
   const cfg = readConfig(opt('config'))

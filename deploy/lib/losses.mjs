@@ -58,7 +58,11 @@ export function bindingsOfConfig(config) {
 const API = {
   crons: async (worker) => ((await cf('GET', `/workers/scripts/${encodeURIComponent(worker)}/schedules`)).result?.schedules ?? []).map((s) => s.cron),
   queues: () => cfList('/queues'),
-  consumers: async (queueId) => (await cf('GET', `/queues/${queueId}/consumers`)).result ?? [],
+  // A queue that was deleted since it was listed (another stage's teardown) has no consumer.
+  consumers: async (queueId) => {
+    const r = await cf('GET', `/queues/${queueId}/consumers`, undefined, { okStatuses: [404] })
+    return r.status === 404 ? [] : (r.result ?? [])
+  },
 }
 
 /**

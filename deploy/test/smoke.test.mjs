@@ -11,7 +11,7 @@ import { after, test } from 'node:test'
 const tmp = mkdtempSync(join(tmpdir(), 'viz-smoke-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
 after(() => rmSync(tmp, { recursive: true, force: true }))
-const { checkHosts, checkHostsOnce, keyForChecks, restoredReleases, smoke, wrongReleases, writeSmokeRecord } = await import('../smoke.mjs')
+const { EXIT_AS_BEFORE, before, checkHosts, checkHostsOnce, keyForChecks, restoredReleases, smoke, wrongReleases, writeSmokeRecord } = await import('../smoke.mjs')
 const { checkData } = await import('../lib/checks.mjs')
 const { fakeViz } = await import('./fake-viz.mjs')
 
@@ -516,4 +516,104 @@ test('the command line: --after-rollback reads rollback.json, writes no smoke.js
   } finally {
     await viz.close()
   }
+})
+
+// ─────────────────────────────── what works before the deploy ───────────────────────────────
+
+const beforeFile = join(stageDir, 'smoke-before.json')
+const quick = (o) => checkData({ ...o, tick: 5, lines: 60, within: { control: 400, metrics: 400, logs: 400, traces: 400, storage: 400, agents: 400, rules: 400 } })
+/** `before` against a small viz with `faults`: `{ record, log, asked, file }`. */
+async function asked({ faults = {}, keys = { [KEY]: { tenant: 'smoke', scopes: SCOPES } }, key = KEY, close = false } = {}) {
+  const { existsSync, readFileSync } = await import('node:fs')
+  const viz = await fakeViz({ keys, faults })
+  if (close) await viz.close()
+  const lines = []
+  const given = []
+  const saved = console.error
+  console.error = (...a) => lines.push(a.join(' '))
+  try {
+    const record = await before({ stage: STAGE, url: viz.url, key, tick: 5, check: (o) => (given.push(o), quick(o)) })
+    return { record, log: lines.join('\n'), given, file: existsSync(beforeFile) ? JSON.parse(readFileSync(beforeFile, 'utf8')) : null }
+  } finally {
+    console.error = saved
+    if (!close) await viz.close()
+  }
+}
+
+test('a key that does not work is found before the deploy, and the smoke test then goes on as without a key, with the warning', async () => {
+  const b = await asked({ keys: {} })
+  assert.deepEqual([b.file.key.state, b.given.length], ['refused', 0], 'nothing is written with it')
+  assert.match(b.file.says, /does not work here \(whoami answered it 401 before the deploy\): the smoke test goes on as without a key$/)
+  assert.ok(!JSON.stringify(b.file).includes(KEY) && !b.log.includes(KEY))
+  const r = await run({ expectRelease: 'fake-1', github: true, earlier: b.file })
+  assert.deepEqual([r.r.ok, r.r.asBefore, r.asked], [true, false, undefined])
+  assert.match(r.log, /^::warning title=Data not checked::the key in SMOKE_KEY does not work here \(whoami answered it 401 before the deploy\): nothing was written or read/m)
+  assert.match(writeSmokeRecord(STAGE, r.r).record.says, /^WARNING, DATA NOT CHECKED: the key in SMOKE_KEY does not work here/)
+  // A key that worked before the deploy and does not after it is the release's doing.
+  const worked = await asked()
+  assert.deepEqual([worked.file.key.state, worked.file.says, worked.file.checks.length], ['works', 'the data is written, stored and read', 7])
+  assert.deepEqual(worked.given[0].mayBeOff, { logs: true, traces: true })
+  const broke = await run({ expectRelease: 'fake-1', earlier: worked.file, key: `${KEY}x` })
+  assert.deepEqual([broke.r.ok, broke.r.asBefore], [false, false])
+})
+
+test('a check that had failed before the deploy is told apart from one that fails since: only the first alone is no reason to go back', async () => {
+  const b = await asked({ faults: { neverFlushes: true } })
+  assert.equal(b.file.says, 'FAILED ALREADY: storage. The deploy is not rolled back for these')
+  assert.match(b.log, /^ {2}storage {2}FAILED +.*nothing has written them to R2/m)
+  const same = await run({ expectRelease: 'fake-1', earlier: b.file, faults: { neverFlushes: true } })
+  assert.deepEqual([same.r.ok, same.r.asBefore], [false, true], same.log)
+  assert.match(same.log, /^ {2}storage {2}FAILED .*\(it had failed before the deploy: /m)
+  const { record } = writeSmokeRecord(STAGE, same.r)
+  assert.equal(record.says, 'data checked: metrics, logs, traces, control, agents, rules; FAILED, as before the deploy: storage')
+  assert.equal(typeof record.data.checks.find((c) => c.name === 'storage').already, 'string')
+  // Something else fails besides.
+  const more = await run({ expectRelease: 'fake-1', earlier: b.file, faults: { neverFlushes: true, toolsFail: true } })
+  assert.deepEqual([more.r.ok, more.r.asBefore], [false, false])
+  assert.equal(writeSmokeRecord(STAGE, more.r).record.says, 'data checked: metrics, logs, traces, control, rules; FAILED: agents; FAILED, as before the deploy: storage')
+  // The page fails besides: the checks of the data are not all there is.
+  const page = await run({ expectRelease: 'fake-1', earlier: b.file, faults: { neverFlushes: true }, checkTheDocs: true, appTimeoutMs: 0, fetchImpl: async () => new Response('', { status: 404 }) })
+  assert.deepEqual([page.r.ok, page.r.asBefore], [false, false])
+  // It drained: the release passes.
+  const well = await run({ expectRelease: 'fake-1', earlier: b.file })
+  assert.deepEqual([well.r.ok, well.r.asBefore], [true, false])
+})
+
+test('before a first deployment, or without a key, nothing is found, and what an earlier deploy found is gone', async () => {
+  assert.equal((await asked({ faults: { neverFlushes: true } })).file.checks.length, 7)
+  const none = await asked({ key: '' })
+  assert.deepEqual([none.record, none.file, none.given], [null, null, []])
+  const first = await asked({ close: true })
+  assert.deepEqual([first.file.key.state, first.file.checks, first.given.length], ['absent', [], 0])
+  // A viz that answers, and not that, is in trouble: its checks are made.
+  const sick = await asked({ faults: { control500: true } })
+  assert.deepEqual([sick.file.key.state, sick.file.checks.find((c) => c.name === 'control').ok], ['unknown', false])
+})
+
+test('the command line: before, then --compare-before, with an exit code of its own for what had failed already', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { spawn } = await import('node:child_process')
+  mkdirSync(stageDir, { recursive: true })
+  writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify(stageManifest))
+  const viz = await fakeViz({ keys: {} })
+  const env = { ...process.env, CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: '', GITHUB_ACTIONS: '', SMOKE_KEY: KEY }
+  const cli = (...args) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [join(import.meta.dirname, '..', 'smoke.mjs'), ...args, '--stage', STAGE, '--url', viz.url], { env })
+    let out = ''
+    for (const s of [p.stdout, p.stderr]) s.on('data', (d) => (out += d))
+    p.on('close', (code) => resolve({ code, out }))
+  })
+  const after = ['--health-timeout', '0', '--no-app', '--no-docs', '--expect-release', 'fake-1']
+  try {
+    const b = await cli('before')
+    assert.equal(b.code, 0, b.out)
+    assert.equal(JSON.parse(readFileSync(beforeFile, 'utf8')).key.state, 'refused')
+    const r = await cli(...after, '--compare-before')
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /WARNING: the key in SMOKE_KEY does not work here/)
+  } finally {
+    await viz.close()
+  }
+  assert.equal(EXIT_AS_BEFORE, 4, 'deploy.sh tells it from any other failure')
+  assert.match(readFileSync(join(import.meta.dirname, '..', 'smoke.mjs'), 'utf8'), /process\.exit\(r\.ok \? 0 : r\.asBefore \? EXIT_AS_BEFORE : 1\)/)
 })

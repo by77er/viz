@@ -24,6 +24,9 @@ export const goodBucket = (plan, stage) => stagedName(plan.resources.r2[0], stag
 
 const R2 = { getObject, putObject }
 
+/** What a version id is. Cloudflare answers 400 for anything else, which would end every deploy that asks for it. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
 /**
  * `{ record, why }`: the record, or null and why there is none to use. A record that cannot be read never stops a deploy:
  * it goes on as it would without one, and says so.
@@ -44,7 +47,7 @@ export async function readGood(plan, stage, api = R2) {
     return { record: null, why: `${where} is not JSON` }
   }
   if (r?.v !== GOOD_VERSION) return { record: null, why: `${where} is a record of version ${JSON.stringify(r?.v ?? null)}, and this tool reads version ${GOOD_VERSION}` }
-  const named = Array.isArray(r.workers) && r.workers.length > 0 && r.workers.every((w) => typeof w?.name === 'string' && typeof w.versionId === 'string')
+  const named = Array.isArray(r.workers) && r.workers.length > 0 && r.workers.every((w) => typeof w?.name === 'string' && UUID.test(w.versionId))
   if (!named || typeof r.release !== 'string' || r.target !== targetName(stage)) return { record: null, why: `${where} is not a record of ${targetName(stage)}` }
   return { record: r, why: null }
 }

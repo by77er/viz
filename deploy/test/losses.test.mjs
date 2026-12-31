@@ -156,8 +156,10 @@ test('acknowledgements are read from any text; a migration\'s and a loss\'s are 
   assert.deepEqual([...parseAcks('Migration: viz-ingest@v2 Drops: viz-ingest/OLD_QUEUE, viz-gateway/cron\nviz-ingest/queue:viz-flush x/viz-query/NO')], ['viz-ingest@v2', 'viz-ingest/OLD_QUEUE', 'viz-gateway/cron', 'viz-ingest/queue:viz-flush'])
 })
 
-test('the workflow reads both trailers, from every commit since the release that serves', () => {
-  const line = /^ +trailers=\$\((.+)\)$/m.exec(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'deploy.yml'), 'utf8'))[1]
+test('the workflow reads both trailers, from every commit since the oldest release that some Worker serves', () => {
+  const yml = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'deploy.yml'), 'utf8')
+  const step = yml.slice(yml.indexOf('      - name: Acknowledgements\n'), yml.indexOf('      - name: deploy/deploy.sh\n'))
+  const script = step.slice(step.indexOf('        run: |\n') + '        run: |\n'.length).replace(/^ {10}/gm, '')
   const dir = mkdtempSync(join(tmp, 'git-'))
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' }).trim()
   git('init', '-q')
@@ -167,8 +169,24 @@ test('the workflow reads both trailers, from every commit since the release that
   commit('A change\n\nMigration: viz-ingest@v2\nSigned-off-by: t <t@example.com>\nDrops: viz-ingest/OLD_QUEUE')
   commit('It mentions Drops: viz-ingest/cron in its text only.\n\nAnd ends with words.')
   const head = commit('Another\n\nDrops: viz-ingest/queue:viz-flush')
-  const acks = execFileSync('bash', ['-c', `range=("$1".."$2"); ${line}`, 'x', serving, head], { cwd: dir, encoding: 'utf8' })
-  assert.deepEqual([...parseAcks(acks)].sort(), ['viz-ingest/OLD_QUEUE', 'viz-ingest/queue:viz-flush', 'viz-ingest@v2'])
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  /** The step, run whole, where the Workers serve `releases`; `ok`: whether Cloudflare could be asked. */
+  const acks = (releases, { ok = true, input = '' } = {}) => {
+    writeFileSync(join(bin, 'node'), `#!/bin/sh\ncase "$*" in *serving-releases*) printf '%s' "${releases.map((x) => `${x}\n`).join('')}"; exit ${ok ? 0 : 1} ;; esac\n`, { mode: 0o755 })
+    const out = join(dir, 'out')
+    writeFileSync(out, '')
+    execFileSync('bash', ['-eo', 'pipefail', '-c', script], { cwd: dir, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, GITHUB_SHA: head, GITHUB_OUTPUT: out, INPUT_ACKS: input } })
+    return [...parseAcks(readFileSync(out, 'utf8').replace(/^acks=/, ''))].sort()
+  }
+  const since = ['viz-ingest/OLD_QUEUE', 'viz-ingest/queue:viz-flush', 'viz-ingest@v2']
+  assert.deepEqual(acks([serving]), since)
+  // Stopped half-way: viz-ingest and those before it serve this very commit, the rest the one before.
+  assert.deepEqual(acks([head, serving]), since)
+  assert.deepEqual(acks([head]), [])
+  assert.deepEqual(acks([head], { input: 'viz-query@v3' }), ['viz-query@v3'])
+  // A release that is no commit here, none, and an account that does not answer: this commit's own.
+  for (const none of [acks(['local-1']), acks([]), acks([], { ok: false })]) assert.deepEqual(none, ['viz-ingest/queue:viz-flush'])
 })
 
 test('what is attached is asked for the Workers there are, and of viz\'s queues only; on a stage of the stage\'s', async () => {
@@ -186,6 +204,25 @@ test('what is attached is asked for the Workers there are, and of viz\'s queues 
   asked.length = 0
   assert.deepEqual(await attachedNow([], 'dep', api), {})
   assert.deepEqual(asked, [])
+})
+
+test('a queue that is gone when its consumers are asked for, as in another stage\'s teardown, has none; any other refusal is an error', async () => {
+  const real = globalThis.fetch
+  const answer = (gone) => async (url) => {
+    const path = new URL(url).pathname.replace(/^.*\/accounts\/[^/]+/, '')
+    if (path.endsWith('/schedules')) return Response.json({ success: true, result: { schedules: [] } })
+    if (path === '/queues') return Response.json({ success: true, result: [{ queue_name: 'viz-flush', queue_id: '1' }, { queue_name: 'viz-old-flush', queue_id: '2' }] })
+    if (path === '/queues/2/consumers') return Response.json({ success: false, errors: [{ code: gone === 404 ? 11000 : 10000, message: 'no' }] }, { status: gone })
+    return Response.json({ success: true, result: [{ script: 'viz-ingest' }] })
+  }
+  try {
+    globalThis.fetch = answer(404)
+    assert.deepEqual(await attachedNow(['viz-ingest'], undefined), { 'viz-ingest': { crons: [], queues: ['viz-flush'] } })
+    globalThis.fetch = answer(403)
+    await assert.rejects(attachedNow(['viz-ingest'], undefined), /403/)
+  } finally {
+    globalThis.fetch = real
+  }
 })
 
 // ───────────────────────── plan and deploy ─────────────────────────

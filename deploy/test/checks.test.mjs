@@ -2,7 +2,7 @@
 // broken in one way after another (fake-viz.mjs). Nothing outside this process is reached.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { WITHIN_MS, checkData } from '../lib/checks.mjs'
+import { WITHIN_MS, askKey, checkData } from '../lib/checks.mjs'
 import { fakeViz } from './fake-viz.mjs'
 
 /** One key that may write rules, and one that may only read them. */
@@ -47,6 +47,7 @@ const BROKEN = [
   ['acknowledges everything and keeps nothing', { keepsNothing: true }, ['metrics', 'logs', 'traces', 'storage'], { metrics: /9 samples were accepted \(204\), and .* later PromQL returned 0 of the 9/, logs: /LogQL returned 0 lines/, traces: /by its id, answered 404/, storage: /LogQL counts 0 of them/ }],
   ['never writes to R2 (no queue, no consumer, no bucket, or a handler that throws)', { neverFlushes: true }, ['storage'], { storage: /0\.1 MB of log lines were accepted, and .* they are still read from the ingest buffer, not from a file/ }],
   ['loses rows on the way to a file', { lakeLosesOne: true }, ['storage'], { storage: /LogQL counts 59 of them/ }],
+  ['has rows in a file twice', { lakeRepeatsOne: true }, ['storage'], { storage: /LogQL counts 61 of them/ }],
   ['refuses samples', { metricsRefused: true }, ['metrics'], { metrics: /Remote Write was not accepted: 400 bad request/ }],
   ['returns other values than were written', { wrongValues: true }, ['metrics'], { metrics: /PromQL returned 0 of the 9 samples written, and 9 that were not/ }],
   ['returns samples nobody wrote', { extraSamples: true }, ['metrics'], { metrics: /returned 9 of the 9 samples written, and 1 that were not/ }],
@@ -140,4 +141,35 @@ test('rules left behind by a smoke test that was killed are deleted after a quar
   })
   assert.equal(r.ok, true, JSON.stringify(r.checks))
   assert.deepEqual([...viz.store.groups.keys()].sort(), ['monitors/1m', `my-viz-deploy-${s - 1000}-abc`, 'viz-deploy-notes', `viz-deploy-${s - 60}-def`].sort())
+})
+
+test('an answer of whoami that lacks something is not quoted: it may name the tenant', async () => {
+  const { by, r } = await checked({ whoamiShort: true })
+  assert.equal(by.control.ok, false)
+  assert.match(by.control.said, /whoami answered 200 without a list of scopes/)
+  assert.doesNotMatch(JSON.stringify(r), /"tenant|smoke"/)
+})
+
+test('whether the key can be used is asked in one question: a key that is refused or lacks a scope is told from a viz in trouble and from none', async () => {
+  const LESS = `viz_${'L'.repeat(16)}_${'l'.repeat(40)}`
+  const ask = async (faults, key = READER) => {
+    const viz = await fakeViz({ keys: { ...KEYS, [LESS]: { tenant: 'acme', scopes: ['read'] } }, faults })
+    try {
+      return { ...(await askKey({ base: viz.url, key, tick: 5 })), url: viz.url, times: viz.seen['GET /api/v1/control/whoami'] }
+    } finally {
+      await viz.close()
+    }
+  }
+  const good = await ask({})
+  assert.deepEqual([good.state, good.why, good.times], ['works', null, 1], 'a key that may not write rules is enough')
+  const unknown = await ask({}, `viz_${'X'.repeat(16)}_${'x'.repeat(40)}`)
+  assert.deepEqual([unknown.state, unknown.times], ['refused', 1])
+  assert.match(unknown.why, /^the key in SMOKE_KEY does not work here \(whoami answered it 401 before the deploy\)$/)
+  const less = await ask({}, LESS)
+  assert.deepEqual([less.state, less.why], ['refused', 'the key in SMOKE_KEY lacks the scope write'])
+  const sick = await ask({ control500: true })
+  assert.deepEqual([sick.state, sick.times], ['unknown', 3])
+  assert.match(sick.why, /whoami answered 500/)
+  assert.deepEqual([(await ask({ whoamiShort: true })).state, (await ask({ flaky: 2 })).state], ['unknown', 'works'])
+  assert.equal((await askKey({ base: good.url, key: READER, tick: 5 })).state, 'absent', 'nothing listens there any more')
 })

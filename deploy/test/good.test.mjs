@@ -317,27 +317,30 @@ test('a version that a secret made keeps its release and its run: the set that p
   // bootstrap.mjs puts and deletes a secret on the gateway: two new versions, which Cloudflare lists without a tag.
   const s = readState()
   const w = s.workers[GATEWAY]
-  const v = { ...structuredClone(w.versions.at(-1)), id: 'secret-made', number: 9, tag: null }
+  const MADE = '00000000-0000-4000-8000-00000000abcd'
+  const v = { ...structuredClone(w.versions.at(-1)), id: MADE, number: 9, tag: null }
   w.versions.push(v)
   w.deployment = [{ version_id: v.id, percentage: 100 }]
   writeState(s)
   const b = await run('b')
   assert.match(b.log, /if this deploy fails, it goes back to release a \(it passed its smoke test/)
-  assert.equal(b.result.previous.workers.find((x) => x.name === GATEWAY).versionId, 'secret-made')
+  assert.equal(b.result.previous.workers.find((x) => x.name === GATEWAY).versionId, MADE)
 })
 
 test('a rollback is a choice: what it leaves serving, whole or in part, is what the next deploy goes back to', async () => {
-  const a = await good('a')
+  await good('a')
+  const passing = record()
   await good('b')
-  const r = await captured(() => rollback({ stage: STAGE, record: a.record, reason: 'b is slow' }))
+  const r = await captured(() => rollback({ stage: STAGE, record: passing, reason: 'b is slow' }))
   assert.equal(r.result.exit, 0, r.log)
-  assert.deepEqual([record().release, record().good.because, record().good.reason], ['a', 'rollback', 'b is slow'])
+  assert.deepEqual([record().release, record().good.because, record().good.reason, record().good.passed], ['a', 'rollback', 'b is slow', '2026-12-24T01:00:00.000Z'])
   const c = await run('c')
-  assert.match(c.log, /if this deploy fails, it goes back to release a \(a rollback put it back at /)
+  assert.match(c.log, /if this deploy fails, it goes back to release a \(it passed its smoke test at 2026-12-24T01:00:00\.000Z, and a rollback put it back at /)
   // Only one Worker of it.
   await smoked('c')
-  const part = await captured(() => rollback({ stage: STAGE, record: a.record, reason: 'viz-query alone', only: 'viz-query' }))
+  const part = await captured(() => rollback({ stage: STAGE, record: passing, reason: 'viz-query alone', only: 'viz-query' }))
   assert.equal(part.result.exit, 0, part.log)
+  assert.deepEqual([record().release, record().good.passed, part.result.record.passed], [`mix (${PUB}, ${INGEST}, ${CONTROL}, ${GATEWAY}: c; ${QUERY}: a)`, null, null], 'no smoke test passed with these versions side by side')
   assert.match(part.log, new RegExp(`left as they serve \\(not asked for\\): ${[PUB, INGEST, CONTROL, GATEWAY].join(', ')}`))
   emptyDisk()
   const d = await run('d')
@@ -375,6 +378,7 @@ test('a record that cannot be read or is not this deployment\'s never stops a de
     [(s) => (s.r2[BUCKET][GOOD_KEY] = '{'), /is not JSON/],
     [(s) => (s.r2[BUCKET][GOOD_KEY] = JSON.stringify({ ...record(), v: 2 })), /is a record of version 2, and this tool reads version 1/],
     [(s) => (s.r2[BUCKET][GOOD_KEY] = JSON.stringify({ ...record(), target: 'production' })), new RegExp(`is not a record of stage-${STAGE}`)],
+    [(s) => (s.r2[BUCKET][GOOD_KEY] = JSON.stringify({ ...record(), workers: record().workers.map((w, i) => (i ? w : { ...w, versionId: 'no-version-id' })) })), new RegExp(`is not a record of stage-${STAGE}`)],
     [(s) => (s.r2[BUCKET][GOOD_KEY] = JSON.stringify({ ...record(), workers: [{ name: PUB }] })), new RegExp(`is not a record of stage-${STAGE}`)],
   ]) {
     const saved = readState()
@@ -412,6 +416,112 @@ test('only a release whose own smoke test passed is recorded; a record that cann
   const down = await smoked('b')
   assert.equal(down.result.exit, 1)
   assert.match(down.log, /WARNING: release b could not be kept as the last good release/)
+  assert.doesNotMatch(down.log, /::warning/)
+  process.env.GITHUB_ACTIONS = 'true'
+  try {
+    assert.match((await smoked('b')).log, /^::warning title=The last good release was not recorded::release b could not be kept .*To record it: node deploy\/release\.mjs passed --stage goodtest, with this run's release\.json and smoke\.json in deploy\/generated\/stage-goodtest\/ .*release-b\)$/m)
+  } finally {
+    delete process.env.GITHUB_ACTIONS
+  }
+})
+
+/** Answers 400 to every question to Cloudflare from the moment `when()` holds (400 is not asked again, 5xx is). */
+async function deafOnce(when, fn) {
+  const asked = globalThis.fetch
+  let refused = 0
+  globalThis.fetch = async (url, init) => {
+    if (!when()) return asked(url, init)
+    refused++
+    return Response.json({ success: false, errors: [{ code: 7003, message: 'no' }] }, { status: 400 })
+  }
+  try {
+    const r = await captured(fn)
+    assert.ok(refused > 0, 'it did ask')
+    return r
+  } finally {
+    globalThis.fetch = asked
+  }
+}
+
+test('Cloudflare cannot be read after the last promotion: the deploy goes on with what it promoted, so that the smoke test is made and the rollback possible', async () => {
+  await good('a')
+  configure('b')
+  const r = await deafOnce(() => releases()[GATEWAY] === 'b' && callsLike(readState(), 'triggers deploy').at(-1).argv.join(' ').includes(join('b', 'viz-gateway.jsonc')), () => deploy({ stage: STAGE }))
+  assert.equal(r.result?.exit, 0, `${r.error?.stack}\n${r.log}`)
+  assert.match(r.log, /WARNING: what serves could not be read after the last promotion \(Cloudflare API 400/)
+  const s = readState()
+  assert.deepEqual(r.result.record.workers.map((w) => [w.name, w.versionId, w.release, w.run, w.migrationTag]), ALL.map((n) => [n, s.workers[n].deployment[0].version_id, 'b', r.result.record.run, null]))
+  assert.equal(readJson(join(stageDir, 'release.json')).release, 'b')
+  assert.equal((await automatic()).result.exit, 0)
+  assert.deepEqual(releases(), all('a'))
+})
+
+test('Cloudflare cannot be read after a migration was applied: the record names the migration in force', async () => {
+  const r = await deafOnce(() => releases()[GATEWAY] === 'a', async () => (configure('a', { migrations: ['v1'] }), deploy({ stage: STAGE, ackText: 'viz-ingest@v1' })))
+  assert.equal(r.result?.exit, 0, `${r.error?.stack}\n${r.log}`)
+  assert.equal(r.result.record.workers.find((w) => w.name === INGEST).migrationTag, 'v1')
+})
+
+test('Cloudflare cannot be read after a rollback: what was put back is recorded, and checked, as if it had been', async () => {
+  const a = await good('a')
+  const passing = record()
+  await good('b')
+  const r = await deafOnce(() => releases()[PUB] === 'a', () => rollback({ stage: STAGE, record: passing, reason: 'b is slow' }))
+  assert.equal(r.result?.exit, 0, `${r.error?.stack}\n${r.log}`)
+  assert.match(r.log, /WARNING: what serves could not be read after the last Worker was put back/)
+  assert.deepEqual([r.result.record.answers, r.result.record.passed], ['a', '2026-12-24T01:00:00.000Z'])
+  assert.deepEqual(r.result.record.workers.map((w) => w.versionId), a.record.workers.map((w) => w.versionId))
+  assert.match(r.log, /WARNING: release a could not be kept as the last good release .*Run the rollback again/)
+})
+
+test('a step of a rollback that fails is tried again; one that goes on failing is said, with what it leaves', async () => {
+  const a = await good('a')
+  await good('b')
+  writeState({ ...readState(), restoreErrors: { [QUERY]: 3 } })
+  const r = await captured(() => rollback({ stage: STAGE, record: a.record, reason: 'b is slow' }))
+  assert.equal(r.result?.exit, 0, `${r.error?.stack}\n${r.log}`)
+  assert.equal(r.log.match(new RegExp(`${QUERY}: that failed`, 'g')).length, 3)
+  assert.deepEqual(releases(), all('a'))
+  // After a promotion that failed: the summary says that not all of it went back.
+  configure('c')
+  writeState({ ...readState(), restoreErrors: { [QUERY]: 4 }, failOn: `triggers deploy --config ${join(tmp, 'c', 'viz-gateway.jsonc')}` })
+  const stuck = await captured(() => deploy({ stage: STAGE }))
+  assert.match(stuck.error.message, /triggers deploy|refuses/)
+  assert.deepEqual(releases(), { ...all('c'), [GATEWAY]: 'a' })
+  assert.match(readJson(join(stageDir, 'failed.json')).summary, /could NOT all be put back to release a \(see above\)$/)
+})
+
+test('neither the last good release nor what serves may be restored whole: a promotion that fails still puts back what it had promoted, not a mix', async () => {
+  await good('a')
+  const forward = { schema: { latest: 2, compat: 2 } }
+  await killed('b', ALL, forward)
+  // A version from before versions declared their formats is newer than b's: no rollback check can say what it wrote.
+  const s = readState()
+  const w = s.workers[INGEST]
+  const { VIZ_FORMATS: _, VIZ_SCHEMAS: __, ...vars } = w.versions.at(-1).vars
+  w.versions.push({ ...structuredClone(w.versions.at(-1)), id: '00000000-0000-4000-8000-0000000000ff', number: w.versions.at(-1).number + 1, vars })
+  writeState(s)
+  configure('c', forward)
+  writeState({ ...readState(), failOn: `triggers deploy --config ${join(tmp, 'c', 'viz-control.jsonc')}` })
+  const r = await captured(() => deploy({ stage: STAGE }))
+  assert.ok(r.error)
+  assert.match(r.log, /NO AUTOMATIC ROLLBACK/)
+  assert.equal(previousFile().rollback.possible, false)
+  assert.equal(previousFile().from, 'serving')
+  assert.deepEqual(releases(), all('b'))
+})
+
+test('a Worker that serves two versions at once is not a release to go back to', async () => {
+  const a = await good('a')
+  await good('b')
+  const s = readState()
+  const w = s.workers[QUERY]
+  w.deployment = w.versions.slice(-2).map((v) => ({ version_id: v.id, percentage: 50 }))
+  writeState(s)
+  const r = await captured(() => rollback({ stage: STAGE, record: a.record, reason: 'the gateway alone', only: 'viz-gateway' }))
+  assert.equal(r.result.exit, 0, r.log)
+  assert.match(r.log, new RegExp(`not kept as the last good release: ${QUERY} serves more than one version`))
+  assert.equal(record().release, 'b')
 })
 
 // ───────────────────────── a first deployment: Cloudflare does not know a Worker it was just given (10007) ─────────────────────────
@@ -463,7 +573,7 @@ test('any other error on a new Worker, and 10007 on one that existed, is not tri
 // ───────────────────────── deploy.sh: what it does and says after a smoke test ─────────────────────────
 
 /** deploy.sh, run whole in a tree of its own; its `node` runs deploy.sh's own one-liners for real and stubs every script. */
-function shell({ release, failed = null, smoke = 'exit 0', rollback: back = 'exit 0', exit = 0, env = {}, args = ['--stage', 'trial'] }) {
+function shell({ release, failed = null, smoke = 'exit 0', rollback: back = 'exit 0', before = 'exit 0', exit = 0, env = {}, args = ['--stage', 'trial'] }) {
   const at = mkdtempSync(join(tmp, 'sh-'))
   const out = join(at, 'deploy', 'generated', 'stage-trial')
   mkdirSync(out, { recursive: true })
@@ -482,13 +592,14 @@ echo "$*\${SMOKE_KEY:+ [with a key]}" >> "${at}/calls"
 case "$*" in
   "deploy/release.mjs deploy"*) cp "${at}/release.json" "${out}/release.json"; [ -f "${at}/failed.json" ] && cp "${at}/failed.json" "${out}/failed.json"; exit ${exit} ;;
   "deploy/release.mjs rollback"*) echo '{"answers":"good-1"}' > "${out}/rollback.json"; ${back} ;;
+  "deploy/smoke.mjs before"*) ${before} ;;
   "deploy/smoke.mjs"*) echo '{"says":"data checked: metrics, logs"}' > "${out}/smoke.json"; ${smoke} ;;
 esac
 exit 0
 `, { mode: 0o755 })
   const r = spawnSync('bash', [join(at, 'deploy', 'deploy.sh'), ...args], { encoding: 'utf8', env: { PATH: `${join(at, 'bin')}:${process.env.PATH}`, HOME: at, TMPDIR: at, CLOUDFLARE_API_TOKEN: 'dummy', CLOUDFLARE_ACCOUNT_ID: 'dummy', VIZ_RELEASE_SHA: 'new-1', VIZ_WASM_PREBUILT: '1', VIZ_SKIP_NPM_CI: '1', VIZ_WITHOUT_APP: '1', ...env } })
   const all = existsSync(join(at, 'calls')) ? readFileSync(join(at, 'calls'), 'utf8').split('\n').filter(Boolean) : []
-  return { status: r.status, out: r.stdout + r.stderr, calls: all.slice(all.findIndex((c) => c.startsWith('deploy/release.mjs deploy'))) }
+  return { status: r.status, out: r.stdout + r.stderr, earlier: all.filter((c) => c.startsWith('deploy/smoke.mjs before')), calls: all.slice(all.findIndex((c) => c.startsWith('deploy/release.mjs deploy'))) }
 }
 const CAN = { rollback: { possible: true, why: [], to: 'good-1', passed: '2026-12-24T01:00:00.000Z' } }
 const FAIL_NEW = 'case "$*" in *"--expect-release new-1") exit 1 ;; esac; exit 0'
@@ -496,19 +607,19 @@ const FAIL_NEW = 'case "$*" in *"--expect-release new-1") exit 1 ;; esac; exit 0
 test('deploy.sh: a release that passes is recorded as the last good one; without the smoke test it is not', () => {
   const r = shell({ release: CAN })
   assert.equal(r.status, 0, r.out)
-  assert.deepEqual(r.calls, ['deploy/release.mjs deploy --stage trial', 'deploy/smoke.mjs --stage trial --expect-release new-1', 'deploy/release.mjs passed --stage trial'])
+  assert.deepEqual(r.calls, ['deploy/release.mjs deploy --stage trial', 'deploy/smoke.mjs --stage trial --compare-before --expect-release new-1', 'deploy/release.mjs passed --stage trial'])
   assert.match(r.out, /\n {2}smoke: passed; data checked: metrics, logs\n/, 'the summary says what was checked, or that nobody did (smoke.mjs dataWords)')
   const skipped = shell({ release: CAN, args: ['--stage', 'trial', '--skip-smoke'] })
-  assert.deepEqual([skipped.status, skipped.calls], [0, ['deploy/release.mjs deploy --stage trial']])
+  assert.deepEqual([skipped.status, skipped.earlier, skipped.calls], [0, [], ['deploy/release.mjs deploy --stage trial']])
 })
 
 test('deploy.sh: after a failed smoke test it restores previous.json, then checks and names the release that was put back, not the one that failed', () => {
   const r = shell({ release: CAN, smoke: FAIL_NEW, env: { SMOKE_KEY: 'dummy' } })
   assert.equal(r.status, 1, r.out)
   assert.deepEqual(r.calls.slice(1).map((c) => c.replace(/--record \S+\/generated/, '--record …/generated')), [
-    'deploy/smoke.mjs --stage trial --expect-release new-1 [with a key]',
+    'deploy/smoke.mjs --stage trial --compare-before --expect-release new-1 [with a key]',
     'deploy/release.mjs rollback --stage trial --record …/generated/stage-trial/previous.json --reason smoke test of new-1 failed [with a key]',
-    'deploy/smoke.mjs --stage trial --after-rollback [with a key]',
+    'deploy/smoke.mjs --stage trial --compare-before --after-rollback [with a key]',
   ])
   assert.match(r.out, /rollback: put back release good-1 \(it passed its smoke test at 2026-12-24T01:00:00\.000Z\)\n\s+after rollback: release good-1 answers, and passed the checks above/)
   const sick = shell({ release: CAN, smoke: 'exit 1' })
@@ -527,4 +638,35 @@ test('deploy.sh: with nothing to go back to it says so and why, and does not try
   assert.equal(again.status, 1)
   assert.match(again.out, /release: STOPPED at viz-trial-control, .* RUN THE SAME COMMAND AGAIN/)
   assert.equal(again.calls.length, 1, 'no smoke test of a release that did not go out')
+})
+
+test('deploy.sh: before the upload it asks what works, and says it; a check that had failed then puts nothing back', () => {
+  const found = `echo '{"says":"FAILED ALREADY: storage. The deploy is not rolled back for these"}' > "$PWD/deploy/generated/stage-trial/smoke-before.json"`
+  const r = shell({ release: CAN, before: found, smoke: 'exit 4', env: { SMOKE_KEY: 'dummy' } })
+  assert.equal(r.status, 1, r.out)
+  assert.deepEqual(r.earlier, ['deploy/smoke.mjs before --stage trial [with a key]'])
+  assert.match(r.out, /before the deploy: FAILED ALREADY: storage\. The deploy is not rolled back for these/)
+  assert.deepEqual(r.calls.slice(1).map((c) => c.split(' ').slice(0, 2).join(' ')), ['deploy/smoke.mjs --stage'], 'no rollback, and it is not recorded as good')
+  assert.match(r.out, /rollback: NOT attempted: what failed had failed before this deploy, .*This release stays, and is not recorded .*To put release good-1 [^\n]*rollback_to, or node deploy\/release\.mjs rollback --stage trial --record deploy\/generated\/stage-trial\/previous\.json/)
+  // It could not be asked: the deploy goes on, and every failure counts.
+  const unasked = shell({ release: CAN, before: 'exit 1', smoke: FAIL_NEW })
+  assert.match(unasked.out, /before the deploy: could not be asked \(see above\)/)
+  assert.ok(unasked.calls.some((c) => c.startsWith('deploy/release.mjs rollback')))
+  // The release put back fails what it failed before: said as that.
+  const old = shell({ release: CAN, smoke: 'case "$*" in *"--expect-release new-1") exit 1 ;; esac; exit 4' })
+  assert.match(old.out, /after rollback: release good-1 answers, and fails only what it failed before this deploy/)
+})
+
+test('deploy.sh: asked to report and not to roll back, it reports, says how to put the release before it back, and fails', () => {
+  const r = shell({ release: CAN, smoke: 'exit 1', env: { VIZ_NO_ROLLBACK: '1' } })
+  assert.equal(r.status, 1, r.out)
+  assert.equal(r.calls.some((c) => /rollback|passed/.test(c)), false)
+  assert.match(r.out, /rollback: NOT attempted, as asked \(VIZ_NO_ROLLBACK=1\)\. This release stays.*To put release good-1/)
+  assert.ok(shell({ release: CAN, smoke: FAIL_NEW, env: { VIZ_NO_ROLLBACK: '0' } }).calls.some((c) => c.startsWith('deploy/release.mjs rollback')))
+})
+
+test('deploy.sh: a release that ended without saying where does not claim that nothing was promoted', () => {
+  const r = shell({ release: {}, exit: 1 })
+  assert.equal(r.status, 1)
+  assert.match(r.out, /release: FAILED \(see above\)\. Which release each Worker serves is not known here: node deploy\/release\.mjs status --stage trial/)
 })

@@ -142,7 +142,7 @@ export async function fakeViz({ keys, faults = {}, arrivesMs = 5, flushMs = 20, 
       const found = store.logs.filter((l) => readable(l) && l.service === service && l.line.includes(run))
       if (path.endsWith('/query_range')) return lokiOk(res, found.length ? [{ stream: { service_name: service }, values: found.map((l) => [l.ts, l.line]) }] : [])
       const files = found.length > 0 && found.every((l) => l.flushed <= Date.now()) ? 1 : 0
-      return lokiOk(res, found.length ? [{ metric: {}, value: [Date.now() / 1000, String(found.length - (faults.lakeLosesOne && files ? 1 : 0))] }] : [], { 'X-Viz-Files-Read': String(files) })
+      return lokiOk(res, found.length ? [{ metric: {}, value: [Date.now() / 1000, String(found.length - (faults.lakeLosesOne && files ? 1 : 0) + (faults.lakeRepeatsOne && files ? 1 : 0))] }] : [], { 'X-Viz-Files-Read': String(files) })
     }
     if (what === 'POST /v1/traces') {
       if (faults.traces500) return send(res, 500, { message: 'traces broken' })
@@ -163,6 +163,7 @@ export async function fakeViz({ keys, faults = {}, arrivesMs = 5, flushMs = 20, 
     }
     if (what === 'GET /api/v1/control/whoami') {
       if (faults.control500) return send(res, 500, { type: 'x', title: 'control broken' })
+      if (faults.whoamiShort) return send(res, 200, { tenant: who.tenant })
       return send(res, 200, { tenant: who.tenant, kind: 'key', scopes: who.scopes })
     }
     if (what === 'POST /mcp') {

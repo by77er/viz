@@ -14,6 +14,9 @@
 #   SMOKE_KEY              an API key with the scopes write, read and monitors:read, for the smoke test. Without it
 #                          nobody checks whether data flows, and the summary warns of it (deploy/README.md, "The key
 #                          of the smoke test")
+#   VIZ_NO_ROLLBACK=1      a failed smoke test is reported and the release stays (the workflow's no_automatic_rollback): for the
+#                          repair of a viz whose trouble takes longer to clear than the smoke test waits. A promotion
+#                          that fails still puts back what it had promoted
 #   VIZ_WASM_PREBUILT=1    use the .wasm modules already in place (CI: built and tested by the checks)
 #   VIZ_SKIP_NPM_CI=1      use node_modules as they are (a shared checkout where others are working; or
 #                          the workflow, after --install-only). An app build made HERE then links app/'s
@@ -65,7 +68,9 @@
 # last passed this smoke test, or that a rollback last put back, as recorded in the deployment's own R2
 # bucket (lib/good.mjs, design/DECISIONS.md D120). What serves when a deploy starts may be the half of
 # another one that was stopped; the release says so, and which release it would go back to, or that it
-# would go back to none, before it uploads anything. Exit codes:
+# would go back to none, before it uploads anything. It does not roll back for a check of the data that
+# had failed before the deploy too, nor for a key that does not work: both are asked first
+# (smoke.mjs before). Exit codes:
 # 0 deployed and healthy; 1 failed; 3 refused before anything was promoted: an unacknowledged
 # migration, a rollback floor (INGEST_SIGNALS before its readers, a floor Worker below its floor
 # after the switch was on, the switch set as a secret), a web app build that is missing, stale or not
@@ -217,6 +222,16 @@ if [ "${VIZ_WITHOUT_APP:-0}" = 1 ]; then CONFIGURE_ARGS+=(--without-app); fi
 node deploy/configure.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} ${CONFIGURE_ARGS[@]+"${CONFIGURE_ARGS[@]}"} --release "$VIZ_RELEASE_SHA" > /dev/null
 note "configure: deploy/generated/$TARGET"
 
+if [ $SMOKE -eq 1 ]; then
+  step "what works before the deploy"
+  # Whether the key works and which checks fail already: neither is a reason to put the release before this one back.
+  rm -f "$OUT/smoke-before.json" "$OUT/smoke.json"
+  if node deploy/smoke.mjs before ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}; then
+    NOW=$(node -e 'try{console.log(require(process.argv[1]).says)}catch{}' "$OUT/smoke-before.json")
+    if [ -n "$NOW" ]; then note "before the deploy: $NOW"; fi
+  else note "before the deploy: could not be asked (see above), so every check that fails after it counts against this release"; fi
+fi
+
 step "release: upload, then promote"
 set +e
 node deploy/release.mjs deploy ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
@@ -227,7 +242,7 @@ if [ $rc -ne 0 ]; then
   # Where it stopped, what was put back, and whether running the same command again is all there is to do.
   # shellcheck disable=SC2016
   FAILED=$(node -e 'try{console.log(require(process.argv[1]).summary)}catch{}' "$OUT/failed.json")
-  note "release: ${FAILED:-FAILED before anything was uploaded, or while it was (see above)}"
+  note "release: ${FAILED:-FAILED (see above). Which release each Worker serves is not known here: node deploy/release.mjs status ${STAGE_ARGS[*]-}}"
   exit 1
 fi
 note "release: promoted; record deploy/generated/$TARGET/release.json"
@@ -255,14 +270,17 @@ NO_BACK=$(node -e 'const r=require(process.argv[1]).rollback;console.log(r&&!r.p
 
 if [ $SMOKE -eq 0 ]; then note "smoke: skipped (--skip-smoke), so the next deploy does not go back to this release"; exit 0; fi
 step "smoke test"
-if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --expect-release "$VIZ_RELEASE_SHA"; then
+rc=0
+node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --compare-before --expect-release "$VIZ_RELEASE_SHA" || rc=$?
+SAYS=$(node -e 'try{console.log(require(process.argv[1]).says)}catch{}' "$OUT/smoke.json")
+if [ $rc -eq 0 ]; then
   # Which checks of the data it made, or that nobody made any (smoke.mjs `dataWords`).
-  note "smoke: passed; $(node -e 'try{console.log(require(process.argv[1]).says)}catch{}' "$OUT/smoke.json")"
+  note "smoke: passed; $SAYS"
   if node deploy/release.mjs passed ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}; then note "last good release: this one"
-  else note "last good release: NOT RECORDED (see above); the next deploy will not know that this release passed"; fi
+  else note "last good release: NOT RECORDED (see above for the command that records it); until then a deploy that fails may go back to an older one"; fi
   exit 0
 fi
-note "smoke: FAILED"
+note "smoke: FAILED${SAYS:+; $SAYS}"
 if [ -n "$FORWARD_ONLY" ] && [ -z "$MIGRATED" ]; then
   echo "::error::Smoke test failed after a FORWARD-ONLY release ($FORWARD_ONLY)." >&2
   echo "  Not rolling back: storage this release migrated, or a format version it wrote, cannot be read by the previous release (contracts/COMPATIBILITY.md §6)." >&2
@@ -283,12 +301,26 @@ if [ -n "$NO_BACK" ]; then
   note "rollback: NOT attempted, there is no release to go back to ($NO_BACK)"
   exit 1
 fi
+PUT_BACK="To put release $BACK back: the workflow with rollback_to, or node deploy/release.mjs rollback ${STAGE_ARGS[*]-} --record deploy/generated/$TARGET/previous.json"
+if [ $rc -eq 4 ]; then
+  echo "::error::Smoke test failed, and only in checks that had failed before this deploy. This release stays." >&2
+  note "rollback: NOT attempted: what failed had failed before this deploy, so release $BACK would not pass either. This release stays, and is not recorded as the last good one (deploy/RUNNING.md). $PUT_BACK"
+  exit 1
+fi
+if [ "${VIZ_NO_ROLLBACK:-0}" = 1 ]; then
+  echo "::error::Smoke test failed. Not rolling back, as asked (VIZ_NO_ROLLBACK=1). This release stays." >&2
+  note "rollback: NOT attempted, as asked (VIZ_NO_ROLLBACK=1). This release stays, and is not recorded as the last good one (deploy/RUNNING.md). $PUT_BACK"
+  exit 1
+fi
 step "automatic rollback to release $BACK"
 if node deploy/release.mjs rollback ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --record "$OUT/previous.json" --reason "smoke test of $VIZ_RELEASE_SHA failed"; then
   note "rollback: put back release $BACK"
   # What the public address answers for after it: the restored gateway's release (after a rollback of some Workers only, not the record's).
   ANSWERS=$(node -e 'console.log(require(process.argv[1]).answers??"")' "$OUT/rollback.json")
-  if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --after-rollback; then note "after rollback: release ${ANSWERS:-put back} answers, and passed the checks above"
+  rc=0
+  node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --compare-before --after-rollback || rc=$?
+  if [ $rc -eq 0 ]; then note "after rollback: release ${ANSWERS:-put back} answers, and passed the checks above"
+  elif [ $rc -eq 4 ]; then note "after rollback: release ${ANSWERS:-put back} answers, and fails only what it failed before this deploy (see above)"
   else note "after rollback: release ${ANSWERS:-put back} is NOT healthy (see above)"; fi
 else
   note "rollback: FAILED or refused (see above); release $VIZ_RELEASE_SHA still serves, or part of it"

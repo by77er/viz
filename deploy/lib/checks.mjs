@@ -228,13 +228,37 @@ export async function checkStorage({ ask, run, mayBeOff = false, within = WITHIN
 
 // ─────────────────────────────── control, agents ───────────────────────────────
 
+/** What the checks cannot do without. A key that may not read monitors is asked for less (`checkRules`). */
+const NEEDED_SCOPES = ['write', 'read']
+
+/**
+ * Whether the key can be used at all, asked before anything is deployed, so that a key that expired is not taken for a fault of
+ * the release. `{ state, why }`: `works`; `refused` (this viz does not accept the key, or it lacks a scope the checks need);
+ * `absent` (no viz answers there yet); `unknown` (it answers, and not that: it is in trouble).
+ */
+export async function askKey({ base, key, tick = SECOND, tries = 3 }) {
+  const ask = asker(base, key)
+  for (let n = 1; ; n++) {
+    const w = await ask('GET', '/api/v1/control/whoami')
+    if (w.status === 401 || w.status === 403) return { state: 'refused', why: `the key in SMOKE_KEY does not work here (whoami answered it ${w.status} before the deploy)` }
+    if (w.status === 200 && Array.isArray(w.json?.scopes)) {
+      const lacks = NEEDED_SCOPES.filter((s) => !w.json.scopes.includes(s))
+      return lacks.length ? { state: 'refused', why: `the key in SMOKE_KEY lacks the scope${lacks.length > 1 ? 's' : ''} ${lacks.join(' and ')}` } : { state: 'works', why: null }
+    }
+    if (w.status === 404 || (w.status === 0 && /^(ENOTFOUND|ECONNREFUSED)$/.test(w.text))) return { state: 'absent', why: 'no viz answers there yet' }
+    if (n >= tries) return { state: 'unknown', why: w.status === 200 ? 'whoami answered 200 without a list of scopes' : `whoami answered ${answered(w)}` }
+    await sleep(tick)
+  }
+}
+
 /** Which tenant the key belongs to is not said: the log may be public. */
 export async function checkControl({ ask, within = WITHIN_MS, tick = SECOND }) {
   const start = Date.now()
   const r = await until(start + within.control, 2 * tick, async () => {
     const w = await ask('GET', '/api/v1/control/whoami')
     if (w.status !== 200 || !w.json) return `whoami answered ${answered(w)}`
-    if (typeof w.json.tenant !== 'string' || !Array.isArray(w.json.scopes)) return `whoami answered without a tenant and scopes: ${answered(w)}`
+    // Not the answer itself: it may name the tenant.
+    if (typeof w.json.tenant !== 'string' || !Array.isArray(w.json.scopes)) return `whoami answered 200 without ${typeof w.json.tenant !== 'string' ? 'a tenant' : 'a list of scopes'}`
     return { scopes: w.json.scopes }
   })
   if (!r.ok) return failed('control', r.last, r.ms)

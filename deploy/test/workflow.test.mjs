@@ -138,13 +138,13 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   // The build's failure, and the staging's, are the script's (a failed command, and an assignment from a failed command substitution, under set -e).
   const handover = at('node deploy/app.mjs handover ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --release "$VIZ_RELEASE_SHA" --out "$HANDOVER"')
   const build = at('APP_BUILT=$(node deploy/app.mjs build ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --release "$VIZ_RELEASE_SHA" --from "$HANDOVER"')
-  const order = [handover, build, at('node deploy/resources.mjs ensure'), at('node deploy/configure.mjs'), at('node deploy/release.mjs deploy'), at('node deploy/smoke.mjs')]
-  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'the app is built and staged first, then resources, configure, release, smoke')
+  const order = [handover, build, at('node deploy/resources.mjs ensure'), at('node deploy/configure.mjs'), at('node deploy/smoke.mjs before'), at('node deploy/release.mjs deploy'), at('node deploy/smoke.mjs ${STAGE_ARGS')]
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'the app is built and staged first, then resources, configure, what works before, release, smoke')
   // Only a stage may go without the app, and configure is then told so.
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then\n {2}\[ -n "\$STAGE" \] \|\| \{ echo "VIZ_WITHOUT_APP=1 is for a stage only/)
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then CONFIGURE_ARGS\+=\(--without-app\); fi/)
   // After an automatic rollback the manifest is not of what serves: that smoke test expects what was put back (test/smoke.test.mjs).
-  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --after-rollback; then/)
+  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --compare-before --after-rollback \|\| rc=\$\?$/m)
   const yml = readFileSync(WORKFLOW, 'utf8')
   const deployJob = jobsOf(yml).find((j) => j.name === 'deploy').text
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)
@@ -243,6 +243,10 @@ test('M-1: the web app is built in a job that is given no secret and no environm
   // m-6 and M-2: the operator's two switches reach deploy.sh from the dispatch form.
   assert.match(yml, /app_drop_kept_files:\n\s+description: .*\n\s+type: boolean\n\s+default: false/)
   assert.match(dSteps[run], /VIZ_APP_NO_CARRY: \$\{\{ inputs\.app_drop_kept_files && '1' \|\| '0' \}\}/)
+  assert.match(yml, /no_automatic_rollback:\n\s+description: .*\n\s+type: boolean\n\s+default: false/)
+  assert.match(dSteps[run], /VIZ_NO_ROLLBACK: \$\{\{ inputs\.no_automatic_rollback && '1' \|\| '0' \}\}/)
+  // What `release.mjs passed` reads, for a record that could not be written.
+  for (const f of ['release.json', 'smoke.json', 'smoke-before.json', 'failed.json', 'previous.json']) assert.ok(dSteps.at(-1).includes(`deploy/generated/production/${f}\n`), f)
   assert.match(yml, /app_without_stage_evidence:\n\s+description: .*\n\s+type: string\n\s+default: ''/)
   assert.match(dSteps[run], /VIZ_APP_WITHOUT_STAGE_EVIDENCE: \$\{\{ inputs\.app_without_stage_evidence \}\}/)
 

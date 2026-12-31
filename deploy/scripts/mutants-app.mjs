@@ -245,7 +245,7 @@ const MUTANTS = [
   ['docs S3: checkDocs takes the MCP address anywhere in llms.txt', 'smoke.mjs', "llms.text.split('\\n## ')[0]", 'llms.text', ['test/smoke.test.mjs']],
   ['docs S4: a failed docs check does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && docsOk && dataOk, ', '  return { ok: hostsOk && webOk && dataOk, ', ['test/smoke.test.mjs']],
   ['docs S5: the workflow\'s rollback smoke test asks for what a restored release may not have (the hosts, the app, the docs)', W, 'node deploy/smoke.mjs --after-rollback', 'node deploy/smoke.mjs', ['test/workflow.test.mjs']],
-  ['docs S6: deploy.sh\'s rollback smoke test asks for what a restored release may not have', 'deploy.sh', ' --after-rollback; then', '; then', ['test/workflow.test.mjs']],
+  ['docs S6: deploy.sh\'s rollback smoke test asks for what a restored release may not have', 'deploy.sh', ' --after-rollback || rc=$?', ' || rc=$?', ['test/workflow.test.mjs']],
   ['docs S7: checkDocs follows redirects (a moved page passes)', 'smoke.mjs', "{ ...init, redirect: 'manual', headers", '{ ...init, headers', ['test/smoke.test.mjs']],
   ['docs S8: checkDocs takes a /mcp that is not 401', 'smoke.mjs', "    if (want('POST /mcp without a credential', mcp, 401)) {", "    if (mcp.status === 401) {", ['test/smoke.test.mjs']],
   ['docs S9: --no-docs is ignored', 'smoke.mjs', "checkTheDocs: !args['no-docs']", 'checkTheDocs: true', ['test/smoke.test.mjs']],
