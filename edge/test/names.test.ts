@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Collector, buildBatches } from '../src/batch'
 import { CONTRACT, DEFAULT_LIMITS } from '../src/limits'
 import { LogCollector, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto, labelName as logName, parseLabelSet } from '../src/logs'
-import { OtlpMapper, decodeOtlpJson, labelName, metricName } from '../src/otlp'
+import { OtlpMapper, decodeOtlpJson, decodeOtlpProto, labelName, metricName } from '../src/otlp'
 import { snappyDecompress } from '../src/snappy'
 import { SpanCollector, decodeTracesJson } from '../src/spans'
-import { decodeVZB1 } from './helpers'
-import { type V, logsProto, lokiProto } from './otelhelpers'
+import { decodeVZB1, otlpProto } from './helpers'
+import { type V, decodeSpanBatch, logsProto, lokiProto } from './otelhelpers'
 
 /**
  * How much is built and kept of a name or a value on its way into a batch: up to its limit and at most a
@@ -131,7 +131,8 @@ describe('metrics: names and values on their way into a series', () => {
     m.resourceAttrs([])
     m.metric('up', '', false, 0, false)
     const most = Array.from({ length: CONTRACT.maxLabelsPerSeries - 1 }, (_, i) => [`k${i}`, 'v'] as const)
-    m.point([...most, ['empty', ''], ['k0', 'w']], now, 0, 1)
+    // Labels without a value are not stored and do not count.
+    m.point([...most, ['empty', ''], ['none', ''], ['k0', 'w']], now, 0, 1)
     expect(c.nRows).toBe(1)
     expect(stored(c)[0]!.k0).toBe('v;w')
     m.point([...most, ['one.more', 'v']], now, 0, 1)
@@ -147,6 +148,13 @@ describe('metrics: names and values on their way into a series', () => {
     // The next resource starts afresh.
     m.resourceAttrs([['service.name', 'api'], ...Array.from({ length: 1000 }, () => ['one', 'v'.repeat(VALUE)] as const)])
     expect(m.resourceOver).toBe(false)
+    // Almost a batch is stored.
+    m.resourceAttrs(Array.from({ length: 120 }, (_, i) => [`k${i}`, 'v'.repeat(VALUE)] as const))
+    expect(m.resourceOver).toBe(false)
+    m.metric('up', '', false, 0, false)
+    m.point([], now, 0, 1)
+    expect(c.rejectionSummary()).toBe('')
+    expect(c.nRows).toBe(1)
   })
 
   it('a value inside a list is written as JSON up to the limit', () => {
@@ -170,6 +178,49 @@ describe('metrics: names and values on their way into a series', () => {
     expect(seen.key).toBeLessThanOrEqual(128)
     expect(labelName('a.short.key')).toBe('a_short_key')
     expect(labelName(`9${'.'.repeat(5000)}x`)).toBe('key_9_x')
+  })
+
+  it('at most 4,096 short keys are remembered, and each is still named by itself', () => {
+    const real = Map.prototype.set
+    let largest = 0
+    const spy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+      const r = real.call(this, k, v)
+      if (this.size > largest) largest = this.size
+      return r
+    })
+    const names = Array.from({ length: 5000 }, (_, i) => labelName(`many.${i}`))
+    spy.mockRestore()
+    expect(names).toEqual(Array.from({ length: 5000 }, (_, i) => `many_${i}`))
+    expect(largest).toBe(4096)
+  })
+
+  it('a metric after one of the same name has its own unit and kind', () => {
+    const c = collector()
+    const m = new OtlpMapper(c)
+    m.resourceAttrs([])
+    const sent = [['work', 's', false], ['work', 'By', false], ['work', 'By', true], ['work', 'By', true], ['work', '', true], ['work', '', false], ['rest', '', false]] as const
+    for (const [name, unit, counter] of sent) {
+      m.metric(name, unit, counter, 2, counter)
+      m.point([], now, 0, 1)
+    }
+    expect(c.nRows).toBe(7)
+    expect(stored(c).map((l) => l.__name__)).toEqual(['work_seconds', 'work_bytes', 'work_bytes_total', 'work_total', 'work', 'rest'])
+  })
+
+  it('bytes become base64, whole up to the limit of a value', () => {
+    const c = collector()
+    const send = (n: number) => {
+      const b = Uint8Array.from({ length: n }, (_, i) => (i * 31) & 255)
+      const text = btoa(String.fromCharCode(...b))
+      decodeOtlpProto(otlpProto({ resourceMetrics: [{ scopeMetrics: [{ metrics: [{ name: 'up', gauge: { dataPoints: [{ timeUnixNano: ns, asInt: '1', attributes: [{ key: 'a', value: { bytesValue: text } }] }] } }] }] }] }), c)
+      return text
+    }
+    // 6,144 bytes are 8,192 characters, the most that a value may have.
+    const texts = [send(5000), send(6144)]
+    expect(stored(c).map((l) => l.a)).toEqual(texts)
+    send(6145)
+    send(20_000)
+    expect(c.rejectionSummary()).toBe('2 label value too long')
   })
 
   it('names are built up to their limit', () => {
@@ -280,6 +331,20 @@ describe('logs and traces: names and values on their way into a row', () => {
       [{}, { links: [{ traceId: '2'.repeat(32), spanId: '2'.repeat(16), attributes }] }],
       [{ attributes }, {}],
     ] as const) expect(send(scope, s)).toBeLessThanOrEqual(65_536 + 2 * PIECE)
+  })
+
+  it('the attributes of an event, a link and a scope are stored whole, over the limit of one value together', () => {
+    const attributes = ['a', 'b'].map((key) => ({ key, value: { stringValue: key.repeat(50_000) } }))
+    const whole = JSON.stringify(attributes)
+    const c = new SpanCollector(DEFAULT_LIMITS, now)
+    const span = { traceId: '1'.repeat(32), spanId: '1'.repeat(16), name: 's', startTimeUnixNano: ns, endTimeUnixNano: ns }
+    const s = { ...span, events: [{ timeUnixNano: ns, name: 'e', attributes }], links: [{ traceId: '2'.repeat(32), spanId: '2'.repeat(16), attributes }] }
+    decodeTracesJson(json({ resourceSpans: [{ resource: { attributes: [] }, scopeSpans: [{ scope: { attributes }, spans: [s] }] }] }), c)
+    expect(c.rejectionSummary()).toBe('')
+    const [got] = [...c.build(new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes).values()].flat().flatMap((b) => decodeSpanBatch(b.bytes))
+    expect(got!.events[0]!.attrs === whole).toBe(true)
+    expect(got!.links[0]!.attrs === whole).toBe(true)
+    expect(got!.scopeAttrs === whole).toBe(true)
   })
 
   it('a label string is read to its end, its value kept up to the limit', () => {

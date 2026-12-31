@@ -1201,13 +1201,29 @@ with names and values around the limits or with damaged bytes. 8,058 have identi
 257,015 Remote Write samples and 3,729 other rows of them are stored. No limit changes.
 Where a point or a record breaks two rules at once and one of them is the number of its labels
 or metadata entries, the reason given can be the number, because the rest is no longer read; a resource
-with more label bytes than a batch holds is refused as "label set too large to fit one batch".
+with more label bytes than a batch holds is refused as "label set too large to fit one batch", also
+where the points replace so many of its labels that the rest would fit (D140).
 
-Not measured: the decode time of ordinary bodies before and after, and the memory of an isolate on
-Cloudflare. How V8 keeps a string inside is not looked at, only its length.
+Ordinary bodies take as long as before. Decoding 8,200 rows, both versions by turns in one process,
+median of 40, milliseconds (measured here, 2026-12-31, on a machine shared with other work):
+
+| Body | Before | After |
+|---|---|---|
+| OTLP metrics, protobuf | 25.4 | 26.7 |
+| OTLP metrics, JSON | 32.4 | 32.8 |
+| OTLP traces, protobuf | 43.3 | 42.8 |
+| OTLP traces, JSON | 78.0 | 78.4 |
+| OTLP logs, protobuf | 32.7 | 32.6 |
+| OTLP logs, JSON | 56.5 | 56.6 |
+| Loki push, protobuf | 12.4 | 12.0 |
+| Loki push, JSON | 13.5 | 13.2 |
+
+Not measured: the memory of an isolate on Cloudflare. How V8 keeps a string inside is not looked at,
+only its length.
 
 Mutants (`node scripts/mutants.mjs "text: " -- test/names.test.ts test/text.test.ts test/logs.test.ts
-test/decode.test.ts test/otlp.test.ts`): 34 of 34 caught. The first
+test/decode.test.ts test/otlp.test.ts`): 44 of 44 caught, the last ten with `test/names.test.ts` alone;
+seven of the ten are mutants of the independent review that the tests of its day let pass. The first
 test that failed for each:
 
 | Test | Mutants it catches |
@@ -1218,7 +1234,7 @@ test that failed for each:
 | keys are remembered from one request to the next only when they are short | a long key remembered; a run of other characters over the end of a piece kept twice |
 | names are built up to their limit | metric label names built whole; log label and metadata names built whole |
 | values at their limits are stored, one over is refused | a metric name built up to the limit of a value, without room for what it loses |
-| a resource stops at a batch's size, and its points are refused | a resource read to its end; a resource's joined values counted each time |
+| a resource stops at a batch's size, and its points are refused | a resource read to its end; a resource's joined values counted each time; a resource stops at half a batch |
 | a value inside a list is written as JSON up to the limit | a nested value's JSON written whole (metrics); JSON of a long string without its limit |
 | is what JSON.stringify writes, or longer than the limit where that is | a piece ends inside a surrogate pair |
 | base64 joins its pieces without padding between them | base64 in pieces that are not whole groups |
@@ -1229,7 +1245,11 @@ test that failed for each:
 | an error names a long label by its start | an error carries a label's whole name |
 | attributes of a span, an event, a link and a scope made of a list stop at their limits | an attribute's typed JSON written whole; a listed attribute's typed JSON written whole |
 | UTF-8 is checked without making a string of each name and value | UTF-8 checked by decoding |
-| a point of as many labels as a series may have is read to its end | a point stops before the labels a series may have |
+| a point of as many labels as a series may have is read to its end | a point stops before the labels a series may have; a label without a value counted |
+| at most 4,096 short keys are remembered, and each is still named by itself | remembered keys without a most |
+| a metric after one of the same name has its own unit and kind | a metric's name kept for one of another unit, of another kind, of another name |
+| bytes become base64, whole up to the limit of a value | bytes cut before the limit of a value |
+| the attributes of an event, a link and a scope are stored whole, over the limit of one value together | an event's, a link's, a scope's attributes built up to the limit of one value |
 | a unit loses its annotations in one pass | a unit's annotations searched from every opening brace |
 | a metadata value is measured in bytes | a string of three bytes a character measured by its characters |
 

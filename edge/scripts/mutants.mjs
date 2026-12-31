@@ -284,6 +284,16 @@ const mutants = [
   ["text: an attribute's typed JSON written whole", 'src/otel.ts', "        const c = canonAny(v, LIMITS.maxValueBytes)\n", "        const c = canonAny(v)\n"],
   ["text: a listed attribute's typed JSON written whole", 'src/otel.ts', "longer(v.k === 's' ? v.v : canonAny(v, LIMITS.maxValueBytes), LIMITS.maxValueBytes)", "longer(v.k === 's' ? v.v : canonAny(v), LIMITS.maxValueBytes)"],
   ["text: a string of three bytes a character measured by its characters", 'src/otel.ts', "s.length > max || (3 * s.length > max && utf8(s).length > max)", "s.length > max"],
+  ["text: a resource stops at half a batch", 'src/otlp.ts', "if (size > this.c.limits.maxBatchBytes) {", "if (size > this.c.limits.maxBatchBytes / 2) {"],
+  ["text: a label without a value counted", 'src/otlp.ts', "if (values[k ?? names.length - 1] !== '' && ++used > this.c.limits.maxLabelsPerSeries) break", "if (++used > this.c.limits.maxLabelsPerSeries) break"],
+  ["text: a metric's name kept for one of another unit", 'src/otlp.ts', "last.name !== name || last.unit !== unit || last.counter !== counter", "last.name !== name || last.counter !== counter"],
+  ["text: a metric's name kept for one of another kind", 'src/otlp.ts', "last.name !== name || last.unit !== unit || last.counter !== counter", "last.name !== name || last.unit !== unit"],
+  ["text: a metric's name kept for one of another name", 'src/otlp.ts', "last.name !== name || last.unit !== unit || last.counter !== counter", "last.unit !== unit || last.counter !== counter"],
+  ["text: remembered keys without a most", 'src/otlp.ts', "      if (labelNames.size >= MAX_KEYS) labelNames.clear()\n", ""],
+  ["text: bytes cut before the limit of a value", 'src/otlp.ts', "Math.min(e, r.pos + CONTRACT.maxLabelValueBytes)", "Math.min(e, r.pos + CONTRACT.maxLabelNameBytes)"],
+  ["text: an event's attributes built up to the limit of one value", 'src/spans.ts', "checkedList(e.attrs, maxVar)", "checkedList(e.attrs, 65_536)"],
+  ["text: a link's attributes built up to the limit of one value", 'src/spans.ts', "checkedList(l.attrs, maxVar)", "checkedList(l.attrs, 65_536)"],
+  ["text: a scope's attributes built up to the limit of one value", 'src/spans.ts', "checkedList(scopeAttrs, SPAN.maxEntryBytes)", "checkedList(scopeAttrs, 65_536)"],
   ["text: UTF-8 checked by decoding", 'src/batch.ts', "!validUtf8(", "!((b: Uint8Array, s: number, e: number) => (new TextDecoder().decode(b.subarray(s, e)), validUtf8(b, s, e)))("],
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
