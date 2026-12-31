@@ -43,6 +43,11 @@
   },
   {
    "type": "index",
+   "name": "proposals_of",
+   "sql": "CREATE INDEX proposals_of ON proposals (tenant, dashboard, status)"
+  },
+  {
+   "type": "index",
    "name": "proposals_open",
    "sql": "CREATE INDEX proposals_open ON proposals (tenant, status, expires_at)"
   },

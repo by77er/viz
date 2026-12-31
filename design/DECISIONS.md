@@ -6923,7 +6923,7 @@ four days later. *Differences instead of whole revisions*: smaller, and a remove
 **Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
 the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
 (`tries`, `retry_at`) and three indexes. The release before reads and empties the same rows in the order of
-the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and three indexes. The release before,
+the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and four indexes. The release before,
 after a rollback, has one limit of 64 MiB for dashboards in use, deleted ones and proposals together: once they pass it, it answers every change to a dashboard, and every new proposal, with 409
 `tenant-storage-full`. It counts deleted dashboards towards the 2,000, and refuses changes to dashboards numbered 500 or higher.
 

@@ -1229,9 +1229,11 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 | `restorableUntil` and the 30 days of a closed proposal can become shorter; the history of all dashboards has one limit for all keys; what the release before refuses after a rollback | Said in the documentation, above, and in D114 (e), with why it is accepted |
 | Five writes to KV that never end hold up all names | Said under "Known risks" |
 | Older rows of a name when its newest is set aside: held by a test that reads the source (`rules.test.ts`), by none of the behaviour | Not changed |
+| Second look: no test in which one dashboard's proposals hold its revisions while another dashboard is changed, or two proposals of one dashboard are based on different revisions | Test added; both mutants are in the script and killed |
+| Second look: the purge read all of the tenant's proposals for each dashboard it removed (older than this change) | Changed: an index has the dashboard of a proposal (`proposals_of`, in version 5). 2,000 deleted dashboards due at once beside 2,000 proposals for another one: 14,020 rows and 83 to 95 ms, before 4,014,020 and 527 ms (measured here). A test counts the rows with 300 of each |
 
 On the reviewed source three of the six new tests fail (what it was at the end of a day, the same over months, the rows read); the two for the missing cases pass there, as they should, and the sixth is about `moments` itself, which
-was not there. Mutants on a copy: all 39 of `D114 kept` killed (table below); `--check` 304 of 304.
+was not there. Of the two tests of the second look the one about the purge fails on the source before it; the other holds what the code did already. Mutants on a copy: all 42 of `D114 kept` killed (table below); `--check` 307 of 307.
 
 2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
 `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 481 of 481 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
@@ -1288,11 +1290,14 @@ Versions 4 and 5 do not touch the audit log. The first alarm after the upgrade, 
 | D114 kept: the oldest revisions go first, however long they were current | kept (3) |
 | D114 kept: the revisions that were current for the shortest time go first, those in the place of others too | kept (1) |
 | D114 kept: the newest revisions go with the rest | kept (1) |
-| D114 kept: what an open proposal is based on may go | kept (1) |
-| D114 kept: what a dashboard was at the end of a day or a week may go | kept (5) |
+| D114 kept: what an open proposal is based on may go | kept (2) |
+| D114 kept: what a dashboard was at the end of a day or a week may go | kept (6) |
 | D114 kept: the moments are counted back from now | kept (2) |
 | D114 kept: only the last five days stay | kept (2) |
 | D114 kept: only what it was four weeks back stays | kept (2) |
+| D114 kept: only what the changed dashboard's proposals are based on stays, for every dashboard | kept (1) |
+| D114 kept: of a dashboard with several open proposals one base stays | kept (1) |
+| D114 kept: the purge reads all the proposals for each dashboard | kept (1), compat (4) |
 | D114 kept: the open proposals are read again for every dashboard | kept (1) |
 | D114 kept: one change removes any number of revisions | kept (1) |
 | D114 kept: dashboards in use are given up with the deleted ones | kept (1) |

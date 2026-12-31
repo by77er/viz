@@ -173,6 +173,29 @@ describe('the bytes of a tenant\'s dashboards', () => {
     await sizes(t.tenant)
   })
 
+  it('what the open proposals of every dashboard are based on stays, each of them, whichever dashboard is changed', async () => {
+    clock(T)
+    const t = await newTenant('kept')
+    for (const id of ['a', 'b']) await createDashboard(t.admin, id)
+    const panel = Object.keys((await get(t.admin, '/dashboards/a')).body.spec.panels)[0]!
+    const proposals: string[] = []
+    for (const n of [2, 3]) {
+      const base = (await edits(t.admin, 'a', n)).at(-1)! // number 3, then number 6
+      const p = await post(t.admin, '/dashboards/a/proposals', { message: 'm', baseRevision: base, ops: [{ op: 'replace', path: `/panels/${panel}/title`, value: 'Proposed' }] })
+      expect(p.status, p.text).toBe(202)
+      proposals.push(p.body.proposal.id)
+    }
+    await edits(t.admin, 'a', 4)
+    await edits(t.admin, 'b', 3)
+    // All of it was made today, so besides the two bases only the first and the current one of each dashboard have to stay.
+    const size = await sizes(t.tenant)
+    await setCaps(t.tenant, { maxTenantBytes: Math.round((size.a! * 4) / 10 + (size.b! * 2) / 4) + 600, newestRevisions: 0 })
+    expect((await patch(t.admin, 'b', (await get(t.admin, '/dashboards/b')).body.revision, 'x')).status).toBe(200)
+    expect(await numbers(t.admin, 'a')).toEqual([10, 6, 3, 1])
+    expect(await numbers(t.admin, 'b')).toEqual([5, 1])
+    for (const id of proposals) expect((await get(t.admin, `/proposals/${id}`)).body.review).toMatchObject({ moved: true, needsRebase: false })
+  })
+
   it('what a dashboard was at the end of a day that is not a week ago yet stays, and is there when it is', async () => {
     clock(T)
     const t = await newTenant('kept')
@@ -451,10 +474,9 @@ describe('what an older release left, and what it would find', () => {
   })
 })
 
-/** The rows one change of dashboard `a` reads, whether it is made or refused. */
-async function counted(t: { tenant: string; admin: string }, status = 200): Promise<number> {
+/** The rows that are read while `work` runs. */
+async function rowsRead(t: { tenant: string }, work: () => Promise<unknown>): Promise<number> {
   const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = []
-  const { revision } = (await get(t.admin, '/dashboards/a')).body
   const undo = await runInDurableObject(stubOf(t.tenant), (_i, s) => {
     const real = s.storage.sql.exec
     s.storage.sql.exec = function (this: SqlStorage, ...a: Parameters<typeof real>) {
@@ -464,9 +486,14 @@ async function counted(t: { tenant: string; admin: string }, status = 200): Prom
     } as typeof real
     return () => void (s.storage.sql.exec = real)
   })
-  expect((await patch(t.admin, 'a', revision, `n ${revision}`)).status).toBe(status)
+  await work()
   undo()
   return cursors.reduce((n, c) => n + c.rowsRead, 0)
+}
+/** The rows one change of dashboard `a` reads, whether it is made or refused. */
+async function counted(t: { tenant: string; admin: string }, status = 200): Promise<number> {
+  const { revision } = (await get(t.admin, '/dashboards/a')).body
+  return rowsRead(t, async () => expect((await patch(t.admin, 'a', revision, `n ${revision}`)).status).toBe(status))
 }
 
 describe('the rows a change reads', () => {
@@ -494,5 +521,19 @@ describe('the rows a change reads', () => {
     const many = await counted(t)
     expect(many - few, `${few} with few, ${many} with 500 more revisions and 500 closed proposals`).toBeLessThanOrEqual(2)
     expect(few).toBeLessThan(60)
+  })
+
+  it('when many deleted dashboards go at once are in proportion to them, not to them times the proposals there are', async () => {
+    const t = await newTenant('kept')
+    await createDashboard(t.admin, 'a')
+    const [N, now] = [300, Date.now()]
+    await sql(t.tenant, `INSERT INTO dashboards (tenant, id, head, revision, title, intent, tags, panel_count, created_at, created_by, updated_at, updated_by, deleted_at, purge_at)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT ?, 'd' || i, 1, 'r', 't', 'i', '[]', 1, 0, '{}', 0, '{}', 1, 2 FROM n`, N, t.tenant)
+    await sql(t.tenant, `INSERT INTO proposals (tenant, id, dashboard, base_revision, base_number, message, changes, status, created_at, by, editors, expires_at, resolved_at, bytes)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT ?, 'p_' || i, 'a', 'r', 1, 'm', '[]', iif(i % 2, 'open', 'declined'), 0, '{"subject":"key:k"}', '[]', ?, ?, 2 FROM n`, N, t.tenant, now + 30 * DAY, now)
+    const read = await rowsRead(t, () => runInDurableObject(stubOf(t.tenant), (i: Tenant) => i.alarm()))
+    expect((await sql<{ n: number }>(t.tenant, 'SELECT COUNT(*) AS n FROM dashboards WHERE tenant = ?', t.tenant))[0]!.n).toBe(1)
+    expect((await sql<{ n: number }>(t.tenant, 'SELECT COUNT(*) AS n FROM proposals WHERE tenant = ?', t.tenant))[0]!.n).toBe(N)
+    expect(read).toBeLessThan(12 * N)
   })
 })

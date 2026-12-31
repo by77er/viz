@@ -136,6 +136,7 @@ CREATE INDEX IF NOT EXISTS dashboards_purge ON dashboards (tenant, purge_at) WHE
  *
  *   dashboards.bytes    the size of its revisions, kept by the two triggers
  *   revisions_stood     when each revision became the current one, and its size, without its spec
+ *   proposals_of        the proposals of a dashboard, the open ones by themselves
  *   proposals.proposer  the subject of `by`
  *   proposals_open_by   the open proposals of each proposer, and their size
  *   proposals_closed    the closed ones in the order they were closed, and their size
@@ -149,6 +150,7 @@ ALTER TABLE dashboards ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
 UPDATE dashboards SET bytes = COALESCE((SELECT SUM(r.bytes) FROM revisions r WHERE r.tenant = dashboards.tenant AND r.dashboard = dashboards.id), 0);
 CREATE TRIGGER IF NOT EXISTS revisions_added AFTER INSERT ON revisions BEGIN UPDATE dashboards SET bytes = bytes + NEW.bytes WHERE tenant = NEW.tenant AND id = NEW.dashboard; END;
 CREATE TRIGGER IF NOT EXISTS revisions_removed AFTER DELETE ON revisions BEGIN UPDATE dashboards SET bytes = bytes - OLD.bytes WHERE tenant = OLD.tenant AND id = OLD.dashboard; END;
+CREATE INDEX IF NOT EXISTS proposals_of ON proposals (tenant, dashboard, status);
 ALTER TABLE proposals ADD COLUMN proposer TEXT GENERATED ALWAYS AS (json_extract(by, '$.subject')) VIRTUAL;
 CREATE INDEX IF NOT EXISTS proposals_open_by ON proposals (tenant, proposer, bytes) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS proposals_closed ON proposals (tenant, resolved_at, id, bytes) WHERE status <> 'open';
