@@ -144,7 +144,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 | `/mcp` (exactly), `/api/v1/agent`, `/api/v1/agent/*` | viz-mcp | MCP over Streamable HTTP, and the same tools as JSON. `/mcp/` and `/mcp/x` are 404 at the gateway |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` (exactly) | viz-mcp | OAuth protected resource metadata of `/mcp` (RFC 9728, D44) |
 | `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (exactly) | viz-control | The OAuth authorization server for MCP clients (D44; methods in `control/README.md`). `/oauth/register` answers 503 and is not advertised while viz-control has no `OAUTH_CLIENT_KEY`, which the deploy generates ("Worker secrets the deploy generates"), and only on a viz-control with its six Rate Limiting bindings ("Rate limits in front of OAuth"). `configure.mjs` sets `PUBLIC_URL` for viz-control (the issuer), viz-mcp (the resource's origin) and the gateway, and `APP_URL` for viz-mcp, from the deployment's one origin (production: `https://` + `workers.json` `domain`; a stage: its gateway's workers.dev URL), overriding a component that disagrees (with a warning in production), so they cannot differ. Served on viz only: on vis these paths are a 308 ("Hostnames") |
-| `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. The ruler's and mcp's say 503 when a binding they need is missing |
+| `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. An isolate keeps what it found for 5 s and asks once however many callers wait. The ruler's and mcp's say 503 when a binding they need is missing |
 | `POST /api/v1/bootstrap` | the gateway | exists only while the one-time secret is set ("Bootstrap") |
 | `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-11-28: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
 | `GET`, `HEAD` `/assets/<file>`, `/favicon.svg`, where the file is in this version's build | Cloudflare, **not the Worker** | viz-gateway's static assets, by exact path: `Cache-Control: public, max-age=31536000, immutable` and `nosniff` for a hashed asset, a day for the icon, the content type `app/serve.json` names for the extension. No `x-viz-route`. Another method: 405 from Cloudflare, no body |
@@ -155,6 +155,24 @@ The gateway is transparent: the incoming `Request` is handed to the backend as i
 with its status, status text and every header, body streamed, plus `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
+
+### Schemes (D137)
+
+viz is served over https. In production the zone redirects plain http before the gateway is asked (seen on 2026-12-24 for
+`/`, `/docs` and `/healthz`; that setting is the zone's, not this repository's). Where nothing does so, on a stage's
+workers.dev name for example, the gateway answers plain http itself, on every host but a loopback one:
+
+| Over plain http | Answer |
+|---|---|
+| A path of the API (`gateway/src/api-roots.json`), a method other than GET and HEAD, or a request with `Authorization` | 403, `errorType` `https_required`, with the https address; no backend is asked. With a credential, the message says to replace it |
+| Any other GET or HEAD (a page) | 308 to the same address over https, `no-store`, also with a `Cookie`: viz sets none |
+| `localhost`, `127.0.0.1`, `[::1]` | served as over https: `wrangler dev` and `app/real` run the gateway there. A development machine reached by another name or address needs https |
+
+An alias host names the canonical host's address in both. Every https answer of the gateway on the canonical host carries
+`Strict-Transport-Security: max-age=86400`: one day to begin with, to be raised once it has been in production without
+trouble. Not on an alias host, not on a workers.dev name, and without `includeSubDomains` and `preload` (the zone holds sites
+that are not viz's). The static files that Cloudflare serves before the Worker runs (`/assets/…`) do not carry it; the
+document that names them does.
 
 ## Hostnames (D75)
 
@@ -1895,6 +1913,16 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
+  359 of 359, `tsc` clean.
+  New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
+  the header (`gateway/test/hosts.test.ts`); five backends asked once by many callers at a time and again after five seconds
+  (`gateway/test/gateway.test.ts`); a body of the bootstrap that does not end (`gateway/test/bootstrap.test.ts`). Five of them fail on
+  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the nine of D137, the two of the health
+  and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **16 of 16 killed**; `--check`: all
+  110 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
+  address; asked by another `Host` it answered 403. Not tested: a stage, the end-to-end suites, the browser suites, and what
+  the zone does with plain http on every path.
 - **The browser suites on GitHub's runners (D109, 2026-12-24).** The workflow "Browsers", started by hand on the branch, so
   every engine and every time of day it has for the suites: run 51505873297 at `008fb651`, **29 of 29 jobs green** in 13
   minutes, no failure and no rerun. How many checks each suite makes in each engine is in `app/README.md`, "In Firefox and

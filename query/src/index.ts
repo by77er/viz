@@ -503,17 +503,30 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
   }
 }
 
+/**
+ * On every answer, whatever its route and status: it is one tenant's, so no cache keeps it, and
+ * it is of the type it names, so no browser guesses another. Set where answers leave, so that a
+ * new route has them too.
+ */
+function asPrivate(res: Response): Response {
+  res.headers.set('Cache-Control', 'no-store')
+  res.headers.set('X-Content-Type-Options', 'nosniff')
+  return res
+}
+
+async function answer(req: Request, env: Env): Promise<Response> {
+  const path = new URL(req.url).pathname
+  if (path === '/healthz') {
+    return req.method === 'GET' || req.method === 'HEAD'
+      ? new Response('ok\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+      : new Response('method not allowed', { status: 405, headers: { Allow: 'GET' } })
+  }
+  const corsHeaders = cors(req, env)
+  // A preflight carries no credentials; it is answered from the allow-list alone.
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders })
+  return api(req, env, path, corsHeaders)
+}
+
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    const path = new URL(req.url).pathname
-    if (path === '/healthz') {
-      return req.method === 'GET' || req.method === 'HEAD'
-        ? new Response('ok\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
-        : new Response('method not allowed', { status: 405, headers: { Allow: 'GET' } })
-    }
-    const corsHeaders = cors(req, env)
-    // A preflight carries no credentials; it is answered from the allow-list alone.
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders })
-    return api(req, env, path, corsHeaders)
-  },
+  fetch: async (req: Request, env: Env): Promise<Response> => asPrivate(await answer(req, env)),
 } satisfies ExportedHandler<Env>

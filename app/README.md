@@ -3071,7 +3071,8 @@ Cross-Origin-Opener-Policy: same-origin
   `e2e/prod.cjs` runs the app under this exact string with no violation, and under the same
   string without `'unsafe-inline'` it reports violations, so the check can fail.
 - `Referrer-Policy: no-referrer`: the address holds the query, which is a tenant's own.
-- `Strict-Transport-Security` if the zone does not already send it (not checked here).
+- `Strict-Transport-Security`: the gateway adds it to every answer of the canonical host (`deploy/README.md`,
+  "Schemes"), so `serve.json` does not name it.
 
 **Headers on `/assets/*`:** `Cache-Control: public, max-age=31536000, immutable`,
 `X-Content-Type-Options: nosniff`, and the type by extension: `.js` `text/javascript;

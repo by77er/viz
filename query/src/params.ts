@@ -2,6 +2,7 @@
  * Request parameters of the Prometheus HTTP API, parsed the way Prometheus parses them
  * (`web/api/v1/api.go`: `parseTime`, `parseDuration`), with its error messages.
  */
+import { readCapped } from '../../contracts/body'
 import { ApiError, MAX_TS, MIN_TS } from './coordinator'
 
 const bad = (name: string, why: string): ApiError => new ApiError('bad_data', `invalid parameter "${name}": ${why}`)
@@ -12,10 +13,10 @@ export async function readParams(req: Request, maxBodyBytes = 1 << 20): Promise<
   if (req.method !== 'POST') return params
   const type = (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
   if (type !== '' && type !== 'application/x-www-form-urlencoded') throw new ApiError('bad_data', `unsupported content type ${JSON.stringify(type)}: send application/x-www-form-urlencoded`)
+  const body = await readCapped(req, maxBodyBytes)
+  if (!body) throw new ApiError('bad_data', `request body exceeds ${maxBodyBytes} bytes`)
   // Decoded here (not `req.text()`, which warns about form bodies in workerd).
-  const body = new TextDecoder().decode(await req.arrayBuffer())
-  if (body.length > maxBodyBytes) throw new ApiError('bad_data', `request body exceeds ${maxBodyBytes} bytes`)
-  for (const [k, v] of new URLSearchParams(body)) params.append(k, v)
+  for (const [k, v] of new URLSearchParams(new TextDecoder().decode(body))) params.append(k, v)
   return params
 }
 
