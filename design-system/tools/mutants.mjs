@@ -44,6 +44,8 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const twice = corpus.map((m) => m.id).filter((id, i, all) => all.indexOf(id) !== i)
+  if (twice.length) { console.error(`two mutants have one id: ${twice.join(', ')} (--only would run both)`); process.exit(1) }
   if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(root, corpus.map((m) => ({ name: m.id, edits: [[m.edit.file, m.edit.edit]] })))
   const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
   const base = args.find((a, i) => !a.startsWith('--') && !['--only', '--json'].includes(args[i - 1])), only = opt('--only')?.split(',')

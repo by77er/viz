@@ -199,14 +199,16 @@ function audit({ coarse, words }) {
   // align (v7 review, M2): in a table laid out as a table, a column whose body cells all hold a bare number (one unit, named in its head)
   // is right-aligned, as rendered: every cell's figures, and its head's words, end at the cell's right edge (Type: "right-aligned in a
   // column of one unit"). A column whose cells carry their own units ("912 ms", "1.3%") is mixed and left-aligned by the same rule.
+  // A figure that lacks decimals others of its column have holds their place free after it (`data-pad`): it ends that much sooner, so that the points stand under each other.
   { const BARE = /^[<>]?\s?[−-]?[\d,]*\.?\d+(\s?to\s?[<>]?\s?[−-]?[\d,]*\.?\d+)?$/, rng = document.createRange(), right = (c) => { const r = c.getBoundingClientRect(), st = cs(c); return r.right - (parseFloat(st.paddingRight) || 0) - (parseFloat(st.borderRightWidth) || 0) }
     const ends = (c) => { rng.selectNodeContents(c); const rs = [...rng.getClientRects()].filter((x) => x.width > 0); return rs.length ? Math.max(...rs.map((x) => x.right)) : null }
+    const free = (c) => { const pad = c.dataset.pad; if (!pad) return 0; const s = document.createElement('span'); s.textContent = pad; delete c.dataset.pad; c.append(s); const w = s.getBoundingClientRect().width; s.remove(); c.dataset.pad = pad; return w }
     let said = 0
     for (const t of document.querySelectorAll('table')) { if (!shown(t) || cs(t).display !== 'table' || said > 3) continue
       const rows = [...t.tBodies].flatMap((b) => [...b.rows]).filter((r) => shown(r) && ![...r.cells].some((c) => c.colSpan > 1)), n = Math.max(0, ...rows.map((r) => r.cells.length))
       for (let i = 0; i < n; i++) { const cells = rows.map((r) => r.cells[i]).filter((c) => c && shown(c) && c.textContent.trim())
         if (cells.length < 2 || !cells.every((c) => BARE.test(c.textContent.trim().replace(/\s+/g, ' ')))) continue
-        const head = t.tHead?.rows[0]?.cells[i], off = [...cells, ...(head && head.textContent.trim() && shown(head) ? [head] : [])].map((c) => [c, right(c) - (ends(c) ?? right(c))]).filter(([, d]) => d > 1.5)
+        const head = t.tHead?.rows[0]?.cells[i], off = [...cells, ...(head && head.textContent.trim() && shown(head) ? [head] : [])].map((c) => [c, right(c) - (ends(c) ?? right(c)) - free(c)]).filter(([c, d]) => d > 1.5 || (c.dataset.pad && d < -1.5))
         if (off.length) { said++; out.push(['align', `the column "${(head?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 24)}" of ${name(t)} holds bare numbers of one unit but ${off.length} of its cells do not end at their right edge ("${off[0][0].textContent.trim().slice(0, 16)}" ${Math.round(off[0][1])} px short): numbers of one unit are right-aligned`]) } } } }
   // key width (v6 review, B1): in a folded table, every key is at least key-min of its row (the whole row when it has its line to
   // itself), so a name keeps a readable, tappable width at every width, zoom and pointer
