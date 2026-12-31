@@ -1216,6 +1216,96 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
+2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 474 of 474 in 35 files; `tsc` clean. With it `edge/` 175 of 175, `mcp/` 252 of 252, `dashboard/` 322 of 322, `deploy/` 418 of 418 and 359 of 359.
+New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
+Against the source before each change, the three cases of `keys.test.ts` fail, and all 15 of `kept.test.ts`.
+`outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
+One key change reads 48 rows, whether 5 or 500 records wait (counted by `outbox.test.ts`).
+
+*How long the upgrade takes, measured here* (workerd on the shared machine, two runs, the first request to an object whose storage is at version 3, evicted before; the time includes the call itself).
+On Cloudflare it is not measured; a constructor has 30 s of CPU there.
+
+| Storage | Size | First request | Next |
+|---|---|---|---|
+| Empty | 0 MB | 6 to 7 ms | 2 to 5 ms |
+| 100,000 audit entries | 139 MB | 4 to 44 ms | 1 to 2 ms |
+| The same, 2,000 dashboards with 8,000 revisions (64 MB), 1,000 proposals | 206 MB | 104 to 199 ms | 2 to 3 ms |
+| The same audit log, 400 dashboards with 200,000 revisions (66 MB), 1,000 proposals | 239 MB | 345 to 460 ms | 3 to 5 ms |
+| The same audit log, 2,000 dashboards, 200,000 proposals | 248 MB | 304 to 537 ms | 2 to 3 ms |
+
+Versions 4 and 5 do not touch the audit log. The first alarm after the upgrade, which removes the closed proposals that are past their limits, took 0.9 to 1.1 s for 149,000 of them.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D114 end: the record does not say when its secret ends | keys (2) |
+| D114 end: a record with less than a minute to go is removed at once | keys (2) |
+| D114 end: a record with less than a minute to go is written with an expiration KV refuses | keys (2) |
+| D114 end: a record that does not say its end outlives it | keys (1) |
+| D114 end: the later of the overlap and the expiry | keys (1) |
+| D114 queue: an older record of the name goes on waiting | outbox (3) |
+| D114 queue: a record queued during a write goes with the one that was written | outbox (1) |
+| D114 queue: two writes of one name at once | outbox (1) |
+| D114 queue: the record is read before the wait for a lane | outbox (1) |
+| D114 queue: a row goes before KV has it | outbox (12) |
+| D114 queue: one write at a time for all names | outbox (2) |
+| D114 queue: as many writes at once as there are names | outbox (5) |
+| D114 queue: a lane goes to the oldest key | outbox (1) |
+| D114 queue: a lane goes to the newest key | outbox (1) |
+| D114 queue: settings go before keys | outbox (2) |
+| D114 queue: a new object writes at once over what may still be on its way | outbox (3) |
+| D114 queue: a refused name is tried again at once | outbox (3) |
+| D114 queue: the pause does not grow | outbox (3) |
+| D114 queue: the pause grows without end | outbox (1) |
+| D114 queue: a request leaves a refused record to the alarm at once | outbox (5) |
+| D114 queue: a request tries again after its own pause, though the alarm has just been refused | outbox (3) |
+| D114 queue: a request waits for KV however long it takes | outbox (4) |
+| D114 queue: a request asks over and over whether a slow write is done | outbox (1) |
+| D114 queue: the alarm is set for the time a row of an older release has, which is 0 | outbox (2) |
+| D114 queue: nothing arms the alarm for what waits | outbox (8) |
+| D114 queue: the alarm tries every name, due or not | outbox (1) |
+| D114 queue: one alarm takes on any number of names | outbox (1) |
+| D114 queue: an alarm waits for its writes however long they take | outbox (1) |
+| D114 queue: what a rolled-back change queued is left for the next request | outbox (2) |
+| D114 queue: the queue is counted for every change | outbox (1) |
+| D114 kept: the oldest revisions go first, however long they were current | kept (3) |
+| D114 kept: the revisions that were current for the shortest time go first, those in the place of others too | kept (2) |
+| D114 kept: the newest revisions go with the rest | kept (1) |
+| D114 kept: what a dashboard was a day, a week and a month ago may go | kept (1) |
+| D114 kept: revisions past their number stay | kept (3) |
+| D114 kept: a full tenant refuses a change while there is history to remove | kept (2) |
+| D114 kept: history goes from the dashboard with the least first | kept (1) |
+| D114 kept: a tenant may hold any number of bytes | kept (2) |
+| D114 kept: the bytes of a deleted dashboard count until it is purged | kept (2) |
+| D114 kept: a deleted dashboard counts as one until it is purged | kept (1) |
+| D114 kept: a dashboard is restored past the number a tenant may have | kept (1) |
+| D114 kept: a dashboard is restored past the bytes a tenant may have | kept (1) |
+| D114 kept: any number of deleted dashboards is kept | kept (1) |
+| D114 kept: the ones deleted first are given up first | kept (1) |
+| D114 kept: deleted dashboards are counted, not weighed | kept (1) |
+| D114 kept: a deletion promises 30 days, whatever is given up | kept (1) |
+| D114 kept: the audit log does not say which revisions went | kept (2) |
+| D114 kept: one proposer may have any number of open proposals | kept (1) |
+| D114 kept: one proposer may have open proposals of any size | kept (1) |
+| D114 kept: a tenant may have any number of open proposals | kept (1) |
+| D114 kept: a tenant may have open proposals of any size | kept (1) |
+| D114 kept: an edit counts in full, not by what it adds | kept (2) |
+| D114 kept: what a reviewer adds counts against the proposer | kept (1) |
+| D114 kept: past a limit not even a smaller proposal is taken | kept (1) |
+| D114 kept: a closed proposal stays for ever | kept (1) |
+| D114 kept: nothing wakes the object for a closed proposal | kept (1) |
+| D114 kept: closed proposals have no limit but their time | kept (1) |
+| D114 kept: the proposals closed last go first | kept (1) |
+| D114 kept: only a decline makes room among the closed | kept (1) |
+| D114 kept: the audit log repeats all that a proposal holds | kept (1) |
+| D114 kept: the size of a dashboard does not follow what is removed | compat, kept (7) |
+| D114 kept: an upgrade starts every size at nothing | compat (2) |
+| D114 kept: what an open proposal is based on may go | kept (1) |
+
+`what an open proposal is based on may go` survived the first run and is killed since a test of its own was added; so is `D114 queue: the record is read before the wait for a lane`. Mutants in the older tables below
+whose text is gone were taken out of the script: the revocation generation (its record is not written any more), and the revision and byte caps that refused.
+Again on this source: the 15 of D88 are killed, two of them by cases new in `outbox.test.ts`, which had survived without them; of the 7 of D89 R7 survives, as before, and is equivalent.
+
 2026-12-24, who may apply, what a body, a patch and a name may be, and edge's shorter caches (D29, D114): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite:
 421 of 421 in 33 files; `tsc` clean. `dashboard/` 322 in 9 files, `mcp/` 251 in 13, both `tsc` clean. New: `test/bodies.test.ts` (nesting, on every route that writes; copies and depth of a patch, written or proposed;
 the copies of all changes together), `test/names.test.ts` (keys and owners, 20 characters, names in several scripts, a name stored before), and the case of another agent in `proposals.test.ts`.
