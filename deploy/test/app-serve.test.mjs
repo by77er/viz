@@ -139,7 +139,7 @@ test('every document: 200 from the Worker with the document\'s headers; never an
   }
 })
 
-test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version holds is answered by the asset layer before the Worker runs, as on viz; a document and a missing asset reach the Worker and are a 308 to viz (this local run speaks plain http: a POST is refused there, D131)', async () => {
+test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version holds is answered by the asset layer before the Worker runs, as on viz; a document and a missing asset reach the Worker and are a 308 to viz (this local run speaks plain http: a POST is refused there, D136)', async () => {
   const vis = { Host: 'vis.bitcru.sh' }
   // Cloudflare's part runs first and knows no host: run_worker_first takes path patterns only. So the
   // build's files are served on the alias too (accepted: deploy/README.md, "The app on vis.bitcru.sh").
@@ -151,7 +151,7 @@ test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version 
   }
   // The Worker's part: every document, a hashed asset this version does not hold, /index.html, a
   // document with a trailing slash. D75's redirect, never the page, never kept. Over plain http, as here,
-  // a POST is 403 (D131); over https it is redirected as well: gateway/test/app.test.ts.
+  // a POST is 403 (D136); over https it is redirected as well: gateway/test/app.test.ts.
   for (const path of [...SERVE.documents, `${SERVE.assetsPrefix}index-00000000.js`, '/index.html', `${SERVE.documents.find((d) => d !== '/') ?? '/explore'}/`]) {
     for (const method of ['GET', 'HEAD', 'POST']) {
       const r = await raw(`${path}?q=up`, { method, headers: { ...vis, Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } })

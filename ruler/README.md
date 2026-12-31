@@ -1275,6 +1275,10 @@ data names the tenant.
 
 ## Verification
 
+Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
+tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`
+comparing only at the end, `nosniff` on success only) are killed.
+
 ```
 npm test                # 449 tests in 26 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-10, after round 2 of the review of D95 (part 16)
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass

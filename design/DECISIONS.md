@@ -6840,7 +6840,7 @@ protecting (then the image by digest); a runner of known speed exists (the budge
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
 
-## D131. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
+## D136. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
 
 **Decision.** Over plain http, on any host but a loopback one, the gateway answers 403 (`https_required`, with the https address)
 to a path of the API, to a method other than GET and HEAD, and to any request with a credential; a page gets a 308 to https. Every
