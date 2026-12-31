@@ -150,7 +150,7 @@ export function parseTime(v: unknown, nowMs: number, path: string): number {
   }
   const ms = Date.parse(s)
   if (/^\d{4}-\d{2}-\d{2}T/.test(s) && Number.isFinite(ms)) return Math.floor(ms / 1000)
-  throw new ArgError(path, `${JSON.stringify(s.slice(0, 40))} is not a time`, 'Use "now", "now-1h", an RFC 3339 time such as "2026-11-18T09:00:00Z", or Unix seconds.')
+  throw new ArgError(path, 'is not a time', 'Use "now", "now-1h", an RFC 3339 time such as "2026-11-18T09:00:00Z", or Unix seconds.')
 }
 
 /** Parse a step argument (a duration or seconds) to seconds. */

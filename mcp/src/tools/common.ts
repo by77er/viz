@@ -28,6 +28,9 @@ export function cursorOf(tool: string, args: Record<string, unknown>): CursorSta
   }
 }
 
+/** The kind of an error as the query service names it (`bad_data`, `timeout`), or `error` when it is not one word. */
+export const errorKind = (type: string): string => (/^[a-z_]{1,20}$/.test(type) ? type : 'error')
+
 export interface TimeRange {
   start: number
   end: number
