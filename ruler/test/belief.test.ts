@@ -180,4 +180,4 @@ it('90 minutes of outages, refusals, lost answers, crashes, evictions and change
   expect(Math.min(totals.taken, totals.failed, totals.unanswered)).toBeGreaterThan(300)
   expect(Math.min(totals.crashes, totals.evictions)).toBeGreaterThan(100)
   expect(Math.min(totals.changes, totals.meanwhile)).toBeGreaterThan(40)
-})
+}, 300_000) // 35 to 46 s alone here

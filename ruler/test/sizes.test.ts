@@ -163,13 +163,15 @@ describe('the ruler', () => {
     const waiting = ok(await r.stub.health(r.tenant)).outboxDepth
     expect(waiting).toBeGreaterThan(9)
     expect(waiting).toBeLessThan(15)
+    // The numbers of the rows go on where they were: nothing is overwritten and nothing left behind.
+    r.w.evaluate = () => vec()
+    // The alarm also comes for the rows that wait; the group's next tick is a minute after the first.
+    for (const end = world.now + MIN; world.now < end; ) await nextTick(r.stub, r.tenant)
+    expect(ok(await r.stub.health(r.tenant)).outboxDepth).toBeGreaterThan(waiting)
     r.w.notifierDown = false
     await nextTick(r.stub, r.tenant)
     expect(ok(await r.stub.health(r.tenant)).outboxDepth).toBe(0)
-    expect(r.w.ingestCalls.flat().map((u) => u.labels.instance)).toEqual([...Array.from({ length: 200 }, (_, i) => `i${i}`), 'a'])
-    // The numbers of the rows go on where they were: nothing is overwritten and nothing left behind.
-    r.w.evaluate = () => vec()
-    await nextTick(r.stub, r.tenant)
+    expect(r.w.ingestCalls.flat().filter((u) => u.status === 'firing').map((u) => u.labels.instance)).toEqual([...Array.from({ length: 200 }, (_, i) => `i${i}`), 'a'])
     expect(r.w.ingestCalls.flat().filter((u) => u.status === 'resolved')).toHaveLength(201)
     expect(ok(await r.stub.health(r.tenant)).outboxDepth).toBe(0)
   })
@@ -224,5 +226,22 @@ describe('the ruler', () => {
     expect(rules.find((x) => x.name === 'CheckoutSLO')).toMatchObject({ health: 'err', slo: { status: 'series_cap_exceeded' }, lastError: expect.stringMatching(/^series_cap_exceeded: the labels of the SLI's 12 series take \d+ bytes; .* at most 1000000/) })
     expect(rules.find((x) => x.name === 'Small')).toMatchObject({ health: 'ok', alerts: [{ state: 'firing' }] })
     expect(await longest(r.stub)).toBeLessThan(ROW_BYTES)
+  })
+
+  it('an SLO rule whose series come and go: those that are gone make room, the oldest first', async () => {
+    const r = await setup()
+    const text = wide(12, 'x'.repeat(8000))
+    let from = 0
+    r.w.evaluate = () => vec(...Array.from({ length: 6 }, (_, i): [Labels, number][] => [[{ pod: `p${from + i}`, ...text, viz_slo_part: 'total' }, 10], [{ pod: `p${from + i}`, ...text, viz_slo_part: 'bad' }, 1]]).flat())
+    ok(await r.stub.saveGroups(r.tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ ...SLO, slo: { ...SLO.slo, max_series: 20 } }] }] }))
+    const kept: (number | undefined)[] = []
+    for (from = 0; from < 24; from += 6) {
+      await nextTick(r.stub, r.tenant)
+      const [rule] = ok(await r.stub.rules(r.tenant)).rules
+      expect(rule!.lastError).toBeNull()
+      kept.push(rule!.slo?.stateSeries)
+      expect(await longest(r.stub)).toBeLessThan(1_100_000)
+    }
+    expect(kept).toEqual([6, 10, 10, 10])
   })
 })

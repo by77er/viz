@@ -2055,6 +2055,11 @@ export const MUTANTS = [
     edits: one("src/amconfig.ts", "    indexes.set(rule, (index = { any: new Map(), only: new Map() }))\n    list ??= [...sources()]", "    index = { any: new Map(), only: new Map() }\n    list = [...sources()]"),
     tests: ['test/unit.test.ts'],
   },
+  {
+    name: 'told: the try that makes the address fail for good is not marked itself',
+    edits: one('src/notifier.ts', 'if (lost || n + 1 === delivery.maxAttempts) failed.push', 'if (lost) failed.push'),
+    tests: ['test/delivery.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 

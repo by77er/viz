@@ -297,6 +297,11 @@ describe('crashes and failures in the notifier', () => {
       await runInDurableObject(e.notifier, (o) => void delete (o as unknown as { exec?: unknown }).exec)
       e.w.respond = () => 200
       const before = e.w.received.length
+      // The alarm is the first to come, and reads storage before it decides anything.
+      world.now = (at as number) + 30 * SEC
+      expect(await attempt((o) => o.alarm())).toBe('ok')
+      const [group] = await runInDurableObject(e.notifier, (_o, st) => st.storage.sql.exec<{ body: string }>('SELECT body FROM agg_group').toArray())
+      expect(Object.values((JSON.parse(group!.body) as { log: Record<string, { at?: number }> }).log).map((l) => l.at), 'the group knows that it was told').toEqual([world.now])
       await pump(e, world.now + 30 * SEC)
       expect(summary(processed(e.w))).toEqual(['firing:a=firing', 'firing:a=firing,b=firing'])
       expect(e.w.received.length - before).toBe(1)

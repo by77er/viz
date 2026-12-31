@@ -220,9 +220,12 @@ describe('rule files: import, validate, export, and back', () => {
   })
 
   it('half a character, from a text that was cut in the middle of one, is written as U+FFFD: no reader takes it, also not as an escape', () => {
-    const [half, other] = ['disk full \ud83d', '\ude00 disk full']
+    // Made here: a transpiler writes half a character in a string literal as U+FFFD.
+    const [half, other] = [`disk full ${String.fromCharCode(0xd83d)}`, `${String.fromCharCode(0xde00)} disk full`]
     const groups = normalize({ groups: [{ name: half, rules: [{ alert: half, expr: 'up == 0', labels: { team: other }, annotations: { summary: `${half}: 😀`, description: `${other}\nand\n${half}` } }] }] })
     const { yaml } = exportRuleFile(groups, { extensions: true })
+    // First, and as yes or no: a failure that quotes half a character ends the test runner, not the test.
+    expect([yaml, yamlComment(half)].map((s) => /\p{Surrogate}/u.test(s))).toEqual([false, false])
     expect(yaml).toMatch(READABLE)
     expect(yaml).not.toMatch(/\\u/i)
     const [text, rest] = ['disk full \ufffd', '\ufffd disk full']

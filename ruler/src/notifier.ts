@@ -1336,7 +1336,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         const open = this.openOf(row)
         const attempts = row.attempts + 1
         const lost = refused || attempts >= delivery.maxAttempts
-        if (lost) failed.push({ row, failed: why })
+        if (lost || n + 1 === delivery.maxAttempts) failed.push({ row, failed: why })
         if (open || !lost) {
           const about = open ? JSON.stringify({ ...open.about, triedAt: at, ...(unanswered ? { unanswered } : {}), ...(parked ? { parked } : {}) } satisfies About) : row.about
           this.exec(`UPDATE outbox SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ?, about = ? WHERE tenant = ? AND id = ?`,

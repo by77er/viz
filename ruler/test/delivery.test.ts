@@ -214,6 +214,66 @@ describe('a receiver that is away and comes back', () => {
     expect(t.taken.slice(1)).toEqual([[4 * 3600, 'firing:a']])
   })
 
+  it('while something waits for a destination, no repeat is announced for it', async () => {
+    const t = await start()
+    t.answers((r) => (r.at >= T0 + MIN && r.at < T0 + 20 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a')
+    await t.send(T0 + 2 * MIN, 'firing', 'b')
+    await t.run(T0 + 7 * MIN)
+    expect(await t.state()).toMatchObject({ lastNotifiedAt: T0, nextRepeatAt: null })
+    await t.run(T0 + 30 * MIN)
+    expect((await t.state()).nextRepeatAt).toBeGreaterThan(T0 + 4 * HOUR)
+  })
+
+  it('an alert that ended and fired again before it was told of at all: the notification says since when it fires now', async () => {
+    const t = await start()
+    t.answers((r) => (r.at < T0 + 8 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a')
+    await t.send(T0 + MIN, 'resolved', 'a')
+    await t.send(T0 + 2 * MIN, 'firing', 'a')
+    await t.run(T0 + 12 * MIN)
+    expect(t.taken.map(([, what]) => what)).toEqual(['firing:a'])
+    expect((t.w.received.at(-1)!.body as WebhookPayload).alerts[0]!.startsAt).toBe(new Date(T0 + 2 * MIN).toISOString())
+  })
+
+  it('an alarm that comes late, when an alert has ended and begun again since the tick: that tick says nothing about it, and what waits stays', async () => {
+    const t = await start()
+    t.answers((r) => (r.at < T0 + 5 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a')
+    await t.run(T0 + 5 * MIN - 1)
+    await t.rows(`UPDATE outbox SET next_attempt_at = ${T0 + 6 * MIN}`)
+    for (const [s, status] of [[5, 'resolved'], [6, 'firing']] as const) {
+      world.now = T0 + 5 * MIN + s * SEC
+      ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd(status, world.now, 'a')]))
+    }
+    await t.run(T0 + 9 * MIN)
+    expect(t.taken[0]).toEqual([6 * 60, 'firing:a'])
+  })
+
+  it('what is due when its group has news goes out as it is, and the news right after it', async () => {
+    const t = await start()
+    t.answers((r) => (r.at < T0 + 5 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a')
+    expect(await runDurableObjectAlarm(t.stub)).toBe(true)
+    // No alarm runs before the group's next tick.
+    world.now = T0 + 2 * MIN
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', world.now, 'b')]))
+    world.now = T0 + 5 * MIN
+    await t.run(T0 + 6 * MIN)
+    expect(t.taken).toEqual([[300, 'firing:a'], [300, 'firing:a+b']])
+  })
+
+  it('an alert that came and went while a notification waited is not spoken of after it, although it is kept', async () => {
+    const t = await start(config(undefined, { routes: [{ match: { alertname: 'Other' }, group_interval: '1h' }] }, { inhibit_rules: [{ source_match: { alertname: 'Datacentre' }, target_match: { alertname: 'Down' } }] }))
+    t.answers((r) => (r.at < T0 + 7 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a')
+    await t.send(T0 + MIN, 'firing', 'b')
+    await t.send(T0 + 2 * MIN, 'resolved', 'b')
+    await t.run(T0 + 30 * MIN)
+    expect(ok(await t.stub.health(t.tenant)).alerts).toEqual({ firing: 1, resolved: 1 })
+    expect(t.taken.map(([, what]) => what)).toEqual(['firing:a'])
+  })
+
   it('for good: an alert is over for a day before its end is given up on, and then nothing is left and nothing is tried', async () => {
     const t = await start()
     t.answers((r) => (r.at >= T0 + MIN ? 502 : 200))
@@ -408,6 +468,19 @@ describe('an end is told once', () => {
     ])
   })
 
+  it('although it was silenced when a notification after it was withdrawn', async () => {
+    const t = await start(config(undefined, { routes: [{ match: { alertname: 'Other' }, group_interval: '1h' }] }, rules))
+    t.answers((r) => (r.at >= T0 + 19 * MIN && r.at < T0 + 26 * MIN ? 500 : 200))
+    await t.send(T0, 'firing', 'a', 'b')
+    await t.send(T0 + 6 * MIN, 'resolved', 'a')
+    await t.send(T0 + 16 * MIN, 'firing', 'c')
+    await t.send(T0 + 22 * MIN, 'resolved', 'c')
+    ok(await t.stub.createSilence(t.tenant, { matchers: [{ name: 'instance', value: 'a', isRegex: false, isEqual: true }], startsAt: T0 + 23 * MIN, endsAt: T0 + 27 * MIN, createdBy: 'me', comment: 'x' }))
+    await t.run(T0 + 50 * MIN)
+    expect(ok(await t.stub.health(t.tenant)).alerts).toEqual({ firing: 1, resolved: 2 })
+    expect(t.taken).toEqual([[0, 'firing:a+b'], [600, 'firing:b resolved:a']])
+  })
+
   it('although the alert is kept for the inhibition rules', async () => {
     const t = await start(config(undefined, { routes: [{ match: { alertname: 'Other' }, group_interval: '1h' }] }, rules))
     await t.send(T0, 'firing', 'a', 'b')
@@ -425,6 +498,39 @@ describe('an end is told once', () => {
 })
 
 describe('what a failing receiver costs, and whom', () => {
+  it('after `max_attempts` tries at an address, whatever waits for it says that it failed, also what was tried less often itself', async () => {
+    const t = await start()
+    t.answers(() => 503)
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', T0, 'a'), upd('firing', T0, 'x', 'Other'), upd('firing', T0, 'y', 'Third')]))
+    for (let n = 0; n < 8; n++) {
+      expect((await t.history()).map((e) => e.failed)).toEqual(n === 0 ? [] : [null, null, null])
+      while (t.w.received.length === n) await t.run(world.now + 100)
+    }
+    expect(t.w.received).toHaveLength(8)
+    expect((await t.history()).map((e) => e.failed)).toEqual(['HTTP 503', 'HTTP 503', 'HTTP 503'])
+    // What was not tried since says why, too: the address's last answer.
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', world.now, 'z', 'Fourth')]))
+    await t.run(world.now)
+    const seen = ok(await t.stub.describe(t.tenant, [{ ref: 'm', labels: { alertname: 'Fourth' }, fingerprints: [fp('z', 'Fourth')] }])).results[0]!.alerts[0]!
+    expect(t.w.received).toHaveLength(8)
+    expect(seen.lastFailure).toMatchObject({ reason: 'HTTP 503' })
+    expect(seen.lastFailure!.nextAttemptAt!).toBeGreaterThan(world.now)
+  })
+
+  it('an address that has taken something starts its pauses again, although something else still waits for it', async () => {
+    const t = await start()
+    let tries = 0
+    t.answers((r) => (JSON.stringify(r.body).includes('Choke') || (JSON.stringify(r.body).includes('Third') && tries++ === 0) ? 500 : 200))
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', T0, 'x', 'Choke')]))
+    await t.send(T0 + 2 * HOUR, 'firing', 'a')
+    await t.run(T0 + 2 * HOUR + SEC)
+    const at = world.now
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', at, 'c', 'Third')]))
+    await t.run(at + 10 * MIN)
+    expect(t.taken.map(([, what]) => what)).toEqual(['firing:a', 'firing:c'])
+    expect(t.taken[1]![0] - t.taken[0]![0]).toBeLessThan(20)
+  })
+
   it('one message that it refuses holds up no other, and is tried ever more rarely', async () => {
     const t = await start(config())
     const poison = (r: Received) => says(r).includes('bad')
