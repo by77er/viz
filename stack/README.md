@@ -1310,3 +1310,11 @@ The second round read the repairs at 8f7933e5 and approved them with changes; F1
 | N1 more than about a hundred files that no merge can take end the merging of their kind until they expire | Fixed, both causes: a file that failed alone is set aside and not forgotten (5,000 of a kind, D113 point 3 says what happens past it), and while files of a kind are known to fail its newest go first; a pause that older files began does not hold new ones. `compact/test/failed.test.ts` follows 32, 128, 320 and 960 such files for six days: good files are merged as if there were none. What remains is in "Known risks" of `compact/README.md` |
 | N2 two properties that no test holds | Tests and mutants added: no merge jumps over a file that was passed over for lack of footers (`compact/test/price.test.ts`); of a run refused for its marker every message is retried (`test/golden.test.ts`, three messages) |
 | N3 the bound on footers counts files, not requests | Said wherever the bound is: 2,000 footers are up to 4,000 requests, of the 10,000 an invocation may make |
+
+A third look at 1f751242 approved it: N1 to N3 are repaired. It ran 5,500 bad files of a kind, which the texts had called not run, and asked for one sentence.
+
+| Finding | What became of it |
+|---|---|
+| T1 the texts say that new files wait for the pause once; it comes back while about a third of all new files fail | Corrected in D113 point 3 and in `compact/README.md`, "Known risks" |
+
+The review as written is `design/reviews/d113-storage-maintenance.md`.

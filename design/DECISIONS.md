@@ -6885,7 +6885,10 @@ entry records what keeps them going when a part of them fails.
    most, if merges of older files and of the newest day fail in turn),
    and a kind that works again is merged within six hours. The price is one delay: if a kind has nothing to merge
    but eight merges' worth of files that fail, or such files are of the newest day itself, its new files wait for that
-   pause, once: the first was merged after 7.2 hours in the pretend lake. A failure during the pause does not make the
+   pause: the first was merged after 7.2 hours in the pretend lake. The pause comes back for as long as so many of the
+   new files fail that nearly every merge of the newest day holds one: with one bad file for every two good ones nothing
+   of the kind was merged from the second day on, at four failing merges a day, and merging went on the day after the bad ones
+   stopped; with one for every three it never stopped. A failure during the pause does not make the
    files of that merge wait longer: it says nothing new of them. Those of its last failures before the
    pause wait their time, a day at most. Of each kind a hundred failed merges are
    remembered one by one; past that, the files of the one that had the fewest are set aside (point 2). At most 5,000 files

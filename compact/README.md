@@ -493,11 +493,12 @@ object (§3.2).
   and from S28's figures; not run.
 - **Many files that no merge can take, and nothing else to merge,** look like a kind that is at fault, and so do such
   files on the newest day: they fail one after another with no success in between, and new files of that kind then
-  wait for one pause: the first was merged after 7.2 hours (above). So does a store that does not answer for eight runs. Files that arrive late for a day before the
-  newest wait with the pause.
+  wait for a pause: the first was merged after 7.2 hours (above). So does a store that does not answer for eight runs. Files that arrive late for a day before the
+  newest wait with the pause. The pause comes back for as long as about a third of all new files fail: then hardly any of the kind is
+  merged until that stops. At a quarter merging goes on. The files stay readable.
 - **Very many files that no merge can take cost a merge a run until all are set aside**, about two for each file in
   all: 960 of them, at a run every ten minutes, took five days. With more than 5,000 of a kind it does not end until they
-  expire; new files are merged first all the same (that number was not run). A good file that was set aside among
+  expire; new files are merged first all the same (run by the reviewer with 5,500: one failing merge a run). A good file that was set aside among
   them waits for its turn, one a day: readable and correct, but not merged.
 - **The prices are of one engine on the machines of one day** (S28). An engine that gets slower, or a slower
   machine, costs more than they say; the batch's budget of 15 s against a limit of 30 s is the headroom, and
