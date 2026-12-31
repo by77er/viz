@@ -370,8 +370,7 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   push, protobuf and JSON) counts each key-value entry and array element, at any depth, against
   its item (`src/meter.ts`) before building it. At 65,536 the item is refused, the decoder builds
   nothing more of it and reads the rest only to check the wire, so a malformed body is still 400.
-  Items under the limit are checked exactly as before. `BUILT` counts what the decoders build, for
-  the tests.
+  `BUILT` counts what the decoders build, for the tests.
 - **No offsets per child.** A protobuf level is read twice (first what its children need and
   how many there are, then the children), so an empty scope, span or record costs its two bytes
   and nothing more. A resource is encoded once for all its scopes.
@@ -388,6 +387,11 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   level's metadata names up to one more than a record may have, a resource's labels up to
   `maxBatchBytes`. Between requests only label names of keys up to 128 characters are remembered, at
   most 4,096 of them. UTF-8 is checked on the bytes, without a string for each name and value.
+- **Metadata of a resource and a scope, once** (`Level` in `src/logs.ts`). What they give to every log
+  record is named, checked and measured once, and put in order and written once, when the first record
+  that is stored needs it. A record is refused or measured by what it brings itself; when it is stored,
+  the written entries are copied and its own put in their places. A scope without attributes uses
+  its resource's.
 - **JSON** is refused (413) above `maxJsonTokens` structural characters before `JSON.parse`, which
   builds every value at once; realistic OTLP and Loki JSON has one per 10 to 35 bytes (measured
   on the bodies below), hostile JSON one per 1.5.
@@ -1253,6 +1257,43 @@ test that failed for each:
 | the attributes of an event, a link and a scope are stored whole, over the limit of one value together | an event's, a link's, a scope's attributes built up to the limit of one value |
 | a unit loses its annotations in one pass | a unit's annotations searched from every opening brace |
 | a metadata value is measured in bytes | a string of three bytes a character measured by its characters |
+
+### Metadata of a resource and a scope, once (2026-12-31)
+
+`test/levels.test.ts` compares what is stored with a plain model of the mapping (three lists, the more
+specific wins, the limits looked at for the whole record) for 400 random resources in protobuf and
+JSON: 823 records stored and 1,651 refused; 44 of the stored replace a value of their resource or
+scope that would have refused them. It counts what is written into buffers, copied and put into maps, for
+records that are stored and for records that are refused for each reason.
+
+The same requests before and after (`node bench/differential.mjs origin/main --seeds 1,2`, measured
+here): every batch is the same, byte for byte, and no other record is stored or refused. Of a record that
+breaks two rules, another one can be named than before (`contracts/BATCH.md`, "Decode limits").
+
+Decoding and building batches, both versions by turns in one process, median of 41 (the realistic
+bodies of `bench/bodies.mjs`) or of 15, milliseconds (measured here, 2026-12-31, Node 22, on a machine
+shared with other work):
+
+| Body | Before | After |
+|---|---|---|
+| OTLP logs, protobuf, 8,200 records | 37.3 | 31.3 |
+| OTLP logs, JSON, 8,200 records | 56.8 | 51.3 |
+| Loki push, JSON, 8,200 entries | 16.1 | 15.9 |
+| 20,000 records with 2 entries of their own under a resource with 8 | 95.5 | 49.3 |
+| 20,000 records with 2 entries of their own under a resource with 20 | 157.5 | 59.8 |
+| 1,400 records with 1 entry of their own under a resource with 100 | 73.3 | 20.7 |
+
+Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 20 of 20 caught. The first run left three
+alive, all about a value that is replaced (counted beside the new one, or still refusing the record);
+the test for that was added then. The first test that failed for each:
+
+| Test | Mutants it catches |
+|---|---|
+| is what the three lists make together, for 400 random resources | a scope does not see its resource; a scope's value counted beside the one it replaces; a scope's value does not make up for the resource's; a value over the limit is not remembered; a record under a value over the limit is stored; a record's value does not make up for the one above; a record's value counted beside the one it replaces; a name given twice counted twice; values counted as characters; values that count as characters refused for what they could be; a replaced value is written too; a name in the wrong place; an entry's place off by the ones before it; a name that breaks the rule is kept; a scope's attributes in the order they came |
+| may have 128 entries and 64 KiB together, counted in bytes | one entry more than allowed; one byte less than allowed |
+| is written once for all records, and copied into each | written again for every record |
+| costs a scope only what it brings itself | a scope without attributes writes the resource's again |
+| a data message without points names nothing | a data message without points names its metric |
 
 ### Decode throughput
 
