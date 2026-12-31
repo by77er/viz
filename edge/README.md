@@ -16,7 +16,7 @@ Durable Object.
 | `src/prw.ts` | Remote Write 1.0 decoder |
 | `src/otlp.ts` | OTLP metrics decoders (protobuf, JSON), OpenTelemetry → Prometheus mapping, response bodies |
 | `src/route.ts` | Pool maps, routing, room reserved on every shard before a multi-batch request appends (D77), concurrent appends, epoch refetch |
-| `src/early.ts` | Refusing a body this isolate saw refused with 429 before it is decoded, while its shards would still refuse it (D77) |
+| `src/early.ts` | Refusing a body this isolate saw refused (a full buffer, or the tenant's rate) before it is decoded, while its shards would still refuse it (D77) |
 | `src/pb.ts`, `src/snappy.ts` | Protobuf wire reader and snappy block decompressor; no dependencies |
 | `src/limits.ts` | Limits and the accept window, with defaults |
 | `src/recorded.ts` | `RecordedSamples`: the entrypoint the ruler writes recording-rule samples to over a service binding (contracts/ingest.ts) |
@@ -25,6 +25,7 @@ Durable Object.
 | `src/logs.ts` | OTLP/HTTP logs (protobuf, JSON) and Loki push (protobuf, JSON) → validated log records → `VZB1` signal 3 batches; the OTLP-to-labels mapping |
 | `scripts/otel-corpus.mjs` | The cross-language corpus: random requests encoded with protobufjs, decoded by this code into batches, with the expected rows (`engine/storage/readback`) |
 | `bench/otel.mjs` | Decode CPU per request for traces, logs and Loki push |
+| `scripts/senders/statuses.mjs` | What released senders do with each status ("What senders do with each status"): Prometheus, the Collector, Alloy, Promtail, and the Python and Node SDKs in `sdk.py` and `sdk.cjs` beside it, run against a server that refuses on purpose |
 
 There are no runtime dependencies. `snappyjs` and `protobufjs` are dev dependencies, used
 only to cross-check the hand-written codecs.
@@ -54,7 +55,8 @@ gateway, but the flag goes on only as "Needed changes" 2 says).
 
 KV layout:
 
-- `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false }`
+- `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false, "expiresAt": 1830297600000 }`;
+  `expiresAt` (Unix ms) only for a secret that ends (D114)
 - `pool:<tenant>` → a `PoolMap` (`{ pool, slots, spread, epoch }`)
 
 ## What is implemented
@@ -65,8 +67,11 @@ Basic (any username). The SHA-256 of the secret is compared with the stored hash
 an early exit, and is computed even when the key id is unknown. The tenant is the one in
 the key record; nothing in the request can change it. A record whose tenant id does not
 match `TENANT_ID` authenticates nobody (review R-9): its rows could never be flushed or read. Records are cached in memory for
-60 s and unknown key ids for 10 s. 401 for a missing, malformed, unknown, wrong, disabled
-or unreadable key; 403 for a key without `write`. Nothing logs or echoes a credential.
+20 s and unknown key ids for 10 s, and KV is asked for a copy of its own that is at most 30 s old
+(`cacheTtl`): a key that was disabled, deleted or rotated is refused everywhere 50 s after KV has the
+change. A secret whose record names an end (`expiresAt`) is refused from that moment on, from the cache
+as from KV; one without the field ends when KV removes its record. 401 for a missing, malformed,
+unknown, wrong, disabled, ended or unreadable key; 403 for a key without `write`. Nothing logs or echoes a credential.
 
 **Remote Write 1.0.** Labels are hashed and copied straight from the decompressed body and
 sample values are copied as their 8 wire bytes, so NaN payloads (the staleness marker
@@ -124,7 +129,7 @@ are counted in `partial_success`, with the reasons in `error_message`.
   on a data point or on the resource, becomes `exported_job` / `exported_instance`, so it
   cannot change which shard a sender's rows go to.
 - **Whole-request retry.** Unchanged and re-verified: any refused or failed append gives
-  429 or 503 for the whole request; `partial_success` and Remote Write's 400 are only for
+  a retryable status for the whole request; `partial_success` and Remote Write's 400 are only for
   rows a retry would not fix: rejected by validation, or new series over the active-series
   limit.
 
@@ -141,16 +146,61 @@ shared pool.
 |---|---|---|
 | Everything appended | 204, `X-Prometheus-Remote-Write-Samples-Written` | 200, empty `ExportMetricsServiceResponse` in the request's encoding |
 | Some rows invalid, the rest appended | 400 with counts and reasons, plus the written-count header | 200 with `partial_success` |
-| Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 429, `Retry-After` in seconds, for the whole request | same |
-| Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After` (senders must retry 5xx); in the second case before the body is read or decoded | same |
+| Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 503 with the shard's `Retry-After`, for the whole request (429 until D116) | same |
+| The tenant is over its ingest rate for spans or logs (`backpressure`, scope `rate`) | does not happen: metrics have no such rate | 429 with `Retry-After`, for the whole request |
+| Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After`; in the second case before the body is read or decoded | same |
 | New series over the active-series limit | 400 naming the limit (below); the rest is written | 200 with `partial_success` |
 | A shard status this code does not know, a newer key record, pool map or limits record | 503 with `Retry-After`; never counted as stored, never authenticated on a guess | same |
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
 | Shard error, no pool, or a pool map naming a pool outside `POOL_NAME` (D38) or a pool ending in `/traces` or `/logs` (contracts/BATCH.md, "Streams per signal") | 503 with `Retry-After` | same |
 | Malformed body | 400 with a short reason | 400, body is a `Status` in the request's encoding |
+| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the reason is in the logs, not in the answer | same |
 | Too large | 413 | 413 |
 
 A 2xx is sent only after every append has returned `ok`.
+
+## What senders do with each status (D116, 2026-12-24)
+
+Whether data survives a refusal is the sender's doing, and senders differ. **Measured here** with the
+released programs at their default settings, each against a local server that gave the first request of
+a destination the status in the column and took every later one (`scripts/senders/statuses.mjs`;
+`Retry-After: 5` where the status allows one). "again" means that the same body came again, "dropped"
+that it never did in the 60 s of the run.
+
+| Sender | 400, 401, 404, 413 | 429 | 500 | 502, 503, 504 | connection cut | goes on for (its documentation) |
+|---|---|---|---|---|---|---|
+| Prometheus 3.17.0, `remote_write` | dropped | **dropped** | again | again | again | about 2 hours, until its write-ahead log lets go of the samples |
+| OpenTelemetry Collector 0.167.0, `otlp_http` | dropped | again | **dropped** | again | again | 5 minutes a batch (`max_elapsed_time`) |
+| Alloy 1.23.0, `prometheus.remote_write` | dropped | again | again | again | again | up to 8 hours, until its write-ahead log lets go (`max_keepalive_time`) |
+| Alloy 1.23.0, `otelcol.exporter.otlphttp` | dropped | again | **dropped** | again | again | 5 minutes a batch, as the Collector |
+| Alloy 1.23.0, `loki.write` | dropped | again | again | again | again | 10 retries, 0.5 s doubling to 5 minutes apart |
+| Promtail 3.6.24 | dropped | again | again | again | again | 10 retries, the same |
+| Python SDK 1.46.2 (OTLP over HTTP) | dropped | again | **dropped** | again | again | 10 s in all (measured too) |
+| Node SDK 0.303.0 (OTLP over HTTP) | dropped | again | **dropped** | again | again | 10 s in all (measured too) |
+
+- `Retry-After` was waited out by all but the two that speak Loki's push, which came again after 0.5 to
+  1 s whatever it said. An SDK told to wait longer than what is left of its 10 s drops the data at once:
+  answered 503 with `Retry-After: 5` for ever it sent a batch twice and gave up, with `Retry-After: 30`
+  once.
+- So **503 is the one refusal that every sender tries again**, and 429 and 500 each lose somebody's
+  data. An ingest path answers 429 only for the tenant's rate, and never 500.
+
+**What viz answers a sender, and what can be lost.** Every answer of the ingest paths that is not a
+success, from here and from the gateway in front (`deploy/gateway`):
+
+| Answer | When | Can data be lost? |
+|---|---|---|
+| 503, `Retry-After` 1 to 2 s | a full buffer, an overloaded shard, a stream being registered, a shard or the key-value store out of reach, an unforeseen error | only when it goes on for longer than the sender keeps trying (the table above): 10 s for an SDK that sends by itself, 5 minutes for a Collector, 2 hours for Prometheus |
+| 503, `Retry-After: 30` | a record written by a newer release, a pool map, a limits record or a setting of the deployment that cannot be used, the gateway's host aliases unusable | the same; an SDK drops at once |
+| 502, `Retry-After: 1` | from the gateway: the ingest Worker threw or did not answer | the same |
+| 429, `Retry-After` up to 15 minutes | the tenant is over its ingest rate for spans or logs (D85); nothing of the request was stored | yes, by design, for what the sender cannot hold: a Collector drops a batch whose wait is longer than what is left of its 5 minutes. Prometheus never sees it: metrics have no such rate |
+| 400 (Remote Write, Loki push); 200 with `partial_success` (OTLP) | some items refused, the others stored | the refused items: no sender sends them again, and the answer says how many and why. Python's SDK does not look at `partial_success`; Node's logs it, once the application has switched the SDK's own logging on |
+| 400, 404, 413, 415 for the whole request | a body that cannot be read or is too large, a path or a signal that this deployment does not serve | the request: no sender sends it again, or sends it in smaller parts |
+| 401, 403 | no key, or one that may not write | the request, until the key is right |
+
+Not measured: how each sender behaves after more than 60 s, which is from its documentation (read
+2026-12-24); senders other than these; any of this on Cloudflare, where an answer can also come from
+the platform in front of the Worker.
 
 ## Traces and logs (stage 1, behind `INGEST_SIGNALS`)
 
@@ -274,7 +324,7 @@ not "no limit". The share is the limit divided evenly over the tenant's slots, r
 
 When a shard answers `series_limit` it has stored nothing of that batch and names the new
 series that do not fit. `edge` marks those series, rebuilds its batches without them and
-appends again (at most three rounds, then the request is answered 429 for a retry). So a
+appends again (at most three rounds, then the request is answered 503 for a retry). So a
 tenant at its limit keeps writing the series it has; only new series are dropped. Batches
 that come out byte-identical are recognised by their fingerprint; the rest are stored
 again and de-duplicated on read, as with any retry. The sender is told:
@@ -378,6 +428,11 @@ Not measured: anything on Cloudflare (the isolate's memory as Workers reports it
 requests); ArrayBuffers in workerd (no API; the harness prints Node's).
 
 ## A 429 stores nothing; a known refusal is not decoded again (D77, 2026-11-28)
+
+(Since D116, 2026-12-24, a full buffer is answered 503 `ingest buffer is full; nothing was stored;
+retry the whole request`. Where this section and its measurements below say 429 for a full buffer,
+read that; 429 is left for the tenant's rate. The rule is the same: an answer that says nothing was
+stored is true, and a refusal after a stored part does not say so.)
 
 Two defects S10 measured on Cloudflare (`spikes/s10-signals-trial/README.md`, "Ingest"): a request
 refused at the end could be partly stored (one of a tenant's two span shards appended, the other
@@ -568,7 +623,7 @@ Conflict risk with the unmerged branches: none in `edge/`.
 - Rate limiting at the edge. Quotas are the shard's job; the edge relays its backpressure
   and, while every shard of a tenant is inside an overload `Retry-After`, refuses that
   tenant's requests before decoding (an isolate-local hint, not a limit).
-- Key revocation faster than the 60 s cache, and any tooling to create keys.
+- Key revocation faster than the two caches (50 s together), and any tooling to create keys.
 - Metrics about the edge itself (rejections by reason, bytes per tenant).
 - Decoding without building: an item's attributes are still JavaScript objects while it is
   decoded (at most 65,536 values, 6.0 MiB at worst measured), not written from the wire to
@@ -632,7 +687,7 @@ What the tests establish:
   only their own rows. Five tenant-looking headers, a query string and labels naming
   another tenant do not move a write.
 - **Backpressure and idempotency.** With `tenantMaxBytes: 16` on one of two slots the
-  request gets 429 and `Retry-After: 1` while the healthy slot commits its batch. After
+  request gets 503 (429 until D116) and `Retry-After: 1`, and neither slot keeps a batch (until D77 the healthy one did). After
   the cap is lifted, the identical request gets 204 and each slot holds exactly one batch;
   a further duplicate changes nothing (`nextSeq` stays 2).
 - **Acknowledgement order.** With a stand-in shard namespace whose appends resolve on
@@ -799,13 +854,52 @@ decoding.
 | E1 no reserve phase | OTLP traces: one shard full…; one shard, several batches… |
 | E2 a refusal at reserve still appends | the same tests |
 | E3 other grants not released | the shard that granted room gets it back… |
-| E4 429 after a stored part | a grant lost between the two calls…: 503, never 429; a shard without `reserve`… |
+| E4 a refusal after a stored part says that nothing was stored (it was "429 after a stored part" until D116) | a grant lost between the two calls…: 503, never 429; a shard without `reserve`… |
 | E5 grants not passed to the appends | inside the Retry-After…; after it, with room… (no grant left) |
 | E6 early refusal outlives the Retry-After | the same test |
 | E7 the probe holds room | the same test |
 | E8 every body of a suspect tenant refused early | another body of a refused tenant, and any body of another tenant… |
 | E9 no refusal before decoding | the same traces body sent while the buffer is full…; inside the Retry-After… |
 | E10 the probe ignored (refused until forgotten) | inside the Retry-After…; after it, with room… |
+
+### A refusal keeps the data (D116, 2026-12-24)
+
+`test/failures.test.ts` (new) sends one good request to every path in every encoding while the key-value store throws, and while
+`INGEST_LIMITS` is no JSON: 503 with `Retry-After`, in the form the path's senders read, with nothing of the error in it; a mistake of the
+sender is still a 4xx. The tests of a full buffer (`flow`, `atomic`, `admission`) expect 503 now. `npx vitest run --maxWorkers=2` with a
+fresh `--fsModuleCachePath`, 2026-12-31: 179 of 179; `tsc` clean. The mutants below: 6 of 6 killed, after the three files were green in the same copy.
+
+| Mutant (`scripts/mutants.mjs "status (D116)" -- test/failures.test.ts test/flow.test.ts test/atomic.test.ts`, on a copy) | Killed by, among others |
+|---|---|
+| a full buffer answered 429, which Prometheus drops | 503 with Retry-After for the whole request when one slot is full, nothing of it stored (D77, D116); a full retry stores nothing twice |
+| an unforeseen error answered 500, which OpenTelemetry senders drop | the key-value store does not answer: 503, and nothing of the error is echoed |
+| an unforeseen error without `Retry-After` | the same |
+| an unforeseen error is echoed to the sender | the same |
+| an unforeseen error on `/v1/metrics` answered in plain text, not as a `Status` | the same |
+| `INGEST_LIMITS` that is not JSON answered 500 | INGEST_LIMITS that is not JSON (a mistake in the deployment): 503 |
+
+What the senders themselves do was measured with `scripts/senders/statuses.mjs` ("What senders do with each status"). Not tested: a real
+sender against a viz whose buffer is full, and any of this on Cloudflare.
+
+### When a secret ends, and how long a changed key is taken as it was (D114, 2026-12-24)
+
+Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: 175 of 175 in 16
+files. (Beside other jobs a test of `admission.test.ts`, which sends bodies of several MiB, once ran past vitest's 5 s.) The three new tests fail on the source before. New, in `test/auth.test.ts`, with the clock given:
+
+- a secret whose record names an end works a millisecond before it and is refused at it, with one read of KV in
+  all: from the record the isolate still has cached;
+- a record without the field, as a release before D114 writes it, has no end of its own; an end that is not a
+  whole number of milliseconds authenticates nobody;
+- a key that is disabled is taken as it was for 20 s in an isolate and refused after them, and KV is asked for a
+  copy at most 30 s old. That KV keeps to that is Cloudflare's documentation, not measured.
+
+| Mutant (`scripts/mutants.mjs`, on a copy, against `test/auth.test.ts`) | Killed by |
+|---|---|
+| a secret's end is ignored | is refused from the moment its record names… |
+| a secret works at the moment it ends | the same test |
+| an end that cannot be read counts as none | without the field… an end that cannot be read authenticates nobody |
+| a changed key is taken as it was for a minute by the isolate | is taken as it was for 20 s in an isolate… |
+| a changed key is taken as it was for a minute by KV's cache | the same test |
 
 ### The review of D77 (2026-11-28)
 
@@ -827,7 +921,7 @@ killed**, and the fixes' own three killed:
 | R2 the probe ignores a changed pool or epoch | R2: a remembered body is decoded again when the tenant's map moved… |
 | R3 the body key without path, content type and encoding | R3: the same bytes under another content encoding are not the remembered body |
 | R4 a duplicate counts as stored | R4: a duplicate is not counted as stored… (429) |
-| R5 series rounds exhausted: 429 even after a stored part | R5: the series rounds give up after a part was stored: 503, never 429 |
+| R5 series rounds exhausted: 429 even after a stored part (since D116: 503 that says nothing was stored) | R5: the series rounds give up after a part was stored: 503, never 429 |
 | R6 an accepted body is not forgotten | R6: an accepted body is forgotten…; m-5 "…an accepted body is forgotten" |
 | R7 every body hashed, no suspect gate | Remote Write: a refused body sent again…; `flow` OTLP gets 429… |
 | R8 the probe's `overload` answer ignored | R8: a probe answered `overload` is a 503 at once, not a decode |
@@ -1182,8 +1276,9 @@ typed, and every request's resource is hashed over its canonical JSON.
 - **Decode limits name the values limit first.** An item over 65,536 values is refused for it
   even when it also breaks an attribute rule; a repeated key (which OTLP forbids) and entries
   that a mapping drops (empty values) count like any other.
-- **Caches are per isolate.** A disabled key keeps working for up to 60 s in each isolate
-  that has it cached, and KV's own propagation delay comes on top.
+- **Caches are per isolate.** A disabled key keeps working for up to 20 s in each isolate that has it
+  cached, after up to 30 s in KV's own cache in that location. The sum is the bound the documentation
+  gives (60 s, `docs/pages/60-keys-and-scopes.md`); it is not measured on Cloudflare.
 - **OTLP labels.** Resource attributes are copied onto every series rather than into
   `target_info`, which the compatibility spec prefers; high-cardinality resources make
   wide series. The `;` join of colliding attribute names follows arrival order, not the
@@ -1227,7 +1322,7 @@ The original list:
    point attribute named `job` or `instance` changes the route of that point.
 5. **`DESIGN.md` §4.2 step 3** suggests OTLP `partial_success` when one shard of several
    fails. `partial_success` tells the client not to retry, which would lose the rows. The
-   edge answers 429 or 503 for the whole request instead.
+   edge answers 503 for the whole request instead (429 when it is the tenant's rate).
 6. **Fingerprint scope.** The fingerprint covers the batch bytes, so it depends on how the
    edge splits a request (map, limits, accept window). See the first two risks above; a
    fingerprint handed over on map changes, as §4.1 describes, is needed for the second.

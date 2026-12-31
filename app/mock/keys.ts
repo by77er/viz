@@ -302,7 +302,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
       overlap = v
     }
     if (overlap > 0 && overlap < 60) {
-      throw new Refusal(invalid('"overlapSeconds" must be 0 or at least 60.', 'The overlap is a KV expiration, which cannot be shorter than 60 seconds. Use 0 to end the old secret now.', { field: 'overlapSeconds' }))
+      throw new Refusal(invalid('"overlapSeconds" must be 0 or at least 60.', 'Send at least 60: every service needs about that long to hear of the new secret. Send 0 to end the old one now.', { field: 'overlapSeconds' }))
     }
     const k = load(id)
     guardGrant(k, 'rotated')

@@ -70,11 +70,11 @@ describe('the wording of the scopes that a person approved', () => {
   it('a grant from before the version was written was approved under the first wording, and goes on', async () => {
     const { tenant, key } = await person('words')
     const c = await connect(key, { scope: 'read' })
-    // The storage as the release before left it: version 3, without the column.
+    // The storage as the release before left it: version 5, without the column.
     await runInDurableObject(stubOf(tenant), (_i, s) => {
       const now = dumpOf(s)
       const schema = now.schema.map((x) => (x.name === 'oauth_grants' ? { ...x, sql: x.sql.replace(', words_version INTEGER NOT NULL DEFAULT 1', '') } : x))
-      replaceWith(s, { ...now, schema }, (table, { words_version, ...row }) => (table === 'viz_schema' ? { ...row, version: 3 } : row))
+      replaceWith(s, { ...now, schema }, (table, { words_version, ...row }) => (table === 'viz_schema' ? { ...row, version: 5 } : row))
       expect(dumpOf(s).rows.oauth_grants![0]).not.toHaveProperty('words_version')
     })
     await evictDurableObject(stubOf(tenant))

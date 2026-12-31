@@ -253,7 +253,7 @@ export interface TempoSearchResponse {
   /** What the engine inspected (empty fields left out). */
   metrics: { inspectedTraces?: number; inspectedSpans?: string }
 }
-/** Body of Tempo's `GET /api/metrics/query_range` and `/api/metrics/query` (instant: one sample per series). */
+/** Body of Tempo's `GET /api/metrics/query_range`. */
 export interface TempoMetricsResponse {
   series: {
     /** Typed labels (`__name__` without `by`, `p` for quantiles, `__bucket` for histograms). */
@@ -261,6 +261,16 @@ export interface TempoMetricsResponse {
     /** NaN samples are left out. */
     samples: { timestampMs: string; value: number }[]
   }[]
+  metrics: { inspectedTraces?: number; inspectedSpans?: string }
+}
+/**
+ * Body of Tempo's `GET /api/metrics/query` (instant): one number per series, beside its labels and
+ * without a time, as Tempo 3.1.2 answers and Grafana reads it (observed, 2026-12-24). A series
+ * whose number is NaN is left out. Tempo leaves out a `value` of 0 (protobuf's default); viz writes
+ * it, which every reader of that form takes as the same.
+ */
+export interface TempoInstantMetricsResponse {
+  series: { labels: OtlpKeyValue[]; value: number }[]
   metrics: { inspectedTraces?: number; inspectedSpans?: string }
 }
 
@@ -497,6 +507,7 @@ export interface SignalEngine {
   tqSpansEnd(handle: number, tailBatches: Uint8Array[]): { json: string; spans: number; traces: number }
   tqSpansFree(handle: number): void
   tqSearch(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
+  /** `json` is `TempoMetricsResponse`, or with `instant` `TempoInstantMetricsResponse`. */
   tqMetrics(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   /**
    * `json` is `OtlpTrace` (v1) or `{ trace: OtlpTrace }` (v2); null when no span of the trace was

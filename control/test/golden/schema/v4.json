@@ -3,6 +3,11 @@
  "schema": [
   {
    "type": "index",
+   "name": "dashboards_purge",
+   "sql": "CREATE INDEX dashboards_purge ON dashboards (tenant, purge_at) WHERE purge_at IS NOT NULL"
+  },
+  {
+   "type": "index",
    "name": "keys_name",
    "sql": "CREATE UNIQUE INDEX keys_name ON keys (tenant, name)"
   },
@@ -20,6 +25,16 @@
    "type": "index",
    "name": "oauth_tokens_grant",
    "sql": "CREATE INDEX oauth_tokens_grant ON oauth_tokens (tenant, grant_id, kind)"
+  },
+  {
+   "type": "index",
+   "name": "outbox_due",
+   "sql": "CREATE INDEX outbox_due ON outbox (tenant, retry_at)"
+  },
+  {
+   "type": "index",
+   "name": "outbox_name",
+   "sql": "CREATE INDEX outbox_name ON outbox (tenant, kv_key)"
   },
   {
    "type": "index",
@@ -64,7 +79,7 @@
   {
    "type": "table",
    "name": "oauth_grants",
-   "sql": "CREATE TABLE oauth_grants ( tenant TEXT NOT NULL, id TEXT NOT NULL, client TEXT NOT NULL, scopes TEXT NOT NULL, resource TEXT NOT NULL, key TEXT, created_at INTEGER NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER, revoked_by TEXT, revoke_reason TEXT, words_version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tenant, id))"
+   "sql": "CREATE TABLE oauth_grants ( tenant TEXT NOT NULL, id TEXT NOT NULL, client TEXT NOT NULL, scopes TEXT NOT NULL, resource TEXT NOT NULL, key TEXT, created_at INTEGER NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER, revoked_by TEXT, revoke_reason TEXT, PRIMARY KEY (tenant, id))"
   },
   {
    "type": "table",
@@ -74,7 +89,7 @@
   {
    "type": "table",
    "name": "outbox",
-   "sql": "CREATE TABLE outbox ( seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, kv_key TEXT NOT NULL, value TEXT, expiration INTEGER, created_at INTEGER NOT NULL)"
+   "sql": "CREATE TABLE outbox ( seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, kv_key TEXT NOT NULL, value TEXT, expiration INTEGER, created_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0)"
   },
   {
    "type": "table",

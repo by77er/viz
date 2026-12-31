@@ -57,8 +57,8 @@ cursors-{snapshot}-{tag}.json      {tenant: {ledgerIncarnation, version}} for ev
 
 **Driving it: nobody has to (design/DECISIONS.md D34).** Every maintenance run (the
 `viz-maint` consumer in `stack/`, which every flush that changed something already causes, and
-which itself makes the ledger's compactions and expiries) ends with `nudge(PUBLISHER, cell,
-[tenant])`. `nudge` waits at most 2 s and never throws; it returns false if the nudge may not
+which itself makes the ledger's compactions and expiries) calls `nudge(PUBLISHER, cell,
+[tenant])` when it has expired and deleted, and again if it then merged anything (D113). `nudge` waits at most 2 s and never throws; it returns false if the nudge may not
 have been recorded, and the run then marks the tenant due in an hour so the cron runs it
 again. (Wired in `stack/src/maintain.ts` since 2026-11-19; `stack/README.md`, "The publisher
 wired in".) `notify`
@@ -986,8 +986,8 @@ reader treat a null and an empty `events` or `links` alike.
 `tools/mutants.mjs` copies the component (with `contracts/` and the ledger sources it imports,
 `node_modules` linked) to `$MUTANT_DIR` outside the shared tree, applies one mutant at a time
 to the copy, runs the suites it names with at most 2 workers, and restores the copy's file.
-The shared tree is only read (AGENTS.md). `DRY=1` only checks that every mutant's text occurs
-exactly once in the source.
+The shared tree is only read (AGENTS.md). `--check` only checks that every mutant's text occurs
+exactly once in the source (until 2026-12-24 that was `DRY=1`, which the older entries below name).
 
 **Run on 2026-11-26 after the adversarial review (`design/reviews/publisher-steps.md`): 38 mutants, 38
 killed, 0 survived** (`node tools/mutants.mjs` on a fresh copy under the session's scratch directory).

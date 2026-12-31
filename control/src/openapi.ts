@@ -41,7 +41,7 @@ const schemas: Record<string, Schema> = {
       kind: { enum: ['user', 'agent', 'key'] },
       name: nullable(str()),
       scopes: arr(ref('Scope')),
-      mayApply: { type: 'boolean', description: 'Whether this caller\'s direct dashboard writes (create, patch, revert, delete, restore, owner, and applying a proposal that creates a dashboard) take effect, rather than being refused or turned into a proposal. False without dashboards:apply (or admin), and for an agent while the tenant\'s agentsMayApply is false.' },
+      mayApply: { type: 'boolean', description: 'Whether this caller\'s direct dashboard writes (create, patch, revert, delete, restore, owner, and applying a proposal) take effect, rather than being refused or turned into a proposal. False without dashboards:apply (or admin), and for an agent while the tenant\'s agentsMayApply is false.' },
     },
     ['tenant', 'subject', 'kind', 'scopes', 'mayApply'],
   ),
@@ -69,7 +69,7 @@ const schemas: Record<string, Schema> = {
     ['id', 'name', 'kind', 'scopes', 'prefix', 'createdAt', 'createdBy', 'disabled', 'lastUsedAt', 'samples24h'],
   ),
   KeyWithSecret: obj({ key: ref('Key'), secret: nullable(str('The full key, viz_<keyId>_<secret>. Shown in this response only; null in a dry run.')), shownOnce: { type: 'boolean' }, kv: ref('KvState') }, ['key', 'secret']),
-  KvState: { enum: ['published', 'pending', 'refused'], description: 'Whether the change has been written to KV for the data path. "pending": KV failed or did not answer, and the write is retried within 30 s, whatever the error. "refused": a write this call queued breaks one of KV\'s limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s; the first two are documented by Cloudflare, the third is measured in local workerd and not documented), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key\'s record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. A revocation generation set aside is replaced by the next one published. Each such write is in the audit log as "kv.refused" (D88). A retention change also asks for the tenant\'s maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it.' },
+  KvState: { enum: ['published', 'pending', 'refused'], description: 'Whether the change has been written to KV, where the services that take data and answer queries read it. "published": it has, or a newer change to the same key or setting has. "pending": KV has not taken it within 3 s; the change is made, and the write is tried again by itself, after a second and then with growing pauses of at most a minute. "refused": a write this call queued breaks one of KV\'s limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s) and was set aside; for a key\'s record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. Each such write is in the audit log as "kv.refused". A retention change also asks for the tenant\'s maintenance run; that request is sent apart from KV and tried again on its own, and this field does not reflect it.' },
   Dashboard: obj(
     {
       id: str(),
@@ -294,7 +294,7 @@ const operations: Record<string, OpDoc> = {
     ok: [200, 'Applied (or unchanged). 202 with a ProposalResult when it became a proposal.', { anyOf: [ref('WriteResult'), ref('ProposalResult')] }],
     errors: [404, 409, 413, 422, 428],
   },
-  'DELETE /dashboards/{dashboard}': { summary: 'Delete a dashboard (restorable for 30 days)', scopes: D_APPLY, ifMatch: true, query: { dryRun: 'true to only report.' }, body: obj({ baseRevision: str(), dryRun }), ok: [200, 'Deleted', obj({ deleted: str(), restorableUntil: time() })], errors: [403, 404, 409] },
+  'DELETE /dashboards/{dashboard}': { summary: 'Delete a dashboard (restorable for 30 days, or less in a tenant that deletes more than 2,000 or 64 MiB of dashboards)', scopes: D_APPLY, ifMatch: true, query: { dryRun: 'true to only report.' }, body: obj({ baseRevision: str(), dryRun }), ok: [200, 'Deleted', obj({ deleted: str(), restorableUntil: time() })], errors: [403, 404, 409] },
   'POST /dashboards/{dashboard}/restore': { summary: 'Restore a deleted dashboard', scopes: D_APPLY, body: obj({ dryRun }), ok: [200, 'Restored', obj({ dashboard: ref('Dashboard') })], errors: [403, 404, 409] },
   'PUT /dashboards/{dashboard}/owner': { summary: 'Set a dashboard\'s owner', scopes: D_APPLY, body: obj({ owner: nullable(str()), dryRun }, ['owner']), ok: [200, 'Set', obj({ outcome: str(), dashboard: ref('Dashboard') })], errors: [403, 404, 422] },
   'GET /dashboards/{dashboard}/revisions': { summary: 'List a dashboard\'s revisions', scopes: D_READ, query: PAGING, ok: [200, 'Revisions, newest first', page(ref('Revision'), { current: { type: 'integer' } })], errors: [404] },
@@ -344,7 +344,7 @@ const operations: Record<string, OpDoc> = {
   },
   'POST /proposals/{proposal}/apply': {
     summary: 'Apply a proposal, whole or in part',
-    description: 'Creates a normal revision attributed to the caller, with the proposer recorded. "changes" selects a subset by name. Refused with 409 needs-rebase when the dashboard moved and the changes no longer fit, and with 403 self-apply for an agent applying its own proposal unless agentsMayApply is true. A proposal of kind create is applied whole (no "changes", no base revision) and makes revision 1 of the new dashboard; it needs the right to create dashboards directly, so an agent is refused with 403 agents-may-not-apply unless agentsMayApply is true, and 409 dashboard-exists when the id was taken meanwhile. Applying twice is 409 proposal-closed, with appliedNumber.',
+    description: 'Creates a normal revision attributed to the caller, with the proposer recorded. "changes" selects a subset by name. Refused with 409 needs-rebase when the dashboard moved and the changes no longer fit, and with 403 for an agent unless agentsMayApply is true: self-apply for a proposal it wrote or edited, agents-may-not-apply for any other. A proposal of kind create is applied whole (no "changes", no base revision) and makes revision 1 of the new dashboard; 409 dashboard-exists when the id was taken meanwhile. An agent is refused with 403 agents-may-not-apply for its own too. Applying twice is 409 proposal-closed, with appliedNumber.',
     scopes: D_APPLY,
     ifMatch: true,
     body: obj({ changes: arr(str()), message: str(), baseRevision: str('The revision the reviewer looked at; refused if it is no longer current.'), dryRun }),

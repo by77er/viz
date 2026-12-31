@@ -109,13 +109,61 @@ CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens (tenant, grant_id,
 `
 
 /**
- * Version 4: each OAuth grant records the wording of the scopes a person approved it under (contracts/oauth.ts
+ * Version 4: what the queue to KV needs to try each name on its own (src/outbox.ts, D114 d), and what
+ * the alarm needs to find its next deadline without reading a table.
+ *
+ *   outbox.tries      how often in a row KV has refused this name
+ *   outbox.retry_at   when the next try is due (Unix ms)
+ *   outbox_name       the waiting record of one name
+ *   outbox_due        the queue's next deadline
+ *   dashboards_purge  the next deleted dashboard to go for good
+ *
+ * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release writes the queue in order of
+ * `seq` and reads neither column; the rows it queues have `retry_at` 0, which this code takes as due,
+ * and it may queue several rows of one name, of which this code writes the newest and removes the rest.
+ */
+const V4 = `
+ALTER TABLE outbox ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS outbox_name ON outbox (tenant, kv_key);
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox (tenant, retry_at);
+CREATE INDEX IF NOT EXISTS dashboards_purge ON dashboards (tenant, purge_at) WHERE purge_at IS NOT NULL;
+`
+
+/**
+ * Version 5: what keeps a tenant's dashboards and proposals within their caps without reading them all
+ * (src/kept.ts, D114 e).
+ *
+ *   dashboards.bytes    the size of its revisions, kept by the two triggers
+ *   revisions_stood     when each revision became the current one, and its size, without its spec
+ *   proposals_of        the proposals of a dashboard, the open ones by themselves
+ *   proposals.proposer  the subject of `by`
+ *   proposals_open_by   the open proposals of each proposer, and their size
+ *   proposals_closed    the closed ones in the order they were closed, and their size
+ *
+ * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release names the columns it reads and
+ * writes, and the triggers and the generated column hold whichever release writes.
+ */
+const V5 = `
+CREATE INDEX IF NOT EXISTS revisions_stood ON revisions (tenant, dashboard, number, at, bytes);
+ALTER TABLE dashboards ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+UPDATE dashboards SET bytes = COALESCE((SELECT SUM(r.bytes) FROM revisions r WHERE r.tenant = dashboards.tenant AND r.dashboard = dashboards.id), 0);
+CREATE TRIGGER IF NOT EXISTS revisions_added AFTER INSERT ON revisions BEGIN UPDATE dashboards SET bytes = bytes + NEW.bytes WHERE tenant = NEW.tenant AND id = NEW.dashboard; END;
+CREATE TRIGGER IF NOT EXISTS revisions_removed AFTER DELETE ON revisions BEGIN UPDATE dashboards SET bytes = bytes - OLD.bytes WHERE tenant = OLD.tenant AND id = OLD.dashboard; END;
+CREATE INDEX IF NOT EXISTS proposals_of ON proposals (tenant, dashboard, status);
+ALTER TABLE proposals ADD COLUMN proposer TEXT GENERATED ALWAYS AS (json_extract(by, '$.subject')) VIRTUAL;
+CREATE INDEX IF NOT EXISTS proposals_open_by ON proposals (tenant, proposer, bytes) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS proposals_closed ON proposals (tenant, resolved_at, id, bytes) WHERE status <> 'open';
+`
+
+/**
+ * Version 6: each OAuth grant records the wording of the scopes a person approved it under (contracts/oauth.ts
  * `OAUTH_WORDS_VERSION`, decision D107). Every grant from before was approved under wording 1.
  *
  * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release never reads the column, and the
  * grants it makes get the default, which is the wording it shows.
  */
-const V4 = 'ALTER TABLE oauth_grants ADD COLUMN words_version INTEGER NOT NULL DEFAULT 1'
+const V6 = 'ALTER TABLE oauth_grants ADD COLUMN words_version INTEGER NOT NULL DEFAULT 1'
 
 export const TENANT_SCHEMA: SchemaSpec = {
   component: 'control.Tenant',
@@ -130,12 +178,14 @@ export const TENANT_SCHEMA: SchemaSpec = {
       },
     },
     { version: 3, name: 'oauth: clients, grants, codes and tokens for agents', readableFrom: 1, up: (sql) => void sql.exec(V3) },
+    { version: 4, name: 'outbox: a next try for every name; an index for every deadline', readableFrom: 1, up: (sql) => void sql.exec(V4) },
+    { version: 5, name: 'dashboards and proposals: their sizes, kept as they change', readableFrom: 1, up: (sql) => void sql.exec(V5) },
     {
-      version: 4,
+      version: 6,
       name: 'oauth_grants.words_version: the wording a grant was approved under',
       readableFrom: 1,
       up: (sql) => {
-        if (!columnsOf(sql, 'oauth_grants').has('words_version')) sql.exec(V4)
+        if (!columnsOf(sql, 'oauth_grants').has('words_version')) sql.exec(V6)
       },
     },
   ],
@@ -149,10 +199,8 @@ export const TENANT_SCHEMA: SchemaSpec = {
  * version yet; until they do, these records may only gain optional fields.
  */
 export const FORMATS = {
-  /** `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }` (edge's `KeyRecord`). */
+  /** `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled, expiresAt? }` (edge's `KeyRecord`). */
   'kv.key': 1,
-  /** `revocation:<tenant>` → `{ generation, revokedBefore }`. */
-  'kv.revocation': 1,
   /** `retention:<tenant>`, `limits:<tenant>`: the setting's value as stored. */
   'kv.settings': 1,
   /** `pool:<tenant>` → `{ pool, slots, spread, epoch }` (shard's `PoolMap`). */

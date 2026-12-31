@@ -3,11 +3,14 @@
 //   node scripts/mutants.mjs [part] [substring of a mutant name]      (from stack/)
 //   MUTANT_FILES=compact/,janitor/ node scripts/mutants.mjs all          only mutants in those files
 //   node scripts/mutants.mjs --check [part] [substring]                 check mode: list every mutant
-//     whose pattern does not occur in its file (NOT APPLIED) or occurs more than once (only the
+//     whose pattern does not occur in its file (STALE) or occurs more than once (AMBIGUOUS: only the
 //     first is mutated); applies nothing, runs no test, writes nothing, so it may run in the
-//     checkout. Exits 1 if any pattern does not apply.
-// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway. Paths are
+//     checkout. Exits 1 if any pattern does not apply (deploy/ci/mutants-check.cjs).
+// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway, failures. Paths are
 // relative to the root of the tree the script sits in.
+//
+// The commands the chosen mutants name must first pass without one: any failure below counts as a
+// kill, so a copy whose tests cannot start would kill every mutant. When one fails, it exits with 2.
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
 // place in the shared checkout (a mutant left in place was once captured for main). The script
@@ -25,7 +28,8 @@ if (!CHECK && existsSync(`${ROOT}.git`)) {
   process.exit(2)
 }
 // At most two test workers (AGENTS.md, shared machine).
-const W = '--maxWorkers=2'
+// And no module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
+const W = '--maxWorkers=2 --no-fsModuleCache'
 const T = {
   shardTrigger: ['shard', `npx vitest run ${W} test/trigger.test.ts`],
   shardSeries: ['shard', `npx vitest run ${W} test/series.test.ts`],
@@ -49,6 +53,13 @@ const T = {
   janitorPub: ['janitor', `npx vitest run ${W} test/publication.test.ts`],
   stackPub: ['stack', `npx vitest run ${W} test/publisher.test.ts`],
   gatewayE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W}`],
+  compactFailed: ['compact', `npx vitest run ${W} test/failed.test.ts`],
+  compactPrice: ['compact', `npx vitest run ${W} test/price.test.ts test/footer.test.ts test/budget.test.ts`],
+  failed: ['stack', `npx vitest run ${W} test/failed.test.ts`],
+  order: ['stack', `npx vitest run ${W} test/order.test.ts`],
+  redelivered: ['stack', `npx vitest run ${W} test/redelivered.test.ts`],
+  budget: ['stack', `npx vitest run ${W} test/budget.test.ts`],
+  golden: ['stack', `npx vitest run ${W} test/golden.test.ts`],
 }
 
 const mutants = [
@@ -90,12 +101,11 @@ const mutants = [
   ['trigger', 'the marker written after a flush does not say the sweep is needed', 'stack/src/maintain.ts', T.triggers,
     "orphansAt: existing?.orphansAt ?? Date.now(), sweep: true })", "orphansAt: existing?.orphansAt ?? Date.now(), sweep: existing?.sweep ?? false })"],
   ['trigger', 'a merge that crashed does not mark the orphan sweep as needed', 'stack/src/maintain.ts', T.triggers,
-    "    if (!marker.sweep) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)\n", ''],
+    "  if (marker?.sweep === false) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)\n", ''],
 
   // ── Signals: compaction of spans, trace_index and logs (D30 for the new tables) ──
   ['signals', 'an output deleted by its own step when replace conflicts', 'compact/src/compact.ts', T.compactSignals,
-    "  if (r.status === 'conflict') return { status: 'conflict', job: summary, missing: r.missing, blocking: r.blocking ?? [] }\n  throw new Error(`compact: the ledger answered replace with ${JSON.stringify((r as { status?: unknown }).status)}; nothing was swapped, retry`)\n}\n\nexport interface CompactRun",
-    "  if (r.status === 'conflict') {\n    await env.BUCKET.delete(output.key)\n    return { status: 'conflict', job: summary, missing: r.missing, blocking: r.blocking ?? [] }\n  }\n  throw new Error(`compact: the ledger answered replace with ${JSON.stringify((r as { status?: unknown }).status)}; nothing was swapped, retry`)\n}\n\nexport interface CompactRun"],
+    "  // Conflict: nothing swapped, the output LEFT for the orphan sweep (D30), as for metrics.\n", "  if (r.status === 'conflict') await env.BUCKET.delete(output.key)\n"],
   ['signals', 'an output deleted by its own step when it gives up after its PUT', 'compact/src/compact.ts', T.compactSignals,
     "  await opts.hooks?.afterPut?.([output])\n", "  try {\n    await opts.hooks?.afterPut?.([output])\n  } catch (e) {\n    await env.BUCKET.delete(output.key)\n    throw e\n  }\n"],
   ['signals', 'a span merged across hours: a closed day\'s spans merged as one partition', 'compact/src/compact.ts', T.compactSignals,
@@ -116,11 +126,9 @@ const mutants = [
   ['compaction', 'series inputs left live after the merge', 'compact/src/compact.ts', T.compact,
     "  const r = await ledger.replace({ remove: summary.inputs, add: outputs })", "  const r = await ledger.replace({ remove: inSamples.map((f) => f.key), add: outputs })"],
   ['compaction', 'the series file is not merged: the first input is reused', 'compact/src/compact.ts', T.property,
-    "    const out = engine.mergeFiles(table, await fetchAll(env.BUCKET, files.map((f) => f.key)))",
-    "    const all = await fetchAll(env.BUCKET, files.map((f) => f.key))\n    const out = engine.mergeFiles(table, table === 'metric_series' ? all.slice(0, 1) : all)"],
+    "    const out = engine.mergeFiles(table, inputs)", "    const out = engine.mergeFiles(table, table === 'metric_series' ? inputs.slice(0, 1) : inputs)"],
   ['compaction', 'only the first two sample inputs are merged (rows lost)', 'compact/src/compact.ts', T.property,
-    "    const out = engine.mergeFiles(table, await fetchAll(env.BUCKET, files.map((f) => f.key)))",
-    "    const all = await fetchAll(env.BUCKET, files.map((f) => f.key))\n    const out = engine.mergeFiles(table, table === 'metric_samples' ? all.slice(0, 2) : all)"],
+    "    const out = engine.mergeFiles(table, inputs)", "    const out = engine.mergeFiles(table, table === 'metric_samples' ? inputs.slice(0, 2) : inputs)"],
   ['compaction', 'a conflicted step deletes its outputs (spec F14; replaces "outputs of a conflicted merge are left behind" and its tombstone variant, now intended behaviour)', 'compact/src/compact.ts', T.compact,
     "  if (r.status === 'conflict') return { status: 'conflict', job: summary, missing: r.missing, blocking: r.blocking ?? [] }",
     "  if (r.status === 'conflict') { await env.BUCKET.delete(outputs.map((f) => f.key)); return { status: 'conflict', job: summary, missing: r.missing, blocking: r.blocking ?? [] } }"],
@@ -154,7 +162,7 @@ const mutants = [
   ['precedence', 'the ledger admits a merge that jumps over a file overlapping it', 'ledger/src/ledger.ts', T.ledgerPrec,
     "    if (blocking.size > 0) return { status: 'conflict', missing: [], blocking: [...blocking].sort() }\n", ''],
   ['precedence', 'the policy picks groups that jump over a file overlapping them', 'compact/src/compact.ts', T.compact,
-    "    if (jumpsOver([...group, p], universe).length > 0) continue\n", ''],
+    '    if (!fits(more) || jumpsOver([...group, p], universe).length > 0) continue\n', '    if (!fits(more)) continue\n'],
   ['precedence', 'the policy ignores live files without a partner', 'compact/src/compact.ts', T.compact,
     "...strays.filter((x) => x.day === day)]", "]"],
   ['precedence', 'a rebuilt ledger forgets precedence (everything ranks by key)', 'ledger/src/ledger.ts', T.ledgerPrec,
@@ -190,9 +198,9 @@ const mutants = [
   ['deletion', 'retention keeps one day too few', 'janitor/src/janitor.ts', T.janitor,
     "  const cutoff = now - days * DAY_MS", "  const cutoff = now - (days - 1) * DAY_MS"],
   ['deletion', 'retention is due at every midnight (idle tenants wake daily)', 'stack/src/maintain.ts', T.triggers,
-    "  if (days.length > 0 && expired.keepDays !== null) due.push(Date.parse(`${days[0]}T00:00:00Z`) + (expired.keepDays + 1) * DAY_MS)", "  if (days.length > 0) due.push((Math.floor(now / DAY_MS) + 1) * DAY_MS)"],
+    "    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)\n    if (at !== null) due.push(at)\n", "    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)\n    if (at !== null) due.push((Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS)\n"],
   ['deletion', 'retention is due a day before the oldest day expires', 'stack/src/maintain.ts', T.triggers,
-    "(expired.keepDays + 1) * DAY_MS)", "expired.keepDays * DAY_MS)"],
+    "+ (keepDays + 1) * DAY_MS)", "+ keepDays * DAY_MS)"],
   ['deletion', 'an unreadable retention record means one day', 'janitor/src/janitor.ts', T.janitor,
     "  return parseRetention(raw)", "  const p = parseRetention(raw)\n  return p.status === 'ok' ? p : { status: 'ok', policy: { metric_samples_days: 1 }, source: 'default' }"],
 
@@ -224,11 +232,11 @@ const mutants = [
   ['limit', 'edge sends the whole limit to every shard (no share)', 'edge/src/route.ts', T.edge,
     "Math.ceil(limit / tenantSlots(map, tenant).length)", "limit"],
   ['limit', 'an unreadable limits record means no limit', 'edge/src/route.ts', T.edge,
-    "    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n\n", "    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n\n    else limit = Infinity\n"],
+    "  const out: IngestLimits = { activeSeries, rates }\n", "  if (unreadable) activeSeries = Infinity\n  const out: IngestLimits = { activeSeries, rates }\n"],
   ['limit', 'OTLP partial_success does not count the refused points', 'edge/src/index.ts', T.edge,
     "exportResponse(json, c.rejectedTotal + (l?.rows ?? 0), message)", "exportResponse(json, c.rejectedTotal, message)"],
   ['limit', 'edge sends no series ids', 'edge/src/route.ts', T.edge,
-    "seriesIds: b.seriesIds, seriesLimit })", "seriesLimit })"],
+    "seriesIds: b.seriesIds, seriesLimit,", "seriesLimit,"],
 
   // ── Part 6: the review of the completed write path (design/reviews/write-path-completion.md),
   //    the protocol model's F13/F14/F15 (spec/README.md), and contracts/COMPATIBILITY.md ──
@@ -273,11 +281,11 @@ const mutants = [
   ['review', 'R-7: the window of shards never moves on', 'flush/src/sweep.ts', T.cron,
     "  const start = (Math.floor(now / HOUR_MS) * max) % shards.length", "  const start = 0"],
   ['review', 'R-11(b): maintenance after every run, changed or not', 'flush/src/consumer.ts', T.consumer,
-    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      await opts.onFlushed?.(result)"],
+    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed)"],
   ['review', 'R-11(b): a redelivery after a failed request does not ask again', 'flush/src/consumer.ts', T.consumer,
-    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      if (result.changed) await opts.onFlushed?.(result)"],
+    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed && result.changed)"],
   ['review', 'R-11(b): a run that admitted something and then stopped does not ask', 'flush/src/consumer.ts', T.consumer,
-    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      if (result.status === 'ok' && (result.changed || messages.some((m) => m.attempts > 1))) await opts.onFlushed?.(result)"],
+    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed && result.status === 'ok' && (result.changed || messages.some((m) => m.attempts > 1)))"],
   ['review', 'R-11(b): a flush never reports a change', 'flush/src/flush.ts', T.consumer,
     "  out.changed = out.segments.some(", "  out.changed = false && out.segments.some("],
   ['review', 'R-11(c): the marker write is not retried', 'stack/src/maintain.ts', T.cron,
@@ -323,17 +331,17 @@ const mutants = [
   ['publication', 'what was deleted is not acknowledged to the publisher', 'janitor/src/janitor.ts', T.janitorPub,
     '  const ack = [...deleted]', '  const ack: string[] = []'],
   ['publication', 'maintenance does not nudge the publisher', 'stack/src/maintain.ts', T.stackPub,
-    "    nudged = await nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], publisherTimeoutMs)\n", '    nudged = true\n'],
+    '  const nudged = await tellPublisher(env, tenant, publisherTimeoutMs)\n', '  const nudged = true\n'],
   ['publication', 'a nudge that may not have been recorded does not make the tenant due again', 'stack/src/maintain.ts', T.stackPub,
-    '    if (!nudged) due.push(Date.now() + HOUR_MS)\n', ''],
+    '  if (nudged === false) due.push(Date.now() + HOUR_MS)\n', ''],
   ['publication', 'a deployment without a publisher still nudges (every tenant due hourly)', 'stack/src/maintain.ts', T.stackPub,
-    '  if (env.PUBLISHER) {\n    nudged = await nudge(', '  if (true) {\n    nudged = await nudge('],
+    "  env.PUBLISHER ? nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], timeoutMs) : null", "  nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], timeoutMs)"],
   ['publication', 'the nudge waits as long as the publisher takes', 'stack/src/maintain.ts', T.stackPub,
-    "    nudged = await nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], publisherTimeoutMs)", "    nudged = await nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], 2 ** 31 - 1)"],
+    "  env.PUBLISHER ? nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], timeoutMs) : null", "  env.PUBLISHER ? nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], 2 ** 31 - 1) : null"],
   ['publication', 'maintenance deletes without asking the publisher', 'stack/src/maintain.ts', T.stackPub,
-    '  const purged = await purgeTenant(env, tenant, { graceMs: deleteGraceMs, publisherTimeoutMs })', '  const purged = await purgeTenant({ ...env, PUBLISHER: undefined }, tenant, { graceMs: deleteGraceMs, publisherTimeoutMs })'],
+    '  const purged = await purgeTenant(env, tenant, ', '  const purged = await purgeTenant({ ...env, PUBLISHER: undefined }, tenant, '],
   ['publication', 'a removal waiting only for publication is looked at every grace (hourly)', 'stack/src/maintain.ts', T.stackPub,
-    '    else due.push(Date.now() + (opts.publicationRecheckMs ?? PUBLICATION_RECHECK_MS))', '    else due.push(Date.now() + Math.max(deleteGraceMs, 60_000))'],
+    '  else if (purged.waiting > 0) due.push(Date.now() + (opts.publicationRecheckMs ?? PUBLICATION_RECHECK_MS))', '  else if (purged.waiting > 0) due.push(Date.now() + Math.max(deleteGraceMs, 60_000))'],
   ['publication', 'the flush path nudges the publisher', 'stack/src/maintain.ts', T.stackPub,
     '  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}', "  await nudge(env.PUBLISHER, env.CELL || 'cell-0', [result.tenant])\n  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}"],
   ['publication', 'ingest asks the publisher before acknowledging', 'stack/src/index.ts', T.stackPub,
@@ -357,6 +365,158 @@ const mutants = [
     "return signalEnabled(env, 'traces') ? tempoRoute(path) : null", 'return tempoRoute(path)'],
   ['gateway', 'edge: INGEST_SIGNALS ignored on the span and log ingest paths', 'edge/src/index.ts', T.gatewayE2E,
     'if (signal !== null && signalEnabled(env, signal)) {', 'if (signal !== null) {'],
+  // ── The work nobody waits for goes on when a part of it fails (D113) ──
+  // A merge that fails costs only itself.
+  ['failures', 'a merge that throws ends the run', 'compact/src/compact.ts', T.compactFailed,
+    '      if (!(e instanceof MergeError)) throw e\n', '      if (e) throw e\n'],
+  ['failures', 'a kind whose merge failed is looked at again in the same run', 'compact/src/compact.ts', T.compactFailed,
+    '      skip.add(kind)\n', ''],
+  ['failures', 'a swap that is refused is tried again and again in a run', 'compact/src/compact.ts', T.compactFailed,
+    '      refused.add(inputs)\n', ''],
+  ['failures', 'the files of a failed merge are not left out of the next', 'compact/src/compact.ts', T.compactFailed,
+    'choose(noted, false, policy)', 'choose(new Set(), false, policy)'],
+  ['failures', 'a merge jumps over the files left out', 'compact/src/compact.ts', T.compactFailed,
+    '[...strays, ...units.filter((u) => !takes(u)).flatMap((u) => u.files.map(spanOf))]', 'strays'],
+  ['failures', 'what failed goes before what is due', 'compact/src/compact.ts', T.compactFailed,
+    'failed.hasRetries(now, opts.skip) ? [false, true] : [false]', 'failed.hasRetries(now, opts.skip) ? [true, false] : [false]'],
+  ['failures', 'a merge of two is never tried again while its day is open', 'compact/src/compact.ts', T.compactFailed,
+    '    if (!r.job && nextInputs(f) === 1) r = retry(2)\n', ''],
+  ['failures', 'a run does not say when a failed merge is due again', 'compact/src/compact.ts', T.compactFailed,
+    'nextDueAt: earliest(nextDueAt, failed.nextAt(now)), unpaired }', 'nextDueAt, unpaired }'],
+  ['failures', 'a merge that succeeds leaves its note', 'compact/src/compact.ts', T.compactFailed,
+    '      failed.succeeded(kind, filesOf(r.job), now)\n', ''],
+  ['failures', 'a failed merge is due again at once', 'compact/src/failed.ts', T.compactFailed,
+    'f.at + RETRY_AFTER_MS[Math.min(f.times, RETRY_AFTER_MS.length) - 1]!', 'f.at'],
+  ['failures', 'the wait after a failure never grows', 'compact/src/failed.ts', T.compactFailed,
+    'RETRY_AFTER_MS[Math.min(f.times, RETRY_AFTER_MS.length) - 1]!', 'RETRY_AFTER_MS[0]!'],
+  ['failures', 'as many files are tried again as failed', 'compact/src/failed.ts', T.compactFailed,
+    'Math.max(1, Math.ceil(f.tried / 2))', 'Math.max(1, f.tried)'],
+  // A kind of which nothing can be merged pauses.
+  ['failures', 'a kind whose every merge fails never pauses', 'compact/src/failed.ts', T.compactFailed,
+    'row.failures >= FAILURES_BEFORE_PAUSE ? row.at + PAUSE_MS : null', 'row.failures > 1_000 ? row.at + PAUSE_MS : null'],
+  ['failures', 'a merge that succeeds does not end the row of failures', 'compact/src/failed.ts', T.compactFailed,
+    '    if (aside && others) others.due = now\n    this.rows.delete(kind)\n', '    if (aside && others) others.due = now\n'],
+  ['failures', 'files wait longer for what failed when their kind had paused', 'compact/src/failed.ts', T.compactFailed,
+    'failures >= FAILURES_BEFORE_PAUSE ? Math.max(1, earlier) : earlier + 1', 'earlier + 1'],
+  ['failures', 'a merge noted before it starts counts as failed though it did not', 'compact/src/failed.ts', T.compactFailed,
+    '      if (before?.row) this.rows.set(kind, before.row)\n', ''],
+  ['failures', 'the row of failures is not kept between runs', 'stack/src/failed.ts', T.failed,
+    'return new FailedMerges(known.slice(0, KINDS.length * MAX_FAILED), rows, aside)', 'return new FailedMerges(known.slice(0, KINDS.length * MAX_FAILED), rows.slice(rows.length), aside)'],
+  ['failures', 'the notes grow without a bound', 'compact/src/failed.ts', T.compactFailed,
+    '    if (same.length > MAX_FAILED) {', '    if (same.length > 1_000) {'],
+  ['failures', 'a file that is gone is never forgotten', 'compact/src/failed.ts', T.compactFailed,
+    '    for (const f of this.list) if (f.kind === kind) f.files = f.files.filter((x) => live.has(x))\n', ''],
+  ['failures', 'a merge that was started and never ended is not found out', 'compact/src/failed.ts', T.compactFailed,
+    "    for (const f of cutOff) f.reason = 'cut_off'\n    return cutOff\n", '    return cutOff.length > 1_000 ? cutOff : []\n'],
+  // Files that no merge can take do not hold up new ones.
+  ['failures', 'the oldest files go first though some are known to fail', 'compact/src/compact.ts', T.compactFailed,
+    'look.prices, !look.retry && noted.size > 0)', 'look.prices, false)'],
+  ['failures', 'new files wait for a pause that older ones began', 'compact/src/failed.ts', T.compactFailed,
+    "return this.rows.get(kind)!.newest ? 'none' : 'newest'", "return 'none'"],
+  ['failures', 'while a kind pauses its newest files are merged though they failed last', 'compact/src/failed.ts', T.compactFailed,
+    "return this.rows.get(kind)!.newest ? 'none' : 'newest'", "return 'newest'"],
+  ['failures', 'while a kind pauses for its older files, those are merged', 'compact/src/compact.ts', T.compactFailed,
+    "const only = may === 'newest' ? newestDay(units, noted) : undefined", 'const only = undefined'],
+  ['failures', 'the files of a merge too many are forgotten', 'compact/src/failed.ts', T.compactFailed,
+    '      this.setAside(kind, same[0]!.files, now)\n', ''],
+  ['failures', 'a file that failed alone is forgotten', 'compact/src/failed.ts', T.compactFailed,
+    'this.setAside(kind, files, now)\n    else', 'void 0\n    else'],
+  ['failures', 'files that were set aside are tried one after another', 'compact/src/failed.ts', T.compactFailed,
+    '    if (aside && others) others.due = now + DAY_MS\n', ''],
+  ['failures', 'files set aside wait a day each though one merged', 'compact/src/failed.ts', T.compactFailed,
+    '    if (aside && others) others.due = now\n', ''],
+  ['failures', 'files are set aside without a bound', 'compact/src/failed.ts', T.compactFailed,
+    '.slice(-MAX_ASIDE)', ''],
+  ['failures', 'what was set aside is not kept between runs', 'stack/src/failed.ts', T.failed,
+    'MAX_FAILED), rows, aside)', 'MAX_FAILED), rows, aside.slice(aside.length))'],
+  // Between the runs.
+  ['failures', 'what failed is not kept between runs', 'stack/src/failed.ts', T.failed,
+    '  if (text === remembered.stored) return\n', '  if (text === remembered.stored || text !== null) return\n'],
+  ['failures', 'the record outlives its last note', 'stack/src/failed.ts', T.failed,
+    '  if (text === null) await env.CONFIG.delete(failedMergesKey(tenant))', "  if (text === null) await Promise.resolve()"],
+  ['failures', 'the record never expires', 'stack/src/failed.ts', T.failed,
+    ', { expirationTtl: Math.max(60, Math.ceil((Math.max(...all.map(retryAt), ...aside.map((a) => a.due)) - now + KEEP_MS) / 1000)) })', ')'],
+  ['failures', 'a record that cannot be read ends the run', 'stack/src/failed.ts', T.failed,
+    'env.CONFIG.get(failedMergesKey(tenant)).catch(() => null)', 'env.CONFIG.get(failedMergesKey(tenant))'],
+  ['failures', 'a record of a later version is read as this one', 'stack/src/failed.ts', T.failed,
+    '(r.v ?? 1) !== FAILED_MERGES_VERSION || ', ''],
+  ['failures', 'a record that cannot be written ends the run', 'stack/src/maintain.ts', T.failed,
+    'writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)', 'writeFailed(env, tenant, remembered, now), opts.markerRetryMs)'],
+  // The merges come last.
+  ['failures', 'each tenant merges before the next one deletes', 'stack/src/maintain.ts', T.order,
+    '      run.tidied = await (opts.tidy ?? tidyTenant)(env, tenant, run.opts)\n', '      run.tidied = await (opts.tidy ?? tidyTenant)(env, tenant, run.opts)\n      await mergeTenant(env, engine, tenant, run.opts)\n'],
+  ['failures', 'a run that merged does not tell the publisher again', 'stack/src/maintain.ts', T.order,
+    'const nudged = compaction.merged > 0 ? await tellPublisher(env, tenant, opts.publisherTimeoutMs ?? NUDGE_TIMEOUT_MS) : tidied.nudged', 'const nudged = tidied.nudged'],
+  ['failures', 'a run that merged is not due when what it replaced may be deleted', 'stack/src/maintain.ts', T.order,
+    'if (onLedger > 0 || compaction.merged > 0 || ', 'if (onLedger > 0 || '],
+  ['failures', 'what the merges of a run wrote is not swept after', 'stack/src/maintain.ts', T.order,
+    '  const sweep = tidied.sweep || wrote', '  const sweep = tidied.sweep'],
+  ['failures', 'the merges wait for a first half that failed', 'stack/src/maintain.ts', T.order,
+    '        if (!refused) await mergeTenant(env, engine, tenant, merging).finally(() => noteLeftovers(env, tenant))\n', ''],
+  ['failures', 'a run that will not write the marker does not say that merges may have left objects', 'stack/src/maintain.ts', T.order,
+    'if (marker?.sweep === false) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)', 'void marker'],
+  // Priced by what the files hold; a message that comes back does less.
+  ['failures', 'a merge is started at the price guessed from its size and rows', 'compact/src/compact.ts', T.compactPrice,
+    '    if (wanted.length === 0) return { job, summary }\n', '    if (wanted.length >= 0) return { job, summary }\n'],
+  ['failures', 'known prices do not count in the choice', 'compact/src/compact.ts', T.compactPrice,
+    'const ms = u.files.map((f) => prices.get(f.key))', 'const ms = u.files.map((f) => (f.bytes < 0 ? prices.get(f.key) : undefined))'],
+  ['failures', 'a footer longer than the first read is taken as it is', 'compact/src/price.ts', T.compactPrice,
+    'held(size <= end.byteLength ? end : await tail(f, size))', 'held(size > 0 ? end : await tail(f, size))'],
+  ['failures', 'bytes before compression cost nothing', 'compact/src/price.ts', T.compactPrice,
+    ' + (h.rawBytes / 1048576) * PRICES[table].msPerRawMiB', ''],
+  ['failures', 'a footer counts its first row group only', 'compact/src/footer.ts', T.compactPrice,
+    '    4: () => t.list(() => t.struct({ 1: () => t.list(() => t.struct({ 3: column })) })),', '    4: () => t.list(() => (out.values > 0 ? t.struct({}) : t.struct({ 1: () => t.list(() => t.struct({ 3: column })) }))),'],
+  ['failures', 'a batch delivered again does as much as the first time', 'stack/src/maintain.ts', T.redelivered,
+    'const again = opts.deliveredBefore ?? 0', 'const again = 0 * (opts.deliveredBefore ?? 0)'],
+  ['failures', 'a batch delivered again does one merge for each tenant', 'stack/src/maintain.ts', T.redelivered,
+    'budget = deliveredBefore > 0 && spent > 0 ? 0 : Math.max(0, budget - spent)', 'budget = Math.max(0, budget - spent)'],
+  ['failures', 'a batch delivered again merges at the full price', 'stack/src/maintain.ts', T.redelivered,
+    ', maxStepCpuMs: policy.maxStepCpuMs / 2 ** again }', ' }'],
+  ['failures', 'a merge that may end the invocation is not noted', 'stack/src/maintain.ts', T.redelivered,
+    'if (again === 0 && job.modelledCpuMs < (opts.notedFromMs ?? policy.maxStepCpuMs * NOTED_FROM)) return', 'if (again >= 0) return'],
+  ['failures', 'every merge is noted before it starts', 'stack/src/maintain.ts', T.redelivered,
+    '      if (again === 0 && job.modelledCpuMs < (opts.notedFromMs ?? policy.maxStepCpuMs * NOTED_FROM)) return\n', ''],
+  ['failures', 'a merge does not wait for its note', 'stack/src/maintain.ts', T.redelivered,
+    "'started', now + (Date.now() - began), job.newest)\n      await keep()", "'started', now + (Date.now() - began), job.newest)\n      void new Promise((r) => setTimeout(r, 50)).then(keep)"],
+  ['failures', 'merges are noted from fifty times the price', 'stack/src/maintain.ts', T.redelivered,
+    'export const NOTED_FROM = 1 / 2', 'export const NOTED_FROM = 50'],
+  ['failures', 'a merge is noted at the time its run began', 'stack/src/maintain.ts', T.redelivered,
+    "'started', now + (Date.now() - began), job.newest)", "'started', now, job.newest)"],
+  ['failures', "a tenant's messages count by the one delivered least often", 'stack/src/maintain.ts', T.redelivered,
+    'deliveries: Math.max(...messages.map((m) => m.attempts))', 'deliveries: Math.min(...messages.map((m) => m.attempts))'],
+  ['failures', 'a retry forgets the live files that are not part of it', 'compact/src/compact.ts', T.compactFailed,
+    '[...strays, ...units.filter((u) => !takes(u)).flatMap((u) => u.files.map(spanOf))]', '[...strays, ...units.filter((u) => !inside && !takes(u)).flatMap((u) => u.files.map(spanOf))]'],
+  // What is read of footers.
+  ['failures', 'a price is not kept between runs', 'stack/src/maintain.ts', T.failed,
+    '    prices,\n', '    prices: new Map(),\n'],
+  ['failures', 'the prices kept grow without a bound', 'compact/src/price.ts', T.compactPrice,
+    '    if (this.size > this.most) this.delete(this.keys().next().value!)\n', ''],
+  ['failures', 'a run reads as many footers as it likes', 'compact/src/compact.ts', T.compactPrice,
+    'const room = look.reads?.room(kind) ?? Infinity', 'const room = Infinity'],
+  ['failures', 'a run always reads the oldest files first and never the others', 'compact/src/price.ts', T.compactPrice,
+    'Math.floor(this.random() * unread.length)', 'unread.length'],
+  ['failures', 'one kind of table may read what the others need', 'compact/src/price.ts', T.compactPrice,
+    'const KINDS = 4', 'const KINDS = 1'],
+  ['failures', 'a run does not say that it passed files over', 'compact/src/price.ts', T.compactPrice,
+    '    if (from > 0) this.left = true\n', ''],
+  ['failures', 'the first tenant of a batch may read what the others need', 'stack/src/maintain.ts', T.budget,
+    'Math.floor(footers / (runs.length - i))', 'footers'],
+  ['failures', 'what a run has read is not deducted from the batch', 'stack/src/maintain.ts', T.budget,
+    '      footers = Math.max(0, footers - reads.made)\n', ''],
+  ['failures', 'a merge jumps over a file that was passed over', 'compact/src/compact.ts', T.compactPrice,
+    '...units.filter((u) => !takes(u)).flatMap(', '...units.filter((u) => !takes(u) && !look.reads?.passes(kind, u.key)).flatMap('],
+  // What failed is said.
+  ['failures', 'a merge that fails is not said', 'stack/src/maintain.ts', T.failed,
+    "    if (s.status === 'error' && noted) sayFailed(tenant, noted, inARow(noted), s)\n", ''],
+  ['failures', 'a merge that was cut off is not said', 'stack/src/maintain.ts', T.failed,
+    '    cutOff: (merge) => sayFailed(tenant, merge, inARow(merge)),\n', ''],
+  ['failures', "the line of a failed merge has the exception's text", 'stack/src/maintain.ts', T.failed,
+    'console.error(JSON.stringify({ event:', 'console.error(JSON.stringify({ detail: step?.detail, event:'],
+  // A marker of a later version.
+  ['failures', 'a run refused for its marker merges all the same', 'stack/src/maintain.ts', T.golden,
+    ' || e instanceof UnreadableMarkerError', ''],
+  ['failures', 'of a run refused for its marker one message is retried', 'stack/src/maintain.ts', T.golden,
+    '(refused || m === carrier || asking.includes(m))', '(m === carrier || asking.includes(m))'],
 ]
 
 const [part, only] = ARGS.filter((a) => a !== '--check')
@@ -366,29 +526,35 @@ const selected = (p, name, file) =>
   (!part || part === 'all' || p === part) && (!only || name.includes(only)) && (!files || files.some((f) => file.startsWith(f)))
 
 if (CHECK) {
-  let stale = 0
-  let checked = 0
-  for (const [p, name, file, , from, to] of mutants) {
-    if (!selected(p, name, file)) continue
-    checked++
-    const path = ROOT + file
-    const n = existsSync(path) ? readFileSync(path, 'utf8').split(from).length - 1 : -1
-    if (n <= 0 || from === to) {
-      stale++
-      const why = n < 0 ? `${file} does not exist` : n === 0 ? `pattern not found in ${file}` : 'the replacement equals the pattern'
-      console.log(`NOT APPLIED  [${p}] ${name} (${why})`)
-    } else if (n > 1) {
-      console.log(`AMBIGUOUS    [${p}] ${name} (${n} matches in ${file}; the first is mutated)`)
-    }
-  }
-  console.log(stale === 0 ? `${checked} mutant(s) checked: every pattern applies` : `${checked} mutant(s) checked: ${stale} pattern(s) do not apply`)
-  process.exit(stale === 0 ? 0 : 1)
+  const { default: checkMutants } = await import('../../deploy/ci/mutants-check.cjs')
+  const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
+  checkMutants(ROOT, chosen.map(([p, name, file, , from, to]) => ({ name: `[${p}] ${name}`, edits: [[file, from, to]] })), { first: true })
 }
 
+/** The output of a command that failed, or null. */
+const failure = ([cwd, cmd]) => {
+  try {
+    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
+const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+for (const [key, command] of new Map(chosen.map((m) => [m[3].join(': '), m[3]]))) {
+  const out = failure(command)
+  if (out === null) continue
+  console.error(`the unmutated tests fail (${key}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
 const tally = {}
-for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
-  if (!selected(p, name, file)) continue
+for (const [p, name, file, command, from, to] of chosen) {
   const path = ROOT + file
   const original = readFileSync(path, 'utf8')
   tally[p] ??= { killed: 0, survived: 0 }
@@ -398,20 +564,19 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
     tally[p].survived++
     continue
   }
-  writeFileSync(path, original.replace(from, to))
-  let failed = false
-  let detail = ''
+  writeFileSync(path, original.replace(from, () => to))
+  let out
   try {
-    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    failed = true
-    const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
-      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
-      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
+    out = failure(command)
   } finally {
     writeFileSync(path, original)
   }
+  const failed = out !== null
+  const detail = failed
+    ? [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
+      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
+      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
+    : ''
   if (!failed) survived++
   tally[p][failed ? 'killed' : 'survived']++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  [${p}] ${name}${detail ? `  ← ${detail}` : ''}`)

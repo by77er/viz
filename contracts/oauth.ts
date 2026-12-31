@@ -661,9 +661,9 @@ export interface OAuthApproveAnswer {
    */
   publishedOn: { host: string; uri: string; readAt: string } | null
   /**
-   * Sentences for the approver, the page's included: the decision rule, the unverified name, where the
+   * Sentences for the approver, the page's included: the decision rule, that the name is unverified (the name itself is in `grant.client`), where the
    * description was published, that it is an older copy when the page showed a stale one, where the
-   * code goes, what was withheld, which earlier connections end or stay.
+   * code goes, what a granted scope includes, what was withheld, which earlier connections end or stay.
    */
   warnings: string[]
   /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */

@@ -36,7 +36,7 @@ async function snapshotA(): Promise<unknown> {
   for (const d of dashboards.items) specs[d.id] = [(await get(admin, `/dashboards/${d.id}`)).body, (await get(admin, `/dashboards/${d.id}/revisions`)).body]
   const proposals = (await get(admin, '/proposals?status=all&limit=200')).body
   const kv: Record<string, unknown> = {}
-  for (const k of [...w.aKeyIds.map((id) => `key:${id}`), `retention:${w.a.tenant}`, `limits:${w.a.tenant}`, `pool:${w.a.tenant}`, `revocation:${w.a.tenant}`]) kv[k] = await kvGet(k)
+  for (const k of [...w.aKeyIds.map((id) => `key:${id}`), `retention:${w.a.tenant}`, `limits:${w.a.tenant}`, `pool:${w.a.tenant}`]) kv[k] = await kvGet(k)
   return {
     keys: (await get(admin, '/keys')).body,
     dashboards,
@@ -291,7 +291,9 @@ describe('tenant isolation', () => {
           }
         },
       ),
-      { numRuns: 400 },
+      // Three calls in ten name one of A's ids (21 of 34 routes take an id, and half of the ids are A's): 400 calls gave fewer than
+      // 101 of them about once in 175 runs, 600 never.
+      { numRuns: 600 },
     )
     expect(aIdCalls).toBeGreaterThan(100)
     expect(await snapshotA()).toEqual(before)

@@ -1,5 +1,6 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
 //   node scripts/mutants.mjs [substring of a mutant's name]
+//   node scripts/mutants.mjs --check   runs nothing: every replacement still applies, once (deploy/ci/mutants-check.cjs)
 //   MUTANT_TESTS='test/keys.test.ts' MUTANT_TIMEOUT_S=120 node scripts/mutants.mjs D88
 // Each mutant runs with a module cache of its own (AGENTS.md: a shared cache can serve the previous
 // mutant's code). A run that outlives MUTANT_TIMEOUT_S (default 900) is "killed (timeout)": the
@@ -9,21 +10,23 @@
 //
 // It edits the sources in place (here and in ../contracts), so run it from control/ in a COPY
 // of the repository outside any git work tree (AGENTS.md: a mutant caught in a commit ships).
-// The copy needs control/ (with node_modules), contracts/, edge/src, shard/src, ruler/src,
-// mcp/src and dashboard/{src,examples,schema,package.json}, and janitor/src, compact/src and
-// flush/src (test/settings.test.ts reads retention with the janitor's own parser). It refuses to
-// run in a work tree.
+// The copy needs control/ with node_modules, and most of the other components, whose own code the
+// tests drive (the ruler, the MCP server, the janitor's parser of a retention record): leave out only
+// `.git`. It refuses to run in a work tree.
 import { execSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-try {
-  execSync('git rev-parse --is-inside-work-tree', { stdio: 'pipe' })
-  console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see the header of this file).')
-  process.exit(2)
-} catch {
-  // Not a work tree (or no git): a copy. Go on.
+const CHECK = process.argv.includes('--check')
+if (!CHECK) {
+  try {
+    execSync('git rev-parse --is-inside-work-tree', { stdio: 'pipe' })
+    console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see the header of this file).')
+    process.exit(2)
+  } catch {
+    // Not a work tree (or no git): a copy. Go on.
+  }
 }
 
 const INVOKE_TENANT_CHECK = "if (this.tenant === '' || id.tenant !== this.tenant) throw new Problem(401, 'unauthenticated', 'The credential is not usable.', 'Use a key of a provisioned tenant.')"
@@ -48,15 +51,15 @@ const mutants = [
     "  if (base !== dash.revision) throw staleProblem(t, dash, base)\n  const before = specAt(t, dash.id, dash.head)\n  const r = applyPatch(before, ops, { baseRevision: base })",
     "  const before = specAt(t, dash.id, dash.head)\n  const r = applyPatch(before, ops, { baseRevision: dash.revision })"]]],
   ['apply without the apply scope', [['src/routes.ts', "'proposals.apply', D_APPLY)", "'proposals.apply', D_WRITE)"]]],
-  ['agent self-apply allowed', [['src/ops-proposals.ts', "if (c.id.kind === 'agent' && own && !general(t).agentsMayApply) {", 'if (false) {']]],
+  ['agent self-apply allowed', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (false) {\n    const own']]],
   ['proposal applied against a moved dashboard without the rebase check', [['src/ops-proposals.ts', 'if (ev.needsRebase) {', 'if (false) {']]],
   ['mutation not atomic with its audit row: a failure part-way, then a retry, leaves a change with no entry', [
-    ['src/tenant.ts', 'const result = this.ctx.storage.transactionSync(() => {\n        const audits', 'const result = (() => {\n        const audits'],
-    ['src/tenant.ts', "        return r\n      })\n      return { result, committed: true, queued }", "        return r\n      })()\n      return { result, committed: true, queued }"],
+    ['src/tenant.ts', 'const result = this.transaction(() => {\n        const audits', 'const result = (() => {\n        const audits'],
+    ['src/tenant.ts', "        return r\n      })\n      return { result, committed: true }", "        return r\n      })()\n      return { result, committed: true }"],
   ]],
-  ['KV written before the transaction commits', [['src/tenant.ts',
-    "    this.run('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)'",
-    "    if (value !== null) void this.kv.put(kvKey, JSON.stringify(value)).catch(() => {})\n    this.run('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)'"]]],
+  ['KV written before the transaction commits', [['src/outbox.ts',
+    '    this.queued.add(name)\n',
+    '    if (value !== null) void t.kv.put(name, JSON.stringify(value)).catch(() => {})\n    this.queued.add(name)\n']]],
   ['soft-deleted dashboard still listed', [['src/ops-dashboards.ts', "'deleted_at IS NOT NULL' : 'deleted_at IS NULL'", "'deleted_at IS NOT NULL' : '1 = 1'"]]],
   // ---- further ones ----
   ['dry run commits', [['src/tenant.ts', '        if (c.dryRun) throw new Rollback(r)\n', '']]],
@@ -65,11 +68,10 @@ const mutants = [
     ['src/ops-dashboards.ts', "  t.audit(c.actor, c.now, 'dashboard.owner', 'dashboard', dash.id, { owner: dash.owner }, { owner })\n", ''],
   ]],
   ['disabled key still accepted by the Tenant object', [['src/tenant.ts', 'WHERE s.tenant = ? AND s.key_id = ? AND k.disabled = 0', 'WHERE s.tenant = ? AND s.key_id = ?']]],
-  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }', 'scopes: JSON.parse(row.scopes) as string[], disabled: false }']]],
-  ['old secret kept in KV after a rotation without overlap', [['src/ops-keys.ts', "t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation", "[] as { key_id: string }[]) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation"]]],
-  ['revocation generation not bumped on disable', [['src/ops-keys.ts', '    if (disabled) bumpRevocation(t, c.now)\n', '']]],
+  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'disabled: row.disabled === 1, ...(end', 'disabled: false, ...(end']]],
+  ['old secret kept in KV after a rotation without overlap', [['src/ops-keys.ts', "t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)", "[] as { key_id: string }[]) t.publish(`key:${s.key_id}`, null, c.now)"]]],
   ['key deleted without its name as confirmation', [['src/ops-keys.ts', 'if (confirm !== row.name) {', 'if (false) {']]],
-  ['last admin key may be disabled or deleted', [['src/ops-keys.ts', "  if (standingAdmin(row) && otherStandingAdmins(t, row) === 0) return 'standing'\n", '  return null\n']]],
+  ['last admin key may be disabled or deleted', [['src/ops-keys.ts', "  if (!rule) return\n  throw new Problem(409, 'last-admin-key', `Cannot ${verb}", "  if (!rule || now > 0) return\n  throw new Problem(409, 'last-admin-key', `Cannot ${verb}"]]],
   ['usage accepted for another tenant', [['src/tenant.ts', "if (this.tenant === '' || tenant !== this.tenant) return { accepted: 0, unknown: batch.length }", '']]],
   ['rebase check ignores edits made underneath (only failing ops count)', [['src/ops-proposals.ts', 'const conflicts = [...new Set(underneath.filter((u) => mine.some((m) => overlaps(m, u.prefix))).map((u) => u.path))]', 'const conflicts: string[] = []']]],
   ['expired proposal can still be applied', [['src/ops-proposals.ts', "(row.status === 'open' && row.expires_at <= now ? 'expired' : row.status)", '(now > 0 ? row.status : row.status)']]],
@@ -77,8 +79,6 @@ const mutants = [
   ['proposer not recorded on the applied revision', [['src/ops-proposals.ts', "{ kind: 'apply', message, proposal: row.id, proposedBy: by }", "{ kind: 'apply', message, proposal: row.id }"]]],
   ['an agent with the apply scope may write directly', [['src/ops-dashboards.ts', "return c.id.kind !== 'agent' || general(t).agentsMayApply", 'return true']]],
   ['If-Match ignored', [['src/ops-dashboards.ts', 'const fromHeader = c.input.ifMatch', 'const fromHeader = undefined as string | undefined']]],
-  ['revision cap not enforced', [['src/ops-dashboards.ts', 'if (number > t.caps.maxRevisionsPerDashboard) {', 'if (false) {']]],
-  ['tenant byte cap not enforced', [['src/ops-dashboards.ts', 'if (used + adding > t.caps.maxTenantBytes) {', 'if (false) {']]],
   ['pool epoch not bumped when spread grows', [['src/ops-settings.ts', 'epoch: spread === before.spread ? before.epoch : before.epoch + 1', 'epoch: before.epoch']]],
   ['pool slot-count change not refused', [['src/ops-settings.ts', "  if (slots !== before.slots) throw unsupported('the number of slots')\n", '']]],
   ['shortening retention needs no confirmation', [['src/ops-settings.ts', 'if (shorter.length && !confirmShorter) {', 'if (false) {']]],
@@ -111,7 +111,7 @@ const mutants = [
   ['scopes: control cannot issue the ruler\'s scopes', [['src/routes.ts', ", 'monitors:read', 'monitors:write', 'monitors:ack'] as const", '] as const']]],
   ['scopes: a monitors scope opens the dashboards API', [['src/routes.ts', "const D_READ: readonly Scope[] = ['admin', 'dashboards:read', 'dashboards:write', 'dashboards:apply']", "const D_READ: readonly Scope[] = ['admin', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read']"]]],
   ['whoami: mayApply ignores the tenant setting (agents with the scope always may)', [['src/tenant.ts', 'mayApply: mayApply(t, c) } })', "mayApply: c.id.scopes.includes('dashboards:apply') || c.id.scopes.includes('admin') } })"]]],
-  ['versioned: migration 2 declared forward-only (readableFrom 2)', [['src/schema.ts', "      readableFrom: 1,\n      up: (sql) => {\n        if (!columnsOf", "      readableFrom: 2,\n      up: (sql) => {\n        if (!columnsOf"]]],
+  ['versioned: migration 2 declared forward-only (readableFrom 2)', [['src/schema.ts', "      readableFrom: 1,\n      up: (sql) => {\n        if (!columnsOf(sql, 'proposals')", "      readableFrom: 2,\n      up: (sql) => {\n        if (!columnsOf(sql, 'proposals')"]]],
   ['versioned: released migration 2 edited in place (the column is not added)', [['src/schema.ts', "if (!columnsOf(sql, 'proposals').has('spec')) sql.exec(V2)", 'void columnsOf']]],
   ['health: /healthz is not served (or needs a credential)', [['src/index.ts', "      if (pathname === '/healthz') return health(req, env)\n", '']]],
   // 59–65: the service surface (contracts/control.ts) and the notification settings it serves.
@@ -120,7 +120,7 @@ const mutants = [
   ['service: the webhook secret is stored in the settings value (so reads and the audit log carry it)', [['src/ops-settings.ts', 'return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt }, secret }', 'return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt, ...(typeof secret === \'string\' ? { webhookSecret: secret } : {}) } as NotificationsValue, secret }']]],
   ['service: a webhook secret follows the webhook to a new URL', [['src/ops-settings.ts', '} else if (webhookUrl !== null && webhookUrl === before.webhookUrl && before.webhookSecretSetAt !== null) {', '} else if (webhookUrl !== null && before.webhookSecretSetAt !== null) {']]],
   ['service: a service key a person disabled is replaced (access the tenant withdrew comes back)', [['src/ops-keys.ts', "  if (row && row.disabled === 1) return { v: 1, status: 'disabled', name }\n", '']]],
-  ['service: a rotation keeps the previous secret live', [['src/ops-keys.ts', "  t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n  bumpRevocation(t, now)\n  const { keyId, secret } = mint()", "  bumpRevocation(t, now)\n  const { keyId, secret } = mint()"]]],
+  ['service: a rotation keeps the previous secret live', [['src/ops-keys.ts', "  t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n  const { keyId, secret } = mint()", "  const { keyId, secret } = mint()"]]],
   ['service: a person may create a key under the reserved service: prefix', [['src/ops-keys.ts', '  if (name.startsWith(SERVICE_KEY_PREFIX)) {', '  if (name.startsWith(SERVICE_KEY_PREFIX) && false) {']]],
   // 66–90: OAuth for agents (D44, contracts/oauth.ts)
   ['oauth: a grant holds scopes its approver\'s key does not', [['src/ops-oauth.ts', 'const granted = wanted.filter((s) => mine.has(s))', 'const granted = wanted']]],
@@ -139,7 +139,7 @@ const mutants = [
   ['oauth: the client id\'s signature is not checked (tampered or forged registrations accepted)', [['src/oauth.ts', "  const ok = await crypto.subtle.verify('HMAC', await hmacKey(secret, 'verify'), mac, utf8(m[1]!))", '  const ok = mac.length === 32']]],
   ['oauth: an unapproved registration never expires', [['src/ops-oauth.ts', '    if (!byDocument && c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {', '    if (false) {']]],
   ['oauth: an expired access token is accepted', [['src/ops-oauth.ts', "  if (row.expires_at <= now) return inactive('expired')", '']]],
-  ['oauth: the audience is not checked (a token for another resource is accepted)', [['src/ops-oauth.ts', "  if (!sameResource(resource, g.resource) || !grantServed(t.oauth, g)) return inactive('audience')", '']]],
+  ['oauth: the audience is not checked (a token for another resource is accepted)', [['src/ops-oauth.ts', "  if (!sameResource(resource, g.resource) || !grantServed(t.oauth, g)) return inactive('audience')", "  if (!grantServed(t.oauth, g)) return inactive('audience')"]]],
   ['oauth: revoking a grant leaves its tokens', [['src/ops-oauth.ts', "  t.run('DELETE FROM oauth_tokens WHERE tenant = ? AND grant_id = ?', t.tenant, g.id)\n", '']]],
   ['oauth: revoking a grant leaves its key (live in KV for the data path)', [['src/ops-oauth.ts', '  if (keyOf(t, g)) dropKey(t, g.key!, now)\n', '']]],
   ['oauth: a suspended grant (its key disabled) still works at the resource', [['src/ops-oauth.ts', "  if (k.disabled === 1 || a === 'disabled') return inactive('suspended')", "  if (a === 'disabled') return inactive('suspended')"]]],
@@ -172,7 +172,7 @@ const mutants = [
   ['review M-2: revocation re-arms the alarm after a request that wrote nothing', [['src/tenant.ts', "    if (this.rowsWritten !== before) await this.settle()\n    // Whether the token is dead now", "    await this.settle()\n    // Whether the token is dead now"]]],
   ['review M-2: a request that wrote something does not re-arm the alarm or publish', [['src/tenant.ts', '    if (this.rowsWritten !== before) await this.settle()\n    return out', '    return out']]],
   ['review m-1: an approver key\'s expiry is no alarm deadline', [['src/ops-oauth.ts', '    if (expires !== null) out.push(expires)\n', '']]],
-  ['review m-2: a body without Content-Length is read whole before its size is checked', [['src/oauth-http.ts', '    if (size > max) {\n      await reader.cancel().catch(() => {})\n      return null\n    }\n    parts.push(value)', '    parts.push(value)'], ['src/oauth-http.ts', '  const out = new Uint8Array(size)\n', '  if (size > max) return null\n  const out = new Uint8Array(size)\n']]],
+  ['review m-2: a body without Content-Length is read whole before its size is checked', [['../contracts/body.ts', '    if (size > max) {\n      await reader.cancel().catch(() => {})\n      return null\n    }\n    chunks.push(value)', '    chunks.push(value)'], ['../contracts/body.ts', '  if (chunks.length === 1) return chunks[0]!\n', '  if (size > max) return null\n  if (chunks.length === 1) return chunks[0]!\n']]],
   ['review m-3: a redirect URI may carry non-ASCII (bidirectional, invisible) characters', [['src/oauth.ts', "  if (/[^\\x20-\\x7e]/.test(u)) return 'must be ASCII", "  if (false) return 'must be ASCII"]]],
   ['review m-5: the approval warns to approve only what one started for loopback redirects only', [['src/ops-oauth.ts', "  const warnings = ['Approve only if you started this yourself, just now. Anyone can make an authorization link and send it to you.']", "  const warnings = isLoopback(req.redirect_uri) ? ['Approve only if you started this yourself, just now. Anyone can make an authorization link and send it to you.'] : []"]]],
   ['review m-5: the authorize page warns for loopback redirects only', [['src/oauth-http.ts', "    RULE,\n    v.returnsTo.loopback ?", "    ...(v.returnsTo.loopback ? [RULE] : []),\n    v.returnsTo.loopback ?"]]],
@@ -232,6 +232,14 @@ const mutants = [
   ["rate limit (D70) M-2: an absent limiter is logged on every request", [["src/ratelimit.ts", "  if (logged.has(what)) return\n", ""]]],
   ["rate limit (D70) M-2: an absent limiter is not logged", [["src/ratelimit.ts", "  logOnce(`${name}:absent`, ", "  void (`${name}:absent`, "]]],
   ["rate limit (D70) M-2: /healthz does not report the limiters", [["src/index.ts", "...LIMITERS.map((n) => `${n}: ${limits[n]}`), ", ""]]],
+  // ---- D70, answers and counts (24 December 2026); tests: test/oauth-answers.test.ts, test/ratelimit.test.ts ----
+  ["rate limit (D70) answers and counts: one count for every use of a network", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, key]"]]],
+  ["rate limit (D70) answers and counts: a count for each sender a request claims", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, `${use}.${req.headers.get('Sec-Fetch-Site')}|${key}`]"]]],
+  ["rate limit (D70) answers and counts: what nobody sees is served and counted", [["src/oauth-http.ts", "if (authorizes && unseen(req)) return", "if (false) return"]]],
+  ["rate limit (D70) answers and counts: a window of another site is refused too", [["src/oauth-http.ts", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') || ("]]],
+  ["rate limit (D70) answers and counts: every scope that is not offered is named", [["src/oauth.ts", "unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null", "unknown.join(' ')"]]],
+  ["rate limit (D70) answers and counts: error_description keeps every character", [["src/oauth-http.ts", "description.replace(/[^\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]/g, '')", "description"]]],
+  ["rate limit (D70) answers and counts: a repeated parameter is named whatever it is called", [["src/oauth-http.ts", "FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'", "`The parameter ${k}`"]]],
   // ---- the second review of D70 (design/reviews/d70-rate-limits-r2.md): the cascade, the share, m-2, and the list of dead credentials ----
   ["rate limit (D70) R2-M1: a wider key is asked after a narrower one was skipped (the fuse alone counts a dead credential again)", [["src/ratelimit.ts", "    if (verdict === 'unchecked') return null\n", ""]]],
   ["rate limit (D70) R2 m-2: an expired refresh token or code is counted against its network again", [["src/oauth-http.ts", "  if (credentialExpired(presented)) return unknownGrant()\n", "  if (credentialExpired(presented)) return refusedHere(req, env, unknownGrant())\n"]]],
@@ -268,33 +276,115 @@ const mutants = [
   ['D88 r5: no expiry cap on create', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (false) {']]],
   ['D88 r5: the cap ignores 2038 (3650 days only)', [['src/ops-keys.ts', 'Math.min(now + MAX_EXPIRY_DAYS * 86_400_000, (KV_MAX_EXPIRATION_S - MAX_OVERLAP_S) * 1000)', 'now + MAX_EXPIRY_DAYS * 86_400_000']]],
   ['D88 r5: no clamp of a record expiration to KV\'s limit', [['src/ops-keys.ts', 'Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S)', 'Math.ceil(end / 1000)']]],
-  ['D88 r5: no limit check before the put (a refusal is only a retry)', [['src/tenant.ts', '      const broken = kvLimitBroken(row)\n', '      const broken = null as string | null\n']]],
-  ['D88 r5: a write KV threw on is set aside (a transient failure loses the write)', [['src/tenant.ts', '      } catch {\n        return false // whatever KV threw', '      } catch (e) {\n        if (this.setAside(row, String(e))) continue\n        return false // whatever KV threw']]],
-  ['D88 r6: a revocation generation KV cannot take is never set aside (it blocks the outbox; review d83-keys-r5 N5-1)', [['src/tenant.ts', '    const now = Date.now()\n    const keyFits', "    if (row.kv_key.startsWith('revocation:')) return false\n    const now = Date.now()\n    const keyFits"]]],
-  ['D88 r5: a key record set aside is dropped, not deleted (the old record stays live)', [['src/tenant.ts', "    const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits\n", '    const toDelete = false && keyFits\n']]],
-  ['D88 r5: a set-aside is not audited', [['src/tenant.ts', "      this.audit(SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {", "      void (SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {"]]],
-  ['D88 r5: kv state hides a refusal', [['src/tenant.ts', "      const kv = this.refusedOf(queued) > 0 ? 'refused' : published ? 'published' : 'pending'", "      const kv = published ? 'published' : 'pending'"]]],
-  ['D88 r5: a failed delete is retried at once, for ever (the hanging mutant of round 4)', [['src/tenant.ts', '      } catch {\n        return false // whatever KV threw', '      } catch {\n        if (row.value === null) continue\n        return false // whatever KV threw']]],
-  ['D88 r5: a set-aside leaves the row in place (the per-drain bound stops it)', [['src/tenant.ts', '    const now = Date.now()\n    const keyFits', '    if (row.seq > 0) return true\n    const now = Date.now()\n    const keyFits']]],
-  ['D88 r5: no per-drain bound, and a set-aside leaves the row in place (expected: killed (timeout))', [
-    ['src/tenant.ts', '    const now = Date.now()\n    const keyFits', '    if (row.seq > 0) return true\n    const now = Date.now()\n    const keyFits'],
-    ['src/tenant.ts', 'if (asideThisDrain.has(row.seq) || !this.setAside(row, broken))', 'if (!this.setAside(row, broken))'],
+  ['D88 r5: no limit check before the put (a refusal is only a retry)', [['src/outbox.ts', '          const broken = kvLimitBroken(row)\n', '          const broken = null as string | null\n']]],
+  ['D88 r5: a write KV threw on is set aside (a transient failure loses the write)', [['src/outbox.ts', '            this.pause(row)\n', "            this.setAside(row, 'KV threw')\n"]]],
+  ['D88 r6: a setting KV cannot take is never set aside (it waits for ever)', [['src/outbox.ts', 'if (broken !== null && row.seq !== aside) {', 'if (broken !== null && row.seq !== aside && isKey(name)) {']]],
+  ['D88 r5: a key record set aside is dropped, not deleted (the old record stays live)', [['src/outbox.ts', '    const toDelete = isKey(row.kv_key) && ', '    const toDelete = false && ']]],
+  ['D88 r5: a set-aside is not audited', [['src/outbox.ts', "      t.audit(SYSTEM, Date.now(), 'kv.refused', 'outbox', String(row.seq), null, {", "      void (SYSTEM, Date.now(), 'kv.refused', 'outbox', String(row.seq), null, {"]]],
+  ['D88 r5: kv state hides a refusal', [['src/outbox.ts', "            state = 'refused'\n", '']]],
+  ['D88 r5: a failed delete is retried at once, for ever (the hanging mutant of round 4)', [['src/outbox.ts', '            this.pause(row)\n', '            if (row.value === null) continue\n            this.pause(row)\n']]],
+  ['D88 r5: a set-aside leaves the row in place (each row is set aside at most once in a run)', [['src/outbox.ts', "      if (toDelete) t.run('UPDATE outbox SET value = NULL", "      if (toDelete) t.run('UPDATE outbox SET value = value"]]],
+  ['D88 r5: no such bound, and a set-aside leaves the row in place (expected: killed (timeout))', [
+    ['src/outbox.ts', "      if (toDelete) t.run('UPDATE outbox SET value = NULL, expiration = NULL", "      if (toDelete) t.run('UPDATE outbox SET value = value, expiration = expiration"],
+    ['src/outbox.ts', 'if (broken !== null && row.seq !== aside) {', 'if (broken !== null) {'],
   ]],
   // ---- the round-5 review's survivors (design/reviews/d83-keys-r5.md, N5-2 and N5-4) ----
-  ['D88 RV5-1: a key of exactly 512 bytes counts as over the limit', [['src/tenant.ts', 'if (bytes(row.kv_key) > KV_LIMITS.keyBytes)', 'if (bytes(row.kv_key) >= KV_LIMITS.keyBytes)']]],
-  ['D88 RV5-2: no value-size check', [['src/tenant.ts', "  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`\n", '']]],
+  ['D88 RV5-1: a key of exactly 512 bytes counts as over the limit', [['src/outbox.ts', 'if (bytes(row.kv_key) > KV_LIMITS.keyBytes)', 'if (bytes(row.kv_key) >= KV_LIMITS.keyBytes)']]],
+  ['D88 RV5-2: no value-size check', [['src/outbox.ts', "  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`\n", '']]],
   ['D88 RV5-5: create checks now + 3650 days, not the 2038 bound', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (expiresAt > now + MAX_EXPIRY_DAYS * 86_400_000) {']]],
   // ---- D89 (design/reviews/d89-retention*.md), R1 to R7 as control/README.md lists them, written down here when
   // the keys branch merged D89 (they had been applied by hand): run with MUTANT_TESTS='test/retention-apply.test.ts test/settings.test.ts' ----
-  ['D89 R1: the send back inside the drain, after the KV write (a failing queue holds the outbox)', [
-    ['src/tenant.ts', "      this.ctx.storage.transactionSync(() => {\n        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", "      if (row.kv_key === `retention:${this.tenant}` && this.maint) {\n        try {\n          await this.maint.send({ v: MAINTENANCE_REQUEST_VERSION, tenant: this.tenant }, { delaySeconds: RETENTION_APPLY_DELAY_S })\n        } catch {\n          return false\n        }\n      }\n      this.ctx.storage.transactionSync(() => {\n"],
-  ]],
-  ['D89 R2: the published retention row owes nothing', [['src/tenant.ts', "        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", '']]],
+  ['D89 R1: a maintenance request that cannot be sent holds up the records', [['src/tenant.ts', 'const kv = names.length ? await this.outbox.send(names) : null', "await this.sendOwed()\n    const owed = this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', this.tenant, MAINT_OWED)\n    const kv = names.length === 0 ? null : owed ? 'pending' : await this.outbox.send(names)"]]],
+  ['D89 R2: the published retention row owes nothing', [['src/tenant.ts', 'if (name === `retention:${this.tenant}`) this.oweMaintenance(value)', 'void name, void value']]],
   ['D89 R3: a failed send deletes the owed row', [['src/tenant.ts', "      } catch {\n        return\n      }\n    }\n    // Only what was sent", "      } catch {\n        // ignored\n      }\n    }\n    // Only what was sent"]]],
-  ['D89 R4: the alarm ignores an owed request', [['src/tenant.ts', "    if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines", '    if (o !== null) deadlines']]],
+  ['D89 R4: the alarm ignores an owed request', [['src/tenant.ts', "    if (this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines.push(Date.now() + MAINT_RETRY_MS)\n", '']]],
   ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
-  ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while records of one name land in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  // ---- D114: who may apply, and what a name, a body and a patch may be ----
+  ['D114 agents: one agent applies what another wrote', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (!mayApply(t, c) && (by.subject === c.id.subject || editors.some((e) => e.subject === c.id.subject))) {\n    const own']]],
+  ['D114 body: nested as deep as the sender likes', [['src/index.ts', 'if (deeperThan(body, MAX_BODY_DEPTH)) throw', 'if (false) throw']]],
+  ['D114 body: each change of a proposal has a count of its own for what it copies', [['src/ops-proposals.ts', 'applyOps(doc, ch.ops, copies)', 'applyOps(doc, ch.ops)']]],
+  ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
+  ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
+  ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
+  ['D114 names: only control characters are refused', [['src/util.ts', '(?![\\u{FE00}-\\u{FE0F}])${INVISIBLE_CLASS}|[\\p{Zl}\\p{Zp}\\u{2800}]', '[\\p{Cc}]']]],
+  ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
+  // ---- D114: when a secret ends ----
+  ['D114 end: the record does not say when its secret ends', [['src/ops-keys.ts', '...(end === null ? {} : { expiresAt: end }) }', '}']]],
+  ['D114 end: a record with less than a minute to go is removed at once', [['src/outbox.ts', '  if (left <= 0) return null\n', '  if (left < 61) return null\n']]],
+  ['D114 end: a record with less than a minute to go is written with an expiration KV refuses', [['src/outbox.ts', 'return Math.max(row.expiration, Math.ceil(now / 1000) + KV_NEAREST_EXPIRATION_S)', 'return row.expiration']]],
+  ['D114 end: a record that does not say its end outlives it', [['src/outbox.ts', "  if ((JSON.parse(row.value) as { expiresAt?: number }).expiresAt === undefined) return left < 61 ? null : row.expiration\n", '']]],
+  ['D114 end: the later of the overlap and the expiry', [['src/ops-keys.ts', 'const end = ends.length ? Math.min(...ends) : null', 'const end = ends.length ? Math.max(...ends) : null']]],
+  // ---- D114 (d): from storage to KV (src/outbox.ts) ----
+  ['D114 queue: an older record of the name goes on waiting', [['src/outbox.ts', "    t.run('DELETE FROM outbox WHERE tenant = ? AND kv_key = ?', t.tenant, name)\n", '']]],
+  ['D114 queue: a record queued during a write goes with the one that was written', [['src/outbox.ts', "    t.transaction(() => {\n      this.landed(row.kv_key, row.value)\n      t.run('DELETE FROM outbox WHERE tenant = ? AND kv_key = ? AND seq <= ?', t.tenant, row.kv_key, row.seq)", "    t.transaction(() => {\n      this.landed(row.kv_key, row.value)\n      t.run('DELETE FROM outbox WHERE tenant = ? AND kv_key = ? AND seq <= ?', t.tenant, row.kv_key, row.seq + 1e9)"]]],
+  ['D114 queue: two writes of one name at once', [['src/outbox.ts', '    let run = this.writing.get(name)\n', '    let run: Promise<KvState> | undefined\n']]],
+  ['D114 queue: the record is read before the wait for a lane', [['src/outbox.ts', "      while (this.newest(name)) {\n        await this.lane(isKey(name))\n        try {\n          // Read again: a newer record may have taken its place while this one waited for a lane.\n          const row = this.newest(name)\n", "      for (let row = this.newest(name); row; row = this.newest(name)) {\n        await this.lane(isKey(name))\n        try {\n"]]],
+  ['D114 queue: a row goes before KV has it', [['src/outbox.ts', 'if (broken === null && (await this.put(row))) {\n            this.done(row)\n', 'if (broken === null && (this.done(row), await this.put(row))) {\n']]],
+  ['D114 queue: one write at a time for all names', [['src/outbox.ts', 'const LANES = 5\n', 'const LANES = 1\n']]],
+  ['D114 queue: as many writes at once as there are names', [['src/outbox.ts', 'const LANES = 5\n', 'const LANES = 1000\n']]],
+  ['D114 queue: a lane goes to the oldest key', [['src/outbox.ts', 'this.newestNext ? this.keys.pop() : this.keys.shift()', 'this.keys.shift()']]],
+  ['D114 queue: a lane goes to the newest key', [['src/outbox.ts', 'this.newestNext ? this.keys.pop() : this.keys.shift()', 'this.keys.pop()']]],
+  ['D114 queue: settings go before keys', [['src/outbox.ts', '    if (this.keys.length > 0) {\n', '    if (this.others.length > 0) next = this.others.shift()\n    else if (this.keys.length > 0) {\n']]],
+  ['D114 queue: a new object writes at once over what may still be on its way', [['src/outbox.ts', 'this.quietUntil = Date.now() + QUIET_MS', 'this.quietUntil = 0']]],
+  ['D114 queue: a refused name is tried again at once', [['src/outbox.ts', 'const FIRST_PAUSE_MS = 1_000', 'const FIRST_PAUSE_MS = 0']]],
+  ['D114 queue: the pause does not grow', [['src/outbox.ts', ' * 2 ** Math.min(row.tries, 10)', '']]],
+  ['D114 queue: the pause grows without end', [['src/outbox.ts', 'Math.min(LONGEST_PAUSE_MS, FIRST_PAUSE_MS * 2 ** Math.min(row.tries, 10))', 'FIRST_PAUSE_MS * 2 ** Math.min(row.tries, 10)']]],
+  ['D114 queue: a request leaves a refused record to the alarm at once', [['src/outbox.ts', '        if (again >= until) return ', '        if (again > 0) return ']]],
+  ['D114 queue: a request tries again after its own pause, though the alarm has just been refused', [['src/outbox.ts', '        if (again <= Date.now()) break\n        await sleep(again - Date.now())\n', '        await sleep(again - Date.now())\n        break\n']]],
+  ['D114 queue: a request waits for KV however long it takes', [['src/outbox.ts', 'const REQUEST_WAITS_MS = 3_000', 'const REQUEST_WAITS_MS = 60_000']]],
+  ['D114 queue: a request asks over and over whether a slow write is done', [['src/outbox.ts', "      const state = await within(until - Date.now(), this.write(name))\n      if (state === undefined) return 'pending' // KV is still at it, and the write goes on\n", "      const state = (await within(until - Date.now(), this.write(name))) ?? 'pending'\n"]]],
+  ['D114 queue: the alarm is set for the time a row of an older release has, which is 0', [['src/tenant.ts', 'setAlarm(Math.max(Date.now(), Math.min(...deadlines)))', 'setAlarm(Math.min(...deadlines))']]],
+  ['D114 queue: nothing arms the alarm for what waits', [['src/tenant.ts', '    if (o !== null) deadlines.push(o)\n', '']]],
+  ['D114 queue: the alarm tries every name, due or not', [['src/outbox.ts', "'SELECT kv_key FROM outbox WHERE tenant = ? AND retry_at <= ? ORDER BY retry_at LIMIT ?', this.t.tenant, Date.now(), ALARM_NAMES", "'SELECT kv_key FROM outbox WHERE tenant = ? AND retry_at <= ? ORDER BY retry_at LIMIT ?', this.t.tenant, 1e15, ALARM_NAMES"]]],
+  ['D114 queue: one alarm takes on any number of names', [['src/outbox.ts', 'const ALARM_NAMES = 500', 'const ALARM_NAMES = 100_000']]],
+  ['D114 queue: an alarm waits for its writes however long they take', [['src/outbox.ts', 'const ALARM_WAITS_MS = 10_000', 'const ALARM_WAITS_MS = 600_000']]],
+  ['D114 queue: what a rolled-back change queued is left for the next request', [['src/tenant.ts', '      this.outbox.taken() // rolled back with the rest\n', '']]],
+  ['D114 queue: the queue is counted for every change', [['src/outbox.ts', "    this.queued.add(name)\n", "    this.queued.add(name)\n    t.one('SELECT COUNT(*) AS n, MIN(created_at) AS m FROM outbox WHERE tenant = ?', t.tenant)\n"]]],
+  // ---- D114 (e): what is kept, and what gives way (src/kept.ts) ----
+  ['D114 kept: the oldest revisions go first, however long they were current', [['src/kept.ts', 'grid: grid(r.at, kept[i + 1]?.at ?? r.at)', 'grid: 0']]],
+  ['D114 kept: the revisions that were current for the shortest time go first, those in the place of others too', [['src/kept.ts', 'grid: grid(r.at, kept[i + 1]?.at ?? r.at)', 'grid: (kept[i + 1]?.at ?? r.at) - r.at']]],
+  ['D114 kept: the newest revisions go with the rest', [['src/kept.ts', 'newest: i >= kept.length - t.caps.newestRevisions', 'newest: false']]],
+  ['D114 kept: what an open proposal is based on may go', [['src/kept.ts', 'new Set([dash.head, ...bases])', 'new Set([dash.head])']]],
+  ['D114 kept: what a dashboard was at the end of a day or a week may go', [['src/kept.ts', 'for (const moment of moments(now)) stays', 'for (const moment of [] as number[]) stays']]],
+  ['D114 kept: the moments are counted back from now', [['src/kept.ts', 'for (const moment of moments(now)) stays', 'for (const moment of [1, 7, 30].map((d) => now - d * DAY_MS)) stays']]],
+  ['D114 kept: only the last five days stay', [['src/kept.ts', 'const STAYS_DAYS = 7', 'const STAYS_DAYS = 5']]],
+  ['D114 kept: only what it was four weeks back stays', [['src/kept.ts', 'const STAYS_WEEKS = 5', 'const STAYS_WEEKS = 4']]],
+  ['D114 kept: only what the changed dashboard\'s proposals are based on stays, for every dashboard', [['src/kept.ts', 'thin(t, d, now, bases.get(d.id) ?? [], want)', 'thin(t, d, now, bases.get(dash.id) ?? [], want)']]],
+  ['D114 kept: of a dashboard with several open proposals one base stays', [['src/kept.ts', 'bases.set(p.dashboard, [...(bases.get(p.dashboard) ?? []), p.base])', 'bases.set(p.dashboard, [p.base])']]],
+  ['D114 kept: the purge reads all the proposals for each dashboard', [['src/schema.ts', 'CREATE INDEX IF NOT EXISTS proposals_of ON proposals (tenant, dashboard, status);\n', '']]],
+  ['D114 kept: the open proposals are read again for every dashboard', [['src/kept.ts', 'bases ??= openBases(t)', 'bases = openBases(t)']]],
+  ['D114 kept: one change removes any number of revisions', [['src/kept.ts', 'if (over <= 0 || left <= 0) return removed', 'if (over <= 0) return removed']]],
+  ['D114 kept: dashboards in use are given up with the deleted ones', [['src/kept.ts', 'FROM dashboards WHERE tenant = ? AND deleted_at IS NOT NULL\n', 'FROM dashboards WHERE tenant = ?\n']]],
+  ['D114 kept: revisions past their number stay', [['src/kept.ts', '    if (count > 0) take(dash, { count })\n', '']]],
+  ['D114 kept: a full tenant refuses a change while there is history to remove', [['src/kept.ts', '  for (const d of history) {\n', '  for (const d of [] as typeof history) {\n']]],
+  ['D114 kept: history goes from the dashboard with the least first', [['src/kept.ts', 'ORDER BY history DESC, id`', 'ORDER BY history, id`']]],
+  ['D114 kept: a tenant may hold any number of bytes', [['src/kept.ts', "  if (over <= 0) return removed\n  const used = ", "  if (over < Infinity) return removed\n  const used = "]]],
+  ['D114 kept: the bytes of a deleted dashboard count until it is purged', [['src/kept.ts', "'SELECT SUM(bytes) AS n FROM dashboards WHERE tenant = ? AND deleted_at IS NULL'", "'SELECT SUM(bytes) AS n FROM dashboards WHERE tenant = ?'"]]],
+  ['D114 kept: a deleted dashboard counts as one until it is purged', [['src/kept.ts', "'SELECT COUNT(*) AS n FROM dashboards WHERE tenant = ? AND deleted_at IS NULL'", "'SELECT COUNT(*) AS n FROM dashboards WHERE tenant = ?'"]]],
+  ['D114 kept: a dashboard is restored past the number a tenant may have', [['src/ops-dashboards.ts', "c.input.params.dashboard!, 'deleted')\n  requireRoomForDashboard(t)\n", "c.input.params.dashboard!, 'deleted')\n"]]],
+  ['D114 kept: a dashboard is restored past the bytes a tenant may have', [['src/ops-dashboards.ts', 'const gone = goneOf(makeRoom(t, dash, c.now))\n  t.audit(c.actor, c.now, \'dashboard.restore\'', 'const gone = {}\n  t.audit(c.actor, c.now, \'dashboard.restore\'']]],
+  ['D114 kept: any number of deleted dashboards is kept', [['src/ops-dashboards.ts', '  trimDeleted(t, c.now)\n', '']]],
+  ['D114 kept: the ones deleted first are given up first', [['src/kept.ts', 'ORDER BY deleted_at - created_at DESC, id', 'ORDER BY deleted_at DESC, id']]],
+  ['D114 kept: deleted dashboards are counted, not weighed', [['src/kept.ts', "       WHERE n > ? OR held > ?)`,\n    now, t.tenant, t.tenant, t.caps.maxDeletedDashboards, t.caps.maxTenantBytes,", "       WHERE n > ? OR held > ?)`,\n    now, t.tenant, t.tenant, t.caps.maxDeletedDashboards, 1e15,"]]],
+  ['D114 kept: a deletion promises 30 days, whatever is given up', [['src/ops-dashboards.ts', "iso(loadDashboard(t, dash.id, 'deleted').purge_at)", 'iso(c.now + DELETED_RETENTION_DAYS * DAY_MS)']]],
+  ['D114 kept: the audit log does not say which revisions went', [['src/ops-dashboards.ts', 'Object.keys(removed).length > 0 ? { revisionsRemoved: removed } : {}', '{}']]],
+  ['D114 kept: one proposer may have any number of open proposals', [['src/kept.ts', 'mine.n >= caps.maxOpenProposalsPerKey)', 'false)']]],
+  ['D114 kept: one proposer may have open proposals of any size', [['src/kept.ts', 'p.proposer !== null && myBytes > caps.maxOpenProposalBytesPerKey)', 'false)']]],
+  ['D114 kept: a tenant may have any number of open proposals', [['src/kept.ts', 'all.n >= caps.maxOpenProposals)', 'false)']]],
+  ['D114 kept: a tenant may have open proposals of any size', [['src/kept.ts', 'if (all.bytes + p.bytes > caps.maxOpenProposalBytes)', 'if (false)']]],
+  ['D114 kept: an edit counts in full, not by what it adds', [['src/ops-proposals.ts', 'proposer: c.actor.subject === by.subject ? by.subject : null, more: 0, bytes: bytes - existing.bytes })\n    t.run(\'UPDATE proposals SET message', 'proposer: c.actor.subject === by.subject ? by.subject : null, more: 0, bytes })\n    t.run(\'UPDATE proposals SET message']]],
+  ['D114 kept: what a reviewer adds counts against the proposer', [['src/ops-proposals.ts', 'proposer: c.actor.subject === by.subject ? by.subject : null, more: 0, bytes: bytes - existing.bytes })\n    t.run(\'UPDATE proposals SET message', 'proposer: by.subject, more: 0, bytes: bytes - existing.bytes })\n    t.run(\'UPDATE proposals SET message']]],
+  ['D114 kept: past a limit not even a smaller proposal is taken', [['src/kept.ts', '  if (p.more === 0 && p.bytes <= 0) return\n', '']]],
+  ['D114 kept: a closed proposal stays for ever', [['src/kept.ts', "  t.run(\"DELETE FROM proposals WHERE tenant = ? AND status <> 'open' AND resolved_at <= ?\", t.tenant, now - CLOSED_RETENTION_DAYS * DAY_MS)\n", '']]],
+  ['D114 kept: nothing wakes the object for a closed proposal', [['src/tenant.ts', '    if (closed !== null) deadlines.push(closed)\n', '']]],
+  ['D114 kept: closed proposals have no limit but their time', [['src/kept.ts', '       WHERE n > ? OR held > ?)`,\n    t.tenant, t.tenant, t.caps.maxClosedProposals, t.caps.maxClosedProposalBytes,', '       WHERE n > ? OR held > ?)`,\n    t.tenant, t.tenant, 1e9, 1e15,']]],
+  ['D114 kept: the proposals closed last go first', [['src/kept.ts', 'ORDER BY resolved_at DESC, id', 'ORDER BY resolved_at, id']]],
+  ['D114 kept: only a decline makes room among the closed', [['src/ops-proposals.ts', "  trimClosed(t, c.now)\n  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, null", "  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, null"], ['src/ops-proposals.ts', "  trimClosed(t, c.now)\n  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, {", "  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, {"]]],
+  ['D114 kept: the audit log repeats all that a proposal holds', [['src/ops-proposals.ts', '({ ...view(row, now, false), bytes: row.bytes, ...content })', '({ ...view(row, now, true), bytes: row.bytes, ...content })']]],
+  ['D114 kept: the size of a dashboard does not follow what is removed', [['src/schema.ts', 'SET bytes = bytes - OLD.bytes', 'SET bytes = bytes']]],
+  ['D114 kept: an upgrade starts every size at nothing', [['src/schema.ts', 'UPDATE dashboards SET bytes = COALESCE((SELECT SUM(r.bytes) FROM revisions r WHERE r.tenant = dashboards.tenant AND r.dashboard = dashboards.id), 0);\n', '']]],
   // ---- D107: the approval page: the forms of /oauth/authorize, and one approval per request (test/authorize-forms.test.ts, test/approve-once.test.ts) ----
   ['D107: the door opens an address the query names (open redirect)', [['src/oauth-http.ts', "location.replace('${OAUTH_APPROVAL_PATH}'+location.search)`", "location.replace(new URLSearchParams(location.search).get('next')||'${OAUTH_APPROVAL_PATH}'+location.search)`"]]],
   ['D107: the door\'s policy allows any inline script', [['src/oauth-http.ts', "script-src 'sha256-${DOOR_SCRIPT_SHA256}'", "script-src 'unsafe-inline'"]]],
@@ -323,27 +413,19 @@ const mutants = [
   ['D107: earlier connections: said to have ended, and live', [['src/ops-oauth.ts', "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n", '']]],
   ['D107: earlier connections: the ended ones are not in the audit entry', [['src/ops-oauth.ts', '    ...(ended.length ? { endedGrants:', '    ...(false && ended.length ? { endedGrants:']]],
   // The name an application gives itself, without the characters that show as nothing (contracts/text.ts).
-  ['D107: names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFB}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
+  ['D107: names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFC}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
   ['D107: names: what shows as nothing stays in a name', [['src/oauth.ts', "    .replace(INVISIBLE, ' ')\n", '']]],
   ['D107: names: a name of blanks is a name', [['src/oauth.ts', "one || 'unnamed application'", 'one']]],
   ['D107: names: one that an earlier release signed is shown as it signed it', [['src/oauth.ts', 'name: displayName(r.name)', 'name: r.name']]],
   ['D107: names: one in an earlier copy of a description is shown as it was signed', [['src/cimd.ts', 'name: displayName(d.name)', 'name: d.name']]],
-  ['D107: names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', 'c && { ...c, name: displayName(c.name) }', 'c']]],
+  ['D107: names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', '({ ...c, name: displayName(c.name) })', 'c']]],
   ['D107: names: half a character stays in a name', [['../contracts/text.ts', String.raw`\p{Cc}\p{Cs}`, String.raw`\p{Cc}`]]],
   ['D107: names: a name is cut inside a letter', [['src/oauth.ts', "  for (const { segment, index } of LETTERS.segment(one)) {\n    taken += [...segment].length\n    if (taken > OAUTH_LIMITS.clientNameLength) return `${one.slice(0, index).trimEnd()}…`\n  }\n", "  if ([...one].length > OAUTH_LIMITS.clientNameLength) return `${[...one].slice(0, OAUTH_LIMITS.clientNameLength).join('')}…`\n"]]],
   ['D107: names: any number of marks stand on one letter', [['src/oauth.ts', "    .replace(TOO_MANY_MARKS, '$1')\n", '']]],
   ['D107: names: a mark before the first letter is drawn over what is before the name', [['src/oauth.ts', String.raw`    .replace(/^[\s\p{M}]+/u, '')`, "    .replace(/^\\s+/u, '')"]]],
   // What a request says is not said again by viz (test/authorize-forms.test.ts, "what a request says is not said again by viz").
-  ['D107: repeats: whatever is asked for as a scope is named', [['src/oauth.ts', 'unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null', 'unknown[0] ?? null']]],
-  ['D107: repeats: a parameter sent twice is named, whatever it is called', [['src/oauth-http.ts', "${FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'}", 'The parameter ${k}']]],
   ['D107: repeats: an address that is refused as a client id is said', [['src/oauth-http.ts', 'The application is identified by an address that viz does not accept: the client id ${problem}.', 'The application is identified by ${clientId}, but the client id ${problem}.']]],
   ['D107: repeats: the approval\'s answer puts the name into a sentence', [['src/ops-oauth.ts', `warnings.push("The application's name is the one it gives itself. viz has not checked it.")`, 'warnings.push(`The application\'s name ("${client.name}") is the one it gives itself. viz has not checked it.`)']]],
-  // Who asks, and what it is counted as (the same file, "who asks, and what it is counted as").
-  ['D107: counts: every use spends one count', [['src/ratelimit.ts', '`${use}.${sentBy(req)}|${key}`', '`${sentBy(req)}|${key}`']]],
-  ['D107: counts: whoever sends spends one count', [['src/ratelimit.ts', '`${use}.${sentBy(req)}|${key}`', '`${use}|${key}`']]],
-  ['D107: counts: what another site\'s page asks for unseen is counted and answered', [['src/oauth-http.ts', "      if (authorizes && unseen(req)) return page(403", "      if (false && authorizes && unseen(req)) return page(403"]]],
-  ['D107: counts: a frame of another site\'s page counts as a window', [['src/oauth-http.ts', "req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document'", "req.headers.get('Sec-Fetch-Mode') === 'navigate'"]]],
-  ['D107: counts: a page of a sibling host is taken for nobody\'s', [['src/ratelimit.ts', "site === 'cross-site' || site === 'same-site' ? 'other'", "site === 'cross-site' ? 'other'"]]],
   ['D107: a failure of the page is answered as the token endpoint\'s', [['src/oauth-http.ts', "    if (path === '/oauth/authorize') return page(500,", "    if (path === '/oauth/nothing') return page(500,"]]],
   // One approval per request, known by application and challenge (test/approve-once.test.ts).
   ['D107: once: a request is good again when its grant has ended', [['src/ops-oauth.ts', "DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ? AND used_at IS NULL'", "DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ?'"]]],
@@ -358,8 +440,8 @@ const mutants = [
   ['D107: limits: what the key does not hold is not said at a limit', [['src/ops-oauth.ts', 'withheld: notGiven(req.scope, req.scope.filter((s) => mine.has(s))) })', 'withheld: [] })']]],
   // What a scope includes (test/oauth.test.ts).
   ['D107: includes: what a granted scope includes is said to be withheld', [['src/ops-oauth.ts', '  const withheld = notGiven(req.scope, granted)\n', '  const withheld = req.scope.filter((s) => !granted.includes(s))\n']]],
-  ['D107: includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) warnings.push(', '  if (false) warnings.push(']]],
-  ['D107: includes: the text does not say what a scope includes', [['src/oauth-http.ts', "${OAUTH_SCOPE_INCLUDES[s].length > 0 ? `", "${false ? `"]]],
+  ['D107: includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) {\n', '  if (false) {\n']]],
+  ['D107: includes: the text does not say what a scope includes', [['src/oauth-http.ts', '  if (includes.length > 0) lines.push(', '  if (false) lines.push(']]],
   ['D107: includes: a wider scope than was asked for can be chosen', [['src/ops-oauth.ts', 'const within = OAUTH_SCOPES.filter((s) => covers(req.scope, s))', 'const within = OAUTH_SCOPES.filter((s) => covers(req.scope, s) || req.scope.some((r) => OAUTH_SCOPE_INCLUDES[s].includes(r)))']]],
   ['D107: the text is silent about who made an application that registered itself', [['src/oauth-http.ts', "      : ['Made by:      viz does not know. Any program can give itself this name.']),", '      : []),']]],
   // (test/words-version.test.ts, where a later release answers, whose words are the third wording)
@@ -371,12 +453,34 @@ const mutants = [
   ['D107: words: the agent surface is told the current wording, not the grant\'s', [['src/ops-oauth.ts', 'wordsVersion: g.words_version,', 'wordsVersion: wordsShown({ words: 999 }),']]],
   ['D107: words: a grant from before the version was written is taken for a current one', [['src/schema.ts', 'words_version INTEGER NOT NULL DEFAULT 1', 'words_version INTEGER NOT NULL DEFAULT 3']]],
 ]
+if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
+
+/** The suite's error, with its output, if it failed, or null. */
+const failure = () => {
+  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
+  try {
+    // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
+    // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
+    execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return Object.assign(e, { out: String(e.stdout ?? '') + String(e.stderr ?? '') })
+  } finally {
+    rmSync(cache, { recursive: true, force: true })
+  }
+}
 
 const only = process.argv[2]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
+const unmutated = failure()
+if (unmutated) {
+  console.error(`the unmutated tests fail (${process.env.MUTANT_TESTS ?? 'the whole suite'}):\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800) || unmutated.message}`)
+  process.exit(2)
+}
 let survived = 0
 let n = 0
-for (const [name, edits] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, edits] of chosen) {
   n++
   const originals = new Map()
   let applied = true
@@ -386,23 +490,21 @@ for (const [name, edits] of mutants) {
       applied = false
       break
     }
-    writeFileSync(file, current.replace(from, to))
+    writeFileSync(file, current.replace(from, () => to))
   }
   let failed = false
   let noResult = false
   let timedOut = false
   let detail = ''
-  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
   if (applied) {
     try {
       // The generated document must follow its source, as it would in a real change.
       if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
-      // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
-      // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
-      execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+      const e = failure()
+      if (e) throw e
     } catch (e) {
       if (e.status === 124 || e.status === 137) timedOut = true
-      const out = String(e.stdout ?? '') + String(e.stderr ?? '')
+      const out = e.out ?? ''
       const tests = /Tests\s+(\d+) failed/.exec(out)
       const files = [...new Set([...out.matchAll(/FAIL\s+(test\/[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1].replace('test/', '').replace('.test.ts', '')))]
       // Only a test that ran and failed, or a run that hung past the timeout, kills a mutant. A
@@ -417,7 +519,6 @@ for (const [name, edits] of mutants) {
       } else noResult = true
     }
   }
-  rmSync(cache, { recursive: true, force: true })
   for (const [file, text] of originals) writeFileSync(file, text)
   if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
   if (!applied) {

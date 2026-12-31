@@ -6,17 +6,18 @@
 import { runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
-import { OAUTH_LIMITS, OAUTH_REQUEST_TYPE, OAUTH_SCOPES } from '../../contracts/oauth'
+import { OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_REQUEST_TYPE, OAUTH_SCOPES } from '../../contracts/oauth'
 import { parseClientDocument, signDocument, verifyDocument } from '../src/cimd'
 import { displayName, signRegistration } from '../src/oauth'
-import { get, makeKey, newTenant, stubOf } from './helpers'
+import { sweepOAuth } from '../src/ops-oauth'
+import { get, makeKey, newTenant, post, stubOf } from './helpers'
 import { REDIRECT, approve, authorizeUrl, connect, introspect, newRequest, oauthFetch, pkce, register } from './oauth'
 
 const range = (from: number, to = from) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 /** By their numbers, not by the class under test: controls, soft hyphen, joiners and fillers, Mongolian and other selectors, direction marks and overrides, tags. */
 const HIDDEN = [
   ...range(0x00, 0x1f), ...range(0x7f, 0x9f), 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5, ...range(0x180b, 0x180f), ...range(0x200b, 0x200f), ...range(0x2028, 0x202e),
-  ...range(0x2060, 0x206f), 0x3164, ...range(0xfe00, 0xfe0f), 0xfeff, 0xffa0, ...range(0xfff9, 0xfffb), ...range(0x1bca0, 0x1bca3), ...range(0x1d173, 0x1d17a), ...range(0xe0000, 0xe01ef),
+  ...range(0x2060, 0x206f), 0x3164, ...range(0xfe00, 0xfe0f), 0xfeff, 0xffa0, ...range(0xfff9, 0xfffc), ...range(0x1bca0, 0x1bca3), ...range(0x1d173, 0x1d17a), ...range(0xe0000, 0xe01ef),
 ]
 /** And what draws a blank. */
 const BLANK = [0x20, 0xa0, 0x1680, ...range(0x2000, 0x200a), 0x202f, 0x205f, 0x2800, 0x3000]
@@ -83,5 +84,17 @@ describe('the name an application gives itself', () => {
     await runInDurableObject(stubOf(tenant), (_i, s) => void s.storage.sql.exec('UPDATE oauth_clients SET name = ? WHERE tenant = ?', '\u034f\u3164', tenant))
     expect((await get(admin, '/oauth/grants')).body.items.map((g: { client: { name: string } }) => g.client.name)).toEqual(['unnamed application'])
     expect(await introspect(tenant, c.access)).toMatchObject({ status: 'active', clientName: 'unnamed application' })
+  })
+
+  it('is cleaned in the audit entry of a client that is forgotten', async () => {
+    const { tenant, admin } = await newTenant('names')
+    const c = await connect((await makeKey(admin, ['admin', ...OAUTH_SCOPES])).key)
+    expect((await post(admin, `/oauth/grants/${c.grant.id}/revoke`, {})).status).toBe(200)
+    await runInDurableObject(stubOf(tenant), (i, s) => {
+      s.storage.sql.exec('UPDATE oauth_clients SET name = ? WHERE tenant = ?', 'Claude\u00adCode', tenant)
+      s.storage.transactionSync(() => sweepOAuth(i, Date.now() + (OAUTH_LIFETIMES.clientIdleDays + 1) * 86_400_000))
+      const entry = s.storage.sql.exec<{ before: string }>("SELECT before FROM audit WHERE tenant = ? AND action = 'oauth.client.expire'", tenant).one()
+      expect(JSON.parse(entry.before).name).toBe('Claude Code')
+    })
   })
 })

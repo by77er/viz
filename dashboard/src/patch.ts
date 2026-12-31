@@ -2,7 +2,7 @@
  * RFC 6902 JSON Patch: `applyOps` (generic, atomic), `applyPatch` (dashboard
  * edit with revision check and re-validation), `diff` and `summarizeDiff`.
  */
-import { canonicalJson, clone, deepEqual, hasOwn, isObject, parsePointer, pointer, setOwn } from './json.ts'
+import { canonicalJson, clone, deepEqual, deeperThan, hasOwn, isObject, parsePointer, pointer, setOwn } from './json.ts'
 import { revisionOf } from './revision.ts'
 import type { Dashboard, Issue, Panel } from './types.ts'
 import { validate, walkLayout } from './validate.ts'
@@ -23,6 +23,19 @@ export interface PatchError {
 }
 
 export type ApplyOpsResult = { ok: true; doc: unknown } | { ok: false; error: PatchError }
+
+/** The most arrays and objects inside one another that a patch may leave. A dashboard has about ten. */
+export const MAX_PATCH_DEPTH = 100
+/**
+ * The most the `copy` operations of one patch, or of patches with one `CopyBudget`, may add together, in characters of JSON. A dashboard is at most a quarter of
+ * that. What a patch writes out is bounded by the size of the request it comes in.
+ */
+export const MAX_PATCH_COPIED = 1024 * 1024
+
+/** What copies have added so far, in characters of JSON. One object for all patches that are applied one after the other to the same document. */
+export interface CopyBudget {
+  used: number
+}
 
 class Fail extends Error {
   readonly suggestion?: string
@@ -75,6 +88,13 @@ function get(doc: unknown, tokens: string[]): unknown {
 
 interface Root {
   doc: unknown
+  copies: CopyBudget
+}
+
+/** Refuse a value that would nest too deep where it is about to be put. */
+function shallow(value: unknown, at: string[]): unknown {
+  if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw new Fail(`At ${pointer(at) || 'the root'} the result would have more than ${MAX_PATCH_DEPTH} arrays and objects inside one another.`)
+  return value
 }
 
 function add(root: Root, tokens: string[], value: unknown): void {
@@ -124,19 +144,23 @@ function replace(root: Root, tokens: string[], value: unknown): void {
 function applyOne(root: Root, op: unknown): void {
   if (!isObject(op)) throw new Fail('Each operation must be an object.')
   const kind = op.op
-  const needValue = () => {
+  const needValue = (at: string[]) => {
     if (!hasOwn(op, 'value') || op.value === undefined) throw new Fail(`"${String(kind)}" requires a "value".`)
-    return clone(op.value)
+    return clone(shallow(op.value, at))
   }
   switch (kind) {
-    case 'add':
-      return add(root, parse(op.path, 'path'), needValue())
+    case 'add': {
+      const to = parse(op.path, 'path')
+      return add(root, to, needValue(to))
+    }
     case 'remove':
       return void remove(root, parse(op.path, 'path'))
-    case 'replace':
-      return replace(root, parse(op.path, 'path'), needValue())
+    case 'replace': {
+      const to = parse(op.path, 'path')
+      return replace(root, to, needValue(to))
+    }
     case 'test': {
-      const expected = needValue()
+      const expected = needValue([])
       const actual = get(root.doc, parse(op.path, 'path'))
       if (!deepEqual(actual, expected)) {
         const shown = JSON.stringify(actual)
@@ -150,11 +174,15 @@ function applyOne(root: Root, op: unknown): void {
       if (from.length < to.length && from.every((t, i) => t === to[i])) throw new Fail(`Cannot move ${String(op.from)} into its own child ${String(op.path)}.`)
       get(root.doc, from) // must exist, even when from === path
       if (from.length === to.length && from.every((t, i) => t === to[i])) return
-      const value = remove(root, from)
-      return add(root, to, value)
+      return add(root, to, shallow(remove(root, from), to))
     }
-    case 'copy':
-      return add(root, parse(op.path, 'path'), clone(get(root.doc, parse(op.from, 'from'))))
+    case 'copy': {
+      const to = parse(op.path, 'path')
+      const value = shallow(get(root.doc, parse(op.from, 'from')), to)
+      root.copies.used += JSON.stringify(value).length
+      if (root.copies.used > MAX_PATCH_COPIED) throw new Fail(`The copies in this patch would add more than ${MAX_PATCH_COPIED} characters together.`, 'Copy less, or add what is needed with its value.')
+      return add(root, to, clone(value))
+    }
     default:
       throw new Fail(`Unknown operation ${JSON.stringify(kind)}.`, 'Operations are add, remove, replace, move, copy, test.')
   }
@@ -165,9 +193,9 @@ function applyOne(root: Root, op: unknown): void {
  * modified, and if any operation fails the result is the error and nothing
  * else (RFC 6902 §5).
  */
-export function applyOps(doc: unknown, ops: readonly unknown[]): ApplyOpsResult {
+export function applyOps(doc: unknown, ops: readonly unknown[], copies: CopyBudget = { used: 0 }): ApplyOpsResult {
   if (!Array.isArray(ops)) return { ok: false, error: { index: -1, message: 'A patch is an array of operations.' } }
-  const root: Root = { doc: clone(doc) }
+  const root: Root = { doc: clone(doc), copies }
   for (let i = 0; i < ops.length; i++) {
     try {
       applyOne(root, ops[i])

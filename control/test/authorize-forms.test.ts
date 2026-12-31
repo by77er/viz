@@ -269,8 +269,11 @@ describe('the facts for the approval page', () => {
     const line = (s: string) => t.split('\n').find((l) => l.startsWith(`              ${s} `))!.slice(14 + s.length).trim()
     for (const s of OAUTH_SCOPES) expect(line(s).startsWith(OAUTH_SCOPE_WORDS[s])).toBe(true)
     // What a wider scope includes is said with it, whether or not it was asked for by name.
-    expect(line('dashboards:write')).toBe(`${OAUTH_SCOPE_WORDS['dashboards:write']} (includes dashboards:read)`)
-    expect(line('dashboards:apply')).toBe(`${OAUTH_SCOPE_WORDS['dashboards:apply']} (includes dashboards:read and dashboards:write)`)
+    expect(line('dashboards:write')).toBe(OAUTH_SCOPE_WORDS['dashboards:write'])
+    expect(line('dashboards:apply')).toBe(OAUTH_SCOPE_WORDS['dashboards:apply'])
+    // What one includes is on a line of its own.
+    expect(t).toMatch(/for a person to apply\n {32}includes dashboards:read\n/)
+    expect(t).toMatch(/\n {32}includes dashboards:read and dashboards:write\n/)
     expect(line('read')).toBe(OAUTH_SCOPE_WORDS.read)
   })
 })
@@ -416,7 +419,7 @@ describe('what a request says is not said again by viz', () => {
   })
 })
 
-describe('who asks, and what it is counted as', () => {
+describe('what another site\'s page asks for unseen', () => {
   const FETCH = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image' }
   const WINDOW = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }
   const counting = (room: number) => {
@@ -448,30 +451,6 @@ describe('who asks, and what it is counted as', () => {
       expect(r.status, JSON.stringify(headers)).toBe(200)
       await r.body?.cancel()
     }
-  })
-
-  it('the approval page, windows of other sites, programs and registrations each have a count of their own', async () => {
-    const url = authorizeUrl(await newClient(), (await pkce()).challenge)
-    const { ask, keys } = counting(2)
-    const PAGE = { 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty', Accept: OAUTH_REQUEST_TYPE }
-    const registration: RequestInit = { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: [REDIRECT] }) }
-    const json = { 'Content-Type': 'application/json' }
-    const uses: [string, () => Promise<Response>][] = [
-      ['a window', () => ask(url, WINDOW)],
-      ['a program', () => ask(url)],
-      ['a program registers', () => ask('/oauth/register', json, registration)],
-      ['a site registers', () => ask('/oauth/register', { ...json, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }, registration)],
-      ['a token request without a credential', () => ask('/oauth/token', { 'Content-Type': 'application/x-www-form-urlencoded' }, { method: 'POST', body: 'x=1' })],
-      ['the approval page', () => ask(url, PAGE)],
-    ]
-    for (const [what, go] of uses) {
-      const got: number[] = []
-      for (let i = 0; i < 3; i++) { const r = await go(); got.push(r.status); await r.body?.cancel() }
-      // Each spends its own two, whatever was spent before it.
-      expect(got.map((s) => s === 429), what).toEqual([false, false, true])
-    }
-    expect(new Set(keys()).size).toBe(uses.length)
-    for (const k of keys()) expect(k.length).toBeLessThanOrEqual(100)
   })
 })
 

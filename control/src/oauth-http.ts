@@ -1,3 +1,4 @@
+import { readCapped } from '../../contracts/body'
 import {
   CLIENT_ID,
   CLIENT_METADATA,
@@ -13,6 +14,7 @@ import {
   type OAuthRequestProblem,
   type OAuthRequestRefusal,
   type OAuthRequestView,
+  type OAuthScope,
   type TenantOAuthRpc,
   type TokenRequest,
   isClientIdUrl,
@@ -23,7 +25,7 @@ import { clientDocument, clientIdUrlProblem, signDocument, staleCopySentences } 
 import { Problem } from './errors'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
-import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource, sentBy } from './ratelimit'
+import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource } from './ratelimit'
 import type { Tenant } from './tenant'
 import { randomId } from './util'
 
@@ -134,37 +136,6 @@ export function metadata(cfg: OAuthConfig): Record<string, unknown> {
 
 const MAX_FORM_BYTES = 16 * 1024
 
-/**
- * The body, or null when it is larger than `max` bytes. Read from the stream with a cap: a body
- * without Content-Length (chunked) is never buffered past `max` (review of D44, m-2).
- */
-export async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
-  if (Number(req.headers.get('Content-Length') ?? '0') > max) return null
-  if (!req.body) return new Uint8Array()
-  const reader = req.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > max) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    parts.push(value)
-  }
-  const out = new Uint8Array(size)
-  let at = 0
-  for (const p of parts) {
-    out.set(p, at)
-    at += p.byteLength
-  }
-  return out
-}
-
-const readBytes = readCapped
-
 const mediaType = (req: Request): string => (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
 
 /** The parameters the token and revocation endpoints know (RFC 6749, 7009, 7523, 7636, 8707): only these are named in an answer. */
@@ -173,7 +144,7 @@ const FORM_PARAMS = new Set(['grant_type', 'code', 'redirect_uri', 'client_id', 
 /** An `application/x-www-form-urlencoded` body. A parameter sent twice is an error (OAuth 2.1 §3.1, §3.2). */
 async function readForm(req: Request): Promise<Record<string, string> | Response> {
   if (mediaType(req) !== 'application/x-www-form-urlencoded') return oauthError(400, 'invalid_request', 'The body must be application/x-www-form-urlencoded.')
-  const bytes = await readBytes(req, MAX_FORM_BYTES)
+  const bytes = await readCapped(req, MAX_FORM_BYTES)
   if (!bytes) return oauthError(400, 'invalid_request', `The body may be at most ${MAX_FORM_BYTES} bytes.`)
   const params = new URLSearchParams(new TextDecoder().decode(bytes))
   const out: Record<string, string> = {}
@@ -190,7 +161,7 @@ async function register(req: Request, cfg: OAuthConfig): Promise<Response> {
   if (req.method !== 'POST') return json(405, { error: 'invalid_request', error_description: 'Register with POST.' }, { Allow: 'POST, OPTIONS' })
   if (!cfg.clientKey) return oauthError(503, 'temporarily_unavailable', 'Client registration is not configured on this deployment.')
   if (mediaType(req) !== 'application/json') return oauthError(400, 'invalid_client_metadata', 'The body must be application/json.')
-  const bytes = await readBytes(req, OAUTH_LIMITS.registrationBytes)
+  const bytes = await readCapped(req, OAUTH_LIMITS.registrationBytes)
   if (!bytes) return oauthError(400, 'invalid_client_metadata', `The registration may be at most ${OAUTH_LIMITS.registrationBytes} bytes.`)
   let m: Record<string, unknown>
   try {
@@ -239,6 +210,14 @@ async function register(req: Request, cfg: OAuthConfig): Promise<Response> {
 }
 
 // ---- the authorization request and the consent page ----
+
+/** What the text says of one scope: what it lets an application do and, on a line of its own, what it includes. Behind the description that would be longer than a window shows. */
+function scopeLines(s: OAuthScope, pad: number, words: Readonly<Record<OAuthScope, string>>): string[] {
+  const includes = OAUTH_SCOPE_INCLUDES[s]
+  const lines = [`              ${s.padEnd(pad)}  ${words[s]}`]
+  if (includes.length > 0) lines.push(`              ${' '.repeat(pad)}  includes ${includes.join(' and ')}`)
+  return lines
+}
 
 /** What every form of the page carries. Not CORS: another site has no business reading it. */
 const PAGE_HEADERS = {
@@ -513,7 +492,7 @@ function requestText(v: OAuthRequestView, cfg: OAuthConfig, asked: boolean): str
         ? [`              The approval code goes to ${new URL(v.returnsTo.uri).hostname}, not to ${doc!.host}, which published the description.`]
         : ['              Whoever runs that site receives the approval code.']),
     'Asks for:',
-    ...v.scopes.map((s) => `              ${s.padEnd(pad)}  ${v.words[s]}${OAUTH_SCOPE_INCLUDES[s].length > 0 ? ` (includes ${OAUTH_SCOPE_INCLUDES[s].join(' and ')})` : ''}`),
+    ...v.scopes.flatMap((s) => scopeLines(s, pad, v.words)),
     `Resource:     ${v.resource}`,
     `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days.`,
     '              An admin can end it at any time: POST /api/v1/control/oauth/grants/{grant}/revoke.',
@@ -643,8 +622,12 @@ async function revoke(req: Request, env: OAuthHttpEnv, later: Later): Promise<Re
   return json(200, null)
 }
 
-/** Asked for by another site's page and not as a window a person sees: a request, a picture, a frame. Nobody approves there, so it is answered before anything is counted or read (D107). */
-const unseen = (req: Request): boolean => sentBy(req) === 'other' && !(req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document')
+/**
+ * Asked for by another site's page and not as a window a person sees: a request, a picture, a frame. Nobody approves there, so it is answered before anything
+ * is counted or read. The browser sets these headers and no page can change them (Fetch Metadata); a program can, and only has itself refused.
+ */
+const unseen = (req: Request): boolean =>
+  /^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document')
 
 export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: ExecutionContext): Promise<Response> {
   const path = new URL(req.url).pathname

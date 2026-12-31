@@ -126,8 +126,12 @@ const TOKEN_COLS = 'hash, kind, grant_id, scopes, issued_at, expires_at, rotated
 
 const loadGrant = (t: Tenant, id: string): GrantRow | undefined => t.one<GrantRow>(`SELECT ${GRANT_COLS} FROM oauth_grants WHERE tenant = ? AND id = ?`, t.tenant, id)
 /** A stored client, its name cleaned as it is read: an earlier release may have stored it. */
-const readable = (c: ClientRow | undefined): ClientRow | undefined => c && { ...c, name: displayName(c.name) }
-const loadClient = (t: Tenant, id: string): ClientRow | undefined => readable(t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND id = ?`, t.tenant, id))
+const readable = (c: ClientRow): ClientRow => ({ ...c, name: displayName(c.name) })
+const readClient = (t: Tenant, q: string, ...b: SqlStorageValue[]): ClientRow | undefined => {
+  const c = t.one<ClientRow>(q, ...b)
+  return c && readable(c)
+}
+const loadClient = (t: Tenant, id: string): ClientRow | undefined => readClient(t, `SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND id = ?`, t.tenant, id)
 const keyOf = (t: Tenant, g: GrantRow) =>
   g.key === null ? undefined : t.one<{ id: string; name: string; key_id: string; disabled: number; expires_at: number | null }>('SELECT id, name, key_id, disabled, expires_at FROM keys WHERE tenant = ? AND id = ?', t.tenant, g.key)
 
@@ -307,7 +311,7 @@ const approve: Op = (t, c) => {
   // The client: bound in this tenant already, or a signed registration young enough to bind now. A
   // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
   // document may have changed since it was bound, and the approval follows what it says now.
-  let client = readable(t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id))
+  let client = readClient(t, `SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id)
   let evicted: ClientRow | null = null
   const reg = p.registration
   const byDocument = isClientIdUrl(req.client_id)
@@ -453,7 +457,10 @@ const approve: Op = (t, c) => {
     warnings.push(`The approval code goes to ${host}, which the application chose. Go on only if you know it.`)
   }
   if (replaced) warnings.push('This request was approved before and its approval code was not used. That approval has ended; this one takes its place.')
-  if (included.length) warnings.push(`${granted.filter((g) => OAUTH_SCOPE_INCLUDES[g].some((s) => included.includes(s))).join(' and ')} includes ${included.join(' and ')}: the application can do that too.`)
+  if (included.length) {
+    const wider = granted.filter((g) => OAUTH_SCOPE_INCLUDES[g].some((s) => included.includes(s)))
+    warnings.push(`${wider.join(' and ')} ${wider.length === 1 ? 'includes' : 'include'} ${included.join(' and ')}: the application can do that too.`)
+  }
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
   if (ended.length) warnings.push(`Earlier connections of this application that end with this approval: ${ended.length}.`)
   if (left.length) warnings.push(`Earlier connections of this application that your key approved and that stay: ${left.length}. To end them with this approval, name them in "ends" ("earlier" lists them).`)
@@ -731,7 +738,8 @@ function inertClient(t: Tenant, now: number): ClientRow | null {
   // client that keeps an older registration and is evicted cannot be approved again, so it is
   // preferred to stay that long). Then any, least recently used first: a tenant is never refused new
   // applications for days because of clients that can do nothing (round 2, B4).
-  return t.one<ClientRow>(
+  return readClient(
+    t,
     `SELECT ${CLIENT_COLS} FROM oauth_clients c WHERE c.tenant = ?
        AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id AND g.revoked_at IS NULL AND g.expires_at > ?)
      ORDER BY CASE WHEN c.client_id LIKE 'https:%' OR c.registered_at > ?
@@ -760,7 +768,7 @@ export function sweepOAuth(t: Tenant, now: number): void {
   )
   for (const c of idle) {
     t.run('DELETE FROM oauth_clients WHERE tenant = ? AND id = ?', t.tenant, c.id)
-    t.audit(SYSTEM, now, 'oauth.client.expire', 'oauth-client', c.id, { name: c.name, redirectUris: JSON.parse(c.redirect_uris) as string[], lastUsedAt: iso(c.last_used_at) }, null)
+    t.audit(SYSTEM, now, 'oauth.client.expire', 'oauth-client', c.id, { name: displayName(c.name), redirectUris: JSON.parse(c.redirect_uris) as string[], lastUsedAt: iso(c.last_used_at) }, null)
   }
 }
 

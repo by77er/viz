@@ -316,23 +316,13 @@ export const LISTED = 'listed' as const
 export type SourceUse = 'register' | 'authorize' | 'refused'
 
 /**
- * Who sent a request, as the browser says: `Sec-Fetch-Site` is set by the browser and no page can change it (Fetch Metadata). `own`: a page of
- * this origin, which is the approval page. `other`: a page of another site, a subdomain's too. `none`: nobody's page, or a program that is no
- * browser and says nothing, or a browser too old to say.
- */
-export function sentBy(req: Request): 'own' | 'other' | 'none' {
-  const site = req.headers.get('Sec-Fetch-Site')
-  return site === 'same-origin' ? 'own' : site === 'cross-site' || site === 'same-site' ? 'other' : 'none'
-}
-
-/**
  * The client's network: first thing at `/oauth/register` and `/oauth/authorize`; at `/oauth/token`
  * and `/oauth/revoke`, only for a request the Worker refuses by itself without a genuine credential
- * (review M-1; round 2, m-2). Counted per use and per sender (D107): what other sites' pages make the browsers of a network send is not
- * counted against its programs, nor against the approval page. People who share an address share these counts.
+ * (review M-1; round 2, m-2). Counted per use, and by nothing that the request says of itself: a program can write any header,
+ * so a count per sender would be as many limits as there are senders to claim. People who share an address share these counts.
  */
 export const limitSource = async (env: RateLimitEnv, req: Request, use: SourceUse): Promise<Refusal | null> => {
-  const keys = sourceKeys(req.headers.get('CF-Connecting-IP')).map(([name, key]): [LimitName, string] => [name, `${use}.${sentBy(req)}|${key}`])
+  const keys = sourceKeys(req.headers.get('CF-Connecting-IP')).map(([name, key]): [LimitName, string] => [name, `${use}|${key}`])
   return refusal((await firstRefusal(env, keys)) as LimitName | null)
 }
 

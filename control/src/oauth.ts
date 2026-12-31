@@ -365,7 +365,7 @@ export function callback(redirectUri: string, params: Record<string, string | nu
 
 const KNOWN = new Set<string>(OAUTH_SCOPES)
 
-/** What a scope looks like, for one this server does not offer: such a word may be named in an answer, and no other word of a request is (contracts/oauth.ts, `OAuthRequestProblem`). */
+/** What a scope looks like, for one this server does not offer: such a word may be named in an answer, and no other word of a request is. */
 const SCOPE_SHAPED = /^[a-z0-9:._-]{1,40}$/
 
 /**

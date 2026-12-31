@@ -243,12 +243,18 @@ interface Actor {
   kind: 'key' | 'agent'
   name: string | null
 }
-/** Who changed each dashboard last, in the mock. (In the real stack it is the key that seeded them.) */
+/** Who changed each dashboard last, in the mock. (In the real stack it is the key that seeded them: the owner's, or an agent's where `kind` says so.) */
 const CHANGED: Record<string, { at: string; by: Actor; created: string }> = {
   services_overview: { at: '2026-11-24T16:12:08.000Z', by: { subject: 'key:mockDana00000001', kind: 'key', name: 'Dana' }, created: '2026-09-02T09:30:00.000Z' },
   service_red: { at: '2026-11-18T13:20:41.000Z', by: { subject: 'key:mockAgent0000001', kind: 'agent', name: 'incident-agent' }, created: '2026-10-11T11:05:00.000Z' },
   pod_capacity: { at: '2026-11-02T08:01:00.000Z', by: { subject: 'key:mockLee000000001', kind: 'key', name: 'Lee' }, created: '2026-11-02T08:01:00.000Z' },
   checkout_path: { at: '2026-10-29T17:45:30.000Z', by: { subject: 'key:mockDana00000001', kind: 'key', name: 'Dana' }, created: '2026-10-29T17:45:30.000Z' },
+}
+
+/** The name of the agent that changed a dashboard last, null when a person did: real/seed.ts creates that dashboard with an agent's key. */
+export function agentOf(id: string): string | null {
+  const by = CHANGED[id]?.by
+  return by?.kind === 'agent' ? by.name : null
 }
 
 function view(d: SeedDashboard): Record<string, unknown> {
@@ -348,13 +354,15 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
   } catch {
     return problem(404, 'not-found', 'Not found', 'No such resource.', 'See /api/v1/control/openapi.json for the routes.')
   }
-  const notFound = (what: string) => problem(404, 'not-found', 'Not found', `No such ${what}.`, `List the ${what}s you can see and use an id from that list. Ids from another tenant never resolve.`)
   const found = sorted.find((d) => d.spec.metadata.id === id)
-  if (!found) return notFound('dashboard')
+  if (!found) return problem(404, 'not-found', 'Not found', 'No such dashboard.', 'List the dashboards you can see and use an id from that list. Ids from another tenant never resolve.')
   const kind = q.get('view') ?? 'spec'
   if (kind !== 'spec' && kind !== 'outline' && kind !== 'resolved')
     return problem(400, 'bad-view', 'Bad request', '"view" must be spec, outline or resolved.', 'Use ?view=spec (the default), ?view=outline, or ?view=resolved with var.<name>=<value> for each variable.')
-  if (q.get('revision') !== null && q.get('revision') !== '1') return notFound('revision')
+  // Control says more here than for other things: old revisions go to make room (D114), so one that was there may be gone.
+  if (q.get('revision') !== null && q.get('revision') !== '1') {
+    return problem(404, 'not-found', 'Not found', 'No such revision, or it is no longer kept.', `List the ones there are with GET /api/v1/control/dashboards/${id}/revisions. When a dashboard has very many, some of the old ones are removed.`)
+  }
   const revision = revisionOf(found.spec)
   const body: Record<string, unknown> = { dashboard: view(found), number: 1, revision, current: true, view: kind }
   if (kind === 'spec') body.spec = found.spec
