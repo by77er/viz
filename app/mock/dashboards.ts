@@ -354,13 +354,15 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
   } catch {
     return problem(404, 'not-found', 'Not found', 'No such resource.', 'See /api/v1/control/openapi.json for the routes.')
   }
-  const notFound = (what: string) => problem(404, 'not-found', 'Not found', `No such ${what}.`, `List the ${what}s you can see and use an id from that list. Ids from another tenant never resolve.`)
   const found = sorted.find((d) => d.spec.metadata.id === id)
-  if (!found) return notFound('dashboard')
+  if (!found) return problem(404, 'not-found', 'Not found', 'No such dashboard.', 'List the dashboards you can see and use an id from that list. Ids from another tenant never resolve.')
   const kind = q.get('view') ?? 'spec'
   if (kind !== 'spec' && kind !== 'outline' && kind !== 'resolved')
     return problem(400, 'bad-view', 'Bad request', '"view" must be spec, outline or resolved.', 'Use ?view=spec (the default), ?view=outline, or ?view=resolved with var.<name>=<value> for each variable.')
-  if (q.get('revision') !== null && q.get('revision') !== '1') return notFound('revision')
+  // Control says more here than for other things: old revisions go to make room (D114), so one that was there may be gone.
+  if (q.get('revision') !== null && q.get('revision') !== '1') {
+    return problem(404, 'not-found', 'Not found', 'No such revision, or it is no longer kept.', `List the ones there are with GET /api/v1/control/dashboards/${id}/revisions. When a dashboard has very many, some of the old ones are removed.`)
+  }
   const revision = revisionOf(found.spec)
   const body: Record<string, unknown> = { dashboard: view(found), number: 1, revision, current: true, view: kind }
   if (kind === 'spec') body.spec = found.spec

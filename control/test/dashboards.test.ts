@@ -232,6 +232,7 @@ describe('dashboards', () => {
     const unknown = await patch(t.admin, 'red', { ops: retitle(spec, 'x'), baseRevision: 'f'.repeat(32) })
     expect(unknown.status).toBe(409)
     expect(unknown.body.changedUnderneath).toBeNull()
+    expect(unknown.body.detail).toContain(`No revision ${'f'.repeat(32)} of this dashboard is known`)
     // the same through If-Match
     expect((await patch(t.admin, 'red', { ops: retitle(spec, 'x') }, { 'If-Match': `"${r1}"` })).status).toBe(409)
   })
@@ -387,29 +388,20 @@ describe('dashboards', () => {
     expect((await get(t.admin, '/dashboards/red')).status).toBe(200)
   })
 
-  it('caps: revisions per dashboard, bytes per tenant and spec size refuse with clear errors', async () => {
+  it('caps: bytes per tenant, spec size and the number of dashboards refuse with clear errors', async () => {
     const t = await newTenant()
     const stub = stubOf(t.tenant)
-    const created = await createDashboard(t.admin, 'red')
-    const spec = example('service_red', 'red')
-    const bytes = JSON.stringify(spec).length
+    await createDashboard(t.admin, 'red')
+    const bytes = JSON.stringify(example('service_red', 'red')).length
     const setCaps = (caps: Record<string, number>) => runInDurableObject(stub, (i: Tenant) => void Object.assign(i.caps, caps))
 
-    await setCaps({ maxRevisionsPerDashboard: 2 })
-    const p1 = await patch(t.admin, 'red', { ops: retitle(spec, 'two'), baseRevision: created.body.revision })
-    expect(p1.status).toBe(200)
-    const p2 = await patch(t.admin, 'red', { ops: retitle(spec, 'three'), baseRevision: p1.body.revision })
-    expect(p2.status).toBe(409)
-    expect(p2.body).toMatchObject({ code: 'too-many-revisions', limit: 2 })
-    expect(p2.body.fix).toBeTruthy()
-    expect((await get(t.admin, '/dashboards/red')).body.number).toBe(2)
-
-    await setCaps({ maxRevisionsPerDashboard: 500, maxTenantBytes: Math.round(bytes * 2.5) })
+    // (What gives way before a change is refused: test/kept.test.ts.)
+    await setCaps({ maxTenantBytes: Math.round(bytes * 1.5) })
     const full = await post(t.admin, '/dashboards', { spec: example('service_red', 'another') })
     expect(full.status).toBe(409)
     expect(full.body.code).toBe('tenant-storage-full')
     expect(full.body.usedBytes).toBeGreaterThan(bytes * 2 - 200)
-    expect(full.body.limitBytes).toBe(Math.round(bytes * 2.5))
+    expect(full.body.limitBytes).toBe(Math.round(bytes * 1.5))
     expect((await get(t.admin, '/dashboards')).body.total).toBe(1) // the half-made dashboard did not stay
 
     await setCaps({ maxTenantBytes: 1 << 30, maxSpecBytes: 1000 })

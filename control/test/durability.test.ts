@@ -1,8 +1,8 @@
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { authenticate } from '../../edge/src/auth'
 import type { Tenant } from '../src/tenant'
-import { auditOf, call, clearAuthCache, env, example, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
+import { alarmNow, auditOf, call, clearAuthCache, env, example, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 
 const failingKv = { get: () => Promise.reject(new Error('kv down')), put: () => Promise.reject(new Error('kv down')), delete: () => Promise.reject(new Error('kv down')) } as unknown as KVNamespace
 const breakKv = (tenant: string) => runInDurableObject(stubOf(tenant), (i: Tenant) => void (i.kv = failingKv))
@@ -88,7 +88,7 @@ describe('durability', () => {
     await evictDurableObject(stub)
     const results = await Promise.all(pending)
     const acked = results.filter((r) => r.status === 201)
-    await runInDurableObject(stub, (i: Tenant) => i.alarm()) // publish whatever the eviction interrupted
+    await alarmNow(t.tenant) // publish whatever the eviction interrupted
     const keys = (await get(t.admin, '/keys?limit=200')).body.items.filter((k: any) => k.name.startsWith('burst'))
     const created = await auditOf(t.admin, '&action=key.create')
     for (const r of acked) {
@@ -124,22 +124,21 @@ describe('durability', () => {
     expect(await outbox(t.tenant)).toBe(1)
     expect(await alarmAt(t.tenant)).not.toBeNull()
 
-    // more changes pile up behind it, in order: disable, enable, rotate
+    // more changes: disable, enable, rotate. Only the newest record of a name waits: the old secret's removal, and the new secret
     await post(t.admin, `/keys/${res.body.key.id}/disable`)
     await post(t.admin, `/keys/${res.body.key.id}/enable`)
     const rotated = await post(t.admin, `/keys/${res.body.key.id}/rotate`)
     expect(rotated.body.kv).toBe('pending')
-    expect(await outbox(t.tenant)).toBeGreaterThanOrEqual(5)
+    expect(await outbox(t.tenant)).toBe(2)
 
     // the object is evicted (which also brings KV back) and the alarm publishes everything
     await evictDurableObject(stub)
-    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await alarmNow(t.tenant)).toBe(true)
     expect(await outbox(t.tenant)).toBe(0)
     expect(await alarmAt(t.tenant)).toBeNull() // idle again: no alarm
     expect(await kvGet(`key:${keyId}`)).toBeNull() // the rotated-out secret did not come back
     expect(await edgeOk(full)).toBe(false)
     expect(await edgeOk(rotated.body.secret)).toBe(true)
-    expect((await kvGet(`revocation:${t.tenant}`)).generation).toBe(2)
     expect((await auditOf(t.admin)).map((a) => a.action)).toEqual(['key.rotate', 'key.enable', 'key.disable', 'key.create', 'tenant.provision'])
     await mendKv(t.tenant)
   })
@@ -208,7 +207,6 @@ describe('durability', () => {
     expect((await kvGet(`key:${k.keyId}`)).disabled).toBe(final.disabled)
     expect(await edgeOk(k.key)).toBe(!final.disabled)
     expect(await outbox(t.tenant)).toBe(0)
-    expect((await kvGet(`revocation:${t.tenant}`)).generation).toBe(10)
     expect((await auditOf(t.admin)).filter((a) => a.action === 'key.disable' || a.action === 'key.enable')).toHaveLength(20)
     expect(await alarmAt(t.tenant)).toBeNull()
   })

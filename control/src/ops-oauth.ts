@@ -200,7 +200,7 @@ export function grantView(t: Tenant, g: GrantRow, now: number): OAuthGrantView {
 
 /**
  * End a grant, inside the caller's transaction: its tokens and codes are deleted, its key
- * removed from SQLite and KV (revocation generation bumped), one audit entry. Idempotent.
+ * removed from SQLite and KV, one audit entry. Idempotent.
  */
 export function revokeGrant(t: Tenant, g: GrantRow, actor: Actor, now: number, reason: string): void {
   if (g.revoked_at !== null) return
