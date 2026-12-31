@@ -972,8 +972,9 @@ transaction at the end of the current event (or at 4 MB); each caller is answere
 after that transaction, with its own sequence number; a failed transaction answers every
 member with the error and stores nothing. `edge` answers an overload refusal with **503**
 and the shard's `Retry-After`, and refuses a tenant's next request before decoding it while
-every shard it may write to is inside that wait. A full buffer (tenant or shard cap) stays
-429.
+every shard it may write to is inside that wait. A full buffer (tenant or shard cap) is **503**
+too since D116, which replaces "a full buffer stays 429" here: that is the one refusal a sender
+meets when flush has stopped, the hour in which it must keep its data.
 
 **Alternatives.** (a) As built: one transaction per append, and the runtime's own overload
 errors at saturation. (b) Early refusal answered 429. (c) A group window of a few
@@ -981,9 +982,10 @@ milliseconds instead of the end of the event. (d) Larger in-flight limits (256) 
 
 **Why.** (a) saturated at 230–340 requests per second per shard with the 99th percentile
 near 1 s under overload, and its 503s came from the runtime after the request had queued.
-(b) Remote Write senders must retry 5xx and may retry 429; Prometheus does not retry 429
-by default, so an overload answered 429 can be dropped by the sender (training knowledge,
-the Remote Write 1.0 specification; not checked here). (c) and (d) were tried only in local
+(b) Remote Write senders must retry 5xx and may retry 429, and the commonest one does not:
+measured 2026-12-24 with the released programs (`edge/README.md`, "What senders do with each
+status"), Prometheus 3.17.0 with its default `queue_config` drops a batch answered 429 at the first
+answer, and every sender tried sends one answered 503 again. (c) and (d) were tried only in local
 workerd, where the clients and the shard share one thread (`shard/bench/results/tuning.log`):
 at 64 clients a 2 ms window raised throughput by a quarter and the 99th percentile from 243
 to 409 ms; at 160 clients a limit of 256 refused nothing and gave the most throughput (821/s,
@@ -4746,6 +4748,12 @@ is decided there).
 
 ## D77. A 429 stores nothing: a request of more than one batch reserves room on every shard it routes to before it appends; a body refused with 429 is refused before it is decoded while its shards would still refuse it
 
+**Changed by D116** (2026-12-24). A full buffer is answered 503, not 429; only a tenant's own rate is
+a 429. What this decision promises holds for the words and not for the status: an answer that says
+`nothing was stored` stored nothing, and a refusal after a stored part does not say so. Where the
+text below says 429 for a full buffer, read that. Refusing a known body before decoding it (point 3)
+is unchanged.
+
 **Decision.** (Added 2026-11-28, from S10's two findings: `spikes/s10-signals-trial/README.md`,
 "A request refused at the end can be partly stored" and "A 429 costs edge a full decode", measured
 on Cloudflare.)
@@ -7002,3 +7010,59 @@ what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and jo
 **Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
 case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
 the name they need without a joiner.
+
+## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
+
+**Decision.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the request now: a full buffer (it was
+429, D37 and D77), too much in flight, a stream being registered, a shard or the key-value store out of reach, a setting or record that
+cannot be used, and an error nobody foresaw (it was 500). **429** is left for the tenant's own ingest rate (D85). The gateway answers 503
+too when its host aliases are not usable (it was 500). The Prometheus file on the page "Send data" sets `retry_on_http_429` as well, for a
+proxy on the way that answers so.
+
+**Why.** An end-to-end review with released senders found data dropped without a word to the person who sent it (ING-F5, DOC-F8). What
+decides is what senders do with an answer, so that was measured, on 2026-12-24 with the released programs at their defaults
+(`edge/README.md`, "What senders do with each status"): Prometheus 3.17.0 drops a batch answered 429 at once; the OpenTelemetry Collector
+0.167.0, Alloy's OTLP exporter and the Python and Node SDKs drop one answered 500; all of them, Promtail and Alloy's other writers
+send one answered 502, 503 or 504 again. A full buffer is what a sender meets when flush has stopped, so a 429 there threw away the data of
+exactly the hours in which somebody would want it.
+
+**Alternatives.** (a) Keep 429 and tell people to set `retry_on_http_429`: it protects those who read that line, not those who already
+send. (b) 503 on Remote Write only, 429 elsewhere: the other senders retry both, so a second rule buys nothing. (c) 503 for the rate as well:
+the one refusal that is the tenant's doing would look like an outage of viz in every sender's log, and Prometheus, the sender that drops
+it, sends no spans or logs, the only signals with a rate. (d) 500 for a defect, so that a request that always fails is dropped at once:
+it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
+
+**Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
+
+## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+
+**Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
+400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
+with nothing honoured and ends. (3) The answer of any request ends at the latest 10 s after the longest a tool may take.
+
+**Why.** Only MCP 2025-03-26 has batches; later revisions removed them, and neither official SDK's client sends any
+(1.32.2 and 2.4.0, read in their sources), so 10 is room for a client nobody here has seen. The lists
+change only with a release or with the credential, and a stateless server has no connection to say so on, so it does not promise
+to. An answer ends whether or not every request in it was answered: a client may cancel one in the same batch.
+
+**Alternatives.** (a) Refuse batches altogether: simpler, but 2025-03-26 is a revision this server says it speaks. (b) The SDK's own
+bound, 100: more than any client needs. (c) Hand the subscriber's stream on as it is: a connection on which nothing would be said.
+
+**Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
+something to announce.
+
+## D136. An instant TraceQL metrics answer is Tempo's: one `value` a series, and no `samples`
+
+**Decision.** `GET /api/metrics/query` answers `{"series":[{"labels":[…],"value":0.2}]}`, as Tempo 3.1.2 was seen to do, and leaves
+out a series that has no number. `GET /api/metrics/query_range` is as it was. A value of 0 is written, which Tempo leaves
+out: a JSON reader takes an absent field for "nothing", and Grafana shows the written 0 as 0. `nestedSetParent` is answered
+where a query only asks whether a span is a root; compared with another number it stays refused, because the numbers are Tempo's own.
+
+**Why.** Before, both routes answered `samples`. Grafana reads `value` alone, found none and showed 0 for every series, without an
+error; an alert "more than 0 spans a second" could not fire (QRY-F1). The route is offered for Tempo's clients, so their reading is the contract.
+
+**Alternatives.** (a) *Both forms at once*, `value` beside a `samples` of one: nothing breaks for a reader of the old form, but the
+contract would promise for good a field that no client of Tempo reads. Nothing in viz read it. (b) *A new route for the new form*: Grafana
+calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
+
+**Would change if.** Tempo's instant answer changes, or gains a time beside the value.

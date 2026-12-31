@@ -19,7 +19,11 @@ remote_write:
   - url: https://viz.bitcru.sh/api/v1/write
     authorization:
       credentials_file: /etc/prometheus/viz-key
+    queue_config:
+      retry_on_http_429: true
 ```
+
+The last two lines are there because Prometheus throws away what is answered with 429 unless it is told to send it again. viz answers 503 when it cannot take metrics for a moment, and Prometheus sends those again by itself, but a proxy on the way may answer 429.
 
 ```alloy title=Grafana_Alloy
 prometheus.remote_write "viz" {
@@ -105,7 +109,17 @@ A request over a size limit is refused whole (413, or 400 for a bad item, naming
 | 401, 403 | No key, a key that is not valid, or one without `write` | Fix the key |
 | 413 | Over a size limit | Send smaller requests |
 | 415 | A content type or encoding the path does not take (Remote Write 2.0, zstd) | Change the sender's format |
-| 429 | Over a rate of the tenant, or the ingest buffer is full. Nothing was stored | Retry the whole request after `Retry-After` |
-| 503 | Not stored; overloaded or unavailable | Retry the whole request after `Retry-After` |
+| 429 | Over the tenant's rate for traces or logs. Nothing was stored | Send all of it again after `Retry-After` |
+| 503 | viz cannot take it now: the ingest buffer is full, or a part of viz is unavailable | Send all of it again after `Retry-After` |
 
-A refused request stores nothing, so retrying the whole request is always safe; a retried batch that was stored is recognised and not counted twice.
+Sending a request again is always safe: what viz already has is not counted twice. After a 429 or 503, send all of it again. After a 400, fix what the answer names first; the rest is already stored.
+
+The senders on this page send again by themselves after a 429 or 503. How long they go on, if you leave their settings alone:
+
+| Sender | It tries | What waits is kept |
+|---|---|---|
+| Prometheus | until viz takes it | on its disk, for about 2 hours |
+| Alloy, `prometheus.remote_write` | until viz takes it | on its disk, for up to 8 hours |
+| Alloy, `loki.write`; Promtail | 10 times, over about 8 minutes | in memory |
+| OpenTelemetry Collector; Alloy, `otelcol.exporter.otlphttp` | for 5 minutes | in memory, up to 1,000 requests |
+| OpenTelemetry SDK | for 10 seconds, or not again when `Retry-After` is longer | in memory |

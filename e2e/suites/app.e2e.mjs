@@ -80,6 +80,12 @@ before(async () => {
     onCleanup(`dashboard ${s.metadata.id}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${s.metadata.id}`, { key: maker.key }), 200, 204, 404, 410))
   }
   ok(await http('DELETE', `/api/v1/control/dashboards/${gone}`, { key: maker.key }), 200, 204)
+  // A silence outlives its monitor, and APP-49 leaves one for as long as its defect is there.
+  onCleanup('silences', async () => {
+    const { silences } = ok(await http('GET', '/api/v1/monitors/silences', { key: person.key }), 200).json
+    const mine = silences.filter((s) => s.state !== 'expired' && Object.values(monitors).some((id) => s.comment.includes(id)))
+    for (const s of mine) ok(await http('DELETE', `/api/v1/monitors/silences/${s.id}`, { key: person.key }), 200, 404)
+  })
   const monitor = async (what, json) => {
     monitors[what] = ok(await http('POST', '/api/v1/monitors', { key: maker.key, json: { name: `e2e ${runId} ${what}`, interval: '15s', ...json } }), 200, 201).json.id
     onCleanup(`monitor ${what}`, async () => ok(await http('DELETE', `/api/v1/monitors/${monitors[what]}`, { key: maker.key }), 200, 204, 404))

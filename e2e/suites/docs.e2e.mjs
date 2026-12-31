@@ -175,7 +175,7 @@ test('DOC-15 an agent that has only /llms.txt and an API key can read a value', 
 
 // ───────────────────────── what is printed to be run ─────────────────────────
 
-test('DOC-16 the printed file for Prometheus has it send again all that the page asks a sender to send again', { todo: 'DOC-F8: without retry_on_http_429, which is off by default, Prometheus drops what is answered 429' }, async () => {
+test('DOC-16 the printed file for Prometheus has it send again all that the page asks a sender to send again', async () => {
   // Prometheus sends again after a 5xx by itself. Another right end: a full buffer is a 503 (ING-F5), and the page says so.
   const full = table(await markdown('/docs/ingest'), 'retries').find(([, why]) => /buffer is full/.test(why))
   if (full?.[0] === '429') assert.match(await sample('/docs/ingest', 'prometheus.yml'), /retry_on_http_429: true/)

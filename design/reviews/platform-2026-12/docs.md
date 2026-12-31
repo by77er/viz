@@ -248,6 +248,8 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Cause.** `docs/pages/30-ingest.md:18-22`. **Fix, two lines** in the file, and a sentence on why they are there.
   DOC-16 and ING-99 then pass. Alloy has the setting on by default. ING-F5 is the same defect, found separately, with
   the other way out: answer 503, which every sender tries again.
+- **Repaired in #44** (D116), both ways: the two lines are in the printed file, and a full buffer is a 503.
+
 
 ### DOC-F9 (minor): the Collector refuses the printed file, and the one for logs is for a program whose support has ended
 
@@ -314,6 +316,9 @@ to KV can be late as well: for some 40 s that day (02:45 UTC) every new key, fou
 "pending"` (CTL-F3). A key disabled at such a time would work longer still; I did not meet one. **Reproduce.** Disable a
 key that is in use and send every second; one pair in 39 did it here. **Fix.** Say "usually within a minute", and what
 `pending` means for whoever revokes a key in a hurry; or keep the answer for 30 s.
+
+**Repaired in #41** (D114): a service keeps an answer for 20 s and asks KV for a copy at most 30 s old, 50 s together after KV has the
+change. That is Cloudflare's documentation and a local measurement; it was not measured again on Cloudflare.
 
 ### DOC-F17 (minor): half of what happens to an OpenTelemetry name is told, and one sentence is wrong
 

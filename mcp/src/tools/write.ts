@@ -35,7 +35,7 @@ const OP_SCHEMA = {
 const CHANGE_NAME = '^[a-z][a-z0-9_-]{0,47}$'
 
 /** Signs that a string is a copy of cleaned display text rather than what is stored. */
-const SANITIZED = /…\[\+\d+ chars\]|…\[cut to fit|\bhxxps?\[:\/\/\]|\b(?:javascript|vbscript|mailto|data)\[:\]|\bwww\[\.\]| ⏎ |�/
+const SANITIZED = /…\[\+\d+ chars\]|…\[cut to fit|\[:\/\/\]|\b(?:javascript|vbscript|mailto|data)\[:\]|www\[\.\]| ⏎ | ␠×\d+ |[∶♯�]/
 
 function sanitizedCopies(value: unknown, path: string, out: string[]): void {
   if (out.length >= 20) return

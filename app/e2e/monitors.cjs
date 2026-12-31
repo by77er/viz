@@ -267,8 +267,11 @@ async function main() {
       check('the text form carries the head\'s facts, the definition, the alerts and the history', digest.split('\n')[0] === `Checkout 5xx ratio. ${state}.` && digest.includes('Threshold: > 2% for 5 min.') && digest.includes('Message template: Checkout is failing {{') && digest.includes('Not acknowledged.') && digest.includes('History, newest first:'), digest.slice(0, 200))
       const explore = await page.getAttribute('[data-testid=open-in-explore]', 'href')
       check('"Open in Explore" carries the query and the range', new URL(explore, APP).pathname === '/explore' && new URL(explore, APP).searchParams.get('q') === FIRING.query && new URL(explore, APP).searchParams.get('from') === 'now-3h', explore)
+      // The address changes before the chart is asked for again: wait for the request, or the old chart counts as settled.
+      const asked = page.waitForRequest(/query_range$/)
       await page.click('[data-testid=range-controls] button:has-text("6 h")')
       await page.waitForFunction(() => new URL(location.href).searchParams.get('from') === 'now-6h')
+      await asked
       await settled(page)
       check('the range control asks again and keeps the range in the address', w.sent.filter((r) => /query_range$/.test(r.url)).length === 2)
       await axe(page, 'a firing monitor', check)
