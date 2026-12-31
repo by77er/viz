@@ -7,6 +7,7 @@ import { type DashRow, baseOf, commitRevision, createdSummary, dashboardView, id
 import { general } from './ops-settings'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
 import type { OpResult } from './routes'
+import { queriesOf } from './querycheck'
 import { decodeCursor, encodeCursor, fields, isRecord, iso, pageLimit, randomId, str, utf8Length } from './util'
 
 /**
@@ -308,7 +309,7 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
   } else {
     const open = t.all<PropRow>(`SELECT ${COLUMNS} FROM proposals WHERE tenant = ? AND dashboard = ? AND status = 'open' AND expires_at > ?`, t.tenant, id, c.now)
     const same = open.find((r) => isCreation(r) && (JSON.parse(r.by) as Actor).subject === c.actor.subject && revisionOf(JSON.parse(r.spec) as Dashboard) === revision)
-    if (same && isCreation(same)) throw new NoChange({ status: 200, body: { outcome: 'unchanged', proposal: view(same, c.now, true), review: reviewCreation(t, same) } })
+    if (same && isCreation(same)) throw new NoChange({ status: 200, body: { outcome: 'unchanged', proposal: view(same, c.now, true), review: reviewCreation(t, same) }, queries: queriesOf(spec) })
     requireRoomForProposal(t, { dashboard: id, proposer: c.actor.subject, more: 1, bytes })
     pid = `p_${randomId(22)}`
     t.run(
@@ -318,7 +319,7 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
     t.audit(c.actor, c.now, 'proposal.create', 'proposal', pid, null, entry(load(t, pid), c.now, { revision, summary: createdSummary(spec) }))
   }
   const row = load(t, pid) as PropRow & { spec: string }
-  return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: asAnswered(c, view(row, c.now, true), !existing), review: reviewCreation(t, row) } }
+  return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: asAnswered(c, view(row, c.now, true), !existing), review: reviewCreation(t, row) }, queries: queriesOf(spec) }
 }
 
 /** POST /proposals: propose a new dashboard for a person to review and apply. */
@@ -350,6 +351,7 @@ function applyCreation(t: Tenant, c: Ctx, row: PropRow & { spec: string }, b: Re
     status: 200,
     body: { outcome: 'applied', proposal: view(load(t, row.id), c.now, false), dashboard: dashboardView(loadDashboard(t, row.dashboard)), ...rev, appliedChanges: [], skippedChanges: [], summary, lint: lint(spec) },
     headers: { ETag: `"${rev.revision}"` },
+    queries: queriesOf(spec),
   }
 }
 
@@ -404,6 +406,7 @@ export function createProposal(t: Tenant, c: Ctx, dash: DashRow, base: string, m
       proposal: asAnswered(c, view(row, c.now, true), !existing),
       review: review(dash, ev),
     },
+    ...(ev.result ? { queries: queriesOf(ev.result, current) } : {}),
   }
 }
 
@@ -536,6 +539,7 @@ const apply: Op = (t, c) => {
     status: 200,
     body: { outcome: 'applied', proposal: view(load(t, row.id), c.now, false), dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, previousRevision: dash.revision, appliedChanges: applied, skippedChanges: skipped, summary: ev.summary, lint: lint(ev.result) },
     headers: { ETag: `"${rev.revision}"` },
+    queries: queriesOf(ev.result, specAt(t, dash.id, dash.head)),
   }
 }
 

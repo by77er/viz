@@ -627,14 +627,15 @@ test('CTL-42 every change to a dashboard and to a proposal takes `"dryRun": true
   refused(await control('GET', `/dashboards/dry_new_${runId}`), 404, 'not-found')
 })
 
-test('CTL-43 a dashboard whose query cannot be parsed is refused, or saved with a warning', { todo: 'CTL-F14: `sum(up` is saved without a word (dashboard/README: "Query parsing and type-checking", not implemented)' }, async () => {
+test('CTL-43 a dashboard whose query cannot be parsed is refused, or saved with a warning', async () => {
   const spec = small(`syntax_${runId}`)
   spec.queries.up.expr = 'sum(up'
   const res = await control('POST', '/dashboards', { json: { spec, dryRun: true } })
   assert.ok(res.status === 422 || (res.json.lint ?? []).some((l) => /parse|syntax/i.test(`${l.code} ${l.message}`)), `${res.status} ${JSON.stringify(res.json.lint)}`)
+  assert.equal(res.json.queriesNotChecked, undefined, 'the query service was asked about every query')
 })
 
-test('CTL-44 the documentation says how many dashboards, revisions, open proposals and keys a tenant may have', { todo: 'CTL-F5: no page has these limits, although errors-and-limits says where each limit is' }, async () => {
+test('CTL-44 the documentation says how many dashboards, revisions, open proposals and keys a tenant may have', async () => {
   const pages = (await Promise.all(['errors-and-limits', 'dashboards-and-monitors', 'keys-and-scopes', 'control'].map(async (p) => ok(await http('GET', `/docs/${p}.md`), 200).text))).join('\n')
   for (const [n, what] of [['2,000', 'dashboards'], ['500', 'revisions'], ['50', 'proposals'], ['200', 'keys'], ['256 KiB', 'dashboard']]) {
     assert.ok(pages.split('\n').some((l) => l.includes(n) && l.toLowerCase().includes(what)), `${n} ${what}`)

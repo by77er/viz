@@ -1,3 +1,5 @@
+import type { AskedQuery } from './querycheck'
+
 /**
  * The route table: the one place a method and path are bound to an operation and to the
  * scopes that may call it. The Worker dispatches from it, the Tenant object authorises
@@ -111,6 +113,8 @@ export interface OpResult {
   status: number
   body: unknown
   headers?: Record<string, string>
+  /** For the Worker, never sent: the queries that this write brought, to be checked before it is answered (src/querycheck.ts). */
+  queries?: AskedQuery[]
 }
 
 interface Compiled {

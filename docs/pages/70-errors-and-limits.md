@@ -53,4 +53,4 @@ viz never acknowledges a write it then drops: a write that is not stored is answ
 | The tenant (active series, ingest rates, query limits, retention) | [Settings](/docs/control#limits) |
 | One MCP tool call | [MCP](/docs/mcp#limits) |
 | OAuth (clients, grants, approvals, request rates) | [MCP sign-in](/docs/mcp#oauth-limits) |
-| Keys | [Keys and scopes](/docs/keys-and-scopes#lifecycle) |
+| Dashboards, revisions, proposals and keys (how many, and how large) | [Settings](/docs/control#amounts) |

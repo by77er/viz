@@ -1,10 +1,11 @@
 import { readCapped } from '../../contracts/body'
-import { deeperThan } from '../../dashboard/src/index.ts'
+import { type Issue, deeperThan } from '../../dashboard/src/index.ts'
 import { Problem, invalid } from './errors'
 import { type Identity, type IdentityEnv, identify } from './identity'
 import { OAUTH_PATHS, serveOAuth } from './oauth-http'
 import { deadListStatus } from './deadlist'
 import { LIMITERS, type RateLimitEnv, limiterStatus } from './ratelimit'
+import { checkQueries } from './querycheck'
 import { type OpInput, type OpName, type OpResult, PREFIX, matchRoute } from './routes'
 import type { TenantEnv } from './tenant'
 import spec from '../openapi.json'
@@ -31,6 +32,8 @@ export { clearAuthCache } from '../../edge/src/auth'
 export interface Env extends IdentityEnv, TenantEnv, RateLimitEnv {
   /** Comma-separated origins allowed to call from a browser. */
   CORS_ALLOW_ORIGINS?: string
+  /** viz-query, asked whether the queries of a dashboard can be read. Without it they are answered as not checked. */
+  QUERY?: Fetcher
 }
 
 /** A dashboard's state as screen 1 shows it. It is computed from data, which the control plane never holds. */
@@ -145,6 +148,15 @@ function health(req: Request, env: Env): Response {
   return text(200, ['ok', `OAUTH_CLIENT_KEY: ${oauthKey}`, ...LIMITERS.map((n) => `${n}: ${limits[n]}`), `OAUTH_DEAD_LIST: ${deadListStatus(env)}`, ''].join('\n'))
 }
 
+/** Add what the query service said to the warnings of the write, which stand beside its result or, for a proposal, in its review. */
+function addWarnings(body: unknown, issues: Issue[], notChecked: number): void {
+  const b = body as { lint?: Issue[]; review?: { result: { lint: Issue[] } | null } }
+  const at = (b.lint ? b : b.review?.result) as { lint: Issue[]; queriesNotChecked?: number } | null | undefined
+  if (!at) return
+  at.lint.push(...issues)
+  if (notChecked) at.queriesNotChecked = notChecked
+}
+
 export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
   async function handle(req: Request, env: Env): Promise<OpResult> {
     const url = new URL(req.url)
@@ -167,7 +179,11 @@ export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
     const tenant = env.TENANT.get(env.TENANT.idFromName(identity.tenant))
     // (The RPC stub's mapped type cannot express `unknown` bodies, hence the plain signature.)
     const rpc = tenant as unknown as { invoke(id: Identity, op: OpName, input: OpInput): Promise<OpResult> }
-    const result = await rpc.invoke(identity, match.route.op as OpName, input)
+    const { queries, ...result } = await rpc.invoke(identity, match.route.op as OpName, input)
+    if (queries?.length) {
+      const { issues, notChecked } = await checkQueries(env.QUERY, req.headers.get('Authorization'), queries)
+      addWarnings(result.body, issues, notChecked)
+    }
 
     if (match.route.op === 'dashboards.list' && result.status === 200 && hooks.dashboardStates) {
       const page = result.body as { items: { id: string; state: DashboardState | null }[] }

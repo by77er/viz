@@ -15,7 +15,12 @@
   // src/streams.ts; contracts/ingest.ts): asked for a new tenant, and before a changed pool map is
   // published. The binding is the credential, `props.caller` names this Worker to it. viz-ingest
   // deploys before this Worker (callee first).
-  "services": [{ "binding": "STREAMS", "service": "viz-ingest", "entrypoint": "TenantStreams", "props": { "caller": "viz-control" } }],
+  // viz-query, asked whether the queries of a dashboard can be read, with the caller's own key
+  // (src/querycheck.ts, D139). It deploys before this Worker as well, and nothing fails without it.
+  "services": [
+    { "binding": "STREAMS", "service": "viz-ingest", "entrypoint": "TenantStreams", "props": { "caller": "viz-control" } },
+    { "binding": "QUERY", "service": "viz-query" }
+  ],
   // Rate limits in front of OAuth (D70, src/ratelimit.ts). namespace_id: placeholders, replaced by
   // deploy/configure.mjs with ids deploy/resources.mjs allocated for this deployment; never deploy with
   // them. The limits (per Cloudflare location, per 60 s) are modelled, not measured on real traffic

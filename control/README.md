@@ -18,6 +18,7 @@ data path never calls it.
 | `src/kept.ts` | What is kept of dashboards and proposals, and what gives way when a cap is reached (D114 (e)) |
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
+| `src/querycheck.ts` | Puts the PromQL that a write brings to viz-query (`QUERY`, `/api/v1/plan`) and adds what cannot be read to `lint`; without an answer it counts what was not checked (D139) |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
 | `src/streams.ts` | Has viz-ingest register a tenant's streams before its senders write: for a new tenant and for a changed pool map (D111) |
 | `src/ops-audit.ts` | The audit log's two read routes |
@@ -297,6 +298,9 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
   diff summary, new revision id and number) is what the real call does. The answer begins with `dryRun: true`. It
   has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`: nothing in it can be looked up
   or used. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
+- **Queries** (D139). After the object has answered a write of a dashboard or a proposal, a dry run too, the Worker puts each new or changed PromQL query to viz-query with the
+  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen, not measured; each query costs viz-query one read of the ledger). One that cannot be read is a
+  warning in `lint`; `queriesNotChecked` counts the rest. Nothing is refused. LogQL and TraceQL are not checked.
 - **Search** compares names, ids, intents, owners and tags in NFC and without regard to case, in every script (`list`,
   `src/ops-dashboards.ts`), and `tag` with a whole tag.
 - **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`), and what is kept (`src/kept.ts`, D114 (e)):

@@ -288,9 +288,9 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     } catch (e) {
       if (e instanceof Rollback) {
         // `dryRun` first, and no ETag of something a dry run only tried: nothing in the answer to a dry run can be used.
-        const { status, body, headers } = e.result
+        const { status, body, headers, queries } = e.result
         const shown = typeof body === 'object' && body !== null ? { dryRun: c.dryRun, ...body } : body
-        return { result: { status, body: shown, ...(headers && e instanceof NoChange ? { headers } : {}) }, committed: false }
+        return { result: { status, body: shown, ...(headers && e instanceof NoChange ? { headers } : {}), ...(queries ? { queries } : {}) }, committed: false }
       }
       throw e
     }

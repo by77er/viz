@@ -7478,13 +7478,17 @@ added: a filter by target already reads the log from its end, since none of the 
 
 (h) *Every error of the agent JSON API is problem details*, a tool's refusal too, with the tool's own fields beside the six.
 
+(i) *A PromQL query that a write brings is put to the query service* (`/api/v1/plan`, `control/src/querycheck.ts`), and one that cannot be read is a warning beside those
+of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. What was not checked is counted in
+`queriesNotChecked`, and nothing is refused. viz-control therefore binds viz-query and is deployed after it.
+
 **Why.** A script that quotes `true`, or a filter with a typing error, got an answer that looked right: the key was deleted, the whole log was returned.
 Whoever set a limit that nothing reads was told that it applied. A refusal costs one more request; an answer that misleads costs what it was asked to protect.
 
 **Alternatives.** (a) *Take `"true"` and `1` as a dry run*: the next spelling is carried out again. *Take every other value as a dry run*: a change somebody
 wants is then not made, and `"false"` would be one. (b) *Ignore and warn in the answer*: a program does not read warnings. (c) *An outcome of its own* (`would-apply`): every client that reads the outcome would need to know two
 words for each. (d) *Refuse the six limits that nothing applies*: values that tenants have stored could no longer be sent back, and
-a limit set today is meant to apply once a reader exists. For rollups that is different: a person who shortens raw days because hourly ones are kept for a year loses the year. *Refuse the document when `webhookSecretSetAt` differs*: it
+a limit set today is meant to apply once a reader exists. For rollups that is different: a person who shortens raw days because hourly ones are kept for a year loses the year. (i) *Parse in control*: a second parser would accept other queries than the one that runs them, and control's Worker would carry the engine. *Refuse a query that cannot be read*: a dashboard could not be saved while the query service is away, and one with a single broken query could not be repaired panel by panel. *Ask with a key of control's own*: a caller without `read` would learn what the engine says of the tenant's data. (d) *Refuse the document when `webhookSecretSetAt` differs*: it
 differs whenever somebody set the secret in between, and nothing is lost by the rest. (f) *Allow dry runs with `dashboards:write` for every change*: the
 answer to a dry run of applying or deleting is what a person with that right would see; scopes stay exact, and the documentation says which changes need `dashboards:apply`.
 

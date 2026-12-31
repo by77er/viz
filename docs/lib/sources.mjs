@@ -164,7 +164,9 @@ export async function loadFacts() {
     return m[1]
   }
   const num = (t) => (t.trim() === 'MIN_INGEST_RATE' ? limits.MIN_INGEST_RATE : t.trim() === 'null' ? null : Number(t.trim().replace(/_/g, '')))
+  const caps = await imp('control/src/caps.ts')
   const settings = {
+    caps: caps.DEFAULT_CAPS,
     sections: [...grab(/export const SECTIONS = \[([^\]]*)\]/, 'SECTIONS').matchAll(/'([a-z]+)'/g)].map((m) => m[1]),
     limitRanges: Object.fromEntries([...grab(/const LIMIT_KEYS: Record<string, \[number, number\]> = \{([\s\S]*?)\n\}/, 'LIMIT_KEYS').matchAll(/^\s*([a-z_]+): \[([^,]+), ([^\]]+)\],$/gm)].map((m) => [m[1], [num(m[2]), num(m[3])]])),
     retentionKeys: [...grab(/const KEPT_KEYS = \[([^\]]*)\]/, 'KEPT_KEYS').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),

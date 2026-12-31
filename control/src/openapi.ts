@@ -14,6 +14,7 @@ const str = (description?: string): Schema => (description ? { type: 'string', d
 const nullable = (s: Schema): Schema => ({ anyOf: [s, { type: 'null' }] })
 const arr = (items: Schema): Schema => ({ type: 'array', items })
 const obj = (properties: Record<string, Schema>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}) })
+const NOT_CHECKED: Schema = { type: 'integer', description: 'Queries of the change that nobody checked: there were more than 30, the query service was not reached, or the key may not read. Left out when there are none. A query that cannot be read is a warning in lint (query-invalid, query-unsupported) and refuses nothing.' }
 const time = (description?: string): Schema => ({ type: 'string', format: 'date-time', ...(description ? { description } : {}) })
 const dryRun: Schema = { type: 'boolean', description: 'Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with "dryRun": true first; what it would have made has no id and no secret there.' }
 
@@ -113,6 +114,7 @@ const schemas: Record<string, Schema> = {
       previousRevision: str(),
       summary: arr(str('One line per change, in words.')),
       lint: arr(ref('Issue')),
+      queriesNotChecked: NOT_CHECKED,
       dryRun: { type: 'boolean' },
     },
     ['summary'],
@@ -167,7 +169,7 @@ const schemas: Record<string, Schema> = {
       reasons: arr(str()),
       changes: arr(obj({ name: str(), applies: { type: 'boolean' }, error: str(), conflicts: arr(str()), summary: arr(str()) })),
       summary: arr(str('The diff against the CURRENT revision, in words.')),
-      result: nullable(obj({ revision: str(), number: { type: 'integer' }, lint: arr(ref('Issue')) })),
+      result: nullable(obj({ revision: str(), number: { type: 'integer' }, lint: arr(ref('Issue')), queriesNotChecked: NOT_CHECKED })),
       errors: arr(ref('Issue')),
     },
     ['current', 'moved', 'needsRebase', 'summary'],

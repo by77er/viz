@@ -43,6 +43,12 @@ The two ingest rates are refused with 429 past them, and are not limited when le
 
 `webhookUrl` (`https`, to a public host: [the rule for webhooks](/docs/dashboards-and-monitors#notifications)), `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
 
+## How much there may be {#amounts}
+
+These are the numbers for one tenant. Whoever runs the deployment can set others.
+
+{{block:tenant-caps}}
+
 ## Audit log {#audit}
 
 `GET /api/v1/control/audit` lists every change, newest first: what changed, who made it (a key's name and kind, so a change by an agent says so), and when. `GET /api/v1/control/audit/{entry}` is one entry.

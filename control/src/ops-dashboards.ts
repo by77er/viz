@@ -6,6 +6,7 @@ import { type Removed, makeRoom, requireRoomForDashboard, trimDeleted } from './
 import { createProposal } from './ops-proposals'
 import { general } from './ops-settings'
 import type { OpName } from './routes'
+import { queriesOf } from './querycheck'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
 import { decodeCursor, encodeCursor, fields, isRecord, iso, nameStr, oneOf, pageLimit, str, utf8Length } from './util'
 
@@ -309,7 +310,7 @@ const create: Op = (t, c) => {
   const id = spec.metadata.id
   const { summary, rev, gone } = insertDashboard(t, c.actor, c.now, spec, { owner, message, kind: 'create' })
   t.audit(c.actor, c.now, 'dashboard.create', 'dashboard', id, null, { ...rev, owner, message, ...gone })
-  return { status: 201, body: { dashboard: dashboardView(loadDashboard(t, id)), ...rev, summary, lint: lint(spec), ...(permitted ? {} : { permitted: false }) }, headers: etag(rev.revision) }
+  return { status: 201, body: { dashboard: dashboardView(loadDashboard(t, id)), ...rev, summary, lint: lint(spec), ...(permitted ? {} : { permitted: false }) }, headers: etag(rev.revision), queries: queriesOf(spec) }
 }
 
 /** Whether a dashboard, live or deleted (and so restorable), already holds this id. */
@@ -399,7 +400,7 @@ const patch: Op = (t, c) => {
   const summary = summarizeDiff(plan.before, plan.spec)
   const { rev, gone } = commitRevision(t, c.actor, c.now, dash, plan.spec, summary, { kind: 'patch', message })
   t.audit(c.actor, c.now, 'dashboard.patch', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { ...rev, message, summary, ...gone })
-  return { status: 200, body: { outcome: 'applied', dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, previousRevision: dash.revision, summary, lint: lint(plan.spec) }, headers: etag(rev.revision) }
+  return { status: 200, body: { outcome: 'applied', dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, previousRevision: dash.revision, summary, lint: lint(plan.spec) }, headers: etag(rev.revision), queries: queriesOf(plan.spec, plan.before) }
 }
 
 const revert: Op = (t, c) => {
@@ -421,7 +422,7 @@ const revert: Op = (t, c) => {
   const summary = summarizeDiff(before, spec)
   const { rev, gone } = commitRevision(t, c.actor, c.now, dash, spec, summary, { kind: 'revert', message, revertedTo: number })
   t.audit(c.actor, c.now, 'dashboard.revert', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { ...rev, revertedTo: number, message, summary, ...gone })
-  return { status: 200, body: { outcome: 'applied', dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, revertedTo: number, previousRevision: dash.revision, summary, lint: lint(spec) }, headers: etag(rev.revision) }
+  return { status: 200, body: { outcome: 'applied', dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, revertedTo: number, previousRevision: dash.revision, summary, lint: lint(spec) }, headers: etag(rev.revision), queries: queriesOf(spec, before) }
 }
 
 const remove: Op = (t, c) => {

@@ -221,6 +221,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   in `control/README.md` only. "Limits" in `/docs/errors-and-limits` has a row for keys that leads to a page without a number.
 - **Should:** that page says "where each limit is documented".
 - **Fix:** a table generated from `control/src/caps.ts`. Small.
+- **Repaired** (D139): "How much there may be" on the page of the settings, generated from `control/src/caps.ts`; "Limits" leads there.
 
 ### CTL-F6, minor: the error for a closed proposal has a word where every error has its status
 
@@ -282,6 +283,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   (CTL-43). `dashboard/README.md` lists query parsing under "Not implemented"; the documentation does not mention it, and
   the dry run "runs every check".
 - **Fix:** parse with the parser the query service has, as a lint warning. Medium.
+- **Repaired** (D139) for PromQL: the query service is asked about every query that a write brings, and what it cannot read is a warning (`control/src/querycheck.ts`). LogQL and TraceQL are not checked, which the documentation says. A time range that ends before it starts is the warning `empty-time-range`.
 
 ### CTL-F15, minor: some errors of the agent API have the wrong content type
 

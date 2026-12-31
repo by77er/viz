@@ -97,6 +97,21 @@ const TENANT_LIMITS = {
   log_query_max_rows: 'Rows one log query may read (lowers the deployment\'s limit)',
   log_query_max_bytes: 'Bytes one log query may read (lowers the deployment\'s limit)',
 }
+const sized = (n) => (n % (1024 * 1024) === 0 ? `${fmt(n / 1024 / 1024)} MiB` : `${fmt(n / 1024)} KiB`)
+/** What there may be, and what happens past it. Each line names the caps it states. */
+const CAPS = [
+  ['Dashboards', ['maxDashboards'], (c) => fmt(c.maxDashboards), 'One more is refused. A deleted one does not count'],
+  ['Deleted dashboards that can be restored', ['maxDeletedDashboards'], (c) => fmt(c.maxDeletedDashboards), 'Those that had existed for the shortest time go before their 30 days are over'],
+  ['One dashboard, as JSON', ['maxSpecBytes'], (c) => sized(c.maxSpecBytes), 'Refused with 413'],
+  ['Operations in one patch or proposal', ['maxOpsPerRequest'], (c) => fmt(c.maxOpsPerRequest), 'Refused'],
+  ['Revisions of one dashboard', ['maxRevisionsPerDashboard', 'newestRevisions'], (c) => fmt(c.maxRevisionsPerDashboard), (c) => `Older ones go, so that what is left is spread over the whole history; the newest ${fmt(c.newestRevisions)} go last`],
+  ['All revisions of all dashboards', ['maxTenantBytes'], (c) => sized(c.maxTenantBytes), 'Older revisions go. When none may go, the change is refused. Deleted dashboards may hold as much again'],
+  ['Open proposals for one dashboard', ['maxOpenProposalsPerDashboard'], (c) => fmt(c.maxOpenProposalsPerDashboard), 'One more is refused'],
+  ['Open proposals of one key', ['maxOpenProposalsPerKey', 'maxOpenProposalBytesPerKey'], (c) => `${fmt(c.maxOpenProposalsPerKey)}, and ${sized(c.maxOpenProposalBytesPerKey)}`, 'One more is refused'],
+  ['Open proposals', ['maxOpenProposals', 'maxOpenProposalBytes'], (c) => `${fmt(c.maxOpenProposals)}, and ${sized(c.maxOpenProposalBytes)}`, 'One more is refused'],
+  ['Closed proposals', ['maxClosedProposals', 'maxClosedProposalBytes'], (c) => `${fmt(c.maxClosedProposals)}, and ${sized(c.maxClosedProposalBytes)}`, 'Those closed first go before their 30 days are over'],
+  ['Keys, with those of OAuth grants', ['maxKeys'], (c) => fmt(c.maxKeys), 'One more is refused'],
+]
 const RETENTION = {
   metric_samples_days: 'Raw metric samples',
   log_days: 'Log records',
@@ -211,6 +226,11 @@ export function blocks(f, live, examples) {
       described('tenant limits', f.settings.limitRanges, TENANT_LIMITS)
       if (f.limits.tenantFields.join() !== Object.keys(f.settings.limitRanges).join()) throw new Error('contracts/limits.mjs LIMIT_FIELDS and control/src/ops-settings.ts LIMIT_KEYS differ')
       return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, f.settings.limitsNotApplied.includes(k) ? `${w}. **Stored, and not applied yet**` : w]))
+    },
+    'tenant-caps': () => {
+      const c = f.settings.caps
+      described('tenant caps', c, Object.fromEntries(CAPS.flatMap(([, names]) => names.map((n) => [n, true]))))
+      return table(['What', 'The most', 'Past it'], CAPS.map(([what, , most, past]) => [what, most(c), typeof past === 'function' ? past(c) : past]))
     },
     'retention': () => {
       described('retention', f.settings.retentionWhenAbsent, RETENTION)

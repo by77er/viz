@@ -5340,6 +5340,10 @@
               "$ref": "#/components/schemas/Issue"
             }
           },
+          "queriesNotChecked": {
+            "type": "integer",
+            "description": "Queries of the change that nobody checked: there were more than 30, the query service was not reached, or the key may not read. Left out when there are none. A query that cannot be read is a warning in lint (query-invalid, query-unsupported) and refuses nothing."
+          },
           "dryRun": {
             "type": "boolean"
           }
@@ -5665,6 +5669,10 @@
                     "items": {
                       "$ref": "#/components/schemas/Issue"
                     }
+                  },
+                  "queriesNotChecked": {
+                    "type": "integer",
+                    "description": "Queries of the change that nobody checked: there were more than 30, the query service was not reached, or the key may not read. Left out when there are none. A query that cannot be read is a warning in lint (query-invalid, query-unsupported) and refuses nothing."
                   }
                 }
               },

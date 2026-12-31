@@ -450,6 +450,11 @@ const mutants = [
   // ---- D139: what an answer says ----
   ["D139 kept: one change takes away as many revisions as are too many", [["src/kept.ts", "gone.numbers.length >= most || (", "("]]],
   ["D139 outbox: a transaction that is rolled back forgets what others queued", [["src/tenant.ts", "this.outbox.backTo(before)", "this.outbox.backTo([])"]]],
+  ["D139 queries: a query that cannot be read is not said", [["src/querycheck.ts", "if (said.errorType !== 'bad_data' && said.errorType !== 'unsupported') return 'not checked'", "return 'not checked'"]]],
+  ["D139 queries: a service that is away reads as if all were fine", [["src/querycheck.ts", "  } catch {\n    return 'not checked'", "  } catch {\n    return 'fine'"]]],
+  ["D139 queries: a dry run does not ask", [["src/tenant.ts", ", ...(queries ? { queries } : {}) }, committed: false }", " }, committed: false }"]]],
+  ["D139 queries: a change asks about the whole dashboard", [["src/querycheck.ts", "!known.has(q.expr) && ", ""]]],
+  ["D139 queries: a service that hangs is waited for", [["src/querycheck.ts", "        signal,\n", ""]]],
   ["D139 audit: the entries of a dashboard leave out the proposals for it", [["src/ops-audit.ts", "(target_id = ? OR (target_type = 'proposal' AND json_extract(after, '$.dashboard') = ?))", "(target_id = ? AND ? <> '')"]]],
   ["D139 audit: a declined proposal does not say which dashboard it was for", [["src/ops-proposals.ts", "{ dashboard: row.dashboard, status: 'declined', reason }", "{ status: 'declined', reason }"]]],
   ["D139 answers: a dry run says so last", [["src/tenant.ts", "{ dryRun: c.dryRun, ...body }", "{ ...body, dryRun: c.dryRun }"]]],
