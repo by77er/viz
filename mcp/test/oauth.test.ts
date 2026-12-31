@@ -9,10 +9,11 @@ import { Client, InsufficientScopeError, SdkHttpError, StreamableHTTPClientTrans
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OAUTH_SCOPES } from '../../contracts/oauth'
+import { OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES } from '../../contracts/oauth'
 import { hasScopes, retryAfterSeconds } from '../src/auth'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
-import { STEP_UP_MAX_BYTES, readCapped } from '../src/index'
+import { readCapped } from '../../contracts/body'
+import { STEP_UP_MAX_BYTES } from '../src/index'
 import { BASE, type Harness, NOW, controlCall, controlFetcher, env, harness, makeKey, newTenant, rest, rpc, stubOf, telemetry } from './helpers'
 
 const ORIGIN = 'https://viz.bitcru.sh'
@@ -394,6 +395,8 @@ describe('review of D44 (design/reviews/d44-d52-d53-d60.md): what the agent surf
     expect(hasScopes(id(['dashboards:read']), ['dashboards:write'])).toBe(false)
     expect(hasScopes(id(['dashboards:apply']), ['dashboards:write', 'read'])).toBe(false)
     expect(hasScopes(id(['admin']), ['dashboards:read'])).toBe(false)
+    // The approval page tells a person what each scope includes, from this table (contracts/oauth.ts).
+    for (const held of OAUTH_SCOPES) for (const asked of OAUTH_SCOPES) expect(hasScopes(id([held]), [asked]), `${held} covers ${asked}`).toBe(held === asked || OAUTH_SCOPE_INCLUDES[held].includes(asked))
     // A token holding dashboards:apply (and read) is not stepped up for dashboards:write or dashboards:read.
     const t = await newTenant('m6')
     telemetry(h, t.tenant)

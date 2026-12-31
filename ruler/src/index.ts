@@ -44,7 +44,16 @@ export function health(req: Request, env: Env): Response {
 }
 
 export default {
-  fetch: (req, env) => (new URL(req.url).pathname === '/healthz' ? health(req, env) : api.fetch(req, env)),
+  /**
+   * Every answer, whatever its route and status, is one tenant's and of the type it names: no cache keeps it, and no
+   * browser guesses another type. Set where answers leave, so that a new route has them too.
+   */
+  fetch: async (req, env) => {
+    const res = new URL(req.url).pathname === '/healthz' ? health(req, env) : await api.fetch(req, env)
+    res.headers.set('Cache-Control', 'no-store')
+    res.headers.set('X-Content-Type-Options', 'nosniff')
+    return res
+  },
   /** The sweeper: a Cron Trigger re-arms rulers whose alarm was lost. A staged trial stops at its deadline. */
   scheduled: async (_event, env, ctx) => {
     if (stageExpired(env.VIZ_STAGE_EXPIRES_AT, Date.now())) return

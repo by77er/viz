@@ -41,7 +41,7 @@ const schemas: Record<string, Schema> = {
       kind: { enum: ['user', 'agent', 'key'] },
       name: nullable(str()),
       scopes: arr(ref('Scope')),
-      mayApply: { type: 'boolean', description: 'Whether this caller\'s direct dashboard writes (create, patch, revert, delete, restore, owner, and applying a proposal that creates a dashboard) take effect, rather than being refused or turned into a proposal. False without dashboards:apply (or admin), and for an agent while the tenant\'s agentsMayApply is false.' },
+      mayApply: { type: 'boolean', description: 'Whether this caller\'s direct dashboard writes (create, patch, revert, delete, restore, owner, and applying a proposal) take effect, rather than being refused or turned into a proposal. False without dashboards:apply (or admin), and for an agent while the tenant\'s agentsMayApply is false.' },
     },
     ['tenant', 'subject', 'kind', 'scopes', 'mayApply'],
   ),
@@ -341,7 +341,7 @@ const operations: Record<string, OpDoc> = {
   },
   'POST /proposals/{proposal}/apply': {
     summary: 'Apply a proposal, whole or in part',
-    description: 'Creates a normal revision attributed to the caller, with the proposer recorded. "changes" selects a subset by name. Refused with 409 needs-rebase when the dashboard moved and the changes no longer fit, and with 403 self-apply for an agent applying its own proposal unless agentsMayApply is true. A proposal of kind create is applied whole (no "changes", no base revision) and makes revision 1 of the new dashboard; it needs the right to create dashboards directly, so an agent is refused with 403 agents-may-not-apply unless agentsMayApply is true, and 409 dashboard-exists when the id was taken meanwhile. Applying twice is 409 proposal-closed, with appliedNumber.',
+    description: 'Creates a normal revision attributed to the caller, with the proposer recorded. "changes" selects a subset by name. Refused with 409 needs-rebase when the dashboard moved and the changes no longer fit, and with 403 for an agent unless agentsMayApply is true: self-apply for a proposal it wrote or edited, agents-may-not-apply for any other. A proposal of kind create is applied whole (no "changes", no base revision) and makes revision 1 of the new dashboard; 409 dashboard-exists when the id was taken meanwhile. An agent is refused with 403 agents-may-not-apply for its own too. Applying twice is 409 proposal-closed, with appliedNumber.',
     scopes: D_APPLY,
     ifMatch: true,
     body: obj({ changes: arr(str()), message: str(), baseRevision: str('The revision the reviewer looked at; refused if it is no longer current.'), dryRun }),

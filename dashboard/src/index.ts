@@ -5,9 +5,9 @@ export { getSchema, EXAMPLE_DASHBOARD, SCHEMA_KINDS, type SchemaKind, type Schem
 export { validate, isDashboard, walkLayout, type LayoutVisitor } from './validate.ts'
 export { validateAgainst } from './schema-validate.ts'
 export { lint, LINT_RULES, type LintOptions } from './lint.ts'
-export { applyOps, applyPatch, diff, summarizeDiff, type PatchOp, type PatchError, type ApplyOpsResult, type ApplyPatchOptions, type ApplyPatchResult } from './patch.ts'
+export { MAX_PATCH_COPIED, MAX_PATCH_DEPTH, applyOps, applyPatch, diff, summarizeDiff, type PatchOp, type PatchError, type CopyBudget, type ApplyOpsResult, type ApplyPatchOptions, type ApplyPatchResult } from './patch.ts'
 export { revisionOf, sha256Hex } from './revision.ts'
-export { canonicalJson, deepEqual, parsePointer, pointer, escapeToken, unescapeToken } from './json.ts'
+export { canonicalJson, deepEqual, deeperThan, parsePointer, pointer, escapeToken, unescapeToken } from './json.ts'
 export { resolve, type ResolveOptions, type ResolvedDashboard, type ResolvedPanel, type ResolvedQuery, type ResolvedLayout, type ResolvedRowItem } from './resolve.ts'
 export { findVariables, substitute, escapeRegex, escapeString, isSafeBare, BUILTIN_VARIABLES, type Binding, type VarRef, type RefContext, type BuiltinVariable } from './expr.ts'
 export {

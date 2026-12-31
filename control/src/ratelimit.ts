@@ -311,12 +311,19 @@ const refusal = (name: LimitName | null): Refusal | null => (name === null ? nul
 /** A credential the list of dead credentials holds: answered as its object answered, by the caller (src/deadlist.ts). */
 export const LISTED = 'listed' as const
 
+/** What a request that counts against its network is for. Each use has a count of its own, so that one cannot spend another's. */
+export type SourceUse = 'register' | 'authorize' | 'refused'
+
 /**
  * The client's network: first thing at `/oauth/register` and `/oauth/authorize`; at `/oauth/token`
  * and `/oauth/revoke`, only for a request the Worker refuses by itself without a genuine credential
- * (review M-1; round 2, m-2).
+ * (review M-1; round 2, m-2). Counted per use, and by nothing that the request says of itself: a program can write any header,
+ * so a count per sender would be as many limits as there are senders to claim. People who share an address share these counts.
  */
-export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refusal | null> => refusal((await firstRefusal(env, sourceKeys(req.headers.get('CF-Connecting-IP')))) as LimitName | null)
+export const limitSource = async (env: RateLimitEnv, req: Request, use: SourceUse): Promise<Refusal | null> => {
+  const keys = sourceKeys(req.headers.get('CF-Connecting-IP')).map(([name, key]): [LimitName, string] => [name, `${use}|${key}`])
+  return refusal((await firstRefusal(env, keys)) as LimitName | null)
+}
 
 /**
  * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per document URL: first per

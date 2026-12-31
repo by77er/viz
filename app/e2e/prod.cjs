@@ -14,7 +14,7 @@ const path = require('node:path')
 const http = require('node:http')
 const zlib = require('node:zlib')
 const lib = require('./lib.cjs')
-const { chromium, T0, T1, Q_RATE, Q_MANY, makeChecker } = lib
+const { T0, T1, Q_RATE, Q_MANY, makeChecker } = lib
 const { check, failed, results } = makeChecker()
 
 const DIST = path.join(lib.ROOT, 'dist')
@@ -66,7 +66,7 @@ async function drive(browser, origin) {
   const page = await ctx.newPage()
   const errors = []
   const requests = []
-  page.on('pageerror', (e) => errors.push(e.message))
+  lib.onPageError(page, (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/401|Failed to load resource|Content Security Policy/.test(m.text())) errors.push(m.text().slice(0, 200)) }) // policy violations are counted by their own event
   page.on('request', (r) => requests.push(r.url()))
   await page.goto(`${origin}/explore?q=${encodeURIComponent(Q_RATE)}&from=${T0}&to=${T1}`)
@@ -129,13 +129,20 @@ async function main() {
   if (strict === SERVE.headers.document['Content-Security-Policy']) throw new Error('the negative control is the policy itself')
   const stopStrict = await serve(PORT + 1, PORT + 2, strict)
   const origin = `http://127.0.0.1:${PORT}`
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   try {
     // ---- the build: what index.html asks for, and how much
     const html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8')
-    const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1])
+    // What the page loads (scripts, styles, fonts, the icon), and what it only names: the documentation, for agents and for a browser
+    // without JavaScript (D98). The gateway serves that, so it is not in the build.
+    const NAMES = ['alternate', 'describedby', 'service-doc', 'service-desc', 'api-catalog']
+    const tags = [...html.matchAll(/<(\w+)\s[^>]*?(?:src|href)="([^"]+)"[^>]*>/g)].map(([tag, element, ref]) => ({ element, ref, rel: /\brel="([^"]+)"/.exec(tag)?.[1] }))
+    const names = (t) => t.element === 'a' || (t.element === 'link' && NAMES.includes(t.rel))
+    const refs = tags.filter((t) => !names(t)).map((t) => t.ref)
+    const named = tags.filter(names).map((t) => t.ref)
     const files = fs.readdirSync(path.join(DIST, 'assets'))
-    check('the build is index.html, hashed files under assets/ and the icon; index.html asks for nothing else and nothing from another origin', refs.every((r) => (r.startsWith('/assets/') && files.includes(r.slice(8))) || r === '/favicon.svg') && fs.readdirSync(DIST).sort().join() === 'assets,favicon.svg,index.html', refs.join(' '))
+    check('the build is index.html, hashed files under assets/ and the icon; index.html asks for nothing else and nothing from another origin', refs.length >= 4 && refs.every((r) => (r.startsWith('/assets/') && files.includes(r.slice(8))) || r === '/favicon.svg') && fs.readdirSync(DIST).sort().join() === 'assets,favicon.svg,index.html', refs.join(' '))
+    check('what index.html only names (the documentation, D98) is on its own origin', named.length > 0 && named.every((r) => /^\/(?!\/)/.test(r)), named.join(' '))
     check('every file under assets/ has a content hash in its name', files.every((f) => /-[A-Za-z0-9_-]{8}\.(js|css|woff2)$/.test(f)), files.join(' '))
     check('index.html has no inline script and no inline style', !/<script(?![^>]*\bsrc=)[^>]*>/.test(html) && !/<style|style="/.test(html))
     const gz = (f) => zlib.gzipSync(fs.readFileSync(path.join(DIST, 'assets', f)), { level: 9 }).length
