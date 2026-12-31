@@ -99,8 +99,35 @@ test('a legend row\'s accessible name starts with the words it shows; the page c
   await p.close()
   const q = await open(`{ rowName: (r) => (r.other ? r.other + ' more' : r.labels.route + ' of ' + r.labels.service) }`, { n: 12 }); const own = await q.page.$$eval('.vz-legend-table .vz-series', (b) => b.map((x) => x.getAttribute('aria-label'))); assert.equal(own[0], '/r0 of s0'); assert.ok(own.includes('4 more')); await q.close()
 })
-test('a view\'s colours are kept for the tab under its name; a chart without a view keeps none', { skip }, async () => {
-  const stored = (p) => p.page.evaluate(() => Object.keys(sessionStorage)), p = await open(`{ view: 'latency' }`); assert.deepEqual(await stored(p), ['vz-series8:latency']); await p.close()
+/* The points of a drawn path, made absolute, stroke by stroke: M is a place, l a run of steps, Z closes. */
+const strokes = (d) => { const out = []; let x = 0, y = 0
+  for (const [, what, rest] of d.matchAll(/([MlZ])([^MlZ]*)/g)) { const n = (rest.match(/-?(?:\d+\.?\d*|\.\d+)/g) ?? []).map(Number); assert.equal(n.length % 2, 0, rest)
+    if (what === 'M') { assert.equal(n.length, 2); [x, y] = n; out.push([[x, y]]) } else for (let i = 0; i < n.length; i += 2) { x += n[i]; y += n[i + 1]; out.at(-1).push([x, y]) } }
+  return out }
+test('a line goes through its values: each at its step and its height, broken where there is no value; one that is hidden as well, however far outside the axis it lies', { skip }, async () => {
+  const p = await open(); await p.page.setViewportSize({ width: 1700, height: 900 }); await p.page.evaluate(() => { document.querySelector('main').style.width = '1600px' })
+  // Two gaps, a value alone between them, one after the thousandth pixel, steps of nothing and steps of hundreds of pixels.
+  const v = Array.from({ length: N }, (_, i) => (i === 20 || i === 22 || i === 50 ? null : [0, 7, 7, 3.3, 10, 0.125, 9.99][i % 7]))
+  const set = (all) => p.page.evaluate((all) => window.chart.setData({ ...window.make(1), series: all.map((values, i) => ({ labels: { route: '/' + 'ab'[i] }, values })) }), all)
+  const read = (nth) => p.page.evaluate((nth) => { const base = document.querySelector('.vz-baseline'), ticks = [...document.querySelectorAll('svg.vz-plot text[text-anchor="end"]')].map((t) => [Number(t.textContent), Number(t.getAttribute('y')) - 4]).filter(([a]) => Number.isFinite(a)).sort((a, b) => a[0] - b[0])
+    const g = document.querySelectorAll('.vz-series-g')[nth]; return { d: g.querySelector('.vz-line').getAttribute('d'), shown: g.getAttribute('display') !== 'none', x: [Number(base.getAttribute('x1')), Number(base.getAttribute('x2'))], ticks } }, nth)
+  const check = ({ d, x: [left, right], ticks }, values) => { const [[v0, y0], [v1, y1]] = [ticks[0], ticks.at(-1)], runs = strokes(d), want = []; let run = null
+    values.forEach((a, i) => { if (a == null) { run = null; return } if (!run) want.push((run = [])); run.push([left + (right - left) * i / (N - 1), y0 + (y1 - y0) * (a - v0) / (v1 - v0)]) })
+    assert.deepEqual(runs.map((r) => r.length), want.map((r) => r.length))
+    runs.forEach((r, k) => r.forEach(([x, y], i) => { const [wx, far] = want[k][i], wy = Math.max(-2e6, Math.min(2e6, far)); assert.ok(Math.abs(x - wx) < 0.06, `x ${x} for ${wx}`); assert.ok(Math.abs(y - wy) < 0.06, `y ${y} for ${wy}`) })) }
+  await set([v]); const alone = await read(0); assert.ok(alone.shown && alone.x[1] > 1500); check(alone, v)
+  // The second has the places of the first and two values of another world. Once the first is chosen, the axis is the first one's.
+  const far = v.map((a, i) => (i === 3 ? 1e13 : i === 4 ? -1e300 : a)); await set([v, far]); await p.page.locator('.vz-legend-table tr', { hasText: '/a' }).locator('.vz-series').click()
+  const both = [await read(0), await read(1)].sort((a, b) => b.shown - a.shown); assert.deepEqual(both.map((g) => g.shown), [true, false]); check(both[0], v); check(both[1], far)
+  await p.close()
+})
+test('a view\'s colours are kept for the tab under its name, once the page is idle or when it is left; a chart without a view keeps none', { skip }, async () => {
+  const stored = (p) => p.page.evaluate(() => Object.keys(sessionStorage)), p = await open(`{ view: 'latency' }`)
+  await p.page.waitForFunction(() => sessionStorage.length > 0, null, { timeout: 5000 }); assert.deepEqual(await stored(p), ['vz-series8:latency'])
+  const left = await p.page.evaluate(() => {
+    const coloured = () => Object.values(JSON.parse(sessionStorage.getItem('vz-series8:latency')).owner).filter(Boolean).length
+    window.chart.setData(window.make(6)); const drawn = coloured(); dispatchEvent(new PageTransitionEvent('pagehide')); return [drawn, coloured()] })
+  assert.deepEqual(left, [3, 6], 'a draw does not wait for the writing, and a page that is left has written what it drew last'); await p.close()
   const q = await open('{ view: null }', { n: 12 }); await q.page.evaluate(() => { window.chart.setData(window.make(12, 2)); return window.chart.slot('route=/r0') }); assert.deepEqual(await stored(q), [])
   // its colours are its own all the same: they stay as long as it does
   const slots = await q.page.evaluate(() => { const s = () => window.chart.figures().map((f) => [f.key, f.slot]).sort().join(' '), a = s(); const next = window.make(12); next.series.reverse().forEach((x, i) => (x.values = x.values.map((v) => v * (i + 1)))); window.chart.setData(next); return [a, s()] }); assert.equal(slots[0], slots[1])

@@ -132,6 +132,9 @@ test('what is not a number is said as it came and not drawn; a gap stays a gap; 
   const read = (m) => m.listed.map((s) => [m.fmt.value(s.last), m.fmt.value(s.min), m.fmt.value(s.max), s.lo, s.hi])
   assert.deepEqual(read(a), [['+Inf', '1', '+Inf', 1, 4], ['5', '1', '5', 1, 5], ['2', '−Inf', '2', 2, 2], ['', '', '', null, null], ['NaN', '', '', null, null]]); assert.deepEqual(read(b), read(a))
   for (const m of [a, b]) { for (const s of m.listed) for (const x of s.v) assert.ok(x == null || isFinite(x), 'only numbers are drawn'); assert.equal(m.facts.hi, 5); assert.equal(m.facts.lo, 1) }
+  // the same where every value is a number to draw, with a fraction in one of them
+  const [p, q] = [[[1, 2.5, 3], [2, 2, 2]], [Float64Array.of(1, 2.5, 3), Float64Array.of(2, 2, 2)]].map((v) => modelOf(spec('/s', v)))
+  assert.deepEqual([p, q].map((m) => m.facts.whole), [false, false]); assert.deepEqual(read(p), [['3.00', '1.00', '3.00', 1, 3], ['2.00', '2.00', '2.00', 2, 2]]); assert.deepEqual(read(q), read(p)); assert.deepEqual(q.reach, p.reach)
   // under the crosshair the highest is the infinite one, and a NaN is never the highest
   const at = (m, i) => R.chartFacts(m, R.drawnSet(m, {}), s2).highestAt(i); assert.deepEqual([at(a, 4), at(b, 4), at(a, 1), at(b, 1), at(a, 0)].map((s) => s.labels.s), ['a', 'a', 'a', 'a', 'b'])
   // the last value the page gives counts where the chart shows the end of the result, not in a part of it that ends earlier

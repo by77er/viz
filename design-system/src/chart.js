@@ -191,11 +191,13 @@ const quantity = (figure, unit) => (figure === '' || !unit || /Inf$|^NaN$/.test(
      last, min, max  as they came: an infinite one is "+Inf", and the last may be NaN;
      lo, hi          the lowest and highest drawn value; `tiny` the smallest by size that is not zero: by it a column keeps room for decimals;
      whole           every one of its values is a whole number.
-   The loops are plain indexed loops: a result of 200 series is 144,000 values, read here once (reviews/chart-speed). */
+   The loops are plain indexed loops: a result of 200 series is 144,000 values, read here once (reviews/chart-speed). A typed window with a
+   number to draw at every step, the usual case, is read by a loop that only ever meets numbers (allNumbers): it takes a third of the time. */
 function windowOf(series, from, to, atEnd) {
   const typed = ArrayBuffer.isView(series.values), src = typed ? series.values.subarray(from, to) : series.values.slice(from, to), len = src.length
+  const all = typed && len ? allNumbers(src) : null
   let lo = Infinity, hi = -Infinity, last = null, whole = true, clean = true
-  for (let i = 0; i < len; i++) { const x = src[i]; if (x != null && x - x === 0) { last = x; if (x < lo) lo = x; if (x > hi) hi = x; if (whole && Math.floor(x) !== x) whole = false } else if (x !== null) clean = false }
+  if (all) { lo = all.lo; hi = all.hi; whole = all.whole; last = src[len - 1] } else for (let i = 0; i < len; i++) { const x = src[i]; if (x != null && x - x === 0) { last = x; if (x < lo) lo = x; if (x > hi) hi = x; if (whole && Math.floor(x) !== x) whole = false } else if (x !== null) clean = false }
   let v = src, odd = null, min = lo, max = hi
   if (!clean) { v = new Array(len); last = null
     for (let i = 0; i < len; i++) { const x = src[i]; if (x == null || (typed && x !== x)) { if (x !== undefined || i in src) v[i] = null; continue } last = x
@@ -205,6 +207,12 @@ function windowOf(series, from, to, atEnd) {
   if (tiny === Infinity) for (let i = 0; i < len; i++) { const x = v[i]; if (x != null && x !== 0) { const a = x < 0 ? -x : x; if (a < tiny) tiny = a } }
   const none = lo > hi, nothing = min > max
   return { v, odd, last, min: nothing ? null : min, max: nothing ? null : max, lo: none ? null : lo, hi: none ? null : hi, tiny, whole }
+}
+/* The lowest and highest of a typed window and whether all are whole numbers; null when one of them is no number to draw. */
+function allNumbers(src) {
+  let lo = Infinity, hi = -Infinity, whole = true
+  for (let i = 0, len = src.length; i < len; i++) { const x = src[i]; if (x - x !== 0) return null; if (x < lo) lo = x; if (x > hi) hi = x; if (whole && Math.floor(x) !== x) whole = false }
+  return { lo, hi, whole }
 }
 /* A series' value at a step as it came: also one that is not drawn. */
 const valueAt = (s, i) => s.v[i] ?? s.odd?.get(i) ?? null
@@ -345,6 +353,9 @@ function putTenths(t) {
   else { if (whole > 999) bytes[used++] = 48 + ((whole / 1000) | 0); if (whole > 99) bytes[used++] = 48 + (((whole / 100) | 0) % 10); if (whole > 9) bytes[used++] = 48 + (((whole / 10) | 0) % 10); if (whole || !tenth) bytes[used++] = 48 + (whole % 10) }
   if (tenth) { bytes[used++] = 46; bytes[used++] = 48 + tenth }
 }
+/* A height in whole tenths. A series that is hidden has its line too, on the axis of those that are shown, and can lie far outside it: past two
+   million pixels its place is held, because the digits of a place are counted in 32 bits. */
+const FAR = 2e7, tenths = (px) => Math.max(-FAR, Math.min(FAR, Math.round(px * 10)))
 const pathStart = () => { used = 0; inStroke = false }
 const pathMove = (x, y) => { pathRoom(); bytes[used++] = 77; putTenths(x); bytes[used++] = 32; putTenths(y); fromX = x; fromY = y; inStroke = false }
 const pathTo = (x, y) => { pathRoom(); bytes[used++] = inStroke ? 32 : 108; putTenths(x - fromX); bytes[used++] = 32; putTenths(y - fromY); fromX = x; fromY = y; inStroke = true }
@@ -356,6 +367,15 @@ const STORE = 'vz-series8:', maps = {}
 const keptMap = (id) => { if (maps[id]) return maps[id]; try { const m = JSON.parse(sessionStorage.getItem(STORE + id)); return m && m.v === 8 ? m : null } catch { return null } }
 const loadMap = (id) => (maps[id] = keptMap(id) ?? newMap())
 const saveMap = (id) => { try { sessionStorage.setItem(STORE + id, JSON.stringify(maps[id])) } catch {} }
+/* A draw's map is written when the page has nothing else to do, or when the page is left or hidden, whichever comes first: the frame that
+   shows a result does not wait for it. Until then it is read from memory (keptMap). */
+const unsaved = new Set(), saveAll = () => { for (const id of unsaved) saveMap(id); unsaved.clear() }
+let watched = false
+function saveSoon(id) {
+  if (!watched) { watched = true; addEventListener('pagehide', saveAll); document.addEventListener('visibilitychange', () => { if (document.hidden) saveAll() }) }
+  const first = !unsaved.size; unsaved.add(id)
+  if (document.hidden) saveAll(); else if (first) typeof requestIdleCallback === 'function' ? requestIdleCallback(saveAll, { timeout: 1000 }) : setTimeout(saveAll, 200)
+}
 /* The colours a view starts with, for an application that knows them before the view's chart is drawn (a dashboard gives a service one colour
    in every panel): `slots` holds pairs of a series' key (seriesKey) and its slot, 1 to 8. From the first draw on the view follows the
    algorithm above, as if those series had just left the screen. */
@@ -368,7 +388,7 @@ function copyColours(from, to) { const map = keptMap(from); if (map) { maps[to] 
 function vzChart(root, spec, options = {}) {
   const view = options.view !== undefined ? options.view : root.dataset.view || 'view', small = root.dataset.size === 'sm'
   const times = clockOf(options.zone, options.now), { clock, day, stamp } = times, nameOf = options.rowName ?? rowName
-  const own = view == null ? newMap() : null, colours = () => own ?? loadMap(view), keep = () => own || saveMap(view)
+  const own = view == null ? newMap() : null, colours = () => own ?? loadMap(view), keep = () => own || saveSoon(view)
   root.innerHTML = '<svg class="vz-plot" tabindex="0" role="group" aria-roledescription="chart"></svg><div class="vz-chart-foot"><div class="vz-readout" aria-hidden="true"></div><span class="vz-sr" role="status"></span><div class="vz-controls" data-size="sm"><button class="vz-button" data-size="sm" data-zoom="in">Zoom in</button><button class="vz-button" data-size="sm" data-zoom="out">Zoom out</button></div></div><div class="vz-table-wrap"><table class="vz-table vz-legend-table" role="table"><thead></thead><tbody></tbody></table></div><div class="vz-legend-note"></div><div class="vz-probe" aria-hidden="true"><span data-text="micro">0</span><span data-text="small">0</span><span data-text="strong">0</span><span data-text="label">0</span><span class="vz-num">0</span></div>'
   const svg = root.querySelector('svg'), readout = root.querySelector('.vz-readout'), live = root.querySelector('.vz-sr'), thead = root.querySelector('thead'), tbody = root.querySelector('tbody'), note = root.querySelector('.vz-legend-note'), legendWrap = root.querySelector('.vz-table-wrap'), table = tbody.parentElement, probe = root.querySelector('.vz-probe')
   let full = null, version = 0
@@ -433,7 +453,7 @@ function vzChart(root, spec, options = {}) {
   const xTenths = (gg) => { if (!gg.xs) { const n = gg.m.n, xs = (gg.xs = new Int32Array(n)); for (let i = 0; i < n; i++) xs[i] = Math.round(gg.x(i) * 10) } return gg.xs }
   const line = (v, xs, y) => { let dots = '', pen = false; pathStart()
     for (let i = 0, len = v.length; i < len; i++) { const p = v[i]; if (p == null) { if (p === undefined && !(i in v)) continue; pen = false; continue }
-      const px = xs[i], py = Math.round(y(p) * 10); if (v[i - 1] == null && v[i + 1] == null) dots += `<circle cx="${px / 10}" cy="${py / 10}" r="2"/>`
+      const px = xs[i], py = tenths(y(p)); if (v[i - 1] == null && v[i + 1] == null) dots += `<circle cx="${px / 10}" cy="${py / 10}" r="2"/>`
       if (pen) pathTo(px, py); else pathMove(px, py); pen = true }
     return { d: pathText(), dots } }
   let paths = []
@@ -475,7 +495,7 @@ function vzChart(root, spec, options = {}) {
     if (st.emph) emphasise(st.emph)
   }
   function bandMarkup(gg) { const { m, y } = gg, { lo, hi } = m.band; if (!m.other.length) return ''
-    const xs = xTenths(gg), at = (p) => Math.round(y(p) * 10); pathStart()
+    const xs = xTenths(gg), at = (p) => tenths(y(p)); pathStart()
     for (let i = 0, start = -1; i <= m.n; i++) { if (i < m.n && hi[i] != null) { if (start < 0) start = i } else if (start >= 0) { pathMove(xs[start], at(hi[start])); for (let k = start + 1; k < i; k++) pathTo(xs[k], at(hi[k])); for (let k = i - 1; k >= start; k--) pathTo(xs[k], at(lo[k])); pathClose(); start = -1 } }
     paths.push(pathText(), line(hi, xs, y).d, line(lo, xs, y).d)
     return '<path class="vz-other-band"/><path class="vz-other-edge"/><path class="vz-other-edge"/>' }
@@ -537,6 +557,7 @@ function vzChart(root, spec, options = {}) {
   const timeAt = (i, seconds = g.seconds) => stamp(spec.t0 + (g.m.i0 + i) * spec.step, g.long, seconds)
   const atHead = (when) => inUnit(when == null ? 'Last' : 'At ' + when, g.m.unit.unit), numCell = (raw, pad, words = g.m.fmt.value(raw)) => ({ words, pad: words && pad(raw) })
   /* Other's cell: the lowest and highest of its members' figures, as one range; what follows the point is lined up at its right end. */
+  const figureIn = (td, { words, pad }) => { if (td.textContent !== words) td.textContent = words; if ((td.dataset.pad ?? '') !== pad) pad ? (td.dataset.pad = pad) : delete td.dataset.pad }
   const otherEnds = (values) => { const v = values.filter((p) => p != null && p === p); return v.length ? [Math.min(...v), Math.max(...v)] : null }
   const otherCell = (values, pad) => { const ends = otherEnds(values); return ends ? numCell(ends[1], pad, span(g.m.fmt.value, ...ends)) : { words: '', pad: '' } }
   /* The head of the names: which labels they show, and under a crosshair, where the figures are of another time, by what the rows are ordered. */
@@ -570,10 +591,11 @@ function vzChart(root, spec, options = {}) {
     let shownKeys = m.names.order.length, longest = widestName(shownKeys); while (shownKeys > 1 && longest > nameW) longest = widestName(--shownKeys)
     g.nameKeys = m.names.order.slice(0, shownKeys)
     const shownName = (s) => fit(g.nameKeys.map((k) => s.labels[k] ?? ''), nameW, (q) => measure(q, t.strong)), fullName = (s) => Object.entries(s.labels).map(([k, v]) => k + '="' + v + '"').join(', ')
-    const cells = (of) => ['last', ...(narrow ? [] : ['min', 'max'])].map((c) => { const { words, pad } = of(c); return `<td role="cell" class="vz-num vz-right" ${c === 'last' ? 'data-c="last"' : 'data-priority="2"'}${pad ? ` data-pad="${pad}"` : ''}>${words}</td>` })
+    const cells = (of) => ['last', ...(narrow ? [] : ['min', 'max'])].map(of)
+    const cellHtml = ({ words, pad }, j) => `<td role="cell" class="vz-num vz-right" ${j ? 'data-priority="2"' : 'data-c="last"'}${pad ? ` data-pad="${pad}"` : ''}>${words}</td>`
     const row = (s, ds) => { const shown = shownName(s), whole = fullName(s); return [`<tr role="row" data-key="${esc(s.key)}" title="${esc(whole)}"><td role="cell"><button class="vz-series" tabindex="-1" aria-pressed="false" aria-label="${esc(nameOf({ shown, full: whole, labels: s.labels }))}"><span class="vz-swatch" data-series="${ds}"></span><span class="vz-series-name">${esc(shown)}</span></button></td>`, cells((c) => numCell(s[c], pads[c]))] }
     const by = st.sort.col, cmp = order(by, st.sort.dir)
-    // a row is [its first cell, its figure cells]: a figure that changed is written alone
+    // a row is [the markup of its first cell, its figures]: a figure that changed is written alone, into the cell that is there
     const rows = [...m.coloured].sort(cmp).map((s) => row(s, s.slot))
     const actions = !m.other.length ? [] : [st.open < m.other.length ? ['more', `Show ${Math.min(20, m.other.length - st.open)} more of Other`] : ['less', `Hide the ${m.other.length} in Other`], ...(legendActions(m).includes('recolour') ? [['recolour', 'Colour the eight largest']] : [])]
     // The table is as wide as its names and figures, so that a value stands beside its name; its head, Other's row and its buttons fit it too.
@@ -584,9 +606,9 @@ function vzChart(root, spec, options = {}) {
       // the legend's last rows: what can be done with Other, one action to a row, each a legend row tall, so nothing wraps and the rows
       // the legend draws are the rows it reserves, at every width (v9: two actions in one row wrapped at 320 px, 44 px past the reservation)
       rows.push(...actions.map(([what, words]) => [`<tr role="row" class="vz-legend-actions"><td role="cell" colspan="${cols.length}"><div class="vz-controls" data-size="sm"><button class="vz-button" data-size="sm" data-${what}>${words}</button></div></td>`, []])) }
-    const html = ([lead, cs]) => lead + cs.join('') + '</tr>', was = written.rows
+    const html = ([lead, cs]) => lead + cs.map(cellHtml).join('') + '</tr>', was = written.rows
     if (afresh || !was || was.length !== rows.length || tbody.rows.length !== rows.length) tbody.innerHTML = rows.map(html).join('')
-    else rows.forEach((r, i) => { const p = was[i]; if (p[0] === r[0] && p[1].length === r[1].length) r[1].forEach((c, j) => { if (c !== p[1][j]) tbody.rows[i].cells[j + 1].outerHTML = c }); else if (html(p) !== html(r)) tbody.rows[i].outerHTML = html(r) })
+    else rows.forEach((r, i) => { const p = was[i]; if (p[0] === r[0] && p[1].length === r[1].length) r[1].forEach((c, j) => { if (c.words !== p[1][j].words || c.pad !== p[1][j].pad) figureIn(tbody.rows[i].cells[j + 1], c) }); else if (html(p) !== html(r)) tbody.rows[i].outerHTML = html(r) })
     written.rows = rows
     // the note: one line per fact, each cut to fit, so the reserved height holds at any width
     const common = Object.entries(m.names.common).filter(([k]) => k !== '__name__').map(([k, v]) => k + '="' + v + '"').join(', ')
@@ -624,8 +646,7 @@ function vzChart(root, spec, options = {}) {
     const m = g.m, t = tokens(), i = st.cursor, when = i == null ? null : timeAt(i), words = (v) => quantity(m.fmt.value(v), m.unit.unit)
     const th = thead.querySelector('[data-col="last"] .vz-sort'); if (th) th.textContent = atHead(when)
     const at = (s) => (i == null ? s.last : valueAt(s, i))
-    for (const tr of tbody.rows) { const td = tr.querySelector('[data-c="last"]'); if (!td) continue; const s = m.byKey.get(tr.dataset.key), { words: w, pad } = s ? numCell(at(s), g.pads.last) : otherCell(m.other.map(at), g.pads.last)
-      if (td.textContent !== w) td.textContent = w; if ((td.dataset.pad ?? '') !== pad) pad ? (td.dataset.pad = pad) : delete td.dataset.pad }
+    for (const tr of tbody.rows) { const td = tr.querySelector('[data-c="last"]'); if (!td) continue; const s = m.byKey.get(tr.dataset.key); figureIn(td, s ? numCell(at(s), g.pads.last) : otherCell(m.other.map(at), g.pads.last)) }
     if ((st.cursor == null) !== cursorWas) { cursorWas = st.cursor == null; legendState() }
     if (st.cursor == null) { c.innerHTML = ''; readout.innerHTML = ''; return }
     const px = g.x(i), facts = chartFacts(m, g.vis, spec), drawn = facts.drawn.filter((s) => s.v[i] != null), top = facts.highestAt(i)
