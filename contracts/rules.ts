@@ -639,12 +639,14 @@ export interface SloDetail {
  *                         SLI returns no series, has no value over the shortest alert window, has
  *                         counted no event over the longest, or has counted none for at least the
  *                         shortest and more than twice as long as it ever paused in the buckets on
- *                         record (`message` says which; version 6)
+ *                         record (`message` says which; version 6). Once silent it stays so until an
+ *                         event is counted
  *   series_cap_exceeded   refused: the SLI returned more than `maxSeries` series
  *   invalid_result        refused: the parts do not pair up (a good or bad series without a total)
  *   state_unreadable      refused: the stored state is in a format this release does not read
  *   unknown               not evaluated yet
- * A refused evaluation changes no state and no alert.
+ * A refused evaluation changes no state and no alert. `message` also says, with any status, when samples
+ * that come after their evaluation are not counted because the engine refused a longer read (version 6).
  */
 export type SloEvalStatus = 'ok' | 'warming' | 'no_data' | 'series_cap_exceeded' | 'invalid_result' | 'state_unreadable' | 'unknown'
 
