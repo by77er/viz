@@ -67,7 +67,9 @@ Rules:
 - **Rows** need not be sorted. If a batch holds two rows with the same `(series_id, ts)`, the
   **later row wins**, everywhere: flush, merge and read. `edge` writes a request's rows in the order
   they arrived, but puts the samples of one series next to each other (a histogram's or summary's
-  points go by their `_count` series), each series in its arrival order still. (Changed 2026-12-24,
+  points go by their `_count` series), each series in its arrival order still, but for a `_bucket` or quantile
+  series that points share which differ only in an attribute of their own named `le` or `quantile`: of
+  those the order is not kept from one point to the next. (Changed 2026-12-24,
   D108. A series' labels are in every batch that has a sample of it, so a request with several
   exports of the same series, as a Collector makes, was several times as many batches.)
 - **Staleness.** A Prometheus staleness marker is the NaN with bits `0x7ff0000000000002`. It
@@ -245,8 +247,10 @@ been built. They are `edge`'s; nothing downstream checks them.
   points it belongs to and not the request, whose gauges and sums were stored before viz read these
   parts at all. Bytes that are not UTF-8 become U+FFFD; a value nested more than 16 deep counts as over
   the values limit; a JSON field of the wrong type refuses the point, or the points of the metric or of
-  the scope that it stands in, and is named. A body that is not protobuf or not JSON is 400 as before,
-  and so is any of these faults in a gauge, a sum, a resource, or a metric's name or unit.
+  the scope that it stands in, and is named (a `uint32` may be a number or a decimal string). A body that
+  is not protobuf or not JSON is 400 as before, and so is any of these faults in a gauge, a sum, a
+  resource, or a metric's name or unit. So is a JSON `histogram`, `summary` or `exponentialHistogram`
+  that is not an object, or whose `dataPoints` is not a list: there is no point to count.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
   for its events or links, as before.
 - **Names, values and lists up to their limits** (added 2026-12-31, `design/DECISIONS.md` D140). A
@@ -283,7 +287,9 @@ been built. They are `edge`'s; nothing downstream checks them.
   body once and are read for every point under it, so they are counted apart from the body. At most
   `maxLabelBytes` (128 MiB by default) are read to find the series of a request's points, each point's
   with those of its resource, and a histogram's once for each of its series; a label counts its bytes,
-  what it is compared with to put it in order, and one more, also if it has no value. When they
+  what it is compared with to put it in order, and one more, also if it has no value. The name of a metric
+  counts once more for each data message in which another one, or the same with another type, comes before
+  it; one without a point to store counts nothing. When they
   are used up, the next gauge or sum point refuses the request whole (413, nothing appended), and
   histograms and summaries are refused one by one, as points that did not fit the request. What needs
   no labels is looked at first: a point without a time inside the accept window, or without a value,
