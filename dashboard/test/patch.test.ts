@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { applyOps, applyPatch, canonicalJson, deepEqual, diff, parsePointer, pointer, revisionOf, summarizeDiff, unescapeToken, validate, type Dashboard, type PatchOp } from '../src/index.ts'
+import { MAX_PATCH_COPIED, MAX_PATCH_DEPTH, applyOps, applyPatch, canonicalJson, deepEqual, deeperThan, diff, parsePointer, pointer, revisionOf, summarizeDiff, unescapeToken, validate, type Dashboard, type PatchOp } from '../src/index.ts'
 import { edit, examples, readJson, red } from './helpers.ts'
 
 interface SuiteCase {
@@ -109,6 +109,61 @@ describe('RFC 6902 details', () => {
   it('errors say what exists at the failing location', () => {
     const r = applyOps({ panels: { p_rate: {} } }, [{ op: 'replace', path: '/panels/p_rat/title', value: 'x' }])
     expect(r).toMatchObject({ ok: false, error: { index: 0, message: 'Nothing exists at /panels/p_rat.', suggestion: 'Keys here: "p_rate".' } })
+  })
+})
+
+describe('how large and how deep a patch may make a document', () => {
+  /** `n` arrays inside one another. */
+  const nested = (n: number): unknown => (n === 0 ? 0 : [nested(n - 1)])
+  const at = (n: number) => '/a' + '/0'.repeat(n)
+
+  it('deeperThan counts arrays and objects inside one another, and stops at the number it is given', () => {
+    expect([deeperThan(1, 0), deeperThan(null, 0), deeperThan([], 0), deeperThan([], 1), deeperThan([[]], 1), deeperThan({ a: 1, b: { c: [] } }, 2), deeperThan({ a: 1, b: { c: [] } }, 3)]).toEqual([false, false, true, false, true, true, false])
+    let far: unknown = 0
+    for (let i = 0; i < 200_000; i++) far = [far] // recursion to the end would overflow the stack
+    expect(deeperThan(far, 100)).toBe(true)
+  })
+
+  it(`at most ${MAX_PATCH_DEPTH} levels, whichever operation puts a value there; one level less is fine`, () => {
+    const D = MAX_PATCH_DEPTH
+    // { a: [[…0…]] } with the innermost array at `n`, ready to take a value one level below.
+    const doc = (n: number) => ({ a: nested(n), b: nested(10) })
+    expect(applyOps(doc(5), [{ op: 'add', path: at(5), value: nested(D - 6) }]).ok).toBe(true)
+    for (const op of [
+      { op: 'add', path: at(5), value: nested(D - 5) },
+      { op: 'replace', path: at(5), value: nested(D - 5) },
+      { op: 'test', path: '/a', value: nested(D + 1) },
+      { op: 'add', path: '', value: nested(D + 1) },
+    ]) {
+      const r = applyOps(doc(5), [op])
+      expect(r.ok, op.op).toBe(false)
+      if (!r.ok) expect(r.error.message, op.op).toContain(`more than ${D} arrays and objects`)
+    }
+    for (const kind of ['copy', 'move']) {
+      expect(applyOps(doc(D - 11), [{ op: kind, from: '/b', path: at(D - 11) }]).ok, kind).toBe(true)
+      const r = applyOps(doc(D - 10), [{ op: kind, from: '/b', path: at(D - 10) }])
+      expect(r.ok, kind).toBe(false)
+      if (!r.ok) expect(r.error.message, kind).toContain(`more than ${D} arrays and objects`)
+    }
+  })
+
+  it(`at most ${MAX_PATCH_COPIED} characters added by copies, counted over the whole patch`, () => {
+    const doc = { big: 'x'.repeat(100_000), out: [] as string[] }
+    const copies = (n: number) => Array.from({ length: n }, () => ({ op: 'copy', from: '/big', path: '/out/-' }))
+    const most = Math.floor(MAX_PATCH_COPIED / 100_002)
+    const ok = applyOps(doc, copies(most))
+    expect(ok.ok && (ok.doc as typeof doc).out).toHaveLength(most)
+    expect(applyOps(doc, copies(most + 1))).toEqual({ ok: false, error: { index: most, message: `The copies in this patch would add more than ${MAX_PATCH_COPIED} characters together.`, suggestion: expect.any(String) } })
+    // A copy of what holds earlier copies: each one is as large as all before it together.
+    const r = applyOps(doc, Array.from({ length: 200 }, (_, i) => ({ op: 'copy', from: '', path: `/more${i}` })))
+    expect(r).toMatchObject({ ok: false, error: { index: 3 } })
+    // Patches applied one after the other to one document count together when they are given one budget.
+    const budget = { used: 0 }
+    expect(applyOps(doc, copies(most), budget).ok).toBe(true)
+    expect(applyOps(doc, copies(1), budget)).toMatchObject({ ok: false, error: { index: 0 } })
+    expect(applyOps(doc, copies(1)).ok).toBe(true)
+    // Values that are written out are not counted: the patch itself is as large as they are.
+    expect(applyOps(doc, Array.from({ length: 15 }, () => ({ op: 'add', path: '/out/-', value: doc.big }))).ok).toBe(true)
   })
 })
 

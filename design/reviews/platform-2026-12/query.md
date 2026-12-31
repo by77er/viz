@@ -128,6 +128,8 @@ query is at the 300 ms median, and a trace by id is inside one second without th
   `stack/test/gateway/gateway.e2e.test.ts:139`.
 - **Fix:** the contract first, then `value` in place of `samples` for an instant answer, and the two tests. Nothing
   else in viz reads the instant form. Small.
+- **Repaired** on 2026-12-24 (`40fb36c6`, `b79b144f`), checked against Tempo 3.1.2 for every metrics function; not yet
+  looked at in Grafana on a stage.
 
 ### QRY-F2 (major): log and trace queries are refused at the volume of one modest service
 
@@ -227,6 +229,7 @@ query is at the 300 ms median, and a trace by id is inside one second without th
   in every query, and `compare()` (both 422 "not supported" here), nothing in that app works.
 - **Cause:** `engine/traceql/src/parser.rs:960` refuses every operator, not only `=`.
 - **Fix:** small for `!= nil`. `nestedSetParent < 0` alone, which means "is a root span", would be small as well.
+- **Repaired** on 2026-12-24 (`cae2fcea`), both; `compare()` is still not supported.
 
 ### QRY-F9 (minor): some tags are offered and then have no values
 

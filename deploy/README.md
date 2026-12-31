@@ -155,7 +155,7 @@ with its status, status text and every header, body streamed, plus `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
 
-### Schemes (D136)
+### Schemes (D137)
 
 viz is served over https. In production the zone redirects plain http before the gateway is asked (seen on 2026-12-24 for
 `/`, `/docs` and `/healthz`; that setting is the zone's, not this repository's). Where nothing does so, on a stage's
@@ -1859,12 +1859,12 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
-- **https only, and `/healthz` asked once in five seconds (D136, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
+- **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
   359 of 359, `tsc` clean.
   New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
   the header (`gateway/test/hosts.test.ts`); five backends asked once by many callers at a time and again after five seconds
   (`gateway/test/gateway.test.ts`); a body of the bootstrap that does not end (`gateway/test/bootstrap.test.ts`). Five of them fail on
-  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the eight of D136, the two of the health
+  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the eight of D137, the two of the health
   and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **15 of 15 killed**; `--check`: all
   108 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
   address; asked by another `Host` it answered 403. Not tested: a stage, the end-to-end suites, the browser suites, and what

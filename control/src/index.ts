@@ -1,5 +1,6 @@
 import { readCapped } from '../../contracts/body'
-import { Problem } from './errors'
+import { deeperThan } from '../../dashboard/src/index.ts'
+import { Problem, invalid } from './errors'
 import { type Identity, type IdentityEnv, identify } from './identity'
 import { OAUTH_PATHS, serveOAuth } from './oauth-http'
 import { deadListStatus } from './deadlist'
@@ -49,6 +50,8 @@ export interface Hooks {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024
+/** Arrays and objects inside one another. A dashboard needs about ten; what comes after the parser follows them by recursion. */
+const MAX_BODY_DEPTH = 100
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
 
 function corsHeaders(req: Request, env: Env): Record<string, string> {
@@ -82,11 +85,14 @@ async function readBody(req: Request): Promise<unknown> {
   if (type !== 'application/json' && type !== 'application/json-patch+json') {
     throw new Problem(415, 'not-json', 'The request body must be JSON.', 'Send "Content-Type: application/json".')
   }
+  let body: unknown
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown
+    body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   } catch {
     throw new Problem(400, 'bad-json', 'The request body is not valid JSON.', 'Send a JSON object.')
   }
+  if (deeperThan(body, MAX_BODY_DEPTH)) throw invalid(`The request body has more than ${MAX_BODY_DEPTH} arrays and objects inside one another.`, `Send it with at most ${MAX_BODY_DEPTH} levels.`)
+  return body
 }
 
 function ifMatch(req: Request): string | undefined {
