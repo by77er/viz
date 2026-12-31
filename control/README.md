@@ -15,6 +15,7 @@ data path never calls it.
 | `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the alarm, `provision`, `resolveKey`, `recordUsage` |
 | `src/outbox.ts` | From storage to KV: the queue of records to write, one waiting record a name; what a request waits for, what the alarm takes, and when a refused name is tried again |
 | `src/ops-keys.ts` | Keys: create, list, disable/enable, rotate, delete; the KV records |
+| `src/kept.ts` | What is kept of dashboards and proposals, and what gives way when a cap is reached (D114 (e)) |
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
@@ -284,7 +285,7 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
 | `GET /dashboards` | `q` (name, id, intent, owner, tags), `tag`, `owner`, `deleted=true`; returns name, intent, tags, owner, panels, last changed at and by whom, `total`, and `state: null` |
 | `PATCH /dashboards/{id}` | RFC 6902 `ops` against `baseRevision` or `If-Match`. Stale: 409 `stale-revision` with `currentRevision`, `currentNumber`, `changedUnderneath` (a diff summary from the base to now) and `revisionsSince` (who, when, message) |
 | `POST …/revisions/{n}/revert` | A new revision with the old content |
-| `DELETE /dashboards/{id}`, `POST …/restore` | Soft: not listed, restorable for 30 days, then purged by the alarm with its revisions and proposals |
+| `DELETE /dashboards/{id}`, `POST …/restore` | Soft: not listed, restorable until `restorableUntil`, 30 days unless the tenant keeps very many (below), then purged by the alarm with its revisions and proposals |
 | `GET …/revisions`, `GET …/revisions/{n}` | Who, when, message, kind, diff summary, proposal and proposer if any |
 | `PUT …/owner` | The owner column of screen 1 is control-plane metadata, not part of the spec |
 
@@ -292,9 +293,19 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
   inside the same transaction, which is then rolled back, so the report (validation, lint,
   diff summary, new revision id and number) is what the real call does. A dry-run key
   creation returns `secret: null`.
-- **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`): 256 KiB per spec (413), 500
-  revisions per dashboard, 64 MiB of revisions and proposals per tenant, 2,000 dashboards,
-  200 keys, 50 open proposals per dashboard (all 409, each with a code and a fix).
+- **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`), and what is kept (`src/kept.ts`, D114 (e)):
+  - *Refused*: a spec over 256 KiB (413); more than 2,000 dashboards in use, 200 keys, or open proposals past 50 a
+    dashboard, 100 or 4 MiB a proposer, 1,000 or 16 MiB a tenant (409 `too-many-proposals`, with `per` saying which). Whoever is
+    refused can make room at once: a deleted dashboard and a closed proposal no longer count.
+  - *Gives way*: a dashboard keeps 500 revisions, and the dashboards in use 64 MiB of them. Past either, old ones are
+    removed, so that those left are spread over the whole history. The current one, what an open proposal is based on and what
+    the dashboard was a day, a week and a month ago always stay; the newest 50 go last. A change is refused (409
+    `tenant-storage-full`) only when nothing that may go is left. The audit entry of the change names what went
+    (`revisionsRemoved`). Numbers are never used again, so they have gaps; a removed revision is a 404 that says it may be gone.
+  - *Deleted dashboards* are kept for 30 days, up to 2,000 and 64 MiB of them. Past that, those that had existed for the shortest time
+    go first; the answer to the deletion says until when (`restorableUntil`), and the purge has an audit entry of its own.
+  - *Closed proposals* are kept for 30 days, up to 1,000 and 16 MiB. Their removal is not audited. The audit entries
+    of a proposal say who proposed what and why, its size and its outline, and not its content, which is in the revision it became.
 - **The `state` hook.** `state` is computed from data, which this component never holds.
   `createWorker({ dashboardStates })` takes a function `(tenant, ids) → states`; the list
   then fills each item's `state`. The default Worker has no hook and returns `null`.
@@ -1101,8 +1112,12 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   target). **Version 3** adds the four OAuth tables (`readableFrom: 1`, "OAuth for agents"
   above). **Version 4** adds two columns to `outbox` (`tries`, `retry_at`) and three indexes
   (`readableFrom: 1`): the previous release writes the same rows in order of `seq`, and this one takes
-  the rows that release queued, several of one name included; `schemaRelease` is
-  `{ latest: 4, compat: 1 }`. A creation is a row with
+  the rows that release queued, several of one name included. **Version 5** adds the size of a dashboard's
+  revisions (`dashboards.bytes`, kept by two triggers), a proposal's proposer (a generated column) and three indexes
+  (`readableFrom: 1`): the triggers hold whichever release writes. After a rollback the previous release works with
+  what is there, but refuses a change to a dashboard whose number is 500 or higher and counts proposals as it did.
+  `schemaRelease` is `{ latest: 5, compat: 1 }`. Nothing has to be done for the upgrade; how long it
+  takes is under "Verification". A creation is a row with
   `base_number` 0 and `spec` set; both conditions, because a release that does not know the
   column may rewrite the row. What release 1 does with such a row, read from its handlers
   (not run; see "Known risks"): lists it as a proposal with no changes; shows it with no
@@ -1154,7 +1169,6 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Proposals to delete a dashboard**; accepting the rest of a proposal after a partial
   apply; extending a proposal's expiry; an owner on a proposal that creates a dashboard
   (set it after applying, `PUT …/owner`).
-- **Pruning old revisions.** A dashboard at its revision cap has to be copied to a new id.
 - **Idempotency keys.** A retry after a lost response is refused (name taken, dashboard
   exists, stale revision) rather than recognised as the same request. The exceptions are
   proposals that create a dashboard (the same caller and spec get the open proposal back)
@@ -2512,8 +2526,7 @@ ratelimit (1).
 - **The rebase check is syntactic.** It is conservative for arrays (any edit in the same
   array is a conflict, so layout changes often need a rebase) and blind to meaning (a
   proposal that adds a panel on a query whose expression was changed underneath is clean).
-- **The audit log and the revisions of live dashboards are never pruned.** The tenant byte
-  cap bounds revisions; nothing bounds the audit log but the object's 10 GB.
+- **The audit log is never pruned.** Nothing bounds it but the object's 10 GB.
 - **Audit entries for dashboards hold revision ids and summaries, not specs.** After a
   purge the specs are gone and the entries point at nothing.
 - **Three round trips per request**: a KV read (cached by edge's code for 60 s per isolate)

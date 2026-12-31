@@ -5,7 +5,7 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import type { Tenant } from '../src/tenant'
-import { alarmNow, call, makeKey, newTenant, post, stubOf } from './helpers'
+import { alarmNow, call, get, makeKey, newTenant, post, stubOf } from './helpers'
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
@@ -235,6 +235,26 @@ describe('a name that KV refuses', () => {
     kv.takes = (n) => (n === name ? 'refused' : 20)
     await t.disable(t.last)
     expect(await waiting(t.tenant)).toMatchObject([{ kv_key: name, tries: 2 }])
+  })
+
+  it('a removal that KV refuses waits like any other write', async () => {
+    const t = await keysOf(0)
+    const kv = await new Kv((_n, value) => (value === null ? 'refused' : 20)).on(t.tenant)
+    const removed = call(t.admin, 'DELETE', `/keys/${t.last.id}?confirmName=${encodeURIComponent((await get(t.admin, `/keys/${t.last.id}`)).body.key.name)}`)
+    await wait(600)
+    expect(kv.sent).toEqual([`key:${t.last.keyId}`])
+    expect((await removed).body.kv).toBe('pending')
+    expect(await waiting(t.tenant)).toMatchObject([{ kv_key: `key:${t.last.keyId}`, value: null, tries: 2 }])
+  })
+
+  it('a record that KV can never take is answered as refused, and takes no place in the queue', async () => {
+    const t = await newTenant('kv')
+    const kv = await new Kv().on(t.tenant)
+    const name = `limits:${'x'.repeat(600)}`
+    await queue(t.tenant, { [name]: {}, other: {} })
+    expect(await runInDurableObject(stubOf(t.tenant), (i: Tenant) => i['outbox'].send(['other', name]))).toBe('refused')
+    expect(kv.sent).toEqual(['other'])
+    expect(await waiting(t.tenant)).toEqual([])
   })
 
   it('a request that waits to try again waits longer when the alarm has tried meanwhile', async () => {

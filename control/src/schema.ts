@@ -130,6 +130,30 @@ CREATE INDEX IF NOT EXISTS outbox_due ON outbox (tenant, retry_at);
 CREATE INDEX IF NOT EXISTS dashboards_purge ON dashboards (tenant, purge_at) WHERE purge_at IS NOT NULL;
 `
 
+/**
+ * Version 5: what keeps a tenant's dashboards and proposals within their caps without reading them all
+ * (src/kept.ts, D114 e).
+ *
+ *   dashboards.bytes    the size of its revisions, kept by the two triggers
+ *   revisions_stood     when each revision became the current one, and its size, without its spec
+ *   proposals.proposer  the subject of `by`
+ *   proposals_open_by   the open proposals of each proposer, and their size
+ *   proposals_closed    the closed ones in the order they were closed, and their size
+ *
+ * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release names the columns it reads and
+ * writes, and the triggers and the generated column hold whichever release writes.
+ */
+const V5 = `
+CREATE INDEX IF NOT EXISTS revisions_stood ON revisions (tenant, dashboard, number, at, bytes);
+ALTER TABLE dashboards ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+UPDATE dashboards SET bytes = COALESCE((SELECT SUM(r.bytes) FROM revisions r WHERE r.tenant = dashboards.tenant AND r.dashboard = dashboards.id), 0);
+CREATE TRIGGER IF NOT EXISTS revisions_added AFTER INSERT ON revisions BEGIN UPDATE dashboards SET bytes = bytes + NEW.bytes WHERE tenant = NEW.tenant AND id = NEW.dashboard; END;
+CREATE TRIGGER IF NOT EXISTS revisions_removed AFTER DELETE ON revisions BEGIN UPDATE dashboards SET bytes = bytes - OLD.bytes WHERE tenant = OLD.tenant AND id = OLD.dashboard; END;
+ALTER TABLE proposals ADD COLUMN proposer TEXT GENERATED ALWAYS AS (json_extract(by, '$.subject')) VIRTUAL;
+CREATE INDEX IF NOT EXISTS proposals_open_by ON proposals (tenant, proposer, bytes) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS proposals_closed ON proposals (tenant, resolved_at, id, bytes) WHERE status <> 'open';
+`
+
 export const TENANT_SCHEMA: SchemaSpec = {
   component: 'control.Tenant',
   migrations: [
@@ -144,6 +168,7 @@ export const TENANT_SCHEMA: SchemaSpec = {
     },
     { version: 3, name: 'oauth: clients, grants, codes and tokens for agents', readableFrom: 1, up: (sql) => void sql.exec(V3) },
     { version: 4, name: 'outbox: a next try for every name; an index for every deadline', readableFrom: 1, up: (sql) => void sql.exec(V4) },
+    { version: 5, name: 'dashboards and proposals: their sizes, kept as they change', readableFrom: 1, up: (sql) => void sql.exec(V5) },
   ],
 }
 

@@ -4,6 +4,7 @@ import dashboards from '../src/ops-dashboards.ts?raw'
 import keys from '../src/ops-keys.ts?raw'
 import proposals from '../src/ops-proposals.ts?raw'
 import settings from '../src/ops-settings.ts?raw'
+import kept from '../src/kept.ts?raw'
 import index from '../src/index.ts?raw'
 import outbox from '../src/outbox.ts?raw'
 import tenant from '../src/tenant.ts?raw'
@@ -15,7 +16,7 @@ import introspection from '../src/introspection.ts?raw'
 import ratelimit from '../src/ratelimit.ts?raw'
 
 /** House rules (AGENTS.md, "Durable Objects") that can be checked by reading the source. */
-const sources: Record<string, string> = { audit, dashboards, keys, proposals, settings, tenant, outbox, oauthOps, oauthHttp, oauthLib }
+const sources: Record<string, string> = { audit, dashboards, keys, proposals, settings, kept, tenant, outbox, oauthOps, oauthHttp, oauthLib }
 
 /** Every SQL string literal in a source file: quoted with ', " or `, starting with a statement keyword. */
 function statements(src: string): string[] {

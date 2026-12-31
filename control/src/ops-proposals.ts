@@ -1,8 +1,9 @@
 import { type Dashboard, type Issue, type PatchOp, applyOps, diff, lint, parsePointer, revisionOf, summarizeDiff, validate } from '../../dashboard/src/index.ts'
 import { DAY_MS } from './caps'
-import { Problem, invalid, notFound } from './errors'
+import { Problem, invalid } from './errors'
 import type { Actor } from './identity'
-import { type DashRow, baseOf, checkTenantBytes, commitRevision, createdSummary, dashboardView, idHolder, insertDashboard, invalidDashboard, loadDashboard, mayApply, mustValidate, parseOps, requireFreeId, specAt, staleProblem } from './ops-dashboards'
+import { requireRoomForProposal, trimClosed } from './kept'
+import { type DashRow, baseOf, commitRevision, createdSummary, dashboardView, idHolder, insertDashboard, invalidDashboard, loadDashboard, mayApply, mustValidate, parseOps, requireFreeId, specAt, staleProblem } from './ops-dashboards'
 import { general } from './ops-settings'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
 import type { OpResult } from './routes'
@@ -63,7 +64,7 @@ const CHANGE_NAME = /^[a-z][a-z0-9_-]{0,47}$/
 
 function load(t: Tenant, id: string): PropRow {
   const row = t.one<PropRow>(`SELECT ${COLUMNS} FROM proposals WHERE tenant = ? AND id = ?`, t.tenant, id)
-  if (!row) throw notFound('proposal')
+  if (!row) throw new Problem(404, 'not-found', 'No such proposal, or it is no longer kept.', 'List the ones there are with GET /api/v1/control/proposals?status=all. One that was applied, declined or expired is kept for 30 days; the audit log says what became of it.')
   return row
 }
 
@@ -94,6 +95,13 @@ function view(row: PropRow, now: number, withOps: boolean): Record<string, unkno
     ...(creation && withOps ? { spec: JSON.parse(row.spec) as Dashboard } : {}),
   }
 }
+
+/**
+ * What the audit log says of a proposal: who proposed what and why, and the size and the outline of its content.
+ * The content itself is in the proposal, for as long as that is kept, and for good in the revision it became:
+ * the log is never shortened, and an agent may propose as often as it likes.
+ */
+const entry = (row: PropRow, now: number, content?: { revision: string; summary: string[] }): Record<string, unknown> => ({ ...view(row, now, false), bytes: row.bytes, ...content })
 
 export function parseChanges(t: Tenant, b: Record<string, unknown>, fallbackReason: string): Change[] {
   if (b.changes !== undefined && b.ops !== undefined) throw invalid('Send "changes" or "ops", not both.', 'Use "changes" to group ops into named, separately acceptable changes.')
@@ -293,23 +301,21 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
     const editors = JSON.parse(existing.editors) as Actor[]
     const by = JSON.parse(existing.by) as Actor
     if (c.actor.subject !== by.subject && !editors.some((e) => e.subject === c.actor.subject)) editors.push(c.actor)
-    checkTenantBytes(t, Math.max(0, bytes - existing.bytes))
+    requireRoomForProposal(t, { dashboard: id, proposer: c.actor.subject === by.subject ? by.subject : null, more: 0, bytes: bytes - existing.bytes })
     t.run('UPDATE proposals SET message = ?, spec = ?, editors = ?, bytes = ? WHERE tenant = ? AND id = ?', message, text, JSON.stringify(editors), bytes, t.tenant, pid)
-    t.audit(c.actor, c.now, 'proposal.edit', 'proposal', pid, view(existing, c.now, true), view(load(t, pid), c.now, true))
+    const old = JSON.parse(existing.spec!) as Dashboard
+    t.audit(c.actor, c.now, 'proposal.edit', 'proposal', pid, entry(existing, c.now, { revision: revisionOf(old), summary: createdSummary(old) }), entry(load(t, pid), c.now, { revision, summary: createdSummary(spec) }))
   } else {
     const open = t.all<PropRow>(`SELECT ${COLUMNS} FROM proposals WHERE tenant = ? AND dashboard = ? AND status = 'open' AND expires_at > ?`, t.tenant, id, c.now)
     const same = open.find((r) => isCreation(r) && (JSON.parse(r.by) as Actor).subject === c.actor.subject && revisionOf(JSON.parse(r.spec) as Dashboard) === revision)
     if (same && isCreation(same)) throw new NoChange({ status: 200, body: { outcome: 'unchanged', proposal: view(same, c.now, true), review: reviewCreation(t, same) } })
-    if (open.length >= t.caps.maxOpenProposalsPerDashboard) {
-      throw new Problem(409, 'too-many-proposals', `There are already ${open.length} open proposals for "${id}", the most there may be.`, 'Apply or decline some of them first.')
-    }
-    checkTenantBytes(t, bytes)
+    requireRoomForProposal(t, { dashboard: id, proposer: c.actor.subject, more: 1, bytes })
     pid = `p_${randomId(22)}`
     t.run(
       "INSERT INTO proposals (tenant, id, dashboard, base_revision, base_number, message, changes, status, created_at, by, editors, expires_at, bytes, spec) VALUES (?, ?, ?, '', 0, ?, '[]', 'open', ?, ?, '[]', ?, ?, ?)",
       t.tenant, pid, id, message, c.now, JSON.stringify(c.actor), c.now + general(t).proposalTtlDays * DAY_MS, bytes, text,
     )
-    t.audit(c.actor, c.now, 'proposal.create', 'proposal', pid, null, view(load(t, pid), c.now, true))
+    t.audit(c.actor, c.now, 'proposal.create', 'proposal', pid, null, entry(load(t, pid), c.now, { revision, summary: createdSummary(spec) }))
   }
   const row = load(t, pid) as PropRow & { spec: string }
   return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: view(row, c.now, true), review: reviewCreation(t, row) } }
@@ -333,12 +339,13 @@ function applyCreation(t: Tenant, c: Ctx, row: PropRow & { spec: string }, b: Re
   const by = JSON.parse(row.by) as Actor
   const spec = mustValidate(JSON.parse(row.spec))
   const message = str(b.message, 'message', { max: 500, optional: true }) ?? row.message
-  const { summary, ...rev } = insertDashboard(t, c.actor, c.now, spec, { owner: null, message, kind: 'apply', proposal: row.id, proposedBy: by })
+  const { summary, rev, gone } = insertDashboard(t, c.actor, c.now, spec, { owner: null, message, kind: 'apply', proposal: row.id, proposedBy: by })
   t.run(
     "UPDATE proposals SET status = 'applied', resolved_at = ?, resolved_by = ?, applied_number = ?, applied_changes = '[]' WHERE tenant = ? AND id = ? AND status = 'open'",
     c.now, JSON.stringify(c.actor), rev.number, t.tenant, row.id,
   )
-  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, null, { dashboard: row.dashboard, created: true, ...rev, appliedChanges: [], skippedChanges: [], proposedBy: by, summary })
+  trimClosed(t, c.now)
+  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, null, { dashboard: row.dashboard, created: true, ...rev, appliedChanges: [], skippedChanges: [], proposedBy: by, summary, ...gone })
   return {
     status: 200,
     body: { outcome: 'applied', proposal: view(load(t, row.id), c.now, false), dashboard: dashboardView(loadDashboard(t, row.dashboard)), ...rev, appliedChanges: [], skippedChanges: [], summary, lint: lint(spec) },
@@ -371,32 +378,28 @@ export function createProposal(t: Tenant, c: Ctx, dash: DashRow, base: string, m
     const editors = JSON.parse(existing.editors) as Actor[]
     const by = JSON.parse(existing.by) as Actor
     if (c.actor.subject !== by.subject && !editors.some((e) => e.subject === c.actor.subject)) editors.push(c.actor)
-    checkTenantBytes(t, Math.max(0, bytes - utf8Length(existing.changes)))
+    requireRoomForProposal(t, { dashboard: dash.id, proposer: c.actor.subject === by.subject ? by.subject : null, more: 0, bytes: bytes - existing.bytes })
     t.run(
       'UPDATE proposals SET base_revision = ?, base_number = ?, message = ?, changes = ?, editors = ?, bytes = ? WHERE tenant = ? AND id = ?',
       dash.revision, dash.head, message, text, JSON.stringify(editors), bytes, t.tenant, id,
     )
-    t.audit(c.actor, c.now, 'proposal.edit', 'proposal', id, view(existing, c.now, true), view(load(t, id), c.now, true))
   } else {
-    const open = t.one<{ n: number }>("SELECT COUNT(*) AS n FROM proposals WHERE tenant = ? AND dashboard = ? AND status = 'open'", t.tenant, dash.id)!.n
-    if (open >= t.caps.maxOpenProposalsPerDashboard) {
-      throw new Problem(409, 'too-many-proposals', `This dashboard already has ${open} open proposals, the most it may have.`, 'Apply or decline some of them first.')
-    }
-    checkTenantBytes(t, bytes)
+    requireRoomForProposal(t, { dashboard: dash.id, proposer: c.actor.subject, more: 1, bytes })
     id = `p_${randomId(22)}`
     t.run(
       "INSERT INTO proposals (tenant, id, dashboard, base_revision, base_number, message, changes, status, created_at, by, editors, expires_at, bytes) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, '[]', ?, ?)",
       t.tenant, id, dash.id, dash.revision, dash.head, message, text, c.now, actorJson, c.now + general(t).proposalTtlDays * DAY_MS, bytes,
     )
-    t.audit(c.actor, c.now, 'proposal.create', 'proposal', id, null, view(load(t, id), c.now, true))
   }
   const row = load(t, id)
+  const ev = evaluate(t, dash, row, changes)
+  t.audit(c.actor, c.now, existing ? 'proposal.edit' : 'proposal.create', 'proposal', id, existing ? entry(existing, c.now) : null, entry(row, c.now, { revision, summary: ev.summary }))
   return {
     status: existing ? 200 : 202,
     body: {
       outcome: existing ? 'edited' : 'proposed',
       proposal: view(row, c.now, true),
-      review: review(dash, evaluate(t, dash, row, changes)),
+      review: review(dash, ev),
     },
   }
 }
@@ -519,12 +522,13 @@ const apply: Op = (t, c) => {
   const message = str(b.message, 'message', { max: 500, optional: true }) ?? row.message
   const applied = chosen.map((ch) => ch.name)
   const skipped = all.filter((ch) => !applied.includes(ch.name)).map((ch) => ch.name)
-  const rev = commitRevision(t, c.actor, c.now, dash, ev.result, ev.summary, { kind: 'apply', message, proposal: row.id, proposedBy: by })
+  const { rev, gone } = commitRevision(t, c.actor, c.now, dash, ev.result, ev.summary, { kind: 'apply', message, proposal: row.id, proposedBy: by })
   t.run(
     "UPDATE proposals SET status = 'applied', resolved_at = ?, resolved_by = ?, applied_number = ?, applied_changes = ? WHERE tenant = ? AND id = ? AND status = 'open'",
     c.now, JSON.stringify(c.actor), rev.number, JSON.stringify(applied), t.tenant, row.id,
   )
-  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, { dashboard: dash.id, number: dash.head, revision: dash.revision }, { dashboard: dash.id, ...rev, appliedChanges: applied, skippedChanges: skipped, proposedBy: by, summary: ev.summary })
+  trimClosed(t, c.now)
+  t.audit(c.actor, c.now, 'proposal.apply', 'proposal', row.id, { dashboard: dash.id, number: dash.head, revision: dash.revision }, { dashboard: dash.id, ...rev, appliedChanges: applied, skippedChanges: skipped, proposedBy: by, summary: ev.summary, ...gone })
   return {
     status: 200,
     body: { outcome: 'applied', proposal: view(load(t, row.id), c.now, false), dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, previousRevision: dash.revision, appliedChanges: applied, skippedChanges: skipped, summary: ev.summary, lint: lint(ev.result) },
@@ -542,16 +546,18 @@ const decline: Op = (t, c) => {
   }
   const reason = str(b.reason, 'reason', { max: 500 })!
   t.run("UPDATE proposals SET status = 'declined', resolved_at = ?, resolved_by = ?, reason = ? WHERE tenant = ? AND id = ? AND status = 'open'", c.now, JSON.stringify(c.actor), reason, t.tenant, row.id)
+  trimClosed(t, c.now)
   t.audit(c.actor, c.now, 'proposal.decline', 'proposal', row.id, { status: 'open' }, { status: 'declined', reason })
   return { status: 200, body: { outcome: 'declined', proposal: view(load(t, row.id), c.now, false) } }
 }
 
-/** Close open proposals whose date has passed. Idempotent: a second run finds none. */
+/** Close open proposals whose date has passed, and remove the ones closed long ago. Idempotent: a second run finds none. */
 export function expireProposals(t: Tenant, actor: Actor, now: number): void {
-  for (const row of t.all<PropRow>(`SELECT ${COLUMNS} FROM proposals WHERE tenant = ? AND status = 'open' AND expires_at <= ?`, t.tenant, now)) {
-    t.run("UPDATE proposals SET status = 'expired', resolved_at = ? WHERE tenant = ? AND id = ? AND status = 'open'", now, t.tenant, row.id)
-    t.audit(actor, now, 'proposal.expire', 'proposal', row.id, { status: 'open' }, { status: 'expired' })
+  for (const { id } of t.all<{ id: string }>("SELECT id FROM proposals WHERE tenant = ? AND status = 'open' AND expires_at <= ?", t.tenant, now)) {
+    t.run("UPDATE proposals SET status = 'expired', resolved_at = ? WHERE tenant = ? AND id = ? AND status = 'open'", now, t.tenant, id)
+    t.audit(actor, now, 'proposal.expire', 'proposal', id, { status: 'open' }, { status: 'expired' })
   }
+  trimClosed(t, now)
 }
 
 export const proposalOps = {

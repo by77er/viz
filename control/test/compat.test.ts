@@ -36,6 +36,20 @@ const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim()
 /** Tables a later migration created, empty: what upgraded old storage holds of them (migration 3: OAuth). */
 const ADDED_TABLES = ['oauth_clients', 'oauth_codes', 'oauth_grants', 'oauth_tokens']
 const addedEmpty = (have: Record<string, unknown>): Record<string, never[]> => Object.fromEntries(ADDED_TABLES.filter((t) => !(t in have)).map((t) => [t, []]))
+type Rows = Record<string, Record<string, unknown>[]>
+const withColumns = (columns: Record<string, unknown>) => (r: Record<string, unknown>) => ({ ...columns, ...r })
+/**
+ * What the migrations to the latest version add to the rows of an older one, and nothing else changes: a
+ * proposal's spec (2) and proposer (5), the tables of OAuth, empty (3), when to try a waiting record again (4), and the size of a
+ * dashboard's revisions (5).
+ */
+const migrated = (rows: Rows): Rows => ({
+  ...rows,
+  proposals: rows.proposals!.map((r) => ({ spec: null, proposer: JSON.parse(r.by as string).subject, ...r })),
+  outbox: rows.outbox!.map(withColumns({ tries: 0, retry_at: 0 })),
+  dashboards: rows.dashboards!.map((d) => ({ bytes: rows.revisions!.filter((r) => r.dashboard === d.id).reduce((n, r) => n + (r.bytes as number), 0), ...d })),
+  ...addedEmpty(rows),
+})
 const withMigration = (m: Omit<Migration, 'version'>): SchemaSpec => ({ ...TENANT_SCHEMA, migrations: [...TENANT_SCHEMA.migrations, { ...m, version: LATEST + 1 }] })
 let n = 0
 const fresh = (label: string) => `${label}-${Date.now().toString(36)}-${n++}`
@@ -84,19 +98,18 @@ describe('versioned storage: opening storage made by other code', () => {
     // Adopted as version 1 (no DDL ran: its statements are IF NOT EXISTS), then migrated on to the latest.
     expect(after.row).toMatchObject({ component: 'control.Tenant', version: LATEST, compat: 1 })
     const kept = withoutVersion(after.dump)
-    // Every row is as it was; migration 2 gave each proposal a NULL spec and changed nothing else;
-    // migration 3 added the OAuth tables, empty; migration 4 gave the queue to KV two columns (it holds no row here).
-    expect(canon(kept.rows)).toEqual(canon({ ...expected.rows, proposals: expected.rows.proposals!.map((r) => ({ ...r, spec: null })), ...addedEmpty(expected.rows) }))
+    expect(canon(kept.rows)).toEqual(canon(migrated(expected.rows)))
     // The schema is the old one except for the columns added since, which are those of the latest golden file,
     // plus the tables and indexes added since, exactly as the latest golden file has them.
     const latest = Object.fromEntries((goldenDir('schema')[`v${LATEST}.json`] as { schema: { name: string; sql: string }[] }).schema.map((s) => [s.name, s.sql]))
     const old = new Set(V0.schema.map((s) => s.name))
-    const altered = ['outbox', 'proposals']
+    const altered = ['dashboards', 'outbox', 'proposals']
     expect(kept.schema.filter((s) => old.has(s.name)).map((s) => [s.name, norm(s.sql)])).toEqual(V0.schema.map((s) => [s.name, altered.includes(s.name) ? latest[s.name] : norm(s.sql)]))
     const added = kept.schema.filter((s) => !old.has(s.name))
     expect(added.map((s) => s.name).sort()).toEqual(Object.keys(latest).filter((n) => !old.has(n) && n !== 'viz_schema').sort())
     for (const s of added) expect(norm(s.sql), s.name).toBe(latest[s.name])
-    expect(latest.proposals).toBe(norm(V0.schema.find((s) => s.name === 'proposals')!.sql).replace(', PRIMARY KEY (tenant, id))', ', spec TEXT, PRIMARY KEY (tenant, id))'))
+    expect(latest.proposals).toBe(norm(V0.schema.find((s) => s.name === 'proposals')!.sql).replace(', PRIMARY KEY (tenant, id))', ", spec TEXT, proposer TEXT GENERATED ALWAYS AS (json_extract(by, '$.subject')) VIRTUAL, PRIMARY KEY (tenant, id))"))
+    expect(latest.dashboards).toBe(norm(V0.schema.find((s) => s.name === 'dashboards')!.sql).replace(', PRIMARY KEY (tenant, id))', ', bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (tenant, id))'))
     expect(latest.outbox).toBe(norm(V0.schema.find((s) => s.name === 'outbox')!.sql).replace(/\)$/, ', tries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0)'))
 
     // It serves the old data through the real operations.
@@ -143,9 +156,7 @@ describe('versioned storage: opening storage made by other code', () => {
       const after = await runInDurableObject(stub, (_i, s) => ({ row: schemaRow(s), dump: withoutVersion(dumpOf(s)), schema: describeSchema(s.storage.sql) }))
       expect(after.row, `from v${v}`).toMatchObject({ component: 'control.Tenant', version: LATEST, compat: schemaRelease(TENANT_SCHEMA).compat })
       expect({ version: LATEST, schema: after.schema }).toEqual(goldenDir('schema')[`v${LATEST}.json`])
-      const before = withoutVersion(atV).rows
-      const withColumns = (columns: Record<string, unknown>) => (r: Record<string, unknown>) => ({ ...columns, ...r })
-      expect(canon(after.dump.rows), `from v${v}: rows`).toEqual(canon({ ...before, proposals: before.proposals!.map(withColumns({ spec: null })), outbox: before.outbox!.map(withColumns({ tries: 0, retry_at: 0 })), ...addedEmpty(before) }))
+      expect(canon(after.dump.rows), `from v${v}: rows`).toEqual(canon(migrated(withoutVersion(atV).rows)))
 
       // It serves: the old proposal reads as a change to an existing dashboard; a new dashboard can be proposed and applied.
       const adminKeyId = V0.rows.key_secrets!.find((r) => r.key === V0.admin.id)!.key_id as string

@@ -2,6 +2,7 @@ import { type Dashboard, type Issue, ID_PATTERN, type PatchOp, applyPatch, lint,
 import { DAY_MS, DELETED_RETENTION_DAYS } from './caps'
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
+import { type Removed, makeRoom, requireRoomForDashboard, trimDeleted } from './kept'
 import { createProposal } from './ops-proposals'
 import { general } from './ops-settings'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
@@ -12,8 +13,9 @@ import { decodeCursor, encodeCursor, fields, isRecord, iso, nameStr, pageLimit, 
  *
  * A revision is the full spec plus its content hash (`revisionOf`, the id callers use as
  * `baseRevision` and `ETag`) and a number that counts up by one per dashboard (what people
- * say: "revision 14"). History is linear: revision n's parent is n-1, and a revert is a
- * new revision whose content equals an old one.
+ * say: "revision 14"). History is linear: revision n came after n-1, and a revert is a
+ * new revision whose content equals an old one. Numbers are never used again, so they have
+ * gaps where old revisions were removed (src/kept.ts).
  */
 
 const DASH_ID = new RegExp(ID_PATTERN)
@@ -71,20 +73,12 @@ export function revisionRow(t: Tenant, dashboard: string, number: number): RevRo
 
 export function specAt(t: Tenant, dashboard: string, number: number): Dashboard {
   const row = revisionRow(t, dashboard, number)
-  if (!row) throw notFound('revision')
+  if (!row) throw noRevision(dashboard)
   return JSON.parse(row.spec) as Dashboard
 }
 
-export const tenantBytes = (t: Tenant): number =>
-  (t.one<{ n: number | null }>('SELECT SUM(bytes) AS n FROM revisions WHERE tenant = ?', t.tenant)!.n ?? 0) +
-  (t.one<{ n: number | null }>('SELECT SUM(bytes) AS n FROM proposals WHERE tenant = ?', t.tenant)!.n ?? 0)
-
-export function checkTenantBytes(t: Tenant, adding: number): void {
-  const used = tenantBytes(t)
-  if (used + adding > t.caps.maxTenantBytes) {
-    throw new Problem(409, 'tenant-storage-full', `This would bring the tenant's dashboards and proposals to ${used + adding} bytes; the limit is ${t.caps.maxTenantBytes}.`, 'Delete dashboards that are no longer needed (they are purged 30 days after deletion), or ask the operator to raise the limit.', { usedBytes: used, limitBytes: t.caps.maxTenantBytes })
-  }
-}
+const noRevision = (dashboard: string): Problem =>
+  new Problem(404, 'not-found', 'No such revision, or it is no longer kept.', `List the ones there are with GET /api/v1/control/dashboards/${dashboard}/revisions. When a dashboard has very many, some of the old ones are removed.`)
 
 const panelCount = (spec: Dashboard): number => Object.keys(resolve(spec).panels).length
 
@@ -171,13 +165,15 @@ export function staleProblem(t: Tenant, dash: DashRow, base: string): Problem {
   return new Problem(
     409,
     'stale-revision',
-    `The dashboard changed since revision ${base}; it is now ${dash.revision} (number ${dash.head}). Nothing was changed.`,
-    'Read the dashboard again, rebuild the ops against "currentRevision" (see "changedUnderneath" for what moved), and resend. dryRun shows the outcome without writing.',
+    known === null
+      ? `No revision ${base} of this dashboard is known (one that was removed is not); it is at ${dash.revision} (number ${dash.head}). Nothing was changed.`
+      : `The dashboard changed since revision ${base}; it is now ${dash.revision} (number ${dash.head}). Nothing was changed.`,
+    `Read the dashboard again, rebuild the ops against "currentRevision"${known === null ? '' : ' (see "changedUnderneath" for what moved)'}, and resend. dryRun shows the outcome without writing.`,
     {
       baseRevision: base,
       currentRevision: dash.revision,
       currentNumber: dash.head,
-      // Null when the base is not a revision this dashboard ever had.
+      // Null when the base is not a revision of this dashboard, or one that is no longer kept.
       changedUnderneath: known === null ? null : summarizeDiff(specAt(t, dash.id, known), specAt(t, dash.id, dash.head)),
       revisionsSince: since.map((r) => ({ number: r.number, revision: r.revision, at: iso(r.at), by: JSON.parse(r.by) as Actor, message: r.message })),
     },
@@ -204,7 +200,10 @@ export function planPatch(t: Tenant, dash: DashRow, ops: PatchOp[], base: string
   return { before, spec: r.spec, revision: r.revision }
 }
 
-/** Append a revision and move the dashboard's head to it. Caller is inside a transaction. */
+/**
+ * Append a revision and move the dashboard's head to it. Old revisions may go to make room: `gone` says
+ * which, for the audit entry. Caller is inside a transaction.
+ */
 export function commitRevision(
   t: Tenant,
   actor: Actor,
@@ -213,17 +212,13 @@ export function commitRevision(
   spec: Dashboard,
   summary: string[],
   meta: { kind: 'create' | 'patch' | 'revert' | 'apply'; message: string; proposal?: string; proposedBy?: Actor; revertedTo?: number },
-): { number: number; revision: string } {
+): { rev: { number: number; revision: string }; gone: { revisionsRemoved?: Removed } } {
   const text = JSON.stringify(spec)
   const bytes = utf8Length(text)
   if (bytes > t.caps.maxSpecBytes) {
     throw new Problem(413, 'spec-too-large', `The dashboard is ${bytes} bytes; the most is ${t.caps.maxSpecBytes}.`, 'Split it into several dashboards, or move repeated panels into a fragment.', { bytes, limitBytes: t.caps.maxSpecBytes })
   }
   const number = dash.head + 1
-  if (number > t.caps.maxRevisionsPerDashboard) {
-    throw new Problem(409, 'too-many-revisions', `This dashboard has ${dash.head} revisions, the most one dashboard may have.`, 'Copy the current spec into a new dashboard to start a fresh history. Pruning old revisions is not available yet.', { limit: t.caps.maxRevisionsPerDashboard })
-  }
-  checkTenantBytes(t, bytes)
   const revision = revisionOf(spec)
   t.run(
     'INSERT INTO revisions (tenant, dashboard, number, revision, spec, bytes, at, by, message, kind, summary, proposal, proposed_by, reverted_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -234,8 +229,10 @@ export function commitRevision(
     'UPDATE dashboards SET head = ?, revision = ?, title = ?, intent = ?, tags = ?, panel_count = ?, updated_at = ?, updated_by = ? WHERE tenant = ? AND id = ?',
     number, revision, spec.metadata.title, spec.metadata.intent, JSON.stringify(spec.metadata.tags ?? []), panelCount(spec), now, JSON.stringify(actor), t.tenant, dash.id,
   )
-  return { number, revision }
+  return { rev: { number, revision }, gone: goneOf(makeRoom(t, { id: dash.id, head: number }, now)) }
 }
+
+const goneOf = (removed: Removed): { revisionsRemoved?: Removed } => (Object.keys(removed).length > 0 ? { revisionsRemoved: removed } : {})
 
 const etag = (revision: string): Record<string, string> => ({ ETag: `"${revision}"` })
 
@@ -294,8 +291,8 @@ const create: Op = (t, c) => {
   const owner = nameStr(b.owner, 'owner', { max: 80, optional: true }) ?? null
   const message = str(b.message, 'message', { min: 0, max: 500, optional: true }) ?? 'Created'
   const id = spec.metadata.id
-  const { summary, ...rev } = insertDashboard(t, c.actor, c.now, spec, { owner, message, kind: 'create' })
-  t.audit(c.actor, c.now, 'dashboard.create', 'dashboard', id, null, { ...rev, owner, message })
+  const { summary, rev, gone } = insertDashboard(t, c.actor, c.now, spec, { owner, message, kind: 'create' })
+  t.audit(c.actor, c.now, 'dashboard.create', 'dashboard', id, null, { ...rev, owner, message, ...gone })
   return { status: 201, body: { dashboard: dashboardView(loadDashboard(t, id)), ...rev, summary, lint: lint(spec), ...(permitted ? {} : { permitted: false }) }, headers: etag(rev.revision) }
 }
 
@@ -329,20 +326,17 @@ export function insertDashboard(
   now: number,
   spec: Dashboard,
   meta: { owner: string | null; message: string; kind: 'create' | 'apply'; proposal?: string; proposedBy?: Actor },
-): { number: number; revision: string; summary: string[] } {
+): ReturnType<typeof commitRevision> & { summary: string[] } {
   const id = spec.metadata.id
   requireFreeId(t, id, meta.proposal !== undefined)
-  if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM dashboards WHERE tenant = ?', t.tenant)!.n >= t.caps.maxDashboards) {
-    throw new Problem(409, 'too-many-dashboards', `This tenant already has ${t.caps.maxDashboards} dashboards, the most it may have.`, 'Delete dashboards that are no longer needed.')
-  }
+  requireRoomForDashboard(t)
   const by = JSON.stringify(actor)
   t.run(
     "INSERT INTO dashboards (tenant, id, head, revision, title, intent, tags, owner, panel_count, created_at, created_by, updated_at, updated_by) VALUES (?, ?, 0, '', '', '', '[]', ?, 0, ?, ?, ?, ?)",
     t.tenant, id, meta.owner, now, by, now, by,
   )
   const summary = createdSummary(spec)
-  const rev = commitRevision(t, actor, now, { id, head: 0 }, spec, summary, { kind: meta.kind, message: meta.message, proposal: meta.proposal, proposedBy: meta.proposedBy })
-  return { ...rev, summary }
+  return { ...commitRevision(t, actor, now, { id, head: 0 }, spec, summary, { kind: meta.kind, message: meta.message, proposal: meta.proposal, proposedBy: meta.proposedBy }), summary }
 }
 
 const get: Op = (t, c) => {
@@ -353,10 +347,10 @@ const get: Op = (t, c) => {
   let number = dash.head
   if (q.revision?.[0] !== undefined) {
     number = Number(q.revision[0])
-    if (!Number.isInteger(number) || number < 1) throw notFound('revision')
+    if (!Number.isInteger(number) || number < 1) throw noRevision(dash.id)
   }
   const row = revisionRow(t, dash.id, number)
-  if (!row) throw notFound('revision')
+  if (!row) throw noRevision(dash.id)
   const spec = JSON.parse(row.spec) as Dashboard
   const body: Record<string, unknown> = { dashboard: dashboardView(dash), number: row.number, revision: row.revision, current: row.number === dash.head, view }
   if (view === 'spec') body.spec = spec
@@ -385,8 +379,8 @@ const patch: Op = (t, c) => {
     throw new NoChange({ status: 200, body: { outcome: 'unchanged', dashboard: dashboardView(dash), number: dash.head, revision: dash.revision, summary: ['No changes.'], lint: lint(plan.spec) }, headers: etag(dash.revision) })
   }
   const summary = summarizeDiff(plan.before, plan.spec)
-  const rev = commitRevision(t, c.actor, c.now, dash, plan.spec, summary, { kind: 'patch', message })
-  t.audit(c.actor, c.now, 'dashboard.patch', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { ...rev, message, summary })
+  const { rev, gone } = commitRevision(t, c.actor, c.now, dash, plan.spec, summary, { kind: 'patch', message })
+  t.audit(c.actor, c.now, 'dashboard.patch', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { ...rev, message, summary, ...gone })
   return { status: 200, body: { outcome: 'applied', dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, previousRevision: dash.revision, summary, lint: lint(plan.spec) }, headers: etag(rev.revision) }
 }
 
@@ -396,7 +390,7 @@ const revert: Op = (t, c) => {
   const dash = loadDashboard(t, c.input.params.dashboard!)
   const number = Number(c.input.params.number)
   const target = Number.isInteger(number) && number >= 1 ? revisionRow(t, dash.id, number) : undefined
-  if (!target) throw notFound('revision')
+  if (!target) throw noRevision(dash.id)
   const base = baseOf(c, b, true)!
   if (base !== dash.revision) throw staleProblem(t, dash, base)
   const before = specAt(t, dash.id, dash.head)
@@ -407,8 +401,8 @@ const revert: Op = (t, c) => {
   const spec = mustValidate(JSON.parse(target.spec))
   const message = str(b.message, 'message', { min: 0, max: 500, optional: true }) ?? `Reverted to revision ${number}`
   const summary = summarizeDiff(before, spec)
-  const rev = commitRevision(t, c.actor, c.now, dash, spec, summary, { kind: 'revert', message, revertedTo: number })
-  t.audit(c.actor, c.now, 'dashboard.revert', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { ...rev, revertedTo: number, message, summary })
+  const { rev, gone } = commitRevision(t, c.actor, c.now, dash, spec, summary, { kind: 'revert', message, revertedTo: number })
+  t.audit(c.actor, c.now, 'dashboard.revert', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { ...rev, revertedTo: number, message, summary, ...gone })
   return { status: 200, body: { outcome: 'applied', dashboard: dashboardView(loadDashboard(t, dash.id)), ...rev, revertedTo: number, previousRevision: dash.revision, summary, lint: lint(spec) }, headers: etag(rev.revision) }
 }
 
@@ -418,18 +412,21 @@ const remove: Op = (t, c) => {
   const dash = loadDashboard(t, c.input.params.dashboard!)
   const base = baseOf(c, b, false)
   if (base !== undefined && base !== dash.revision) throw staleProblem(t, dash, base)
-  const purgeAt = c.now + DELETED_RETENTION_DAYS * DAY_MS
-  t.run('UPDATE dashboards SET deleted_at = ?, deleted_by = ?, purge_at = ? WHERE tenant = ? AND id = ?', c.now, JSON.stringify(c.actor), purgeAt, t.tenant, dash.id)
-  t.audit(c.actor, c.now, 'dashboard.delete', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { deleted: true, restorableUntil: iso(purgeAt) })
-  return { status: 200, body: { deleted: dash.id, restorableUntil: iso(purgeAt) } }
+  t.run('UPDATE dashboards SET deleted_at = ?, deleted_by = ?, purge_at = ? WHERE tenant = ? AND id = ?', c.now, JSON.stringify(c.actor), c.now + DELETED_RETENTION_DAYS * DAY_MS, t.tenant, dash.id)
+  trimDeleted(t, c.now)
+  const restorableUntil = iso(loadDashboard(t, dash.id, 'deleted').purge_at)
+  t.audit(c.actor, c.now, 'dashboard.delete', 'dashboard', dash.id, { number: dash.head, revision: dash.revision }, { deleted: true, restorableUntil })
+  return { status: 200, body: { deleted: dash.id, restorableUntil } }
 }
 
 const restore: Op = (t, c) => {
   fields(c.input.body, ['dryRun'], 'request body')
   requireApply(t, c, 'restore a dashboard')
   const dash = loadDashboard(t, c.input.params.dashboard!, 'deleted')
+  requireRoomForDashboard(t)
   t.run('UPDATE dashboards SET deleted_at = NULL, deleted_by = NULL, purge_at = NULL WHERE tenant = ? AND id = ?', t.tenant, dash.id)
-  t.audit(c.actor, c.now, 'dashboard.restore', 'dashboard', dash.id, { deleted: true }, { number: dash.head, revision: dash.revision })
+  const gone = goneOf(makeRoom(t, dash, c.now))
+  t.audit(c.actor, c.now, 'dashboard.restore', 'dashboard', dash.id, { deleted: true }, { number: dash.head, revision: dash.revision, ...gone })
   return { status: 200, body: { dashboard: dashboardView(loadDashboard(t, dash.id)) }, headers: etag(dash.revision) }
 }
 
@@ -460,17 +457,17 @@ const revision: Op = (t, c) => {
   const dash = loadDashboard(t, c.input.params.dashboard!)
   const number = Number(c.input.params.number)
   const row = Number.isInteger(number) && number >= 1 ? revisionRow(t, dash.id, number) : undefined
-  if (!row) throw notFound('revision')
+  if (!row) throw noRevision(dash.id)
   return { status: 200, body: { ...revisionView(row, true), current: row.number === dash.head }, headers: etag(row.revision) }
 }
 
-/** Remove dashboards whose 30 days are up, with their revisions and proposals. Idempotent. */
+/** Remove dashboards whose 30 days are up, or that `trimDeleted` gave up, with their revisions and proposals. Idempotent. */
 export function purgeDashboards(t: Tenant, actor: Actor, now: number): void {
   for (const d of t.all<DashRow>(`SELECT ${DASH_COLUMNS} FROM dashboards WHERE tenant = ? AND deleted_at IS NOT NULL AND purge_at <= ?`, t.tenant, now)) {
+    t.run('DELETE FROM dashboards WHERE tenant = ? AND id = ?', t.tenant, d.id) // first: a revision that goes would be taken off its size
     t.run('DELETE FROM revisions WHERE tenant = ? AND dashboard = ?', t.tenant, d.id)
     // Proposals for the dashboard go with it, except an open proposal to create one under this id: it waited for the id to be free.
     t.run("DELETE FROM proposals WHERE tenant = ? AND dashboard = ? AND NOT (base_number = 0 AND spec IS NOT NULL AND status = 'open')", t.tenant, d.id)
-    t.run('DELETE FROM dashboards WHERE tenant = ? AND id = ?', t.tenant, d.id)
     t.audit(actor, now, 'dashboard.purge', 'dashboard', d.id, { number: d.head, revision: d.revision, deletedAt: iso(d.deleted_at) }, null)
   }
 }

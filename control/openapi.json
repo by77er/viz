@@ -1561,7 +1561,7 @@
       },
       "delete": {
         "operationId": "DELETE_dashboards_dashboard",
-        "summary": "Delete a dashboard (restorable for 30 days)",
+        "summary": "Delete a dashboard (restorable until the time in the answer, normally 30 days)",
         "security": [
           {
             "apiKey": [

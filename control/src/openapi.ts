@@ -291,7 +291,7 @@ const operations: Record<string, OpDoc> = {
     ok: [200, 'Applied (or unchanged). 202 with a ProposalResult when it became a proposal.', { anyOf: [ref('WriteResult'), ref('ProposalResult')] }],
     errors: [404, 409, 413, 422, 428],
   },
-  'DELETE /dashboards/{dashboard}': { summary: 'Delete a dashboard (restorable for 30 days)', scopes: D_APPLY, ifMatch: true, query: { dryRun: 'true to only report.' }, body: obj({ baseRevision: str(), dryRun }), ok: [200, 'Deleted', obj({ deleted: str(), restorableUntil: time() })], errors: [403, 404, 409] },
+  'DELETE /dashboards/{dashboard}': { summary: 'Delete a dashboard (restorable until the time in the answer, normally 30 days)', scopes: D_APPLY, ifMatch: true, query: { dryRun: 'true to only report.' }, body: obj({ baseRevision: str(), dryRun }), ok: [200, 'Deleted', obj({ deleted: str(), restorableUntil: time() })], errors: [403, 404, 409] },
   'POST /dashboards/{dashboard}/restore': { summary: 'Restore a deleted dashboard', scopes: D_APPLY, body: obj({ dryRun }), ok: [200, 'Restored', obj({ dashboard: ref('Dashboard') })], errors: [403, 404, 409] },
   'PUT /dashboards/{dashboard}/owner': { summary: 'Set a dashboard\'s owner', scopes: D_APPLY, body: obj({ owner: nullable(str()), dryRun }, ['owner']), ok: [200, 'Set', obj({ outcome: str(), dashboard: ref('Dashboard') })], errors: [403, 404, 422] },
   'GET /dashboards/{dashboard}/revisions': { summary: 'List a dashboard\'s revisions', scopes: D_READ, query: PAGING, ok: [200, 'Revisions, newest first', page(ref('Revision'), { current: { type: 'integer' } })], errors: [404] },

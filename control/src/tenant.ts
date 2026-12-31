@@ -9,6 +9,7 @@ import { auditOps } from './ops-audit'
 import { dashboardOps } from './ops-dashboards'
 import { expireProposals, proposalOps } from './ops-proposals'
 import { issueServiceKey, keyOps, newKey, purgeStaleSecrets } from './ops-keys'
+import { closedDue } from './kept'
 import { mayApply, purgeDashboards } from './ops-dashboards'
 import { notificationTarget, settingsOps } from './ops-settings'
 import { SERVICE_INSTANCE, SERVICE_KEYS, type NotificationTargetResult, type ServiceKeyResult, type TenantServiceRpc } from '../../contracts/control'
@@ -264,6 +265,8 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     if (p !== null) deadlines.push(p)
     const d = this.one<{ m: number | null }>('SELECT MIN(purge_at) AS m FROM dashboards WHERE tenant = ? AND purge_at IS NOT NULL', t)!.m
     if (d !== null) deadlines.push(d)
+    const closed = closedDue(this)
+    if (closed !== null) deadlines.push(closed)
     const o = this.outbox.due()
     if (o !== null) deadlines.push(o)
     if (this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines.push(Date.now() + MAINT_RETRY_MS)
