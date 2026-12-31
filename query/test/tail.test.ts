@@ -548,6 +548,8 @@ describe('the filter a read sends (tailFilter)', () => {
     const est = tailEstimate([read])
     expect(est.bytes).toBe(b.byteLength + Math.ceil(10 * b.byteLength * 0.1))
     expect(est.series).toBe(2)
-    expect(tailEstimate([{ ...read, complete: true }])).toEqual({ bytes: b.byteLength, series: 2 })
+    // Its label sets as the engine counts them: 11 bytes of text and 40 for each of the two labels.
+    expect(tailEstimate([{ ...read, complete: true }])).toEqual({ bytes: b.byteLength, series: 2, labelBytes: 91 })
+    expect(tailEstimate([{ ...read, batches: [] }]).labelBytes).toBeNull()
   })
 })

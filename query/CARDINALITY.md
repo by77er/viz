@@ -200,7 +200,7 @@ calls through `engine/wasm-query` in a Worker on Cloudflare, one call per reques
   `seriesEstimate` in `src/coordinator.ts`; D31). The estimate is computed from the series
   files' row groups before anything is fetched and reported as `X-Viz-Series-Estimate`. It
   was 10,000 at 10,000 series and 100,002 at 100,000 (local stack).
-- **`/api/v1/plan`**: what a query would read and how it would run, from one ledger read
+- **`/api/v1/plan`**: what a query would read and how it would run, from one ledger read (and, since D138, the range's series files)
   (the MCP server's `validate_query` asked for it).
 - **The cardinality report** is counted over leaves above `cardinalitySplitAboveSeries`
   (50,000) and its pair cap is 400,000 (was 2,000,000) (D32).
