@@ -951,7 +951,8 @@ killed**, and the fixes' own three killed:
 | R2 the probe ignores a changed pool or epoch | R2: a remembered body is decoded again when the tenant's map moved… |
 | R3 the body key without path, content type and encoding | R3: the same bytes under another content encoding are not the remembered body |
 | R4 a duplicate counts as stored | R4: a duplicate is not counted as stored… (429) |
-| R5 series rounds exhausted: 429 even after a stored part (since D116: 503 that says nothing was stored) | R5: the series rounds give up after a part was stored: 503, never 429 |
+| R5 series rounds exhausted: 429 even after a stored part (since D116: says that nothing was stored) | R5: the series rounds give up after a part was stored: 503, and not told that nothing was stored |
+| R5 series rounds exhausted: does not say that nothing was stored (2026-12-31; until then it said that the buffer was full) | R5: the series rounds give up with nothing stored: 503 that says so… |
 | R6 an accepted body is not forgotten | R6: an accepted body is forgotten…; m-5 "…an accepted body is forgotten" |
 | R7 every body hashed, no suspect gate | Remote Write: a refused body sent again…; `flow` OTLP gets 429… |
 | R8 the probe's `overload` answer ignored | R8: a probe answered `overload` is a 503 at once, not a decode |

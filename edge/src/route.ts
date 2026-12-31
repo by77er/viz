@@ -517,9 +517,9 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   let limited: Limited | undefined
   let skip: Uint8Array | undefined
   for (let round = 0; results.some((r) => r.status === 'series_limit'); round++) {
-    // The window moved under us three times running: let the sender retry the request. What
-    // the rounds stored makes it a 503 (D77): series of the first round may be stored.
-    if (round >= 3) return stored.any ? { status: 'unavailable', reason: 'active series changed while the request was appended', retryAfterMs: 1000 } : { status: 'backpressure', retryAfterMs: 1000 }
+    // The window moved under us three times running: let the sender retry the request. Series of
+    // the first round may be stored (D77); it says so only when none is.
+    if (round >= 3) return { status: 'unavailable', reason: `active series changed while the request was appended${stored.any ? '' : '; nothing was stored'}`, retryAfterMs: 1000 }
     skip ??= new Uint8Array(c.nSeries)
     const refused = new Set<bigint>()
     let current = limited?.current ?? 0
