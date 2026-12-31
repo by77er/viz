@@ -1236,7 +1236,7 @@ On the reviewed source three of the six new tests fail (what it was at the end o
 was not there. Of the two tests of the second look the one about the purge fails on the source before it; the other holds what the code did already. Mutants on a copy: all 42 of `D114 kept` killed (table below); `--check` 307 of 307.
 
 2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
-`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 481 of 481 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 483 of 483 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
 New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
 Against the source before each change, the three cases of `keys.test.ts` fail, and all of the first 15 of `kept.test.ts` (the review below added six).
 `outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
