@@ -7495,10 +7495,12 @@ in the body or the query of every write. Another value, another spelling of the 
 is a 422 and changes nothing. It is read once, for every route, before the operation runs.
 
 (b) *Nothing in a query is ignored.* The route table (`control/src/routes.ts`) names the parameters of each route. Any other is a 400
-(`unknown-parameter`), as is a value outside a parameter's list (`bad-parameter`). A time is RFC 3339 with a zone.
+(`unknown-parameter`), as is a value outside a parameter's list, or a name that is sent twice and has one value
+(`bad-parameter`). Only a variable (`var.<name>`) has several values so, and `dryRun` keeps the rule of (a): every value must be the same. A time is RFC 3339 with a zone.
 
-(c) *The answer to a dry run cannot be taken for the change.* `"dryRun": true` is its first field, the rest is what the change would answer, and what would have been made has
-no id, prefix, secret or `ETag`. The exception is `POST /oauth/approve`: the approval page shows a person its dry run.
+(c) *The answer to a dry run cannot be taken for the change.* `"dryRun": true` is its first field, the rest is what the change would answer. A key or a proposal that would have been made has
+no id, prefix or secret there, and the answer no `ETag`. A dashboard has the `revision` and the `number` that the change would give it: a revision follows from the content, so the change itself, made from the same
+state, gets the same, and a script can compare the two. The exception is `POST /oauth/approve`: the approval page shows a person its dry run.
 
 (d) *A settings section says what applies.* `effective` is the value with the default of every field left out and without the fields that nothing
 applies; `notApplied` names those. `{}` is a value: every field at its default. The document may be sent back as it was read with `value` changed. What viz sets beside `value`
@@ -7517,8 +7519,9 @@ added: a filter by target already reads the log from its end, since none of the 
 
 (i) *A PromQL query that a write brings is put to the query service* (`/api/v1/plan`, `control/src/querycheck.ts`), and one that cannot be read is a warning beside those
 of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. It asks for a plan at the
-beginning of 1970, where no tenant has data: a plan for now reads the files that describe the selected series (D138), and what is asked is only whether the expression can be read. What was not checked is counted in
-`queriesNotChecked`, and nothing is refused. viz-control therefore binds viz-query and is deployed after it.
+beginning of 1970, where no tenant has data: a plan for now reads the files that describe the selected series (D138), and what is asked is only whether the expression can be read. What it could not ask, past the thirty, without an answer or
+without the scope `read`, is counted in `queriesNotChecked`, and nothing is refused. Four things are neither checked nor counted: LogQL and TraceQL; a query that the defaults of its variables do not fill in (`lint` has `bare-variable` for it);
+the uses of a fragment after its first, which differ in their arguments only; and what only the data can tell. A query that names its own time (`@`) is planned for that time, so files may be read for it, within the three seconds. viz-control therefore binds viz-query and is deployed after it.
 
 (j) *The OpenAPI document describes everything the control API takes and answers*: the schema of `viz.dashboard/v1` itself, taken from `dashboard/src/schema.ts`, one schema for the
 value of each section, every status, every field. `control/test/helpers.ts` holds every answer of every test against it with the reader that the suites use on a deployment (`e2e/lib/contract.mjs`),
@@ -7536,6 +7539,8 @@ a limit set today is meant to apply once a reader exists. For rollups that is di
 differs whenever somebody set the secret in between, and nothing is lost by the rest. (f) *Allow dry runs with `dashboards:write` for every change*: the
 answer to a dry run of applying or deleting is what a person with that right would see; scopes stay exact, and the documentation says which changes need `dashboards:apply`.
 
-**Compatibility.** No storage or record version changes. Requests that worked by being ignored are now refused: an unknown parameter, `?dryRun=1`, a date without a time. `status` of `proposal-closed` was a word and is 409.
+**Compatibility.** No storage or record version changes. Requests that worked by being ignored are now refused: an unknown parameter, one sent twice, `?dryRun=1`, a date without a time. `status` of `proposal-closed` was a word and is 409.
+
+**Known limit.** A JSON body that has the field `dryRun` twice counts as its last one says: the parser of the runtime keeps no other, so nobody can see that they differ.
 
 **Would change if.** Something applies one of the limits (then its name leaves `NOT_APPLIED`), or rollups are built.
