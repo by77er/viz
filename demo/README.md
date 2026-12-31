@@ -163,7 +163,7 @@ A new recording takes a few hours, most of them waiting, and costs about as much
 
 ```
 (cd app && npm ci && npm run build)
-cd demo && npm ci && npm run typecheck && npm test       # makes the metric snapshot when there is none
+cd demo && npm ci && npm run typecheck && npm test       # the first of them makes the metric snapshot when there is none
 cd frozen
 node scripts/frozen.mjs snapshot                         # again, after FROZEN_AT or the generator changed
 node scripts/frozen.mjs assets                           # public/: the app's build
@@ -219,20 +219,20 @@ price of a request.
 
 ## Verified
 
-**Not finished (2026-12-24, 04:55 UTC): the recording of 10:15 is not made.** `recording/` is not in the repository, so
-`npm test` fails at the frozen Worker's suite, and `https://demo.viz.bitcru.sh` still answers 410 from the version
-before. What follows was run on two rehearsals, recordings of the same stage at 02:17 and with made-up monitors at
-10:15.
+All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recording/`, made that day from the second stage of `spikes/s29-demo-recording/`), unless a row says otherwise.
 
 | What | Where | Result |
 |---|---|---|
-| The generator's suite, `npx vitest run` | GitHub's runner | 36 of 36 |
-| Its mutants, `node scripts/mutants.mjs` | GitHub's runner | 19 of 19 killed, after the unmutated tests passed |
-| `frozen.mjs verify` on `wrangler dev`, rehearsal of 02:17 | GitHub's runner | 92 of 97. The five are comparisons with the stage over hours it did not hold yet |
-| `e2e/tour.mjs`, rehearsal of 02:17 | GitHub's runner | 880 of 880 |
-| Upload size, `wrangler deploy --dry-run` | here | 9.0 MiB, 4.4 MiB compressed |
-| The frozen Worker's suite and its 50 mutants on a recording with two hours of history | | not run |
-| `verify` and the tour on both addresses | | not run |
+| `npm run typecheck` | here | clean |
+| The generator's suite, `npx vitest run` | here | 36 of 36 |
+| Its mutants, `node scripts/mutants.mjs`, on 24 December | GitHub's runner | 19 of 19 killed, after the unmutated tests passed. Its schedule has another seed since (`SCHEDULE_SEED`), and its suite covers it |
+| The recorder's tests, `node --test frozen/test/record.test.mjs` | here | 7 of 7 |
+| The frozen Worker's suite | here | 26 of 26 |
+| The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | GitHub's runner | 50 of 50 killed, each group after its unmutated tests passed |
+| `frozen.mjs verify` on `wrangler dev` | here | 98 of 98 |
+| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 880 of 880 |
+| Upload size, `wrangler deploy --dry-run`, on 24 December | here | 9.0 MiB, 4.4 MiB compressed |
+| `verify` and the tour on `https://demo.viz.bitcru.sh` | @@LIVEWHERE@@ | @@LIVE@@ |
 
 ## Known risks
 
