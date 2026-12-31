@@ -269,14 +269,19 @@ been built. They are `edge`'s; nothing downstream checks them.
   request its gauges and sums, and are not the reason for a 413 (but for one that takes points whose
   labels fill most of a batch: "What a request's batches take", below).
 - **Labels read per OTLP metrics request** (added 2026-12-24, D108). A resource's labels are in the
-  body once and are read for every point under it, so a small body can ask for far more work than its
-  size. At most `maxLabelBytes` (128 MiB by default) are read to find the series of a request's points,
-  each point's with those of its resource, and a histogram's once for each of its series. When they
+  body once and are read for every point under it, so they are counted apart from the body. At most
+  `maxLabelBytes` (128 MiB by default) are read to find the series of a request's points, each point's
+  with those of its resource, and a histogram's once for each of its series; a label counts its bytes,
+  what it is compared with to put it in order, and one more, also if it has no value. When they
   are used up, the next gauge or sum point refuses the request whole (413, nothing appended), and
   histograms and summaries are refused one by one, as points that did not fit the request. What needs
   no labels is looked at first: a point without a time inside the accept window, or without a value,
   is refused for that and its labels are not read. A gauge or sum point with the same attributes as
   the point before it has that point's series, and nothing is read again.
+- **Series compared in vain** (every metrics request, Remote Write too; added 2026-12-24, D108). `edge` finds
+  a series of the request again by 30 bits of a hash that is seeded for each request, and then by its
+  labels. At most 131,072 entries, or bytes of them, may be compared with a series they are not; over it
+  the request is refused whole: 413, nothing appended. 100,000 ordinary series need fewer than a hundred.
 - **What a request's batches take** (every signal; added 2026-12-24, D108). At most `maxAppendBytes`
   (48 MiB by default) for all of them together; over it the request is refused whole: 413, nothing
   appended. Each batch repeats the labels (or resource and scope) of what it has rows of, which the
