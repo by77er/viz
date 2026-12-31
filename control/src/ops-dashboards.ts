@@ -5,7 +5,7 @@ import type { Actor } from './identity'
 import { createProposal } from './ops-proposals'
 import { general } from './ops-settings'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, isRecord, iso, pageLimit, str, utf8Length } from './util'
+import { decodeCursor, encodeCursor, fields, isRecord, iso, nameStr, pageLimit, str, utf8Length } from './util'
 
 /**
  * Dashboards: `viz.dashboard/v1` specs with their whole history.
@@ -291,7 +291,7 @@ const create: Op = (t, c) => {
   const permitted = mayApply(t, c)
   if (!c.dryRun) requireApply(t, c, 'create a dashboard')
   const spec = mustValidate(b.spec)
-  const owner = str(b.owner, 'owner', { max: 80, optional: true }) ?? null
+  const owner = nameStr(b.owner, 'owner', { max: 80, optional: true }) ?? null
   const message = str(b.message, 'message', { min: 0, max: 500, optional: true }) ?? 'Created'
   const id = spec.metadata.id
   const { summary, ...rev } = insertDashboard(t, c.actor, c.now, spec, { owner, message, kind: 'create' })
@@ -437,7 +437,7 @@ const setOwner: Op = (t, c) => {
   const b = fields(c.input.body, ['owner', 'dryRun'], 'request body')
   requireApply(t, c, 'change a dashboard\'s owner')
   const dash = loadDashboard(t, c.input.params.dashboard!)
-  const owner = b.owner === null ? null : str(b.owner, 'owner', { max: 80 })!
+  const owner = b.owner === null ? null : nameStr(b.owner, 'owner', { max: 80 })!
   if (owner === dash.owner) throw new NoChange({ status: 200, body: { outcome: 'unchanged', dashboard: dashboardView(dash) } })
   t.run('UPDATE dashboards SET owner = ? WHERE tenant = ? AND id = ?', owner, t.tenant, dash.id)
   t.audit(c.actor, c.now, 'dashboard.owner', 'dashboard', dash.id, { owner: dash.owner }, { owner })

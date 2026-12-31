@@ -17,7 +17,7 @@
 //   T8.audit, T9.audit  the two changes the second review of v9 asked of the audit's reload pass, each undone or defeated: a shift early in
 //           a reload, which the browser marks as following input under isMobile; the switch that makes that pass's pointer coarse removed
 //   C1-C16  the Chart rules (tools/test/chart-rules.test.mjs must fail; C15 became equivalent in v9 and is kept as a harmless edit)
-//   A1-A4   the rendered page audit (tools/audit.mjs must fail)
+//   A1-A5   the rendered page audit (tools/audit.mjs must fail)
 //   L1-L6   the layer tokens (explore-layers, D96): a literal z-index, an offset from a layer, a z-index from another token, two layers
 //           swapped, a layer outside the order, a z-index written in a script's style object and a style attribute
 //   G1-G21  the chart as a module (chart-v10, D118): a preview nobody rebuilt after its source changed, and each promise of the chart's
@@ -26,7 +26,7 @@
 //           broken, what a page may set from outside, and the widths that keep points in line
 //   P1-P9   the words round the plot (chart-v10): their size, the unit's place over the top tick, what is said and what is not, the zone of
 //           a text that is read elsewhere, an interval's words, no unit after "+Inf", and the colours that stay when the system replaces the page's
-//   H1-H5   harmless edits (everything must pass)
+//   H1-H6   harmless edits (everything must pass)
 // Fields: id, what, edit { file, edit(text) }, run ('check' | 'chart': the chart's rules and words, no browser | 'page': what it does in a
 // page | 'audit'), args (extra arguments), render (the check's rendered audit
 // is needed), expect ('fail' | 'pass'), all (each pattern must appear in the output: a mutant with several literals is caught only if every
@@ -244,6 +244,7 @@ export const corpus = [
   { id: 'A2', what: '"Burning budget" over "Actions…" in a kept column (B2.2, image 04): the status nowrap again, and the wrap and the minimum width removed from both fold forms, as in v5', run: 'audit', edit: { file: 'src/components.css', edit: (s) => { let t = s; for (const f of ['[data-fold]', '[data-fold="wide"]']) { const a = `  .vz-table${f} [data-priority="1"] .vz-status { white-space: normal; }\n`, b = `  .vz-table${f} [data-priority="1"] { flex: 0 0 var(--keep); min-width: min-content;`; if (!t.includes(a) || !t.includes(b)) throw new Error('mutant does not apply'); t = t.replace(a, '').replace(b, `  .vz-table${f} [data-priority="1"] { flex: 0 0 var(--keep); min-width: 0;`) } const st = '.vz-status { display: inline-flex; align-items: flex-start; gap: var(--space-2); color: var(--ink); }'; if (!t.includes(st)) throw new Error('mutant does not apply'); return t.replace(st, st.replace('color: var(--ink);', 'white-space: nowrap; color: var(--ink);')) } }, args: ['reviews/system-v9/compositions/dialog.html'], all: [/cut|fold-scroll|guard|overlap/] },
   { id: 'A3', what: '"Actions…" off screen in a folded row (B2.2, image 04)', run: 'audit', edit: css('  .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto;', '  .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: 0;'), args: ['reviews/system-v9/compositions/dialog.html'], all: [/cut|fold-scroll|cell|overlap/] },
   { id: 'A4', what: 'a link in a help line drawn as a control (m1, image 08)', run: 'audit', edit: css(':is(p, li, .vz-help, .vz-secondary, .vz-text, .vz-page-sub) .vz-link', 'p .vz-link'), args: ['reviews/system-v9/compositions/monitor.html'], all: [/sentence-link/] },
+  { id: 'A5', what: 'the sticky layer kept on the key cell of both fold forms, where it does not stick: the key\'s link lies over the row\'s own "Actions…"', run: 'audit', edit: { file: 'src/components.css', edit: (s) => { let t = s; for (const f of ['[data-fold]', '[data-fold="wide"]']) { const a = `  .vz-table${f} th, .vz-table${f} td { display: block; position: static; z-index: auto;`; if (!t.includes(a)) throw new Error('mutant does not apply: ' + a); t = t.replace(a, () => a.replace(' z-index: auto;', '')) } return t } }, args: ['dist/preview/Table.html'], all: [/under the hit area of/, /covered at its centre/] },
   // ---- layers (explore-layers: the layer tokens, D96) ----
   { id: 'L1', what: 'a literal z-index back on the menu (z-index: 6, as before the layers)', edit: css('.vz-menu-anchor > .vz-menu { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--layer-popover); }', '.vz-menu-anchor > .vz-menu { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: 6; }'), all: [/LITERAL z-index.*\b6:/] },
   { id: 'L2', what: 'a z-index one above a layer (calc(var(--layer-popover) + 1))', edit: css('z-index: var(--layer-notice);', 'z-index: calc(var(--layer-popover) + 1);'), all: [/LITERAL z-index.*calc/] },
@@ -332,4 +333,5 @@ export const corpus = [
   { id: 'H2', what: 'harmless: a comment added', edit: append('/* a note */'), expect: 'pass' },
   { id: 'H3', what: 'harmless: a new rule written in tokens only', edit: append('.vz-example { gap: var(--space-2); padding: calc(2 * var(--space-1)) var(--space-3); border-top: var(--hairline) solid var(--rule); }'), expect: 'pass' },
   { id: 'H4', what: 'harmless: a data custom property in a style attribute', edit: file('project/components/Button/preview.html', '<div class="vz-stack">', '<div class="vz-stack" style="--legend-rows: 3">'), args: ['project/components'], expect: 'pass' },
+  { id: 'H6', what: 'harmless: contents that stick to the window, starting 24 px above a step of the page audit\'s scroll (they move on the page as it scrolls)', run: 'audit', edit: { file: 'project/components/Docs/preview.html', edit: (s) => { const pad = '<div style="height: calc(102 * var(--space-2))"></div>'; if (!s.includes('<body class="vz">') || !s.includes('</body>')) throw new Error('mutant does not apply: the Docs preview has no body'); return s.replace('<body class="vz">', () => '<body class="vz">' + pad).replace('</body>', () => pad + '</body>') } }, args: ['dist/preview/Docs.html'], expect: 'pass' },
 ]
