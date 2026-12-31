@@ -99,6 +99,9 @@ export const parametersOf = (route: Route): string[] => [...route.query, ...(rou
 export const takesParameter = (route: Route, name: string): boolean =>
   parametersOf(route).some((p) => (p.endsWith('*') ? name.startsWith(p.slice(0, -1)) && name.length > p.length - 1 : p === name))
 
+/** Whether a name may be sent more than once: a variable has several values so. (`dryRun` has a rule of its own, contracts/dry-run.ts.) */
+export const mayRepeat = (route: Route, name: string): boolean => name === 'dryRun' || !route.query.includes(name)
+
 /** What the Worker hands the Tenant object for one request. */
 export interface OpInput {
   params: Record<string, string>

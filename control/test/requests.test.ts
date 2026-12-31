@@ -169,6 +169,28 @@ describe('the query', () => {
     expect(await stored(t)).toBe(before)
   })
 
+  it('a parameter that has one value is refused when it is sent twice, on every route; a variable has as many as are sent', async () => {
+    const t = await newTenant('query')
+    await createDashboard(t.admin, 'red')
+    const before = await stored(t)
+    let tried = 0
+    for (const r of ROUTES) {
+      for (const name of r.query.filter((p) => !p.endsWith('*'))) {
+        // The same value twice, too: two of anything is not what the route takes.
+        for (const [query, times] of [[`${name}=a&${name}=b`, 2], [`${name}=1&${name}=1`, 2], [`${name}=&${name}=1&${name}=1`, 3]] as const) {
+          const res = await call(t.admin, r.method, `${r.path.replace(/\{[a-z]+\}/g, 'red')}?${query}`, r.mutation ? {} : undefined)
+          expect([res.status, res.body.code, res.body.field, res.body.detail, res.body.fix], `${r.method} ${r.path}?${query}`).toEqual([400, 'bad-parameter', name, `"${name}" is given ${times} times.`, 'Send it once: it has one value.'])
+          tried++
+        }
+      }
+    }
+    expect(tried).toBeGreaterThan(60)
+    expect((await get(t.admin, '/dashboards/red?view=resolved&var.service=a&var.service=b')).status).toBe(200)
+    expect((await call(t.admin, 'DELETE', '/dashboards/red?dryRun=true&dryRun=true')).body.dryRun).toBe(true) // its own rule: contracts/dry-run.ts
+    expect((await get(t.admin, '/dashboards/red')).status).toBe(200)
+    expect(await stored(t)).toBe(before)
+  })
+
   it('a value outside a parameter\'s list is refused, and each value on it is taken', async () => {
     const t = await newTenant('query')
     await createDashboard(t.admin, 'red')

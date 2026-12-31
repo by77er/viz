@@ -17,7 +17,7 @@ const nullable = (s: Schema): Schema => ({ anyOf: [s, { type: 'null' }] })
 const arr = (items: Schema): Schema => ({ type: 'array', items })
 const obj = (properties: Record<string, Schema>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}) })
 const TRIED: Schema = { type: 'boolean', description: 'True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise.' }
-const NOT_CHECKED: Schema = { type: 'integer', description: 'Queries of the change that nobody checked: there were more than 30, the query service was not reached, or the key may not read. Left out when there are none. A query that cannot be read is a warning in lint (query-invalid, query-unsupported) and refuses nothing.' }
+const NOT_CHECKED: Schema = { type: 'integer', description: 'PromQL queries of the change that the query service could not be asked about: there were more than 30, the query service was not reached, or the key may not read. Left out when there are none. Not counted: LogQL and TraceQL, a query that cannot be filled in with the defaults of its variables, and the second use of a fragment. A query that cannot be read is a warning in lint (query-invalid, query-unsupported) and refuses nothing.' }
 const time = (description?: string): Schema => ({ type: 'string', format: 'date-time', ...(description ? { description } : {}) })
 const dryRun: Schema = { type: 'boolean', description: 'Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with "dryRun": true first; what it would have made has no id and no secret there.' }
 
@@ -507,7 +507,7 @@ const operations: Record<string, OpDoc> = {
 
 const problem = (description: string): Json => ({ description, content: { 'application/problem+json': { schema: ref('Problem') } } })
 const ERRORS: Record<number, string> = {
-  400: 'Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request',
+  400: 'Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take, a value it cannot have or one sent twice that has one value, or a tenant was named in the request',
   401: 'Missing, unknown, disabled or expired credential',
   403: 'The credential lacks the scope, or the action is not allowed for this identity',
   404: 'No such resource in the caller\'s tenant',

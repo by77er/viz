@@ -136,6 +136,7 @@ const DASHBOARD_CASES = [
   ['dashboards: deleted ones (none)', `${D}?deleted=true`],
   ['dashboards: deleted, with a value it cannot have', `${D}?deleted=1`],
   ['dashboards: a parameter that does not exist', `${D}?by=dana`],
+  ['dashboards: a parameter sent twice', `${D}?q=check&q=pod`],
   ['dashboards: a tenant in the query', `${D}?tenant=someone-else`],
   ['dashboard: its spec', `${D}/service_red`],
   ['dashboard: a parameter that does not exist', `${D}/service_red?limit=5`],

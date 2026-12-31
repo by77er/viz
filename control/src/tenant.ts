@@ -17,7 +17,7 @@ import { SERVICE_INSTANCE, SERVICE_KEYS, type NotificationTargetResult, type Ser
 import { type IntrospectionResult, type RevokeResult, type TenantOAuthRpc, type TokenRequest, type TokenResult, parseCredential } from '../../contracts/oauth'
 import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
-import { type OpInput, type OpName, type OpResult, type Route, parametersOf, routeOf, takesParameter } from './routes'
+import { type OpInput, type OpName, type OpResult, type Route, mayRepeat, parametersOf, routeOf, takesParameter } from './routes'
 import { type KvState, Outbox } from './outbox'
 import { TENANT_SCHEMA } from './schema'
 import { askForStreams, oweStreams, retryStreams, streamsDue } from './streams'
@@ -103,7 +103,7 @@ const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unk
 /**
  * What a request asks for besides its operation's own fields, settled here for every route at once:
  * whether it is a dry run, by the rule all of viz's APIs share (contracts/dry-run.ts), and that it
- * has no query parameter the route does not take. Both are refused rather than ignored, because the
+ * has no query parameter the route does not take, and none twice that has one value. All are refused rather than ignored, because the
  * answer would look right: the change made, or a list without the filter that was asked for.
  */
 function askedOf(route: Route, input: OpInput): { dryRun: boolean } {
@@ -120,6 +120,8 @@ function askedOf(route: Route, input: OpInput): { dryRun: boolean } {
     const known = parametersOf(route).map((p) => p.replace('*', '<name>'))
     throw new Problem(400, 'unknown-parameter', `Unknown query parameter "${unknown}".`, known.length ? `This request takes: ${known.join(', ')}.` : 'This request takes no query parameters; leave it out.', { field: unknown })
   }
+  const twice = Object.keys(input.query).find((name) => input.query[name]!.length > 1 && !mayRepeat(route, name))
+  if (twice !== undefined) throw new Problem(400, 'bad-parameter', `"${twice}" is given ${input.query[twice]!.length} times.`, 'Send it once: it has one value.', { field: twice })
   return { dryRun }
 }
 

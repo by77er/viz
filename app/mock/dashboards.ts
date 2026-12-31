@@ -297,10 +297,13 @@ export const problem = (status: number, code: string, title: string, detail: str
   headers: { 'Content-Type': 'application/problem+json', ...headers },
 })
 
-/** 400 for a query parameter the route does not take (`takes`; `var.*` is every name that starts so), as control's `askedOf` (control/src/tenant.ts) answers it. */
-export function unknownParameter(q: URLSearchParams, takes: readonly string[]): MockResponse | null {
+/** 400 for a query parameter the route does not take (`takes`; `var.*` is every name that starts so), or one sent twice that has one value, as control's `askedOf` (control/src/tenant.ts) answers it. */
+export function refusedParameter(q: URLSearchParams, takes: readonly string[]): MockResponse | null {
   const name = [...q.keys()].find((k) => !takes.some((t) => (t.endsWith('*') ? k.startsWith(t.slice(0, -1)) && k.length > t.length - 1 : t === k)))
-  if (name === undefined) return null
+  if (name === undefined) {
+    const twice = [...q.keys()].find((k) => k !== 'dryRun' && takes.includes(k) && q.getAll(k).length > 1)
+    return twice === undefined ? null : problem(400, 'bad-parameter', 'Bad request', `"${twice}" is given ${q.getAll(twice).length} times.`, 'Send it once: it has one value.', {}, { field: twice })
+  }
   const fix = takes.length ? `This request takes: ${takes.map((t) => t.replace('*', '<name>')).join(', ')}.` : 'This request takes no query parameters; leave it out.'
   return problem(400, 'unknown-parameter', 'Bad request', `Unknown query parameter "${name}".`, fix, {}, { field: name })
 }
@@ -337,8 +340,8 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
   }
   const q = url.searchParams
   const takes = one ? ['view', 'revision', 'var.*'] : ['q', 'tag', 'owner', 'deleted', 'limit', 'cursor']
-  const unknown = unknownParameter(q, takes)
-  if (unknown) return unknown
+  const refused = refusedParameter(q, takes)
+  if (refused) return refused
   const sorted = [...dashboards].sort((a, b) => (a.spec.metadata.id < b.spec.metadata.id ? -1 : 1))
 
   if (!one) {

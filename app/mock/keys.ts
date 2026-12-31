@@ -35,7 +35,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readDryRun } from '../../contracts/dry-run'
 import { timeOf } from '../../control/src/util'
-import { unknownParameter } from './dashboards'
+import { refusedParameter } from './dashboards'
 import type { MockResponse } from './handler'
 
 export const KEYS_PATH = '/api/v1/control/keys'
@@ -391,8 +391,8 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
       if (!asked.ok) return answer(invalid(asked.problems[0]!.message, asked.problems[0]!.fix, { field: asked.problems[0]!.path }))
       body = { ...fieldsSent, dryRun: asked.dryRun }
     }
-    const unknown = unknownParameter(u.searchParams, write ? [...(method === 'DELETE' ? ['confirmName'] : []), 'dryRun'] : id ? [] : ['limit', 'cursor'])
-    if (unknown) return answer(unknown)
+    const refused = refusedParameter(u.searchParams, write ? [...(method === 'DELETE' ? ['confirmName'] : []), 'dryRun'] : id ? [] : ['limit', 'cursor'])
+    if (refused) return answer(refused)
     const actor: Actor = { subject: `key:${caller.id}`, kind: caller.kind, name: caller.name }
     // `lost`: whatever control did, the page hears only the gateway's 502.
     if (lost) {
