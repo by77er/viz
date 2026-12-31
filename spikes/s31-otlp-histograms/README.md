@@ -1,6 +1,7 @@
 # S31: OTLP histograms, compared with Prometheus (2026-12-24)
 
-**Status: the local comparison is done; the stage is planned below and not yet deployed.**
+**Status: done.** Compared on this machine and on a stage on Cloudflare; the stage is deleted. The code changed after the
+stage ("What changed after the stage", at the end), and that was measured here only.
 
 ## Question
 
@@ -135,7 +136,7 @@ need an exponent, no sum, no buckets, a last bound of `+Inf`, a count that is no
 | Request | viz | Both servers, `promote_scope_metadata: true` | Prometheus' default |
 |---|---|---|---|
 | a histogram from `lib/a` (3 requests) and from `lib/b` (11) | two histograms | two histograms | one, with 3; nothing in the answer |
-| the same with a gauge | 3; the point of `lib/b` refused, the metric named | two gauges | one, with 3; nothing in the answer |
+| the same with a gauge | one series, with 11, the last; a note in the answer that names the metric | two gauges | one, with 3; nothing in the answer |
 | the labels of a histogram | name, version, schema URL and attributes of the scope | the same | none |
 | the labels of a gauge or a sum | none | the same as a histogram's | none |
 | a point with an attribute `otel.scope.name` of its own | the point's | the scope's | the point's |
@@ -163,7 +164,7 @@ each, no difference.
 **Random requests** (`edge/scripts/prometheus-otlp.mjs`): 1,000 requests, 17,647 points, 95,288 samples, none different
 from either server; and on a GitHub runner 6,000 requests, 117,202 points, 630,692 samples, none different from 3.17.0.
 
-## The stage: plan, names and worst-case cost (written 2026-12-24 02:12 UTC, before anything is deployed)
+## The stage: plan, names and worst-case cost (written 2026-12-24 02:12 UTC, before it was deployed)
 
 **What.** `deploy/deploy.sh --stage hist` from this branch: every Worker as `viz-hist-<component>` on the account's
 workers subdomain, with the stage's own R2 bucket, KV namespace, queues and rate limit namespaces, all named
@@ -189,3 +190,36 @@ US$2.** The ruler's alarms and the crons stop by themselves at the expiry.
 **Expiry and deletion.** `VIZ_STAGE_EXPIRES_AT` is less than 24 hours after the deploy. The stage is removed with
 `node deploy/resources.mjs destroy --stage hist` as soon as the checks are done, and the account is then listed for
 anything named `viz-hist-`, which must be nothing.
+
+## Results on Cloudflare (stage `viz-hist`, 2026-12-24, 03:43 to 04:57 UTC, branch commit `6999d098`)
+
+Everything in this section was measured on Cloudflare, with the senders and both Prometheus servers on this machine.
+
+| Senders | Compared with | Metric names | Series | Samples | Queries | Points | Different |
+|---|---|---|---|---|---|---|---|
+| both SDKs, straight to viz | Prometheus, main | 30 | 388 | 23,329 | 75 | 4,703 | 0 |
+| | Prometheus 3.17.0 | 30 | 388 | 23,329 | 75 | 4,703 | 0 |
+| through the Collector, batches of 500 | Prometheus, main | 30 | 388 | 14,203 | 75 | 2,971 | 0 |
+| | Prometheus 3.17.0 | 30 | 388 | 14,203 | 75 | 2,971 | 0 |
+
+Two of the 75 queries have no result in any store. The largest relative difference between two answers was 0. The first
+comparison was made twice, the second time after more data had arrived, with the same result.
+
+**Grafana** with the four panels: 23 series and 1,357 points from each store, no difference.
+
+**End-to-end suites** against the stage: `histograms` 9 passed of 9, the limits test (`HIS-09`) included; `ingest` 35 passed, 0
+failed, 6 known defects; `docs` 24 passed, 5 failed, 22 known defects (the stage had no web app, which four of them need; the
+fifth, `DOC-28`, expected an address in every sample of the ingest page, also in the processor this change adds: the test is
+repaired, and has not run against a stage since).
+
+**Cost.** List price US$0.03 for 03:43 to 04:49 UTC (Cloudflare's analytics; the worst case stated was US$2).
+
+**Deleted.** `node deploy/resources.mjs destroy --stage hist` ended 2026-12-24 04:57 UTC; the account then had no Worker, bucket,
+namespace, queue, domain or Durable Object namespace named `viz-hist-`, and the stage's keys were deleted here.
+
+## What changed after the stage
+
+A review of the branch changed the code: a gauge or sum of a second scope is stored and noted instead of refused (the row in the
+table above is from the tests, `edge/test/histograms.test.ts`), what cannot be read of a histogram costs its points only, one batch is
+settled with a shard before the next at the active-series limit, and what a request may cost has bounds of its own (D108, items 4, 10, 12
+and 13). None of that ran on Cloudflare. `edge/README.md` has what was measured here.
