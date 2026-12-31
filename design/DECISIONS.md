@@ -6892,3 +6892,19 @@ bound, 100: more than any client needs. (c) Hand the subscriber's stream on as i
 
 **Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
 something to announce.
+
+## D136. An instant TraceQL metrics answer is Tempo's: one `value` a series, and no `samples`
+
+**Decision.** `GET /api/metrics/query` answers `{"series":[{"labels":[…],"value":0.2}]}`, as Tempo 3.1.2 was seen to do, and leaves
+out a series that has no number. `GET /api/metrics/query_range` is as it was. A value of 0 is written, which Tempo leaves
+out: a JSON reader takes an absent field for "nothing", and Grafana shows the written 0 as 0. `nestedSetParent` is answered
+where a query only asks whether a span is a root; compared with another number it stays refused, because the numbers are Tempo's own.
+
+**Why.** Before, both routes answered `samples`. Grafana reads `value` alone, found none and showed 0 for every series, without an
+error; an alert "more than 0 spans a second" could not fire (QRY-F1). The route is offered for Tempo's clients, so their reading is the contract.
+
+**Alternatives.** (a) *Both forms at once*, `value` beside a `samples` of one: nothing breaks for a reader of the old form, but the
+contract would promise for good a field that no client of Tempo reads. Nothing in viz read it. (b) *A new route for the new form*: Grafana
+calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
+
+**Would change if.** Tempo's instant answer changes, or gains a time beside the value.
