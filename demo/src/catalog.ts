@@ -8,18 +8,27 @@
  */
 import type { Dashboard } from '../../dashboard/src/index.ts'
 
-/** The public demo's address: the runbook link of a monitor leads there (D94). */
+/** The public demo's address: the runbook link of a monitor leads there (D94), as the ruler takes whole addresses only. */
 export const DEMO_ORIGIN = 'https://demo.viz.bitcru.sh'
 
 const R = '[$__rate]'
 const rate = (sel: string) => `rate(http_requests_total${sel}${R})`
 const quantile = (q: number, by: string, sel: string) => `histogram_quantile(${q}, sum by (le${by ? `, ${by}` : ''}) (rate(http_request_duration_seconds_bucket${sel}${R})))`
 const CHECKOUT = 'service="frontend",route="/checkout"'
-const ORDERS_A_MINUTE = `60 * sum(${rate('{service="checkout",route="/api/orders",status="201"}')})`
-const PROVIDER_BY_OUTCOME = `sum by (outcome) (rate(payment_provider_requests_total${R}))`
+/**
+ * The figures that stand on more than one page, or that a monitor watches: always over 5 minutes, as the monitors are. `$__rate`
+ * grows with the range (20 minutes over a day), so the same figure would be another on a page that shows a day, and an incident of a
+ * quarter of an hour half as deep.
+ */
+const FIVE = '[5m]'
+const ORDERS_A_MINUTE = `60 * sum(rate(http_requests_total{service="checkout",route="/api/orders",status="201"}${FIVE}))`
+const PROVIDER_BY_OUTCOME = `sum by (outcome) (rate(payment_provider_requests_total${FIVE}))`
+const CHECKOUTS_FAILING = `sum(rate(http_requests_total{${CHECKOUT},status=~"5.."}${FIVE})) / sum(rate(http_requests_total{${CHECKOUT}}${FIVE}))`
+/** A count that moves has another value on a page read a minute earlier: how fast it moves is said beside it. */
+const RISING = 'In this outage about 25 more each minute: a page read a minute earlier shows fewer.'
 
-/** A page of the public demo, as a link in a note: notes link to whole addresses only. */
-const page = (title: string, path: string) => `[${title}](${DEMO_ORIGIN}${path})`
+/** A page of the app, as a link in a note: by its path, so that it leads to the same copy of the demo. */
+const page = (title: string, path: string) => `[${title}](${path})`
 const board = (title: string, id: string) => page(title, `/dashboards?id=${id}`)
 
 /**
@@ -50,7 +59,7 @@ const overview: Dashboard = {
   queries: {
     req_total: { lang: 'promql', expr: `sum(${rate('{service="frontend"}')})` },
     orders: { lang: 'promql', expr: ORDERS_A_MINUTE },
-    failing: { lang: 'promql', expr: `sum(${rate(`{${CHECKOUT},status=~"5.."}`)}) / sum(${rate(`{${CHECKOUT}}`)})` },
+    failing: { lang: 'promql', expr: CHECKOUTS_FAILING },
     checkout_p99: { lang: 'promql', expr: quantile(0.99, '', `{${CHECKOUT}}`) },
     req_by_service: { lang: 'promql', expr: `sum by (service) (${rate('')})`, legend: '{{service}}' },
     err_by_service: { lang: 'promql', expr: `sum by (service) (${rate('{status=~"5.."}')})`, legend: '{{service}}' },
@@ -85,7 +94,7 @@ const overview: Dashboard = {
     rate_by_service: { kind: 'timeseries', title: 'Requests by service', description: 'Throughput. Inventory follows the storefront: every product page asks for its stock.', unit: 'req/s', queries: ['req_by_service'] },
     errors_by_service: { kind: 'timeseries', title: 'Server errors by service', description: '5xx answers. Payments, checkout and the storefront rise together when the card provider times out.', unit: 'req/s', queries: ['err_by_service'] },
     latency_by_service: { kind: 'timeseries', title: 'p99 latency by service', description: 'The service whose line leaves the others is the one to open.', unit: 's', queries: ['p99_by_service'] },
-    queue: { kind: 'timeseries', title: 'Orders waiting to be charged', description: 'Orders the card provider did not answer for. They are charged again once it does.', unit: 'count', queries: ['queue'], thresholds: [{ above: 120, level: 'warn' }] },
+    queue: { kind: 'timeseries', title: 'Orders waiting to be charged', description: 'Orders the card provider did not answer for. They are charged again once it does. ' + RISING, unit: 'count', queries: ['queue'], thresholds: [{ above: 120, level: 'warn' }] },
     provider: { kind: 'timeseries', title: 'Card provider answers', description: 'What payments hears back for each charge. A timeout line that rises is their fault, not ours.', unit: 'req/s', queries: ['provider'] },
     connections: { kind: 'timeseries', title: 'Postgres connections', description: 'In use against the maximum. Where they meet, queries wait and inventory slows down.', unit: 'count', queries: ['conns', 'conns_max'] },
     routes: {
@@ -238,9 +247,9 @@ const orders: Dashboard = {
   panels: {
     last_hour: { kind: 'stat', title: 'Orders in the last hour', description: 'Placed and paid. A quiet hour of the night has about 1,000, a busy one of the evening about 5,500.', unit: 'count', queries: ['last_hour'], options: { decimals: 0 } },
     declined: { kind: 'stat', title: 'Cards declined, last hour', description: 'Share of charges the customer\'s bank refused. About 3% is usual; above 6% may be card testing.', unit: 'ratio', queries: ['declined'], thresholds: [{ above: 0.06, level: 'warn' }] },
-    unpaid: { kind: 'stat', title: 'Orders waiting to be charged', description: 'Orders the card provider has not answered for yet. They are charged once it does.', unit: 'count', queries: ['unpaid'], thresholds: [{ above: 120, level: 'warn' }] },
+    unpaid: { kind: 'stat', title: 'Orders waiting to be charged', description: 'Orders the card provider has not answered for yet. They are charged once it does. ' + RISING, unit: 'count', queries: ['unpaid'], thresholds: [{ above: 120, level: 'warn' }] },
     units: { kind: 'stat', title: 'Units in stock', description: 'Both warehouses. The next delivery comes at 02:00 UTC.', unit: 'count', queries: ['units'], thresholds: [{ below: 25_000, level: 'warn' }] },
-    orders: { kind: 'timeseries', title: 'Orders a minute', description: 'The day has two humps: lunch and the evening. The notches are payments incidents.', unit: 'count', queries: ['orders'] },
+    orders: { kind: 'timeseries', title: 'Orders a minute', description: 'The day has two humps: lunch and the evening. The notches are payments incidents. Each point is the 5 minutes before it.', unit: 'count', queries: ['orders'] },
     baskets: { kind: 'timeseries', title: 'Baskets that become orders', description: 'Steady at about 4 in 100 whatever the hour, so a dip is a fault and not a quiet spell.', unit: 'ratio', queries: ['baskets'] },
     stock: { kind: 'timeseries', title: 'Stock by warehouse', description: 'Units on the shelves. Sold through the day, delivered from 02:00 UTC.', unit: 'count', queries: ['stock'] },
     browsing: { kind: 'timeseries', title: 'What customers look at', description: 'Pages of the storefront: the home page, products and the basket.', unit: 'req/s', queries: ['browsing'] },
@@ -315,7 +324,7 @@ const runbook: Dashboard = {
         '- Do not restart checkout before the line is back at zero: the queue is in its memory.',
       ].join('\n'),
     },
-    queue: { kind: 'timeseries', title: 'Orders waiting to be charged', description: 'Rises while the provider is down, falls once it is back.', unit: 'count', queries: ['queue'], thresholds: [{ above: 120, level: 'warn' }] },
+    queue: { kind: 'timeseries', title: 'Orders waiting to be charged', description: 'Rises while the provider is down, falls once it is back. ' + RISING, unit: 'count', queries: ['queue'], thresholds: [{ above: 120, level: 'warn' }] },
   },
   layout: {
     kind: 'rows',
@@ -341,7 +350,7 @@ const RUNBOOK = `${DEMO_ORIGIN}/dashboards?id=${runbook.metadata.id}`
 export const MONITORS: readonly Record<string, unknown>[] = [
   {
     name: 'Checkouts failing',
-    query: `sum(rate(http_requests_total{${CHECKOUT},status=~"5.."}[5m])) / sum(rate(http_requests_total{${CHECKOUT}}[5m]))`,
+    query: CHECKOUTS_FAILING,
     condition: { op: '>', threshold: 0.05, unit: 'ratio' },
     for: '2m',
     interval: '1m',

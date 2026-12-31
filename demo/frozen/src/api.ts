@@ -44,8 +44,8 @@ export interface Frozen {
   expiresAt: number
 }
 
-/** What the descriptor says; the app adds "as of" and the date in its own style. */
-export const NOTICE = 'A recording of the synthetic demo shop'
+/** What a visitor walks into (contracts/public.ts `notice`); the app adds when it was recorded, that it is not live, and that it is read-only. */
+export const NOTICE = 'A made-up shop in a payments outage'
 /** The page a visitor opens on: the on-call overview, mid-incident (demo/src/catalog.ts). */
 export const LANDING = '/dashboards?id=shop_overview'
 
@@ -92,7 +92,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 export function endedText(expiresAt: number): string {
   const d = new Date(expiresAt)
   const hm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
-  return `A recording of the synthetic demo shop, shown until ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC. Nothing is served here any more.`
+  return `A recording of a made-up shop, shown until ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC. Nothing is served here any more.`
 }
 
 const notRecorded = (path: string) => failure(NOT_RECORDED, `Not in this recording: ${path} was not recorded.`)

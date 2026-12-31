@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { canonical } from '../scripts/frozen.mjs'
 import { ofOneMoment, record, recordingOf, sceneProblems, take } from '../scripts/record.mjs'
+import { reworded } from '../scripts/reword.mjs'
 import { liveQueries, requests } from '../requests.mjs'
 
 const T = Date.parse('2026-12-24T10:15:00Z') / 1000
@@ -148,4 +149,27 @@ test('record waits for the instant, asks again when an evaluation falls between 
   trouble = { '/api/v1/status/buildinfo': [undefined, 503, 503, 503, 503], '/live': [undefined, 503, 503, 503, 503] }
   await assert.rejects(run('2026-12-24T10:15:00Z'), /written, but:\n {2}\/api\/v1\/status\/buildinfo answered HTTP 503\n {2}\/live\?x=1 answered HTTP 503/)
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'out', 'recording.json'), 'utf8')).answers), ['GET /api/v1/monitors?filter=all', 'GET /api/v1/monitors/a', 'GET /api/v1/monitors/b'])
+})
+
+test('reword: the dashboards say what the catalogue says, and nothing else of the recording changes', () => {
+  const by = { subject: 'shop-ci', kind: 'key', name: 'shop-ci' }
+  const head = (id) => ({ id, name: 'Old', intent: 'Old.', tags: ['a'], owner: 'Storefront', panels: 1, revision: `r-${id}`, number: 3, createdAt: 'then', lastChangedAt: 'then', lastChangedBy: by, state: null })
+  const spec = (id, title) => ({ metadata: { id, title, intent: 'New.', tags: ['b', 'c'] }, queries: { q: { expr: 'up' } }, panels: { one: {}, two: {} } })
+  const before = made([
+    ok('/api/v1/monitors?filter=all', { monitors: [monitor('m1')] }),
+    ok('/api/v1/control/dashboards', { items: [head('d1'), head('d2')], total: 2, next: null }),
+    ...['d1', 'd2'].map((id) => ok(`/api/v1/control/dashboards/${id}`, { dashboard: head(id), number: 3, revision: `r-${id}`, current: true, view: 'full', spec: spec(id, 'Old') })),
+  ]).recording
+  const frozen = JSON.stringify(before)
+  const after = reworded(before, [spec('d1', 'First'), spec('d2', 'Second')])
+  assert.equal(JSON.stringify(before), frozen)
+  const body = (r, path) => JSON.parse(r.answers[`GET ${path}`].body)
+  const now = (id, name) => ({ ...head(id), name, intent: 'New.', tags: ['b', 'c'], panels: 2 })
+  assert.deepEqual(body(after, '/api/v1/control/dashboards'), { items: [now('d1', 'First'), now('d2', 'Second')], total: 2, next: null })
+  assert.deepEqual(body(after, '/api/v1/control/dashboards/d1'), { dashboard: now('d1', 'First'), number: 3, revision: 'r-d1', current: true, view: 'full', spec: spec('d1', 'First') })
+  assert.deepEqual(after.answers['GET /api/v1/monitors?filter=all'], before.answers['GET /api/v1/monitors?filter=all'])
+  assert.deepEqual([after.frozenAt, after.source, Object.keys(after.answers)], [before.frozenAt, before.source, Object.keys(before.answers)])
+  // Another set of dashboards is another recording.
+  assert.throws(() => reworded(before, [spec('d1', 'First')]), /takes a new recording/)
+  assert.throws(() => reworded(before, [spec('d1', 'First'), spec('d3', 'Third')]), /takes a new recording/)
 })

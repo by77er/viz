@@ -12,6 +12,7 @@ import site from '../../../contracts/site.json'
 import tokens from '../../../design-system/project/tokens.json'
 import recording from '../recording/recording.json'
 import live from '../recording/live-queries.json'
+import { DASHBOARDS } from '../../src/catalog'
 import { EXAMPLES } from '../../src/examples'
 import deployed from '../wrangler.jsonc?raw'
 
@@ -28,13 +29,16 @@ const get = (path: string, init?: RequestInit) => exports.default.fetch(new Requ
 const q = encodeURIComponent
 
 describe('what it says it is', () => {
-  it('a recording of synthetic data: of when, from when, until when, and where to land', async () => {
+  it('a recording of a made-up shop: of what, of when, from when, until when, and where to land', async () => {
     const r = await get('/api/v1/public')
     expect(r.status).toBe(200)
     expect(r.headers.get('Cache-Control')).toBe('no-store')
     const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z')
     expect(await r.json()).toEqual({ readOnly: true, tenant: 'demo', notice: NOTICE, frozenAt: iso(T), expiresAt: iso(EXPIRES), heldFrom: iso(T - 25 * HOUR), landing: LANDING, examples: EXAMPLES })
-    expect(NOTICE).toMatch(/synthetic/)
+    // A visitor learns from the notice alone that the shop is made up and that something is wrong. It is a phrase, for the app to complete.
+    expect(NOTICE).toMatch(/made-up shop.*outage/)
+    expect(NOTICE).not.toMatch(/[.,]$/)
+    expect(NOTICE.length).toBeLessThanOrEqual(40)
     // Where it lands is a dashboard it holds.
     expect(dashboards.map((d) => `/dashboards?id=${d.id}`)).toContain(LANDING)
   })
@@ -172,6 +176,41 @@ describe('the recording', () => {
     for (const m of monitors) expect(((await (await get(`/api/v1/monitors/${m.id}`)).json()) as { monitor: { name: string } }).monitor.name).toBe(m.name)
   })
 
+  it('holds the dashboards as the catalogue has them (`frozen.mjs reword` after a change of words)', () => {
+    for (const { owner, spec } of DASHBOARDS) {
+      const doc = answer<{ dashboard: Record<string, unknown>; spec: unknown }>(`/api/v1/control/dashboards/${spec.metadata.id}`)
+      expect(doc.spec, spec.metadata.id).toEqual(spec)
+      const head = { id: spec.metadata.id, name: spec.metadata.title, intent: spec.metadata.intent, tags: spec.metadata.tags, owner, panels: Object.keys(spec.panels).length }
+      expect(doc.dashboard).toMatchObject(head)
+      expect(dashboards.find((d) => d.id === spec.metadata.id)).toMatchObject(head)
+    }
+  })
+
+  it('shows one value for a figure on every page that has it, whatever the range', async () => {
+    // By the title a visitor reads: the same figure, asked with the window that each page's own step gives `$__rate`.
+    const figures = new Map<string, Set<string>>()
+    const monitorsBy = new Map(answer<{ monitors: { name: string; query: string }[] }>('/api/v1/monitors?filter=all').monitors.map((m) => [m.name, m.query]))
+    for (const { spec } of DASHBOARDS) {
+      for (const p of Object.values(spec.panels)) {
+        if (p.kind === 'text' || p.queries.length !== 1 || !['Orders a minute', 'Card provider answers', 'Checkouts failing', 'Orders waiting to be charged'].includes(p.title!)) continue
+        const seen = figures.get(p.title!) ?? new Set()
+        figures.set(p.title!, seen.add(spec.queries![p.queries[0]!]!.expr))
+      }
+    }
+    for (const [title, query] of monitorsBy) if (figures.has(title)) figures.get(title)!.add(query)
+    expect([...figures.keys()].sort()).toEqual(['Card provider answers', 'Checkouts failing', 'Orders a minute', 'Orders waiting to be charged'])
+    for (const [title, exprs] of figures) {
+      expect([...exprs], title).toHaveLength(1)
+      expect([...exprs][0], title).not.toContain('$__')
+    }
+    // The count of waiting orders moves by the minute, and its panels say by how much: true of the ten minutes before the instant.
+    const at = async (s: number) => Number(((await (await get(`/api/v1/query?query=${q('max(checkout_orders_queue_depth)')}&time=${s}`)).json()) as { data: { result: { value: [number, string] }[] } }).data.result[0]!.value[1])
+    const aMinute = ((await at(T / 1000)) - (await at(T / 1000 - 600))) / 10
+    const said = DASHBOARDS.flatMap(({ spec }) => Object.values(spec.panels)).filter((p) => p.title === 'Orders waiting to be charged').map((p) => Number(/about (\d+) more each minute/.exec(p.description ?? '')?.[1]))
+    expect(said).toHaveLength(3)
+    for (const n of said) expect(Math.abs(n - aMinute)).toBeLessThan(3)
+  })
+
   it('filters the dashboards as control does', async () => {
     const ids = async (path: string) => ((await (await get(path)).json()) as { items: { id: string }[] }).items.map((d) => d.id)
     expect(await ids('/api/v1/control/dashboards')).toEqual(dashboards.map((d) => d.id).sort())
@@ -276,7 +315,7 @@ describe('what a recording cannot answer', () => {
     expect(html).toMatch(/^<!doctype html>/)
     expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">')
     // The sentence, with the date in the app's style.
-    expect(html).toContain('A recording of the synthetic demo shop, shown until 1 Dec 2026, 00:00 UTC. Nothing is served here any more.')
+    expect(html).toContain('A recording of a made-up shop, shown until 1 Dec 2026, 00:00 UTC. Nothing is served here any more.')
     // Every value is the design system's: the sans and the body style, ground and ink in each theme.
     const body = tokens.type.groups.flatMap((g) => g.styles).find((x) => x.name === 'body')!
     const colour = (n: string) => tokens.color.tokens.find((x) => x.name === n)!.value as { light: string; dark: string }
@@ -294,12 +333,15 @@ describe('what a recording cannot answer', () => {
     expect(html).toContain(`padding:${space('space-8')} ${space('space-6')}`)
     expect(html).toContain(`@media (max-width:${narrow}px){main{padding-inline:${space('space-4')}}}`)
     expect(html.match(/This demo/g)?.length).toBe(2) // the title and the document's title, not the sentence
-    // Its font is the one file still served after the end, and only after it.
-    const font = await worker.fetch(new Request(`${BASE}/ended/sans.woff2`), ended)
+    // Somebody who arrives late is led to the product and its documentation.
+    expect([...html.matchAll(/<a href="([^"]+)">/g)].map(([, to]) => to)).toEqual(['https://viz.bitcru.sh/', 'https://viz.bitcru.sh/docs'])
+    const size = (n: string) => tokens.size.tokens.find((x) => x.name === n)!.value
+    expect(html).toContain(`@media (pointer:coarse){ul{gap:0}a{display:inline-flex;align-items:center;min-height:${size('control-touch')}`)
+    // Its font is the one file still served after the end.
+    const font = await worker.fetch(new Request(`${BASE}/page/sans.woff2`), ended)
     expect(font.status).toBe(200)
     expect(font.headers.get('Content-Type')).toBe('font/woff2')
-    expect(html).toContain('url(/ended/sans.woff2)')
-    expect((await get('/ended/sans.woff2')).status).toBe(404)
+    expect(html).toContain('url(/page/sans.woff2)')
     // HEAD: the status and headers, no body.
     const head = await worker.fetch(new Request(`${BASE}/`, { method: 'HEAD' }), ended)
     expect(head.status).toBe(410)
@@ -309,6 +351,26 @@ describe('what a recording cannot answer', () => {
   it('refuses a configuration whose instant is not the recording\'s and the snapshot\'s', () => {
     expect(() => frozenOf({ ...testEnv, FROZEN_AT: new Date(T + 60_000).toISOString() })).toThrow(/not the instant/)
     expect(() => frozenOf({ ...testEnv, EXPIRES_AT: 'never' })).toThrow(/not a time/)
+  })
+})
+
+describe('an address the demo has no page at', () => {
+  it('is 404 with a page of the demo\'s own that leads to its first page', async () => {
+    for (const path of ['/login', '/traces', '/settings/keys', '/index.html', '/page/']) {
+      const r = await get(path)
+      expect(r.status, path).toBe(404)
+      expect(r.headers.get('Content-Type'), path).toMatch(/^text\/html/)
+      expect(r.headers.get('Content-Security-Policy'), path).toMatch(/default-src 'none'/)
+      expect(r.headers.get('X-Robots-Tag'), path).toMatch(/noindex/)
+      const html = await r.text()
+      expect(html, path).toContain('<h1>Not in this recording</h1><p>This demo has no page at this address.</p>')
+      expect([...html.matchAll(/<a href="([^"]+)">/g)].map(([, to]) => to), path).toEqual(['/'])
+      expect(html, path).not.toContain('This demo has ended')
+    }
+    expect(await (await get('/login', { method: 'HEAD' })).text()).toBe('')
+    // The font of the page is there, and a file that is missing is not a page.
+    expect((await get('/page/sans.woff2')).headers.get('Content-Type')).toBe('font/woff2')
+    expect((await get('/assets/not-there.js')).headers.get('Content-Type')).toMatch(/^text\/plain/)
   })
 })
 

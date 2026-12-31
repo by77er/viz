@@ -29,6 +29,8 @@ const MUTANTS = [
   ['counters: midnight does not restart them', 'if (minute % DAY === 0) tallies = ', 'if (tallies.length === 0) tallies = ', 'metrics.ts'],
   ['catalog: a monitor tells a channel that does not exist', "notify: 'payments-oncall',", "notify: 'payments-on-call',", 'catalog.ts'],
   ['catalog: a query names a metric the shop does not send', "unpaid: { lang: 'promql', expr: 'max(checkout_orders_queue_depth)' }", "unpaid: { lang: 'promql', expr: 'max(checkout_orders_queue_total)' }", 'catalog.ts'],
+  ['catalog: a figure that stands on several pages changes with the range', "const FIVE = '[5m]'", "const FIVE = '[$__rate]'", 'catalog.ts'],
+  ['catalog: a note leads out of the copy it is read in', '`[${title}](${path})`', '`[${title}](${DEMO_ORIGIN}${path})`', 'catalog.ts'],
   ['receiver: it answers after its deadline', ' || expired(now, env.EXPIRES_AT)', '', 'receiver.ts'],
   ['receiver: it takes a POST to any path', ' || !CHANNELS.has(new URL(req.url).pathname)', '', 'receiver.ts'],
 ]

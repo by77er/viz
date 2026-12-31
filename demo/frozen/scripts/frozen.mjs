@@ -4,6 +4,7 @@
  * and the end are FROZEN_AT and EXPIRES_AT in wrangler.jsonc.
  *
  *   record    --state <dir> [--settle 90] wait for the instant and write recording/ from the stage (scripts/record.mjs)
+ *   reword                                recording/ with the dashboards as src/catalog.ts has them now (scripts/reword.mjs)
  *   snapshot  [--hours 25] [--if-missing] the metric snapshot: data/*.parquet, data/files.ts (scripts/snapshot.ts)
  *   assets                                public/: a copy of app/dist (build the app first: npm run build in app/)
  *   config    --rate-id <n> [--domain]    .build/wrangler.jsonc: wrangler.jsonc with the rate limit's namespace id and, with
@@ -66,17 +67,30 @@ async function takeRecording() {
   await record({ at: configOf().vars.FROZEN_AT, state, settleMs: Number(opt('settle', '90')) * 1000, requests, liveQueries, canonical, outDir: join(HERE, 'recording'), log })
 }
 
+/** The recorded dashboards say what the catalogue says. */
+async function rewordRecording() {
+  const { DASHBOARDS } = await import('../../src/catalog.ts')
+  const { reworded } = await import('./reword.mjs')
+  const file = join(HERE, 'recording', 'recording.json')
+  const before = JSON.parse(readFileSync(file, 'utf8'))
+  const after = reworded(before, DASHBOARDS.map((d) => d.spec))
+  const changed = Object.keys(after.answers).filter((k) => after.answers[k].body !== before.answers[k].body)
+  // As record.mjs writes it.
+  writeFileSync(file, JSON.stringify(after, null, 1) + '\n')
+  log(`reword: ${changed.length ? `changed ${changed.join(', ')}` : 'nothing to change'}`)
+}
+
 function assets() {
   const dist = join(REPO, 'app', 'dist')
   if (!existsSync(join(dist, 'index.html'))) throw new Error('assets: app/dist has no build (npm run build in app/)')
   rmSync(join(HERE, 'public'), { recursive: true, force: true })
   cpSync(dist, join(HERE, 'public'), { recursive: true })
-  // The ended page's sans (src/ended.ts): the design system's own file, at a name that does not change with a build.
+  // The sans of the Worker's own pages (src/pages.ts): the design system's own file, at a name that does not change with a build.
   const tokens = JSON.parse(readFileSync(join(REPO, 'design-system', 'project', 'tokens.json'), 'utf8'))
   const sans = tokens.type.fonts.find((f) => f.family === 'Schibsted Grotesk')
-  mkdirSync(join(HERE, 'public', 'ended'), { recursive: true })
-  cpSync(join(REPO, 'design-system', 'project', sans.file), join(HERE, 'public', 'ended', 'sans.woff2'))
-  log(`assets: public/ is app/dist (${readdirSync(join(HERE, 'public', 'assets')).length} assets) and the ended page's font`)
+  mkdirSync(join(HERE, 'public', 'page'), { recursive: true })
+  cpSync(join(REPO, 'design-system', 'project', sans.file), join(HERE, 'public', 'page', 'sans.woff2'))
+  log(`assets: public/ is app/dist (${readdirSync(join(HERE, 'public', 'assets')).length} assets) and the font of the Worker's own pages`)
 }
 
 function config() {
@@ -172,7 +186,8 @@ async function verify(base) {
   const docs = await get('/docs/mcp')
   check('the documentation is viz\'s own', docs.status === 302 && docs.location === `${vars.DOCS_ORIGIN}/docs/mcp`, docs.location)
   check('it is not for indexing', (await get('/robots.txt')).text === 'User-agent: *\nDisallow: /\n')
-  check('the ended page\'s font is not served before the end', (await get('/ended/sans.woff2')).status === 404)
+  const nowhere = await get('/login')
+  check('an address with no page leads to the demo, on a page of its own', nowhere.status === 404 && nowhere.type.startsWith('text/html') && nowhere.text.includes('<a href="/">') && (await get('/page/sans.woff2')).status === 200, { status: nowhere.status, type: nowhere.type })
   check('nothing shaped like a key in any answer', keys === 0, keys)
 
   const failed = out.filter((c) => !c.ok)
@@ -198,12 +213,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if (cmd === 'snapshot') await snapshot()
     else if (cmd === 'record') await takeRecording()
+    else if (cmd === 'reword') await rewordRecording()
     else if (cmd === 'assets') assets()
     else if (cmd === 'config') config()
     else if (cmd === 'rate-id') await rateId()
     else if (cmd === 'verify') await verify(args[1])
     else if (cmd === 'destroy') await destroy()
-    else throw new Error('usage: frozen.mjs record|snapshot|assets|config|rate-id|verify|destroy')
+    else throw new Error('usage: frozen.mjs record|reword|snapshot|assets|config|rate-id|verify|destroy')
   } catch (e) {
     log(`frozen: ${e.message}`)
     process.exit(1)

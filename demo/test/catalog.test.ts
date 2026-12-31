@@ -9,14 +9,24 @@ import { DEFAULT_SEED } from '../src/shop.ts'
 
 const specs = DASHBOARDS.map((d) => d.spec)
 const LABELS = seriesLabels(DEFAULT_SEED)
-/** Lint warnings that are meant: how many customers there are is neither good nor bad, and "in the last hour" is an hour at any zoom. */
+/**
+ * Lint warnings that are meant: how many customers there are is neither good nor bad; "in the last hour" is an hour at any zoom; and a
+ * figure that stands on several pages is over 5 minutes on each, so that it is one figure. The recording is 25 hours long: no step of
+ * its ranges is longer than those 5 minutes.
+ */
 const MEANT = [
+  'shop_overview hardcoded-rate-window /queries/orders/expr',
+  'shop_overview hardcoded-rate-window /queries/failing/expr',
+  'shop_overview hardcoded-rate-window /queries/provider/expr',
   'shop_overview stat-without-thresholds /panels/requests',
   'shop_overview stat-without-thresholds /panels/orders',
   'service_drilldown stat-without-thresholds /panels/requests',
   'orders_and_stock hardcoded-rate-window /queries/last_hour/expr',
   'orders_and_stock hardcoded-rate-window /queries/declined/expr',
+  'orders_and_stock hardcoded-rate-window /queries/orders/expr',
   'orders_and_stock stat-without-thresholds /panels/last_hour',
+  'runbook_checkouts hardcoded-rate-window /queries/provider/expr',
+  'runbook_checkouts hardcoded-rate-window /queries/orders/expr',
 ]
 
 describe('what the seed creates', () => {
@@ -75,14 +85,15 @@ describe('what the seed creates', () => {
   })
 
   /** Every page of the demo that something may link to. */
-  const addresses = new Set([...specs.map((d) => `/dashboards?id=${d.metadata.id}`), '/monitors', '/explore'].map((p) => DEMO_ORIGIN + p))
+  const paths = new Set([...specs.map((d) => `/dashboards?id=${d.metadata.id}`), '/monitors', '/explore'])
+  const addresses = new Set([...paths].map((p) => DEMO_ORIGIN + p))
 
-  it('the notes link to pages that exist, by whole addresses, and name no page without a link', () => {
+  it('the notes link to pages that exist, by their paths, so in whatever copy they are read, and name no page without a link', () => {
     const notes = specs.flatMap((d) => Object.entries(d.panels).flatMap(([id, p]) => (p.kind === 'text' ? [{ at: `${d.metadata.id}.${id}`, text: p.content }] : [])))
     expect(notes.map((n) => n.at)).toEqual(['shop_overview.about', 'runbook_checkouts.step1', 'runbook_checkouts.step2', 'runbook_checkouts.step3', 'runbook_checkouts.step4'])
     const links = notes.flatMap((n) => [...n.text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map(([, to]) => to!))
     expect(links.length).toBeGreaterThanOrEqual(8)
-    for (const to of links) expect(addresses.has(to), to).toBe(true)
+    for (const to of links) expect(paths.has(to), to).toBe(true)
     for (const n of notes) for (const d of specs) expect(n.text.replace(/\[[^\]]+\]\([^)]+\)/g, ''), n.at).not.toContain(d.metadata.title)
   })
 

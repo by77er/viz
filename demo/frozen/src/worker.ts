@@ -7,8 +7,9 @@
  *   the app behave as one.
  * - The documentation and the files agents look for first (contracts/site.json) are the product's,
  *   not a recording's: their paths lead to viz's own.
+ * - An address with no page is 404, with a page (pages.ts) that leads to the demo.
  * - After `EXPIRES_AT` every path is 410: the API's as JSON, everything else as the ended page
- *   (ended.ts), which loads only the system's sans.
+ *   (pages.ts), which loads only the system's sans.
  */
 import serve from '../../../app/serve.json'
 import site from '../../../contracts/site.json'
@@ -17,7 +18,7 @@ import wasm from '../../../engine/wasm-query/js/viz_query.wasm'
 import { files, manifest } from '../data/files'
 import recording from '../recording/recording.json'
 import { api, descriptor, endedText, failure, type Frozen, type Recording } from './api'
-import { ENDED_FONT_PATH, ENDED_HEADERS, endedPage } from './ended'
+import { endedPage, notFoundPage, PAGE_FONT_PATH, PAGE_HEADERS } from './pages'
 import { NOT_RECORDED, RECORDING_ENDED, RECORDING_META } from '../../../contracts/public'
 
 export interface Env {
@@ -63,6 +64,10 @@ function text(status: number, body: string, headers: Record<string, string> = {}
   return new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...NO_INDEX, ...headers } })
 }
 
+/** One of the Worker's own pages (pages.ts). */
+const ownPage = (request: Request, status: number, html: string, headers: Record<string, string> = {}) =>
+  new Response(request.method === 'HEAD' ? null : html, { status, headers: { ...PAGE_HEADERS, 'Cache-Control': 'no-store', ...NO_INDEX, ...headers } })
+
 async function file(env: Env, request: Request, path: string, headers: Record<string, string>): Promise<Response> {
   const found = await env.ASSETS.fetch(new Request(new URL(path, request.url), { method: request.method }))
   if (found.status !== 200) return text(404, 'not found\n')
@@ -102,10 +107,9 @@ export default {
       return res
     }
     if (now >= f.expiresAt) {
-      // The ended page's font is the one file still served; every other path is the page itself.
-      if (path === ENDED_FONT_PATH && (request.method === 'GET' || request.method === 'HEAD')) return file(env, request, path, serve.headers.asset)
-      const page = endedPage(endedText(f.expiresAt))
-      return new Response(request.method === 'HEAD' ? null : page, { status: 410, headers: { ...ENDED_HEADERS, 'Cache-Control': 'no-store', 'X-Viz-Error': RECORDING_ENDED, ...NO_INDEX } })
+      // The page's font is the one file still served; every other path is the page itself.
+      if (path === PAGE_FONT_PATH && (request.method === 'GET' || request.method === 'HEAD')) return file(env, request, path, serve.headers.asset)
+      return ownPage(request, 410, endedPage(endedText(f.expiresAt), env.DOCS_ORIGIN), { 'X-Viz-Error': RECORDING_ENDED })
     }
     if (path === '/mcp') return failure(NOT_RECORDED, `Not in this recording: it has no MCP server. viz's own is described at ${env.DOCS_ORIGIN}/docs/mcp.`, NO_INDEX)
     if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'method not allowed\n', { Allow: 'GET, HEAD' })
@@ -113,7 +117,8 @@ export default {
     if (isSite(path)) return text(302, '', { Location: env.DOCS_ORIGIN + path })
     if (path === '/robots.txt') return text(200, 'User-agent: *\nDisallow: /\n')
     if (path.startsWith(serve.assetsPrefix) && !path.includes('..')) return file(env, request, path, serve.headers.asset)
+    if (path === PAGE_FONT_PATH) return file(env, request, path, serve.headers.asset)
     if (serve.files.includes(path)) return file(env, request, path, serve.headers.file)
-    return text(404, 'not found\n')
+    return ownPage(request, 404, notFoundPage())
   },
 }
