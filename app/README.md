@@ -305,10 +305,14 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
 - **Its own chunk and its own entry** (`src/connect/start.tsx`), outside the router and the shell: the router would write the
   application's request back in its own form, and the navigation around a route is a way out of a page that asks one question. It loads
   no session, no query client and nothing of the tenant's.
-- **Who asks, and where the answer goes** (`Facts` in `ConnectPage.tsx`): the application's name as its own unchecked claim, where
-  its description was published and what that shows, an old copy said to be one, the address that gets the answer and who listens there.
+- **The title says what is asked**, and names the tenant once a key is signed in with; the rule stands under it and says who gets access: a program
+  on this device, or whoever runs the site that is named. The bar holds viz's name and the tenant, and no link.
+- **Who asks, and where the access goes** (`Facts` in `ConnectPage.tsx`): the application's name in quotation marks, as what it calls itself (a long
+  one is cut at 40 signs until the person asks for the rest), where its description was published and what that is worth, an old copy
+  said to be one, the address that gets the access.
   All of it is control's answer to the request (`api.ts`, `readRequest`); nothing in the address is ever shown.
-- **What for**: each scope in words, ticked, with its name; what the key does not hold cannot be ticked and says why.
+- **What for**: each scope in words, by what it reaches, ticked but for `dashboards:apply`, which says what it means and whether the tenant allows
+  it now; what the key does not hold cannot be ticked and says why.
 - **Sign-in, when the tab has no key**: the key goes to `whoami` and to a dry run of the approval, in the `Authorization` header, and
   stays in this page's memory. The page shows the tenant and the key it belongs to before anything can be approved. A tab that is signed in to viz is not asked
   again, and approving signs nobody in.
@@ -316,13 +320,16 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
   with this approval. It is not ticked: another device may use it, and only the person knows. `quietFor` in `model.ts` says how long
   it has been quiet, to the hour, which is as closely as control knows.
 - **Approve** sends the request's handle, what is ticked and the earlier connections to end, then opens the address control answers with, after comparing it with the
-  one that was shown. **Decline** opens the link control made for it. Both replace this page in the tab's history.
+  one that was shown. **Decline** opens the link control made for it when a program on this device waits there. A website is told only by a press of
+  its own ("Tell <host>"), since that opens it. Each replaces this page in the tab's history.
+- **A limit of the tenant** is said before the press, in words for a person (`limitWords`), and Approve waits: until "Check again" finds room, or an
+  earlier connection is ticked whose end makes some.
 - **Which press counts** (`PressGuard` in `model.ts`): not one that began within half a second of the button or the window
-  appearing, not a key held since before, and none before the name and the return address have been on screen. A press that does not count says so.
-- **Everything that ends it** is the same page with a title, what happened, what to do and at most one button: approved, declined,
-  approved before, too old, the nine refusals of `/oauth/authorize`, a limit of the tenant, no answer, an answer for another address,
-  opened by itself, viz being updated. Three of control's refusals name parameters, for whoever wrote the application: a sentence for
-  the person comes before them (`REFUSED_WHY`).
+  appearing, not a key held since before, not the second of a double click on the control before, and none before the name and the return address have been on screen. A press that does not count says so.
+- **Everything that ends it** is the same page with a title, a mark for how bad it is, what happened, what to do and at most one button: approved, declined,
+  approved before, too old, the nine refusals of `/oauth/authorize`, no answer, an answer for another address,
+  opened by itself, viz being updated. The page's words for a refusal are its own (`REFUSED` in `model.ts`); control's sentence comes last, to pass on to
+  whoever makes the application. "Try again" waits as long as control asks (`Retry-After`).
 - **Hosts and addresses** are shown exactly as control sent them. A host that fits a line is never broken, and a longer one only after a dot
   (`hostParts`): the end of a broken host reads as another host.
 - `serve.json` lists `/connect` in `documents` and in `keepsOpener`: it is served without `Cross-Origin-Opener-Policy`, because
@@ -332,7 +339,9 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
 
 - A list of the applications that are connected, with a way to end one: `GET /api/v1/control/oauth/grants` and its revoke exist, and
   have no view. The page says that an admin can end a connection sooner; but for the earlier ones it offers to end itself, that is an API
-  call today (`docs/pages/20-mcp.md`). At a tenant that has no room for another grant the page says so, and cannot make room.
+  call today (`docs/pages/20-mcp.md`). A tenant without room is told so, and the page
+  can make room only by ending this application's earlier connections.
+- One set of words for the scopes: Settings has its own for the keys it makes (`src/keys/`), which name the scopes by their ids too.
 - Signing in with anything but a key. The page holds no secret of its own to protect, so it will take whatever viz signs people in with.
 - Choosing among tenants: a key belongs to one tenant, and that is the one that is connected.
 - The mock (`mock/`) does not answer `/oauth/authorize`: under `npm run dev` the page says that the request could not be read. Use
@@ -340,22 +349,27 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
 
 ### Verification (the approval page)
 
-@@VERIFICATION@@
+Measured here on 2026-12-31: `npx tsc --noEmit` clean; `src/connect` 66 of 66 unit tests; `e2e/connect.cjs` 826 of 826; `e2e/connect-flow.cjs` 52 of 52;
+`node ../design-system/tools/check.mjs src/connect` 776 of 776. Both browser suites are jobs of CI (`../deploy/ci/browsers.mjs`: `approval page`, `approval flow`), in Chromium.
 
 | Suite | What it holds |
 |---|---|
 | `src/connect/model.test.ts` | the rules without the page: what each answer of control comes to, half an answer refused, which scopes may be ticked, which address may be opened, the time left, which press counts |
-| `e2e/connect.cjs states` | 39 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
+| `e2e/connect.cjs states` | 46 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
 | `e2e/connect.cjs behaviour guard facts` | what is sent and what is not (no key with the question, in storage, in an attribute or in the address), a double click, the address that is opened, an earlier connection that ends only when the person ticks it, a lost answer, an old page, Back, a page of another site as opener and as frame, the keyboard, what does not move while it waits; the presses that do not count |
 | `e2e/connect-flow.cjs` | the whole flow with the official MCP SDK client against the real gateway, control plane and agent surface on one origin (`real/connect/`): connected and reading telemetry, fewer scopes, a published description, a decline, a key that holds less, wrong keys, a signed-in tab, a lost answer, two tabs, an application that signs in again and ends its earlier connections, five refusals, a hostile name, a web page as the client, another site's requests and frames, no JavaScript. It also compares the answers the drawn states use with control's own |
 
 ### Mutants of the approval page
 
-@@MUTANTS@@
+`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs`, on a copy whose unmutated checks passed first, 2026-12-31: **60 of 60 killed**, 59 in the full run and the last (`framed`) once its test was repaired. They break, one at a time: where the key may
+be, which address is opened and when anything is sent, which press counts, what the page shows and says, what is approved and ended, and how it is served.
+`--check` (CI runs it) finds an edit whose text has moved. That one takes the headers against framing away, and survived: the test's page came from an invented host, and Chromium keeps
+such a page from framing this machine by itself. The page around the frame is now served from this machine, beside one that may be framed.
 
 ### Speed (the approval page)
 
-@@SPEED@@
+**Not measured since the page was drawn anew** (2026-12-31). The version of 2026-12-24 met every budget; its numbers and the way they were taken are in
+`../design-system/reviews/mcp-approval-page/README.md`, "Speed". To repeat: `node e2e/measure-connect.cjs`, alone on the machine.
 
 ### Known risks (the approval page)
 

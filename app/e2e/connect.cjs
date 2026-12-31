@@ -621,12 +621,20 @@ async function behaviour(browser) {
     await page.waitForURL('http://localhost:53123/**')
     await page.goBack()
     check('Back from the application passes over this page', page.url() === 'http://opener.example/', page.url())
-    const frames = await ctx.newPage()
-    await frames.goto('http://opener.example/')
-    await frames.evaluate((u) => { const f = document.createElement('iframe'); f.src = u; document.body.append(f) }, `${ORIGIN}/connect${SEARCH}`)
-    await frames.waitForTimeout(500)
-    const framed = frames.frames()[1]
-    check('no other page can put this one in a frame', !framed.url().startsWith(ORIGIN) && !(await framed.evaluate(() => document.body?.innerText ?? '').catch(() => '')).includes('asks to use'), framed.url())
+    // The page around it comes from this machine too: Chromium keeps what a page from elsewhere frames off this machine by itself, whatever the headers say.
+    const site = require('node:http').createServer((_, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>other</title><p>of another site') })
+    await new Promise((r) => site.listen(0, '127.0.0.1', r))
+    const other = `http://localhost:${site.address().port}/`
+    const frames = await browser.newPage()
+    await frames.goto(other)
+    const inFrame = async (u) => {
+      await frames.evaluate((u) => new Promise((done) => { document.querySelector('iframe')?.remove(); const f = document.createElement('iframe'); f.onload = done; f.src = u; document.body.append(f) }), u)
+      return frames.frames()[1].url()
+    }
+    const framed = [await inFrame(other.replace('localhost', '127.0.0.1')), await inFrame(`${ORIGIN}/connect${SEARCH}`)]
+    check('no other page can put this one in a frame (one that says nothing about frames can be)', framed[0].startsWith('http://127.0.0.1:') && !framed[1].startsWith(ORIGIN), framed.join(' / '))
+    await frames.close()
+    site.close()
     await ctx.close()
   }
 

@@ -6941,7 +6941,7 @@ a new id each time. Its name would not do instead, since anyone can take it. `GE
   grant when the words change signs everybody in again for something most do not need. A scope for each addition (one for logs, one for traces)
   is right for what a person would want to allow by itself; here it would be three boxes for one thing, and every client that asks for `read` would have
   to learn it. Keeping the text of the words with each grant tells a person but no program what was allowed.
-- *Telling a website that the person declined.* Doing it with the press on Decline is what most servers do, and it opens a site that the person has just refused, with viz's own link.
+- *Telling a website that the person declined.* Doing it with the press on Decline is the usual way of OAuth, and it opens a site that the person has just refused, with viz's own link.
   Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
   own device is told at once: nothing opens that was not running already.
 - *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
