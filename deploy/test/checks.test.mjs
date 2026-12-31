@@ -116,7 +116,7 @@ test('with a key that may only read rules none is written: the tenant\'s own wat
 
   const asleep = await checked({ rulesAsleep: true }, { key: READER, before: watched })
   assert.deepEqual(names(asleep.r, false), ['rules'])
-  assert.match(asleep.by.rules.said, /^no rule is evaluated: .* the watchdog was evaluated last 2\d\d s ago$/)
+  assert.match(asleep.by.rules.said, /^no rule is evaluated: .* the watchdog was evaluated last 2\d\d s ago\. Where a ruler was put back just now, rules go on at the next quarter hour/)
 
   const none = await checked({}, { key: READER })
   assert.deepEqual([none.r.ok, names(none.r, null)], [true, ['rules']])

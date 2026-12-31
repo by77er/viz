@@ -122,7 +122,24 @@ async function putBack() {
   const conf = await configure()
   const back = await wranglerDeploy(broken)
   if (conf.exit !== 0 || back.exit !== 0) throw new Error(`could not put ${broken} back: ${last(back.out, 6)}`)
+  if (broken === 'viz-ruler') console.log(`rules are evaluated again ${await rulesAgain()} s after viz-ruler was put back`)
   broken = null
+}
+/**
+ * How long after the ruler is whole again a rule is evaluated: the cases that follow ask for that too. A ruler that did
+ * nothing set no alarm either, and its objects sleep until viz-ruler's cron, every 15 minutes, starts them again.
+ */
+async function rulesAgain() {
+  const { workersSubdomain } = await import(join(TREE, 'deploy', 'lib', 'cf.mjs'))
+  const url = `https://${deployed('viz-gateway')}.${await workersSubdomain()}.workers.dev/api/v1/monitors?filter=all`
+  const since = Date.now()
+  while (Date.now() - since < 20 * 60_000) {
+    await sleep(10_000)
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${key}` } }).catch(() => null)
+    const last = r?.ok ? (await r.json()).watchdog?.lastEvaluationMs : null
+    if (last > since) return Math.round((last - since) / 1000)
+  }
+  throw new Error('no rule was evaluated within 20 minutes after viz-ruler was put back')
 }
 function edit(c) {
   for (const [file, find, replace] of c.edits) {

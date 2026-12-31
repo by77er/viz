@@ -81,7 +81,9 @@ is missing: give it in the input `acknowledge_migrations`.
 
 If the plan says `NO AUTOMATIC ROLLBACK`, it says why; the usual reasons are a migration, or that no release has passed here yet.
 
-**Tried:** in tests, against an account that is played (`test/good.test.mjs`). Not yet on Cloudflare.
+**Tried** on a stage: a deploy killed after three of seven Workers were promoted, one of them broken. `/healthz` and `release.mjs status` named the mix. The same command
+again found the broken checks before it uploaded, failed the same two after it, and put all seven Workers of the last good release back, which then passed (298 s in all).
+`rollback_to` and the trailers were tried in tests only (`test/good.test.mjs`).
 
 ## Data is no longer stored: the flush queue is stuck
 
@@ -135,11 +137,13 @@ alarm when it stops coming (`ruler/README.md`, "dead-man's switch").
 
 1. `/healthz`: does `ruler` answer, and is anything `missing`? `npx wrangler tail viz-ruler --status error` shows a failing alarm.
 2. If it began with a deploy, roll back.
-3. If it is one tenant only: the ruler looks for objects that have rules and no timer and starts them again by itself
-   (`ensureArmed` in `ruler/src/registry.ts`; read, not tried). If one tenant stays still for hours, that did not help, and there is no
-   other handle.
+3. **Then wait up to a quarter of an hour.** A ruler that did nothing set no timers either, and the release before does not start them. viz-ruler
+   looks every 15 minutes (at :00, :15, :30, :45) for objects that have rules and no timer and starts them again (`ensureArmed` in `ruler/src/registry.ts`).
+   Until then the smoke test says `no rule is evaluated`, also of the release that was put back.
+4. If one tenant stays still for hours, that did not help, and there is no other handle.
 
-**Tried** on a stage: a ruler that evaluates nothing, and that it shows as said here. The repair there was the release before.
+**Tried** on a stage: a ruler that evaluates nothing, and that it shows as said here. The repair there was the release before; the watchdog was
+evaluated again at the next quarter hour, 13 minutes after the last time.
 
 ## One rule is in error
 
@@ -251,8 +255,8 @@ the first command's log, in the line `smoke: https://…`. If it stops with `run
 To take a stage away: `node deploy/resources.mjs destroy --stage mine`. It deletes the data too, one object at a time, about seven
 minutes for each thousand; it says how far it is, and can be run again where it stopped.
 
-**Tried:** the way without a domain, on Cloudflare, before the first command stopped asking for acknowledgements; since then in tests
-only. The way with a domain was never tried from an empty account; its steps are read from the scripts.
+**Tried** on Cloudflare: the way without a domain, all three commands in this order (83 s, some seconds, 152 s). The way with a domain was never tried
+from an empty account; its steps are read from the scripts.
 
 ## What is missing here
 

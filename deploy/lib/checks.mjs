@@ -306,7 +306,8 @@ export async function checkRules({ ask, base, key, run, mayWrite, within = WITHI
       // What the last tick wrote down may be some minutes old after a deploy; the next tick, within a minute, brings it up to date.
       return w.lastEvaluationMs !== null && w.lastEvaluationMs >= start ? { at: w.lastEvaluationMs, now: m.json.nowMs } : `the watchdog was evaluated last ${w.lastEvaluationMs === null ? 'never' : age(m.json.nowMs, w.lastEvaluationMs)}`
     })
-    if (!r.ok) return failed('rules', `no rule is evaluated: ${seconds(r.ms)} after the first question ${r.last}`, r.ms)
+    // A ruler that did nothing set no timers: whole again, it goes on when its cron looks for objects without one, at :00, :15, :30 and :45.
+    if (!r.ok) return failed('rules', `no rule is evaluated: ${seconds(r.ms)} after the first question ${r.last}. Where a ruler was put back just now, rules go on at the next quarter hour (deploy/RUNNING.md)`, r.ms)
     return none ?? passed('rules', `the tenant's watchdog was evaluated ${age(r.got.now, r.got.at)}, after this check began`, r.ms, { lastEvaluationMs: r.got.at })
   }
   // Groups of smoke tests that were killed: they would be evaluated for good.
