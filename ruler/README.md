@@ -1520,13 +1520,13 @@ tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail
 comparing only at the end, `nosniff` on success only) are killed.
 
 ```
-npm test                # 632 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 05659f62, in two halves side by side
+npm test                # 633 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 05659f62, in two halves side by side
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
 npx tsc --noEmit        # clean (2026-12-31)
 cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
 node scripts/alertmanager.mjs <binary>   # what the released Alertmanager does with the failing receivers of test/fixtures/outages.json, in real time (about 6 minutes; needs no network): writes test/fixtures/outages.alertmanager-0.29.0.json, which test/alertmanager.test.ts compares with. The binary is the one in alertmanager-0.29.0.linux-amd64.tar.gz of the official release (Apache-2.0; sha256 of the binary 8eb573815ff19c822427b2c8f0028774cef6446501fc64fb18aa4a09ff22a6b4), fetched by hand and never committed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
-npm run mutants         # 402 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review), on a scratch copy; vitest runs with at most 2 workers
+npm run mutants         # 404 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
 VIZ_SCRATCH=<scratch> bash tools/anomaly-default/smd-window.sh        # SMD at window 1,500, post hoc, on a scratch copy of anomaly/ (about 5 minutes; needs anomaly/bench/fetch-smd.sh)
 npm run bench           # the measurements below
@@ -1549,7 +1549,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `property.test.ts` | 3 | fast-check against an independent reference model |
 | `bench.test.ts` | 4 | measurements, single-call and batch form |
 | `batch.test.ts` | 17 | part 1 and part 7 |
-| `http.test.ts` | 26 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
+| `http.test.ts` | 27 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
 | `monitors.test.ts` | 22 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
 | `ack.test.ts` | 12 | exactly-once with acknowledge and silence |
 | `delivery.test.ts` | 57 | part 19: receivers that are away and come back (told within a minute, one message with the state now, nothing about what came and went, the end of what was told before, given up on after a day); what counts as told, for the repeat, on the page and in the history; tries without an answer, whose end is told and taken back; an end told once although the alert is kept; what a dead or a refusing receiver costs, itself and others; destinations that move, are added, or are no longer routed to; rows of the release before; one message that a receiver chokes on, a short `max_backoff`, and receivers that never answer; five requests out at most; an answer that cannot be stored, while another request is out |
@@ -2083,10 +2083,15 @@ the new "dryRun on every write" test.
 | 400 | ends: one that comes in the millisecond of a decided tick is dropped while the message waits | destinations: "… in the millisecond of a tick that is decided, and the message then has to wait: told after the beginning" |
 | 401 | sizes: stored annotations are read as they are | sizes: "… annotations were stored longer than they may be: they are shortened when it is read, and the message says so" |
 | 402 | ends: a message of several goes only when all of its alerts fire again | destinations: "two ends wait in one message and one of the alerts fires again: the message goes, so nobody hears that this one is over" |
+| 403 | http: a backtest takes any JSON for a body | http: "a backtest with a body that is no object is refused, and says why" |
+| 404 | http: the backtest of a saved monitor takes any JSON for a body | the same |
+
+**A backtest's body: mutants 403 and 404** (`node scripts/mutants.mjs 403 404`, on a scratch copy, 2026-12-31): 2 of 2 killed; all
+404 match exactly once (`--check`).
 
 **The second look of D112's second review: mutants 399–402, and 291, 308, 366, 380–383, 388, 392–396 re-run** (`VIZ_SCRATCH=<scratch>
 node scripts/mutants.mjs <numbers>`, in two parts, each on its own scratch copy, 2026-12-31): **17 of 17 killed** on the first run. 382's
-pattern follows the new source; all 402 match exactly once (`--check`).
+pattern follows the new source; all matched exactly once (`--check`).
 
 **The second review of D112: mutants 380–398, and those near the changed lines re-run** (`VIZ_SCRATCH=<scratch>
 node scripts/mutants.mjs <numbers>`, in parts side by side, each on its own scratch copy, 2026-12-31): 380–398 and 15,

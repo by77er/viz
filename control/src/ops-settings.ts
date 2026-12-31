@@ -329,8 +329,7 @@ function validateNotifications(v: Record<string, unknown>, before: Notifications
   if (o.webhookUrl !== undefined && o.webhookUrl !== null) {
     // One that is stored from before this rule goes on as it is until the section is next saved.
     const problem = webhookUrlProblem(o.webhookUrl)
-    // The first sentence of the fix: what may follow is about the shortened addresses of the ruler's own config, which mean nothing here.
-    if (problem) throw invalid(`"webhookUrl" ${problem.message}.`, `${/^.*?\.(?= |$)/.exec(problem.fix)?.[0]} Or send null for none.`, { field: 'webhookUrl' })
+    if (problem) throw invalid(`"webhookUrl" ${problem.message}.`, `${problem.fix} Or send null for none.`, { field: 'webhookUrl' })
     webhookUrl = o.webhookUrl as string
   }
   const format = o.webhookFormat ?? 'alertmanager'

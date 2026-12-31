@@ -105,7 +105,7 @@ describe('notifications settings: a webhook format and a write-only secret', () 
     for (const [webhookUrl, message, fix] of [
       ['https://10.0.0.7/hook', 'must name a public host, not an IP address', 'Use a host name that can be reached from the public internet.'],
       ['https://alerts/hook', 'must name a public host: a name without a dot exists only inside a network', 'Use a host name that can be reached from the public internet.'],
-      ['https://me:pass@hooks.example.com/a', 'must not hold a user name or a password', 'Take them out.'],
+      ['https://me:pass@hooks.example.com/a', 'must not hold a user name or a password', 'Take them out; a receiver can check who is sending by the signature (set a secret), or by a token in the path or the query.'],
       ['https://hooks.example.com/\u2026#7f3a9c21', 'is the shortened form viz shows, not the address itself', 'Give the full address of the receiving endpoint.'],
       ['http://hooks.example.com/a', 'must be https: over http, anyone on the way can read and change what is sent', 'Give the https:// address of the receiving endpoint.'],
       [`https://hooks.example.com/${'x'.repeat(2000)}`, 'must be at most 2000 characters', 'Use a shorter address.'],

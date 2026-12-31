@@ -250,7 +250,7 @@ function onlyKnown(c: Ctx, o: Record<string, unknown>, fields: Fields, path: str
 /** An address under the one rule for them (contracts/webhook.ts). A stored one the rule refuses keeps its place, with the problem. */
 function address(c: Ctx, v: unknown, path: string): { url: string; problem: WebhookUrlProblem | null } {
   const problem = webhookUrlProblem(v)
-  if (problem) c.late(path, problem.message, problem.fix)
+  if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)
   return { url: typeof v === 'string' ? v : '', problem }
 }
 

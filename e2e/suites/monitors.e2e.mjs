@@ -734,7 +734,7 @@ describe('notifications', { concurrency: true }, () => {
 
   test('MON-55 a redirect is not followed: the monitor says so, and the receiver is told at the next repeat once it takes messages itself', { skip: needsSink }, async () => {
     const g = await ring('moved', ['a'], () => true)
-    const { value: monitor } = await eventually('the failed message on the monitor', async () => { const m = await g.monitor('Ring'); return m.lastFailure && m }, { within: 60 * SEC, every: 2 * SEC })
+    const { value: monitor } = await eventually('the failed message on the monitor', async () => { const { monitor: m } = await g.monitor('Ring'); return m.lastFailure && m }, { within: 60 * SEC, every: 2 * SEC })
     assert.deepEqual([monitor.lastFailure.receiver, monitor.lastNotifiedAt], [named('moved'), null])
     assert.match(monitor.lastFailure.reason, /^HTTP 302: .*save the address it points to$/)
     // It pointed elsewhere for its first 45 s.
