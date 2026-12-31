@@ -3,6 +3,7 @@
 // is not changed by any of this.
 //
 //   node scripts/recording-mutants.mjs [name filter]
+//   node scripts/recording-mutants.mjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // It edits the app it is part of in place, so run it from a copy outside any git work tree, with dashboard/, design-system/ (its
 // dist/ generated) and ruler/openapi.json beside it; its node_modules may be a link to a directory of that name. The unmutated
@@ -64,6 +65,7 @@ const MUTANTS = [
 
 const APP = resolve(import.meta.dirname, '..')
 const filter = process.argv[2]
+if (filter === '--check') (await import('../../deploy/ci/mutants-check.cjs')).default(APP, MUTANTS.map(([name, ...edit]) => ({ name, edits: [edit] })))
 try {
   execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: APP, stdio: 'pipe' })
   console.error('Refusing to mutate sources inside a git work tree. Copy app/ and what stands beside it first (see above).')

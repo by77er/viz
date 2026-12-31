@@ -22,7 +22,7 @@ const MUTANTS = [
   ['determinism: the generator ignores its seed', '  let h = mix(seed ^ 0x9e3779b9)', '  let h = mix(0x9e3779b9)', 'rng.ts'],
   ['determinism: a draw depends on the wall clock', '  return h / 4294967296\n', '  return ((h + (Date.now() & 1)) >>> 0) / 4294967296\n', 'rng.ts'],
   ['determinism: a minute depends on where the range began', 'for (let minute = Math.floor(from / DAY) * DAY; minute < to; minute += MINUTE) {\n    if (minute % DAY === 0) tallies', 'for (let minute = from; minute < to; minute += MINUTE) {\n    if (minute === from || minute % DAY === 0) tallies', 'metrics.ts'],
-  ['schedule: another seed, so another history than the recording\'s', 'export const SCHEDULE_SEED = 3379', 'export const SCHEDULE_SEED = 3380', 'schedule.ts'],
+  ['schedule: another seed, so another history than the recording\'s', 'export const SCHEDULE_SEED = 22768', 'export const SCHEDULE_SEED = 22769', 'schedule.ts'],
   ['schedule: incidents start on the hour', 'const start = slot * plan.slotHours * HOUR + Math.round(between(plan.startMinutes, draw(3))) * MINUTE', 'const start = slot * plan.slotHours * HOUR + 60 * MINUTE', 'schedule.ts'],
   ['schedule: an incident does not build up, it is there at once', 'return w.peak * Math.min(up, down) * wavers', 'return w.peak * wavers', 'schedule.ts'],
   ['counters: a scrape\'s statuses do not add up to its count', '    if (this.outcomes.length) this.outcomes[0]! += left\n', '    if (this.outcomes.length) this.outcomes[0]! += events\n', 'metrics.ts'],

@@ -4,7 +4,7 @@ A small web shop that does not exist: four services and a database whose metrics
 made by a program, with incidents, dashboards and monitors. Two things are made of it:
 
 - **the public demo** (`frozen/`): `https://demo.viz.bitcru.sh`, a read-only recording of the shop at
-  one instant, 2026-12-24 10:15 UTC, in the middle of an incident. One Worker serves the web app and
+  one instant, 2026-12-31 21:31 UTC, in the middle of an incident. One Worker serves the web app and
   answers its requests; nothing runs behind it. It ends by itself on 2027-03-31 at 00:00 UTC.
 - **the stage it is recorded from** (`src/`, `scripts/`): a deployment of viz that the shop sends its
   data to for some hours, and that is deleted afterwards.
@@ -17,7 +17,7 @@ Everything here is viz's own code. No third-party code, data or tests.
 ## Reading the public demo
 
 It opens on the dashboard **Shop overview**. A line under the bar says what it is: "A recording of the
-synthetic demo shop as of 24 Dec 10:15 UTC.", in the reader's time zone. That instant is "now" on every
+synthetic demo shop as of 31 Dec 21:31 UTC.", in the reader's time zone. That instant is "now" on every
 page: a range ends there, nothing refreshes, and ages count from it.
 
 - **Dashboards**: five. Shop overview is where to start; Service drilldown opens one service;
@@ -81,7 +81,7 @@ be made again and is always the same.
 - **More than 25 hours of metrics.** A link may ask for a longer range; it is drawn with what there is, and
   the page says where the recording begins.
 - **Monitor histories older than the stage.** A monitor's page shows what the ruler did while the stage
-  stood, about nine hours, while its chart can go back 25.
+  stood, a little over four hours, while its chart can go back 25.
 - **Making a new recording without a stage.** What control and the ruler answer is theirs, not the
   generator's.
 - **Re-sending a minute.** If the feeder misses one, the stage has a gap there. The recording's metrics do

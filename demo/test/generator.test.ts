@@ -7,7 +7,7 @@ import { DEFAULT_SEED, ROUTES } from '../src/shop.ts'
 import { visitsForMinute } from '../src/visits.ts'
 
 const SEED = DEFAULT_SEED
-const at = (h: number, m: number, day = 24) => Date.UTC(2026, 11, day, h, m)
+const at = (h: number, m: number, day = 31) => Date.UTC(2026, 11, day, h, m)
 const DAY = at(0, 0)
 const key = (s: Series) => JSON.stringify(Object.entries(s.labels).sort())
 const find = (series: Series[], name: string, labels: Record<string, string> = {}) =>
@@ -16,12 +16,12 @@ const find = (series: Series[], name: string, labels: Record<string, string> = {
 const increase = (series: Series[]) => series.reduce((n, s) => n + (s.samples.at(-1)![1] - s.samples[0]![1]), 0)
 const lastOf = (name: string, t: number) => find(metricsForMinute(SEED, t), name)[0]!.samples.at(-1)![1]
 
-/** The first bad incident of each kind in the morning that was recorded, and the minute in its middle. */
-const bad = (kind: IncidentKind) => windowsBetween(at(4, 0), at(12, 0)).find((w) => w.kind === kind && w.peak > 0.8 && w.end - w.start >= 10 * MINUTE)!
+/** The bad incident of each kind in the evening that was recorded, and the minute in its middle. */
+const bad = (kind: IncidentKind) => windowsBetween(at(20, 0), at(22, 0)).find((w) => w.kind === kind && w.peak > 0.8 && w.end - w.start >= 10 * MINUTE)!
 const middle = (w: IncidentWindow) => Math.floor((w.start + w.end) / 2 / MINUTE) * MINUTE
 const PAYMENTS = middle(bad('payments'))
 const DATABASE = middle(bad('database'))
-/** An hour of the same morning with nothing wrong in it nor in the hour before, and its first minute. */
+/** An hour of the same day with nothing wrong in it nor in the hour before, and its first minute. */
 const QUIET_HOUR = Array.from({ length: 60 }, (_, i) => at(6, 30) + i * MINUTE)
 const QUIET = QUIET_HOUR[0]!
 
@@ -117,18 +117,17 @@ describe('shape and cardinality', () => {
 describe('the incident schedule', () => {
   it('is the one the recording was made with: these incidents, at these minutes, in the day before it', () => {
     const words = (w: IncidentWindow) => `${w.kind} ${new Date(w.start).toISOString().slice(8, 16)} to ${new Date(w.end).toISOString().slice(11, 16)}, ${w.peak.toFixed(2)}`
-    expect(windowsBetween(at(9, 16, 23), at(10, 16, 24)).map(words)).toEqual([
-      'payments 23T10:17 to 10:34, 0.91',
-      'payments 23T12:15 to 12:37, 0.83',
-      'payments 23T15:58 to 16:05, 0.45',
-      'payments 23T19:58 to 20:05, 0.49',
-      'database 23T22:22 to 22:37, 0.95',
-      'payments 23T23:21 to 23:39, 0.91',
-      'payments 24T02:08 to 02:30, 0.83',
-      'database 24T04:42 to 04:53, 0.97',
-      'payments 24T08:19 to 08:25, 0.32',
-      'database 24T09:03 to 09:16, 0.84',
-      'payments 24T10:02 to 10:27, 0.99',
+    expect(windowsBetween(at(20, 32, 30), at(21, 32, 31)).map(words)).toEqual([
+      'payments 30T23:16 to 23:34, 0.88',
+      'payments 31T00:58 to 01:06, 0.33',
+      'database 31T01:57 to 02:14, 0.92',
+      'payments 31T08:00 to 08:23, 0.93',
+      'database 31T10:51 to 11:02, 0.88',
+      'payments 31T14:24 to 14:40, 0.91',
+      'payments 31T16:52 to 16:58, 0.54',
+      'payments 31T19:23 to 19:28, 0.47',
+      'database 31T20:19 to 20:33, 0.93',
+      'payments 31T21:18 to 21:37, 0.99',
     ])
   })
 

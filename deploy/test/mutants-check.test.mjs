@@ -24,7 +24,10 @@ const HARNESSES = [
   'app/e2e/mutants-layers.cjs',
   'app/e2e/mutants-monitors.cjs',
   'app/e2e/mutants-spacing.cjs',
+  'app/scripts/recording-mutants.mjs',
   'control/scripts/mutants.mjs',
+  'demo/frozen/scripts/mutants.mjs',
+  'demo/scripts/mutants.mjs',
   'deploy/gateway/scripts/mutants.mjs',
   'deploy/scripts/mutants-app.mjs',
   'deploy/scripts/mutants-bootstrap.mjs',
@@ -52,6 +55,7 @@ const HARNESSES = [
 
 /** Files with the name of a harness that are none, or that nobody runs again. */
 const NOT_HARNESSES = {
+  'demo/scripts/mutate.mjs': "what both of demo's harnesses run on",
   'deploy/ci/mutants-check.cjs': 'what --check calls',
   'deploy/test/mutants-check.test.mjs': 'this test',
   'design-system/tools/mutants-corpus.mjs': "the list of design-system/tools/mutants.mjs",

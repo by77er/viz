@@ -303,8 +303,8 @@ The gateway never writes the element.
 - **Who is in** (`src/shell/session.tsx`): every tab, as the recording's tenant, with the scopes to read
   and no others. `whoami` is not asked, and a key the tab held is forgotten. So no page offers signing in or
   out, acknowledging or silencing.
-- **What it says** (`src/shell/RecordingBanner.tsx`): "A recording of the synthetic demo shop as of 24 Dec
-  10:15 UTC." under the bar on every page, in the reader's zone. Help opens with "This demo" and leaves out
+- **What it says** (`src/shell/RecordingBanner.tsx`): "A recording of the synthetic demo shop as of 31 Dec
+  21:31 UTC." under the bar on every page, in the reader's zone. Help opens with "This demo" and leaves out
   keys and actions; Settings shows when it was recorded and until when it is shown, in place of the key.
 - **Time ranges**: "Show later" stops at the instant, "Show earlier" where the metrics begin, and no preset
   is longer than the recording. A link may still ask for more: the range is drawn with what there is, and

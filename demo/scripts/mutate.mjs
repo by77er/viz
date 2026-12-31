@@ -9,12 +9,14 @@
 //     ln -s "$PWD/demo/node_modules" "$C/demo/" && cd "$C/demo"
 //
 // then `node scripts/mutants.mjs [name filter]` for the generator and the feeder, and, once `node frozen/scripts/frozen.mjs
-// snapshot` has made the snapshot, `node frozen/scripts/mutants.mjs [name filter]` for the frozen Worker and its recorder.
+// snapshot` has made the snapshot, `node frozen/scripts/mutants.mjs [name filter]` for the frozen Worker and its recorder. With
+// `--check` in place of the filter each only says whether its mutants still apply to the source; that runs in a checkout too.
 //
 // The unmutated tests run first and have to pass: in a copy that lacks something, every mutant would seem caught. Only a test
 // that ran and failed kills a mutant; a suite that did not load or finish gave no result, and the mutant counts as alive.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -54,6 +56,7 @@ export function nodeTestFailures(cwd, file) {
  * `suiteOf(file)`, one of the caller's functions that return as the two above do. Returns the exit code: 0 when all are killed.
  */
 export function runMutants({ root, mutants, suiteOf, filter }) {
+  if (filter === '--check') createRequire(import.meta.url)('../../deploy/ci/mutants-check.cjs')(root, mutants.map(([name, from, to, file]) => ({ name, edits: [[file, from, to]] })))
   try {
     execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' })
     console.error('Refusing to mutate sources inside a git work tree. Copy them first (the head of this script says how).')
