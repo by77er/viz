@@ -112,6 +112,7 @@ test('a signal while it waits for the other run: nothing was done, no secret is 
   const w = world({ there: () => true, versions: () => [version('secret', -30)], onSleep: (s, x) => void (s >= 9 && x.signals.emit('SIGINT')) })
   await assert.rejects(bootstrap({ tenant: 't1', keyFile }, w.deps), (e) => e instanceof Stopped && e.signal === 'SIGINT' && /^stopped by SIGINT\. Nothing was done\.$/.test(e.message))
   assert.deepEqual([w.put, existsSync(keyFile)], [null, false])
+  assert.equal(w.asked, 3, 'it stops where the signal finds it, at the third look, and does not wait out the other run\'s ten minutes')
 })
 
 test('a second signal ends it at once, and takes the empty key files with it; a file with a key in it stays', async () => {
