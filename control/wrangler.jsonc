@@ -6,7 +6,7 @@
   "durable_objects": { "bindings": [{ "name": "TENANT", "class_name": "Tenant" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
   // The same namespace edge reads: `key:<keyId>`, `pool:<tenant>`, `limits:<tenant>`,
-  // `retention:<tenant>`, `revocation:<tenant>`. The id is a placeholder; never deploy with it.
+  // `retention:<tenant>`. The id is a placeholder; never deploy with it.
   "kv_namespaces": [{ "binding": "CONFIG", "id": "00000000000000000000000000000000" }],
   // The maintenance queue viz-ingest consumes (contracts/maintenance.ts): after publishing a changed
   // retention:<tenant>, the tenant's maintenance run is asked for, 120 s later (D89).

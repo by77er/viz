@@ -1,9 +1,9 @@
-import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { authenticate } from '../../edge/src/auth'
-import { auditOf, call, clearAuthCache, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
+import { alarmNow, auditOf, call, clearAuthCache, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 import { expiryOf, maxExpiryMs } from '../src/ops-keys'
-import { kvExpiration, kvLimitBroken } from '../src/tenant'
+import { kvExpiration, kvLimitBroken } from '../src/outbox'
 
 const edgeReq = (key: string) => new Request('https://viz.bitcru.sh/api/v1/write', { headers: { Authorization: `Bearer ${key}` } })
 /** Edge's own verifier, against the same KV, with its cache emptied first unless told otherwise. */
@@ -113,15 +113,11 @@ describe('keys', () => {
     const t0 = Date.now()
     expect(await edgeAccepts(k.key, 'write', t0)).toBe(t.tenant) // edge now holds a cached copy of its record
     expect((await get(k.key, '/whoami')).status).toBe(200)
-    expect(await kvGet(`revocation:${t.tenant}`)).toBeNull()
 
     const res = await post(t.admin, `/keys/${k.id}/disable`)
     expect(res.status, res.text).toBe(200)
     expect(res.body.key.disabled).toBe(true)
     expect(await kvGet(`key:${k.keyId}`)).toMatchObject({ disabled: true, tenant: t.tenant })
-    const revocation = await kvGet(`revocation:${t.tenant}`)
-    expect(revocation.generation).toBe(1)
-    expect(revocation.revokedBefore).toBeGreaterThanOrEqual(t0)
 
     // The control API asks the Tenant object, so it refuses immediately, cache or no cache.
     expect((await get(k.key, '/whoami')).status).toBe(401)
@@ -135,7 +131,6 @@ describe('keys', () => {
     expect((await kvGet(`key:${k.keyId}`)).disabled).toBe(false)
     expect(await edgeAccepts(k.key)).toBe(t.tenant)
     expect((await get(k.key, '/whoami')).status).toBe(200)
-    expect((await kvGet(`revocation:${t.tenant}`)).generation).toBe(1) // enabling revokes nothing
   })
 
   it('rotate switches the secret: at once by default, or with an overlap during which both work', async () => {
@@ -153,7 +148,6 @@ describe('keys', () => {
     expect(await edgeAccepts(k2)).toBe(t.tenant)
     expect((await get(k.key, '/whoami')).status).toBe(401)
     expect((await get(k2, '/whoami')).body.subject).toBe(`key:${k.id}`)
-    expect((await kvGet(`revocation:${t.tenant}`)).generation).toBe(1)
 
     // with an overlap: old and new both authenticate; the old KV record carries an expiration
     const before = Date.now()
@@ -171,7 +165,6 @@ describe('keys', () => {
     const newId = /^viz_([^_]+)_/.exec(k3)![1]!
     expect((await env.CONFIG.list({ prefix: `key:${newId}` })).keys[0]!.expiration).toBeUndefined()
     expect(Date.parse(r2.body.key.previousSecretValidUntil)).toBeGreaterThan(before + 3_599_000)
-    expect((await kvGet(`revocation:${t.tenant}`)).generation).toBe(1) // nothing was revoked by an overlapping rotation
 
     // when the overlap is over, the Tenant object no longer knows the old secret
     await runInDurableObject(stubOf(t.tenant), (_i, state) => void state.storage.sql.exec('UPDATE key_secrets SET valid_until = ? WHERE tenant = ? AND key_id = ?', Date.now() - 1, t.tenant, oldId))
@@ -258,7 +251,6 @@ describe('keys', () => {
     expect(await edgeAccepts(k.key)).toBe(401)
     expect((await get(t.admin, `/keys/${k.id}`)).status).toBe(404)
     expect((await get(t.admin, '/keys')).body.items.map((x: any) => x.id)).toEqual([t.adminId])
-    expect((await kvGet(`revocation:${t.tenant}`)).generation).toBe(1)
     // the query-string form of the confirmation works too
     const k2 = await makeKey(t.admin, ['write'], { name: 'tmp' })
     expect((await call(t.admin, 'DELETE', `/keys/${k2.id}?confirmName=tmp`)).status).toBe(200)
@@ -331,7 +323,7 @@ describe('keys', () => {
     }
     expect((await post(t.admin, `/keys/${t.adminId}/rotate`)).body.code).toBe('last-admin-key') // the default overlap is 0
     expect((await get(t.admin, '/whoami')).status).toBe(200)
-    expect((await kvGet(`revocation:${t.tenant}`))?.generation ?? 0).toBe(0)
+    expect((await auditOf(t.admin)).map((a) => a.action)).toEqual(['tenant.provision'])
 
     // An admin key that expires within the hour is not "another admin": disable, delete and a short rotation stay refused.
     const brief = await makeKey(t.admin, ['admin'], { name: 'brief admin', expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() })
@@ -462,13 +454,13 @@ describe('keys', () => {
     expect(await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT COUNT(*) AS n FROM outbox').one().n)).toBe(0)
   })
 
-  it('W2: a write KV refuses outright is set aside and recorded, and the writes behind it, revocations among them, still publish (D88, review d83-keys-r3 N3-1)', async () => {
+  it('W2: a write KV can never take is set aside and recorded, and holds up no other (D88, review d83-keys-r3 N3-1)', async () => {
     const t = await newTenant()
     const far = await makeKey(t.admin, ['read'], { name: 'far' })
     const leaked = await makeKey(t.admin, ['write'], { name: 'leaked' })
     expect(await edgeAccepts(far.key, 'read')).toBe(t.tenant)
     expect(await edgeAccepts(leaked.key)).toBe(t.tenant)
-    // The poison, as a pre-cap key with a 2099 expiry left it: its disabled record, at the head of the outbox.
+    // The poison, as a pre-cap key with a 2099 expiry left it: its disabled record, waiting since before the next change.
     const farRecord = JSON.stringify({ tenant: t.tenant, secretSha256: await sha256(far.secret), scopes: ['read'], disabled: true })
     await runInDurableObject(stubOf(t.tenant), (_i, state) => {
       const sql = state.storage.sql
@@ -477,10 +469,11 @@ describe('keys', () => {
     })
     const del = await call(t.admin, 'DELETE', `/keys/${leaked.id}`, { confirmName: 'leaked' })
     expect(del.status, del.text).toBe(200)
-    expect(del.body.kv).toBe('published') // its own writes went through; the refused ones were not its own
+    expect(del.body.kv).toBe('published')
     expect(await kvGet(`key:${leaked.keyId}`)).toBeNull()
     expect(await edgeAccepts(leaked.key)).toBe(401)
-    // Fail closed: the far key's record is removed, not left as it was (enabled).
+    // The alarm sees to what waited before. Fail closed: the far key's record is removed, not left as it was (enabled).
+    expect(await alarmNow(t.tenant)).toBe(true)
     expect(await kvGet(`key:${far.keyId}`)).toBeNull()
     expect(await edgeAccepts(far.key, 'read')).toBe(401)
     expect(await kvGet(`retention:${t.tenant}`)).toBeNull()
@@ -525,7 +518,7 @@ describe('keys', () => {
       expect(r.body.kv, err.message).toBe('pending')
       expect(await outbox(), err.message).toBeGreaterThan(0)
       await swap(null)
-      await runDurableObjectAlarm(stubOf(t.tenant))
+      await alarmNow(t.tenant)
       expect(await outbox(), err.message).toBe(0)
       expect(await edgeAccepts(r.body.secret), err.message).toBe(t.tenant)
       expect(await refusals()).toBe(0)
@@ -548,7 +541,7 @@ describe('keys', () => {
     expect(a[0].after.outcome).toBe('record removed instead')
   })
 
-  it('a KV that keeps failing ends the drain at once: the call answers within the test timeout, and the delete lands later (review d83-keys-r4, the hanging mutant)', { timeout: 5000 }, async () => {
+  it('a KV that keeps failing does not keep the call: it answers within the test timeout, and the delete lands later (review d83-keys-r4, the hanging mutant)', { timeout: 5000 }, async () => {
     const t = await newTenant()
     const k = await makeKey(t.admin, ['write'], { name: 'to delete' })
     await runInDurableObject(stubOf(t.tenant), (instance) => {
@@ -562,16 +555,15 @@ describe('keys', () => {
     await runInDurableObject(stubOf(t.tenant), (instance) => {
       ;(instance as unknown as { kv: KVNamespace }).kv = env.CONFIG
     })
-    await runDurableObjectAlarm(stubOf(t.tenant))
+    await alarmNow(t.tenant)
     expect(await kvGet(`key:${k.keyId}`)).toBeNull()
     expect(await edgeAccepts(k.key)).toBe(401)
     expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(0)
   })
 
-  it('a revocation generation KV cannot take is set aside and audited, so the key deletion behind it lands; the next bump publishes a newer one; each row at most once a drain (D88, review d83-keys-r5 N5-1)', async () => {
+  it('records KV can never take are set aside and audited, whatever their name, and the key deletion queued after them lands (D88, review d83-keys-r5 N5-1)', async () => {
     const t = await newTenant()
-    const k = await makeKey(t.admin, ['write'], { name: 'behind the revocation' })
-    const other = await makeKey(t.admin, ['read'], { name: 'disabled later' })
+    const k = await makeKey(t.admin, ['write'], { name: 'queued after them' })
     expect(await edgeAccepts(k.key)).toBe(t.tenant)
     await runInDurableObject(stubOf(t.tenant), (_i, state) => {
       const sql = state.storage.sql
@@ -580,7 +572,7 @@ describe('keys', () => {
       sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `key:${k.keyId}`, null, null, Date.now())
       return state.storage.setAlarm(Date.now())
     })
-    expect(await runDurableObjectAlarm(stubOf(t.tenant))).toBe(true)
+    expect(await alarmNow(t.tenant)).toBe(true)
     const rows = await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT kv_key FROM outbox').toArray().length)
     expect(rows).toBe(0) // nothing left: the broken rows went, the deletion behind them landed
     expect(await kvGet(`key:${k.keyId}`)).toBeNull()
@@ -590,14 +582,6 @@ describe('keys', () => {
       ['key:xxxxxxx', 'set aside', "key of N bytes, over KV's N"],
       [`revocation:`, 'set aside', "expiration N, past KV's N"],
     ])
-    // The next bump publishes a newer generation, which KV takes.
-    const before = await kvGet(`revocation:${t.tenant}`)
-    const off = await post(t.admin, `/keys/${other.id}/disable`, {})
-    expect(off.status, off.text).toBe(200)
-    expect(off.body.kv).toBe('published')
-    const after = await kvGet(`revocation:${t.tenant}`)
-    expect(after?.generation).toBeGreaterThan(before?.generation ?? -1)
-    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(2)
   })
 
   it('kvLimitBroken at its boundaries: 512 and 513 bytes of key, 25 MiB and one byte over, an expiration of 2^31 - 1 and 2^31, a delete (review d83-keys-r5, N5-4)', () => {
@@ -663,7 +647,7 @@ describe('keys', () => {
   it('dry runs of create, rotate, disable and delete report the outcome and change nothing', async () => {
     const t = await newTenant()
     const k = await makeKey(t.admin, ['write'], { name: 'steady' })
-    const snapshot = async () => ({ keys: (await get(t.admin, '/keys')).body, audit: (await auditOf(t.admin)).length, kv: (await env.CONFIG.list({ prefix: 'key:' })).keys.length, rev: await kvGet(`revocation:${t.tenant}`), record: await kvGet(`key:${k.keyId}`) })
+    const snapshot = async () => ({ keys: (await get(t.admin, '/keys')).body, audit: (await auditOf(t.admin)).length, kv: (await env.CONFIG.list({ prefix: 'key:' })).keys.length, record: await kvGet(`key:${k.keyId}`) })
     const before = await snapshot()
 
     const c = await post(t.admin, '/keys', { name: 'would be', scopes: ['read'], dryRun: true })

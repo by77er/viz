@@ -16,6 +16,7 @@ import { type IntrospectionResult, type RevokeResult, type TenantOAuthRpc, type 
 import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
 import { type OpInput, type OpName, type OpResult, routeOf } from './routes'
+import { type KvState, Outbox } from './outbox'
 import { TENANT_SCHEMA } from './schema'
 import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_APPLY_DELAY_S } from '../../contracts/maintenance'
 import { randomId } from './util'
@@ -49,49 +50,10 @@ export type Op = (t: Tenant, c: Ctx) => OpResult
 export type Row = Record<string, SqlStorageValue>
 
 const SYSTEM: Actor = { subject: 'system', kind: 'system', name: null }
-/** How soon the alarm retries a KV publication that failed. */
-const OUTBOX_RETRY_MS = 30_000
+/** How soon the alarm asks again for maintenance that is owed. */
+const MAINT_RETRY_MS = 30_000
 /** `tenant_meta` key: a maintenance request is owed for the retention record of this revision (D89; 0: none named). */
 const MAINT_OWED = 'maint.owed'
-
-/**
- * KV's limits on a write. Documented by Cloudflare: a key of at most 512 bytes, a value of at most 25 MiB. The
- * expiration that fits 32 bits (at most 2^31 - 1 s) is measured in local workerd, not documented by Cloudflare,
- * which gives no maximum expiration (review d83-keys-r5, N5-3).
- */
-export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, expirationS: 2_147_483_647 } as const
-
-/**
- * Why KV can never take this write, checked before it is sent; null when it can (D88, after review
- * d83-keys-r4, N4-1). Only a write that breaks a known limit is set aside: what KV throws is never
- * read as permanent, since a transient failure may arrive as any error class, so every throw is retried.
- * An expiration too near for KV is not a refusal: the record is written with the nearest one KV takes (`kvExpiration`).
- */
-export function kvLimitBroken(row: { kv_key: string; value: string | null; expiration: number | null }): string | null {
-  const bytes = (x: string) => new TextEncoder().encode(x).length
-  if (bytes(row.kv_key) > KV_LIMITS.keyBytes) return `key of ${bytes(row.kv_key)} bytes, over KV's ${KV_LIMITS.keyBytes}`
-  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`
-  if (row.value !== null && row.expiration !== null && row.expiration > KV_LIMITS.expirationS) return `expiration ${row.expiration}, past KV's ${KV_LIMITS.expirationS}`
-  return null
-}
-
-/** The nearest expiration a record is given. KV refuses one less than 60 s away; the rest is time for the write to get there. */
-const KV_NEAREST_EXPIRATION_S = 90
-
-/**
- * The expiration to write a record with, or null when the record is over and is to be removed.
- *
- * Its expiration only clears a record away: when a secret ends is in the record (`expiresAt`), and
- * readers go by that. So a record that ends sooner than KV can expire it stays a little longer, and
- * the shortest overlap a rotation may ask for is an overlap. A record without the field (queued by a
- * release before D114) has nothing else to end it, so it goes early rather than late.
- */
-export function kvExpiration(row: { value: string; expiration: number }, now: number): number | null {
-  const left = row.expiration - now / 1000
-  if (left <= 0) return null
-  if ((JSON.parse(row.value) as { expiresAt?: number }).expiresAt === undefined) return left < 61 ? null : row.expiration
-  return Math.max(row.expiration, Math.ceil(now / 1000) + KV_NEAREST_EXPIRATION_S)
-}
 
 /** Thrown inside the transaction to undo it and still return what would have happened. */
 class Rollback extends Error {
@@ -131,12 +93,13 @@ const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unk
  *
  * Rules this object keeps (AGENTS.md, "Durable Objects"):
  * - SQLite is the only state. The fields below are configuration, the bound tenant read
- *   back from SQLite, and a lock; nothing is cached that another request could change.
+ *   back from SQLite, counters, and the writes under way; nothing is cached that another
+ *   request could change.
  * - Every statement on tenant data names the tenant in its WHERE clause.
  * - A mutation, its audit row and its KV outbox rows commit in one transaction. KV is
- *   written only afterwards, from the outbox, in order.
+ *   written only afterwards, from the outbox (src/outbox.ts).
  * - One alarm, at the earliest of: a proposal expiring, a deleted dashboard due for
- *   purging, an unpublished outbox row. Absent when there is none.
+ *   purging, an outbox row due for another try. Absent when there is none.
  */
 export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc, TenantOAuthRpc {
   /** Replaceable in tests to make KV fail. Never state. */
@@ -154,7 +117,12 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
    * set; review of D44, M-2). A counter of this instance's own statements, not state.
    */
   rowsWritten = 0
-  private draining: Promise<boolean> = Promise.resolve(true)
+  /** Audit entries written since this object started; a mutation compares it before and after. */
+  private audited = 0
+  /** The way to KV. After `retention:<tenant>` has landed there, the tenant's maintenance run is owed. */
+  private readonly outbox = new Outbox(this, (name, value) => {
+    if (name === `retention:${this.tenant}`) this.oweMaintenance(value)
+  })
 
   /** What opening storage found (contracts/schema.ts). Anything but `ok` and the object serves nothing and writes nothing. */
   schema: SchemaState = { status: 'schema_too_new', component: TENANT_SCHEMA.component, found: 0, compat: 0, known: 0, retryAfterMs: 0 }
@@ -181,6 +149,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       if (this.schema.status !== 'ok') return
       const bound = ctx.storage.sql.exec("SELECT tenant FROM tenant_meta WHERE k = 'bound'").toArray()[0]
       if (bound) this.tenant = bound.tenant as string
+      this.outbox.opened()
     })
   }
 
@@ -196,9 +165,14 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
 
   // ---- SQL helpers ----
 
-  /** One synchronous transaction, for operations that run in phases around asynchronous crypto (ops-oauth.ts). */
+  /** One synchronous transaction. One that may have queued a KV write or moved a deadline is followed by `settle`. */
   transaction<T>(fn: () => T): T {
-    return this.ctx.storage.transactionSync(fn)
+    try {
+      return this.ctx.storage.transactionSync(fn)
+    } catch (e) {
+      this.outbox.taken() // rolled back with the rest
+      throw e
+    }
   }
 
   all<T = Row>(query: string, ...bindings: SqlStorageValue[]): T[] {
@@ -246,16 +220,13 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       before === null || before === undefined ? null : JSON.stringify(before),
       after === null || after === undefined ? null : JSON.stringify(after),
     )
+    this.audited++
     return id
   }
 
   /** Queue a KV write (`value === null`: delete). `expiration` is Unix seconds. */
   publish(kvKey: string, value: unknown, now: number, expiration: number | null = null): void {
-    this.run('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', this.tenant, kvKey, value === null ? null : JSON.stringify(value), expiration, now)
-  }
-
-  private count(table: 'audit' | 'outbox'): number {
-    return this.one<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE tenant = ?`, this.tenant)!.n
+    this.outbox.queue(kvKey, value, now, expiration)
   }
 
   /**
@@ -263,25 +234,21 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
    * together or not at all. A dry run executes the same code and then rolls back, so what
    * it reports is exactly what the real call would do.
    */
-  private mutate(c: Ctx, op: Op): { result: OpResult; committed: boolean; queued: number[] } {
-    let queued: number[] = []
+  private mutate(c: Ctx, op: Op): { result: OpResult; committed: boolean } {
     try {
-      const result = this.ctx.storage.transactionSync(() => {
-        const audits = this.count('audit')
-        // AUTOINCREMENT: every row this op queues has a seq above any row there now.
-        const before = this.one<{ m: number | null }>('SELECT MAX(seq) AS m FROM outbox WHERE tenant = ?', this.tenant)!.m ?? 0
+      const result = this.transaction(() => {
+        const audits = this.audited
         const r = op(this, c)
-        const written = this.count('audit') - audits
+        const written = this.audited - audits
         if (written !== 1) throw new Error(`${written} audit rows for one mutation`)
-        queued = this.all<{ seq: number }>('SELECT seq FROM outbox WHERE tenant = ? AND seq > ? ORDER BY seq', this.tenant, before).map((q) => q.seq)
         if (c.dryRun) throw new Rollback(r)
         return r
       })
-      return { result, committed: true, queued }
+      return { result, committed: true }
     } catch (e) {
       if (e instanceof Rollback) {
         const body = e.result.body
-        return { result: { ...e.result, body: typeof body === 'object' && body !== null ? { ...body, dryRun: c.dryRun } : body }, committed: false, queued: [] }
+        return { result: { ...e.result, body: typeof body === 'object' && body !== null ? { ...body, dryRun: c.dryRun } : body }, committed: false }
       }
       throw e
     }
@@ -295,101 +262,39 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     const deadlines: number[] = []
     const p = this.one<{ m: number | null }>("SELECT MIN(expires_at) AS m FROM proposals WHERE tenant = ? AND status = 'open'", t)!.m
     if (p !== null) deadlines.push(p)
-    const d = this.one<{ m: number | null }>('SELECT MIN(purge_at) AS m FROM dashboards WHERE tenant = ? AND deleted_at IS NOT NULL', t)!.m
+    const d = this.one<{ m: number | null }>('SELECT MIN(purge_at) AS m FROM dashboards WHERE tenant = ? AND purge_at IS NOT NULL', t)!.m
     if (d !== null) deadlines.push(d)
-    const o = this.one<{ m: number | null }>('SELECT MIN(created_at) AS m FROM outbox WHERE tenant = ?', t)!.m
-    if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines.push(Date.now() + OUTBOX_RETRY_MS)
+    const o = this.outbox.due()
+    if (o !== null) deadlines.push(o)
+    if (this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines.push(Date.now() + MAINT_RETRY_MS)
     deadlines.push(...oauthDeadlines(this, Date.now()))
-    return deadlines.length ? this.ctx.storage.setAlarm(Math.min(...deadlines)) : this.ctx.storage.deleteAlarm()
-  }
-
-  /** Publish the outbox to KV in order. One drain at a time, so an older value never lands after a newer one. */
-  private drain(): Promise<boolean> {
-    const once = async () => {
-      const ok = await this.drainOnce()
-      await this.sendOwed() // whatever the drain did: a request owed earlier is not held back by KV either
-      return ok
-    }
-    const next = this.draining.then(once, once)
-    this.draining = next
-    return next
-  }
-
-  private async drainOnce(): Promise<boolean> {
-    const asideThisDrain = new Set<number>()
-    for (;;) {
-      const row = this.one<{ seq: number; kv_key: string; value: string | null; expiration: number | null }>(
-        'SELECT seq, kv_key, value, expiration FROM outbox WHERE tenant = ? ORDER BY seq LIMIT 1',
-        this.tenant,
-      )
-      if (!row) return true
-      // A write KV can never take must not hold up the ones behind it, key deletions among them, for good
-      // (review d83-keys-r3, N3-1). It is found by KV's limits, before the write (r4, N4-1), and each row is
-      // set aside at most once in a drain, so no row can loop it (r4, the hanging mutant).
-      const broken = kvLimitBroken(row)
-      if (broken !== null) {
-        if (asideThisDrain.has(row.seq) || !this.setAside(row, broken)) return false // the row stays; the alarm retries
-        asideThisDrain.add(row.seq)
-        continue
-      }
-      try {
-        const expiration = row.value === null || row.expiration === null ? undefined : kvExpiration({ value: row.value, expiration: row.expiration }, Date.now())
-        if (row.value === null || expiration === null) await this.kv.delete(row.kv_key)
-        else await this.kv.put(row.kv_key, row.value, expiration === undefined ? undefined : { expiration })
-      } catch {
-        return false // whatever KV threw, the row stays at the head and the alarm retries it
-      }
-      // D89: a published retention record is owed a maintenance request, recorded in the same
-      // transaction that removes the row; `sendOwed` sends it on its own (review of D89, M-1).
-      this.ctx.storage.transactionSync(() => {
-        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)
-        this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
-      })
-    }
+    // What is overdue is due now. (A row queued by a release before D114 is due at 0, which `setAlarm` refuses.)
+    return deadlines.length ? this.ctx.storage.setAlarm(Math.max(Date.now(), Math.min(...deadlines))) : this.ctx.storage.deleteAlarm()
   }
 
   /**
-   * Take a write that breaks KV's limits off the head of the outbox, and say so in the audit log
-   * (`kv.refused`, target `outbox` <seq>, with the limit broken) (D88). A key's record is not
-   * dropped: the row becomes a delete of that record, which the drain then makes like any other, so
-   * the key stops working on the data path instead of keeping whatever record KV held before (fail
-   * closed); a key name KV cannot hold has no record to delete, and the row goes. Any other write,
-   * the revocation generation (`revocation:`) included, is removed: a revocation row KV cannot take
-   * would otherwise block every later write, key deletions included (review d83-keys-r5, N5-1), and
-   * the next revocation bump publishes a newer generation. Returns true; the drain bounds itself.
+   * After a commit, in its turn, so that the alarm is durable with it: arm the alarm, write to KV
+   * what the change queued, and say what became of that (null: it queued nothing). Only after a
+   * request that wrote something: each `setAlarm` is billed as a row written, and a request that
+   * changed nothing (a made-up or spent credential) must write nothing at all.
    */
-  private setAside(row: { seq: number; kv_key: string; value: string | null; expiration: number | null }, broken: string): boolean {
-    const now = Date.now()
-    const keyFits = new TextEncoder().encode(row.kv_key).length <= KV_LIMITS.keyBytes
-    const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits
-    this.ctx.storage.transactionSync(() => {
-      this.audit(SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {
-        kvKey: row.kv_key.slice(0, 600),
-        expiration: row.expiration,
-        error: broken,
-        outcome: toDelete ? 'record removed instead' : 'set aside',
-      })
-      if (toDelete) this.run('UPDATE outbox SET value = NULL, expiration = NULL WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
-      else this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
-    })
-    return true
-  }
-
-  /** How many of these outbox rows KV refused outright (from the audit log, so it survives eviction). */
-  private refusedOf(seqs: number[]): number {
-    if (seqs.length === 0) return 0
-    return this.one<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM audit WHERE tenant = ? AND action = 'kv.refused' AND target_type = 'outbox' AND target_id IN (${seqs.map(() => '?').join(', ')})`,
-      this.tenant, ...seqs.map(String),
-    )!.n
+  private async settle(): Promise<KvState | null> {
+    const names = this.outbox.taken()
+    const scheduled = this.schedule()
+    const kv = names.length ? await this.outbox.send(names) : null
+    await scheduled
+    if (kv === null) return null
+    await this.sendOwed()
+    await this.schedule()
+    return kv
   }
 
   /**
    * D89: after a changed `retention:<tenant>` is in KV, the tenant's maintenance run is asked for, so
    * the change is applied within minutes and not at the due date computed with the old policy.
-   * The request is owed in `tenant_meta` (`MAINT_OWED`: the highest record revision published) and
-   * sent apart from the outbox: a queue that is down holds back only itself, never a key's
-   * disable or revocation behind it in the drain (review of D89, M-1). The one alarm retries it.
+   * The request is owed in `tenant_meta` (`MAINT_OWED`: the highest record revision published),
+   * from the transaction that removes the record's outbox row, and sent apart from the outbox: a
+   * queue that is down holds back only itself (review of D89, M-1). The one alarm retries it.
    */
   private oweMaintenance(value: string | null): void {
     let revision = 0
@@ -430,13 +335,14 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     }
     if (this.tenant === '') return
     const now = Date.now()
-    this.ctx.storage.transactionSync(() => {
+    this.transaction(() => {
       expireProposals(this, SYSTEM, now)
       purgeDashboards(this, SYSTEM, now)
       purgeStaleSecrets(this, now)
       sweepOAuth(this, now)
     })
-    await this.drain()
+    await this.outbox.sendDue(this.outbox.taken())
+    await this.sendOwed()
     await this.schedule()
   }
 
@@ -459,7 +365,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     if (this.tenant !== '' && this.tenant !== tenant) throw new Error('this object belongs to another tenant')
     const now = Date.now()
     const actor: Actor = { subject: 'system:provision', kind: 'system', name: null }
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = this.transaction(() => {
       this.run("INSERT OR IGNORE INTO tenant_meta (tenant, k, v) VALUES (?, 'bound', ?)", tenant, String(now))
       this.tenant = tenant
       if (this.one('SELECT id FROM keys WHERE tenant = ? LIMIT 1', tenant)) throw new Error('tenant already provisioned; create further keys through the API')
@@ -467,10 +373,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       this.audit(actor, now, 'tenant.provision', 'tenant', tenant, null, { firstKey: k.view })
       return k
     })
-    const scheduled = this.schedule()
-    await this.drain()
-    await scheduled
-    await this.schedule()
+    await this.settle()
     return { key: out.secret, id: out.view.id as string }
   }
 
@@ -501,7 +404,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     let accepted = 0
     let unknown = 0
     const now = Date.now()
-    this.ctx.storage.transactionSync(() => {
+    this.transaction(() => {
       for (const u of batch) {
         const ok = typeof u.keyId === 'string' && Number.isSafeInteger(u.at) && u.at > 0 && Number.isSafeInteger(u.samples) && u.samples >= 0
         const key = ok ? this.one<{ key: string }>('SELECT key FROM key_secrets WHERE tenant = ? AND key_id = ?', this.tenant, u.keyId) : undefined
@@ -538,28 +441,12 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }
     if (!Object.hasOwn(SERVICE_KEYS, service)) return { v: 1, status: 'invalid', message: `unknown service ${JSON.stringify(String(service).slice(0, 40))}` }
     if (typeof instance !== 'string' || !SERVICE_INSTANCE.test(instance)) return { v: 1, status: 'invalid', message: 'instance must be 1 to 4 digits' }
-    const out = this.ctx.storage.transactionSync(() => issueServiceKey(this, Date.now(), service as keyof typeof SERVICE_KEYS, instance))
-    if (out.status !== 'ok') return out
-    const scheduled = this.schedule()
-    await this.drain()
-    await scheduled
-    await this.schedule()
+    const out = this.transaction(() => issueServiceKey(this, Date.now(), service as keyof typeof SERVICE_KEYS, instance))
+    if (out.status === 'ok') await this.settle()
     return out
   }
 
   // ---- OAuth (contracts/oauth.ts): the token endpoint, revocation, and introspection for the resource ----
-
-  /**
-   * After a commit that may have queued KV writes (a grant's key removed): arm the alarm, publish,
-   * re-arm. Only after a request that wrote something: each `setAlarm` is billed as a row written,
-   * and a request that changed nothing (a made-up or spent credential) must write nothing at all.
-   */
-  private async settle(): Promise<void> {
-    const scheduled = this.schedule()
-    await this.drain()
-    await scheduled
-    await this.schedule()
-  }
 
   /** The token endpoint for this tenant's codes and refresh tokens. The credential must name this tenant. */
   async oauthToken(tenant: string, req: TokenRequest): Promise<TokenResult> {
@@ -633,16 +520,9 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       if (prepare) c.prepared = await prepare(this, input)
       if (!route.mutation) return OPS[op](this, c)
 
-      const { result, committed, queued } = this.mutate(c, OPS[op])
-      if (!committed) return result
-      const scheduled = this.schedule() // same turn as the commit: the alarm is durable with it
-      let published = true
-      if (queued.length) published = await this.drain()
-      await scheduled
-      if (queued.length) await this.schedule()
-      if (!queued.length || typeof result.body !== 'object' || result.body === null) return result
-      const kv = this.refusedOf(queued) > 0 ? 'refused' : published ? 'published' : 'pending'
-      return { ...result, body: { ...result.body, kv } }
+      const { result, committed } = this.mutate(c, OPS[op])
+      const kv = committed ? await this.settle() : null
+      return kv === null || typeof result.body !== 'object' || result.body === null ? result : { ...result, body: { ...result.body, kv } }
     } catch (e) {
       if (e instanceof Problem) return { status: e.status, body: e.body(), headers: { ...e.headers, 'Content-Type': 'application/problem+json' } }
       throw e

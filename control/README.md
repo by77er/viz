@@ -12,7 +12,8 @@ data path never calls it.
 | `src/identity.ts` | `Identity` and `identify()`, the one function that makes one. Today: API keys, verified by edge's own `authenticate` |
 | `src/routes.ts` | The route table: method, path, operation, scopes. The Worker dispatches from it and the object authorises from it |
 | `src/schema.ts` | The `Tenant` storage schema as versioned migrations (`TENANT_SCHEMA`), and `FORMATS`: the version of everything this component writes for other releases |
-| `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the outbox drain, the alarm, `provision`, `resolveKey`, `recordUsage` |
+| `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the alarm, `provision`, `resolveKey`, `recordUsage` |
+| `src/outbox.ts` | From storage to KV: the queue of records to write, one waiting record a name; what a request waits for, what the alarm takes, and when a refused name is tried again |
 | `src/ops-keys.ts` | Keys: create, list, disable/enable, rotate, delete; the KV records |
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
@@ -106,8 +107,8 @@ had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc -
 **A write that breaks KV's limits does not hold up the rest; anything KV throws is retried** (D88,
 from `design/reviews/d83-keys-r3.md` N3-1, rewritten after `design/reviews/d83-keys-r4.md`). KV
 takes a record's `expiration` as 32-bit seconds, so a key expiring after 2038-01-19T03:14:07Z made
-its record's `put` throw, and the in-order outbox stopped there for good: later deletes and disables
-answered `kv: "pending"` and never reached edge.
+its record's `put` throw, and the outbox, which wrote in order until D114, stopped there for good:
+later deletes and disables answered `kv: "pending"` and never reached edge.
 
 - **The cap.** `expiresAt` is refused (422) past `maxExpiryMs(now)`: the earlier of now + 3650 days
   and 2^31 − 1 s less 7 days (the longest overlap), so the cap never passes 2038 (N4-2: 3650 days
@@ -123,30 +124,28 @@ answered `kv: "pending"` and never reached edge.
   raises one for a lost connection too): the row stays, the call answers `kv: "pending"`, the alarm
   retries it. Round 4 set aside on a TypeError, and a transient failure on the only admin key's new
   secret then locked the tenant out when the overlap ended.
-- **A revocation generation KV cannot take is set aside too** (review d83-keys-r5, N5-1), audited
-  like any other; the next revocation bump publishes a newer one. Round 4 kept such a row at the
-  head (N4-3), where it would have blocked every later write, key deletions included.
-- **The drain is bounded.** A row is set aside at most once in a drain; met again, the drain ends
-  and the alarm retries. No edit to `setAside` can loop it.
+- **Whatever its name** (review d83-keys-r5, N5-1): a setting KV can never take goes the same way,
+  audited like any other, and the next change of it publishes a newer one.
+- **It ends.** A row is set aside at most once while its name is being written; met again, the name
+  is left to the alarm. No edit to `setAside` can loop it.
 
 No other field reaches KV's limits: every KV key is `key:` plus 16 characters or a section plus a
 tenant id of at most 64 characters, and every value is a small record or a setting.
 
 Tests, `test/keys.test.ts`: "an expiry beyond 3650 days is refused…" (2099 and 3651 days refused,
 3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`);
-"W2: …" (a refused key record and a refused setting at the head of the outbox; a later delete
-publishes, the leaked key gets 401 at edge, the refused key's record is gone, two `kv.refused`
-entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
+"W2: …" (a key record and a setting KV can never take, waiting since before a later delete; the
+delete publishes, the leaked key gets 401 at edge, the refused key's record is gone after the alarm,
+two `kv.refused` entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
 "refused"; whatever KV throws is retried, a TypeError included" (a fake KV that rejects after a 1 ms
 timer with a TypeError for a lost connection, a RangeError, and errors carrying 400, 503 and 429: each
 rotation answers "pending", nothing is audited, and after the alarm the new secret works at edge;
 then a create whose record is forced past 2^31 s answers "refused", its key gets 401, one audit
-entry); "a KV that keeps failing ends the drain at once…" (`{ timeout: 5000 }`, the fake KV rejecting
-after a 1 ms timer: a delete answers "pending" and lands on the alarm); "a revocation generation KV
-cannot take is set aside and audited, so the key deletion behind it lands; the next bump publishes a
-newer one…" (round 6, N5-1: an over-long key row, a revocation row expiring at 2^32 and a key's
-deletion queued in that order; after one alarm the outbox is empty, the key gets 401 at edge, two
-`kv.refused` entries, and a later disable publishes a newer generation); "kvLimitBroken at its
+entry); "a KV that keeps failing does not keep the call…" (`{ timeout: 5000 }`, the fake KV rejecting
+after a 1 ms timer: a delete answers "pending" and lands on the alarm); "records KV can never take are
+set aside and audited, whatever their name…" (round 6, N5-1: an over-long key row, a row of another
+name expiring at 2^32 and a key's deletion queued in that order; after one alarm the outbox is empty,
+the key gets 401 at edge, two `kv.refused` entries); "kvLimitBroken at its
 boundaries" (N5-4: 512 and 513 bytes of key, 25 MiB and one byte over, 2^31 − 1 and 2^31, a
 delete); "create refuses an expiry past the 2038 bound when "now" is 2030" (N5-2, through
 `expiryOf`, the pure check `create` calls); and "the expiry cap is 3650 days, and never past 2^31 s
@@ -235,10 +234,23 @@ the write is given one 90 s away (`kvExpiration`), and the shortest overlap the 
 60 s long. A record written by an earlier release has no `expiresAt`: its secret ends when KV
 removes the record and the copies of it have gone, until the next change to the key writes it again.
 
-**Revocation generation.** `revocation:<tenant>` → `{ generation, revokedBefore }` is
-bumped whenever a credential stops being valid (disable, delete, rotation without overlap).
-`revokedBefore` is Unix milliseconds: a verifier that remembers when it last checked a key
-against KV can refuse anything checked earlier and look again. Nothing reads it yet.
+**From storage to KV** (D114 (d), `src/outbox.ts`). The records a change leads to are rows of `outbox`,
+committed with it, and KV is written from those rows only.
+
+- **One waiting record a name.** A newer record replaces the one that still waits, in the
+  transaction of its own change.
+- **In order for each name.** One write at a time for a name, and a row goes only when KV has taken it
+  or a newer one. After an eviction or a crash the rows are still there and are written again.
+- **Names are independent.** KV takes about one write a second for one name (Cloudflare's documented
+  limit) and answers 429 to more. A name it refuses, for this or any other reason, is tried again
+  after 1 s, then after 2, 4 and so on up to 60 s; the others go on.
+- **Who writes.** The request writes what it queued, five names at a time for the whole object, keys
+  before settings, and among waiting keys the newest and the oldest by turns. It answers
+  `kv: "published"` when KV has all of it, and `kv: "pending"` after 3 s when it has not. The alarm
+  takes what is left 5 s after it was queued, or when a refused name is due, up to 500 names at a time.
+
+`revocation:<tenant>` (`{ generation, revokedBefore }`), which releases before D114 wrote, is not
+written any more: nothing ever read it. The name is not to be used for anything else.
 
 **How long a revoked key keeps working.**
 
@@ -250,7 +262,7 @@ against KV can refuse anything checked earlier and look again. Nothing reads it 
 | Total on the data path | 50 s after KV has the change, longer if KV itself is slow to pass it on, for which it gives no bound | The sum. To measure: disable a key on a deployed viz-* stack and time the first 401 from several regions |
 
 A deleted key is the same. If KV itself is down when a key
-is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
+is revoked, the response says `"kv": "pending"` and the write is tried again as above; the
 key keeps working at edge until it lands, whatever KV threw. A write that breaks one of KV's
 limits (checked before it is sent) is not retried: it is set aside (a key's record deleted
 instead), recorded as `kv.refused` in the audit log, and the response says `"kv": "refused"` (D88).
@@ -383,16 +395,16 @@ the janitor then kept traces and logs 30 days.
 `revision`, the section's new version. Once the outbox has written a changed record to KV, the
 same transaction that removes the row records a maintenance request as owed (`tenant_meta`
 `maint.owed`: the highest revision published).
-- **The send.** After the drain, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
+- **The send.** After the write to KV, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
   the maintenance queue (`MAINT_QUEUE`, bound to `viz-maint`; `contracts/maintenance.ts`) with
   `delaySeconds` 120 (`RETENTION_APPLY_DELAY_S`). viz-ingest then runs the tenant's maintenance.
 - **On a stale copy.** If the run reads a record older than `retentionRevision`, it expires nothing
   with it and retries; after 5 deliveries (about 6 minutes after the change) it stops waiting, still
   expires nothing, logs that, and looks again within the hour (`stack/README.md`; re-check r2-M1).
 - **What the request is independent of.** It is apart from the outbox: a queue that is down holds
-  back only the request, which the one alarm retries every 30 s. A key's disable, a revocation or
-  any other KV publication behind it is not held back (review of D89, M-1; before that fix the
-  request sat in the in-order drain). `kv` in a response says only whether KV was written.
+  back only the request, which the one alarm retries every 30 s. A key's disable or any other KV
+  publication is not held back (review of D89, M-1). `kv` in a response says only whether KV was
+  written.
 - **What sends.** A dry run, a refusal, an unchanged value and any other section send nothing. A
   longer retention sends too (the run then finds nothing to expire). Without the binding, nothing
   is sent (as before).
@@ -509,7 +521,7 @@ when a newer release holds the storage, and carry `v: 1` (formats `rpc.notificat
 - **`serviceKey(tenant, service, instance)`** → a key `viz_<keyId>_<secret>` named
   `service:<service>/<instance>` with the scopes the contract fixes (`viz-ruler`: `read`,
   `write`). Created on the first call, rotated on every later one (the previous secret ends at
-  once, revocation generation bumped), one audit entry `key.service` by `system:viz-ruler`. It
+  once), one audit entry `key.service` by `system:viz-ruler`. It
   is an ordinary key: listed, and a person can disable it (then the call answers `disabled` and
   issues nothing until it is enabled) or delete it (the next call issues a new one). Names
   starting with `service:` are refused for keys a person creates (422), so a person's key can
@@ -687,7 +699,7 @@ The interface goes through design review (AGENTS.md, "Design changes"); none is 
   (`exchange-failed`: wrong verifier, client, redirect URI or resource; nothing was issued, so it
   could never issue), on reuse (`code-reuse`, `refresh-reuse`, `wrong-client`), by the client (RFC 7009, `client`) or by a person
   (`POST /oauth/grants/{id}/revoke`, `person`). Ending a grant deletes its tokens and code and
-  its key (from KV too, revocation generation bumped), in one transaction, one audit entry. Ended
+  its key (from KV too), in one transaction, one audit entry. Ended
   grants stay listed 90 days (`GET /oauth/grants?status=all`); a client with no live grant is
   deleted after 30 days (`oauth.client.expire`).
 - The grant's key may be **disabled** like any key (the grant is `suspended`: the resource refuses
@@ -1038,7 +1050,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ### Durable Object rules
 
 - **All state is SQLite.** In memory there is the configuration, the bound tenant (read
-  back in the constructor) and a promise that serialises outbox drains. No caches.
+  back in the constructor) and which KV writes are under way. No caches.
 - **An object nobody provisioned writes nothing.** A brand-new object (no tables) is not
   migrated on construction; `provision` opens its storage. Until then every entry point answers
   "not provisioned" without touching SQLite. Added with OAuth: an OAuth credential names its
@@ -1053,14 +1065,17 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Every statement names the tenant** (a test reads the source and checks; the one
   exception reads which tenant the object is bound to).
 - **Mutation, audit row and outbox rows commit in one transaction.** KV is written only
-  afterwards, from the outbox, in order, by one drain at a time. A row that breaks one of KV's
-  limits is set aside with its `kv.refused` audit row in one transaction, so the rows behind it go
-  on; a `revocation:` row never is (D88). (The Worker, outside any object,
+  afterwards, from the outbox, the records of one name in order ("From storage to KV" above). A row
+  that breaks one of KV's limits is set aside with its `kv.refused` audit row in one transaction
+  (D88). (The Worker, outside any object,
   writes one other kind of record: the list of dead OAuth credentials, `oauth-dead:`, which holds no
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
-  time, and, as a third deadline the task did not list, 30 s after a KV publication failed
-  (and the OAuth deadlines above). It is deleted when none applies. The handler is idempotent.
+  time, the next try of a record KV has not taken, 30 s after a maintenance request could not be sent,
+  and the OAuth deadlines above. It is deleted when none applies. The handler is idempotent.
+- **What a change reads does not grow with what waits.** Every deadline is the first entry of an
+  index, and no query on the way of a change counts or scans the queue or the audit log
+  (`test/outbox.test.ts` counts the rows read for one key change with 5 and with 500 records waiting).
 - **Tenant identity only from the credential, also over the binding.** `invoke` accepts an
   identity only with an API key id, and replaces what the caller says about the key (subject,
   kind, name, scopes) with the object's own record of it: a holder of the binding cannot make an
@@ -1077,7 +1092,10 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   **Version 2** adds one nullable column, `proposals.spec`, for proposals that create a
   dashboard (`readableFrom: 1`, additive: the previous release stays a valid rollback
   target). **Version 3** adds the four OAuth tables (`readableFrom: 1`, "OAuth for agents"
-  above); `schemaRelease` is `{ latest: 3, compat: 1 }`. A creation is a row with
+  above). **Version 4** adds two columns to `outbox` (`tries`, `retry_at`) and three indexes
+  (`readableFrom: 1`): the previous release writes the same rows in order of `seq`, and this one takes
+  the rows that release queued, several of one name included; `schemaRelease` is
+  `{ latest: 4, compat: 1 }`. A creation is a row with
   `base_number` 0 and `spec` set; both conditions, because a release that does not know the
   column may rewrite the row. What release 1 does with such a row, read from its handlers
   (not run; see "Known risks"): lists it as a proposal with no changes; shows it with no
@@ -1095,7 +1113,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   status, `provision` throws `SchemaTooNewError`, and the alarm only re-arms itself. Nothing
   else is read or written. The OpenAPI document lists 503 on every operation.
 - **Formats** (`FORMATS` in `src/schema.ts`, each pinned by `test/golden/formats/`): the KV
-  records `key:`, `revocation:`, `retention:`/`limits:`, `pool:`; the API key's shape; list
+  records `key:`, `retention:`/`limits:`, `pool:`; the API key's shape; list
   cursors; dashboard revision ids. None of them carries a version field yet: their readers
   (edge, shard routing, janitor, query) would ignore one, so a `v` is useful only once they
   check it (`design/UPGRADES.md` §7). Until then these records may only gain optional fields.
@@ -1117,7 +1135,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   and returns 3 series" and "linked from 1 runbook"; the panel preview with today's data.
   The checks returned are validation, lint and the diff.
 - **A caller of `recordUsage`.** The shard does not know which key a batch came from.
-- **A reader of `revocation:<tenant>`**, and of every `limits` and `retention` field except
+- **A reader** of every `limits` and `retention` field except
   `active_series`, `metric_samples_days`, `trace_days` and `log_days` (the janitor reads the last
   three). `metric_5m_days` and `metric_1h_days` are validated and stored, and nothing reads them: no
   rollup tier is built (S20 checked on a stage; DESIGN §5.1).
@@ -1662,11 +1680,11 @@ What the tests establish:
 - **Golden formats** (`golden.test.ts`, 9 tests). Every format in `FORMATS` has a file for
   its current version under `test/golden/formats/`, produced through the API with fixed
   inputs (random parts replaced after their shape is checked): the `key:` record enabled and
-  disabled, `revocation:`, `retention:` and `limits:`, `pool:`, the API key's shape, a list
+  disabled, `retention:` and `limits:`, `pool:`, the API key's shape, a list
   cursor (and that it still decodes), the revision ids of the three example dashboards.
 - **House rules** (`rules.test.ts`, 2 tests), read from the source: every SQL statement
-  names the tenant; the audit table is only inserted into; KV is written only in the
-  outbox drain; the Worker has one `idFromName`, on `identity.tenant`.
+  names the tenant; the audit table is only inserted into; KV is written only in one function
+  of the outbox; the Worker has one `idFromName`, on `identity.tenant`.
 
 ### Rate limits in front of OAuth (D70)
 
@@ -2455,10 +2473,16 @@ ratelimit (1).
 - **Revocation on the data path is bounded by caches, not by this component** (table above),
   and the KV half of the bound is not a guarantee. "Revocable at the shard" (DESIGN §9)
   does not exist yet.
-- **KV write limits.** Cloudflare limits writes to one KV key to about one per second
-  (training knowledge). Rapid changes to one key or setting would then fail in the drain
-  and be retried by the alarm 30 s later, in order. Local KV does not enforce the limit, so
-  this path is tested only with a KV that fails entirely.
+- **KV write limits.** Cloudflare limits writes to one KV key to one per second (documented). Rapid
+  changes to one key or setting are then refused and written again a little later, only the newest of
+  them. Local KV does not enforce the limit: `test/outbox.test.ts` uses a stand-in that does.
+- **An older record can still land after a newer one in one case.** KV has no conditional write. When
+  the object is lost while a write is on its way, its successor writes nothing for the first second
+  (`QUIET_MS`) and then the newest record; a write that takes longer than that to arrive would land
+  after it, and stay until the next change of that key or setting. How long a write of a lost object
+  can take is not documented and not measured.
+- **A write to KV that never ends** holds its name, and one of the object's five places for writes,
+  until the runtime ends the request it belongs to. The change itself is safe in storage.
 - **Release 1 against a proposal that creates a dashboard was not run.** That the previous
   release fails closed on such a row ("Versioned storage" above) rests on reading its
   handlers. What is tested: its runner opens version 2 storage unchanged, and this release
@@ -2672,10 +2696,9 @@ Things outside this directory that this component needs or exposes. Only the gat
    mandatory. The control plane needs to verify a key without naming a scope, and to ask for
    other scopes. It casts and retries per scope. Wanted: `scope: string`, or an exported
    `verify(req, kv) → Principal`.
-2. **`edge/src/auth.ts`**: `Principal` should carry `verifiedAt` (when the record was last
-   read from KV), and edge or the shard should compare it with
-   `revocation:<tenant>.revokedBefore`. That is what would make a revocation take effect
-   faster than the two caches (50 s together).
+2. **A revocation faster than the caches** needs a way to tell edge or the shard that does not go
+   through KV, or a record both read more often than a key's. (Releases before D114 wrote
+   `revocation:<tenant>` for this; nothing came to read it.)
 3. **Usage reporting**: something on the data path has to call
    `Tenant.recordUsage`. Today the key id stops at edge; the shard sees only the tenant.
 4. **`edge/README.md`** lists "any tooling to create keys" as not implemented; it now exists here.
@@ -2852,8 +2875,8 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    makes the two changes that need no handover.
 2. **The KV records are not in `contracts/`.** `key:`, `pool:`, `limits:` and `retention:`
    are defined by their readers' source (`edge/src/auth.ts`, `shard/src/pool.ts`,
-   `edge/src/route.ts`, `janitor/src/janitor.ts`); `revocation:` is defined here. A
-   `contracts/config.ts` with the five shapes would let writer and readers share one type, and,
+   `edge/src/route.ts`, `janitor/src/janitor.ts`). A
+   `contracts/config.ts` with the four shapes would let writer and readers share one type, and,
    for `retention:`, the defaults of absent fields, which control now copies from the janitor
    (`KEPT_WHEN_ABSENT`, tied by a test; D63). The pool map's validity rule is shared code since
    review M-5 (`validBasePool` in `shard/src/pool.ts`), not a contract text.
@@ -2861,5 +2884,5 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    `metric_samples_days`, `trace_days`, `log_days`, the last two read by the janitor since D63).
    The other field names published here (`samples_per_second`, `query_*`, `metric_5m_days`,
    `metric_1h_days`) are this component's proposal, not an agreed contract.
-4. **Key expiry is not in edge's record.** It is carried as a KV expiration, which cannot
-   be less than 60 s away; a key within 61 s of its end is removed from KV instead.
+4. **Key expiry is in edge's record since D114** (`expiresAt`). Before, only the record's KV
+   expiration carried it, which cannot be less than 60 s away.

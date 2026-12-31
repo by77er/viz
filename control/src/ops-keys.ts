@@ -19,11 +19,6 @@ import { decodeCursor, encodeCursor, fields, int, iso, nameStr, pageLimit, rando
  * A secret that ends (its key expires, or the overlap after a rotation is over) carries the moment
  * in `expiresAt`, and readers refuse it from then on. The record's KV expiration only clears it
  * away afterwards, so neither needs an alarm here.
- *
- *   revocation:<tenant> → { generation, revokedBefore }
- * is bumped whenever a credential stops being valid (disable, delete, rotate without
- * overlap). A verifier that remembers when it last checked a key against KV can refuse
- * anything checked before `revokedBefore` (Unix ms) and look again.
  */
 
 interface KeyRow {
@@ -127,14 +122,6 @@ function publishKey(t: Tenant, id: string, now: number): void {
   }
 }
 
-function bumpRevocation(t: Tenant, now: number): void {
-  const prev = t.one<{ v: string }>("SELECT v FROM tenant_meta WHERE tenant = ? AND k = 'revocation'", t.tenant)
-  const generation = (prev ? (JSON.parse(prev.v) as { generation: number }).generation : 0) + 1
-  const value = { generation, revokedBefore: now }
-  t.run("INSERT INTO tenant_meta (tenant, k, v) VALUES (?, 'revocation', ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v", t.tenant, JSON.stringify(value))
-  t.publish(`revocation:${t.tenant}`, value, now)
-}
-
 export function purgeStaleSecrets(t: Tenant, now: number): void {
   t.run('DELETE FROM key_secrets WHERE tenant = ? AND valid_until IS NOT NULL AND valid_until <= ?', t.tenant, now)
 }
@@ -168,13 +155,12 @@ function guardGrantKey(row: KeyRow, verb: string): void {
   throw new Problem(409, 'grant-key', `This key belongs to the OAuth grant ${grant}; it cannot be ${verb} on its own.`, `Revoke the grant instead: POST /api/v1/control/oauth/grants/${grant}/revoke. To suspend it, disable the key.`, { grant })
 }
 
-/** Remove a key: its KV records, secrets, usage and row; bump the revocation generation. Inside the caller's transaction. */
+/** Remove a key: its KV records, secrets, usage and row. Inside the caller's transaction. */
 export function dropKey(t: Tenant, id: string, now: number): void {
   for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)) t.publish(`key:${s.key_id}`, null, now)
   t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)
   t.run('DELETE FROM key_usage WHERE tenant = ? AND key = ?', t.tenant, id)
   t.run('DELETE FROM keys WHERE tenant = ? AND id = ?', t.tenant, id)
-  bumpRevocation(t, now)
 }
 
 /**
@@ -318,7 +304,6 @@ const setDisabled =
     t.run('UPDATE keys SET disabled = ? WHERE tenant = ? AND id = ?', disabled ? 1 : 0, t.tenant, row.id)
     purgeStaleSecrets(t, c.now)
     publishKey(t, row.id, c.now)
-    if (disabled) bumpRevocation(t, c.now)
     const after = keyView(t, load(t, row.id), c.now)
     t.audit(c.actor, c.now, disabled ? 'key.disable' : 'key.enable', 'key', row.id, before, after)
     return { status: 200, body: { key: after } }
@@ -343,7 +328,6 @@ const rotate: Op = (t, c) => {
     // Every earlier secret of this key ends now, including ones still inside an older overlap.
     for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)
     t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)
-    bumpRevocation(t, c.now)
   } else {
     t.run('UPDATE key_secrets SET valid_until = ? WHERE tenant = ? AND key = ? AND valid_until IS NULL', c.now + overlap * 1000, t.tenant, row.id)
   }
@@ -394,7 +378,6 @@ export function issueServiceKey(t: Tenant, now: number, service: ServiceName, in
   const before = keyView(t, row, now)
   for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, now)
   t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)
-  bumpRevocation(t, now)
   const { keyId, secret } = mint()
   t.run('INSERT INTO key_secrets (tenant, key_id, key, secret_sha256, valid_until) VALUES (?, ?, ?, ?, NULL)', t.tenant, keyId, row.id, sha256Hex(secret))
   // The scopes are the contract's, whatever the row says.

@@ -108,6 +108,28 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens (tenant, grant_id, kind);
 `
 
+/**
+ * Version 4: what the queue to KV needs to try each name on its own (src/outbox.ts, D114 d), and what
+ * the alarm needs to find its next deadline without reading a table.
+ *
+ *   outbox.tries      how often in a row KV has refused this name
+ *   outbox.retry_at   when the next try is due (Unix ms)
+ *   outbox_name       the waiting record of one name
+ *   outbox_due        the queue's next deadline
+ *   dashboards_purge  the next deleted dashboard to go for good
+ *
+ * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release writes the queue in order of
+ * `seq` and reads neither column; the rows it queues have `retry_at` 0, which this code takes as due,
+ * and it may queue several rows of one name, of which this code writes the newest and removes the rest.
+ */
+const V4 = `
+ALTER TABLE outbox ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS outbox_name ON outbox (tenant, kv_key);
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox (tenant, retry_at);
+CREATE INDEX IF NOT EXISTS dashboards_purge ON dashboards (tenant, purge_at) WHERE purge_at IS NOT NULL;
+`
+
 export const TENANT_SCHEMA: SchemaSpec = {
   component: 'control.Tenant',
   migrations: [
@@ -121,6 +143,7 @@ export const TENANT_SCHEMA: SchemaSpec = {
       },
     },
     { version: 3, name: 'oauth: clients, grants, codes and tokens for agents', readableFrom: 1, up: (sql) => void sql.exec(V3) },
+    { version: 4, name: 'outbox: a next try for every name; an index for every deadline', readableFrom: 1, up: (sql) => void sql.exec(V4) },
   ],
 }
 
@@ -132,10 +155,8 @@ export const TENANT_SCHEMA: SchemaSpec = {
  * version yet; until they do, these records may only gain optional fields.
  */
 export const FORMATS = {
-  /** `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }` (edge's `KeyRecord`). */
+  /** `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled, expiresAt? }` (edge's `KeyRecord`). */
   'kv.key': 1,
-  /** `revocation:<tenant>` → `{ generation, revokedBefore }`. */
-  'kv.revocation': 1,
   /** `retention:<tenant>`, `limits:<tenant>`: the setting's value as stored. */
   'kv.settings': 1,
   /** `pool:<tenant>` → `{ pool, slots, spread, epoch }` (shard's `PoolMap`). */

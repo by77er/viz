@@ -486,7 +486,7 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   policy. The record carries its `revision` and the request names it: a run that reads an older
   copy expires nothing with it and is retried; after five deliveries (about six minutes after the
   change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
-  storage and sent apart from its in-order KV outbox, so a queue outage holds back no other
+  storage and sent apart from its KV outbox, so a queue outage holds back no other
   publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
   `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
@@ -999,9 +999,11 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   disabled or deleted, nor rotated with an overlap under an hour, whatever expiring admin keys
   exist; a tenant without one keeps its last usable admin key unless another lasts the hour, and
   Settings warns it (D84). A key expires within 3650 days at most, and a week before 2038-01-19 (KV's
-  32-bit expirations); control publishes keys to KV in order. A write that breaks one of KV's
-  limits, checked before it is sent, is set aside and recorded in the audit log (`kv.refused`), a
-  key's record being removed instead, so that it never holds back the revocations behind it;
+  32-bit expirations), and its record says when it ends (D114). Control writes to KV from its
+  outbox: the newest record of each name, the records of one name in order, and each name on its own,
+  so one that KV refuses for a moment (it takes about one write a second for a name) is tried again
+  while the others go on (D114). A write that breaks one of KV's limits, checked before it is sent, is
+  set aside and recorded in the audit log (`kv.refused`), a key's record being removed instead;
   anything KV throws is retried (D88). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control

@@ -784,7 +784,7 @@ describe('versioned storage', () => {
       const opened = openSchema(s.storage, { ...TENANT_SCHEMA, migrations: TENANT_SCHEMA.migrations.slice(0, 2) })
       return { opened, before, after: dumpOf(s) }
     })
-    expect(res.opened).toMatchObject({ status: 'ok', version: 3, compat: 1, known: 2, migrated: [] })
+    expect(res.opened).toMatchObject({ status: 'ok', version: TENANT_SCHEMA.migrations.length, compat: 1, known: 2, migrated: [] })
     expect(res.after).toEqual(res.before)
   })
 })
