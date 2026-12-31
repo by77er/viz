@@ -953,8 +953,9 @@ export interface NotifierConfigInput {
     /**
      * Tries after which a notification that no try delivered counts as failed: the monitor's history
      * then says so, with the reason, and it is still tried. 1 to 50. A 4xx other than 408 and 429
-     * counts as failed at once, and so does a 3xx, which is not tried again until the settings
-     * change: the message may have arrived there. Default 8.
+     * counts as failed at once, and so does a 3xx: as the message may have arrived there, it is sent
+     * again no sooner than `repeat_interval` later (one that only tells of ends, four hours later), or
+     * when the settings change. Default 8.
      */
     max_attempts?: number
     /** Wait after the first try that failed, at least "1s"; doubles with each up to a minute, with seeded jitter. Default "1s". */
@@ -998,7 +999,8 @@ export interface Silence extends SilenceInput {
 /**
  * Alertmanager's webhook body, version "4". Times are RFC 3339. In every format, an alert whose
  * labels or annotations are longer than one alert may be is sent with the longest shortened, each
- * ending in how much of it is there, and with an annotation `viz_truncated` that names them.
+ * ending in `…`, and with an annotation `viz_truncated` that names them and says how much of each is
+ * there.
  */
 export interface WebhookPayload {
   version: '4'
