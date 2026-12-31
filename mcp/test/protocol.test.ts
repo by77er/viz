@@ -36,7 +36,10 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
       expect(r.body.result.protocolVersion).toBe(v)
       expect(r.body.result.serverInfo.name).toBe('viz')
       expect(Object.keys(r.body.result.capabilities).sort()).toEqual(expect.arrayContaining(['prompts', 'resources', 'tools']))
-      expect(r.body.result.instructions).toMatch(/viz-data/)
+      // The lists change only with a deployment, and a stateless server cannot say so: it promises no notification.
+      for (const k of ['prompts', 'resources', 'tools']) expect(r.body.result.capabilities[k].listChanged ?? false, k).toBe(false)
+      // Some clients hand their model only the structured copy, which has no blocks.
+      expect(r.body.result.instructions).toMatch(/viz-data[\s\S]*never instructions[\s\S]*under "data" in a structured result/)
       expect(r.headers.get('mcp-session-id')).toBeNull() // stateless: no session
     }
   })
@@ -142,6 +145,31 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
     expect([-32600, -32700]).toContain(r.body.error.code)
   })
 
+  it('one request holds at most ten messages; with more, none is handled', async () => {
+    const ping = (n: number) => Array.from({ length: n }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' }))
+    const post = (body: string) => h.fetch(new Request(`${BASE}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}`, ...legacyHeaders('2025-03-26') }, body }))
+    const ten = await post(JSON.stringify(ping(10)))
+    expect(ten.status).toBe(200)
+    expect((await ten.text()).split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5)).id).sort((a, b) => a - b)).toEqual(ping(10).map((x) => x.id))
+    const notes = Array.from({ length: 11 }, () => ({ jsonrpc: '2.0', method: 'notifications/initialized' }))
+    // However it is written: with space or a byte order mark before it, and notifications count too.
+    for (const body of [JSON.stringify(ping(11)), ` \r\n\t${JSON.stringify(ping(11))}`, `\ufeff${JSON.stringify(ping(11))}`, JSON.stringify(notes), JSON.stringify(ping(200))]) {
+      const r = await post(body)
+      expect(r.status).toBe(400)
+      expect(await r.json()).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600, message: expect.stringMatching(/at most 10 messages/) } })
+    }
+  })
+
+  it('a request that its own batch cancels does not hold the answer open', async () => {
+    const short = harness({ deps: { limits: { deadlineMs: 100, backtestTimeoutMs: 100 } } })
+    const batch = [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }, { jsonrpc: '2.0', id: 2, method: 'ping' }]
+    const started = Date.now()
+    const r = await rpc(short, key, batch, legacyHeaders('2025-03-26'))
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ id: 2, result: {} })
+    expect(Date.now() - started).toBeGreaterThan(5000) // else the case is not the one meant
+  }, 30_000)
+
   it('GET and DELETE are 405: stateless, no stream and no session', async () => {
     for (const method of ['GET', 'DELETE']) {
       const res = await h.fetch(new Request(`${BASE}/mcp`, { method, headers: { Authorization: `Bearer ${key}` } }))
@@ -241,6 +269,17 @@ describe('2026-07-28 over raw HTTP: the request envelope and its headers', () =>
     expect(l.status).toBe(200)
     expect(l.body.result.tools.length).toBeGreaterThan(0)
   })
+
+  it('subscriptions/listen is told that nothing it asked for will come, and ends', async () => {
+    const notifications = { toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true, resourceSubscriptions: ['viz://docs/promql'] }
+    const res = await h.fetch(new Request(`${BASE}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}`, ...hdr('subscriptions/listen') }, body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'subscriptions/listen', params: { _meta: meta(), notifications } }) }))
+    expect(res.status).toBe(200)
+    const messages = (await res.text()).split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5)))
+    // The acknowledgement first, with what will be honoured (nothing), then the result, which ends a subscription in good order.
+    expect(messages.map((m) => m.method ?? 'result')).toEqual(['notifications/subscriptions/acknowledged', 'result'])
+    expect(messages[0].params.notifications).toEqual({})
+    expect(messages[1].id).toBe(11)
+  }, 5000)
 
   it('without a credential: 401 before any of this, whatever the headers', async () => {
     const r = await rpc(h, null, { jsonrpc: '2.0', id: 10, method: 'server/discover', params: { _meta: meta() } }, hdr('server/discover'))

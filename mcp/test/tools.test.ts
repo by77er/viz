@@ -115,6 +115,14 @@ describe('validate_query', () => {
     expect(e.caret).toMatch(/\^\n$/)
   })
 
+  it('shows a selector as it was written: the bars of a regular expression stay bars', async () => {
+    const r = await rest(h, agent.key, 'validate_query', { expr: 'sum(rate(http_server_requests_total{code=~"5..|4..",route!~"a|b"}[5m]))' })
+    ok(r)
+    const shown = '{__name__="http_server_requests_total",code=~"5..|4..",route!~"a|b"}'
+    expect(r.structured.data.items.find((x: any) => x.selector).selector).toBe(shown)
+    expect(r.text).toContain(shown)
+  })
+
   it('suggests functions, metric names and label names', async () => {
     const fn = await rest(h, agent.key, 'validate_query', { expr: 'rat(http_server_requests_total[5m])' })
     expect(fn.structured.data.items[0].suggestions).toContain('rate')
