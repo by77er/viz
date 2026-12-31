@@ -86,3 +86,13 @@ stage did the same work with the same amounts and cost about US$0.014 an hour, m
 2026-12-31, 15:33 to 15:41:27 UTC, with the two commands of `demo/README.md` ("Record again"): seven Workers, the feeder and the
 receiver, the bucket `viz-demo-lake`, the namespace `viz-demo-config`, four queues. The account was listed before and
 after: nothing else is missing. `viz-demo-frozen` and its domain stand as before.
+
+## The second stage, 2026-12-31
+
+Written before it was deployed (17:08 UTC). The same stage once more, from `main` at 705bb104, without the web app (the recording needs only the API), to record the instant **2026-12-31 21:31 UTC**: 13 minutes into a payments incident (21:18
+to 21:37), an hour after the database's (20:19 to 20:33). The schedule has another seed for it (`SCHEDULE_SEED` in `demo/src/schedule.ts`, 22768), because the old one has no such evening on this day.
+
+What is deployed is what the list above names. The stage's rate limits for signing in are left out, as nobody signs in to it. **Expiry: 2027-01-01T01:00:00Z**, for the ruler, the feeder and the receiver; the stage is destroyed as soon as the
+recording is made and checked.
+
+**Worst case: US$1.10** for eight hours at the rates of the table above (US$3 for 22.5 hours). Expected: about US$0.10, from the US$0.26 that the first one cost for 22 hours of feeding.

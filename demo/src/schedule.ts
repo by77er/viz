@@ -58,7 +58,7 @@ export const PLANS: Record<IncidentKind, Plan> = {
 }
 
 /** The number every draw of the schedule starts from. Another number is another history. */
-export const SCHEDULE_SEED = 3379
+export const SCHEDULE_SEED = 22768
 
 const between = (range: readonly [number, number], u: number) => range[0] + (range[1] - range[0]) * u
 
