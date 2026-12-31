@@ -25,7 +25,8 @@ pub fn is_stale_nan(v: f64) -> bool {
 /// Errors returned by parsing, planning and evaluation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
-    /// The query text was rejected by the parser.
+    /// The query text was rejected by the parser: the message as Prometheus words it, with its
+    /// place where that is known (`1:8: parse error: unexpected …`, else `parse error: …`).
     Parse(String),
     /// The query is valid PromQL but uses something this engine does not
     /// implement. Returned instead of a wrong answer.
@@ -41,7 +42,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Parse(m) => write!(f, "parse error: {m}"),
+            Error::Parse(m) => write!(f, "{m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
             Error::Eval(m) => write!(f, "{m}"),
             Error::Source(m) => write!(f, "source error: {m}"),
@@ -107,7 +108,7 @@ impl Matcher {
 /// Compile a PromQL regex with Prometheus anchoring.
 pub fn compile_anchored(pattern: &str) -> Result<Regex, Error> {
     Regex::new(&format!("^(?s:{pattern})$"))
-        .map_err(|e| Error::Parse(format!("invalid regular expression {pattern:?}: {e}")))
+        .map_err(|e| Error::Parse(format!("parse error: invalid regular expression {pattern:?}: {e}")))
 }
 
 /// A matcher with its regex compiled. Helper for `SeriesSource` implementations.

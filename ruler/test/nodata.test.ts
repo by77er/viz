@@ -204,7 +204,7 @@ describe('validation of the no-data fields', () => {
 })
 
 describe('in the Ruler object', () => {
-  const amConfig = { route: { receiver: 'hook', group_wait: '0s', group_interval: '1m', repeat_interval: '12h' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }] }
+  const amConfig = { route: { receiver: 'hook', group_wait: '0s', group_interval: '1m', repeat_interval: '12h' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }] }
 
   it('keep: the no-data expression rides in the same batch; the alert keeps firing, nothing is resolved or written, and the receiver hears nothing', async () => {
     const { tenant, stub, w } = await setup()

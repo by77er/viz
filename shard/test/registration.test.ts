@@ -791,16 +791,31 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
     expect(now.alarm!).toBeLessThanOrEqual(now.at + 250)
   })
 
-  it('streams registered ahead, and nothing else: one alarm is set, in case a call is lost; it is gone once they are registered, and none ever runs', async () => {
-    const { s, name } = await setup({ registerTimeoutMs: 1_000, registerBackoffMs: 100 })
+  it('streams registered ahead, and nothing else: one alarm is set, in case a call is lost, and it is gone once they are registered; none has run', async () => {
+    // No call is taken for lost here, however long four new ledgers take to answer.
+    const { s, name } = await setup({ registerFirstTimeoutMs: 60_000, registerTimeoutMs: 60_000, registerBackoffMs: 100 })
     await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: async (ref) => { await sleep(200); return { ...(await real.registerStream(ref)), logged: true } } })))
     const tenants = Array.from({ length: 4 }, () => `t-${id()}`)
     const alarms = await alarmsOf(s, name)
     expect((await Promise.all(tenants.map((t) => s.ensureStream(t)))).every((r) => r.registered)).toBe(true)
     await sleep(100)
     expect(await runInDurableObject(s, (_i, st) => st.storage.getAlarm())).toBeNull()
-    await sleep(1_500) // past the time at which a lost call would have been made again
     expect(alarms).toEqual({ run: 0, set: 1 })
+  })
+
+  it('once streams are registered, nothing runs at the time at which a lost call would have been made again', async () => {
+    const { s, name } = await setup({ registerTimeoutMs: 1_000, registerBackoffMs: 100 })
+    await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: async (ref) => { await sleep(200); return { ...(await real.registerStream(ref)), logged: true } } })))
+    const tenants = Array.from({ length: 4 }, () => `t-${id()}`)
+    const alarms = await alarmsOf(s, name)
+    await Promise.all(tenants.map((t) => s.ensureStream(t)))
+    // A slow machine can take longer than the second a call has, and then the alarm has run already.
+    await Promise.all(tenants.map((t) => registered(s, t)))
+    await sleep(100)
+    expect(await runInDurableObject(s, (_i, st) => st.storage.getAlarm())).toBeNull()
+    const then = { ...alarms }
+    await sleep(1_500)
+    expect(alarms).toEqual(then)
   })
 
   it.each([

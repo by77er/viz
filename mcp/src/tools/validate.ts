@@ -158,13 +158,14 @@ export const validateQuery: ToolDef = {
       })
       if (sels.length > toCount.length) estimate.push({ selector: `(${sels.length - toCount.length} more selectors not counted)`, series: null })
       // The query service's plan: what it would read (lake files and bytes, the scan bound, a
-      // series estimate) and whether a limit would refuse it, from one ledger read. Not run.
+      // series estimate) and whether a limit would refuse it, from one ledger read and the series files. Not run.
       if (performance.now() < s.deadline) {
         s.usage.upstreamCalls++
         const p = await s.query.plan(expr, r.start, r.end, r.step, { timeout: Math.max(0.001, (s.deadline - performance.now()) / 1000) })
         if (p.ok) {
           plan = p.data
-          if (plan.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)} before reading anything: ${plan.refusal.error}` })
+          if (plan.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)}: ${plan.refusal.error}` })
+          for (const w of plan.warnings ?? []) findings.push({ severity: 'warning', code: 'may-pass-limit', message: `Over ${rangeText(r)}: ${w}` })
         } else planNote = `the query service's plan is not available (${errorKind(p.errorType)})`
       } else planNote = "the query service's plan was not asked: the call reached its deadline"
     }
@@ -198,7 +199,7 @@ export const validateQuery: ToolDef = {
         ? `Estimate (series API only; the query was not run) over ${rangeText(r)}: ${series} series touched (largest selector ${largest}), ${steps} step(s), up to ${series * steps} output points before aggregation, about ${samples} samples to read assuming ${ASSUMED_SCRAPE_SECONDS}s spacing; cost class ${cls}.\n`
         : '') +
       (plan
-        ? `Plan (the query service's own, from one ledger read; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${errorKind(plan.refusal.errorType)}` : 'within the limits'}.\n`
+        ? `Plan (the query service's own, from one ledger read and the series files; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${errorKind(plan.refusal.errorType)}` : 'within the limits'}.\n`
         : planNote
           ? `Plan: ${planNote}.\n`
           : '') +

@@ -36,6 +36,8 @@ export interface Received {
   raw?: string
 }
 
+type Answer = number | 'timeout' | 'network' | { status: number; location: string }
+
 export interface TenantWorld {
   evaluate: EvalFn
   /** Every evaluator call: [promql, timeMs]. */
@@ -50,8 +52,10 @@ export interface TenantWorld {
    * What the receiver does with request number `n` (0-based): a status, 'timeout' = process
    * it, then never answer in time, or 'network' = fail the way a runtime does when the
    * connection drops, with an error message that quotes the URL (which may hold a credential).
+   * A status with a location is a redirect, which `fetch` follows unless it is told not to.
+   * A promise of one keeps the request open until it settles, so something else can happen meanwhile.
    */
-  respond: (req: Received, n: number) => number | 'timeout' | 'network'
+  respond: (req: Received, n: number) => Answer | Promise<Answer>
   notifierDown: boolean
   ingestCalls: AlertUpdate[][]
   faults: Set<string>
@@ -308,16 +312,19 @@ export class TestNotifier extends Notifier {
   }
   protected override fetcher(): (url: string, init: RequestInit) => Promise<Response> {
     const w = tenantWorld(this.tenant)
-    return async (url, init) => {
+    const send = async (url: string, init: RequestInit, hops = 0): Promise<Response> => {
+      if (hops > 20) throw new TypeError('Too many redirects.')
       const headers = new Headers(init.headers)
       const req: Received = { url, key: headers.get('Idempotency-Key'), body: JSON.parse(init.body as string), at: world.now, signature: headers.get('X-Viz-Signature'), raw: init.body as string }
       const n = w.received.length
       w.received.push(req)
-      const r = w.respond(req, n)
+      const r = await w.respond(req, n)
       if (r === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
       if (r === 'network') throw new TypeError(`Network connection lost while sending to ${url} (url=${url})`)
+      if (typeof r === 'object') return init.redirect === 'manual' ? new Response(null, { status: r.status, headers: { location: r.location } }) : send(r.location, init, hops + 1)
       return new Response(r === 200 ? 'ok' : 'no', { status: r })
     }
+    return (url, init) => send(url, init)
   }
   protected override fault(point: string): void {
     const w = tenantWorld(this.tenant)

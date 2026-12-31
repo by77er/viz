@@ -668,7 +668,7 @@ total orders for `min`/`max`/`topk`), so a split answer is byte-identical to one
 bound (plus tail) over `maxSamples`, and the series the query loads, estimated from the
 series files' row groups before any fetch, over `maxSeries`. A query splits when either is
 above its threshold (`splitAboveSamples`, `splitAboveSeries`), or its files do not fit one
-place. `/api/v1/plan` returns that decision from the ledger alone.
+place. `/api/v1/plan` returns that decision from the ledger and, since D138, the series files of the range.
 
 **Why.** Sized by samples alone, a query over many series with few samples each ran in one
 place, or on too few leaves, and was refused by `max_series`: measured here, `sum by (job)`
@@ -6961,6 +6961,186 @@ map); stream retirement is built (D61, m-3), which must also undo a registration
 tenant that is given a pool of its own before it has written anything keeps its six empty streams in the shared
 pool, and each of its queries goes on asking those shards (4 shards asked instead of 2, seen in a test).
 
+## D112. A webhook points to a public host over https, and a destination has been told what it accepted
+
+### Where a webhook may point
+
+**Decision.** One function, `webhookUrlProblem` in `contracts/webhook.ts`, says where a webhook may
+point. The ruler applies it to every receiver of a notifier config, control to the default destination.
+
+1. **The rule.** `https:` only, to a public host name: not an IP address in any spelling, not a name
+   without a dot, not one under a top-level name that is reserved or private by convention. No user
+   name or password in the address, at most 2,000 characters. Any port. An address that breaks it is
+   refused when it is saved, with the field and what to do.
+2. **Redirects are not followed.** A 3xx is a delivery that failed, and the monitor's history says to
+   save the address the receiver points to. The message may have arrived there all the same, so it is sent
+   there again as a repeat would be, after `repeat_interval`: at the default six times a day at most. A
+   message that tells of an end is sent again after 4 h at the latest, because an end is not repeated and is
+   kept for a day only. It goes at once when the settings change or its group has something new to say.
+3. **An address stored before the rule** does not take the rest of the config with it. One over
+   http, with a user name or a password, or too long is still sent to, but nothing in its config can
+   be saved until it is replaced, because a config is checked and saved whole. One where nothing can
+   arrive (an IP address, a name that is not public) is not tried: each notification for it fails at
+   once, with the reason in the monitor's history. Both are named wherever a receiver is shown
+   (`integrations[].problem`).
+4. **A read shows where an address points and a mark, never its path** or query, which for many
+   services are the credential: `https://hooks.example.com/…#7f3a9c21…`. The mark is random, stored
+   beside the config and the same wherever the same address stands. An address sent back in that
+   form means the stored one; one that means none is refused. So is a shown one that a tool has
+   changed on its way: that is why there is a `…` at both ends and why an address may have no
+   fragment. A webhook's secret goes with its address; where that leaves two answers, or
+   `has_secret` says something else than what is stored, the save is refused. A field viz does not
+   use is refused, and in a config stored before that it is shown without its value.
+5. **What one receiver may spend is bounded.** At most 16 destinations, and `delivery` within bounds:
+   `max_attempts` 1 to 50, `base_backoff` 1 s to 1 h, `max_backoff` from that to 1 h, `timeout` 100 ms
+   to 30 s. A config stored before this keeps its destinations, and a value outside counts as the
+   nearest one inside.
+
+**Why.** viz sends these requests from its own network to an address somebody typed, and the body holds
+the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
+receiver's place so that nobody is told. An address that can never be reached is better refused in
+front of the person who types it than found out when an alert does not arrive. The rule would say
+nothing about the second hop if redirects were followed, and a 302 turns the request into a `GET`
+without its body: the receiver gets nothing and answers 200. Stored addresses are treated by what they do
+today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
+noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
+on. Every destination is a stored row for each group that has something to say, and requests until it is
+accepted; `base_backoff` and `max_backoff` say how close together they are, and a request that never
+answers holds one of five places for `timeout`. So these are what a config can cost.
+
+**Not covered.** A public name can resolve to a private address, today or after it was saved. A Worker
+does not see the address it connects to, so that is left to the platform: `fetch` goes out over the
+public internet, and the ruler keeps the flag `global_fetch_strictly_public`. An address that worked
+only through a redirect stops working with this release, and the history says why. A receiver behind a page
+that redirects for a while hears what it missed only after `repeat_interval`, because nothing in the answer
+tells that page from a receiver that has done its work.
+
+**Alternatives.** (a) Look the name up first (DNS over HTTPS) and refuse private addresses: a request
+more for each delivery, and the answer can change before the connection is made, which a Worker cannot
+pin. (b) A list of allowed receivers: the narrowest rule, and most webhooks are a team's own service.
+(c) Not to send again what a redirect answered until the settings change (as this entry first had it): one
+such answer ended the repeats for as long as the alert fired. (d) Follow redirects and apply the rule to each hop: the body and its signature would go to a host the
+tenant never named, and an address that moved is a setting to correct. (e) Refuse every stored address
+that breaks the rule from the deploy on: working alert channels would stop without anybody having
+changed anything. (f) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
+would be changing what the tenant wrote. For what a read shows: the host alone, as Slack's addresses
+were shown (two on one host look the same, and one sent back can only be matched by its place in the
+list, which is wrong after a deletion); the last characters of the address (a part of the
+credential); a hash of it (a short or guessable path can be tried against it).
+
+**Would change if.** A Worker can see or pin the address it connects to (then private addresses are
+refused at delivery too); a tenant needs a receiver inside a private network (then a tunnel, as a
+feature of its own, not an exception to the rule).
+
+**Storage.** The marks are a new row of the notifier's `meta` (k `marks`), which earlier releases do
+not read. After a rollback a config is shown as that release did, and an address sent to it in the new
+shown form would be saved as it stands; this release then names it as a problem and fails its
+notifications with the reason.
+
+### When somebody has been told
+
+**Decision.** A destination has been told something once it answered 2xx, and not before.
+
+1. **Only what was accepted counts:** for the notification log a group decides from, for
+   `repeat_interval`, and for what a monitor says (`lastNotifiedAt`, and beside it `lastFailure`).
+2. **What was not accepted is decided anew at every tick of its group**, from what the destination had
+   been told before. The same notification goes on waiting, with its key and its bytes; or a newer one
+   takes its place; or there is nothing left to say, and it is withdrawn.
+3. **It is tried for as long as it is true,** whatever the receiver answered. The pause grows to a
+   minute, and at an address that has failed for more than 100 minutes to a hundredth of that time, at
+   most `max_backoff` (5 min); a `max_backoff` below a minute holds for the first `max_attempts` tries.
+   The address has a pause of its own, so one that is gone is asked once for all that waits for it.
+   Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
+   answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
+   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
+   exception: it is tried again no sooner than a repeat (above, 2).
+4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
+   said is ended or taken back like something that was heard.
+5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
+   and went while a destination did not answer is not told to it. When new settings take a destination from
+   a group, the group tells it first what is over. An end that waits and has no group any more is withdrawn
+   when its alert fires again.
+6. **When the settings change, whoever they name now is told what fires,** at once and once. A
+   destination is its address: what it has been told moves with it, whatever its receiver is called and
+   wherever in the list it stands, and an address that takes another's place has been told nothing. A
+   notification that waits stays only for the same address and the same messages; any other is given up
+   on, and decided again for whoever stands there now. An alert that came while the stored config could
+   not be used is told when one can.
+
+**Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
+holds a notification from the moment it is decided says that somebody was told when nobody was, and has
+nothing more to say until `repeat_interval`, four hours by default. Alertmanager writes its log after the
+delivery, and so tells the receiver when it is back. A person who opens a monitor must be able to see that
+nobody was told.
+
+**Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
+an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
+Three cases, all with a receiver that is away while the settings are changed, in which it is not told that
+an alert is over and goes on believing that it fires: (a) `group_by` or a route changes while the alert
+fires, and the alert ends before the receiver has accepted the first message of its new group. That group
+does not know what the receiver heard from the old one. (b) An end waits without a group, and is withdrawn because another
+alert in the same message fires again. (c) The last message of a group that goes is tried
+`max_attempts` times (about two minutes at the default), and only once if it is answered with a redirect or
+a 4xx; then it is given up, and the history says so.
+(a) and (b) would go if new groups were given what their destinations had been told, (c) if such a message were kept
+for a day like any other end. Both change what is decided or kept after every change of the settings, so they are
+left for a change of their own.
+
+**Alternatives.** (a) Alertmanager's own way: try for one `group_interval`, stop at once at a 4xx, and
+decide again at the next flush. A receiver that answers 404 for a minute while it is deployed is then
+told five minutes later, and a retry holds its group. (b) Deliver every notification in order, however
+old: after an hour's outage a receiver would get a pile of messages, most of them no longer true. (c)
+Keep the log as it was and only raise `max_attempts`: the longest outage it covers is still a number
+somebody chose, and what is told after it may be over. (d) Try on without end at a fixed pause: a
+receiver that is gone for good costs the most, for every tenant that has one. (e) Say the end of every
+alert, heard of or not: a "resolved" about something nobody was told is a riddle at night. (f) Keep what
+was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
+renamed hears everything again, and an address that takes another's place hears nothing until
+`repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
+the old entry, and a receiver that refuses that is never told.
+
+**Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
+5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
+$0.06 to $0.30 a month, for each address and however many alerts wait. Measured here on a fake clock,
+the first day of a dead address: 609 tries with one group, 1,097 with 500 groups that began at once. To settle: the object's rows and
+duration from the analytics API over a day with one dead address.
+
+**Would change if.** The tries at dead addresses show in the bill (then a longer pause after a day, or
+the address is switched off and its owner told by another way); receivers need every change and not
+the state (then a log of changes to read, not more messages).
+
+**Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
+earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
+told, and one that was given up on is tried again if its alert still fires. After a rollback the
+earlier release reads the log as if everything in it had been told, and tries what waits until
+`max_attempts`; what it gives up on then is taken up again by this release.
+
+### What a row holds
+
+**Decision.** Labels and annotations are bounded in bytes before they reach a row, and what does not fit
+is shortened or left out, counted, and said where people read it: in the message (`truncatedAlerts`, an
+annotation `viz_truncated` that names what is shortened) and in the monitor's history. The bounds are for
+2 MB a row (`ruler/src/sizes.ts`; the table is in `ruler/README.md`, part 20). Which alert it is stays
+decided from the whole labels. Only a rule whose alerts take more than 16 MB together, and an SLO whose
+series' labels take more than 1 MB, are refused at their evaluation, with an error that names the longest
+label.
+
+**Why.** An alert whose label holds a whole address or a stack trace is still an alert, and somebody has
+to hear of it. The first few hundred characters say what it is; the rest is in the data. Cloudflare's page
+named 2 MB for long and 8 MB on 2026-12-24; the smaller number is the one that is safe in every place, and
+a message of more than 1 MB is one that few receivers take.
+
+**Alternatives.** (a) Refuse the rule: one long value would end the alerts of all its other series. (b)
+Leave the long alert out: nobody hears of it. (c) Split a text over several rows: every reader and every
+release has to know how, for something that a receiver does not take either. (d) Move large bodies to R2: a
+write to R2 on the way to every such notification, for the same reason not worth it. (e) Bounds for 8 MB:
+four times as much, on the strength of one reading of a page.
+
+**Would change if.** A tenant needs a long value whole in a message (then a link to the alert, which has
+it from the data, not a longer message).
+
 ## D113. The work nobody waits for goes on when a part of it fails
 
 Compaction, retention, deletion and publication have no caller who would notice that they stopped. This
@@ -7252,7 +7432,6 @@ calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse 
 
 **Would change if.** Tempo's instant answer changes, or gains a time beside the value.
 
-
 ## D137. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
 
 **Decision.** Over plain http, on any host but a loopback one, the gateway answers 403 (`https_required`, with the https address)
@@ -7271,3 +7450,40 @@ protocol to change to on the same connection (RFC 9110 §15.5.22), which is not 
 
 **Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
 sender turns out to retry a 403 without end.
+
+## D138. A query over many series: its series files are read in pieces, and past 8 MiB of label sets the evaluating place reads them itself
+
+**Decision.** A series file is decoded 1,024 rows at a time, labels only where a series is not decided yet. Resolving a query's matchers
+keeps an id a series, a mark a row group, and the label sets of the selected series (the carrier) only up to 8 MiB; past that the
+carrier is let go, and whoever evaluates reads the series files as before D41. A plan (`/api/v1/plan`) resolves the matchers too, so
+that it can say what `max_series`, `max_step_points` and `max_samples` will answer.
+
+A leaf of a split holds the label sets of its own part, at most 8 MiB of them (their text and 40 bytes a label). A split is cut for 4 MiB
+a part where the matchers were resolved; a part that turns out to have more is refused by its leaf before anything is written, with the
+whole number, and the query is cut again, at most twice. When there are no more parts to have, the query is refused
+(`max_label_bytes`) and the refusal says what loads fewer.
+
+The bound comes before `maxQuerySeries` for ordinary series: 32 parts hold 256 MiB so counted, about 475,000 series with ten ordinary labels (computed;
+565 bytes counted for each). When the tail does not fit the coordinator, at most `maxTailReadParts` (16) parts, over all runs, may read it (D54): the first
+split is then sized by the label sets of what was read of the tail, and a query that needs more than those parts is refused, naming both limits, until the
+tail is flushed. The reads of refused runs are in the answer's figures.
+
+**Why.** What one isolate holds must not grow with the label sets it passes. Measured here: resolving
+123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"), and as much on a stage, whose leaves held 53 at most. The carrier saves one
+place a second parse; a query over more series than fit in it mostly runs over leaves, which read their own parts. A leaf's memory
+follows the bytes of its label sets more closely than their number, for a few long labels as for many short ones (measured here), and a leaf
+shares its isolate with others, so the bound leaves room (`query/README.md`, "What a part holds").
+
+**Alternatives.** (a) A lower `max_query_series`: it bounds what a query loads, not what finding its series holds. (b) No
+carrier at all: every query that is resolved would parse its label sets twice. (c) Resolve in the leaves: one more round of calls
+for every such query. (d) A plan from the ledger alone, as before: it counted every series that shares a row group with the query's own.
+(e) Only the size of the split, no bound: a query that selects by name alone is not resolved, so the size is not known before the leaves
+read. (f) Only the bound: most queries over many series would run twice. (g) Resolve every query first: a round of reads and a parse of
+all its label sets for queries that do not need it. (h) An estimate from the series files' sizes: how far labels compress depends on what is in them.
+(i) More than `maxTailReadParts` readers for such a query: each scans the shards' tails on the object
+that acknowledges writes.
+
+**Would change if.** Queries in one place over 10,000 to 20,000 series with long labels turn out to be common and the second parse to
+matter (then a larger bound), or series files get an index of labels; for the leaves, if `max_label_bytes` refuses queries people need
+(then more leaves, or parts evaluated one after another); or if queries by name alone over so many series are common: each is run twice, 6 to 10 s for
+123,000 series on a stage (then the ledger keeps the bytes of a file's label sets, so that the first split is right).

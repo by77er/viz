@@ -613,7 +613,9 @@ with label-based access rules. A caller cannot omit it.
   sums rounded once; `avg` as sum and count; `topk` per part then merged), so a split answer
   is byte-identical to one place. Partials travel in the engine's own binary form, not Arrow
   IPC. `L` covers both the samples (scan bound) and the series (estimated from the series
-  files) at three quarters of one isolate's limits. Queries that do not decompose run in one
+  files) at three quarters of one isolate's limits, and, where the series' matchers were resolved, their
+  label sets at half of what a leaf may hold of them (8 MiB, D138; a part that turns out to have more has the
+  query cut into more parts, and past the most parts it is refused). Queries that do not decompose run in one
   place. Approximate quantiles are not built.
 - A tail read is a filtered scan over a shard's unsealed and unflushed segments. Segments
   are bounded by seal size, so the shard needs no query engine and no second index. The
@@ -799,8 +801,9 @@ another signal refuses the query, never misread).
 Bytes to scan and shards touched are known after planning. They are returned with every
 result, limited per tenant, and exposed to agents through `validate_query`. As built, the
 query Worker returns them as `X-Viz-*` headers on every answer, and `/api/v1/plan` returns
-what a query would read (files, bytes, scan bound, series estimate, split and leaves, the
-refusal it would get) from one ledger read, touching no shard, leaf or R2 object.
+what a query would read (files, bytes, scan bound, its series, split and leaves), the refusal it
+would get and the limits it may pass, from one ledger read and the series files of its range,
+which it fetches through leaves as a query does; no sample is read and no shard is asked.
 
 ## 7. Monitors
 
@@ -823,7 +826,12 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   plane (webhook URL, Alertmanager's JSON or viz's plain `viz.notification/v1`, a write-only
   signing secret); the notifier reads it over the `Tenant` binding and offers it as the
   receiver `viz:default` (D39). Bodies are built once, at the decision, and every attempt
-  sends the same bytes under the same `Idempotency-Key`.
+  sends the same bytes under the same `Idempotency-Key`. A destination has been told what it
+  accepted: until then every tick of the group decides again what it still has to hear, and it is
+  tried again with a growing pause for as long as that is true. A webhook points to a public host
+  over https, and a redirect is not followed. What comes from telemetry is bounded in bytes before
+  it is stored or sent: long labels are shortened, and the message and the monitor's history say so
+  (D112).
 - **As built, until query exports an RPC entrypoint** (D39), a tick sends its group's
   expressions to viz-query's Prometheus HTTP API one at a time (one engine call in flight per
   `Ruler` object: a service-bound callee shares its caller's six connections), authenticated

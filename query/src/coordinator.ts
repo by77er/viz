@@ -21,10 +21,10 @@ import type { ScanInput } from '../../contracts/engine'
 import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledger'
 import { poolMap } from '../../edge/src/route'
 import { checkSignal, signalOfShard, withSignal } from './shards'
-import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
+import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Foresight, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, type ReadPlan, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
 import { hash32, shardName, tenantSlots } from '../../shard/src/pool'
 import { type Env, LIMITS_BUDGET_BYTES, type TenantLimits, fileCacheTtl, leafPoolSize } from './config'
-import { type EvaluateAnswer, type EvaluateRequest, type EvaluateStats, type FileRef, MAX_BYTES_PER_CALL, MAX_READS_PER_CALL, type CardinalityRequest, type MetaAnswer, type MetaRequest, type ReadItem, type ReadResult, type TailRefusal } from './leaf'
+import { type EvaluateAnswer, type EvaluateRequest, type EvaluateStats, type FileRef, MAX_BYTES_PER_CALL, MAX_READS_PER_CALL, type CardinalityRequest, type LabelsRefused, type MetaAnswer, type MetaRequest, type ReadItem, type ReadResult, type TailRefusal, partLabelBytes } from './leaf'
 import { byCodePoint, byLabels } from './meta'
 import { type PageOutcome, type TailBudget, type TailFilter, type TailPart, type TailRead, cutByKey, readPages, readShared, tailEstimate, tailFilter } from './tail'
 
@@ -36,6 +36,8 @@ export const MAX_TS = 253_402_300_799_999
 export const MAX_VERSION_RETRIES = 4
 /** How often one shard (or one missing file) may send a query back to the ledger. */
 export const MAX_REFUSALS = 3
+/** What a query over too many series can do: the engine's words (`FEWER_SERIES`, engine/query/src/error.rs). */
+const FEWER_SERIES = '. Select fewer with another label matcher or a shorter time range, or record the aggregation with a recording rule'
 /** An object larger than this is read as several range reads, so no RPC message nears 32 MiB. */
 export const MAX_PART_BYTES = 16 << 20
 
@@ -148,7 +150,7 @@ export const newCost = (): Cost => ({
 /** The plan-only answer's fields that come from what was recorded so far. */
 const planOf = (c: Context): Omit<QueryPlan, 'execution' | 'splitReason'> => ({
   leaves: 0, ledgerVersion: c.cost.ledgerVersion, filesListed: c.cost.filesListed, filesSkipped: c.cost.filesSkipped, filesToRead: 0, bytesToRead: 0,
-  scanSamples: c.cost.scanSamples, seriesEstimate: c.cost.seriesEstimate, refusal: null,
+  scanSamples: c.cost.scanSamples, seriesEstimate: c.cost.seriesEstimate, refusal: null, warnings: [], limitsChecked: [],
 })
 
 /**
@@ -932,10 +934,12 @@ export function seriesEstimate(files: Pick<FileEntry, 'key' | 'rows' | 'minTs' |
 /**
  * Leaves for a split query: enough that each holds at most three quarters of one
  * isolate's `maxSamples` (`samples`: scan bound plus tail) AND of its `maxSeries`
- * (`series`: `seriesEstimate`), at least 2, at most `maxLeaves` and the pool.
+ * (`series`: `seriesEstimate`), and half of what a part's label sets may take (`labelBytes`: known
+ * when the matchers were resolved, else null; a part that turns out to have more has the query cut
+ * again), at least 2, at most `maxLeaves` and the pool.
  */
-export function leafCount(limits: Pick<TenantLimits, 'maxSamples' | 'maxSeries' | 'maxLeaves'>, pool: number, samples: number, series: number): number {
-  const need = Math.max(2, Math.ceil(samples / (0.75 * limits.maxSamples)), Math.ceil(series / (0.75 * limits.maxSeries)))
+export function leafCount(limits: Pick<TenantLimits, 'maxSamples' | 'maxSeries' | 'maxLeaves'>, pool: number, samples: number, series: number, labelBytes: number | null = null): number {
+  const need = Math.max(2, Math.ceil((labelBytes ?? 0) / (partLabelBytes() / 2)), Math.ceil(samples / (0.75 * limits.maxSamples)), Math.ceil(series / (0.75 * limits.maxSeries)))
   return Math.min(need, Math.max(1, Math.min(limits.maxLeaves, pool)))
 }
 
@@ -971,9 +975,29 @@ export interface QueryPlan {
   filesToRead: number
   bytesToRead: number
   scanSamples: number
+  /**
+   * Series the query loads, summed over its selectors as `max_series` counts them: from the
+   * series files, or, when they are more than one place reads (`warnings` says so), estimated
+   * from their row groups, which hold other metrics too.
+   */
   seriesEstimate: number
-  /** The refusal the query would get before anything is fetched, or null. */
+  /**
+   * The refusal the query would get from a limit of `limitsChecked`, or null. It speaks for the
+   * files: rows that are not flushed yet come on top, a sample stored twice is counted twice, and
+   * a series with samples before and after the range, and none in it, is counted.
+   */
   refusal: { errorType: string; error: string } | null
+  /** Limits the query may pass, a sentence each: only evaluating it tells. */
+  warnings: string[]
+  /** The limits that were compared with the query's numbers. Any other can still refuse it. */
+  limitsChecked: string[]
+}
+
+/** What a plan needs instead of an evaluation. */
+export interface Explain<T> {
+  /** What `limits` say of the query for these numbers (the engine's `foresee`). */
+  foresee: (known: { series: number[]; least: number; most: number }, limits: QueryLimits) => Foresight
+  done: (p: QueryPlan) => T
 }
 
 /**
@@ -981,8 +1005,9 @@ export interface QueryPlan {
  * version: the files the ranges can touch and every shard's rows above its watermark.
  * Calls `evaluate` with it and returns its result. `reads` are the reads evaluation will
  * make (one per selector, unmerged): they size the scan before anything is fetched.
- * With `explain`, stops after the ledger read and returns what the query would do
- * (no shard, leaf or R2 is touched).
+ * With `explain`, stops before the samples and the tail are read and returns what the query
+ * would do: from the ledger, and from the series files (which say how many series it loads)
+ * unless the ledger's numbers already refuse it or they do not fit one place.
  */
 /** A query that decomposes, with what the split path needs. */
 export interface SplitSpec<T> {
@@ -1009,9 +1034,9 @@ const sumPlanned = (ps: Planned[]): number => ps.reduce((a, p) => a + plannedByt
 /** Whether resolving matchers against series files can prune: some read selects by more than `__name__ =`. */
 export const resolvable = (reads: FetchRange[]): boolean => reads.some((r) => r.matchers.some((m) => !(m.name === '__name__' && m.op === '=')))
 
-export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRange[], evaluate: (input: ScanInput) => T, split?: SplitSpec<T>, explain?: (p: QueryPlan) => T): Promise<T> {
+export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRange[], evaluate: (input: ScanInput) => T, split?: SplitSpec<T>, explain?: Explain<T>): Promise<T> {
   // No selector (`1 + 1`, `time()`): nothing to read, and no reason to wake anything.
-  if (ranges.length === 0 && explain) return explain({ ...planOf(c), execution: 'none', splitReason: 'the query reads no data' })
+  if (ranges.length === 0 && explain) return explain.done({ ...planOf(c), execution: 'none', splitReason: 'the query reads no data' })
   if (ranges.length === 0) return timed(c, evaluate, { seriesFiles: [], sampleFiles: [], tailBatches: [] })
   const minTs = Math.min(...ranges.map((r) => r.minTs))
   const maxTs = Math.max(...ranges.map((r) => r.maxTs))
@@ -1043,6 +1068,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
     samples: FileEntry[],
     scan: number,
     seriesEst: number,
+    labelBytes: number | null,
     lakeBytes: number,
     spec: SplitSpec<T>,
     prior: Tails | null,
@@ -1067,7 +1093,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
     const names = reads.map((r) => r.shard)
     if (!t.over) {
       // The tail is held here while it is cut by part (each part goes to its leaf).
-      L = hooks.forceLeaves ?? leafCount(c.limits, pool, scan + Math.ceil(t.bytes / 20), seriesEst)
+      L = hooks.forceLeaves ?? leafCount(c.limits, pool, scan + Math.ceil(t.bytes / 20), seriesEst, labelBytes)
       cut = cutReads(reads, L, spec.without)
       tailFor = (j) => ({ tails: cut.flatMap((perShard) => perShard[j]!) })
     } else {
@@ -1075,7 +1101,13 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       // Leaves sized for the whole tail as estimated from what was read (and its series),
       // with each part's share of it under half of a leaf's byte cap.
       const est = tailEstimate(reads)
-      L = hooks.forceLeaves ?? Math.min(most, Math.max(leafCount(c.limits, pool, scan + Math.ceil(est.bytes / 20), Math.max(seriesEst, est.series)), Math.ceil(est.bytes / (0.5 * c.limits.maxFetchBytes))))
+      const nSeries = Math.max(seriesEst, est.series)
+      const need = Math.max(leafCount(c.limits, pool, scan + Math.ceil(est.bytes / 20), nSeries), Math.ceil(est.bytes / (0.5 * c.limits.maxFetchBytes)))
+      // And for the label sets, by what those of the tail's series take when the matchers were not
+      // resolved: parts that read rests can seldom be cut again (`maxTailReadParts` counts every run).
+      // Only up to that many: fewer parts may still hold them.
+      const forLabels = leafCount(c.limits, pool, 0, 0, labelBytes ?? (est.labelBytes ?? 0) * nSeries)
+      L = hooks.forceLeaves ?? Math.min(most, Math.max(need, Math.min(forLabels, c.limits.maxTailReadParts)))
       // Where each part reads on (taken before the batches are let go); what was read is cut here
       // by split key, and each part reads the rest of each shard's tail itself.
       rests = reads.map((r) => restOf(r, filter))
@@ -1101,6 +1133,17 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       }
       return r
     }
+    // The same rows, cut into `parts` parts (a series' rows stay in order: they come from one part).
+    const recut = (parts: number): void => {
+      cut = cut.map((perShard) => {
+        const per: Uint8Array[][] = Array.from({ length: parts }, () => [])
+        for (const pieces of perShard) for (let n = 0; n < pieces.length; n++) cutByKey(pieces[n]!, parts, spec.without).forEach((x, j) => x && per[j]!.push(x))
+        perShard.length = 0
+        return per
+      })
+      L = parts
+    }
+    let ran = L
     let r = await runParts()
     if (t.over && r.status === 'tail' && r.refusal.kind === 'too_large' && hooks.forceLeaves === undefined) {
       // A part's tail was over its cap: the split was sized too small (D31 alternative (d), review
@@ -1109,16 +1152,29 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       // `maxTailReadParts` (each reads the rests again); else the query is refused.
       const k = Math.min(Math.floor(most / L), Math.floor((c.limits.maxTailReadParts - L) / L), Math.max(2, Math.ceil(r.refusal.bytes / (0.5 * c.limits.maxFetchBytes))))
       if (k >= 2) {
-        const before = cut
-        cut = before.map((perShard) => {
-          const per: Uint8Array[][] = Array.from({ length: L * k }, () => [])
-          for (const pieces of perShard) for (let n = 0; n < pieces.length; n++) cutByKey(pieces[n]!, L * k, spec.without).forEach((x, j) => x && per[j]!.push(x))
-          perShard.length = 0
-          return per
-        })
-        L *= k
+        recut(L * k)
+        ran += L
         r = await runParts()
       }
+    }
+    // A part's label sets were over its bound: their size is not known before the leaves read them
+    // unless the matchers were resolved. As many parts as what was seen asks for, at least twice as
+    // many (a reader sees a group of the files, not all), twice at most; else the query is refused.
+    let readers = false // the parts that read the tail are what there is no more of
+    for (let n = 0; n < 2 && r.status === 'labels' && hooks.forceLeaves === undefined; n++) {
+      const room = rests.some((x) => x !== null) ? Math.min(most, c.limits.maxTailReadParts - ran) : most
+      const parts = Math.min(room, Math.max(2 * L, Math.ceil((L * r.refusal.labels.reached) / (partLabelBytes() / 2))))
+      if (parts <= L) {
+        readers = room < most
+        break
+      }
+      recut(parts)
+      ran += L
+      r = await runParts()
+    }
+    if (r.status === 'labels') {
+      const tail = `. It is not cut into more parts because the unflushed tail is more than max_fetch_bytes (${c.limits.maxFetchBytes}) and at most max_tail_read_parts (${c.limits.maxTailReadParts}) parts may read it: retry once the tail is flushed, within minutes`
+      throw new ApiError('execution', `${r.refusal.reason} (over ${L} leaves)${readers ? tail : ''}`)
     }
     if (r.status === 'foreign') throw new ApiError('internal', 'a split ran by name and time came back as if read by id range')
     if (r.status === 'missing') {
@@ -1180,49 +1236,99 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       // of reads, so only when it can change the answer.
       // The selected series, to evaluate with instead of the series files (engine `samplePlan`).
       let carrier: Uint8Array | null = null
-      if (!explain && hooks.forceLeaves === undefined && overOnePlace(scan, seriesEst, lakeBytesAll, series.length + samples.length) && resolvable(reads) && sumPlanned(seriesPlans) <= c.limits.maxFetchBytes) {
-        let got: Uint8Array[]
+      // What their label sets take; null: not resolved, not known.
+      let labelBytes: number | null = null
+      // Where the query runs, and the refusal it gets from the numbers so far.
+      const verdict = () => {
+        const files = series.length + samples.length
+        const splitting =
+          split !== undefined &&
+          (hooks.forceLeaves !== undefined || scan > c.limits.splitAboveSamples || seriesEst > c.limits.splitAboveSeries || lakeBytesAll > c.limits.maxFetchBytes || files > c.limits.maxFiles)
+        return { splitting, refusal: refusalBeforeFetch(c, splitting, scan, files, lakeBytesAll) }
+      }
+      const seriesFit = sumPlanned(seriesPlans) <= c.limits.maxFetchBytes
+      const resolving = hooks.forceLeaves === undefined && overOnePlace(scan, seriesEst, lakeBytesAll, series.length + samples.length) && resolvable(reads) && seriesFit
+      // A plan counts the query's own series too, however the query itself would read them.
+      let counted: { series: number[]; least: number; most: number } | null = null
+      if (resolving || (explain && seriesFit && !verdict().refusal)) {
+        // Reserved while they are gone through; what is read on in one place is reserved below. An
+        // earlier attempt of this query may still hold its reservation: it never counts against itself.
+        release?.()
+        release = undefined
+        const letGo = reserveBytes(c, sumPlanned(seriesPlans))
+        let rp: ReadPlan
         try {
-          got = await fetchFiles(c, seriesPlans, have)
+          const got = await fetchFiles(c, seriesPlans, have)
+          const t0 = performance.now()
+          // Each sample file is planned for the series of its own series file (the pair).
+          const at = new Map(seriesPlans.map((p, i) => [pairKey(p.f.key), i]))
+          const indexes = samples.map((f) => f.index)
+          const pairs = samples.map((f) => at.get(pairKey(f.key)) ?? null)
+          rp = explain ? c.engine.countedPlan(got, indexes, reads, pairs) : c.engine.samplePlan(got, indexes, reads, undefined, pairs)
+          c.cost.engineMs += Math.round(performance.now() - t0)
         } catch (e) {
           if (!(e instanceof MissingFile)) throw e
           refused(`file ${e.key}`, e.message)
           continue
+        } finally {
+          letGo()
         }
-        const t0 = performance.now()
-        // Each sample file is planned for the series of its own series file (the pair).
-        const at = new Map(seriesPlans.map((p, i) => [pairKey(p.f.key), i]))
-        const rp = c.engine.samplePlan(got, samples.map((f) => f.index), reads, undefined, samples.map((f) => at.get(pairKey(f.key)) ?? null))
-        c.cost.engineMs += Math.round(performance.now() - t0)
-        scan = rp.files.reduce<number>((a, p, i) => a + (p.rows ?? samples[i]!.rows * reads.length), 0)
-        samplePlans = toPlanned(samples, rp.files)
-        samples = samples.filter((_, i) => rp.files[i]!.read !== 'skip')
-        seriesEst = rp.series
-        carrier = rp.carrier
-        // With the carrier, the series files are not needed again: let them go.
-        if (carrier) for (const p of seriesPlans) have.delete(planKey(p))
-        lakeBytesAll = sumPlanned(seriesPlans) + sumPlanned(samplePlans)
-        c.cost.scanSamples = scan
-        c.cost.seriesEstimate = seriesEst
-        c.cost.filesSkipped = listed.length - series.length - samples.length
-        c.cost.pruning = 'series'
+        const rows = rp.files.reduce<number>((a, p, i) => a + (p.rows ?? samples[i]!.rows * reads.length), 0)
+        if (explain) counted = { series: rp.perRead, least: rp.sure ?? 0, most: rows }
+        if (resolving) {
+          scan = rows
+          samplePlans = toPlanned(samples, rp.files)
+          samples = samples.filter((_, i) => rp.files[i]!.read !== 'skip')
+          seriesEst = rp.series
+          carrier = rp.carrier
+          labelBytes = rp.labelBytes
+          // With the carrier, the series files are not needed again: let them go.
+          if (carrier) for (const p of seriesPlans) have.delete(planKey(p))
+          lakeBytesAll = sumPlanned(seriesPlans) + sumPlanned(samplePlans)
+          c.cost.scanSamples = scan
+          c.cost.seriesEstimate = seriesEst
+          c.cost.filesSkipped = listed.length - series.length - samples.length
+          c.cost.pruning = 'series'
+        }
       }
       const wanted = [...series, ...samples]
-      const splitting =
-        split !== undefined &&
-        (hooks.forceLeaves !== undefined || scan > c.limits.splitAboveSamples || seriesEst > c.limits.splitAboveSeries || lakeBytesAll > c.limits.maxFetchBytes || wanted.length > c.limits.maxFiles)
-      const refusal = refusalBeforeFetch(c, splitting, scan, wanted.length, lakeBytesAll)
+      const { splitting, refusal } = verdict()
       if (explain) {
-        const leaves = splitting ? (hooks.forceLeaves ?? leafCount(c.limits, leafPoolSize(c.env), scan, seriesEst)) : 0
+        const leaves = splitting ? (hooks.forceLeaves ?? leafCount(c.limits, leafPoolSize(c.env), scan, seriesEst, labelBytes)) : 0
         const why = split === undefined ? c.cost.splitReason : splitting ? '' : 'the query fits in one place'
-        return explain({ ...planOf(c), execution: splitting ? 'split' : 'single', splitReason: why, leaves, filesToRead: wanted.length, bytesToRead: lakeBytesAll, refusal: refusal && { errorType: refusal.errorType, error: refusal.message } })
+        if (counted) {
+          // What the plan itself read, and the series as the files list them.
+          c.cost.filesRead = seriesPlans.length
+          c.cost.bytesRead = sumPlanned(seriesPlans)
+          c.cost.seriesEstimate = counted.series.reduce((a, n) => a + n, 0)
+        }
+        const plan: QueryPlan = {
+          ...planOf(c), execution: splitting ? 'split' : 'single', splitReason: why, leaves, filesToRead: wanted.length, bytesToRead: lakeBytesAll,
+          refusal: refusal && { errorType: refusal.errorType, error: refusal.message },
+          limitsChecked: splitting ? ['max_query_scan_samples', 'max_query_files', 'max_query_fetch_bytes'] : ['max_scan_samples', 'max_files', 'max_fetch_bytes'],
+        }
+        if (!refusal && counted) {
+          const said = explain.foresee(counted, splitting ? splitLimits(c, leaves) : c.limits)
+          plan.refusal = said.refusal
+          plan.warnings = said.warnings
+          if (splitting && !said.refusal && labelBytes !== null && labelBytes > leaves * partLabelBytes()) {
+            plan.warnings.push(`the label sets of the series take ${labelBytes} bytes, more than ${leaves} leaves hold; the limit max_label_bytes is ${partLabelBytes()} in one leaf`)
+          }
+          plan.limitsChecked.push('max_series', 'max_step_points', 'max_samples')
+          if (splitting && labelBytes !== null) plan.limitsChecked.push('max_label_bytes')
+        } else if (!refusal) {
+          plan.warnings = [`the series files in range are ${sumPlanned(seriesPlans)} bytes, more than max_fetch_bytes (${c.limits.maxFetchBytes}): the series are estimated from their row groups, and max_series, max_step_points and max_samples were not checked`]
+        }
+        return explain.done(plan)
       }
       if (split && splitting) {
         // ── Split execution: leaves read and evaluate parts of the series. ──
         c.cost.execution = 'split'
         c.cost.splitReason = ''
         if (refusal) throw refusal
-        const r = await splitPath(snap, series, samples, scan, seriesEst, lakeBytesAll, split, null)
+        // The leaves read the files themselves.
+        have.clear()
+        const r = await splitPath(snap, series, samples, scan, seriesEst, labelBytes, lakeBytesAll, split, null)
         if (r.again) continue
         return r.value
       }
@@ -1263,7 +1369,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
           c.cost.splitReason = ''
           const splitRefusal = refusalBeforeFetch(c, true, scan, wanted.length, lakeBytesAll)
           if (splitRefusal) throw splitRefusal
-          const r = await splitPath(snap, series, samples, scan, seriesEst, lakeBytesAll, split, tails)
+          const r = await splitPath(snap, series, samples, scan, seriesEst, labelBytes, lakeBytesAll, split, tails)
           if (r.again) continue
           return r.value
         }
@@ -1528,6 +1634,21 @@ export function readerGroups(series: FileEntry[], samples: FileEntry[]): { serie
   return groups
 }
 
+/** What a query split over `L` leaves may load and hold, all leaves together (each at most what one isolate may). */
+const splitLimits = (c: Context, L: number): QueryLimits => ({
+  ...c.limits,
+  maxSamples: Math.min(c.limits.maxQuerySamples, L * c.limits.maxSamples),
+  maxSeries: Math.min(c.limits.maxQuerySeries, L * c.limits.maxSeries),
+  maxStepPoints: L * c.limits.maxStepPoints,
+})
+
+/** Of the parts refused for their label sets, the one with the most. */
+function mostLabels(answers: EvaluateAnswer[]): LabelsRefused | null {
+  let most: LabelsRefused | null = null
+  for (const a of answers) if (a.status === 'refused' && a.labels && a.labels.reached > (most?.labels.reached ?? 0)) most = { status: 'refused', reason: a.reason, labels: a.labels }
+  return most
+}
+
 /** `total` cut into `n` shares that add up to it. */
 const share = (total: number, n: number, j: number): number => Math.floor(total / n) + (j < total % n ? 1 : 0)
 
@@ -1545,12 +1666,12 @@ async function runSplit<T>(
   L: number,
   tailFor: (part: number) => PartTail,
   seriesByPart: boolean,
-): Promise<{ status: 'ok'; out: { json: string; stats: QueryStats } } | { status: 'missing'; key: string } | { status: 'tail'; refusal: TailRefusal } | { status: 'foreign'; count: number; unknown: number }> {
+): Promise<{ status: 'ok'; out: { json: string; stats: QueryStats } } | { status: 'missing'; key: string } | { status: 'tail'; refusal: TailRefusal } | { status: 'labels'; refusal: LabelsRefused } | { status: 'foreign'; count: number; unknown: number }> {
   const pool = leafPoolSize(c.env)
   c.cost.splitLeaves = L
   // The query's budget, and each leaf's share of it (never more than one isolate may hold).
-  const qSamples = Math.min(c.limits.maxQuerySamples, L * c.limits.maxSamples)
-  const qSeries = Math.min(c.limits.maxQuerySeries, L * c.limits.maxSeries)
+  const limits = splitLimits(c, L)
+  const { maxSamples: qSamples, maxSeries: qSeries } = limits
   const groups = readerGroups(series, samples)
   if (hooks.sampleOrder) hooks.sampleOrder(groups.flatMap((g) => g.samples.map((f) => f.key)))
   const ttl = fileCacheTtl(c.env)
@@ -1593,7 +1714,17 @@ async function runSplit<T>(
         throw new ApiError('unavailable', `a split leaf failed twice: ${m}`)
       }
     }
-    if (a.status === 'refused') throw new ApiError('unavailable', `a leaf refused to read data files: ${a.reason}`)
+    if (a.status === 'refused' && !a.labels) throw new ApiError('unavailable', `a leaf refused to read data files: ${a.reason}`)
+    if (a.status === 'refused' && a.reads) {
+      // A part given up for its label sets has read its files, and maybe the tail, all the same.
+      c.cost.readerCalls += a.reads.readerCalls
+      c.cost.cacheHits += a.reads.cacheHits
+      c.cost.r2Gets += a.reads.r2Gets
+      c.cost.rpcBytes += a.reads.extractBytes
+      c.cost.shardCalls += a.reads.tail?.calls ?? 0
+      c.cost.tailBatches += a.reads.tail?.batches ?? 0
+      c.cost.tailBytes += a.reads.tail?.bytes ?? 0
+    }
     if (a.status === 'ok' && pt.tailParts) {
       // A leaf of the previous release ignores `tailParts` and would answer without the rest
       // of the tail: never used (contracts/COMPATIBILITY.md §3.3; retryable).
@@ -1635,6 +1766,8 @@ async function runSplit<T>(
   if (missing && missing.status === 'missing') return { status: 'missing', key: missing.key }
   const tail = first.find((a) => a.status === 'tail')
   if (tail && tail.status === 'tail') return { status: 'tail', refusal: tail }
+  const labels = mostLabels(first)
+  if (labels) return { status: 'labels', refusal: labels }
   const answers = first.map((a) => (a.status === 'ok' ? a.answer : new Uint8Array()))
 
   // Leaves that stopped at their share: what they held is a lower bound of what they
@@ -1645,7 +1778,7 @@ async function runSplit<T>(
     if (stopped.length === 0) break
     const low = (s: (typeof sums)[number]) => ({ samples: Math.max(s.gatheredSamples, s.loadedSamples), series: Math.max(s.gatheredSeries, s.loadedSeries) })
     const total = sums.reduce((a, s) => ({ samples: a.samples + low(s).samples, series: a.series + low(s).series }), { samples: 0, series: 0 })
-    if (total.series > qSeries) throw new ApiError('execution', `query exceeded limit max_series: at least ${total.series} series loaded, the limit is ${qSeries} (over ${L} leaves)`)
+    if (total.series > qSeries) throw new ApiError('execution', `query exceeded limit max_series: at least ${total.series} series loaded, the limit is ${qSeries} (over ${L} leaves)${FEWER_SERIES}`)
     if (total.samples > qSamples) throw new ApiError('execution', `query exceeded limit max_samples: at least ${total.samples} samples loaded, the limit is ${qSamples} (over ${L} leaves)`)
     if (round > 0) {
       throw new ApiError(
@@ -1661,6 +1794,8 @@ async function runSplit<T>(
       }),
     )
     c.cost.leafReruns += stopped.length
+    const labels = mostLabels(rerun)
+    if (labels) return { status: 'labels', refusal: labels }
     for (let k = 0; k < stopped.length; k++) {
       const a = rerun[k]!
       if (a.status === 'missing') return { status: 'missing', key: a.key }
@@ -1672,7 +1807,6 @@ async function runSplit<T>(
   // there, or could not say: that part may have missed one of its own (its id is elsewhere). Not merged.
   if (seriesByPart && (foreign > 0 || unknown > 0) && !hooks.ignoreForeign) return { status: 'foreign', count: foreign, unknown }
   checkDeadline(c)
-  const limits: QueryLimits = { ...c.limits, maxSamples: qSamples, maxSeries: qSeries, maxStepPoints: L * c.limits.maxStepPoints }
   const t0 = performance.now()
   try {
     return { status: 'ok', out: c.engine.mergeJson(answers, spec.query, spec.grid, limits) }

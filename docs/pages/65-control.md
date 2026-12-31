@@ -37,7 +37,7 @@ The two ingest rates are refused with 429 past them, and are not limited when le
 
 ### Notifications {#notifications}
 
-`webhookUrl`, `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
+`webhookUrl` (`https`, to a public host: [the rule for webhooks](/docs/dashboards-and-monitors#notifications)), `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
 
 ## Audit log {#audit}
 

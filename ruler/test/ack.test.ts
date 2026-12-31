@@ -39,7 +39,7 @@ async function env(tenant = newTenant('ack'), rules: unknown[] = [{ alert: 'Down
   ok(await ruler.configure(tenant, { deadman: false, heartbeatMs: 30 * MIN }))
   ok(await notifier.setConfig(tenant, {
     route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: repeat },
-    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
     delivery: { max_attempts: 50, base_backoff: '1s', max_backoff: '8s', timeout: '5s' },
   }))
   ok(await ruler.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules }] }))
