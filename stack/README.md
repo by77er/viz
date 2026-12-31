@@ -101,8 +101,8 @@ minutes later (D89).
 (`src/failed.ts`, format `kv.maint-failed` version 1): a run reads it once and writes it only if it
 changed, as the marker is written, with the same retries, but a write that still fails is let go: the
 next run then tries the merge once more. The key exists only while something fails, and expires by
-itself a day after its last retry was due. The marker is due again when the files are. It also counts the
-failures of each kind in a row: after eight the kind pauses for six hours, and again after each one more.
+itself a day after its last retry was due. It is bounded: a hundred merges of a kind, and 5,000 files of a kind set aside (40 KB). The marker is due again when the files are. It also counts the
+failures of each kind in a row: after eight the kind pauses for six hours, and again after each one more; new files go on if it was older ones that failed.
 
 **It is said in one line**, at error level, when it fails and, if it ended its invocation, when a later run finds out:
 
@@ -266,7 +266,7 @@ half the files. Two KV writes (US$0.00001) for each merge that is priced so.
 
 **What is read to price merges is bounded (D113).** Prices come from the footers of files (`compact/README.md`). They
 are kept in the isolate's memory for the runs after (`KeptPrices`, 10,000 files), and one batch reads at most
-`MAINT_FOOTERS` (2,000) of them: each tenant may read an equal part of what is left, at most `TENANT_FOOTERS` (512),
+`MAINT_FOOTERS` (2,000) of them, which is up to 4,000 requests, since a footer above 128 KiB takes two: each tenant may read an equal part of what is left, at most `TENANT_FOOTERS` (512),
 a quarter of that for each kind of table. So a tenant with very many files that look as if they could be
 merged and cannot takes nothing from those after it; its own files have their turn over several runs.
 An invocation may make 10,000 requests to R2, KV and Durable Objects (R-7).
@@ -1302,3 +1302,11 @@ The review read the change at c83da9b4 and approved it with changes. What became
 | F6 files of an older release may be too dear for this one | In `compact/README.md`, "Known risks" |
 | Nit: a merge is noted at the time its run began | Fixed: at the time it starts |
 | Nit: an empty line in D113's alternatives | Fixed |
+
+The second round read the repairs at 8f7933e5 and approved them with changes; F1 to F6 and the nits were found repaired.
+
+| Finding | What became of it |
+|---|---|
+| N1 more than about a hundred files that no merge can take end the merging of their kind until they expire | Fixed, both causes: a file that failed alone is set aside and not forgotten (5,000 of a kind, D113 point 3 says what happens past it), and while files of a kind are known to fail its newest go first; a pause that older files began does not hold new ones. `compact/test/failed.test.ts` follows 32, 128, 320 and 960 such files for six days: good files are merged as if there were none. What remains is in "Known risks" of `compact/README.md` |
+| N2 two properties that no test holds | Tests and mutants added: no merge jumps over a file that was passed over for lack of footers (`compact/test/price.test.ts`); of a run refused for its marker every message is retried (`test/golden.test.ts`, three messages) |
+| N3 the bound on footers counts files, not requests | Said wherever the bound is: 2,000 footers are up to 4,000 requests, of the 10,000 an invocation may make |

@@ -59,10 +59,11 @@ describe('golden formats: every format this component writes has a golden file f
       { kind: 'metric' as const, files: ['0a1b2c3d', '4e5f6071'], tried: 4, times: 1, at: 1_766_541_600_000, reason: 'exception' as const },
       { kind: 'spans' as const, files: ['deadbeef'], tried: 1, times: 4, at: 1_766_628_000_000, reason: 'row_count' as const },
     ]
-    const rows = [{ kind: 'metric' as const, failures: 1, at: 1_766_541_600_000 }, { kind: 'spans' as const, failures: 9, at: 1_766_628_000_000 }]
-    const value = encodeFailed(new FailedMerges(failed, rows))
+    const rows = [{ kind: 'metric' as const, failures: 1, at: 1_766_541_600_000, newest: true }, { kind: 'spans' as const, failures: 9, at: 1_766_628_000_000, newest: false }]
+    const aside = [{ kind: 'spans' as const, files: ['8a9b0c1d', '2e3f4051'], due: 1_766_714_400_000 }]
+    const value = encodeFailed(new FailedMerges(failed, rows, aside))
     expectGolden(file('kv.maint-failed'), { format: 'kv.maint-failed', version: FORMATS['kv.maint-failed'], value })
-    expect([decodeFailed(value)!.all, decodeFailed(value)!.inARow]).toEqual([failed, rows])
+    expect([decodeFailed(value)!.all, decodeFailed(value)!.inARow, decodeFailed(value)!.aside]).toEqual([failed, rows, aside])
     // A hint of another version is no hint: nothing is known to fail (contracts/COMPATIBILITY.md §3.2, the safe direction).
     expect(decodeFailed(value.replace('"v":1', '"v":2'))).toBeNull()
   })
@@ -80,12 +81,12 @@ describe('golden formats: every format this component writes has a golden file f
     expect((await env.CONFIG.getWithMetadata(maintMarkerKey(tenant))).metadata).toEqual(newer)
     await expect(maintainTenant(q.env, engine, tenant)).rejects.toThrow(/version 2/)
     expect((await env.CONFIG.getWithMetadata(maintMarkerKey(tenant))).metadata).toEqual(newer)
-    // The message that run came from is retried, not acknowledged or dead-lettered.
-    const batch = createMessageBatch(MAINT_QUEUE_NAME, [{ id: 'g', timestamp: 0, attempts: 1, body: { v: 1, tenant } }])
+    // Every message of the tenant in that run's batch is retried, not acknowledged or dead-lettered: nothing was done for any.
+    const batch = createMessageBatch(MAINT_QUEUE_NAME, ['g', 'h', 'i'].map((id, i) => ({ id, timestamp: new Date(0), attempts: 1 + i, body: { v: 1, tenant } })))
     const ctx = createExecutionContext()
     const out = await consumeMaintBatch(batch, q.env, engine)
     expect(out[0]).toMatchObject({ action: 'again', why: expect.stringContaining('version 2') })
-    expect((await getQueueResult(batch, ctx)).retryMessages.map((m) => m.msgId)).toEqual(['g'])
+    expect((await getQueueResult(batch, ctx)).retryMessages.map((m) => m.msgId)).toEqual(['g', 'h', 'i'])
     await env.CONFIG.delete(maintMarkerKey(tenant))
   })
 

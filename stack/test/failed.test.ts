@@ -129,13 +129,16 @@ describe('a failing merge between maintenance runs', () => {
 
   it('an entry this release does not understand is left out, the others are kept', () => {
     const good = { kind: 'logs' as const, files: ['0a1b2c3d'], tried: 3, times: 2, at: 5, reason: 'row_count' as const }
-    const row = { kind: 'logs' as const, failures: 3, at: 5 }
-    const read = (r: unknown) => { const f = decodeFailed(JSON.stringify(r))!; return [f.all, f.inARow] }
-    expect(read(JSON.parse(encodeFailed(new FailedMerges([good], [row]))))).toEqual([[good], [row]])
+    const row = { kind: 'logs' as const, failures: 3, at: 5, newest: true }
+    const aside = { kind: 'logs' as const, files: ['4e5f6071', '8a9b0c1d'], due: 6 }
+    const read = (r: unknown) => { const f = decodeFailed(JSON.stringify(r))!; return [f.all, f.inARow, f.aside] }
+    expect(read(JSON.parse(encodeFailed(new FailedMerges([good], [row], [aside]))))).toEqual([[good], [row], [aside]])
     const odd = [{ ...good, kind: 'rollups' }, { ...good, reason: 'later' }, { ...good, files: ['../../x'] }, { ...good, at: 'soon' }, { ...good, times: null }, { ...good, times: 0 }, { ...good, tried: undefined }, null, 7]
-    const oddRows = [{ ...row, kind: 'rollups' }, { ...row, failures: 'many' }, { ...row, at: 0 }, null, 7]
-    expect(read({ v: 1, failed: [...odd, good], rows: [...oddRows, row] })).toEqual([[good], [row]])
-    expect(read({ failed: [good], rows: 'none' })).toEqual([[good], []]) // `v` absent means 1
+    const oddRows = [{ ...row, kind: 'rollups' }, { ...row, failures: 'many' }, { ...row, at: 0 }, { ...row, newest: 1 }, null, 7]
+    const written = { ...aside, files: aside.files.join('') }
+    const oddAside = [{ ...written, kind: 'rollups' }, { ...written, files: '4e5f607' }, { ...written, files: ['4e5f6071'] }, { ...written, files: '' }, { ...written, due: null }, null, 7]
+    expect(read({ v: 1, failed: [...odd, good], rows: [...oddRows, row], aside: [...oddAside, written] })).toEqual([[good], [row], [aside]])
+    expect(read({ failed: [good], rows: 'none', aside: 'none' })).toEqual([[good], [], []]) // `v` absent means 1
   })
 })
 

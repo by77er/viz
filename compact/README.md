@@ -14,11 +14,11 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | `test/signals.test.ts` | 10 tests: compaction of `spans`, `trace_index` and `logs` (open hour, closed day, an engine without the merge) and D30's cases for those tables |
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
-| `test/failed.test.ts` | 26 tests: the notes of failed merges (7), merges that fail against the real `Shard`, `Ledger` and flush (12), and days of runs over a pretend lake (7) (D113) |
+| `test/failed.test.ts` | 37 tests: the notes of failed merges (9), merges that fail against the real `Shard`, `Ledger` and flush (12), and days of runs over a pretend lake (16) (D113) |
 | `test/lake.ts` | The pretend lake: a ledger, a bucket and an engine in memory, for tests of very many files or runs |
 | `test/footer.test.ts`, `test/files.ts` | 3 tests: `held` reads what hyparquet reads from the same files, every table, one row group or several; unknown fields are passed over; 3,000 broken footers end in an error or in numbers (D113) |
 | `src/price.ts` | What a merge is priced by: `PRICES` per value and MiB, `readPrices` (the footers of the files it would take), `KeptPrices` (kept from run to run), `FooterReads` (how many a run may read), and the guess they are chosen by first (`modelledCpuMs`) (D82, D113) |
-| `test/price.test.ts` | 11 tests: the prices against what merges cost on Cloudflare (S28), read from the ends of files, a merge chosen by them, and what a run reads of footers (5) (D113) |
+| `test/price.test.ts` | 12 tests: the prices against what merges cost on Cloudflare (S28), read from the ends of files, a merge chosen by them, and what a run reads of footers (6) (D113) |
 | `test/budget.test.ts` | 8 tests: the guess (bytes and rows), inputs chosen under a price, budgets of a step and a run, a conflict charged (D82 and its review) |
 
 Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for tests.
@@ -125,13 +125,20 @@ with a `MergeError` when the merge it had started throws: which merge, and what 
   day, but stay in the list that a merge must not jump over. When they are due, and nothing else is, in
   any table, they are tried among themselves, at most half as many at a time as the merge that failed
   had (`nextInputs`), but two where one file alone is no merge (an open day).
+- **A file that failed alone is set aside** (`Aside`). Of such files of a kind one is tried a day, in turn; if it
+  merges, the next is due at once.
+- **The newest go first while something is known to fail.** `chooseJob` then takes the newest day, and in it the
+  newest files, before older ones, so files that no merge can take do not hold up new ones.
 - **A kind of which nothing can be merged pauses.** After `FAILURES_BEFORE_PAUSE` (8) failures of a kind in a
-  row, with no success in between, nothing of it is merged for `PAUSE_MS` (6 hours), whatever is new or due;
-  then one merge is tried, new files first. If it fails, six hours more. If it succeeds, the kind goes on in
-  the same run. So a kind whose every merge fails costs eight merges and then four a day, however many
+  row, with no success in between, it pauses for `PAUSE_MS` (6 hours). If the last failure was of new files of the
+  newest day nothing of it is merged, whatever is new or due; otherwise new files of the newest day still are.
+  Then one merge is tried, new files first. If it fails, six hours more. If it succeeds, the kind goes on in
+  the same run. So a kind whose every merge fails costs eight merges and then about four a day, however many
   files it has, and is merged again within six hours of working again; the files of its last failures
   before the pause wait a day at most. A failure during the pause does not make its files wait longer.
-- **Bounded.** `MAX_FAILED` (100) merges of a kind are remembered. Files that are no longer live are forgotten
+- **Bounded.** `MAX_FAILED` (100) merges of a kind are remembered one by one; past that the files of the one that
+  had the fewest are set aside. `MAX_ASIDE` (5,000) files of a kind are set aside at most; past that the one that has
+  waited the longest is forgotten and tried again like any other, after all that is newer. Files that are no longer live are forgotten
   at the next look.
 - **When to look again.** A run in which something failed answers a `nextDueAt` at most 10 minutes away.
 - `compactTenant` itself rejects only when it cannot tell what to merge (the ledger does not answer).
@@ -204,7 +211,7 @@ ruler prices a warm-up (D51), and starts only if the price fits.
   they could be merged and by what they hold cannot (log lines with very many metadata entries: eight level-2
   files of 0.56 MiB each, of 5.6 s each). `StepOptions.prices` keeps prices from step to step, and with `KeptPrices`
   (the 10,000 learnt last) from run to run. `StepOptions.reads` (`FooterReads`) is how many footers the run may
-  read, a quarter of it for each kind of table. When half of a quarter is spent and more is wanted, the
+  read (a footer above 128 KiB takes two reads, so up to twice as many requests), a quarter of it for each kind of table. When half of a quarter is spent and more is wanted, the
   other half goes to files from a random place on, so every file has its turn even if no run remembers
   a price; after that the run goes on with the files whose price it knows. A run that passed files over
   answers `more` if it merged something, otherwise a `nextDueAt` at most six hours away (`LOOK_AGAIN_MS`).
@@ -386,17 +393,22 @@ The property test for I8 and the soak are in `stack/` (`test/compaction.property
 `test/soak.test.ts`). Mutants: `stack/scripts/mutants.mjs compaction` and `review` (run on a
 copy, never in the checkout); results in `stack/README.md`.
 
-**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **84 of 84**, 8 files; `npx tsc --noEmit`
+**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **96 of 96**, 8 files; `npx tsc --noEmit`
 clean. The five days of a kind whose every merge fails, on the source before its review: 1,125 to 1,152 merges a
-day at a run a minute and 24 at a run an hour; now 8 to 12 on the first day and 3 or 4 on each other (counted in
-a pretend lake, not measured on Cloudflare).
+day at a run a minute and 24 at a run an hour; now 8 to 12 on the first day and 3 or 4 on each other. Beside 32, 128, 320 or 960 files of a
+closed day that no merge can take, a good file every ten minutes for six days: 47 merges of good files on the first
+day and 52 on each other, the same as with no bad file, and the first at the same time; the merges that
+failed were one a run (144 a day) at most, for one, two, four and five days, and then one a day. With 64, 320 and 960
+bad files on the newest day itself: the first good merge after 7.2 hours, then 51 to 54 a day. All of this is counted in a pretend lake, not
+measured on Cloudflare.
 
 ## Mutants of D113
 
 `stack/scripts/mutants.mjs failures` on a copy of the tree in a scratch directory, 2026-12-31, after the
-unmutated tests had passed there: **59 of 59 killed**, 21 of them for the rules that the independent review
-changed (`stack/README.md`, last section). By file: 20 in `compact/src/compact.ts` and `failed.ts` against
-`test/failed.test.ts`, 10 in `price.ts`, `footer.ts` and the choice by price against `test/price.test.ts`,
+unmutated tests had passed there: **71 of 71 killed**, 21 of them for the rules that the first round of the independent review
+changed and 12 for the second (`stack/README.md`, last section). One of the 12 ("while a kind pauses for its older files,
+those are merged") survived at first; a test was added and the mutant run again. By file: 29 in `compact/src/compact.ts` and `failed.ts` against
+`test/failed.test.ts`, 11 in `price.ts`, `footer.ts` and the choice by price against `test/price.test.ts`,
 `footer.test.ts` and `budget.test.ts`, the others in `stack/`. The run prints which test killed each.
 
 ## Mutants of the span and log compaction
@@ -479,9 +491,14 @@ object (§3.2).
   that alone costs more than 8 s by the new one (S28: spans with 128 attributes on span and resource, 22,520 rows,
   10.3 s) is left as it is: it stays at level 1 after its day closes, readable and correct, until it expires. By reading
   and from S28's figures; not run.
-- **Eight files of a kind that no merge can take, and nothing else to merge,** look like a kind that is at
-  fault: they can fail one after another with no success in between, and new files of that kind then wait
-  up to six hours, once each time.
+- **Many files that no merge can take, and nothing else to merge,** look like a kind that is at fault, and so do such
+  files on the newest day: they fail one after another with no success in between, and new files of that kind then
+  wait up to six hours, once. So does a store that does not answer for eight runs. Files that arrive late for a day before the
+  newest wait with the pause.
+- **Very many files that no merge can take cost a merge a run until all are set aside**, about two for each file in
+  all: 960 of them, at a run every ten minutes, took five days. With more than 5,000 of a kind it does not end until they
+  expire; new files are merged first all the same (that number was not run). A good file that was set aside among
+  them waits for its turn, one a day: readable and correct, but not merged.
 - **The prices are of one engine on the machines of one day** (S28). An engine that gets slower, or a slower
   machine, costs more than they say; the batch's budget of 15 s against a limit of 30 s is the headroom, and
   a merge that ends an invocation all the same is remembered (`stack/README.md`). After a change of the

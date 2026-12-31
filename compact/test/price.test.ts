@@ -237,6 +237,25 @@ describe('what a run reads of footers', () => {
     expect(runs).toBeLessThan(60)
   })
 
+  it('no merge jumps over a file that was passed over: it is live, though this run does without it', async () => {
+    const lake = pretendLake()
+    const old = [0, 1].map(() => lake.add('logs', day(0), 0, small, 10_000))
+    const between = lake.add('logs', day(0), 0, small, 10_000)
+    const late = [0, 1].map(() => lake.add('logs', day(0), 0, small, 10_000))
+    // The prices of the others are known, and there is no room to read the footer of the one between them.
+    const prices = new Map([...old, ...late].map((f) => [f.key, 1]))
+    const swaps: string[][] = []
+    const inner = lake.env.LEDGER.get(lake.env.LEDGER.idFromName('pretend'))
+    const LEDGER = { idFromName: (n: string) => n, get: () => ({ plan: inner.plan, replace: (r: { remove: string[]; add: never[] }) => (swaps.push(r.remove), inner.replace(r as never)) }) } as unknown as typeof lake.env.LEDGER
+    const reads = new FooterReads(0, seeded())
+    const run = await compactTenant({ ...lake.env, LEDGER }, lake.engine, 'pretend', { now: NOW, prices, reads })
+    expect([lake.footers.includes(between.key), reads.left]).toEqual([false, true])
+    expect(swaps.length).toBeGreaterThan(0)
+    expect(lake.live('logs').some((f) => f.key === between.key)).toBe(true)
+    for (const s of swaps) expect(s.some((k) => old.some((f) => f.key === k)) && s.some((k) => late.some((f) => f.key === k))).toBe(false)
+    expect(run.steps.filter((x) => x.status === 'conflict' || x.status === 'error')).toEqual([])
+  })
+
   it('with a warm memory each run goes on where the prices end, and then reads nothing', async () => {
     const lake = dense(40, 20)
     const prices = new KeptPrices()

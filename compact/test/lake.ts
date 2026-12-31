@@ -41,10 +41,10 @@ export function pretendLake(tenant = 'pretend') {
     /** Whether a merge fails. */
     broken: false,
     live: (table?: SignalTable): LiveFile[] => [...live.values()].filter((f) => table === undefined || f.table === table).sort((a, b) => a.precedence - b.precedence),
-    /** A file of `table` that arrived `level`-high on `day`, with `bytes` as its size. */
-    add(table: Exclude<SignalTable, 'spans'>, day: string, level: number, held: Held, bytes: number): LiveFile {
+    /** A file of `table` that arrived `level`-high on `day`, with `bytes` as its size and rows of the time `at`. */
+    add(table: Exclude<SignalTable, 'spans'>, day: string, level: number, held: Held, bytes: number, at?: number): LiveFile {
       const n = ++written
-      const minTs = Date.parse(`${day}T12:00:00Z`) + n
+      const minTs = at ?? Date.parse(`${day}T12:00:00Z`) + n
       const key = `cell-0/data/${table}/tenant=${tenant}/day=${day}/L${level}-s-${n}-${n.toString(16).padStart(8, '0')}.parquet`
       const file: LiveFile = { table, day, key, bytes, rows: held.rows, minTs, maxTs: minTs, level, index: '', precedence: n, precedenceLow: n } as unknown as LiveFile
       live.set(key, file)

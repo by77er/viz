@@ -6865,21 +6865,35 @@ entry records what keeps them going when a part of them fails.
    other merge for ten minutes, after a second failure for an hour, then six hours, then a day each
    time. They are then tried among themselves, half as many at a time as the merge that failed had, so
    a file that no merge can take is soon alone and what it was merged with goes on without it. (While
-   its day is open the fewest are two: one file alone is a merge only once the day has closed.) New
-   files are never held up by old ones, and whatever else is due goes first, in every table. Files
-   that rest are still live: no merge may jump over them (D22), so some of their neighbours can wait
-   with them until a day closes.
+   its day is open the fewest are two: one file alone is a merge only once the day has closed.)
+   Whatever else is due goes first, in every table. Files that rest are still live: no merge may jump
+   over them (D22), so some of their neighbours can wait with them until a day closes.
+
+   A file that failed alone is **set aside**: of all such files of a kind one is tried a day, in turn, and
+   if it merges the next is due at once. While any file of a kind is known to fail, the kind is merged from
+   its newest day and newest files backwards, not from its oldest. So old files that no merge can take, however
+   many, do not hold up new ones: with 32, 128, 320 and 960 of a closed day, files that arrive every ten minutes
+   are merged as if there were none (counted in a pretend lake over six days). Each run also pays
+   for one merge that fails until all are set aside, about two in all for each such file. Point 3 has the one delay.
 3. **A kind of which nothing can be merged pauses.** Eight merges of a kind that fail one after another,
-   none succeeding in between, say that the kind is at fault (an engine that is broken for it) and not a file.
-   Nothing of it is then merged for six hours, whatever is flushed and whatever is due again; then one merge
-   is tried. If it fails the kind pauses again; if it succeeds the row is forgotten and the kind goes on in
-   the same run. So a tenant pays for eight merges and then for four a day, however many files it has,
-   and a kind that works again is merged within six hours. A failure during the pause does not make the
+   none succeeding in between, begin a pause of six hours. If the last of them was of new files of the newest
+   day, the kind itself seems at fault (an engine that is broken for it, or a store that did not answer) and nothing
+   of it is merged, whatever is flushed and whatever is due again. If it was of older files or a retry, that says nothing
+   of new ones: those of the newest day go on, and the rest waits. After the pause one merge
+   is tried, the newest first. If it fails the kind pauses again; if it succeeds the row is forgotten and the kind goes on in
+   the same run. So a tenant pays for eight merges and then for about four a day, however many files it has (eight a day at
+   most, if merges of older files and of the newest day fail in turn),
+   and a kind that works again is merged within six hours. The price is one delay: if a kind has nothing to merge
+   but eight merges' worth of files that fail, or such files are of the newest day itself, its new files wait up to six
+   hours, once. A failure during the pause does not make the
    files of that merge wait longer: it says nothing new of them. Those of its last failures before the
-   pause wait their time, a day at most. Of each kind a hundred failed merges are remembered.
+   pause wait their time, a day at most. Of each kind a hundred failed merges are
+   remembered one by one; past that, the files of the one that had the fewest are set aside (point 2). At most 5,000 files
+   of a kind are set aside, 40 KB. Past that the one that has waited the longest is forgotten and tried again
+   like any other file, after all that is newer: a run then pays for one such merge again, and new files still go first.
 4. **The notes live in KV**, in a key of their own, `maint-failed:<tenant>` (format `kv.maint-failed`
    version 1): the content hashes of the files, how many the merge had, how often and when it failed,
-   and a reason from a closed list; and of each kind how many merges failed in a row, and when the last did. The key is deleted with its last note and expires by itself a day
+   and a reason from a closed list; and of each kind how many merges failed in a row, when the last did and whether it was of new files of the newest day, and the files set aside, eight characters each. It has at most 160 KB of those. The key is deleted with its last note and expires by itself a day
    after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
    is tried once more; no answer depends on it. A release that does not know the key does not read it,
    so it holds back no rollback.
@@ -6897,7 +6911,8 @@ entry records what keeps them going when a part of them fails.
    fit, the policy picks again. Until a footer is read the price is a guess from rows and size, which
    decides only which footers are read first. A tenant can have very many files that look as if they could be
    merged and, by what they hold, cannot. So prices are kept in the isolate's memory from run to run (files
-   never change; 10,000 of them), and one invocation reads at most 2,000 footers, shared equally by the
+   never change; 10,000 of them), and one invocation reads at most 2,000 footers (up to 4,000 requests, since a footer above 128 KiB takes two; an
+   invocation may make 10,000), shared equally by the
    tenants of its batch, 512 for one tenant, a quarter of that for each kind of table. Half of a kind's
    part is read in the policy's order and, if that is not enough, the other half from a random place on, so
    every file has its turn even if no run remembers a price. A run that passed files over is followed by
@@ -6942,6 +6957,11 @@ entry records what keeps them going when a part of them fails.
   fails: if only those still waiting count, one comes due every few minutes and a merge of other files
   takes its place, about one a run for ever; if all count, eight files that no merge can take end the
   merging of their kind for good.
+- *Forget a failed merge when there are too many* (point 3 until the second round of its review). Its files are then as new
+  as any and fail again: with more than a hundred such files of an old day nothing newer of the kind was merged.
+- *The newest day first always.* Without failures the order makes no difference to what is merged, and oldest first
+  finishes a day before it starts the next.
+- *Try all files that were set aside once a day.* That is a merge a day for each, for as long as they live.
 - *A pause that grows.* It saves two merges a day and makes a kind that works again wait longer.
 - *A price kept in the ledger or in KV*, so that no run ever reads a footer twice. A second store to keep true,
   for US$0.36 per million reads that the bound already limits.

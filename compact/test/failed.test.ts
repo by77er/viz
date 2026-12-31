@@ -12,7 +12,7 @@ import { parquetReadObjects } from '../../bench/node_modules/hyparquet/src/index
 import { type LedgerTable, type LiveFile, TABLES } from '../../contracts/ledger'
 import { encodeLogBatch, encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { T0, append, flushSettled, ledgerStub, sha256Hex, shardStub, someSamples } from '../../flush/test/helpers'
-import { type CompactEnv, type CompactRun, FAILURES_BEFORE_PAUSE, FailedMerges, type JobSummary, MAX_FAILED, type MergeKind, PAUSE_MS, RETRY_AFTER_MS, compactStep, compactTenant, contentHash, engine, filesOf, kindOf, nextInputs } from '../src/index'
+import { type CompactEnv, type CompactRun, FAILURES_BEFORE_PAUSE, FailedMerges, type JobSummary, MAX_ASIDE, MAX_FAILED, type MergeKind, PAUSE_MS, RETRY_AFTER_MS, compactStep, compactTenant, contentHash, engine, filesOf, kindOf, nextInputs } from '../src/index'
 import { pretendLake } from './lake'
 
 const MIN = 60_000
@@ -144,10 +144,10 @@ describe('what is remembered of failed merges', () => {
     // Half of the four that failed first, whatever is left of them, and half of the two that failed after them.
     expect(m.all.map(nextInputs)).toEqual([2, 1])
     // Another table's files are another table's.
-    m.add('logs', ['a3'], 'row_count', T0)
+    m.add('logs', ['a3', 'b3'], 'row_count', T0)
     expect(m.filesOf('spans')).toEqual(new Set(['a1', 'a2', 'a3', 'a4']))
     expect(m.refresh('spans', new Set(['a2']), T0)).toEqual([])
-    expect(m.all.map((f) => [f.kind, f.files])).toEqual([['spans', ['a2']], ['logs', ['a3']]])
+    expect(m.all.map((f) => [f.kind, f.files])).toEqual([['spans', ['a2']], ['logs', ['a3', 'b3']]])
   })
 
   it('a merge noted before it starts counts one failure, whether it then fails or never ends; the second is found out once', () => {
@@ -173,22 +173,24 @@ describe('what is remembered of failed merges', () => {
   it('a kind of which eight merges failed in a row pauses for six hours, and again after each one more; one that succeeds ends it', () => {
     const m = new FailedMerges()
     for (let i = 0; i < FAILURES_BEFORE_PAUSE; i++) {
-      expect(m.paused('logs', T0)).toBe(false)
-      m.add('logs', [`f${i}`], 'exception', T0 + i)
+      expect(m.may('logs', T0)).toBe('all')
+      m.add('logs', [`f${i}`, `g${i}`], 'exception', T0 + i)
     }
     const resumes = T0 + FAILURES_BEFORE_PAUSE - 1 + PAUSE_MS
-    expect([m.paused('logs', resumes - 1), m.paused('logs', resumes), m.paused('spans', T0 + 10)]).toEqual([true, false, false])
+    expect([m.may('logs', resumes - 1), m.may('logs', resumes), m.may('spans', T0 + 10)]).toEqual(['none', 'all', 'all'])
     // Its files are due long before; they wait with the kind.
     expect(m.hasRetries(T0 + HOUR)).toBe(false)
     expect(m.nextAt(T0 + HOUR)).toBe(resumes)
     // One more fails: another six hours. It says nothing new of its files, which wait no longer than they did.
-    expect(m.add('logs', ['f0'], 'exception', resumes)).toMatchObject({ times: 1 })
-    expect(m.paused('logs', resumes + PAUSE_MS - 1)).toBe(true)
+    expect(m.add('logs', ['f0', 'g0'], 'exception', resumes, false)).toMatchObject({ times: 1 })
+    // It was of older files, so new files of the newest day may still be merged.
+    expect(m.may('logs', resumes + PAUSE_MS - 1)).toBe('newest')
+    expect(m.hasRetries(resumes + PAUSE_MS - 1)).toBe(false)
     // What a caller keeps and gives back is the same.
     const kept = new FailedMerges(m.all, m.inARow)
-    expect(kept.inARow).toEqual([{ kind: 'logs', failures: FAILURES_BEFORE_PAUSE + 1, at: resumes }])
-    kept.succeeded('logs', ['f1'])
-    expect([kept.inARow, kept.paused('logs', resumes + 1), kept.hasRetries(resumes + 1)]).toEqual([[], false, true])
+    expect(kept.inARow).toEqual([{ kind: 'logs', failures: FAILURES_BEFORE_PAUSE + 1, at: resumes, newest: false }])
+    kept.succeeded('logs', ['f1', 'g1'], resumes)
+    expect([kept.inARow, kept.may('logs', resumes + 1), kept.hasRetries(resumes + 1)]).toEqual([[], 'all', true])
   })
 
   it('a merge that only started counts in the row if it never ends, and not if it ends without a failure', () => {
@@ -198,23 +200,58 @@ describe('what is remembered of failed merges', () => {
     m.add('logs', ['b1'], 'started', T0 + MIN)
     expect(row()).toEqual([2])
     m.end('logs', ['b1'])
-    expect(m.inARow).toEqual([{ kind: 'logs', failures: 1, at: T0 }])
+    expect(m.inARow).toEqual([{ kind: 'logs', failures: 1, at: T0, newest: true }])
     m.add('logs', ['b1'], 'started', T0 + MIN)
     m.add('logs', ['b1'], 'row_count', T0 + 2 * MIN)
     expect(row()).toEqual([2])
     // Six that end their invocations: the kind pauses.
     for (let i = 0; i < FAILURES_BEFORE_PAUSE - 2; i++) m.add('logs', [`c${i}`], 'started', T0 + 3 * MIN)
-    expect(new FailedMerges(m.all, m.inARow).paused('logs', T0 + HOUR)).toBe(true)
+    expect(new FailedMerges(m.all, m.inARow, m.aside).may('logs', T0 + HOUR)).toBe('none')
     // The last file goes, and the row with it.
     m.refresh('logs', new Set(), T0 + HOUR)
     expect(m.inARow).toEqual([])
   })
 
-  it('is bounded: past a hundred merges of a kind, the one due the longest is forgotten', () => {
+  it('is bounded: past a hundred merges of a kind, the files of one that had the fewest are set aside, not forgotten', () => {
     const m = new FailedMerges()
-    for (let i = 0; i <= MAX_FAILED; i++) m.add('logs', [`f${i}`], 'exception', T0 + i)
+    m.add('logs', ['a', 'b', 'c'], 'exception', T0)
+    for (let i = 1; i <= MAX_FAILED; i++) m.add('logs', [`f${i}`, `g${i}`], 'exception', T0 + i)
     expect(m.all).toHaveLength(MAX_FAILED)
-    expect([m.all[0]!.files, m.all.at(-1)!.files]).toEqual([['f1'], [`f${MAX_FAILED}`]])
+    expect(m.aside).toEqual([{ kind: 'logs', files: ['f1', 'g1'], due: T0 + MAX_FAILED + 24 * HOUR }])
+    expect(m.filesOf('logs').size).toBe(3 + 2 * MAX_FAILED)
+  })
+
+  it('a file that failed alone is set aside: one a day is tried, in turn, and the next at once if it merges', () => {
+    const DAY = 24 * HOUR
+    let m = new FailedMerges()
+    for (const f of ['a', 'b', 'c']) m.add('logs', [f], 'exception', T0)
+    expect([m.all, m.asideDue('logs', T0 + DAY - 1), m.nextAt(T0)]).toEqual([[], [], T0 + DAY])
+    expect(m.asideDue('logs', T0 + DAY)).toEqual(['a', 'b', 'c'])
+    expect(m.hasRetries(T0 + DAY)).toBe(true)
+    // Noted before it starts, and then it fails: it goes behind the others, which wait another day.
+    m.add('logs', ['a'], 'started', T0 + DAY, false)
+    expect(m.asideDue('logs', T0 + DAY)).toEqual([])
+    m.add('logs', ['a'], 'exception', T0 + DAY, false)
+    expect(m.aside).toEqual([{ kind: 'logs', files: ['b', 'c', 'a'], due: T0 + 2 * DAY }])
+    // Two that failed together had the turn as well.
+    m.add('logs', ['b', 'c'], 'exception', T0 + 2 * DAY, false)
+    expect(m.aside).toEqual([{ kind: 'logs', files: ['a'], due: T0 + 3 * DAY }])
+    // One that merges: the others at once. What a caller keeps and gives back is the same, and what is gone is forgotten.
+    m = new FailedMerges([], m.inARow, [{ kind: 'logs', files: ['a', 'b', 'c'], due: T0 }])
+    m.add('logs', ['a'], 'started', T0 + 3 * DAY, false)
+    m.succeeded('logs', ['a'], T0 + 3 * DAY)
+    expect(m.asideDue('logs', T0 + 3 * DAY)).toEqual(['b', 'c'])
+    m.refresh('logs', new Set(['c']), T0)
+    expect(m.aside.map((a) => a.files)).toEqual([['c']])
+    m.refresh('logs', new Set(), T0)
+    expect(m.aside).toEqual([])
+  })
+
+  it('what is set aside is bounded too: past its most the one that has waited the longest is forgotten', () => {
+    const files = Array.from({ length: MAX_ASIDE }, (_, i) => `f${i}`)
+    const m = new FailedMerges([], [], [{ kind: 'logs', files, due: T0 }])
+    m.add('logs', ['late'], 'exception', T0)
+    expect([m.aside[0]!.files.length, m.aside[0]!.files[0], m.aside[0]!.files.at(-1)]).toEqual([MAX_ASIDE, 'f1', 'late'])
   })
 
   it('does not change under its caller: it copies what it is given', () => {
@@ -358,7 +395,7 @@ describe('a merge that fails costs only itself', () => {
     expect(await at(now + MIN)).toMatchObject({ told: ['logs:merged', 'logs:merged', 'idle'], merges: [[3], [-1, -1]] })
     expect((await t.files('logs')).map((f) => [f.level, contentHash(f.key) === bad])).toEqual([[2, false], [0, true], [2, false]])
     // From here on the file that cannot be read costs one merge of itself a day.
-    expect(failed.all).toMatchObject([{ files: [bad], times: 5, at: now }])
+    expect([failed.all, failed.aside]).toEqual([[], [{ kind: 'logs', files: [bad], due: now + 24 * HOUR }]])
     for (let day = 1; day <= 3; day++) expect((await at(now + day * 24 * HOUR)).merges).toEqual([[2]])
   })
 
@@ -409,7 +446,7 @@ describe('a merge that fails costs only itself', () => {
     const t = tenant('rests')
     await t.flush('traces', 6)
     const files = (await t.files('spans')).map((f) => contentHash(f.key))
-    const failed = new FailedMerges([{ kind: 'spans', files: files.slice(0, 2), tried: 4, times: 1, at: QUIET, reason: 'exception' }], [{ kind: 'spans', failures: FAILURES_BEFORE_PAUSE, at: QUIET }])
+    const failed = new FailedMerges([{ kind: 'spans', files: files.slice(0, 2), tried: 4, times: 1, at: QUIET, reason: 'exception' }], [{ kind: 'spans', failures: FAILURES_BEFORE_PAUSE, at: QUIET, newest: true }])
     const w = await watched(t, () => null)
     const run = await compactTenant(env, w.engine, t.name, { now: QUIET + HOUR, failed })
     expect(told(run)).toEqual(['trace_index:merged', 'idle'])
@@ -440,14 +477,95 @@ describe('a kind whose every merge fails', () => {
 
   /** Runs of a tenant, each with the notes as the one before it left them. */
   function runs(lake: ReturnType<typeof pretendLake>) {
-    let kept: [FailedMerges['all'], FailedMerges['inARow']] = [[], []]
+    let kept: [FailedMerges['all'], FailedMerges['inARow'], FailedMerges['aside']] = [[], [], []]
     return async (now: number) => {
       const failed = new FailedMerges(...kept)
       const run = await compactTenant(lake.env, lake.engine, 'pretend', { now, failed })
-      kept = [failed.all, failed.inARow]
+      kept = [failed.all, failed.inARow, failed.aside]
       return run
     }
   }
+
+  /** From here on a merge of a file with 77 rows fails; returns how many have. */
+  function failing77(lake: ReturnType<typeof pretendLake>): () => number {
+    const merge = lake.engine.mergeSignalFiles
+    let failures = 0
+    lake.engine.mergeSignalFiles = ((table, inputs) => {
+      if (inputs.some((b) => new TextDecoder().decode(b).startsWith('{"rows":77,'))) {
+        failures++
+        throw new Error('injected: this file cannot be read')
+      }
+      return merge(table, inputs)
+    }) as typeof merge
+    return () => failures
+  }
+
+  /** `bad` files of the day `of`, closed by default, that no merge can take, and a good file every ten minutes, a run after each: for each day the good merges and the failed ones. */
+  async function beside(bad: number, days: number, quiet = 0, of = '2026-11-08') {
+    const lake = pretendLake()
+    const failures = failing77(lake)
+    for (let i = 0; i < bad; i++) lake.add('logs', of, 0, { ...small, rows: 77 }, 10_000, Date.parse(`${of}T00:00:00Z`) + i)
+    const run = runs(lake)
+    const good: number[] = []
+    const failed: number[] = []
+    let first: number | null = null
+    for (let at = 0; at < days * DAY; at += 10 * MIN) {
+      const day = Math.floor(at / DAY)
+      const now = START + at
+      const before = failures()
+      if (at >= quiet) lake.add('logs', new Date(now).toISOString().slice(0, 10), 0, small, 10_000, now)
+      const r = await run(now)
+      if (r.merged > 0) first ??= at
+      good[day] = (good[day] ?? 0) + r.merged
+      failed[day] = (failed[day] ?? 0) + failures() - before
+    }
+    return { good, failed, first: first!, live: lake.live('logs') }
+  }
+
+  it.each([32, 128, 320, 960])('%i files of a closed day that no merge can take do not hold up new ones: those are merged as if there were none', { timeout: 60_000 }, async (bad) => {
+    const DAYS = 6
+    const alone = await beside(0, DAYS)
+    const r = await beside(bad, DAYS)
+    expect(r.first).toBe(alone.first)
+    expect(r.good).toEqual(alone.good)
+    const kept = (of: typeof r) => of.live.filter((f) => f.rows !== 77).map((f) => [f.day, f.level, f.rows])
+    expect(kept(r)).toEqual(kept(alone))
+    // A run pays for one merge that fails at most, all of them for about two for each bad file, and then for one a day.
+    for (const n of r.failed) expect(n).toBeLessThanOrEqual(144)
+    expect(r.failed.reduce((a, n) => a + n)).toBeLessThanOrEqual(2 * bad + DAYS)
+    expect(r.failed.at(-1)).toBe(1)
+  })
+
+  it.each([64, 320, 960])('%i such files of the newest day itself hold up its new files for one pause at most, once', async (bad) => {
+    const [alone, r] = [await beside(0, 4), await beside(bad, 4, 0, '2026-11-10')]
+    // The first pause ends, and one more hour goes quiet at most.
+    expect(r.first).toBeLessThanOrEqual(PAUSE_MS + 2 * HOUR)
+    for (const [day, n] of r.good.entries()) if (day > 0) expect(n, `day ${day}`).toBeGreaterThanOrEqual(alone.good[day]! - 1)
+  })
+
+  it('while a kind pauses for its older files, those wait, failed or not, and the new files of the newest day are merged', async () => {
+    const lake = pretendLake()
+    const [bad, old] = [0, 1].map(() => [0, 1].map(() => lake.add('logs', '2026-11-07', 0, small, 10_000))) as [LiveFile[], LiveFile[]]
+    for (let i = 0; i < 4; i++) lake.add('logs', '2026-11-08', 0, small, 10_000)
+    const failed = new FailedMerges([{ kind: 'logs', files: bad.map((f) => contentHash(f.key)), tried: 2, times: 1, at: START - HOUR, reason: 'exception' }], [{ kind: 'logs', failures: FAILURES_BEFORE_PAUSE, at: START, newest: false }])
+    // A merge that succeeds ends the pause: one step, to see which was the first.
+    const run = await compactTenant(lake.env, lake.engine, 'pretend', { now: START + MIN, failed, maxSteps: 1 })
+    expect(run.steps).toMatchObject([{ status: 'merged', job: { day: '2026-11-08', newest: true } }])
+    // With nothing of the newest day to merge, the older ones wait for the end of the pause.
+    failed.add('logs', bad.map((f) => contentHash(f.key)), 'exception', START, false)
+    const paused = new FailedMerges(failed.all, [{ kind: 'logs', failures: FAILURES_BEFORE_PAUSE, at: START, newest: false }])
+    expect(await compactTenant(lake.env, lake.engine, 'pretend', { now: START + HOUR, failed: paused })).toMatchObject({ merged: 0, nextDueAt: START + PAUSE_MS })
+    expect(lake.live('logs').filter((f) => f.level === 0).map((f) => f.key)).toEqual([...bad, ...old].map((f) => f.key))
+  })
+
+  it('new files that come only after the kind has paused wait until the pause ends, once', async () => {
+    const [alone, r] = [await beside(0, 5, 2 * DAY), await beside(320, 5, 2 * DAY)]
+    // Nothing else was there to merge, so the kind itself seemed at fault.
+    expect(r.failed[1]).toBeLessThanOrEqual(4)
+    expect(r.first - alone.first).toBeGreaterThan(0)
+    expect(r.first - alone.first).toBeLessThanOrEqual(PAUSE_MS)
+    expect(r.good.slice(3)).toEqual(alone.good.slice(3))
+  })
 
   const cases = [40, 64, 200].flatMap((files) => ([['minute', MIN], ['hour', HOUR]] as const).map(([name, every]) => ({ files, name, every })))
   it.each(cases)('costs about eight merges and then four a day, with $files files and a run a $name, and merges all of them within a day of working again', async ({ files, every }) => {
@@ -477,8 +595,10 @@ describe('a kind whose every merge fails', () => {
     let first: number | null = null
     let done: number | null = null
     for (let at = 0; at <= DAY && done === null; at += every) {
-      const r = await run(back + at)
+      // A run that says there is more is followed by another at once.
+      let r = await run(back + at)
       if (first === null && r.merged > 0) first = at
+      for (let i = 0; r.more && i < 100; i++) r = await run(back + at)
       if (lake.live('logs').every((f) => f.level === 2)) done = at
     }
     expect(first).toBeLessThanOrEqual(PAUSE_MS)
@@ -488,15 +608,7 @@ describe('a kind whose every merge fails', () => {
   it('one file that cannot be merged does not make its kind pause while others can: they are merged as they come', async () => {
     const lake = pretendLake()
     const bad = lake.add('logs', DATA, 0, { ...small, rows: 77 }, 10_000)
-    const merge = lake.engine.mergeSignalFiles
-    let failures = 0
-    lake.engine.mergeSignalFiles = ((table, inputs) => {
-      if (inputs.some((b) => new TextDecoder().decode(b).startsWith('{"rows":77,'))) {
-        failures++
-        throw new Error('injected: this file cannot be read')
-      }
-      return merge(table, inputs)
-    }) as typeof merge
+    const failures = failing77(lake)
     const run = runs(lake)
     for (let at = 0; at < 10 * DAY; at += HOUR) {
       const late = lake.add('logs', DATA, 0, small, 10_000)
@@ -504,7 +616,7 @@ describe('a kind whose every merge fails', () => {
       // The first run's one other file failed with it, and waits with it once.
       if (at > 0) expect(lake.live('logs').some((f) => f.key === late.key), `${at / HOUR} h`).toBe(false)
     }
-    expect(failures).toBeLessThanOrEqual(4 + 10)
+    expect(failures()).toBeLessThanOrEqual(4 + 10)
     expect(lake.live('logs').filter((f) => f.level === 0).map((f) => f.key)).toEqual([bad.key])
   })
 })

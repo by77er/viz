@@ -77,8 +77,9 @@ import { type FooterReads, type Prices, modelledCpuMs, readPrices } from './pric
  * A merge that fails (design/DECISIONS.md D113) costs only itself. `compactTenant` ends the work on
  * its kind of table for the run and goes on with the others, and leaves the merge's files out of
  * every later merge until a time, as `src/failed.ts` says. Such files are still live files a merge
- * must not jump over. What is due without them always goes first, whichever table it is in. A kind
- * of which nothing can be merged pauses.
+ * must not jump over. What is due without them always goes first, whichever table it is in. While
+ * files of a kind are known to fail, the newest of its others go first; after many failures in a row
+ * it pauses.
  */
 
 export interface CompactEnv {
@@ -270,9 +271,17 @@ function grow<T extends Unit>(candidates: T[], start: number, universe: Span[], 
  * The next merge to run, or null, and when to look again if nothing changes (`nextDueAt`:
  * the earliest moment a bucket goes quiet or a day closes; null if time alone will never
  * make a job). `strays` are live files that are not in a pair: a merge must not jump over
- * them either. `prices` is what is known of the files' CPU (`readPrices`, by key).
+ * them either. `prices` is what is known of the files' CPU (`readPrices`, by key). `newest`: the
+ * newest day goes first, and in it the newest files, where otherwise the oldest do.
  */
-export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy: CompactPolicy = DEFAULT_POLICY, strays: Span[] = [], kind: MergeKind = 'metric', prices: Prices = new Map()): { job: Job<T> | null; nextDueAt: number | null } {
+export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy: CompactPolicy = DEFAULT_POLICY, strays: Span[] = [], kind: MergeKind = 'metric', prices: Prices = new Map(), newest = false): { job: Job<T> | null; nextDueAt: number | null } {
+  const ordered = <X>(oldestFirst: X[]): X[] => (newest ? oldestFirst.reverse() : oldestFirst)
+  /** Where a group may start, in the order they are tried. Newest first: where it reaches the last file, then before that. */
+  const starts = (n: number): number[] => {
+    const all = Array.from({ length: n }, (_, i) => i)
+    const last = newest ? Math.max(0, n - policy.maxInputPairs) : 0
+    return [...all.slice(last), ...all.slice(0, last).reverse()]
+  }
   const days = new Map<string, T[]>()
   for (const p of pairs) days.set(p.day, [...(days.get(p.day) ?? []), p])
   let nextDueAt: number | null = null
@@ -280,7 +289,7 @@ export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy
     if (t > now) nextDueAt = nextDueAt === null ? t : Math.min(nextDueAt, t)
   }
 
-  for (const day of [...days.keys()].sort()) {
+  for (const day of ordered([...days.keys()].sort())) {
     const list = days.get(day)!.sort(byPrecedence)
     const universe = [...list.flatMap((p) => p.files.map(spanOf)), ...strays.filter((x) => x.day === day)]
     const closesAt = dayStart(day) + DAY_MS + policy.closeAfterMs
@@ -289,9 +298,9 @@ export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy
       // `spans`, each hour partition on its own (a merge never crosses an hour).
       const partitions = new Map<number | undefined, T[]>()
       for (const p of list.filter((p) => p.level < 2 || p.bytes < policy.smallL2Bytes)) partitions.set(p.hour, [...(partitions.get(p.hour) ?? []), p])
-      for (const hour of [...partitions.keys()].sort((a, b) => (a ?? -1) - (b ?? -1))) {
+      for (const hour of ordered([...partitions.keys()].sort((a, b) => (a ?? -1) - (b ?? -1)))) {
         const candidates = partitions.get(hour)!
-        for (let i = 0; i < candidates.length; i++) {
+        for (const i of starts(candidates.length)) {
           const group = grow(candidates, i, universe, policy, kind, prices)
           // Worth doing if it merges something, or lifts a lower-level pair to level 2.
           if (group.length >= 2 || (group.length === 1 && group[0]!.level < 2)) return { job: { day, level: 2, ...(hour !== undefined ? { hour } : {}), inputs: group, why: 'closed_day' }, nextDueAt: null }
@@ -309,7 +318,7 @@ export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy
       const hour = p.hour ?? Math.min(23, Math.floor((p.maxTs - dayStart(day)) / HOUR_MS))
       buckets.set(hour, [...(buckets.get(hour) ?? []), p])
     }
-    for (const hour of [...buckets.keys()].sort((a, b) => a - b)) {
+    for (const hour of ordered([...buckets.keys()].sort((a, b) => a - b))) {
       const bucket = buckets.get(hour)!
       const l0 = bucket.filter((p) => p.level === 0)
       if (l0.length === 0 || bucket.length < 2) continue
@@ -320,7 +329,7 @@ export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy
         continue
       }
       // The hour's pairs in precedence order; a group must merge at least one level-0 pair.
-      for (let i = 0; i < bucket.length; i++) {
+      for (const i of starts(bucket.length)) {
         const inputs = grow(bucket, i, universe, policy, kind, prices)
         if (inputs.length >= 2 && inputs.some((p) => p.level === 0)) return { job: { day, level: 1, hour, inputs, why }, nextDueAt: null }
       }
@@ -367,6 +376,8 @@ export interface JobSummary {
   inputRows: number
   /** D82: what the merge is modelled to cost in CPU on Cloudflare, from what its inputs hold (src/price.ts). */
   modelledCpuMs: number
+  /** Whether it is of the newest day of its table, and no retry: what its failure says of the table (`FailedMerges.add`). */
+  newest: boolean
 }
 
 /** What a merge was doing when it threw: reading its inputs, merging them, writing the outputs, or swapping them in the ledger. */
@@ -533,13 +544,16 @@ interface Look {
 /** `chooseJob`, leaving out the files of failed merges or, in a look for retries, over the files of one of them at a time; and the files this run does without. */
 function pick<T extends Unit>(units: T[], strays: Span[], policy: CompactPolicy, kind: MergeKind, look: Look): { job: Job<T> | null; nextDueAt: number | null } {
   for (const f of look.failed.refresh(kind, new Set(units.map((u) => contentHash(u.key))), look.now)) look.cutOff?.(f)
-  if (look.failed.paused(kind, look.now)) return { job: null, nextDueAt: null }
+  const may = look.failed.may(kind, look.now)
+  if (may === 'none' || (look.retry && may !== 'all')) return { job: null, nextDueAt: null }
+  const noted = look.failed.filesOf(kind)
+  const only = may === 'newest' ? newestDay(units, noted) : undefined
   const choose = (files: ReadonlySet<string>, inside: boolean, p: CompactPolicy) => {
-    const takes = (u: T) => files.has(contentHash(u.key)) === inside && !look.reads?.passes(kind, u.key)
+    const takes = (u: T) => files.has(contentHash(u.key)) === inside && !look.reads?.passes(kind, u.key) && (only === undefined || u.day === only)
     // What is left out is still live: a merge must not jump over it.
-    return chooseJob(units.filter(takes), look.now, p, [...strays, ...units.filter((u) => !takes(u)).flatMap((u) => u.files.map(spanOf))], kind, look.prices)
+    return chooseJob(units.filter(takes), look.now, p, [...strays, ...units.filter((u) => !takes(u)).flatMap((u) => u.files.map(spanOf))], kind, look.prices, !look.retry && noted.size > 0)
   }
-  if (!look.retry) return choose(look.failed.filesOf(kind), false, policy)
+  if (!look.retry) return choose(noted, false, policy)
   let nextDueAt: number | null = null
   for (const f of look.failed.retries(kind, look.now)) {
     const retry = (most: number) => choose(new Set(f.files), true, { ...policy, maxInputPairs: Math.min(policy.maxInputPairs, most) })
@@ -549,8 +563,22 @@ function pick<T extends Unit>(units: T[], strays: Span[], policy: CompactPolicy,
     if (r.job) return r
     nextDueAt = earliest(nextDueAt, r.nextDueAt)
   }
+  // Of the files that are set aside, the first in turn that is a merge alone; or two, of those that are none.
+  const aside = look.failed.asideDue(kind, look.now)
+  for (let n = 1; aside.length > 0; n *= 8) {
+    for (const maxInputPairs of n === 1 ? [1] : [1, 2]) {
+      const r = choose(new Set(aside.slice(0, n)), true, { ...policy, maxInputPairs })
+      if (r.job) return r
+      nextDueAt = earliest(nextDueAt, r.nextDueAt)
+    }
+    if (n >= aside.length) break
+  }
   return { job: null, nextDueAt }
 }
+
+/** The newest day of the units that are not known to fail. */
+const newestDay = (units: readonly Unit[], noted: ReadonlySet<string>): string | undefined =>
+  units.reduce<string | undefined>((a, u) => ((a === undefined || u.day > a) && !noted.has(contentHash(u.key)) ? u.day : a), undefined)
 
 /**
  * `pick`, by what the files hold. The ledger knows a file's rows and size, from which its price is
@@ -562,7 +590,7 @@ async function choose<T extends Unit>(env: CompactEnv, units: T[], strays: Span[
   for (;;) {
     const { job, nextDueAt } = pick(units, strays, policy, kind, look)
     if (!job) return { job, nextDueAt }
-    const summary = summarise(kind, job, look.prices)
+    const summary = summarise(kind, job, look.prices, !look.retry && job.day === newestDay(units, look.failed.filesOf(kind)))
     const unread = (us: readonly T[]) => us.filter((u) => u.files.some((f) => !look.prices.has(f.key)))
     const wanted = unread(job.inputs)
     if (wanted.length === 0) return { job, summary }
@@ -582,7 +610,7 @@ async function choose<T extends Unit>(env: CompactEnv, units: T[], strays: Span[
   }
 }
 
-function summarise(kind: MergeKind, job: Job<Unit>, prices: Prices): JobSummary {
+function summarise(kind: MergeKind, job: Job<Unit>, prices: Prices, newest: boolean): JobSummary {
   // The key lists (for `remove` and the output name) are sorted by key, per contracts/TABLES.md;
   // for a metric merge first the samples files, then the series files.
   const keys = (i: number) => job.inputs.flatMap((u) => u.files[i]?.key ?? []).sort()
@@ -596,6 +624,7 @@ function summarise(kind: MergeKind, job: Job<Unit>, prices: Prices): JobSummary 
     inputBytes: job.inputs.reduce((a, u) => a + u.bytes, 0),
     inputRows: job.inputs.reduce((a, u) => a + unitRows(u), 0),
     modelledCpuMs: jobMs(kind, job.inputs, prices),
+    newest,
   }
 }
 
@@ -865,11 +894,11 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
     let noted: FailedMerge | undefined
     if (r.status === 'error') {
       failures++
-      noted = failed.add(kind, filesOf(r.job), r.reason, now)
+      noted = failed.add(kind, filesOf(r.job), r.reason, now, r.job.newest)
       skip.add(kind)
     } else if (r.status === 'merged') {
       run.merged++
-      failed.succeeded(kind, filesOf(r.job))
+      failed.succeeded(kind, filesOf(r.job), now)
     } else failed.end(kind, filesOf(r.job))
     await opts.ended?.(r, noted)
   }

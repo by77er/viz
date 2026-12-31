@@ -345,7 +345,8 @@ export const NOTED_FROM = 1 / 2
  * How many footers one maintenance invocation reads at most for the prices of merges, all its tenants
  * together, and how many for one tenant (compact/ `FooterReads`). An invocation may make 10,000
  * requests to R2, KV and Durable Objects (design/reviews/write-path-completion.md, R-7), and what a tenant
- * stores must not use up those of the others in its batch. The most for one tenant is what eight merges
+ * stores must not use up those of the others in its batch. A footer above 128 KiB takes two reads, so the
+ * most is twice as many requests. The most for one tenant is what eight merges
  * of eight files of every kind take, twice over.
  */
 export const MAINT_FOOTERS = 2_000
@@ -386,7 +387,7 @@ async function mergeTenant(env: MaintEnv, engine: Engine, tenant: string, opts: 
     starting: async (job) => {
       if (again === 0 && job.modelledCpuMs < (opts.notedFromMs ?? policy.maxStepCpuMs * NOTED_FROM)) return
       // The time it starts, not the run's: merges of the run before it may have taken minutes.
-      remembered.failed.add(kindOf(job), filesOf(job), 'started', now + (Date.now() - began))
+      remembered.failed.add(kindOf(job), filesOf(job), 'started', now + (Date.now() - began), job.newest)
       await keep()
     },
     cutOff: (merge) => sayFailed(tenant, merge, inARow(merge)),

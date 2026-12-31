@@ -450,15 +450,16 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   follow-up message. The prices are measured on Cloudflare (S28, 2026-12-24, 126 merges of ordinary
   data and of the extremes that the ingest limits allow): no merge that the policy can pick cost more than
   its price, half a second aside for small ones, and ordinary data costs 40 to 80 % of it. Prices are kept in
-  the isolate's memory, and an invocation reads at most 2,000 footers, shared by its tenants. A batch of messages that was delivered before, perhaps
+  the isolate's memory, and an invocation reads at most 2,000 footers (4,000 requests, if all are long), shared by its tenants. A batch of messages that was delivered before, perhaps
   because a merge ended its invocation, does one merge, of half the files and half the price for each
   time; and a merge priced at 4 s or more is noted in KV before it starts, so that one that is cut off is
   known to the runs after it.
 - **A merge that fails costs only itself (D113).** It ends the run's work on its kind of table; the
   others go on. Its files are noted in KV and left out of every merge for ten minutes, then an hour,
   six hours, a day, and are then tried among themselves, half as many at a time, after whatever else is
-  due. After eight failures of a kind in a row nothing of it is merged for six hours, and then one merge is
-  tried, until one succeeds: four a day if nothing can be merged. The note is a hint: losing it costs one more
+  due; a file that failed alone is set aside, and one of those is tried a day. While files of a kind are known to
+  fail its newest are merged first. After eight failures of a kind in a row it pauses for six hours, but for new files if
+  it was older ones that failed, and then one merge is tried, until one succeeds: about four a day if nothing can be merged. The note is a hint: losing it costs one more
   attempt. Every failure is one line at error level, without anything a tenant wrote.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
