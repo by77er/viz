@@ -163,8 +163,8 @@ workers.dev name for example, the gateway answers plain http itself, on every ho
 
 | Over plain http | Answer |
 |---|---|
-| A path of the API (`gateway/src/api-roots.json`), a method other than GET and HEAD, or a request with `Authorization` or `Cookie` | 403, `errorType` `https_required`, with the https address; no backend is asked. With a credential, the message says to replace it |
-| Any other GET or HEAD (a page) | 308 to the same address over https, `no-store` |
+| A path of the API (`gateway/src/api-roots.json`), a method other than GET and HEAD, or a request with `Authorization` | 403, `errorType` `https_required`, with the https address; no backend is asked. With a credential, the message says to replace it |
+| Any other GET or HEAD (a page) | 308 to the same address over https, `no-store`, also with a `Cookie`: viz sets none |
 | `localhost`, `127.0.0.1`, `[::1]` | served as over https: `wrangler dev` and `app/real` run the gateway there. A development machine reached by another name or address needs https |
 
 An alias host names the canonical host's address in both. Every https answer of the gateway on the canonical host carries
@@ -1864,9 +1864,9 @@ All measured here unless it says Cloudflare.
   New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
   the header (`gateway/test/hosts.test.ts`); five backends asked once by many callers at a time and again after five seconds
   (`gateway/test/gateway.test.ts`); a body of the bootstrap that does not end (`gateway/test/bootstrap.test.ts`). Five of them fail on
-  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the eight of D137, the two of the health
-  and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **15 of 15 killed**; `--check`: all
-  108 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
+  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the nine of D137, the two of the health
+  and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **16 of 16 killed**; `--check`: all
+  109 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
   address; asked by another `Host` it answered 403. Not tested: a stage, the end-to-end suites, the browser suites, and what
   the zone does with plain http on every path.
 - **The browser suites on GitHub's runners (D109, 2026-12-24).** The workflow "Browsers", started by hand on the branch, so

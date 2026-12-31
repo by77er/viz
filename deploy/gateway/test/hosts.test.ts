@@ -248,13 +248,11 @@ describe('schemes', () => {
       expect(body.error).toBe(`viz is served over https only; use ${VIZ}${path}. Nothing was done.`)
     }
     expect((await plain(`${HTTP}/`, { method: 'POST', body: 'x' })).res.status).toBe(403)
-    for (const headers of [{ Authorization: 'Bearer viz_k_x' }, { Cookie: 'a=b' }] as Record<string, string>[]) {
-      for (const path of ['/', '/api/v1/write']) {
-        const { res, body } = await plain(`${HTTP}${path}`, { headers })
-        expect(res.status).toBe(403)
-        expect(body.error).toMatch(/Nothing was done\. The credential in this request crossed the network unencrypted: replace it\.$/)
-        expect(body.error).not.toContain('viz_k_x')
-      }
+    for (const path of ['/', '/api/v1/write']) {
+      const { res, body } = await plain(`${HTTP}${path}`, { headers: { Authorization: 'Bearer viz_k_x' } })
+      expect(res.status).toBe(403)
+      expect(body.error).toMatch(/Nothing was done\. The credential in this request crossed the network unencrypted: replace it\.$/)
+      expect(body.error).not.toContain('viz_k_x')
     }
     // An alias host names the canonical address; a stage names its own.
     expect((await plain('http://vis.bitcru.sh/api/v1/write', { method: 'POST', body: 'x' })).body.error).toContain(`use ${VIZ}/api/v1/write.`)
@@ -262,10 +260,12 @@ describe('schemes', () => {
     expect(asked).toEqual([])
   })
 
-  it('plain http: a page is redirected to https, its query kept', async () => {
+  it('plain http: a page is redirected to https, its query kept, whatever cookie comes with it', async () => {
     for (const [from, to] of [[`${HTTP}/explore?q=up`, `${VIZ}/explore?q=up`], [`${HTTP}/docs`, `${VIZ}/docs`], ['http://vis.bitcru.sh/', `${VIZ}/`]] as const) {
-      const res = await handle(new Request(from), env as unknown as Env)
-      expect([res.status, res.headers.get('Location'), res.headers.get('Cache-Control')]).toEqual([308, to, 'no-store'])
+      for (const headers of [{}, { Cookie: 'a=b' }] as Record<string, string>[]) {
+        const res = await handle(new Request(from, { headers }), env as unknown as Env)
+        expect([res.status, res.headers.get('Location'), res.headers.get('Cache-Control')]).toEqual([308, to, 'no-store'])
+      }
     }
   })
 

@@ -59,6 +59,7 @@ const MUTANTS = [
   ['D137: a loopback host is refused like any other', "if (url.protocol !== 'http:' || LOOPBACK.has(url.hostname)) return null", "if (url.protocol !== 'http:') return null"],
   ['D137: the API is redirected over plain http, not refused', 'if (credential || underApiRoot(url.pathname) || (req', 'if (credential || (req'],
   ['D137: a page asked with a credential is redirected over plain http', 'if (credential || underApiRoot(url.pathname) || (req', 'if (underApiRoot(url.pathname) || (req'],
+  ['D137: a cookie counts as a credential over plain http', "const credential = req.headers.has('Authorization')\n", "const credential = req.headers.has('Authorization') || req.headers.has('Cookie')\n"],
   ['health: every call asks the backends', '  if (!fresh()) {', '  if (true) {'],
   ['health: callers that come while one asks all ask', '  while (!fresh() && kept.asking', '  while (false && kept.asking'],
   // D75: hosts

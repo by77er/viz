@@ -498,12 +498,13 @@ const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
  * A request over plain http, or null when it may be served (https, or a loopback host). 403 and not
  * a redirect for whatever a program sends: a sender that is redirected goes on sending its key
  * in the clear and nobody notices. 403 and not 426, which must name a protocol to change to on
- * the same connection (RFC 9110 §15.5.22).
+ * the same connection (RFC 9110 §15.5.22). A cookie is no credential here: viz sets none, one it sets
+ * will be `Secure`, so a cookie that comes over http is another site's (a parent domain's).
  */
 function onPlainHttp(req: Request, url: URL, host: string): Response | null {
   if (url.protocol !== 'http:' || LOOPBACK.has(url.hostname)) return null
   const address = `https://${host}${url.pathname}`
-  const credential = req.headers.has('Authorization') || req.headers.has('Cookie')
+  const credential = req.headers.has('Authorization')
   if (credential || underApiRoot(url.pathname) || (req.method !== 'GET' && req.method !== 'HEAD')) {
     const error = `viz is served over https only; use ${address}. Nothing was done.${credential ? ' The credential in this request crossed the network unencrypted: replace it.' : ''}`
     return json(403, { status: 'error', errorType: 'https_required', error }, 'gateway')
