@@ -383,8 +383,9 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-chart { content-visibility: auto; contain-intrinsic-size: auto none; overflow-clip-margin: var(--space-3); }
 /* While it is skipped, what is inside a chart stands where it was last laid out. A browser that keeps something in view while the page changes
    (scroll anchoring) may hold on to a row of the legend, and moves the page when the chart is laid out: a jump to a chart landed 147 px
-   beside it on a phone. The page holds on to the chart itself, whose height does not change. */
-.vz-chart > * { overflow-anchor: none; }
+   beside it on a phone. The page holds on to the chart itself, whose height does not change. The words for a screen reader are named apart:
+   they are placed absolutely in the chart, and the browser finds them there although the part they are written in is left out (156 px). */
+.vz-chart > *, .vz-chart .vz-sr { overflow-anchor: none; }
 /* A chart reserves its whole height before its data arrives, including on first load: the plot, strip, foot and legend head always, and
    the rows and note lines it knows from its last result (--legend-rows: coloured series, plus Other and the legend's action row when there
    is an Other; --legend-notes: shared labels, and Other's sentence), set inline or from a stylesheet. Without them it reserves its fixed parts. */
