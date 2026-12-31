@@ -418,7 +418,7 @@ refused where it was and as stored where it was. The sender is told:
 | OTLP | **200** with `partial_success`: `rejected_data_points` includes the refused points and `error_message` carries the same text |
 
 Why the shard returns ids and `edge` filters, rather than `edge` splitting batches per
-series: `design/DECISIONS.md` D21. `test/limit.test.ts` (8 tests); mutants in
+series: `design/DECISIONS.md` D21. `test/limit.test.ts` (11 tests); mutants in
 `stack/scripts/mutants.mjs limit` and `scripts/mutants.mjs 'points (D108): W'`.
 
 ## Memory per request (decode limits, D71; review M-3)
@@ -1039,7 +1039,7 @@ killed**, and the fixes' own three killed:
 | R2 the probe ignores a changed pool or epoch | R2: a remembered body is decoded again when the tenant's map moved… |
 | R3 the body key without path, content type and encoding | R3: the same bytes under another content encoding are not the remembered body |
 | R4 a duplicate counts as stored | R4: a duplicate is not counted as stored… (429) |
-| R5 series rounds exhausted: 429 even after a stored part | R5: the series rounds give up when other senders keep taking the room: 503 after a part was stored, 429 when nothing was |
+| R5 given up at the series limit: said that nothing was stored even after a stored part | R5: the edge gives up at the active-series limit when other senders keep taking the room: 503, which says that nothing was stored only if that is so |
 | R6 an accepted body is not forgotten | R6: an accepted body is forgotten…; m-5 "…an accepted body is forgotten" |
 | R7 every body hashed, no suspect gate | Remote Write: a refused body sent again…; `flow` OTLP gets 429… |
 | R8 the probe's `overload` answer ignored | R8: a probe answered `overload` is a 503 at once, not a decode |
@@ -1235,124 +1235,172 @@ patch, no conflicts): `npx tsc --noEmit` clean, `npx vitest run --maxWorkers=2` 
 (main's 71 and these 13), and `bench/differential.mjs origin/main` above shows the decoded batches
 equal `main`'s. Its contract text is `contracts/BATCH.md`, "Decode limits" (the metrics bullets).
 
-### Histograms and summaries (D108, 2026-12-24)
+### Histograms and summaries (D108, 2026-12-24; the bounds and the repairs of its review 2026-12-31)
 
 ```
 npx tsc --noEmit && npx vitest run --maxWorkers=2 --fsModuleCachePath <a fresh directory>
 node scripts/prometheus-otlp.mjs http://127.0.0.1:9090 --seeds 1000        # random requests, a Prometheus server beside it
 go run scripts/canonical-numbers.go > test/canonical-numbers.json           # how Go writes 469 numbers
-node bench/differential.mjs origin/main --gauges-and-sums --seeds 1,2,3,4,5,6   # everything else is as it was
+node bench/differential.mjs origin/main --gauges-and-sums --seeds 1         # everything else is as it was
 node bench/memory.mjs --check
-node scripts/mutants.mjs 'points (D108)'                                    # on a copy outside the checkout
+node scripts/mutants.mjs 'points (D108)' && node scripts/mutants.mjs 'cost (D108)'   # on a copy outside the checkout
 ```
 
-**Last run: 209 passed, 0 failed; `tsc --noEmit` clean** (CI, a GitHub runner; `main` has 172). 37 tests are new:
+**Last run, here, 2026-12-31: 243 passed, 0 failed in 20 files; `tsc --noEmit` clean.** What is about D108:
 
-- `test/histograms.test.ts` (32): the rules one by one, the last three through the Worker with real shards.
-- `test/histograms-model.test.ts` (3) against `test/histogram-model.ts`, a second implementation of the mapping that shares
-  no code with `src/`. 500 random requests, each as protobuf with packed and with unpacked numbers and as JSON, give
-  exactly the model's rows, in order, and its count of refusals; cut into batches of any size, no batch ends inside
-  a point. 300 requests with little room beside their gauges are never a 413 and hold the points the model says. 200
-  requests with random series refused lose exactly the points that need them, and a batch that loses no row keeps
-  its bytes.
-- `test/limit.test.ts` (2): the rounds at the active-series limit. 200 random requests of up to 220 points over one to
-  three shards, against stand-in shards that only meter series: every request is answered, each point is stored whole or
-  not at all, one whose series are all active always is, no batch is sent twice, and no request takes more than five
-  rounds.
-- `test/fixtures.json` has two histograms, a summary and an exponential histogram written by protobufjs: 16 rows stored, one
-  point refused.
+- `test/histograms.test.ts`: the rules one by one, the last ones through the Worker with real shards.
+- `test/histograms-model.test.ts` against `test/histogram-model.ts`, a second implementation of the mapping that shares
+  no code with `src/`. Random requests, each as protobuf with packed and with unpacked numbers and as JSON, give
+  exactly the model's rows and its count of refusals; cut into batches of any size, no batch ends inside
+  a point. Requests with little room beside their gauges are never a 413 and hold the points the model says. Requests
+  with random series refused lose exactly the points that need them.
+- `test/request-cost.test.ts`: what one request may cost. How many batches are in memory, that a request of up to six
+  makes each once, that the points of a series are in as few batches as can be, both byte limits at their edge for every
+  signal, which points have their labels read, how the series table grows, series that share a hash, and that the place of a
+  series is another in each request.
+- `test/limit.test.ts`: the active-series limit. Random requests over one to three shards, against stand-in shards that only
+  meter series: every request is answered with exact counts, each point is stored whole or not at all, one whose series
+  are all active always is, and no batch that was stored is sent twice.
+- `test/fixtures.json` has two histograms, a summary and an exponential histogram written by protobufjs.
 
-**Against Prometheus** (`scripts/prometheus-otlp.mjs`, 6,000 random requests, 117,202 points, 630,692 samples, 415,937 of them
+**Against Prometheus** (`scripts/prometheus-otlp.mjs`, 2026-12-24, before the repairs; 6,000 random requests, 117,202 points, 630,692 samples, 415,937 of them
 with a scope's labels): what Prometheus 3.17.0 stored and what these decoders make of the same bytes are equal sample by
 sample. So are 1,000 requests with a build of Prometheus' main branch that writes canonical `le`. Both ran with
 `promote_scope_metadata: true`; the labels it also puts on gauges are left out of the comparison. The program leaves out what the two answer
 differently on purpose (malformed points, exponential histograms, delta, the sum of a stale point, a point's attribute with
 the name of a scope's label); `spikes/s31-otlp-histograms/README.md` has those one by one, and the same comparison with real
-SDKs, the Collector and Grafana.
+SDKs, the Collector and Grafana. Again on 2026-12-31 with the repairs, here: 1,000 requests, 17,707 points, 93,740 samples, none different from
+3.17.0 or from the build of the main branch.
 
-**What did not change.** `bench/differential.mjs origin/main --gauges-and-sums`: 1,958 of 1,958 requests (metrics without
-histograms, traces, logs, Loki push, Remote Write) give the same bytes, counts and reasons as `main`. No request there
-has a gauge or sum from two scopes, whose answer did change. Two tests changed
-because the behaviour did: at the active-series limit a request of many batches is now answered 400 with the 10 samples that
-fit, where it was 429 (`admission.test.ts` R2), and R5 had to keep taking the room to get the same answer as before.
+**What did not change.** `bench/differential.mjs origin/main --gauges-and-sums --seeds 1` (here, 2026-12-31) compares what each series
+and stream is stored as, the counts and the answer, for metrics without histograms, traces, logs, Loki push and Remote Write.
+Of 3,248 requests 3,187 are the same and 23 differ in the text of a reason only. 38 differ, all of them damaged protobuf
+bodies: the scope of a metric is read now, so 21 that were stored are 400, and 17 are 400 with another text. A gauge or sum without a
+name is refused now. In 105 requests the rows of a batch are in another order, because the points of a series are put together.
 
-**Mutants** (`scripts/mutants.mjs` on GitHub runners, on a copy outside the checkout in which the four test files
-`histograms`, `histograms-model`, `limit` and `otlp` had passed first, a fresh module cache for each): **64 of 64 killed.**
-"The model" is `test/histograms-model.test.ts`; where a test of a single rule failed too, that one is named.
+**Decode time of ordinary bodies** (Node 22, here, 2026-12-31, medians of 60, `main` and this branch by turns). OTLP protobuf, gauges
+and sums, 15,200 points, 1.93 MB: decoding 46.1 ms before, 46.2 ms now (44.0 and 45.0, 61.0 and 61.2, 60.9 and 66.1 in other runs on the
+loaded machine); batches and their hash 10.5 ms before, 12.5 to 13 now. Remote Write, 16,000 samples, 2.32 MB: 18.8 and 18.9 ms; batches 7.7 and
+8.4. So an ordinary OTLP request costs about 2 ms more in some 57, for planning its batches and putting series together.
+
+**Memory.** `bench/memory.mjs --check`, here, 2026-12-31: every case within its heap budget. 8,200 default histogram points peak at 8.9 MiB of V8 heap
+in workerd (the harness keeps all batches, where the Worker holds at most six). What a request with histograms takes on Cloudflare was not measured
+with the six-batch rule.
+
+**What finding a series costs** (Node 22, here): a request of 100,000 ordinary series takes 0.19 to 0.20 s, 0.21 s before. One whose series
+all share a hash is a 413 after 0.02 to 0.03 s.
+
+**Mutants** (`scripts/mutants.mjs`, here, 2026-12-31, on a copy outside the checkout whose unmutated tests had passed first, no module
+cache): **98 of 98 killed.** "The model" is `test/histograms-model.test.ts`. The third column is the first test that failed.
 
 | | Mutant | Caught by |
 |---|---|---|
 | H1 | bucket counts not cumulative | the model: its rows, exactly |
-| H2 | no carry between the halves of a cumulative count | adds counts as 64-bit integers, and rounds only the result to a double |
+| H2 | no carry between the halves of a cumulative count | the model: its rows, exactly |
 | H3 | counts rounded to doubles before they are added | the model: its rows, exactly |
 | H4 | +Inf is the sum of the buckets, not the count | the model: its rows, exactly |
 | H5 | a sum of 0 stored for a histogram without one | the model: its rows, exactly |
 | H6 | a summary without a sum gets no _sum | without quantiles only the sum and the count; a summary always has a sum |
 | H7 | a last bound of +Inf stored as a second +Inf bucket | the model: its rows, exactly |
 | H8 | le as JavaScript writes the number | the model: its rows, exactly |
-| H9 | le has no exponent below 1e21 | le and quantile are written as Prometheus writes them (numbers from Go) |
+| H9 | le has no exponent below 1e21 | the model: its rows, exactly |
 | H9b | le has an exponent of one digit | the model: its rows, exactly |
 | H10 | the sum of the point before is kept | the model: its rows, exactly |
 | H11 | a quantile without a value gets the one of the point before | the model: its rows, exactly |
-| H12 | unpacked bucket counts not read | one bucket series per bound and one for +Inf with cumulative counts, then the sum and the count |
+| H12 | unpacked bucket counts not read | the model: its rows, exactly |
 | H13 | 64-bit counts of JSON read as doubles | adds counts as 64-bit integers, and rounds only the result to a double |
 | H14 | the unit 1 written as _ratio on a histogram | names: the unit is added as for a gauge, but the unit 1 gives no _ratio |
 | H15 | a sender's own le on the bucket series as well | the model: its rows, exactly |
 | H16 | a sender's own le lost from the sum and the count | the model: its rows, exactly |
-| H17 | a resource's own le lost after a refused point | the model: little room beside the gauges |
-| S1 | a stale point leaves its _sum alone | ends every series the metric may have, the sum included, without needing counts |
+| H17 | a resource's own le lost after a refused point | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| S1 | a stale point leaves its _sum alone | the model: its rows, exactly |
 | S2 | a stale point needs its counts | ends every series the metric may have, the sum included, without needing counts |
 | S3 | NO_RECORDED_VALUE ignored on a histogram or summary | ends every series the metric may have, the sum included, without needing counts |
-| R1 | bounds out of order accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R1 | bounds out of order accepted | the model: its rows, exactly |
 | R2 | a bound given twice accepted | a point that is not a histogram or a summary is refused, not repaired |
 | R3 | a first bound of NaN accepted | a point that is not a histogram or a summary is refused, not repaired |
 | R4 | counts that do not match the bounds accepted | a point that is not a histogram or a summary is refused, not repaired |
 | R5 | bounds without any counts accepted | a point that is not a histogram or a summary is refused, not repaired |
 | R6 | one quantile twice accepted | a point that is not a histogram or a summary is refused, not repaired |
-| R7 | a histogram outside the accept window stored | time outside the accept window, a missing name and an invalid label |
+| R7 | a histogram outside the accept window stored | a JSON field of the wrong type is named |
 | R8 | the first metric refused for a reason not named | partial_success counts data points, not series, and names the first metric of each reason |
 | R9 | more buckets held than a batch can have | a point of more rows than one batch holds is refused, however many buckets the sender claims |
-| W1 | no check for room: a histogram over the limits is a 413 | a point of more rows than one batch holds is refused, however many buckets the sender claims |
-| W2 | a sender's own le not in the room asked for | the model: little room beside the gauges |
-| W3 | a point of more than one batch accepted | a point of more rows than one batch holds is refused, however many buckets the sender claims |
+| W1 | no check for room: a histogram over the limits is a 413 | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W2 | a sender's own le not in the room asked for | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W3 | a point of more than one batch accepted | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
 | W4 | histograms decoded before gauges | the model: its rows, exactly |
-| W5 | the rows of a point not marked as one | batches are cut between points, never inside one |
-| W6 | at the series limit only the refused series' rows left out | at the active-series limit a point is left out whole, the rows of its active series too |
+| W5 | the rows of a point not marked as one | the model: its rows, exactly |
+| W6 | at the series limit only the refused series' rows left out | at the active-series limit lose the points of the refused series, whole, and nothing else moves |
 | W7 | partial_success counts samples, not points, at the series limit | at the active-series limit a point is left out whole, the rows of its active series too |
-| W8 | three rounds at the series limit, however many batches | go on for as long as batches that are taken use up the room others counted on |
-| W9 | rows left out let others into their batch | answer every request: whole points, up to the limit, and all of the series the tenant has |
-| W10 | every round sends every batch again | go on for as long as batches that are taken use up the room others counted on |
-| W11 | a slot stops at the first batch refused for the series limit | go on for as long as batches that are taken use up the room others counted on |
-| W12 | only the last refusal of a slot is reported | a request of many batches at the limit is answered at once: every point is stored whole or counted |
+| W8 | a batch is sent once at the series limit | R2: a metrics request at the active-series limit (its batches sent again, then 400): no grant is left, and another tenant is not refused for load |
+| W9 | a batch sent again until it is given up | R5: the edge gives up at the active-series limit when other senders keep taking the room: 503, which says that nothing was stored only if that is so |
+| W10 | the limit is not lowered when others take the room | leaves no room from the third time on, when others take what there was |
+| W11 | a batch refused for the series limit is dropped whole | Remote Write: 400 (not retried) naming the limit when new series do not fit; existing series are written, also at the limit (review R-4) |
+| W12 | only the last refusal is reported | a request of many batches at the limit is answered at once: every point is stored whole or counted |
 | C1 | the scope not on the series of a histogram (protobuf) | the model: its rows, exactly |
 | C2 | the scope on gauges and sums as well | the model: its rows, exactly |
-| C3 | a gauge or sum of another scope written over the first | two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other |
-| C4 | a histogram of another scope written over the first | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
-| C5 | only a histogram's first series looked up | two scopes that send the same histogram stay two, and one that no label tells apart is refused whole |
-| C6 | only a histogram's first series taken | two scopes that send the same histogram stay two, and one that no label tells apart is refused whole |
-| C7 | a series taken by a point that was not stored | two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other |
-| C8 | a scope known by its name alone | two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other |
-| C9 | a scope's attributes do not make it another | two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other |
-| C10 | the order of its attributes makes a scope another | two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other |
-| C11 | the fields of a scope run together | two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other |
+| C3 | a gauge or sum of two metrics in one series: the sender is not told | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C4 | a histogram of another metric written over the first | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C5 | only a histogram's first series looked up | a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one |
+| C6 | only a histogram's first series taken | a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one |
+| C7 | a series goes to each metric that is noted | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C8 | a scope known by its name alone | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C9 | a scope's attributes do not make it another | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C10 | the order of its attributes makes a scope another | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C11 | the fields of a scope run together | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
 | C12 | an attribute called name in the place of the scope's name | the model: its rows, exactly |
 | C13 | the same, only of a scope without a name | the model: its rows, exactly |
 | C14 | a field the scope does not have hides the resource's label | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
-| C15 | the resource's label wins over the scope's | the model: its rows, exactly |
+| C15 | the resource's label wins over the scope's | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
 | C16 | the resource's label stays replaced under the next scope | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
 | C17 | the labels of the last scope looked for under the next | the model: its rows, exactly |
 | C18 | a label replaced twice does not get its own value back | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
-| C19 | a scope with too many attributes accepted | is read wherever its fields stand in the message, counted with its resource against the decode limit, and checked |
-| C20 | a scope counted without its resource (protobuf) | is read wherever its fields stand in the message, counted with its resource against the decode limit, and checked |
-| C21 | a scope counted without its resource (JSON) | is read wherever its fields stand in the message, counted with its resource against the decode limit, and checked |
+| C19 | a scope with too many attributes accepted | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C20 | a scope counted without its resource (protobuf) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C21 | a scope counted without its resource (JSON) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
 | C22 | the scope's fields read only where they stand before the metrics | the model: its rows, exactly |
+| N1 | the marks of a point's rows lost when the arrays grow | the model: its rows, exactly |
+| N2 | the metrics of the first series forgotten when the array grows | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| N19 | the stale flag seen only when it is the only one | ends every series the metric may have, the sum included, without needing counts |
+| N21 | counts past 2^64 do not wrap | adds counts as 64-bit integers, and rounds only the result to a double |
+| U1 | a scope that is not UTF-8 refuses the request | bytes that are not UTF-8 become U+FFFD |
+| U2 | a histogram that is not UTF-8 refuses the request | bytes that are not UTF-8 become U+FFFD |
+| U3 | a value nested too deep is stored | a value nested more than 16 deep counts as too many |
+| U4 | a JSON field of the wrong type is not reported | a JSON field of the wrong type is named |
+| U5 | a JSON scope that cannot be read refuses the request | a JSON field of the wrong type is named |
+| J1 | attributes of a histogram joined as they arrive | the model: its rows, exactly |
+| J2 | attributes of a scope joined as they arrive | are joined in the order of their names on a histogram, a summary and their scope and resource, whatever order they come in |
+| J3 | attributes of a gauge's resource joined in the order of their names | are joined as they come on a gauge or sum, as those that are stored have been |
+| G1 | a point's labels taken from a buffer they are no longer in | stores a data point of exactly 65,536 values, and refuses one more |
+| K1 | all batches of a request in memory | whatever it was decoded into: 12 shards of 4 batches |
+| K2 | every shard at once | whatever it was decoded into: 12 shards of 4 batches |
+| K3 | a batch stays in memory after it is sent | whatever it was decoded into: 12 shards of 4 batches |
+| K4 | a batch made for its fingerprint stays in memory | whatever it was decoded into: 12 shards of 4 batches |
+| K5 | the batches of a small request made twice | one of no more than six batches makes each of them once |
+| K6 | the bytes of a request's batches not limited | metrics: exactly as many are taken, one byte less is a 413 |
+| K7 | those of spans not counted | every signal: 413 that says what to do, and nothing is stored |
+| K8 | those of logs not counted | every signal: 413 that says what to do, and nothing is stored |
+| K9 | the points of a series where they arrived | puts the points of one series together, so that its labels are in as few batches as can be |
+| K10 | the labels of a point outside the accept window read | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| K11 | the labels of the point before read again | once for points that follow one another in a series, and for each that does not |
+| K12 | a point with another attribute value taken for the one before | histograms take what the gauges and sums leave of a request, wherever they stand in it, and are never the reason for a 413 |
+| K13 | a point of another metric taken for the one before | every signal: 413 that says what to do, and nothing is stored |
+| K14 | label bytes of gauges not limited | gauges and sums past it: 413 that says what to do, nothing stored |
+| K15 | label bytes of histograms not limited between points | histograms past it are refused one by one, also in the middle of one, and the gauges are stored |
+| K16 | label bytes of a histogram not limited between its series | histograms past it are refused one by one, also in the middle of one, and the gauges are stored |
+| K17 | labels without a value not counted | counts labels without a value, which are looked at and dropped |
+| K18 | what is compared in vain not limited | compares series that share a hash up to a limit, then the request is a 413 |
+| K19 | the same places in the series table for every request | chooses the place of a series anew for each request |
+| K20 | the series table grows by an entry at the limit | grows by doubling, also at the limit, and is copied for no point of a series it has |
+| K21 | the room of the series table not given back | grows by doubling, also at the limit, and is copied for no point of a series it has |
 
-**The mutants of earlier changes** (127, each against the whole suite, GitHub runners, 209 of 209 passed without one): **124
-killed, 3 survive, the same three as before.** "2xx on shard error" and "a shard status edge does not know counts as
-stored" each remove one of two checks, and the last one in `appendAll` still answers 503 (read again for the rounds of
-this change). "JSON tokens counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"`
-catches it (89.4 MiB in Node of 64 allowed, and no case over its budget without the mutant). The 16 mutants of `stack/scripts/mutants.mjs` about the active-series limit, which this change touches: 16 of
-16 killed, by `shard/test/series.test.ts` and `test/limit.test.ts`.
+**The mutants of earlier changes.** The code of 19 of them moved, so their patterns were rewritten and they ran again, here, against the
+test files of the request path: 19 of 19 killed. Three of them (a label set larger than a batch, no re-split after `too_large`, an overload refusal not remembered) by files that
+the first selection left out, so they ran against the whole suite. The 16 mutants of `stack/scripts/mutants.mjs limit`: 16 of 16 killed, here.
+The others were not run again since the run of 2026-12-24, on GitHub runners, in which 124 of 127 were killed. The three that
+survived there: "2xx on shard error" and "a shard status edge does not know counts as stored" each remove one of two checks, and "JSON tokens
+counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"` catches it.
+`node scripts/mutants.mjs --check`: all 236 patterns apply.
 
 ### Decode throughput
 
