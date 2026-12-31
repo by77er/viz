@@ -255,6 +255,14 @@ describe('the series table', () => {
       for (let i = 0; i < 1000; i++) expect(add(c, numbered(i))).toBe(i)
       expect(copies - before).toBeLessThanOrEqual(1)
       expect(status(() => add(c, numbered(fit)))).toBe(413)
+      // Nor when each entry that is looked for is a little longer than the one before it.
+      const longer = (i: number): [string, string][] => [['__name__', 'm'], ['n', String(i).padStart(80 + i, '0')]]
+      const full = new Collector(limits, now, 0)
+      let n = 0
+      while (status(() => add(full, n < 200 ? longer(n) : numbered(n))) !== 413) n++
+      const then = copies
+      for (let i = 0; i < 200; i++) expect(add(full, longer(i))).toBe(i)
+      expect(copies - then).toBeLessThanOrEqual(1)
       // What was only room is given back when the request is read, and nothing in the table changes.
       const [ids, entries] = [Array.from({ length: fit }, (_, i) => c.seriesId(i)), [0, 1, fit - 1].map((i) => c.entry(i).slice())]
       const small = new Collector(DEFAULT_LIMITS, now, 4 << 20)

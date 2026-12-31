@@ -110,7 +110,7 @@ if other requests have taken the room meanwhile, with the count the shard last g
 That leaves no room, so the shard answers with every new series of the batch, and what is left of it
 needs none. (Not 0: a shard sizes its filter of active series by the limit it is sent.) If the fifth is
 refused too, the request is, with a retryable status. So what a request costs a shard at the limit is
-a few times its batches, never their square, and the request is answered. (Added 2026-12-24, D108:
+a few times its batches, and the request is answered. (Added 2026-12-24, D108:
 until then `edge` sent all batches again after each refusal, for at most three rounds that learned
 of one batch each, and a request with new series in more batches than that was refused with a
 retryable status on every retry.)

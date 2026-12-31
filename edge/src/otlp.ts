@@ -37,9 +37,9 @@ import { PbReader, checkUtf8, utf8String } from './pb'
  * refused on its own ("label set too large to fit one batch": a series cannot hold 65,536 values), and
  * none of them is built past the limit.
  *
- * Time: a point's labels are its own and all of its resource's, so what a small body asks for has no
- * bound of its own. They are read only for a point that has a value and a time to store it at, not
- * twice in a row for the same series, and up to `maxLabelBytes` of them a request.
+ * Time: a point's labels are its own and all of its resource's. They are read only for a point that has
+ * a value and a time to store it at, not twice in a row for the same series, and up to `maxLabelBytes` of
+ * them a request.
  */
 
 type Attr = readonly [key: string, value: string]
