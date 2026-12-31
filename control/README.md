@@ -1258,6 +1258,76 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
+2026-12-31, what a request asks for is done or refused, and an answer says what applies (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite,
+553 of 553 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
+`test/helpers.ts` holds every answer that a test gets, and every request that was accepted, against `openapi.json`. On its first run that found a field, a status (500) and a type that the document did not have. One test is let off: it puts a dashboard
+without an intent into storage. Not tested: a stage; viz-query itself behind `QUERY`, but for the local stack (`app/README.md`). Mutants on a copy whose unmutated files passed first: 61 of 61 killed. The one about the id of an edited
+proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 388 of 388.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D139 dry run: the query is not read | requests (19) |
+| D139 dry run: one asked for in a way that is refused is carried out | requests (19) |
+| D139 dry run: a body that is not an object counts as none | requests (19) |
+| D139 dry run: another value than true or false is ignored | requests (19) |
+| D139 dry run: another spelling of the name is ignored | requests (19) |
+| D139 dry run: true in one place and false in the other makes the change | requests (19) |
+| D139 query: a parameter the route does not take is ignored | requests (1) |
+| D139 query: a value outside the list of a parameter is ignored | requests (1) |
+| D139 times: any that JavaScript can read | requests (2) |
+| D139 times: a day its month does not have is one of the next month | requests (2) |
+| D139 times: the audit log reads since and until in its own way | requests (1) |
+| D139 settings: what viz sets beside the value is an unknown field | settings (4) |
+| D139 settings: a change to what viz sets beside the value is not noticed | settings (1) |
+| D139 settings: a document of another section is not noticed before its version | settings (1) |
+| D139 settings: a section nobody has set cannot be saved as it reads | settings (1) |
+| D139 settings: null is taken where there is a value | settings (1) |
+| D139 settings: what viz does not say now may be sent as anything | settings (1) |
+| D139 settings: a pool map cannot be sent with its epoch | settings (1) |
+| D139 settings: another epoch than the current one is not noticed | settings (1) |
+| D139 settings: another webhookSecretSetAt is dropped without a word | settings (1) |
+| D139 settings: webhookSecretSetAt is taken from what is sent | settings (1) |
+| D139 settings: a section with a value of its own says nothing of the defaults | settings, siglimits (5) |
+| D139 settings: a limit that nothing applies is shown as one that applies | settings (2) |
+| D139 settings: nobody is told that a stored field does nothing | settings (2) |
+| D139 settings: retention of rollups is taken | settings (1) |
+| D139 settings: retention of rollups is refused where it is stored, too | settings (1) |
+| D139 settings: a stored limit is refused when it is sent back under a lower ceiling | settings (1) |
+| D139 settings: a limit above the ceiling is taken from whoever has another one stored | settings (2) |
+| D139 settings: the janitor's record has no days for metrics when they are left out | settings (3) |
+| D139 usage: the list says where last use comes from while nothing reports it | keys (1) |
+| D139 openapi: a write answers a field that the document does not have | keys (6) |
+| D139 openapi: a limit has another range than the document says | openapi (1) |
+| D139 kept: one change takes away as many revisions as are too many | kept (1) |
+| D139 outbox: a transaction that is rolled back forgets what others queued | outbox (1) |
+| D139 queries: a query that cannot be read is not said | querycheck (2) |
+| D139 queries: a service that is away reads as if all were fine | querycheck (2) |
+| D139 queries: a dry run does not ask | querycheck (1) |
+| D139 queries: a change asks about the whole dashboard | querycheck (1) |
+| D139 queries: a service that hangs is waited for | querycheck (1) |
+| D139 audit: the entries of a dashboard leave out the proposals for it | proposals (1) |
+| D139 audit: a declined proposal does not say which dashboard it was for | proposals (1) |
+| D139 answers: a dry run says so last | requests (19) |
+| D139 answers: a dry run has the ETag of a revision that was not made | dashboards, requests (6) |
+| D139 answers: a dry run of a new key names a key | requests (1) |
+| D139 answers: a dry run of a rotation names the prefix of a secret | requests (1) |
+| D139 answers: a dry run says it shows a secret once | requests (2) |
+| D139 answers: a dry run of a proposal names one | proposals, requests (3) |
+| D139 answers: an edit tried by a dry run loses the id of its proposal | proposals (1) |
+| D139 answers: what an error adds takes the place of its status | requests (1) |
+| D139 answers: the word of a closed proposal is nowhere in its error | creation, proposals (4) |
+| D139 answers: a base that is not known is one the dashboard has changed since | dashboards (1) |
+| D139 answers: who proposes a taken id is told to decline a proposal | creation (1) |
+| D139 answers: a creation is refused without the way to propose it | dashboards (1) |
+| D139 answers: a deletion is refused with a way to propose it, which there is not | dashboards (1) |
+| D139 answers: a key that may propose is told only which scope is missing | dashboards (1) |
+| D139 http: HEAD is a method that no path has | http (1) |
+| D139 http: OPTIONS does not say which methods there are | http (1) |
+| D139 search: only the letters of ASCII are the same in both cases | dashboards (1) |
+| D139 search: an accent that is a character of its own is another text | dashboards (1) |
+| D139 search: a part of a tag is the tag | dashboards (1) |
+| D139 answers: "pending" without what that means | durability (1) |
+
 2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 484 of 484 in 36 files (with `main` at 05659f62), `tsc` clean. New: the test in
 `service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
 

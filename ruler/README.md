@@ -1515,6 +1515,8 @@ data names the tenant.
 
 ## Verification
 
+`dryRun` is read by `contracts/dry-run.ts`, as in control (2026-12-31, D139): `http.test.ts` and `monitors.test.ts` 49 of 49, `tsc` clean, the seven mutants about it (33, 260 to 265, on a copy) killed.
+
 Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
 tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`
 comparing only at the end, `nosniff` on success only) are killed.

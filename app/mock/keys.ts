@@ -318,10 +318,10 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     const t = now()
     const keyId = randomId(16, `${k.name}/key`)
     const token = `viz_${keyId}_${randomId(40, `${k.name}/secret`)}`
-    if (b.dryRun === true) return ok(200, { dryRun: true, key: { ...view(k), prefix: null }, secret: null, shownOnce: false, overlapSeconds: overlap })
     const kept = k.secrets.filter((s) => s.validUntil === null || s.validUntil > t)
-    k.secrets = overlap === 0 ? [] : kept.map((s) => (s.validUntil === null ? { ...s, validUntil: t + overlap * 1000 } : s))
-    k.secrets.push({ keyId, token, validUntil: null })
+    const secrets = overlap === 0 ? [] : kept.map((s) => (s.validUntil === null ? { ...s, validUntil: t + overlap * 1000 } : s))
+    if (b.dryRun === true) return ok(200, { dryRun: true, key: { ...view({ ...k, secrets, rotatedAt: t }), prefix: null }, secret: null, shownOnce: false, overlapSeconds: overlap })
+    k.secrets = [...secrets, { keyId, token, validUntil: null }]
     k.keyId = keyId
     k.rotatedAt = t
     return ok(200, { key: view(k), secret: token, shownOnce: true, overlapSeconds: overlap, kv: kvState() })

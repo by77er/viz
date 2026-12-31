@@ -707,6 +707,9 @@ with a deadline and partial results; the budget hook.
 
 ## Verification
 
+2026-12-31, the errors of the JSON API are problem details (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 268 of 268 in 13 files; `tsc` clean.
+The new test in `tools.test.ts` fails on the source before. **Mutants** 54 and 55 (new), on a copy: 2 of 2 killed.
+
 2026-12-24, what tools say of tenant text and how a request is bounded (D135): `npx vitest run --maxWorkers=2` with a fresh
 `--fsModuleCachePath`: 266 of 266 in 13 files, with `main` as of #41; `tsc` clean. 15 tests are new (13 of them and four older ones, over the
 longer corpus or with a new line, fail on the source before; "leaves a word alone" and "shows a selector as it was written" hold on both). The new entries of the corpus are a word right
