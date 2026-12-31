@@ -216,6 +216,28 @@ test('a promotion that fails after a Worker\'s new version took over puts that W
   }
 })
 
+test('a Worker whose triggers failed is put back also when Cloudflare cannot be asked afterwards what serves', async () => {
+  await good('a')
+  configure('b')
+  writeState({ ...readState(), calls: [], failOn: `triggers deploy --config ${join(tmp, 'b', 'viz-gateway.jsonc')}` })
+  const asked = globalThis.fetch
+  let refused = 0
+  // The gateway is the last one: once its version serves, the account answers nothing more.
+  globalThis.fetch = async (url, init) => {
+    if (releases()[GATEWAY] !== 'b') return asked(url, init)
+    refused++
+    return Response.json({ success: false, errors: [{ code: 7003, message: 'no' }] }, { status: 400 })
+  }
+  let r
+  try {
+    r = await captured(() => deploy({ stage: STAGE }))
+  } finally {
+    globalThis.fetch = asked
+  }
+  assert.ok(r.error && refused > 0, 'it failed, and it did ask')
+  assert.deepEqual(releases(), all('a'))
+})
+
 test('a migration that Cloudflare applied before wrangler failed counts as applied: nothing goes back across it', async () => {
   await good('a')
   const migrated = { migrations: ['v1'] }

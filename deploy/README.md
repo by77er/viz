@@ -2008,6 +2008,26 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **Deploying is safe to repeat (D120, 2026-12-31).** Measured on GitHub's runners, with `main` up to #48; **nothing of it has run on Cloudflare**, where
+  `spikes/s32-operations/README.md` says what is to be tried. Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,
+  `stack/` 81 with 1 skipped, and at the merge before that `ruler/` 451, `mcp/` 267, `edge/` 179, `publisher/` 152; `tsc` clean in each (`query/` without its benchmark). The app's suite
+  in Chromium: 160 of 160.
+  What the tests play: Cloudflare's API and wrangler (`test/fake-account.mjs`, `test/fake-wrangler.mjs`), and for the checks with a key a small
+  viz (`test/fake-viz.mjs`) that is broken in one way after another. `test/drawn.test.mjs` opens pages in a real Chrome.
+  *Mutants*, on copies outside git whose unmutated tests passed first:
+
+  | What is broken | Killed | Test files |
+  |---|---|---|
+  | What a deploy goes back to; what `deploy.sh` says and does about it (`mutants-release.mjs`, "last good", "deploy.sh:") | 14 of 14; 4 of 4; 3 of 3 on a step that fails half way | `good`, `release-checks`, `secrets`, `review-d69` |
+  | What a release takes away (`mutants-release.mjs`, "losses:") | 18 of 18 | `losses`, `release` |
+  | Whether the start page draws (`mutants-smoke.mjs`, "drawn:") | 19 of 19 | `drawn`, `smoke` |
+  | What the smoke test asks, and says without a key (the rest of `mutants-smoke.mjs`) | 48 of 48 | `checks`, `smoke` |
+  | The smoke test's web app and docs, the workflow (`mutants-app.mjs`, those that touch them) | 57 of 57 | `smoke`, `workflow`, `app-http` |
+  | Bootstrap: turns, signals, the hand-over (`mutants-bootstrap.mjs`) | 91 of 91 | `bootstrap-turns`, `bootstrap`, `bootstrap-signals`, `owner` |
+  | How far a deletion is; a stage made over a directory with keys | 3 of 3; 1 of 1 | `resources`; `e2e-stage` |
+
+  Two of them survived a first run and are killed by tests written for them: a bootstrap that waits for another and does not hear a
+  signal, and a Worker whose triggers fail and that is put back only if Cloudflare can then be asked what serves. In the app, a panel that keeps the height it was held at fails the suite's new check.
 - **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
   359 of 359, `tsc` clean.
   New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
