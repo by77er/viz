@@ -40,7 +40,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | OPS-F10 | [ops](ops.md) | When Cloudflare refuses the token, the deploy stops at a number, and no page says what to do |
 | OPS-F11 (major) | [ops](ops.md) | A first deployment often stops half way on an answer of Cloudflare's, and the advice printed is wrong |
 | OPS-F16 | [ops](ops.md) | Destroying a stage takes about seven minutes for each thousand objects, and nothing says how far it is |
-| OPS-F18 | [ops](ops.md) | Merging an hour of many metrics takes more CPU than Cloudflare allows, and nobody hears of it |
 | STO-F1 (major) | [storage](storage.md) | Files of days past a shortened retention stay in R2 for a day or more |
 | STO-F5 (major) | [storage](storage.md) | Nobody is told that storage needs repair |
 

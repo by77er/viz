@@ -345,6 +345,10 @@ Held back until the repair was on `main` (`c3e1f734`, 2026-12-24).
 - **Beside it.** The isolates of these runs stood at 100 to 133 MiB of memory, and Cloudflare's limit is 128; none was
   ended for it. And runs of one tenant overlap: after the five minutes 13 went on at once, and 29 of 170 merges were
   done twice.
+- **Repaired in #47** (D113): a merge is priced by the values in its files and their bytes before compression, with factors measured on Cloudflare (S28).
+  By them the largest merge above comes to about 13 s, so it is cut into smaller ones: a step takes on 8 s, a run 15. A message that comes back after a run that was ended
+  does one smaller merge, and a merge that was cut off is remembered and said in one line at error level. The load of this finding was not run again, `cpu_ms` is left at Cloudflare's
+  default, and most such lines are not kept, because Workers Logs has one run of viz-ingest in a hundred: telling an operator is OPS-F2.
 
 ### Smaller things
 
