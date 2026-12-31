@@ -70,7 +70,7 @@ describe('metadata of a record under its scope and resource', () => {
     // Few names, so that the lists meet; now and then so many that a record may not have them.
     const list = (most: number): [string, string][] => {
       const n = pick(10) === 0 ? 40 + pick(60) : pick(most)
-      const names = pick(10) === 0 ? 200 : 24
+      const names = pick(10) === 0 ? 200 : 6
       const m = new Map<string, string>()
       for (let i = 0; i < n; i++) m.set(`${'mnA_z'[pick(5)]}${pick(names)}`, value())
       if (pick(60) === 0) m.set('n'.repeat(LOG.maxNameBytes + 1), 'v')
@@ -106,7 +106,7 @@ describe('metadata of a record under its scope and resource', () => {
     // All three happen often enough to mean something.
     expect(stored).toBeGreaterThan(500)
     expect(refused).toBeGreaterThan(500)
-    expect(replaced).toBeGreaterThan(5)
+    expect(replaced).toBeGreaterThan(20)
   })
 
   it('may have 128 entries and 64 KiB together, counted in bytes', () => {
@@ -120,6 +120,22 @@ describe('metadata of a record under its scope and resource', () => {
     const e = decode([{ attrs: [...SVC, ...almost], scopes: [{ logs: [4088, 4089].map((n) => ({ time: TIME, attrs: [['ab', { s: 'é'.repeat(n) }]] as Attrs })) }] }])
     expect(e.nRows).toBe(1)
     expect(e.rejectionSummary()).toBe(`1 ${LogReject.mdTooLarge}`)
+  })
+
+  it('a value that is replaced counts no more, for its size or for being over the limit', () => {
+    const stored = (resource: Attrs, scope: Attrs, ...logs: Attrs[]): [string, string][][] =>
+      metadata(decode([{ attrs: [...SVC, ...resource], scopes: [{ attrs: scope, logs: logs.map((attrs) => ({ time: TIME, attrs })) }] }]))
+    // 57,358 bytes. The scope puts one byte in the place of 8,192, or the record as many as were there.
+    const seven = many('r', 7, LOG.maxValueBytes)
+    const long = (n: number): Attrs => strings({ xy: 'v'.repeat(LOG.maxValueBytes), z: 'v'.repeat(n) })
+    expect(stored(seven, strings({ r0: 'v' }), long(8174), long(8175)).map((m) => m.length)).toEqual([9])
+    const same = (n: number): Attrs => strings({ r0: 'w'.repeat(LOG.maxValueBytes), z: 'v'.repeat(n) })
+    expect(stored(seven, [], same(8177), same(8178)).map((m) => m.length)).toEqual([8])
+    const over = strings({ a: 'v'.repeat(LOG.maxValueBytes + 1) })
+    expect(stored(over, strings({ a: 'scope' }), [], strings({ b: 'c' }))).toEqual([[['a', 'scope']], [['a', 'scope'], ['b', 'c']]])
+    expect(stored(over, [], [], strings({ a: 'record' }))).toEqual([[['a', 'record']]])
+    // Taken away by the scope, brought back by the scope's own, and taken away by the record.
+    expect(stored(over, over, [], strings({ a: 'record' }))).toEqual([[['a', 'record']]])
   })
 
   it('is written once for all records, and copied into each', () => {
