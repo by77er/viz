@@ -421,7 +421,7 @@ test('DOC-37 the MCP server offers as many tools, resources and prompts as its p
   assert.match(past.text, /11,?000/)
 })
 
-test('DOC-38 what the page says of a request refused in part is what happens', { todo: 'DOC-F7: "A refused request stores nothing", but when one line of a push is refused with 400 the others are stored' }, async () => {
+test('DOC-38 what the page says of a request refused in part is what happens', async () => {
   const stream = { service_name: `docs-part-${runId}` }
   const at = Date.now() - 1_000
   ok(await lokiPush(guide, [{ stream, values: [[ns(at), 'good'], [ns(at + 1), 'x'.repeat(257 * 1024)]] }]), 400)
