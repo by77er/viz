@@ -1377,6 +1377,11 @@ sampled every 15 s: 4,000 samples and 2.0 ms before, 32,000 and 3.5 ms now; at 6
 samples and 75 ms before, 865,000 and 207 ms now. Rows written: three a tick, and a fourth when a late sample
 changes a bucket of the block before (at most the first two ticks of 60). The query is still split over the engine's leaves.
 
+**On Cloudflare** (stage `notify`, 2026-12-31, `spikes/s35-notify-stage/`; the tests are in `e2e/suites/monitors.e2e.mjs`): a backtest
+over an hour of samples a minute apart finds the outage in them (MON-34). Live, evaluated every 10 s, a rule fires at the evaluation the
+counts give: the seventh with a sample before each (MON-33), the sixth with one before every second (MON-34b).
+One whose counters do not exist is `no_data`. Not measured there: the time a tick takes, and late samples.
+
 **Rules saved before.** The stored rule is unchanged (its expression is the author's SLI over one interval, as
 `store.slo-rule` v1 has it; the API shows what is evaluated), and so are the rows of its state. Every
 SLO rule is warmed from history once more when this release first loads its object: the ruler's heartbeat says whether the
@@ -1590,13 +1595,13 @@ tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail
 comparing only at the end, `nosniff` on success only) are killed.
 
 ```
-npm test                # 633 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 05659f62, in two halves side by side
+npm test                # 673 tests in 34 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, with main at a169d7f5
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
 npx tsc --noEmit        # clean (2026-12-31)
 cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
 node scripts/alertmanager.mjs <binary>   # what the released Alertmanager does with the failing receivers of test/fixtures/outages.json, in real time (about 6 minutes; needs no network): writes test/fixtures/outages.alertmanager-0.29.0.json, which test/alertmanager.test.ts compares with. The binary is the one in alertmanager-0.29.0.linux-amd64.tar.gz of the official release (Apache-2.0; sha256 of the binary 8eb573815ff19c822427b2c8f0028774cef6446501fc64fb18aa4a09ff22a6b4), fetched by hand and never committed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
-npm run mutants         # 404 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review), on a scratch copy; vitest runs with at most 2 workers
+npm run mutants         # 421 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review; + 17 for counted SLO buckets, D117a), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
 VIZ_SCRATCH=<scratch> bash tools/anomaly-default/smd-window.sh        # SMD at window 1,500, post hoc, on a scratch copy of anomaly/ (about 5 minutes; needs anomaly/bench/fetch-smd.sh)
 npm run bench           # the measurements below
@@ -1740,9 +1745,10 @@ load is not a kill), and restores the source. A pattern that no longer matches t
 is reported as a failure: six of the eighteen earlier patterns had gone stale with the code
 changes of this task and were rewritten (3, 4, 5, 6, 13, 14).
 
-**Counted SLO buckets (part 21): mutants 246–262, and 96, 200 and 223, whose patterns it changed: written, not run.**
-Every pattern matches the source once. The one attempt (2026-12-24) ended before the first mutant, because the copy it
-ran on lacked `control/openapi.json`; nothing is known yet about which tests kill them.
+**Counted SLO buckets (part 21): mutants 405–421, and 96, 200, 223, 353 and 398, whose patterns or numbers it changed: 22 of 22
+killed** (2026-12-31, main at a169d7f5). `slo-count.test.ts` kills 405–420, `wiring.test.ts` 421, `slo.test.ts` 96, `health.test.ts`
+200 and 223, `sizes.test.ts` 353 and 398. 414 (a source that went silent reads `ok`) first made a loop of its test
+run for ever; the loop has a bound now, and the test fails on it.
 
 Mutants 1–18 are the earlier ones; 19–45 are this task's (the ten asked for are 19, 23,
 24, 25, 27, 29, 30, 34, 36 and 38; the rest guard the properties around them); 46–50 break

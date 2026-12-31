@@ -487,7 +487,7 @@ describe('no events to judge', () => {
     }
     expect([...seen]).toEqual(['ok'])
     let i = 26 * 60
-    while (run(i, 0).status !== 'no_data') i++
+    while (i < 30 * 60 && run(i, 0).status !== 'no_data') i++
     // Its last run was at 25:00; it has made at least ten in twelve hours, 59 minutes apart.
     expect(i - 25 * 60).toBe(2 * 59 + 1)
   })
