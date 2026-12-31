@@ -841,6 +841,22 @@ export function noteRefusal(rt: SloRt, error: string): void {
   rt.narrow = Math.min(2, rt.narrow + 1)
 }
 
+/**
+ * What to ask for instead, in the same tick, of a read the engine refused as over one of its limits (`error`): fewer
+ * buckets. Null when the error is another, or when the rule asked for its own bucket alone (`noteRefusal` is then for the
+ * caller). So a refusal costs the tick a request and not its bucket, and what is written after it says how much the rule reads.
+ */
+export function askForLess(rule: SloRuleV2, rt: SloRt, ts: number, intervalMs: number, error: string): SloRequest | null {
+  const asked = sloRequest(rule, rt, ts, intervalMs).range
+  if (!asked || !/exceeded limit/.test(error)) return null
+  for (;;) {
+    noteRefusal(rt, error)
+    const less = sloRequest(rule, rt, ts, intervalMs)
+    // With nothing owed, all it wants is the usual: the same read would be refused again.
+    if (!less.range || less.range.startMs > asked.startMs) return less
+  }
+}
+
 /** A read of a rule that reads less than it wants was answered, `moved` buckets on from the one before. */
 function noteAnswer(rt: SloRt, moved: number, intervalMs: number): void {
   if (rt.narrow === 0) {
@@ -857,6 +873,19 @@ function noteAnswer(rt: SloRt, moved: number, intervalMs: number): void {
 
 /** How late a sample may arrive and still be counted when nothing else is looked for: the buckets a tick reads again. */
 const inTime = (intervalMs: number): string => `within ${duration(rereadBase(intervalMs) * intervalMs)}`
+
+/** Take bucket `slot` out again: it is missing until a later read fills it in. */
+function takeOut(rt: SloRt, g: ReturnType<typeof sloGeometry>, slot: number, intervalMs: number, blocks: SloBlocks): void {
+  const k = Math.ceil(slot / (g.coarseMs / intervalMs))
+  for (const s of rt.series.values()) {
+    const [bad, tot] = s.fine.get(slot)
+    if (bad !== bad) continue
+    s.fine.set(slot, NaN, NaN)
+    s.coarse.change(k, -bad, -tot)
+    blocks.fine.add(Math.floor(slot / FINE_BLOCK))
+    blocks.coarse.add(Math.floor(k / COARSE_BLOCK))
+  }
+}
 
 /** Move the rings on to the bucket that ends at `ts` and put it in; the buckets in between are missing. */
 function moveTo(rt: SloRt, g: ReturnType<typeof sloGeometry>, slot: number, ts: number, intervalMs: number, buckets: Map<string, Parts>): void {
@@ -937,13 +966,17 @@ function recount(rt: SloRt, g: ReturnType<typeof sloGeometry>, slot: number, ts:
  * `earlier` is what the same expression answers now at times before `ts`, oldest first (`sloRequest`).
  * A bucket already on record is corrected by it, so a sample that arrived after its bucket was
  * evaluated counts where it belongs; one that an evaluation was skipped for is filled in. A time
- * whose answer the rule would refuse is passed over: its bucket stays as it is.
+ * whose answer the rule would refuse is passed over: its bucket stays as it is. Null: the evaluations come from
+ * history, where each bucket is read long after it ended.
+ *
+ * With a good count and a total, a bucket read only at its own tick is provisional, since the good count can arrive
+ * after the total: when this evaluation does not read it again it is taken out, and missing until a later one does.
  *
  * Every series with state is judged at every evaluation, present or not: a series that returned
  * nothing has a missing bucket, and its windows are judged on the buckets they still hold (less
  * than `min_coverage` of them, and they do not count).
  */
-export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number, intervalMs: number, evaluate = true, earlier: SloStep[] = []): SloEval {
+export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number, intervalMs: number, evaluate = true, earlier: SloStep[] | null = null): SloEval {
   const spec = rule.slo
   const refuse = (status: 'series_cap_exceeded' | 'invalid_result' | 'state_unreadable', message: string): SloEval => ({
     ok: false,
@@ -981,13 +1014,17 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
   if (rt.lastTs !== null && passed !== null) {
     // For each bucket on record that was read again, oldest first: whether it changed.
     const again: boolean[] = []
-    for (const step of earlier) {
-      const slot = slotOf(step.ts)
+    const steps = (earlier ?? []).map((step) => {
       const p = step.ts < ts ? bucketsOf(rule, step.series) : null
-      const usable = p !== null && p.ok && p.buckets.size <= spec.maxSeries
-      if (slot <= passed) again.push(usable && recount(rt, g, slot, step.ts, intervalMs, p.buckets, blocks))
-      else if (usable) {
-        moveTo(rt, g, slot, step.ts, intervalMs, p.buckets)
+      return { ts: step.ts, slot: slotOf(step.ts), buckets: p?.ok && p.buckets.size <= spec.maxSeries ? p.buckets : null }
+    })
+    const seenOnce = earlier !== null && spec.sli.kind === 'good_total' && !steps.some((s) => s.slot === passed && s.buckets)
+    if (seenOnce) takeOut(rt, g, passed, intervalMs, blocks)
+    for (const step of steps) {
+      const { slot, buckets: read } = step
+      if (slot <= passed) again.push(read !== null && recount(rt, g, slot, step.ts, intervalMs, read, blocks))
+      else if (read) {
+        moveTo(rt, g, slot, step.ts, intervalMs, read)
         blocks.fine.add(Math.floor(slot / FINE_BLOCK))
         blocks.coarse.add(Math.floor((rt.lastCoarse as number) / COARSE_BLOCK))
       }
@@ -995,6 +1032,8 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
     // The oldest of them changed: what came late may reach further back, so the next tick looks there too.
     const late = again.slice(0, Math.max(1, again.length >> 2)).some((x) => x)
     if (rt.narrow === 0) rt.reread = late ? Math.min(Math.max(MAX_REREAD, rereadBase(intervalMs)), 2 * again.length) : 0
+    // The next read looks for what was taken out, unless it lies further back than any does.
+    if (rt.narrow === 0 && seenOnce && slotOf(ts) - passed < MAX_REREAD) rt.reread = Math.max(rt.reread, slotOf(ts) - passed + 1)
     // Whether samples that come after their evaluation went uncounted in this one.
     ownOnly = rt.narrow > 1
     noteAnswer(rt, slotOf(ts) - passed, intervalMs)
@@ -1048,7 +1087,8 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
   }
   if (ownOnly) {
     const again = rt.narrow > 1 ? `after ${rt.widen.left} more evaluation${rt.widen.left === 1 ? '' : 's'}` : 'at the next evaluation'
-    const missing = `samples that arrive after their evaluation are not counted for now: the engine refused a longer read as over one of its limits; it is asked for again ${again}`
+    const once = spec.sli.kind === 'good_total' ? ', and a bucket of good and total events that was read only once is left out, so its alerts stop for want of buckets' : ''
+    const missing = `samples that arrive after their evaluation are not counted for now${once}: the engine refused a longer read as over one of its limits; it is asked for again ${again}`
     status.message = status.message === null ? missing : `${status.message}; ${missing}`
   }
   rt.status = status

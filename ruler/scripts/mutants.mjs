@@ -2371,6 +2371,41 @@ export const MUTANTS = [
     edits: one('src/ruler.ts', 'if (g.slo.get(r.key)?.unreadable || g.warmup', 'if (g.warmup'),
     tests: ['test/slo-count.test.ts'],
   },
+  {
+    name: 'SLO good counts: a bucket read only at its own tick counts for ever',
+    edits: one('src/slo.ts', '    if (seenOnce) takeOut(rt, g, passed, intervalMs, blocks)\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: a bucket that is taken out stays in the budget',
+    edits: one('src/slo.ts', '    s.coarse.change(k, -bad, -tot)\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: that a bucket was taken out is not stored',
+    edits: one('src/slo.ts', '    s.coarse.change(k, -bad, -tot)\n    blocks.fine.add(Math.floor(slot / FINE_BLOCK))\n', '    s.coarse.change(k, -bad, -tot)\n'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: a bucket that was taken out is not looked for again',
+    edits: one('src/slo.ts', 'if (rt.narrow === 0 && seenOnce && ', 'if (rt.narrow > 9 && seenOnce && '),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: every bucket read from history is taken out',
+    edits: one('src/slo.ts', 'const seenOnce = earlier !== null && spec', 'const seenOnce = spec'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: a refused read costs the tick its bucket (nothing shorter is asked for at once)',
+    edits: one('src/ruler.ts', 'if (rule.kind !== \'slo\' || !res || res.ok) continue', 'if (rule.kind !== \'slo\' || !res || res.ok || g.gen >= 0) continue'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: the read that was refused is asked for once more',
+    edits: one('src/slo.ts', 'if (!less.range || less.range.startMs > asked.startMs) return less', 'return less'),
+    tests: ['test/slo-count.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 

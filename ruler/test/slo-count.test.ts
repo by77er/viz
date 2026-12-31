@@ -15,7 +15,7 @@ import { byStep, MAX_REREAD_ATTEMPTS, piecesFor, sloWarmReads, warmSlo } from '.
 import { parseRuleFile } from '../src/rules'
 import { DEFAULT_RULER_CONFIG } from '../src/ruler'
 import { bucketText, cellOf } from '../src/sli'
-import { bucketsNeeded, bucketsOf, coarseExprOf, evalSlo, newSloRt, noteRefusal, readSloRows, sloRequest, tickExpr, tickRows, type SloRow, type SloStep } from '../src/slo'
+import { bucketsNeeded, bucketsOf, coarseExprOf, askForLess, evalSlo, newSloRt, noteRefusal, readSloRows, sloRequest, tickExpr, tickRows, type SloRow, type SloStep } from '../src/slo'
 import { FREE_PLAN, T0, world } from './harness'
 import { decode, MIN, ok, rulerStub, setup, type ConfigPatch } from './helpers'
 import { Metrics, rng } from './metrics'
@@ -318,23 +318,23 @@ describe('an outage in data sent once a minute', () => {
   })
 })
 
-describe('a good count that arrives after the total', () => {
-  const GOOD = { sli: { good: 'sum(increase(d_bucket{le="0.5"}[$window]))', total: 'sum(increase(d_count[$window]))' }, ...SHORT }
-  /** Two counters in requests of their own: the total a second after its time, the good one four. From `outage` on nothing is good. */
-  const send = (m: Metrics, from: number, to: number, every: number, outage: number, share = 1) => {
-    let [good, onTime, total] = [0, 0, 0]
-    for (let ts = from; ts <= to; ts += every) {
-      total += 100
-      if (ts <= outage) {
-        good += 100 * share
-        onTime += 100 * (1 - share)
-      }
-      m.add({ __name__: 'd_count' }, ts, total, ts + SEC)
-      m.add({ __name__: 'd_bucket', le: '0.5', pod: 'late' }, ts, good, ts + 4 * SEC)
-      m.add({ __name__: 'd_bucket', le: '0.5', pod: 'soon' }, ts, onTime, ts + SEC)
+const GOOD = { sli: { good: 'sum(increase(d_bucket{le="0.5"}[$window]))', total: 'sum(increase(d_count[$window]))' }, ...SHORT }
+/** Two counters in requests of their own: the total a second after its time, the good one four. From `outage` on nothing is good. */
+const send = (m: Metrics, from: number, to: number, every: number, outage: number, share = 1) => {
+  let [good, onTime, total] = [0, 0, 0]
+  for (let ts = from; ts <= to; ts += every) {
+    total += 100
+    if (ts <= outage) {
+      good += 100 * share
+      onTime += 100 * (1 - share)
     }
+    m.add({ __name__: 'd_count' }, ts, total, ts + SEC)
+    m.add({ __name__: 'd_bucket', le: '0.5', pod: 'late' }, ts, good, ts + 4 * SEC)
+    m.add({ __name__: 'd_bucket', le: '0.5', pod: 'soon' }, ts, onTime, ts + SEC)
   }
+}
 
+describe('a good count that arrives after the total', () => {
   for (const [every, share] of [[MIN, 1], [MIN, 0.8], [2 * MIN, 1], [2 * MIN, 0.5], [30 * SEC, 1]] as const) {
     it(`never pages a healthy service by itself: a sample every ${every / SEC} s, ${100 * share}% of the good events late`, async () => {
       const r = await rig(() => [], { slo: GOOD })
@@ -365,7 +365,120 @@ describe('a good count that arrives after the total', () => {
   })
 })
 
+/** The engine answers for at most `allowed()` buckets in one read, from here on. */
+function limited(r: Awaited<ReturnType<typeof rig>>, allowed: () => number) {
+  const good = r.w.evaluate
+  let [mine, last] = [0, 0]
+  r.w.evaluate = (q, t) => {
+    if (t <= last) mine = 0
+    last = t
+    if (++mine > allowed()) {
+      mine = 0
+      throw new Error('execution: query exceeded limit max_samples: 2400000 samples, the limit is 2000000')
+    }
+    return good(q, t)
+  }
+  return async (i: number, after = 0) => {
+    mine = 0
+    await r.tick(i, after)
+  }
+}
+
+describe('a good count that arrives after the total, while the engine refuses reads', () => {
+  for (const every of [15 * SEC, 30 * SEC, MIN]) {
+    it(`two refused evaluations page no healthy service, nor does a limit that only one bucket passes: a sample every ${every / SEC} s`, async () => {
+      for (const stays of [false, true]) {
+        const r = await rig(() => [], { slo: GOOD })
+        send(r.m, r.first - DAY - 2 * SEC, r.first + HOUR, every, Infinity)
+        const tick = limited(r, () => (stays ? 1 : world.now >= r.first + 2 * MIN && world.now < r.first + 4 * MIN ? 0 : Infinity))
+        const said: string[] = []
+        for (let i = 0; i < 30; i++) {
+          await tick(i, 200)
+          const { slo, alerts } = await r.rule()
+          expect(alerts, `tick ${i}`).toEqual([])
+          expect(slo!.burning, `tick ${i}`).toEqual({ page: 0, ticket: 0 })
+          said.push(`${slo!.status}: ${slo!.message}`)
+        }
+        if (stays) {
+          expect(said.at(-1)).toMatch(/^warming: 1 of 1 series warming: the 1 hour window has \d+% of its buckets \(needs 90%\); samples that arrive after their evaluation are not counted for now, and a bucket of good and total events that was read only once is left out, so its alerts stop for want of buckets: the engine refused/)
+        } else {
+          expect(said.at(-1)).toBe('ok: null')
+          expect(await r.stored()).toEqual(await r.warmed(world.now - 200))
+        }
+      }
+    })
+  }
+
+  it('with the usual buckets only, evaluations that were skipped page no healthy service, and an outage pages one evaluation after its failures do', async () => {
+    const skipped = new Set([4, 5, 6, 14, 15, 16])
+    const pages = async (good: boolean, outage: number) => {
+      const r = await rig((f) => (good ? [] : [{ from: f - DAY - 2 * SEC, to: f + HOUR, every: MIN, bad: (ts) => (ts > f + outage ? 1 : 0) }]), { slo: good ? GOOD : SHORT })
+      if (good) send(r.m, r.first - DAY - 2 * SEC, r.first + HOUR, MIN, r.first + outage)
+      const tick = limited(r, () => 3)
+      const at: number[] = []
+      for (let i = 0; i < 35; i++) {
+        if (skipped.has(i)) continue
+        await tick(i, 200)
+        if ((await r.page()) === 'firing') at.push(i)
+      }
+      return at
+    }
+    expect(await pages(true, HOUR)).toEqual([])
+    const failures = await pages(false, 20 * MIN)
+    expect(failures).toEqual(Array.from({ length: 14 }, (_x, k) => 21 + k))
+    expect(await pages(true, 20 * MIN)).toEqual(failures.slice(1))
+  })
+
+  it('a bucket that was read once is out until a later read has it, whatever the reason it was not read again', () => {
+    const rule = parsed(GOOD)
+    const rt = newSloRt(rule)
+    const answer = (good: number) => [{ metric: { viz_slo_part: 'total' }, value: 100, text: '100' }, { metric: { viz_slo_part: 'good' }, value: good, text: String(good) }]
+    const totals = () => [...rt.series.values()].flatMap((x) => [...x.fine.tot].filter((v) => v === v))
+    const at = (i: number) => T0 + i * MIN
+    evalSlo(rule, rt, answer(0), at(0), MIN, true, [])
+    // An evaluator that answers one time only, asked for three.
+    const ev = evalSlo(rule, rt, answer(0), at(1), MIN, true, [])
+    expect(ev).toMatchObject({ ok: true, flagged: [] })
+    expect(totals()).toEqual([100])
+    expect(ev).toMatchObject({ blocks: { fine: new Set([Math.floor(T0 / MIN / 60)]), coarse: new Set([Math.floor(Math.ceil(T0 / MIN / 2) / 24)]) } })
+    // The next read reaches back to it.
+    expect(sloRequest(rule, rt, at(2), MIN).range).toEqual({ startMs: at(0), stepMs: MIN })
+    evalSlo(rule, rt, answer(100), at(2), MIN, true, [0, 1].map((i) => ({ ts: at(i), series: answer(100) })))
+    const whole = newSloRt(rule)
+    for (let i = 0; i < 3; i++) evalSlo(rule, whole, answer(100), at(i), MIN)
+    expect(decode(rt).series[0]!.fine).toEqual(decode(whole).series[0]!.fine)
+    expect(decode(rt).series[0]!.coarse).toEqual(decode(whole).series[0]!.coarse)
+    expect(totals()).toEqual([100, 100, 100])
+  })
+})
+
 describe('late samples, skipped evaluations, interrupted reads', () => {
+  it('with a limit that only one bucket passes, every evaluation is answered and an outage pages, evicted after each', async () => {
+    const r = await rig((first) => [{ from: first - DAY - 20 * SEC, to: first + HOUR, every: MIN, bad: (ts) => (ts > first + 5 * MIN ? 1 : 0) }])
+    const tick = limited(r, () => 1)
+    const pages: number[] = []
+    for (let i = 0; i < 20; i++) {
+      await tick(i)
+      expect((await r.rule()).health, `tick ${i}`).toBe('ok')
+      if ((await r.page()) === 'firing') pages.push(i)
+      await evictDurableObject(r.stub)
+    }
+    expect(pages).toEqual(Array.from({ length: 14 }, (_x, k) => 6 + k))
+  })
+
+  it('at five minutes a try for more costs no bucket: the page fires through the outage', async () => {
+    const r = await rig((first) => [{ from: first - DAY - 20 * SEC, to: first + 3 * HOUR, every: MIN, bad: (ts) => (ts > first + 10 * MIN ? 1 : 0) }], { interval: '5m' })
+    const tick = limited(r, () => 1)
+    const states: (string | null)[] = []
+    for (let i = 0; i < 24; i++) {
+      await tick(i)
+      states.push(`${(await r.rule()).slo!.status} ${await r.page()}`)
+    }
+    expect(states.slice(0, 3).every((s) => !s!.includes('firing'))).toBe(true)
+    expect(states.slice(3)).toEqual(Array(21).fill('ok firing'))
+    expect(await r.stored()).toEqual(await r.warmed(world.now))
+  })
+
   it('after refusals the rule reads more again, catches up on what came late meanwhile, and says so while it cannot', async () => {
     // Every sample comes 3 s after a tick; ticks 2 and 3 are refused for a reason that then goes.
     const r = await rig((first) => [{ from: first - DAY - SEC, to: first + 2 * HOUR, every: MIN, late: () => 3 * SEC, bad: (ts) => (ts > first + 10 * MIN ? 1 : 0) }])
@@ -399,14 +512,16 @@ describe('late samples, skipped evaluations, interrupted reads', () => {
     const refused: number[] = []
     for (let i = 0; i < 400; i++) {
       const ts = T0 + i * MIN
-      const ask = sloRequest(rule, rt, ts, MIN)
-      if (ask.range) {
+      if (sloRequest(rule, rt, ts, MIN).range) {
         refused.push(i)
-        noteRefusal(rt, 'execution: query exceeded limit max_samples: 3 samples, the limit is 2')
-      } else expect(evalSlo(rule, rt, one, ts, MIN).ok).toBe(true)
+        // Its own bucket is asked for in the same tick: none is lost.
+        expect(askForLess(rule, rt, ts, MIN, 'execution: query exceeded limit max_samples: 3 samples, the limit is 2')).toEqual({ promql: tickExpr(rule.slo.sli, MIN, ts), timeMs: ts })
+      }
+      const ev = evalSlo(rule, rt, one, ts, MIN, true, [])
+      expect(ev.ok).toBe(true)
     }
-    // Refused at once for all it wants and for the usual, then after 5, 10, 20, 40, 60, 60 … answers.
-    expect(refused).toEqual([1, 2, 8, 19, 40, 81, 142, 203, 264, 325, 386])
+    // Refused at once, then after 5, 10, 20, 40, 60, 60 … answers.
+    expect(refused).toEqual([1, 6, 16, 36, 76, 136, 196, 256, 316, 376])
   })
 
   it('a bucket filled in after its evaluation was skipped is stored, also in the block before the current one', () => {
@@ -524,32 +639,37 @@ describe('late samples, skipped evaluations, interrupted reads', () => {
     expect(await r.stored()).toEqual(await r.warmed(world.now))
   })
 
-  it('when the engine refuses the read as too large, the next tick asks for the usual buckets, and at last for its own alone', async () => {
+  it('when the engine refuses the read as too large, the same tick asks for the usual buckets, and at last for its own alone', async () => {
     const r = await rig((first) => [{ from: first - DAY - 20 * SEC, to: first + 2 * HOUR, every: MIN }])
     await r.tick(0)
     const good = r.w.evaluate
     let allowed = 10
     const asked: number[] = []
     r.w.evaluate = (q, t) => {
-      const mine = r.w.evalCalls.filter((c) => c[0] === q).length
-      if (mine - base > allowed) throw new Error('execution: query exceeded limit max_samples: 2400000 samples, the limit is 2000000')
+      if (t <= last) mine = 0
+      last = t
+      if (++mine > allowed) {
+        mine = 0
+        throw new Error('execution: query exceeded limit max_samples: 2400000 samples, the limit is 2000000')
+      }
       return good(q, t)
     }
-    let base = 0
+    let [base, mine, last] = [0, 0, 0]
     const run = async (i: number) => {
       base = r.w.evalCalls.length
+      mine = 0
       await r.tick(i)
       asked.push(r.w.evalCalls.length - base)
       return (await r.rule()).health
     }
-    // Twenty evaluations were skipped: 23 buckets are asked for, and refused at the eleventh.
-    expect(await run(21)).toBe('err')
+    // Twenty evaluations were skipped: 23 buckets are asked for and refused at the eleventh, then the usual three.
+    expect(await run(21)).toBe('ok')
     expect(await run(22)).toBe('ok')
     allowed = 1
-    expect(await run(23)).toBe('err')
+    // Refused at the second, then its own.
+    expect(await run(23)).toBe('ok')
     expect(await run(24)).toBe('ok')
-    expect(await run(25)).toBe('ok')
-    expect(asked).toEqual([11, 3, 2, 1, 1])
+    expect(asked).toEqual([14, 3, 3, 1])
   })
 
   it('an evaluator from before range requests answers the instant: the bucket of the tick, as before', async () => {

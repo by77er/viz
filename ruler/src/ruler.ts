@@ -43,7 +43,7 @@ import { ANOMALY_LIMIT_DEFAULTS, anomalyLimits, emptyStatus, evalAnomaly, fullAn
 import type { AnomalyWrite } from './anomalystore'
 import { MAX_BACKTEST_STEPS, resolutionNote } from './backtest'
 import { anomalyWarmPoints, anomalyWarmReads, backtestAlert, backtestAnomaly, backtestSlo, byStep, CPU, HISTORY_LIMIT_DEFAULTS, historyBudgets, MAX_REREAD_ATTEMPTS, MAX_WARMUP_ATTEMPTS, readWarmup, rereadPauseMs, sloWarmReads, warmAnomaly, warmSlo, warmupBody, warmupStatus, type HistoryIo, type Read } from './history'
-import { allRows, cloneSloRt, emptySloStatus, evalSlo, newSloRt, noteRefusal, readSloRows, shownSloRule, SLO_LIMIT_DEFAULTS, sliExpressions, sloHistory, sloRequest, tickRows, type SloBlocks, type SloEval, type SloRequest, type SloRow, type SloRt, type SloStep } from './slo'
+import { allRows, askForLess, cloneSloRt, emptySloStatus, evalSlo, newSloRt, noteRefusal, readSloRows, shownSloRule, SLO_LIMIT_DEFAULTS, sliExpressions, sloHistory, sloRequest, tickRows, type SloBlocks, type SloEval, type SloRequest, type SloRow, type SloRt, type SloStep } from './slo'
 import { classify } from './classify'
 import type { ServiceKeyResult, TenantServiceRpc } from '../../contracts/control'
 import type { RecordedSamplesRpc } from '../../contracts/ingest'
@@ -908,6 +908,22 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
           batchError = errorText(e)
         }
         if (!current()) return
+        // An SLO whose read was over a limit of the engine asks for fewer buckets at once, twice at most: a
+        // bucket that is not read is missing for good, and an outage may need it.
+        for (let less = this.sloRetries(g, rules, indexes, results, queryTime); less.length > 0; less = this.sloRetries(g, rules, indexes, results, queryTime)) {
+          for (const r of less) sloAsked.set(r.id, r)
+          try {
+            if (timedOut) throw timedOut
+            const answers = await Promise.race([(evaluator as BatchEvaluator).evaluate(less, { signal: abort.signal }), hard])
+            for (const r of less) results.delete(r.id)
+            for (const r of answers) results.set(r.id, r)
+          } catch (e) {
+            for (const r of less) results.set(r.id, { id: r.id, ok: false, error: errorText(e) })
+            break
+          }
+          if (!current()) return
+        }
+        if (!current()) return
         for (const i of indexes) {
           const rule = rules[i] as AnyRule
           const res = results.get(rule.key)
@@ -1001,6 +1017,19 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     g.cursorApprox = false
     g.evaluations++
     g.lastDurationMs = Date.now() - started
+  }
+
+  /** The shorter reads of the SLO rules whose read was refused as over a limit; none for one that asked for its own bucket alone. */
+  private sloRetries(g: GroupRt, rules: AnyRule[], indexes: number[], results: Map<string, EvalResult>, queryTime: number): EvalRequest[] {
+    const out: EvalRequest[] = []
+    for (const i of indexes) {
+      const rule = rules[i] as AnyRule
+      const res = results.get(rule.key)
+      if (rule.kind !== 'slo' || !res || res.ok) continue
+      const ask = askForLess(rule, g.slo.get(rule.key) as SloRt, queryTime, g.spec.intervalMs, res.error)
+      if (ask) out.push({ id: rule.key, ...ask })
+    }
+    return out
   }
 
   /**
