@@ -108,6 +108,23 @@ describe('a notification', () => {
     expect(await longest(t.stub)).toBeLessThan(ROW_BYTES)
   })
 
+  it('about an alert whose annotations were stored longer than they may be: they are shortened when it is read, and the message says so', async () => {
+    const t = await start()
+    t.w.respond = () => 500
+    await t.send(upd({ alertname: 'Big' }))
+    await runInDurableObject(t.stub, (_i, st) => {
+      const a = JSON.parse(st.storage.sql.exec(`SELECT body FROM alert`).one().body as string) as AlertUpdate
+      st.storage.sql.exec(`UPDATE alert SET body = ?`, JSON.stringify({ ...a, annotations: { summary: 'x'.repeat(200_000) } }))
+    })
+    await evictDurableObject(t.stub)
+    t.w.respond = () => 200
+    await t.run(T0 + 20 * MIN)
+    const { annotations } = (t.about('Big')[0]!.body as WebhookPayload).alerts[0]!
+    expect(annotations.summary!.endsWith('…')).toBe(true)
+    expect(annotations[CUT_ANNOTATION]).toMatch(/^annotation summary: \d+ of 200000 characters/)
+    expect(await longest(t.stub)).toBeLessThan(ROW_BYTES)
+  })
+
   it('grouped by labels of any length', async () => {
     const t = await start(undefined, { group_by: ['...'] })
     await t.send(upd({ alertname: 'Big', ...wide(120, '\u0001"'.repeat(4000)) }, { description: '\u0002'.repeat(60_000) }), upd({ alertname: 'Small' }))

@@ -2072,7 +2072,7 @@ export const MUTANTS = [
   },
   {
     name: 'redirect: an end waits for as long as a repeat',
-    edits: one('src/notifier.ts', '(about.lists.firing.length > 0 ? g.route.repeatIntervalMs : END_AGAIN_MS)', 'g.route.repeatIntervalMs'),
+    edits: one('src/notifier.ts', 'const every = firing.length > 0 ? g.route.repeatIntervalMs : END_AGAIN_MS\n    return (about.triedAt as number) + (resolved.length > 0 ? Math.min(every, END_AGAIN_MS) : every)', 'return (about.triedAt as number) + g.route.repeatIntervalMs'),
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -2154,6 +2154,26 @@ export const MUTANTS = [
     name: 'sizes: the series of an SLO that were there last make room first',
     edits: one('src/slo.ts', '(a.seenAt ?? 0) - (b.seenAt ?? 0)', '(b.seenAt ?? 0) - (a.seenAt ?? 0)'),
     tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'redirect: an end beside a firing alert waits for as long as a repeat',
+    edits: one('src/notifier.ts', 'resolved.length > 0 ? Math.min(every, END_AGAIN_MS) : every', 'every'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'ends: one that comes in the millisecond of a decided tick is dropped while the message waits',
+    edits: one('src/notifier.ts', '...o.about.lists.firing, ...o.about.lists.resolved]) out.add(fp)', '...o.about.lists.resolved]) out.add(fp)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'sizes: stored annotations are read as they are',
+    edits: one('src/notifier.ts', '...a, ...boundAlert(a.labels, a.annotations) }', '...a, ...boundAlert(a.labels, a.annotations), annotations: a.annotations }'),
+    tests: ['test/sizes.test.ts'],
+  },
+  {
+    name: 'ends: a message of several goes only when all of its alerts fire again',
+    edits: one('src/notifier.ts', '.lists.resolved.some((fp) => firing.has(fp))', '.lists.resolved.every((fp) => firing.has(fp))'),
+    tests: ['test/destinations.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

@@ -398,9 +398,9 @@ function waitMs(delivery: CompiledConfig['delivery'], n: number, forMs: number, 
 export const END_KEPT_MS = 24 * 60 * 60_000
 
 /**
- * How long a notification that tells only of ends waits after a redirect. An end is not repeated, so
- * `repeat_interval` says nothing about it: this is the default of that, some copies in the day that
- * an end is kept.
+ * How long a notification that tells of an end waits after a redirect, at most. An end is not repeated,
+ * so `repeat_interval` says nothing about it, and a longer one would outlast the day that an end is
+ * kept: this is the default of that, some copies in that day.
  */
 export const END_AGAIN_MS = 4 * 60 * 60_000
 
@@ -1003,7 +1003,10 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   /** The time from which a tick takes up again one that was given up on. */
   private takenUpAt({ g, about }: Open): number {
-    return about.parked ? (about.triedAt as number) + (about.lists.firing.length > 0 ? g.route.repeatIntervalMs : END_AGAIN_MS) : -Infinity
+    if (!about.parked) return -Infinity
+    const { firing, resolved } = about.lists
+    const every = firing.length > 0 ? g.route.repeatIntervalMs : END_AGAIN_MS
+    return (about.triedAt as number) + (resolved.length > 0 ? Math.min(every, END_AGAIN_MS) : every)
   }
 
   /** The idempotency key of a decision. Deterministic and independent of attempts: the same decision always yields it. */
@@ -1124,7 +1127,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const out = new Set<string>()
     for (const o of open.values()) {
       if (!this.cfg?.receivers.get(o.row.receiver)?.find((i) => i.key === o.row.integration)?.sendResolved) continue
-      for (const fp of [...(o.about.told?.firing ?? []), ...mayHaveHeard(o.about).firing, ...o.about.lists.resolved]) out.add(fp)
+      // What it says itself counts too: an alert can end in the millisecond of its tick, which is decided then.
+      for (const fp of [...(o.about.told?.firing ?? []), ...mayHaveHeard(o.about).firing, ...o.about.lists.firing, ...o.about.lists.resolved]) out.add(fp)
     }
     for (const g of undecided) for (const fp of g.members) out.add(fp)
     return out

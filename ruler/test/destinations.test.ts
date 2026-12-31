@@ -456,6 +456,21 @@ describe('a receiver that redirects for a while', () => {
     }
   })
 
+  it('hears of an end within four hours when the message tells of a firing alert too, however long `repeat_interval` is', async () => {
+    const other = (): AlertUpdate => down(world.now, 'm_1', { alertname: 'Other' })
+    for (const [repeat_interval, h] of [['1h', 1], ['25h', 4], ['7d', 4]] as const) {
+      world.now = T0
+      const s = await run((at) => (at >= 30 * MIN && at < HOUR ? 302 : 200), { repeat_interval, group_by: ['zone'] })
+      ok(await s.stub.ingest(s.tenant, `${s.tenant}/0`, [other()]))
+      await s.until(0.5)
+      const n = s.w.received.length
+      await s.over()
+      await s.until(30)
+      const ends = s.w.received.slice(n).filter((r) => (r.body as WebhookPayload).alerts.some((a) => a.status === 'resolved')).map((r) => (r.at - T0) / HOUR)
+      expect(ends, repeat_interval).toEqual([expect.closeTo(0.5, 1), expect.closeTo(0.5 + h, 1)])
+    }
+  })
+
   it('is not sent it again while somebody has acknowledged the alert', async () => {
     const s = await run(() => 302)
     await s.until(1)
@@ -558,6 +573,37 @@ describe('the end of an alert, when groups or routes change', () => {
       expect(s.heard(n), String(before)).toEqual(['a: firing Down'])
       expect(ok(await s.stub.notificationLog(s.tenant, 'm_1')).entries.flatMap((e) => (e.kind === 'notified' ? [e.failed] : []))).toContain(`HTTP 503; ${GIVEN_UP.again}`)
     }
+  })
+
+  it('two ends wait in one message and one of the alerts fires again: the message goes, so nobody hears that this one is over', async () => {
+    const s = await start(by(['zone']))
+    await s.ingest(fires('Down'), fires('Slow'))
+    await s.until(30)
+    s.w.respond = () => 503
+    await s.ingest(over('Down'), over('Slow'))
+    await s.until(62)
+    await s.save(by(['alertname']))
+    world.now += SEC
+    await s.ingest(fires('Down'))
+    await s.until(64)
+    s.w.respond = () => 200
+    const n = s.w.received.length
+    await s.until(3600)
+    expect(s.heard(n)).toEqual(['a: firing Down'])
+  })
+
+  it('it comes in the millisecond of a tick that is decided, and the message then has to wait: told after the beginning', async () => {
+    const s = await start(by(['zone']))
+    let end = true
+    s.w.respond = async () => {
+      if (!end) return 200
+      end = false
+      ok(await notifierStub(s.tenant).ingest(s.tenant, `${s.tenant}/0`, [over('Down')]))
+      return 503
+    }
+    await s.ingest(fires('Down'))
+    await s.until(3600)
+    expect(s.heard()).toEqual(['a: firing Down', 'a: firing Down', 'a: resolved Down'])
   })
 })
 
