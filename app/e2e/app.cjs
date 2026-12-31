@@ -406,7 +406,7 @@ async function main() {
       await ready(page)
       const labels = await page.evaluate(() => {
         const svg = document.querySelector('svg.vz-plot')
-        const ends = [...svg.querySelectorAll('[data-layer=lines] > g')].map((g) => { const d = g.querySelector('path').getAttribute('d'); const m = /([\d.]+) ([\d.]+)$/.exec(d); return { key: g.dataset.key, x: +m[1], y: +m[2] } })
+        const ends = [...svg.querySelectorAll('[data-layer=lines] > g')].map((g) => { const line = g.querySelector('path'), end = line.getPointAtLength(line.getTotalLength()); return { key: g.dataset.key, x: end.x, y: end.y } })
         const leaders = [...svg.querySelectorAll('.vz-leader')].map((l) => l.getAttribute('points').split(' ').map((p) => p.split(',').map(Number)))
         const texts = [...svg.querySelectorAll('text.vz-direct')].map((t) => ({ text: t.textContent, x: +t.getAttribute('x'), y: +t.getAttribute('y') }))
         // each label is joined by its leader to one line's end; which line?

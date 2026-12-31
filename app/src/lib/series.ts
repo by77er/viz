@@ -61,12 +61,17 @@ export interface SampleColumns {
   onGrid?: OnGrid
 }
 
-/** A series placed on the grid `start, start + step, ... end`: `values` as `placeOnGrid` gives them (null: a sample is off that grid). */
+/**
+ * A series placed on the grid `start, start + step, ... end`: `values` as `placeOnGrid` gives them (null: a sample is off that grid),
+ * with its identity, `seriesKey` and `seriesName` of its labels, which its reader works out at the same time.
+ */
 export interface OnGrid {
   start: number
   end: number
   step: number
   values: Float64Array | null
+  key: string
+  name: string
 }
 
 /**
@@ -103,9 +108,9 @@ export function placeOnGrid(times: ArrayLike<number>, vs: ArrayLike<number>, sta
   return values
 }
 
-/** A series with its identity and its values on the grid. */
+/** A series with its identity, worked out here unless its reader has, and its values on the grid. */
 function named(s: SampleColumns, values: Float64Array): AlignedSeries {
-  const out: AlignedSeries = { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values }
+  const out: AlignedSeries = { key: s.onGrid?.key ?? seriesKey(s.metric), labels: s.metric, name: s.onGrid?.name ?? seriesName(s.metric), values }
   if (s.values.length > 0 && Number.isNaN(s.values[s.values.length - 1])) out.nan = s.times[s.values.length - 1]!
   return out
 }
