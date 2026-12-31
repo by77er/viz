@@ -9,7 +9,8 @@
  * Whoever shows such a text takes them out first, all of them and the same ones everywhere: control from an application's name,
  * which a person reads before approving it, and mcp from everything an agent is given to read. What stands in their place is for
  * each to say (control: a space; mcp: U+FFFD, so that the agent sees that something was there). Line breaks and the tab are among
- * them: who wants to keep those as something else replaces them before.
+ * them: who wants to keep those as something else replaces them before. In a name that a person gives (a key's, a dashboard's
+ * owner) control refuses them instead, but for the sixteen variation selectors that signs are written with (U+FE00 to U+FE0F).
  *
  * The source of one character class, for a regular expression with the `u` flag.
  */
