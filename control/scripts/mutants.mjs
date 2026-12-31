@@ -86,6 +86,7 @@ const mutants = [
     '    if (value !== null) void t.kv.put(name, JSON.stringify(value)).catch(() => {})\n    this.queued.add(name)\n']]],
   ['soft-deleted dashboard still listed', [['src/ops-dashboards.ts', "'deleted_at IS NOT NULL' : 'deleted_at IS NULL'", "'deleted_at IS NOT NULL' : '1 = 1'"]]],
   // ---- further ones ----
+  ['the default webhook may be any https URL', [['src/ops-settings.ts', 'const problem = webhookUrlProblem(o.webhookUrl)', "const problem = String(o.webhookUrl).startsWith('https:') ? null : webhookUrlProblem(o.webhookUrl)"]]],
   ['dry run commits', [['src/tenant.ts', '        if (c.dryRun) throw new Rollback(r)\n', '']]],
   ['a mutation without an audit row (owner change), structural guard removed', [
     ['src/tenant.ts', "        if (written !== 1) throw new Error(`${written} audit rows for one mutation`)\n", ''],

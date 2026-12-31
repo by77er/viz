@@ -1,0 +1,17 @@
+{
+  "timers": { "group_wait": "0s", "group_interval": "10s", "repeat_interval": "2m" },
+  "runsFor": 330,
+  "scenarios": [
+    { "name": "down from the start", "firing": { "a": [[0, null]] }, "receiver": [[0, 45, "500"]] },
+    { "name": "refuses from the start", "firing": { "a": [[0, null]] }, "receiver": [[0, 45, "404"]] },
+    { "name": "down when the alert ends", "firing": { "a": [[0, 22]] }, "receiver": [[15, 65, "500"]] },
+    { "name": "down when another begins", "firing": { "a": [[0, null]], "b": [[22, null]] }, "receiver": [[15, 65, "500"]] },
+    { "name": "down when one ends and another begins", "firing": { "a": [[0, 22]], "b": [[32, null]] }, "receiver": [[15, 65, "500"]] },
+    { "name": "over before it is back", "firing": { "a": [[0, 22]] }, "receiver": [[0, 65, "500"]] },
+    { "name": "one comes and goes beside one that was told", "firing": { "a": [[0, null]], "b": [[22, 42]] }, "receiver": [[15, 65, "500"]] },
+    { "name": "ends and fires again before it is back", "firing": { "a": [[0, 22], [42, null]] }, "receiver": [[15, 65, "500"]] },
+    { "name": "down when the repeat is due", "firing": { "a": [[0, null]] }, "receiver": [[100, 160, "500"]] },
+    { "name": "takes it and does not answer, then the alert ends", "firing": { "a": [[0, 22]] }, "receiver": [[0, 45, "silent"]] },
+    { "name": "comes and goes between two ticks", "firing": { "a": [[0, null]], "b": [[12, 17]] }, "receiver": [] }
+  ]
+}

@@ -114,6 +114,18 @@ CREATE TABLE IF NOT EXISTS outbox (tenant TEXT NOT NULL, id INTEGER NOT NULL, gk
 CREATE TABLE IF NOT EXISTS notify_log (tenant TEXT NOT NULL, monitor TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (tenant, monitor)) WITHOUT ROWID;
 `),
     },
+    {
+      // A destination has been told once it took the message (D112). Additive: one nullable column,
+      // which the previous release neither reads nor writes, so it stays a valid rollback target
+      // (COMPATIBILITY.md §2.3).
+      //   outbox.about  what the notifier needs to decide again about a notification that waits: what
+      //                 its destination had been told before (`About`, notifier.ts). NULL in a row the
+      //                 previous release wrote, which is sent under the key that release chose.
+      version: 2,
+      name: 'a waiting notification: what its destination had been told before',
+      readableFrom: 1,
+      up: (sql) => void sql.exec(`ALTER TABLE outbox ADD COLUMN about TEXT`),
+    },
   ],
 }
 

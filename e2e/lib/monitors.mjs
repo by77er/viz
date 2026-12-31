@@ -137,7 +137,7 @@ export function openSink(dir = target().sinkDir) {
   const [url, token, secret] = [read('sink.url'), read('sink.token'), read('webhook.secret')]
   return {
     secret,
-    /** The webhook URL that records under `tag`; `wrong` is how it misbehaves: status, slow, from, until, times (deploy/trial/sink/index.ts). */
+    /** The webhook URL that records under `tag`; `wrong` is how it misbehaves: status, slow, from, until, times, to (deploy/trial/sink/index.ts). */
     hook: (tag, wrong = {}) => {
       const u = new URL(`${url}/hook/${token}/${tag}`)
       for (const [k, v] of Object.entries(wrong)) u.searchParams.set(k, String(v))

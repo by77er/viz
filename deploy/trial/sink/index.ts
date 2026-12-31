@@ -4,11 +4,12 @@
  * records what arrives, so that a test can check content and measure latency, and it misbehaves
  * when asked to, so that a test can see what the notifier does about it.
  *
- *   POST /hook/<SINK_TOKEN>[/<tag>][?status=500][&slow=12000][&from=<unix ms>][&until=<unix ms>][&times=1]
+ *   POST /hook/<SINK_TOKEN>[/<tag>][?status=500][&slow=12000][&from=<unix ms>][&until=<unix ms>][&times=1][&to=<tag>]
  *        records the request under the tag and answers 204. With `status` or `slow` it misbehaves:
  *        waits `slow` ms, then answers `status` (204 when absent). `from` and `until` bound that in
  *        time (a receiver that goes down and comes back); `times` limits it to the first n requests
- *        that carry the same Idempotency-Key (a receiver that fails once). Refused requests are
+ *        that carry the same Idempotency-Key (a receiver that fails once). With `to`, a 3xx points to
+ *        this receiver under that tag, so that a test can see who follows. Refused requests are
  *        recorded too: `answered` says what each one got.
  *   GET  /received[?tag=<tag>]
  *        the records of one tag, oldest first (Authorization: Bearer <SINK_TOKEN>).
@@ -120,7 +121,8 @@ export default {
         body,
       }, wrong)
       if (misbehave && wrong!.slowMs > 0) await scheduler.wait(wrong!.slowMs)
-      return new Response(null, { status })
+      const to = /^[A-Za-z0-9._-]{1,64}$/.exec(url.searchParams.get('to') ?? '')?.[0]
+      return new Response(null, { status, headers: to && status >= 300 && status < 400 ? { Location: `${url.origin}/hook/${hook[1]}/${to}` } : {} })
     }
     if (req.method === 'GET' && url.pathname === '/received') {
       if (!same(req.headers.get('Authorization') ?? '', `Bearer ${env.SINK_TOKEN}`)) return new Response('unauthorized\n', { status: 401 })
