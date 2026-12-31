@@ -6861,18 +6861,24 @@ entry records what keeps them going when a part of them fails.
    files are never held up by old ones, and whatever else is due goes first, in every table. Files
    that rest are still live: no merge may jump over them (D22), so some of their neighbours can wait
    with them until a day closes.
-3. **At most eight merges of a kind rest at once.** With eight waiting, nothing of that kind is merged
-   until the first of them is due. If every merge of a kind fails (an engine that is broken for it), a
-   tenant pays for eight and then for a few a day, not for one after every flush.
+3. **A kind of which nothing can be merged pauses.** Eight merges of a kind that fail one after another,
+   none succeeding in between, say that the kind is at fault (an engine that is broken for it) and not a file.
+   Nothing of it is then merged for six hours, whatever is flushed and whatever is due again; then one merge
+   is tried. If it fails the kind pauses again; if it succeeds the row is forgotten and the kind goes on in
+   the same run. So a tenant pays for eight merges and then for four a day, however many files it has,
+   and a kind that works again is merged within six hours. A failure during the pause does not make the
+   files of that merge wait longer: it says nothing new of them. Those of its last failures before the
+   pause wait their time, a day at most. Of each kind a hundred failed merges are remembered.
 4. **The notes live in KV**, in a key of their own, `maint-failed:<tenant>` (format `kv.maint-failed`
    version 1): the content hashes of the files, how many the merge had, how often and when it failed,
-   and a reason from a closed list. The key is deleted with its last note and expires by itself a day
+   and a reason from a closed list; and of each kind how many merges failed in a row, and when the last did. The key is deleted with its last note and expires by itself a day
    after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
    is tried once more; no answer depends on it. A release that does not know the key does not read it,
    so it holds back no rollback.
 5. **The merges come last.** A maintenance run first expires, deletes what may be deleted, sweeps and
    nudges the publisher, for every tenant of its batch, and only then merges, tenant by tenant. If the
-   first half fails, the merges run all the same and the message comes back for the rest. If the merges
+   first half fails, the merges run all the same and the message comes back for the rest; but if it was
+   refused (an old copy of the retention record, D89, or a marker of a later version), nothing is merged. If the merges
    changed the ledger, the publisher is nudged again.
 6. **A merge's price is what its files hold.** D82 priced a merge by the rows and the size that the ledger
    knows of its files. Neither says how much work is in them: a day of constant series was priced at
@@ -6881,16 +6887,27 @@ entry records what keeps them going when a part of them fails.
    many bytes before compression every column has. The price is a factor for each, by table, fitted to
    merges measured on Cloudflare (S28) so that none that the policy can pick costs more. If it does not
    fit, the policy picks again. Until a footer is read the price is a guess from rows and size, which
-   decides only which footers are read first.
+   decides only which footers are read first. A tenant can have very many files that look as if they could be
+   merged and, by what they hold, cannot. So prices are kept in the isolate's memory from run to run (files
+   never change; 10,000 of them), and one invocation reads at most 2,000 footers, shared equally by the
+   tenants of its batch, 512 for one tenant, a quarter of that for each kind of table. Half of a kind's
+   part is read in the policy's order and, if that is not enough, the other half from a random place on, so
+   every file has its turn even if no run remembers a price. A run that passed files over is followed by
+   another at once if it merged something, otherwise within six hours.
 7. **What is delivered again does less.** A message that comes back may follow an invocation that a merge
    ended; nobody can tell. The whole batch then does one merge, for the tenant whose message came back
    most often if it has one to do, of half the files and half the price for each time it was delivered
    before. Everything else that is due goes to a message of its own.
-8. **A merge that may take long is noted before it starts**: one priced at 4 s or more, and every merge of a
+8. **A merge that may take long is noted before it starts**: one priced at 4 s or more (half of the most), and every merge of a
    batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
    removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
    its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
    `cut_off`. Two KV writes (US$0.00001) for each such merge.
+9. **A merge that failed or was cut off is said**, in one line at error level: tenant, kind, reason, the part of
+   the merge and the class of the exception, how many files, how often they have failed, how many merges
+   of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
+   viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
+   change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
 
 **Alternatives.**
 
@@ -6913,12 +6930,21 @@ entry records what keeps them going when a part of them fails.
   two. It would also give every tenant's merges an invocation of their own, which nothing needs yet.
 - *One tenant a batch.* Tenants would no longer wait for each other's merges, but each tenant's own
   deletion and publication still would.
-
+- *A bound on the merges that rest* (eight of a kind; point 3 until its review). Whichever way it counts, it
+  fails: if only those still waiting count, one comes due every few minutes and a merge of other files
+  takes its place, about one a run for ever; if all count, eight files that no merge can take end the
+  merging of their kind for good.
+- *A pause that grows.* It saves two merges a day and makes a kind that works again wait longer.
+- *A price kept in the ledger or in KV*, so that no run ever reads a footer twice. A second store to keep true,
+  for US$0.36 per million reads that the bound already limits.
+- *A place in the note where the next run goes on reading.* The policy does not ask for files in one order, so
+  a file that it asks for late would be passed over each time. A random place needs no memory.
 - *A worst-case price for each row and byte.* A row of spans has from 57 to more than 500 values: priced for
   the most, ordinary data would be merged two files at a time.
 - *The number of values in the ledger's entries.* It would save the reads. It is a change of the ledger's
   format for a number that the file itself holds, existing files would not have it, and the footers of a
-  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads.
+  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads. (A run
+  can also read footers and merge nothing: point 6 bounds that.)
 - *A higher CPU limit for the Worker.* It holds for every invocation of viz-ingest, and so also for a request
   or an object that runs away. A batch needs a price in any case, to know when to stop.
 - *Stopping a merge midway.* It would need a clock that runs while code does.
@@ -6936,8 +6962,7 @@ and rows and bytes gave both. The count of deliveries is the one trace that a st
 leaves, and a note written beforehand the only one that names the merge.
 
 **Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
-million, a day apart once a merge keeps failing); or merges fail for a reason that belongs to a
-whole table and not to its files, which would deserve a pause by kind and an alert; or the ledger
+million, hours apart once a merge keeps failing); or the ledger
 gets another reason to keep facts about files that readers do not see; or merges move to an invocation
 of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
 engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.

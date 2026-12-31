@@ -5,9 +5,9 @@
  * never stops a run.
  */
 import { env } from 'cloudflare:workers'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { EncodedFile } from '../../contracts/engine'
-import { RETRY_AFTER_MS } from '../../compact/src/failed'
+import { FailedMerges, GONE_AFTER_MS, RETRY_AFTER_MS } from '../../compact/src/failed'
 import { type StackEnv, engine, flushTenant, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
 import { decodeFailed, encodeFailed, failedMergesKey } from '../src/failed'
 import { type Sim, type SimTenant, checkTenant, createSim, ingest, rng, shard } from './sim'
@@ -27,6 +27,7 @@ beforeAll(async () => {
   for (const s of sim.shards) await shard(s).configure({ sealBytes: 1 << 20, sealAgeMs: 3_600_000 })
 })
 afterAll(() => sim.restore())
+afterEach(() => void vi.restoreAllMocks())
 
 /** `n` more flushed units per shard, and what a flush leaves behind for maintenance (the marker, a message). */
 async function flushMore(n: number): Promise<void> {
@@ -38,6 +39,13 @@ async function flushMore(n: number): Promise<void> {
     }
   }
   await noteFlushed(sim.env, { tenant: t.name })
+}
+
+/** Nothing is known to fail and all that was flushed is merged; then `n` more flushes, few enough for one merge. */
+async function freshly(n: number): Promise<void> {
+  await env.CONFIG.delete(failedMergesKey(t.name))
+  await maintainTenant(sim.env, engine, t.name, { ...OPTS, maxCompactSteps: 100 })
+  await flushMore(n)
 }
 
 /** An engine that cannot merge metric samples while `broken`, and counts how often it was asked to. */
@@ -63,7 +71,7 @@ describe('a failing merge between maintenance runs', () => {
     expect(first.compaction.steps[0]).toMatchObject({ status: 'error', reason: 'exception', at: 'merge' })
     expect(e.asked).toBe(1)
     const record = await stored()
-    expect(decodeFailed(record!)).toMatchObject([{ kind: 'metric', times: 1, at: now, reason: 'exception' }])
+    expect(decodeFailed(record!)!.all).toMatchObject([{ kind: 'metric', times: 1, at: now, reason: 'exception' }])
     // Nothing of the exception's text, which may quote the tenant's data, is kept.
     expect(record).not.toContain('api')
     // KV forgets it by itself, a day after the merge was due again.
@@ -103,7 +111,7 @@ describe('a failing merge between maintenance runs', () => {
       const run = await maintainTenant(sim.env, e, t.name, { ...OPTS, now })
       expect(run.compaction.steps[0], String(text)).toMatchObject({ status: 'error' })
       expect(e.asked, String(text)).toBe(++asked)
-      expect(decodeFailed((await stored())!), String(text)).toHaveLength(1)
+      expect(decodeFailed((await stored())!)!.all, String(text)).toHaveLength(1)
     }
   })
 
@@ -121,9 +129,65 @@ describe('a failing merge between maintenance runs', () => {
 
   it('an entry this release does not understand is left out, the others are kept', () => {
     const good = { kind: 'logs' as const, files: ['0a1b2c3d'], tried: 3, times: 2, at: 5, reason: 'row_count' as const }
-    expect(decodeFailed(encodeFailed([good]))).toEqual([good])
+    const row = { kind: 'logs' as const, failures: 3, at: 5 }
+    const read = (r: unknown) => { const f = decodeFailed(JSON.stringify(r))!; return [f.all, f.inARow] }
+    expect(read(JSON.parse(encodeFailed(new FailedMerges([good], [row]))))).toEqual([[good], [row]])
     const odd = [{ ...good, kind: 'rollups' }, { ...good, reason: 'later' }, { ...good, files: ['../../x'] }, { ...good, at: 'soon' }, { ...good, times: null }, { ...good, times: 0 }, { ...good, tried: undefined }, null, 7]
-    expect(decodeFailed(JSON.stringify({ v: 1, failed: [...odd, good] }))).toEqual([good])
-    expect(decodeFailed(JSON.stringify({ failed: [good] }))).toEqual([good]) // `v` absent means 1
+    const oddRows = [{ ...row, kind: 'rollups' }, { ...row, failures: 'many' }, { ...row, at: 0 }, null, 7]
+    expect(read({ v: 1, failed: [...odd, good], rows: [...oddRows, row] })).toEqual([[good], [row]])
+    expect(read({ failed: [good], rows: 'none' })).toEqual([[good], []]) // `v` absent means 1
+  })
+})
+
+describe('a merge that failed is said', () => {
+  /** The error lines of a run. */
+  const said = async (run: () => Promise<unknown>) => {
+    const lines: string[] = []
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a) => void lines.push(a.join(' ')))
+    await run()
+    spy.mockRestore()
+    return lines
+  }
+
+  it('in one line, of names and counts: what failed, why, in which part, how often; nothing the tenant wrote', async () => {
+    await freshly(2)
+    const now = Date.now()
+    const failing = (name: string) => ({ ...engine, mergeFiles: () => { throw Object.assign(new Error('{job="api"} in cell-0/data/x.parquet'), { name }) } }) as unknown as typeof engine
+    const lines = await said(() => maintainTenant(sim.env, failing('RangeError'), t.name, { ...OPTS, now }))
+    const note = decodeFailed((await stored())!)!.all[0]!
+    expect(lines.map((l) => JSON.parse(l))).toEqual([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'exception', phase: 'merge', error: 'RangeError', files: note.files.length, times: 1, inARow: 1 }])
+    // While its files wait there is nothing to say; when it fails again, how often it has. A name that is no name is not printed.
+    expect(await said(() => maintainTenant(sim.env, failing('RangeError'), t.name, { ...OPTS, now: now + MIN }))).toEqual([])
+    const again = await said(() => maintainTenant(sim.env, failing('api {job}'), t.name, { ...OPTS, now: now + RETRY_AFTER_MS[0]! }))
+    expect(again.map((l) => JSON.parse(l))).toMatchObject([{ error: 'Error', times: 2, inARow: 2 }])
+    expect([...lines, ...again].join()).not.toMatch(/api|parquet|cell-0/)
+  })
+
+  it('also one that lost rows, and one that ended its invocation, by the first run that finds out, once', async () => {
+    await env.CONFIG.delete(failedMergesKey(t.name))
+    const now = Date.now()
+    const loses = { ...engine, mergeFiles: (...a: Parameters<typeof engine.mergeFiles>) => ({ ...engine.mergeFiles(...a), rows: 0 }) } as unknown as typeof engine
+    const [line, ...more] = (await said(() => maintainTenant(sim.env, loses, t.name, { ...OPTS, now }))).map((l) => JSON.parse(l))
+    expect([line, more]).toEqual([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'row_count', files: expect.any(Number), times: 1, inARow: 1 }, []])
+    const { failed } = JSON.parse((await stored())!) as { failed: object[] }
+    await env.CONFIG.put(failedMergesKey(t.name), JSON.stringify({ v: 1, failed: [{ ...failed[0], reason: 'started' }], rows: [{ kind: 'metric', failures: 1, at: now }] }))
+    const later = () => said(() => maintainTenant(sim.env, engine, t.name, { ...OPTS, now: now + GONE_AFTER_MS }))
+    expect((await later()).map((l) => JSON.parse(l))).toEqual([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'cut_off', files: line.files, times: 1, inARow: expect.any(Number) }])
+    expect(await later()).toEqual([])
+  })
+})
+
+describe('the prices of files', () => {
+  it('are kept from run to run: a run that finds what the last one found reads no footer', async () => {
+    await freshly(2)
+    let footers = 0
+    const BUCKET = new Proxy(sim.env.BUCKET, { get: (b, p) => (p === 'get' ? (k: string, o?: R2GetOptions) => (o?.range && footers++, b.get(k, o)) : (Reflect.get(b, p) as (...a: unknown[]) => unknown).bind(b)) })
+    // A budget that no merge fits: each run finds the same merge and leaves it.
+    const run = () => maintainTenant({ ...sim.env, BUCKET } as StackEnv, engine, t.name, { ...OPTS, cpuBudgetMs: 0 })
+    expect((await run()).compaction.steps).toMatchObject([{ status: 'budget' }])
+    expect(footers).toBeGreaterThan(0)
+    footers = 0
+    expect((await run()).compaction.steps).toMatchObject([{ status: 'budget' }])
+    expect(footers).toBe(0)
   })
 })

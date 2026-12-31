@@ -6,7 +6,8 @@
 import { createMessageBatch } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
-import { MAINT_CPU_BUDGET_MS, MAINT_QUEUE_NAME, type MaintReport, type StackEnv, consumeMaintBatch, engine } from '../src/index'
+import type { FooterReads } from '../../compact/src/price'
+import { MAINT_CPU_BUDGET_MS, MAINT_FOOTERS, MAINT_QUEUE_NAME, type MaintReport, TENANT_FOOTERS, type StackEnv, consumeMaintBatch, engine } from '../src/index'
 
 /** A first half that has nothing to say: these tests are about the merges. */
 const tidy = async () => ({}) as never
@@ -43,5 +44,31 @@ describe('maintenance shares one CPU budget per batch (D82)', () => {
     const out = await consumeMaintBatch(batch, env as unknown as StackEnv, engine, { tidy, finish: finish as never })
     expect(out.map((o) => o.action)).toEqual(['again', 'done'])
     expect(given).toEqual([['a', MAINT_CPU_BUDGET_MS], ['b', MAINT_CPU_BUDGET_MS - 14_000]])
+  })
+})
+
+describe('maintenance shares what it reads of footers (D113)', () => {
+  it('each tenant of a batch has an equal part of what is left, and none more than its most', async () => {
+    const given: number[] = []
+    const consume = async (tenants: number, wants: (i: number) => number) => {
+      given.length = 0
+      const finish = async (_e: unknown, _g: unknown, tenant: string, _tidied: unknown, o: { reads?: FooterReads }) => {
+        const most = o.reads!.most
+        const i = given.push(most) - 1
+        o.reads!.count('logs', 0, Math.min(most, wants(i)))
+        if (i === 1) throw new Error('fails after it has read')
+        return { tenant, compaction: { steps: [], merged: 0, more: false, nextDueAt: null, modelledCpuMs: 0 }, more: false } as unknown as MaintReport
+      }
+      const batch = createMessageBatch(MAINT_QUEUE_NAME, Array.from({ length: tenants }, (_, i) => ({ id: `m${i}`, timestamp: new Date(), attempts: 1, body: { v: 1, tenant: `t${i}` } })))
+      await consumeMaintBatch(batch, env as unknown as StackEnv, engine, { tidy, finish: finish as never })
+      return [...given]
+    }
+    expect(await consume(1, () => Infinity)).toEqual([TENANT_FOOTERS])
+    // A full batch of tenants that take all they may: the last has as much as the first.
+    expect(await consume(20, () => Infinity)).toEqual(Array.from({ length: 20 }, () => MAINT_FOOTERS / 20))
+    // What the first ones do not need goes to those after them.
+    const parts = await consume(20, (i) => (i < 10 ? 0 : Infinity))
+    expect([parts[0], parts[10]]).toEqual([MAINT_FOOTERS / 20, MAINT_FOOTERS / 10])
+    expect(parts.slice(10).reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(MAINT_FOOTERS)
   })
 })

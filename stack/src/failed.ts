@@ -1,4 +1,4 @@
-import { FAIL_REASONS, type FailReason, type FailedMerge, FailedMerges, MAX_FAILED, type MergeKind, retryAt } from '../../compact/src/failed'
+import { FAIL_REASONS, type FailReason, type FailedMerge, FailedMerges, type FailedRow, MAX_FAILED, type MergeKind, retryAt } from '../../compact/src/failed'
 
 /**
  * A tenant's failed merges (compact/src/failed.ts) between its maintenance runs: the KV key
@@ -13,19 +13,25 @@ import { FAIL_REASONS, type FailReason, type FailedMerge, FailedMerges, MAX_FAIL
 export const FAILED_MERGES_PREFIX = 'maint-failed:'
 export const failedMergesKey = (tenant: string): string => `${FAILED_MERGES_PREFIX}${tenant}`
 
-/** `{"v":1,"failed":[{"kind","files","tried","times","at","reason"}, …]}` (format `kv.maint-failed`, src/formats.ts). */
+/** `{"v":1,"failed":[{"kind","files","tried","times","at","reason"}, …],"rows":[{"kind","failures","at"}, …]}` (format `kv.maint-failed`, src/formats.ts). */
 export const FAILED_MERGES_VERSION = 1
 /** How long the record outlives the time its last merge may be tried again. */
 const KEEP_MS = 86_400_000
 
 const KINDS: readonly MergeKind[] = ['metric', 'spans', 'trace_index', 'logs']
 
-export const encodeFailed = (list: readonly FailedMerge[]): string =>
-  JSON.stringify({ v: FAILED_MERGES_VERSION, failed: list.map((f) => ({ kind: f.kind, files: f.files, tried: f.tried, times: f.times, at: f.at, reason: f.reason })) })
+export const encodeFailed = (f: Pick<FailedMerges, 'all' | 'inARow'>): string =>
+  JSON.stringify({
+    v: FAILED_MERGES_VERSION,
+    failed: f.all.map(({ kind, files, tried, times, at, reason }) => ({ kind, files, tried, times, at, reason })),
+    rows: f.inARow.map(({ kind, failures, at }) => ({ kind, failures, at })),
+  })
+
+const counts = (...xs: unknown[]): boolean => xs.every((x) => Number.isInteger(x) && (x as number) > 0)
 
 /** The record's merges, or null for a record this code cannot read (another version, not JSON): then nothing is known to fail. */
-export function decodeFailed(text: string): FailedMerge[] | null {
-  let r: { v?: unknown; failed?: unknown }
+export function decodeFailed(text: string): FailedMerges | null {
+  let r: { v?: unknown; failed?: unknown; rows?: unknown }
   try {
     r = JSON.parse(text) as typeof r
   } catch {
@@ -34,9 +40,12 @@ export function decodeFailed(text: string): FailedMerge[] | null {
   if (typeof r !== 'object' || r === null || (r.v ?? 1) !== FAILED_MERGES_VERSION || !Array.isArray(r.failed)) return null
   // An entry this code does not understand (a table or a reason of a later release) is left out.
   const known = (r.failed as Partial<FailedMerge>[]).filter(
-    (f): f is FailedMerge => typeof f === 'object' && f !== null && KINDS.includes(f.kind as MergeKind) && FAIL_REASONS.includes(f.reason as FailReason) && [f.at, f.times, f.tried].every((x) => Number.isInteger(x) && x! > 0) && Array.isArray(f.files) && f.files.every((x) => /^[0-9a-f]{8}$/.test(x)),
+    (f): f is FailedMerge => typeof f === 'object' && f !== null && KINDS.includes(f.kind as MergeKind) && FAIL_REASONS.includes(f.reason as FailReason) && counts(f.at, f.times, f.tried) && Array.isArray(f.files) && f.files.every((x) => /^[0-9a-f]{8}$/.test(x)),
   )
-  return known.slice(0, KINDS.length * MAX_FAILED)
+  const rows = (Array.isArray(r.rows) ? (r.rows as Partial<FailedRow>[]) : []).filter(
+    (x): x is FailedRow => typeof x === 'object' && x !== null && KINDS.includes(x.kind as MergeKind) && counts(x.failures, x.at),
+  )
+  return new FailedMerges(known.slice(0, KINDS.length * MAX_FAILED), rows)
 }
 
 export interface Remembered {
@@ -48,14 +57,14 @@ export interface Remembered {
 /** What is known to fail for a tenant. A record that cannot be read is no reason not to run. */
 export async function readFailed(env: { CONFIG: KVNamespace }, tenant: string): Promise<Remembered> {
   const text = await env.CONFIG.get(failedMergesKey(tenant)).catch(() => null)
-  const list = text === null ? null : decodeFailed(text)
-  return { failed: new FailedMerges(list ?? []), stored: list === null ? null : text }
+  const failed = text === null ? null : decodeFailed(text)
+  return { failed: failed ?? new FailedMerges(), stored: failed === null ? null : text }
 }
 
 /** Keep what a run has learnt, if that is anything new since it was read or last kept. `now` is the clock the merges' times are on. */
 export async function writeFailed(env: { CONFIG: KVNamespace }, tenant: string, remembered: Remembered, now: number): Promise<void> {
   const list = remembered.failed.all
-  const text = list.length === 0 ? null : encodeFailed(list)
+  const text = list.length === 0 ? null : encodeFailed(remembered.failed)
   if (text === remembered.stored) return
   if (text === null) await env.CONFIG.delete(failedMergesKey(tenant))
   else await env.CONFIG.put(failedMergesKey(tenant), text, { expirationTtl: Math.max(60, Math.ceil((Math.max(...list.map(retryAt)) - now + KEEP_MS) / 1000)) })

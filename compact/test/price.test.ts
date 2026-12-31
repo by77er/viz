@@ -11,8 +11,9 @@ import { encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { T0, flushSettled, ledgerStub, sha256Hex, shardStub } from '../../flush/test/helpers'
 import measured from '../../spikes/s28-merge-price/measured.json'
 import { type Held, footerBytes, held } from '../src/footer'
-import { DEFAULT_POLICY, PRICES, STEP_CPU_MS, type Unit, chooseJob, compactStep, engine, fileMs, jobMs, modelledCpuMs, readPrices } from '../src/index'
+import { DEFAULT_POLICY, FailedMerges, FooterReads, KeptPrices, LOOK_AGAIN_MS, PRICES, STEP_CPU_MS, type Unit, chooseJob, compactStep, compactTenant, engine, fileMs, jobMs, modelledCpuMs, readPrices } from '../src/index'
 import { everyTable } from './files'
+import { pretendLake } from './lake'
 
 const HOUR = 3_600_000
 const NS = 1_000_000n
@@ -163,5 +164,91 @@ describe('a merge is chosen by what its files hold', () => {
     const next = await compactStep({ ...env, BUCKET }, engine, tenant, { now: T0 + 3 * HOUR, policy: { maxStepCpuMs }, prices })
     expect(next).toMatchObject({ status: 'merged', job: { inputs: expect.anything() } })
     expect(reads.filter((x) => x === 'footer').length).toBeLessThanOrEqual(1)
+  })
+})
+
+/**
+ * Files whose size and rows say that eight of them make a merge and whose footers say that no two do: log
+ * lines with very many metadata entries (S28, `metadata` "eight").
+ */
+describe('what a run reads of footers', () => {
+  const DENSE = { rows: 29_680, values: 7_870_000, rawBytes: 3_774_874 }
+  const small = { rows: 100, values: 1_000, rawBytes: 10_000 }
+  const NOW = Date.parse('2026-12-20T12:00:00Z')
+  const day = (i: number) => new Date(Date.parse('2026-09-01T00:00:00Z') + i * 86_400_000).toISOString().slice(0, 10)
+  function dense(days: number, a: number) {
+    const lake = pretendLake()
+    for (let d = 0; d < days; d++) for (let i = 0; i < a; i++) lake.add('logs', day(d), 2, DENSE, 587_202)
+    return lake
+  }
+  /** Numbers from 0 to 1 that repeat from run to run. */
+  const seeded = () => {
+    let s = 7
+    return () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 2 ** 32
+  }
+
+  it('a price is read once: the next run of a tenant with nothing to merge reads nothing', async () => {
+    const lake = dense(30, 20)
+    const prices = new KeptPrices()
+    expect(await compactTenant(lake.env, lake.engine, 'pretend', { now: NOW, prices })).toMatchObject({ merged: 0, more: false, nextDueAt: null })
+    expect(lake.footers).toHaveLength(600)
+    await compactTenant(lake.env, lake.engine, 'pretend', { now: NOW, prices })
+    expect(lake.footers).toHaveLength(600)
+  })
+
+  it('what is kept is bounded: the price learnt first is forgotten', () => {
+    const prices = new KeptPrices(3)
+    for (const k of ['a', 'b', 'c', 'd']) prices.set(k, 1)
+    expect([...prices.keys()]).toEqual(['b', 'c', 'd'])
+  })
+
+  it('a run reads no more than it may, and says when to look again', async () => {
+    const lake = dense(90, 20)
+    const reads = new FooterReads(400, seeded())
+    const run = await compactTenant(lake.env, lake.engine, 'pretend', { now: NOW, prices: new KeptPrices(), reads })
+    // A quarter for each kind of table.
+    expect(lake.footers).toHaveLength(100)
+    expect([reads.made, reads.left]).toEqual([100, true])
+    expect(run).toMatchObject({ merged: 0, more: false, nextDueAt: NOW + LOOK_AGAIN_MS })
+    // With room for all of them nothing is passed over.
+    const all = new FooterReads(8 * 1_800, seeded())
+    expect(await compactTenant(lake.env, lake.engine, 'pretend', { now: NOW, prices: new KeptPrices(), reads: all })).toMatchObject({ more: false, nextDueAt: null })
+    expect([all.made, all.left]).toEqual([1_800, false])
+  })
+
+  it('very many files that cannot be merged keep back no other merge for good, even if no run remembers a price', async () => {
+    const lake = dense(40, 20)
+    // Behind all of them: a merge of the same table, and one of another.
+    for (let i = 0; i < 4; i++) lake.add('logs', day(41), 0, small, 10_000)
+    for (let i = 0; i < 4; i++) lake.add('trace_index', day(41), 0, small, 10_000)
+    const random = seeded()
+    const late = () => lake.live('logs').filter((f) => f.day === day(41))
+    let runs = 0
+    while (late().length > 1 && runs < 200) {
+      const before = lake.footers.length
+      const run = await compactTenant(lake.env, lake.engine, 'pretend', { now: NOW, prices: new KeptPrices(), failed: new FailedMerges(), reads: new FooterReads(400, random) })
+      expect(lake.footers.length - before).toBeLessThanOrEqual(200)
+      if (++runs === 1) expect(lake.live('trace_index').map((f) => f.level)).toEqual([2])
+      // What merged something and passed files over goes on at once; what only passed them over does not.
+      expect(run.more).toBe(run.merged > 0)
+    }
+    expect(late().map((f) => f.level)).toEqual([2])
+    // 50 of 800 files from a random place on, each run.
+    expect(runs).toBeLessThan(60)
+  })
+
+  it('with a warm memory each run goes on where the prices end, and then reads nothing', async () => {
+    const lake = dense(40, 20)
+    const prices = new KeptPrices()
+    const random = seeded()
+    let runs = 0
+    for (let left = true; left && runs < 100; runs++) {
+      const reads = new FooterReads(800, random)
+      await compactTenant(lake.env, lake.engine, 'pretend', { now: NOW, prices, reads })
+      left = reads.left
+    }
+    expect(runs).toBeLessThan(20)
+    expect(lake.footers).toHaveLength(800)
+    expect(new Set(lake.footers).size).toBe(800)
   })
 })

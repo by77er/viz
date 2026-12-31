@@ -4,7 +4,7 @@ import { putFile } from '../../flush/src/flush'
 import { hex } from '../../flush/src/keys'
 import type { Ledger } from '../../ledger/src/ledger'
 import { type FailReason, type FailedMerge, FailedMerges, type MergeKind, RETRY_AFTER_MS, contentHash, earliest, nextInputs } from './failed'
-import { type Prices, modelledCpuMs, readPrices } from './price'
+import { type FooterReads, type Prices, modelledCpuMs, readPrices } from './price'
 
 /**
  * Compaction: the small per-segment files of one tenant become fewer, larger, sorted files
@@ -77,7 +77,8 @@ import { type Prices, modelledCpuMs, readPrices } from './price'
  * A merge that fails (design/DECISIONS.md D113) costs only itself. `compactTenant` ends the work on
  * its kind of table for the run and goes on with the others, and leaves the merge's files out of
  * every later merge until a time, as `src/failed.ts` says. Such files are still live files a merge
- * must not jump over. What is due without them always goes first, whichever table it is in.
+ * must not jump over. What is due without them always goes first, whichever table it is in. A kind
+ * of which nothing can be merged pauses.
  */
 
 export interface CompactEnv {
@@ -405,8 +406,10 @@ export interface StepOptions {
   cutOff?(merge: FailedMerge): void
   /** The merges of this tenant that failed (D113): their files are left out, or tried again when they are due. */
   failed?: FailedMerges
-  /** What is known of files' prices, kept from step to step (`compactTenant` does). */
+  /** What is known of files' prices, kept from step to step (`compactTenant` does), or for longer (`KeptPrices`). */
   prices?: Prices
+  /** How many footers may be read, counted over all the steps that are given it. Default: no limit. */
+  reads?: FooterReads
   /** Kinds of table this step does not look at. */
   skip?: ReadonlySet<MergeKind>
   /** Fault-injection points. A hook that throws stands for a crash there. */
@@ -521,20 +524,22 @@ interface Look {
   failed: FailedMerges
   cutOff?: StepOptions['cutOff']
   prices: Prices
+  reads?: FooterReads
   /** Set as the step goes: the merge it has started, and what that is doing. */
   job?: JobSummary
   at: MergePhase
 }
 
-/** `chooseJob`, leaving out the files of failed merges or, in a look for retries, over the files of one of them at a time. */
+/** `chooseJob`, leaving out the files of failed merges or, in a look for retries, over the files of one of them at a time; and the files this run does without. */
 function pick<T extends Unit>(units: T[], strays: Span[], policy: CompactPolicy, kind: MergeKind, look: Look): { job: Job<T> | null; nextDueAt: number | null } {
   for (const f of look.failed.refresh(kind, new Set(units.map((u) => contentHash(u.key))), look.now)) look.cutOff?.(f)
+  if (look.failed.paused(kind, look.now)) return { job: null, nextDueAt: null }
   const choose = (files: ReadonlySet<string>, inside: boolean, p: CompactPolicy) => {
-    const takes = (u: T) => files.has(contentHash(u.key)) === inside
+    const takes = (u: T) => files.has(contentHash(u.key)) === inside && !look.reads?.passes(kind, u.key)
     // What is left out is still live: a merge must not jump over it.
     return chooseJob(units.filter(takes), look.now, p, [...strays, ...units.filter((u) => !takes(u)).flatMap((u) => u.files.map(spanOf))], kind, look.prices)
   }
-  if (!look.retry) return look.failed.resting(kind, look.now) ? { job: null, nextDueAt: null } : choose(look.failed.filesOf(kind), false, policy)
+  if (!look.retry) return choose(look.failed.filesOf(kind), false, policy)
   let nextDueAt: number | null = null
   for (const f of look.failed.retries(kind, look.now)) {
     const retry = (most: number) => choose(new Set(f.files), true, { ...policy, maxInputPairs: Math.min(policy.maxInputPairs, most) })
@@ -550,18 +555,30 @@ function pick<T extends Unit>(units: T[], strays: Span[], policy: CompactPolicy,
 /**
  * `pick`, by what the files hold. The ledger knows a file's rows and size, from which its price is
  * guessed at first; the footers of the files chosen then say what a merge of them costs, and while that
- * is news it chooses again: fewer files, or others.
+ * is news it chooses again: fewer files, or others. Past what the run may read (`FooterReads`) it does
+ * without the files whose footers it has not read.
  */
 async function choose<T extends Unit>(env: CompactEnv, units: T[], strays: Span[], policy: CompactPolicy, kind: MergeKind, look: Look): Promise<{ job: Job<T>; summary: JobSummary } | { job: null; nextDueAt: number | null }> {
   for (;;) {
     const { job, nextDueAt } = pick(units, strays, policy, kind, look)
     if (!job) return { job, nextDueAt }
     const summary = summarise(kind, job, look.prices)
-    const unread = job.inputs.flatMap((u) => u.files).filter((f) => !look.prices.has(f.key))
-    if (unread.length === 0) return { job, summary }
-    look.job = summary // a file that cannot be read is this merge's failure
-    await readPrices(env.BUCKET, unread, look.prices)
-    look.job = undefined
+    const unread = (us: readonly T[]) => us.filter((u) => u.files.some((f) => !look.prices.has(f.key)))
+    const wanted = unread(job.inputs)
+    if (wanted.length === 0) return { job, summary }
+    const files: LiveFile[] = []
+    const room = look.reads?.room(kind) ?? Infinity
+    for (const u of wanted) if (files.length + u.files.length <= room) files.push(...u.files)
+    if (files.length > 0) {
+      look.job = summary // a file that cannot be read is this merge's failure
+      const reads = await readPrices(env.BUCKET, files, look.prices)
+      look.job = undefined
+      look.reads?.count(kind, files.length, reads)
+    }
+    if (look.reads && unread(wanted).length > 0) {
+      const candidates = unread(units).filter((u) => u.level < 2 || u.bytes < policy.smallL2Bytes)
+      look.reads.stop(kind, candidates.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : (a.hour ?? 0) - (b.hour ?? 0) || byPrecedence(a, b))).map((u) => u.key))
+    }
   }
 }
 
@@ -597,7 +614,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
   let nextDueAt: number | null = null
   let unpaired: string[] = []
   for (const retry of failed.hasRetries(now, opts.skip) ? [false, true] : [false]) {
-    const look: Look = { now, retry, failed, cutOff: opts.cutOff, prices, at: 'read' }
+    const look: Look = { now, retry, failed, cutOff: opts.cutOff, prices, reads: opts.reads, at: 'read' }
     let r: StepResult
     try {
       r = await lookAndMerge(env, engine, tenant, started, look, opts)
@@ -773,6 +790,9 @@ async function signalStep(
   throw new Error(`compact: the ledger answered replace with ${JSON.stringify((r as { status?: unknown }).status)}; nothing was swapped, retry`)
 }
 
+/** How soon a run that merged nothing is followed by another for the files it passed over (`FooterReads`). */
+export const LOOK_AGAIN_MS = 6 * HOUR_MS
+
 /** A step in which a merge was started. */
 export type EndedStep = Extract<StepResult, { status: 'merged' | 'conflict' | 'error' }>
 
@@ -780,7 +800,10 @@ export interface CompactRun {
   /** Every step: a merge that threw is an `error` with `reason: 'exception'`. */
   steps: StepResult[]
   merged: number
-  /** True if the run stopped because of `maxSteps`, or of its CPU budget (D82), while there was still work. */
+  /**
+   * True if the run stopped because of `maxSteps`, or of its CPU budget (D82), while there was still work,
+   * or if it merged something and passed files over (`FooterReads`), which may be work.
+   */
   more: boolean
   nextDueAt: number | null
   /** D82: modelled CPU of the merges this run started (`JobSummary.modelledCpuMs`), whatever their outcome. */
@@ -796,9 +819,9 @@ export interface CompactRun {
  * merges fail spends one merge of the run's budget, and the other tables get the rest. It is noted
  * in `opts.failed`, which the caller keeps for the tenant's later runs. The run itself rejects only
  * when it cannot tell what to merge (the ledger does not answer). `ended` is called, and awaited, after
- * every merge, whatever came of it: the next one may end the invocation.
+ * every merge, whatever came of it, with the note of one that failed: the next one may end the invocation.
  */
-export async function compactTenant(env: CompactEnv, engine: Engine, tenant: string, opts: StepOptions & { maxSteps?: number; ended?(step: EndedStep): Promise<void> } = {}): Promise<CompactRun> {
+export async function compactTenant(env: CompactEnv, engine: Engine, tenant: string, opts: StepOptions & { maxSteps?: number; ended?(step: EndedStep, noted?: FailedMerge): Promise<void> } = {}): Promise<CompactRun> {
   const maxSteps = opts.maxSteps ?? 8
   const now = opts.now ?? Date.now()
   const failed = opts.failed ?? new FailedMerges()
@@ -826,6 +849,10 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
     if (r.status === 'idle') {
       // What a kind that failed still has to do is left to the next run, soon.
       run.nextDueAt = failures > 0 ? earliest(r.nextDueAt, now + RETRY_AFTER_MS[0]!) : r.nextDueAt
+      if (opts.reads?.left) {
+        run.more = run.merged > 0
+        run.nextDueAt = earliest(run.nextDueAt, now + LOOK_AGAIN_MS)
+      }
       return run
     }
     if (r.status === 'budget') {
@@ -834,13 +861,17 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
     }
     // Spent whatever came of it: a conflict or an error after the merge has done the work too.
     run.modelledCpuMs += r.job.modelledCpuMs
-    if (r.status === 'merged') run.merged++
+    const kind = kindOf(r.job)
+    let noted: FailedMerge | undefined
     if (r.status === 'error') {
       failures++
-      failed.add(kindOf(r.job), filesOf(r.job), r.reason, now)
-      skip.add(kindOf(r.job))
-    } else failed.end(kindOf(r.job), filesOf(r.job))
-    await opts.ended?.(r)
+      noted = failed.add(kind, filesOf(r.job), r.reason, now)
+      skip.add(kind)
+    } else if (r.status === 'merged') {
+      run.merged++
+      failed.succeeded(kind, filesOf(r.job))
+    } else failed.end(kind, filesOf(r.job))
+    await opts.ended?.(r, noted)
   }
   run.more = true
   return run

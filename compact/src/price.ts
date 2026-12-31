@@ -1,4 +1,5 @@
 import type { LedgerTable, LiveFile, SignalTable } from '../../contracts/ledger'
+import type { MergeKind } from './failed'
 import { type Held, footerBytes, held } from './footer'
 
 /**
@@ -42,13 +43,90 @@ export const modelledCpuMs = (kind: 'metric' | SignalTable, bytes: number, rows 
 /** Modelled CPU of files whose footers were read, by key. */
 export type Prices = Map<string, number>
 
+/**
+ * Prices kept from run to run, in the memory of an isolate. A file never changes under its key, so a price
+ * stays true. Bounded: past `most` files the one learnt first is forgotten (and read again if it is
+ * wanted); 10,000 take about 3 MB, by the length of a key.
+ */
+export class KeptPrices extends Map<string, number> {
+  constructor(private readonly most = 10_000) {
+    super()
+  }
+
+  override set(key: string, ms: number): this {
+    super.set(key, ms)
+    if (this.size > this.most) this.delete(this.keys().next().value!)
+    return this
+  }
+}
+
+/** Kinds of table, each with a part of its own in what a run may read (`FooterReads`). */
+const KINDS = 4
+
+/**
+ * How many footers one run may read. A tenant can have very many small files that look as if they could be
+ * merged and, by what they hold, cannot (many values in few bytes), and only their footers say so.
+ *
+ * Every kind of table has a quarter, so that none takes another's. Files are read as the policy asks for
+ * them, the oldest day first. When half of the quarter is spent and more is wanted, the rest of it goes to
+ * files from a random place on; when that is spent too, the run goes on with the files whose price it
+ * knows. What was passed over is for a later run (`left`), and since the place is another one each time,
+ * every file has its turn, even if every run starts without a price.
+ */
+export class FooterReads {
+  private readonly kinds = new Map<MergeKind, { room: number; jumped: boolean; passed: ReadonlySet<string> }>()
+  /** Reads made. */
+  made = 0
+  /** Whether files that a merge might have taken were passed over. */
+  left = false
+
+  constructor(readonly most: number, private readonly random: () => number = Math.random) {}
+
+  private of(kind: MergeKind) {
+    let k = this.kinds.get(kind)
+    if (!k) this.kinds.set(kind, (k = { room: this.half(), jumped: false, passed: new Set() }))
+    return k
+  }
+
+  private half(): number {
+    return Math.floor(this.most / KINDS / 2)
+  }
+
+  /** Files of `kind` that may be read now, before `stop` is called for it. */
+  room(kind: MergeKind): number {
+    return this.of(kind).room
+  }
+
+  count(kind: MergeKind, files: number, reads: number): void {
+    this.of(kind).room -= files
+    this.made += reads
+  }
+
+  /** Whether this run does without the unit of this key. */
+  passes(kind: MergeKind, key: string): boolean {
+    return this.of(kind).passed.has(key)
+  }
+
+  /** More is wanted than there is room for. `unread`: the units of `kind` that a merge may take and whose price is not known, in order. */
+  stop(kind: MergeKind, unread: readonly string[]): void {
+    const k = this.of(kind)
+    const from = k.jumped ? unread.length : Math.floor(this.random() * unread.length)
+    k.room = k.jumped ? 0 : this.half()
+    k.jumped = true
+    k.passed = new Set(unread.slice(0, from))
+    if (from > 0) this.left = true
+  }
+}
+
 /** The end of a file read for its footer, first; a footer that is longer is read again, whole. */
 const TAIL_BYTES = 128 << 10
 
-/** Read the footers of `files`, at most six at a time, and put what the files cost in `prices`. */
-export async function readPrices(bucket: R2Bucket, files: readonly LiveFile[], prices: Prices): Promise<void> {
+/** Read the footers of `files`, at most six at a time, and put what the files cost in `prices`. Returns how many reads it took. */
+export async function readPrices(bucket: R2Bucket, files: readonly LiveFile[], prices: Prices): Promise<number> {
+  let reads = 0
   const tail = async (f: LiveFile, n: number): Promise<Uint8Array> => {
     const length = Math.min(n, f.bytes)
+    reads++
     const o = await bucket.get(f.key, { range: { offset: f.bytes - length, length } })
     if (!o) throw new Error(`compact: the ledger lists ${f.key} but it is not in R2`)
     return new Uint8Array(await o.arrayBuffer())
@@ -62,4 +140,5 @@ export async function readPrices(bucket: R2Bucket, files: readonly LiveFile[], p
       }),
     )
   }
+  return reads
 }

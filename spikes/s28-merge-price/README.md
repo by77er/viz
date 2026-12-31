@@ -53,8 +53,8 @@ the ordinary ones.
 CPU limit, one more after it. Read: how far each got before the invocation ended (deletions, nudges,
 what was acknowledged), whether an acknowledgement made before the end counts, when the messages
 come back, what the redelivery does, and whether the merge that could not be done is remembered. Its
-logs are kept as D113 proposes for viz-ingest (every line the Worker prints, no log of the invocation
-itself), and are then read back through Cloudflare's Observability API: how many bytes a line counts
+logs are to be kept whole (every line the Worker prints, no log of the invocation itself; viz-ingest
+keeps those of one invocation in a hundred), and are then read back through Cloudflare's Observability API: how many bytes a line counts
 for, and what is left there of an invocation that was stopped.
 
 **Worst-case cost, modelled** (Workers Paid list prices, ignoring the included allowances):

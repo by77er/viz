@@ -30,9 +30,11 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
 | `test/order.test.ts` | 5 tests: whatever ends a run at its merges, a throw or the invocation itself, every tenant of the batch has had its retention, deletion, sweep and nudge; what a run that merged leaves for the next (D113) |
-| `test/failed.test.ts` | 4 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written (D113) |
+| `test/failed.test.ts` | 7 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written; what is said of one; prices kept from run to run (D113) |
+| `test/redelivered.test.ts` | 6 tests: a batch that is delivered again does one smaller merge; which merges are noted before they start (D113) |
+| `test/budget.test.ts` | 3 tests: the CPU budget and the footers that the tenants of a batch share (D82, D113) |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
-| `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
+| `test/golden.test.ts`, `test/golden/` | 5 tests: golden files of the maintenance message, the marker and the note of failed merges, and the marker reader's refusal of an unknown version, also with files to merge |
 | `test/compaction.property.test.ts` | 8 seeded runs of the I8 property test |
 | `test/precedence.property.test.ts` | 6 seeded runs: random rewrites of the same samples always read back as the latest write |
 | `test/soak.test.ts` | The soak, twice: as before (`INGEST_SIGNALS` off) and with spans and logs (on); 400 steps each in `npm test`, `npm run soak` for 3,000; `SOAK_SIGNALS=off` or `on` for one |
@@ -99,7 +101,19 @@ minutes later (D89).
 (`src/failed.ts`, format `kv.maint-failed` version 1): a run reads it once and writes it only if it
 changed, as the marker is written, with the same retries, but a write that still fails is let go: the
 next run then tries the merge once more. The key exists only while something fails, and expires by
-itself a day after its last retry was due. The marker is due again when the files are.
+itself a day after its last retry was due. The marker is due again when the files are. It also counts the
+failures of each kind in a row: after eight the kind pauses for six hours, and again after each one more.
+
+**It is said in one line**, at error level, when it fails and, if it ended its invocation, when a later run finds out:
+
+`{"event":"merge.failed","tenant":…,"kind":"logs","reason":"exception","phase":"merge","error":"RangeError","files":8,"times":2,"inARow":3}`
+
+`reason` is from a closed list (`FAIL_REASONS`; `cut_off` for one that ended its invocation); `phase` and `error` (the
+class of the exception) are there for an exception only; `times` is how often its files have failed, `inARow`
+how many merges of the kind have since one succeeded. The text of an exception, keys and everything else that
+may quote a tenant are left out. **viz-ingest keeps the logs of one invocation in a hundred**
+(`head_sampling_rate` in `deploy/workers.json`), these lines among them, so Workers Logs mostly does not have
+a single failure; `wrangler tail` and the KV key do. An alert on it needs another sampling (not done).
 
 **The two graces and the step deadline** (defaults; `MAINTENANCE` JSON overrides):
 a removed file's object is deleted 1 h after its removal is logged; an unreferenced flush
@@ -200,9 +214,10 @@ nudge), and only then `finishTenant` for each (the merges, and the marker that s
 - **The marker is written last**, from what both halves found, so a run that does not get there stays
   due and the cron brings the tenant back even if its message is lost.
 - **A first half that fails** (the ledger, R2 or KV refusing) does not hold up the merges: they run, and
-  then its error is thrown, so the message is retried for the rest. The exception is a run that was
-  refused for the retention record it read (`StaleRetentionError`, D89): it merges nothing, because it
-  might merge what is about to expire.
+  then its error is thrown, so the message is retried for the rest. The exceptions are runs that were
+  refused: for the retention record they read (`StaleRetentionError`, D89), because they might merge what is
+  about to expire, and for a marker of a version this release does not read (`UnreadableMarkerError`), by
+  which a newer release holds an older one back. They merge nothing, and all their messages are retried.
 - **A run that merged, and a second half that fails**, leave `sweep: true` in the marker, because merges may
   have left outputs that only the orphan sweep removes, and the sweep came before them.
 
@@ -241,13 +256,20 @@ half the files and half the price for each time it was delivered before (8 files
 merged goes to follow-up messages, which start afresh.
 
 **A merge that may take long is noted before it starts (D113).** One priced at 4 s or more
-(`NOTED_FROM_MS`), and every merge of a batch that was delivered before, is written to the note of failed
+(`NOTED_FROM`: half of the most that one may be priced at), and every merge of a batch that was delivered before, is written to the note of failed
 merges as `started`. If it succeeds the note is removed at once. If it ends the invocation, the note is all
 that is left of it: the next runs leave its files out, and once it is five minutes old one of them says
 `merge.failed` with the reason `cut_off`. It is tried again like any merge that failed: after ten minutes, with
 half the files. Two KV writes (US$0.00001) for each merge that is priced so.
 
-`test/redelivered.test.ts` (4 tests) shows both with an engine whose merge never returns.
+`test/redelivered.test.ts` (6 tests) shows both, with a merge that never returns.
+
+**What is read to price merges is bounded (D113).** Prices come from the footers of files (`compact/README.md`). They
+are kept in the isolate's memory for the runs after (`KeptPrices`, 10,000 files), and one batch reads at most
+`MAINT_FOOTERS` (2,000) of them: each tenant may read an equal part of what is left, at most `TENANT_FOOTERS` (512),
+a quarter of that for each kind of table. So a tenant with very many files that look as if they could be
+merged and cannot takes nothing from those after it; its own files have their turn over several runs.
+An invocation may make 10,000 requests to R2, KV and Durable Objects (R-7).
 
 **Verified** (local workerd): `test/budget.test.ts` (1 test, the budget shared over a batch of three
 tenants); the whole suite, 11 files, 50 passed and 1 skipped (2026-11-28, `--fsModuleCachePath` of this
@@ -383,7 +405,8 @@ review's fixes: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh
   looks again every `PUBLICATION_RECHECK_MS`. S20 forced that later commit with a write.
 - **The compaction Workflow is not started from here**; the maintenance consumer calls the
   step function (see `compact/README.md`).
-- **Alerting** on dead letters; they are written to R2 and to the error log only.
+- **Alerting** on dead letters; they are written to R2 and to the error log only. Nor on merges that fail:
+  each is a line in the error log, of which viz-ingest keeps one in a hundred, and a note in KV.
 - **Concurrency limits** on maintenance (two messages for one tenant in different batches
   run two maintenance runs; each step is safe to run twice, it is only wasted work. Before
   D30 that was not true together with the orphan sweep: review R-2).
@@ -1264,3 +1287,18 @@ had the adversarial review `AGENTS.md` asks for protocol changes.
   from where the data went (the ledger's streams, `describe`).
 - **A test run near UTC midnight** produces files for two days; the assertions allow for
   it but that path has only been exercised in `flush/test`.
+
+## Independent review of D113, points 1 to 8
+
+The review read the change at c83da9b4 and approved it with changes. What became of each finding:
+
+| Finding | What became of it |
+|---|---|
+| F1 the bound for a kind whose every merge fails does not hold over days | Fixed: a kind pauses for six hours after eight failures in a row and after each one more (D113 point 3). `compact/test/failed.test.ts` follows five days with 40, 64 and 200 files, a run a minute and a run an hour: at most twelve merges on the first day, three or four on each other, all merged within a day of working again |
+| F2 a failed merge is reported nowhere | Fixed: one line at error level for each, also for one that was cut off ("It is said in one line", above); `test/failed.test.ts` reads the lines. viz-ingest still keeps the logs of one invocation in a hundred |
+| F3 a run with nothing to merge can read very many footers | Fixed: prices are kept in the isolate, and what a batch, a tenant and a kind may read is bounded, with a turn for every file (D113 point 6). `compact/test/price.test.ts`, `test/failed.test.ts`, `test/budget.test.ts` |
+| F4 a run refused for a marker of a later version merges all the same | Fixed: `UnreadableMarkerError` is treated as the stale retention record is; the golden test has files |
+| F5 three properties that no test holds | Tests added: which merges are noted by default (now half of the policy's `maxStepCpuMs`, 4 s as before), several messages of one tenant, a retry and the live files outside it |
+| F6 files of an older release may be too dear for this one | In `compact/README.md`, "Known risks" |
+| Nit: a merge is noted at the time its run began | Fixed: at the time it starts |
+| Nit: an empty line in D113's alternatives | Fixed |

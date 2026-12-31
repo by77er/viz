@@ -8,9 +8,11 @@ import { createExecutionContext, createMessageBatch, getQueueResult } from 'clou
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { FORMATS } from '../src/formats'
-import { MAINT_QUEUE_NAME, type MaintMessage, type StackEnv, consumeMaintBatch, engine, enqueueDue, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
+import { MAINT_QUEUE_NAME, type MaintMessage, type StackEnv, consumeMaintBatch, engine, enqueueDue, flushTenant, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
+import { FailedMerges } from '../../compact/src/failed'
 import { decodeFailed, encodeFailed } from '../src/failed'
 import { expectGolden, goldenDir } from './golden'
+import { DAY_MS, createSim, ingest, ledger, rng, shard } from './sim'
 
 type Format = keyof typeof FORMATS
 const file = (f: Format) => `formats/${f}.v${FORMATS[f]}.json`
@@ -57,9 +59,10 @@ describe('golden formats: every format this component writes has a golden file f
       { kind: 'metric' as const, files: ['0a1b2c3d', '4e5f6071'], tried: 4, times: 1, at: 1_766_541_600_000, reason: 'exception' as const },
       { kind: 'spans' as const, files: ['deadbeef'], tried: 1, times: 4, at: 1_766_628_000_000, reason: 'row_count' as const },
     ]
-    const value = encodeFailed(failed)
+    const rows = [{ kind: 'metric' as const, failures: 1, at: 1_766_541_600_000 }, { kind: 'spans' as const, failures: 9, at: 1_766_628_000_000 }]
+    const value = encodeFailed(new FailedMerges(failed, rows))
     expectGolden(file('kv.maint-failed'), { format: 'kv.maint-failed', version: FORMATS['kv.maint-failed'], value })
-    expect(decodeFailed(value)).toEqual(failed)
+    expect([decodeFailed(value)!.all, decodeFailed(value)!.inARow]).toEqual([failed, rows])
     // A hint of another version is no hint: nothing is known to fail (contracts/COMPATIBILITY.md §3.2, the safe direction).
     expect(decodeFailed(value.replace('"v":1', '"v":2'))).toBeNull()
   })
@@ -84,5 +87,35 @@ describe('golden formats: every format this component writes has a golden file f
     expect(out[0]).toMatchObject({ action: 'again', why: expect.stringContaining('version 2') })
     expect((await getQueueResult(batch, ctx)).retryMessages.map((m) => m.msgId)).toEqual(['g'])
     await env.CONFIG.delete(maintMarkerKey(tenant))
+  })
+
+  it('reader: nor does such a run merge what there is to merge', async () => {
+    const sim = await createSim(1, 6)
+    try {
+      const t = sim.tenants[0]!
+      for (const s of sim.shards) await shard(s).configure({ sealBytes: 1 << 20, sealAgeMs: 3_600_000 })
+      for (let i = 0; i < 6; i++) {
+        expect(await ingest(sim, t, rng(i), 6, 2, 0)).toBe(204)
+        for (const s of sim.shards) {
+          await shard(s).seal(t.name)
+          expect(await flushTenant(sim.env, engine, t.name, s)).toMatchObject({ status: 'ok' })
+        }
+      }
+      const live = async () => (await ledger(t).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files.map((f) => f.key).sort()
+      const before = await live()
+      expect(before.length).toBeGreaterThan(2)
+      const consume = () => consumeMaintBatch(createMessageBatch(MAINT_QUEUE_NAME, [{ id: 'g', timestamp: new Date(0), attempts: 1, body: { v: 1, tenant: t.name } }]), sim.env, engine, { compaction: { closeAfterMs: -DAY_MS } })
+      const newer = { v: 2, due: 0 }
+      await env.CONFIG.put(maintMarkerKey(t.name), '1', { metadata: newer })
+      expect(await consume()).toMatchObject([{ action: 'again', why: expect.stringContaining('version 2') }])
+      expect(await live()).toEqual(before)
+      expect((await env.CONFIG.getWithMetadata(maintMarkerKey(t.name))).metadata).toEqual(newer)
+      // With a marker that it can read, the same message merges them.
+      await env.CONFIG.delete(maintMarkerKey(t.name))
+      expect(await consume()).toMatchObject([{ action: 'done' }])
+      expect((await live()).length).toBeLessThan(before.length)
+    } finally {
+      sim.restore()
+    }
   })
 })
