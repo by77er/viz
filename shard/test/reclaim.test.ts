@@ -158,7 +158,7 @@ describe('reclaim of recorded payloads (D82)', () => {
 })
 
 /**
- * D77's promises with D82's reclaim in the way: a 429 stores nothing of the request (a refused
+ * D77's promises with D82's reclaim in the way: a full buffer's refusal stores nothing of the request (a refused
  * reserve holds no room, and none of its batches is stored or known), and the room a reclaim frees
  * for a grant is the grant's until it is appended or released, counted as load as before.
  */

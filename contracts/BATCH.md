@@ -131,16 +131,29 @@ labels come only from resource attributes (`service.namespace`/`service.name` an
 ## Responses when a request spans shards
 
 A request succeeds only if every batch is appended. If any append is refused or fails, the
-whole request gets a retryable status (429 with `Retry-After` for backpressure, 503
-otherwise) and the sender retries all of it. `partial_success` is used only for rows
-rejected by validation, which a retry would not fix.
+whole request gets a retryable status with `Retry-After` and the sender retries all of it.
+`partial_success` is used only for rows rejected by validation, which a retry would not fix.
 
-**What a refusal stored** (added 2026-11-28, D77). A **429 stores nothing** of the request:
-no batch of it was newly appended to any shard (a batch some earlier request had already
-stored may be there, under its fingerprint). A **503** may have stored part of it; the
-sender's full retry stores each batch once (fingerprints) and readers de-duplicate the rest
-(above), so a sender that retries loses nothing and duplicates nothing it can see. A sender
-that gives up after a 503 may leave part of its request stored; after a 429 it leaves none.
+**Which status** (every ingest path; changed 2026-12-24 by D116: a full buffer was 429 and an
+unexpected error 500):
+
+| Status | When |
+|---|---|
+| 503 | viz cannot take the request now, whatever the reason on its side: the tenant's or the shard's buffer is full, a shard has too much in flight (D37), a stream is being registered (D61), a shard or the key-value store cannot be reached, a stored record or pool map cannot be used, or something failed that nobody foresaw |
+| 429 | the tenant's own ingest rate for spans or logs is used up (D85), and nothing else |
+
+An ingest path never answers 500. The status decides whether the data survives: every sender
+retries 503 without being told to, Prometheus drops what is answered 429 unless its
+`queue_config` says otherwise, and OpenTelemetry SDKs and the Collector drop what is answered 500
+(`edge/README.md`, "What senders do with each status", measured with the released programs).
+
+**What a refusal stored** (added 2026-11-28, D77). A refusal that says **`nothing was stored`**
+stored nothing of the request: no batch of it was newly appended to any shard (a batch some
+earlier request had already stored may be there, under its fingerprint). Every 429 says so, and so
+does the 503 for a full buffer. Any other **503** may have stored part of it; the sender's full
+retry stores each batch once (fingerprints) and readers de-duplicate the rest (above), so a sender
+that retries loses nothing and duplicates nothing it can see. A sender that gives up after such a
+503 may leave part of its request stored.
 
 How `edge` keeps that promise: a request of more than one batch first asks every shard it
 routes to for room (`Shard.reserve`, one call per shard, all at once) and appends only once
@@ -157,7 +170,7 @@ other grants are released. **No grant outlives its request** (review M-2): an ap
 grant that is refused (anything but `ok`, a duplicate being an `ok`) or fails drops what is
 left of the grant at the shard, and `edge` releases the grant of every slot that stopped before
 its last batch. Anything refused after an append of the request stored a batch is answered 503,
-never 429. A request of one batch is appended directly: one append is all or nothing. The grant
+never with `nothing was stored`. A request of one batch is appended directly: one append is all or nothing. The grant
 is memory only: a shard that restarts between the two calls forgets it, and the append is then
 admitted as one without a token (and, if refused there, answered 503).
 

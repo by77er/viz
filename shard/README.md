@@ -324,8 +324,8 @@ No await between the check, the pricing and the discard. A reader that planned b
 `stale_watermark` and re-plans. Unrecorded rows count in full; what was given up is counted in
 `stats().reclaimedBytes`. `describe()` shows `retainedBytes`.
 
-**With D77.** A reclaim discards only what the ledger already logged and stores nothing, so a 429
-still stores nothing of the request: a `reserve` refused after its reclaim holds no grant and none of
+**With D77.** A reclaim discards only what the ledger already logged and stores nothing, so the refusal of a full
+buffer still stores nothing of the request: a `reserve` refused after its reclaim holds no grant and none of
 its batches is stored or known (a resend is stored as new); the room a reclaim frees for a grant is
 the grant's until it is appended or released (a plain append of the same tenant is refused, and
 nothing more is given up for it); a live grant still counts as load (`overloaded`), and a refusal for
@@ -1162,7 +1162,7 @@ the ledger in the same script (`wrangler.test.jsonc`; its drain only when a test
     1 + log2(1 + t / 250 ms) calls in the t its 100 appends take (2 below 0.75 s);
     concurrent reads after a loss and concurrent `ensureStream` calls share one call.
   - **review M-2, the shard's side**: the refusal is `backpressure` / `registering` with a
-    `Retry-After` of 500–1000 ms, never a scope edge answers 429.
+    `Retry-After` of 500–1000 ms, never one of the scopes of a full buffer or a rate.
   - **spec test 3, shard half** (`LIVE_R2`): after a storage loss a read naming the lost
     stream is answered with a fresh, newer stream that the ledger already has; concurrent reads
     get the same one; read from 0 it is empty; once logged it takes writes. A registration call
