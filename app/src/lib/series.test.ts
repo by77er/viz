@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import type { PromMatrixData } from '../api/types'
 import { parseMatrix } from '../api/matrix'
-import { alignMatrix, alignSeries, parseSampleValue, seriesKey, seriesName, type AlignedData } from './series'
+import { alignMatrix, alignSeries, latest, parseSampleValue, seriesKey, seriesName, type AlignedData } from './series'
 
-/** The implementation before the one-pass rewrite (design review B3), kept as the reference. */
+/** The plain way to put a matrix on its grid, which the one-pass implementation must agree with. */
 function reference(data: PromMatrixData, start: number, end: number, step: number): AlignedData {
   const n = Math.floor((end - start) / step + 1e-9) + 1
   let onGrid = n > 0 && n <= 1_000_000
@@ -32,14 +32,15 @@ function reference(data: PromMatrixData, start: number, end: number, step: numbe
     indexOf = (t) => map.get(t) ?? -1
   }
   const series = data.result.map((s) => {
-    // Gaps were null; the views now keep them as NaN in a Float64Array.
+    // A gap is NaN in a Float64Array; an infinite value is kept as it came.
     const values = new Float64Array(xs.length).fill(NaN)
     for (const [t, v] of s.values) {
-      const num = parseSampleValue(v)
       const i = indexOf(t)
-      if (i >= 0) values[i] = Number.isFinite(num) ? num : NaN
+      if (i >= 0) values[i] = parseSampleValue(v)
     }
-    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values }
+    // A last sample that is NaN cannot be told from a gap in them, so when it was taken is kept beside them.
+    const last = s.values.at(-1)
+    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values, ...(last && Number.isNaN(parseSampleValue(last[1])) ? { nan: last[0] } : {}) }
   })
   series.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   return { xs, series }
@@ -62,7 +63,7 @@ describe('alignMatrix in one pass (B3)', () => {
     { maxLength: 6 },
   )
 
-  it('property: gives exactly what the previous implementation gave, on and off the grid', () => {
+  it('property: gives exactly what the plain implementation gives, on and off the grid', () => {
     fc.assert(
       fc.property(matrix, fc.integer({ min: 0, max: 28 }), (rows, steps) => {
         const data: PromMatrixData = {
@@ -75,7 +76,7 @@ describe('alignMatrix in one pass (B3)', () => {
       { numRuns: 500 },
     )
   })
-  it('property: the body read into typed arrays (api/matrix.ts) aligns to exactly what the previous implementation gave', () => {
+  it('property: the body read into typed arrays (api/matrix.ts) aligns to exactly what the plain implementation gives', () => {
     fc.assert(
       fc.property(matrix, fc.integer({ min: 0, max: 28 }), (rows, steps) => {
         const data: PromMatrixData = {
@@ -105,8 +106,18 @@ describe('alignMatrix in one pass (B3)', () => {
       expect([...a.series[0]!.values], String(step)).toEqual([1, 2, NaN, 3, 4])
     }
   })
-  it('turns every value that cannot be drawn into a gap', () => {
+  it('keeps an infinite value as it came: a division by zero is not a series without data', () => {
     const a = alignMatrix({ resultType: 'matrix', result: [{ metric: {}, values: [[0, 'NaN'], [15, '+Inf'], [30, '-Inf'], [45, '2.5'], [60, 'Inf']] }] }, 0, 60, 15)
-    expect([...a.series[0]!.values]).toEqual([NaN, NaN, NaN, 2.5, NaN])
+    expect([...a.series[0]!.values]).toEqual([NaN, Infinity, -Infinity, 2.5, Infinity])
+    expect(latest(a.xs, a.series[0]!)).toEqual({ last: Infinity, lastAt: 60 })
+  })
+  it('a last sample that is NaN is the latest value; a gap at the end is not', () => {
+    const of = (values: [number, string][]) => {
+      const a = alignMatrix({ resultType: 'matrix', result: [{ metric: {}, values }] }, 0, 60, 15)
+      return latest(a.xs, a.series[0]!)
+    }
+    expect(of([[0, '1'], [60, 'NaN']])).toEqual({ last: NaN, lastAt: 60 })
+    expect(of([[0, '1'], [30, '2']])).toEqual({ last: 2, lastAt: 30 })
+    expect(of([])).toEqual({ last: null, lastAt: null })
   })
 })

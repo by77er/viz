@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PromApiError, PromClient } from '../api/client'
 import type { Identity } from '../api/types'
-import { recording, type Recording } from '../lib/recording'
 
 /**
  * Sign-in: a viz API key, checked with control's `GET /api/v1/control/whoami` and kept for the
@@ -12,8 +11,6 @@ import { recording, type Recording } from '../lib/recording'
  *   URL, a query key or a log line, and it is sent only as an `Authorization` header to the
  *   API the page was served with.
  * - The page shows data only once the API has said who the key is, or cannot be asked.
- * - A recording (`../lib/recording.ts`) has no sign-in behind it: the tab is in from the start, as the recording's tenant and
- *   without a key. One the tab held is forgotten and sent nowhere, and nobody is asked who it was.
  */
 
 /** Where the key is kept: `sessionStorage`, this tab only. */
@@ -96,11 +93,6 @@ export function signInResult(outcome: WhoamiOutcome): SignInResult {
   return { ok: false, where: 'notice', message: status === 0 ? `The key could not be checked: ${message}. Nothing was stored.` : `The key could not be checked: the API answered HTTP ${status}. Nothing was stored.` }
 }
 
-/** Who a tab is on a recording: its tenant, no key, and the scopes of what a recording answers. Pure. */
-export function recordingIdentity(r: Recording): Identity {
-  return { tenant: r.tenant, subject: '', kind: 'recording', name: null, scopes: ['read', 'dashboards:read', 'monitors:read'] }
-}
-
 /** A key as it is shown after sign-in: its public part, `viz_<keyId>`, never the secret. */
 export function keyPrefix(key: string): string {
   const m = /^(viz_[A-Za-z0-9]+)_/.exec(key)
@@ -180,18 +172,13 @@ interface SessionContextValue {
 const SessionContext = createContext<SessionContextValue | null>(null)
 
 export function SessionProvider({ children, onChange }: { children: ReactNode; onChange?: () => void }) {
-  const recorded = recording()
   const [key, setKey] = useState(() => {
     forgetLegacy()
-    if (recorded) {
-      writeKey('')
-      writeIdentity(null)
-    }
     return readKey()
   })
   const [version, setVersion] = useState(0)
   // A tab that holds a key starts signed in (a reload sends its query at once); a tab without one asks first whether the API needs one.
-  const [session, setSession] = useState<Session>(() => (recorded ? { status: 'in', identity: recordingIdentity(recorded) } : readKey() !== '' ? { status: 'in', identity: readIdentity(), unchecked: 'asking' } : { status: 'checking' }))
+  const [session, setSession] = useState<Session>(() => (readKey() !== '' ? { status: 'in', identity: readIdentity(), unchecked: 'asking' } : { status: 'checking' }))
   const client = useMemo(() => new PromClient({ baseUrl: BASE_URL, token: key }), [key])
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -201,7 +188,7 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
   const [checkId, setCheckId] = useState(0)
   const checked = useRef(-1)
   useEffect(() => {
-    if (recorded || checked.current === checkId) return
+    if (checked.current === checkId) return
     checked.current = checkId
     const first = new PromClient({ baseUrl: BASE_URL, token: readKey() })
     const hasKey = readKey() !== ''
@@ -218,7 +205,7 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
       // The API did not answer: what the tab was told at sign-in still stands beside the key.
       setSession(next.status === 'in' && next.unchecked === 'no-answer' ? { ...next, identity: readIdentity() } : next)
     })
-  }, [checkId, recorded])
+  }, [checkId])
 
   const signIn = useCallback(async (typed: string): Promise<SignInResult> => {
     const candidate = typed.trim()

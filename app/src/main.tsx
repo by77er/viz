@@ -1,5 +1,3 @@
-// First, before any module makes a number format (lib/numberFormats.ts).
-import './lib/shareNumberFormats'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'

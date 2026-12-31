@@ -5,7 +5,6 @@ import { SettingsPage } from './shell/SettingsPage'
 import { ExplorePage } from './explore/ExplorePage'
 import { DashboardsPage } from './dashboards/DashboardsPage'
 import { parseDashboardsSearch, type DashboardsSearch } from './dashboards/model'
-import { recording } from './lib/recording'
 import { parseExploreSearch, parseSearchString, stringifySearch, withoutDefaults, type ExploreSearch } from './lib/urlState'
 
 const rootRoute = createRootRoute({ component: AppShell })
@@ -14,12 +13,6 @@ const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
   beforeLoad: () => {
-    // A recording names the page it opens on, which holds data; Explore would open empty.
-    const landing = recording()?.landing
-    if (landing) {
-      const at = new URL(landing, 'http://app')
-      throw redirect({ to: at.pathname, search: parseSearchString(at.search) })
-    }
     throw redirect({ to: '/explore' })
   },
 })

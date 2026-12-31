@@ -49,18 +49,6 @@ export class ControlApiError extends PromApiError {
   }
 }
 
-/** The error types only a recording answers with (contracts/public.ts): a read it holds nothing for, a write, and its end. */
-const RECORDING_REFUSALS = ['not_recorded', 'read_only', 'recording_ended']
-
-/** Whether an error is a recording's refusal: nothing failed, the recording just cannot answer. */
-export const isRecordingRefusal = (e: unknown): e is PromApiError => e instanceof PromApiError && RECORDING_REFUSALS.includes(e.errorType)
-
-/** A recording's refusal in an answer's body, or null. It is the Prometheus error envelope on every path, control's and the ruler's too. */
-export function recordingRefusal(body: unknown, status: number, retryAfterMs: number | null): PromApiError | null {
-  const b = (body ?? {}) as Record<string, unknown>
-  return b.status === 'error' && RECORDING_REFUSALS.includes(b.errorType as string) ? new PromApiError(b.errorType as string, String(b.error), status, retryAfterMs) : null
-}
-
 /** `Retry-After` as milliseconds: a number of seconds, or an HTTP date (RFC 9110 §10.2.3). Null when absent or unreadable. */
 export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
   if (value === null) return null
@@ -315,7 +303,7 @@ export class PromClient {
       const p = (body ?? {}) as { code?: unknown; detail?: unknown; fix?: unknown }
       const retryAfter = parseRetryAfter(res.headers.get('Retry-After'))
       if (typeof p.code === 'string' && typeof p.detail === 'string') throw new ControlApiError(p.code, p.detail, res.status, typeof p.fix === 'string' ? p.fix : '', retryAfter)
-      throw recordingRefusal(body, res.status, retryAfter) ?? new PromApiError('http', `HTTP ${res.status} ${res.statusText}`.trim(), res.status, retryAfter)
+      throw new PromApiError('http', `HTTP ${res.status} ${res.statusText}`.trim(), res.status, retryAfter)
     }
     if (body === undefined || body === null || typeof body !== 'object') throw new PromApiError('parse', 'The answer is not JSON', res.status)
     return body as T
@@ -363,6 +351,8 @@ export class PromClient {
       this.read<unknown>(res, await res.text())
       throw new PromApiError('parse', 'The response is not a range-query matrix', res.status)
     }
+    // What the headers say is read now: they came long before the last byte, after which only the picture should be left to do.
+    const cost = costOf(res.headers)
     // Each series is put on the grid as it is read (lib/series `placeOnGrid`), while the rest of the body downloads.
     const parser = new MatrixParser({ start, end, step })
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -373,7 +363,7 @@ export class PromClient {
     }
     try {
       const matrix = parser.finish()
-      return { matrix, warnings: matrix.warnings, infos: matrix.infos, cost: costOf(res.headers) }
+      return { matrix, warnings: matrix.warnings, infos: matrix.infos, cost }
     } catch (e) {
       if (!(e instanceof NotAMatrix)) throw e
       // Not a matrix: an error envelope (with HTTP 200), another result type, or not JSON.

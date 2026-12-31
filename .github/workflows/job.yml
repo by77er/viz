@@ -9,50 +9,15 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  wasm:
-    name: WASM engines
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            engine/wasm/target
-            engine/wasm-query/target
-          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
-          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Build
-        run: |
-          engine/wasm/build.sh
-          engine/wasm-query/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-engines
-          path: |
-            engine/wasm/js/viz_engine.wasm
-            engine/wasm-query/js/viz_query.wasm
-          if-no-files-found: error
-          retention-days: 30
-
   run:
     name: ${{ matrix.name }}
-    needs: wasm
+
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "demo suite as CI runs it", "install": "demo", "wasm": true, "run": "cd demo && npm run typecheck && npm test 2>&1 | tail -60\n", "minutes": 40, "artifact": "demo-suite-as-CI-runs-it"}]
+        include: [{"name": "page tests and mutants a", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nVIZ_SLOW=1 node --test tools/test/chart-page.test.mjs 2>&1 | tee \"$OUT/page.txt\"; test ${PIPESTATUS[0]} -eq 0\nnode tools/mutants.mjs /tmp/m --only G10,G11,G12,G13,G14,G15,G16,G17,G18,G19,G20 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "page-tests-and-mutants-a"}, {"name": "page mutants b", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/mutants.mjs /tmp/m --only G21,G22,G23,G25,G26,K1,K2,K3,K4,K5,F34 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "page-mutants-b"}, {"name": "page mutants c", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/mutants.mjs /tmp/m --only F35,F36,F37,F38,F39,F40,P2,P3,P4,P5 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "page-mutants-c"}, {"name": "rendered checks", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/mutants.mjs /tmp/m --only R10,R11,N8,N9,N11,N12,V10,Y16,Q4.render,T1,T2,T3 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "rendered-checks"}, {"name": "audit mutants a", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/mutants.mjs /tmp/m --only Y10,Y11,Y18,Z7,W1,W2,W5,U1,U14,Q2b.audit,Y12,U2,U3,A1,A5 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "audit-mutants-a"}, {"name": "audit mutants b", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/mutants.mjs /tmp/m --only Y13,Y15,W3,W4,W17,K8,U8,U13,Q4.audit,T3.audit,T8.audit,T9.audit,T4,T6 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "audit-mutants-b"}, {"name": "audit mutants c", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/mutants.mjs /tmp/m --only Y14,Y17,Z2,A2,A3,Z3,Z8,U5,U6,U10,Z5,Z6,W7,U11,W6,U7,Q10,T5,U9,Q3.audit,A4,G24,H6 --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "audit-mutants-c"}, {"name": "fast mutants a", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nIDS=$(node -e \"import('./tools/mutants-corpus.mjs').then(({corpus})=>{const f=corpus.filter(m=>!(m.render||m.run==='audit'||m.run==='page')).map(m=>m.id); console.log(f.filter((_, i)=>i%2===0).join(','))})\")\nnode tools/mutants.mjs /tmp/m --only \"$IDS\" --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "fast-mutants-a"}, {"name": "fast mutants b", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nIDS=$(node -e \"import('./tools/mutants-corpus.mjs').then(({corpus})=>{const f=corpus.filter(m=>!(m.render||m.run==='audit'||m.run==='page')).map(m=>m.id); console.log(f.filter((_, i)=>i%2===1).join(','))})\")\nnode tools/mutants.mjs /tmp/m --only \"$IDS\" --json \"$OUT/mutants.json\" | tee \"$OUT/mutants.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "fast-mutants-b"}, {"name": "audit of every page", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnode tools/audit.mjs --json \"$OUT/audit.json\" 2>&1 | tee \"$OUT/audit.txt\" | tail -n 60; test ${PIPESTATUS[0]} -eq 0", "minutes": 90, "artifact": "audit-of-every-page"}, {"name": "the tests that need no page", "install": "design-system", "wasm": false, "run": "set -e\nmkdir -p /tmp/pw && (cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ncd design-system && npm run build > /dev/null\nmkdir -p /tmp/m\nnpm test 2>&1 | tee \"$OUT/tests.txt\" | tail -n 30; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "the-tests-that-need-no-page"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
