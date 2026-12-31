@@ -643,6 +643,7 @@ change contains cleaned text copied back.
 | Series digested per query | 2,000 | the largest by last value are digested; "partial: N of M series" |
 | Panels per read or preview | 40 | the rest are listed as not evaluated |
 | Queries in flight per call | 6 (a Worker's outbound connections) | queued |
+| Body of a call over the JSON surface | 1 MiB | 413 `body-too-large`; read from the stream (`readCapped`, `contracts/body.ts`), so the rest is not read |
 | Deadline per call | 10 s (8 s per query) | nothing starts after it, what is in flight is aborted; those panels say "not evaluated"; the result says "partial" |
 | Points per range query | 11,000 | the step is raised, or an explicit step is refused |
 | `backtest_monitor`: wait for the ruler (`backtestTimeoutMs`) | 55 s, not `deadlineMs` (a backtest may take up to 20 s of modelled CPU in the ruler, plus its reads), below the 60 s an MCP client commonly waits | `ruler-timeout` (504); the result is lost |

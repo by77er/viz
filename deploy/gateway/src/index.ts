@@ -52,11 +52,18 @@
  * custom domains to this Worker (no workers.dev, no preview URLs), and the issuer is PUBLIC_URL
  * whatever the Host. Aliases configured but unreadable: an alias host gets 503, never a guess.
  *
+ * Schemes: every https answer on the canonical host says Strict-Transport-Security (HSTS below). A
+ * request over plain http is not served (`onPlainHttp`): 403 for the API, for anything that
+ * changes something and for anything with a credential, and a 308 to https for a page. A loopback
+ * host is exempt: local development and app/real run this Worker there. In production the zone
+ * redirects http to https before this Worker is asked.
+ *
  * Transparency: the request object is passed on as it arrived (method, URL, headers, body
  * stream), and the backend's response is returned with its status, status text, headers and
- * body stream; the only change is the added `x-viz-route` header. Nothing is buffered.
+ * body stream; the only changes are the added `x-viz-route` header and, on the canonical host, HSTS. Nothing is buffered.
  */
 
+import { readCapped } from '../../../contracts/body'
 import API_ROOTS from './api-roots.json'
 import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
@@ -267,13 +274,49 @@ async function probe(env: Env, backend: Backend): Promise<{ ok: boolean; status:
   }
 }
 
+/** How long an isolate keeps what it found of the backends. */
+const HEALTH_KEPT_MS = 5_000
+/** How often a request looks whether another request's check is done. */
+const HEALTH_LOOK_MS = 25
+
+interface Health {
+  status: 'healthy' | 'unhealthy'
+  release: string | null
+  backends: Record<string, Awaited<ReturnType<typeof probe>> | undefined>
+}
+
+/** What this isolate found last, and since when a request of it has been asking (null: none is). By `env`, which is one object per version. */
+const healthKept = new WeakMap<Env, { found: { at: number; health: Health } | null; asking: number | null }>()
+
+/** The public health. An isolate keeps what it found of the backends for a few seconds, and asks once however many callers wait. */
 async function health(req: Request, env: Env): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'health', { Allow: 'GET, HEAD' })
+  let kept = healthKept.get(env)
+  if (!kept) healthKept.set(env, (kept = { found: null, asking: null }))
+  // Another request is asking: wait for what it finds. Its promise is not shared, because it would never settle if that
+  // caller went away; after the longest a check can take, this request asks for itself.
+  const fresh = () => kept.found !== null && Date.now() - kept.found.at < HEALTH_KEPT_MS
+  while (!fresh() && kept.asking !== null && Date.now() - kept.asking <= HEALTH_TIMEOUT_MS + 1_000) await new Promise((r) => setTimeout(r, HEALTH_LOOK_MS))
+  if (!fresh()) {
+    const since = Date.now()
+    kept.asking = since
+    try {
+      const h = await checkBackends(env)
+      kept.found = { at: Date.now(), health: h }
+    } finally {
+      if (kept.asking === since) kept.asking = null
+    }
+  }
+  const found = kept.found!.health
+  return json(found.status === 'healthy' ? 200 : 503, found, 'health')
+}
+
+async function checkBackends(env: Env): Promise<Health> {
   const names: Backend[] = ['ingest', 'query', 'control', 'ruler', 'mcp']
   const results = await Promise.all(names.map((b) => probe(env, b)))
   const backends = Object.fromEntries(names.map((b, i) => [b, results[i]]))
   const healthy = results.every((r) => r.ok)
-  return json(healthy ? 200 : 503, { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }, 'health')
+  return { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }
 }
 
 // ---- bootstrap ----
@@ -338,8 +381,8 @@ async function bootstrap(req: Request, env: Env, now: number): Promise<Response>
   if (token === null || !match) return json(401, { error: 'invalid bootstrap token' }, 'bootstrap', { 'WWW-Authenticate': 'Bearer realm="viz-bootstrap"' })
   if (now >= secret.expiresAt) return json(403, { error: 'the bootstrap window has closed; run deploy/bootstrap.mjs again' }, 'bootstrap')
   const url = new URL(req.url)
-  const body = req.body ? await req.arrayBuffer() : new ArrayBuffer(0)
-  if (url.search !== '' || body.byteLength > 0) {
+  // Its limit is no body at all: the first byte is refused, the rest is not read.
+  if (url.search !== '' || (await readCapped(req, 0)) === null) {
     return json(400, { error: 'bootstrap takes no parameters and no body: the tenant is the one bound into the one-time secret' }, 'bootstrap')
   }
   const stub = env.TENANT.get(env.TENANT.idFromName(secret.tenant)) as unknown as TenantRpc
@@ -434,6 +477,42 @@ async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origi
   return json(308, { status: 'moved', error: `${url.host} has moved to ${new URL(origin).host}; use ${location}`, location }, 'redirect', { Location: location })
 }
 
+// ---- schemes ----
+
+/**
+ * What every https answer of the canonical host says: use https for this host from now on. One day,
+ * to begin with: a browser that has seen it cannot be told otherwise before it ends. It is to be
+ * raised (a year is usual) once it has been in production without trouble. Neither
+ * `includeSubDomains` nor `preload`: other hosts of the zone are not viz's to decide about.
+ */
+const HSTS = 'max-age=86400'
+
+/** Whether this address is the canonical host over https. Not an alias (it is to go away), and not a workers.dev name (a stage's). */
+function saysHsts(url: URL, origin: string | null): boolean {
+  return url.protocol === 'https:' && origin !== null && url.origin === origin && !url.hostname.endsWith('.workers.dev')
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * A request over plain http, or null when it may be served (https, or a loopback host). 403 and not
+ * a redirect for whatever a program sends: a sender that is redirected goes on sending its key
+ * in the clear and nobody notices. 403 and not 426, which must name a protocol to change to on
+ * the same connection (RFC 9110 §15.5.22). A cookie is no credential here: viz sets none, one it sets
+ * will be `Secure`, so a cookie that comes over http is another site's (a parent domain's).
+ */
+function onPlainHttp(req: Request, url: URL, host: string): Response | null {
+  if (url.protocol !== 'http:' || LOOPBACK.has(url.hostname)) return null
+  const address = `https://${host}${url.pathname}`
+  const credential = req.headers.has('Authorization')
+  if (credential || underApiRoot(url.pathname) || (req.method !== 'GET' && req.method !== 'HEAD')) {
+    const error = `viz is served over https only; use ${address}. Nothing was done.${credential ? ' The credential in this request crossed the network unencrypted: replace it.' : ''}`
+    return json(403, { status: 'error', errorType: 'https_required', error }, 'gateway')
+  }
+  const location = `${address}${url.search}`
+  return json(308, { status: 'moved', error: `viz is served over https only; use ${address}`, location }, 'redirect', { Location: location })
+}
+
 // ---- the web app ----
 
 /**
@@ -506,8 +585,18 @@ function appDocument(req: Request, env: Env, path: string): Response | null {
 
 export async function handle(req: Request, env: Env, now = Date.now()): Promise<Response> {
   const url = new URL(req.url)
-  const aliases = hostAliases(env.VIZ_HOST_ALIASES)
   const origin = canonicalOrigin(env)
+  const res = await answer(req, env, now, url, origin)
+  if (saysHsts(url, origin)) res.headers.set('Strict-Transport-Security', HSTS)
+  return res
+}
+
+async function answer(req: Request, env: Env, now: number, url: URL, origin: string | null): Promise<Response> {
+  const aliases = hostAliases(env.VIZ_HOST_ALIASES)
+  // An alias host's https address is the canonical one: only that is there to stay.
+  const aliased = origin !== null && (aliases ?? []).some((a) => a.host === url.hostname)
+  const refused = onPlainHttp(req, url, aliased ? new URL(origin!).host : url.host)
+  if (refused) return refused
   if (aliases === null || (aliases.length > 0 && origin === null)) {
     // Misconfigured: the canonical host (and any host that is not an alias) is still served; a host that may be an alias is not guessed at.
     if (origin === null || url.host !== new URL(origin).host) {

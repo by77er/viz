@@ -18,7 +18,7 @@ Each API answers errors in the form its clients expect:
 | Remote Write, Loki push | Plain text naming what was refused and how much was written |
 | OTLP | A `google.rpc.Status` in the request's encoding; refused items are counted in `partial_success` of a 200 |
 | MCP | A JSON-RPC error for a bad request; a tool's own refusal is a result with `isError: true` and `{code, message, fix}` |
-| Gateway | 404 for a path that is not viz's, with a JSON list of the entry points |
+| Gateway | 404 for a path that is not viz's, with a JSON list of the entry points. 403 with `errorType` `https_required` for an API request over plain `http://` |
 
 ## Retries {#retries}
 
