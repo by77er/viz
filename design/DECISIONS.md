@@ -567,8 +567,9 @@ a person in the control plane. `write_dashboard` mode `apply` is refused for an 
 with an offer to propose) rather than silently turned into a proposal; whether a caller may
 apply comes from the control plane's `whoami` (`mayApply`). The agent surface has no apply,
 approve, revert or delete tool, and it does not honour `admin`: agent keys get explicit
-scopes. A tenant can let agents apply (`agentsMayApply`); applying a proposal that creates a
-dashboard then follows the same rule as a direct create.
+scopes. A tenant can let agents apply (`agentsMayApply`). Applying a proposal, of whatever kind and whoever wrote it,
+follows the same rule as a direct write (since 2026-12-24 for a change too, so that "a person applies" holds with several
+agents).
 
 **Alternatives.** (a) The control plane turns an agent's apply into a proposal and says so
 (its behaviour for `PATCH`), with the agent surface passing that through. (b) New dashboards
@@ -6795,7 +6796,6 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
-
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
 **Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
@@ -7001,3 +7001,72 @@ four times as much, on the strength of one reading of a page.
 
 **Would change if.** A tenant needs a long value whole in a message (then a link to the alert, which has
 it from the data, not a longer message).
+
+## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
+
+**Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
+expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. Readers know the field from this
+release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
+50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
+
+(b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
+of at most 100 levels, and its copies add at most 1 MiB of JSON together, counted over all changes of a proposal
+(`MAX_PATCH_DEPTH`, `MAX_PATCH_COPIED`, `CopyBudget` in `dashboard/src/patch.ts`, so mcp's preview says the same as control). A dashboard has about ten levels and at most 256 KiB.
+
+(c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
+blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
+
+**Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
+
+Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+
+Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+
+**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
+reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
+(modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
+document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
+(D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same.
+
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+
+**Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
+case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
+the name they need without a joiner.
+
+## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+
+**Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
+400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
+with nothing honoured and ends. (3) The answer of any request ends at the latest 10 s after the longest a tool may take.
+
+**Why.** Only MCP 2025-03-26 has batches; later revisions removed them, and neither official SDK's client sends any
+(1.32.2 and 2.4.0, read in their sources), so 10 is room for a client nobody here has seen. The lists
+change only with a release or with the credential, and a stateless server has no connection to say so on, so it does not promise
+to. An answer ends whether or not every request in it was answered: a client may cancel one in the same batch.
+
+**Alternatives.** (a) Refuse batches altogether: simpler, but 2025-03-26 is a revision this server says it speaks. (b) The SDK's own
+bound, 100: more than any client needs. (c) Hand the subscriber's stream on as it is: a connection on which nothing would be said.
+
+**Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
+something to announce.
+
+## D136. An instant TraceQL metrics answer is Tempo's: one `value` a series, and no `samples`
+
+**Decision.** `GET /api/metrics/query` answers `{"series":[{"labels":[…],"value":0.2}]}`, as Tempo 3.1.2 was seen to do, and leaves
+out a series that has no number. `GET /api/metrics/query_range` is as it was. A value of 0 is written, which Tempo leaves
+out: a JSON reader takes an absent field for "nothing", and Grafana shows the written 0 as 0. `nestedSetParent` is answered
+where a query only asks whether a span is a root; compared with another number it stays refused, because the numbers are Tempo's own.
+
+**Why.** Before, both routes answered `samples`. Grafana reads `value` alone, found none and showed 0 for every series, without an
+error; an alert "more than 0 spans a second" could not fire (QRY-F1). The route is offered for Tempo's clients, so their reading is the contract.
+
+**Alternatives.** (a) *Both forms at once*, `value` beside a `samples` of one: nothing breaks for a reader of the old form, but the
+contract would promise for good a field that no client of Tempo reads. Nothing in viz read it. (b) *A new route for the new form*: Grafana
+calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
+
+**Would change if.** Tempo's instant answer changes, or gains a time beside the value.

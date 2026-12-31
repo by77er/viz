@@ -877,7 +877,7 @@ Nothing ran on Cloudflare.
 | `GET /api/search` | `q` (TraceQL; default `{ }`), `limit` (20), `spss` (3), `start`/`end` (seconds; default the last hour) | `tags`, `minDuration`, `maxDuration` (tag-based search) |
 | `GET /api/search/tags`, `/api/v2/search/tags` | `scope` (`resource`, `span`, `intrinsic`, `event`, `link`, `instrumentation`), `start`/`end`, `limit` per scope | `maxStaleValues` (ignored), `q` on v2 tags (ignored) |
 | `GET /api/search/tag/<tag>/values`, `/api/v2/search/tag/<tag>/values` | v1: string values of a span or resource attribute; v2: TraceQL identifiers (`.k`, `span.k`, `resource.k`, `event.k`, `link.k`, `instrumentation.k`, `name`, `status`, `kind`, `statusMessage`) with types, and `q` (a filter that does not parse filters nothing, as Tempo documents) | other intrinsics as tags (400), `maxStaleValues` (ignored) |
-| `GET /api/metrics/query_range`, `/api/metrics/query` | `q`, `start`/`end` (seconds, nanoseconds of 13 or more digits, or RFC 3339) or `since` (default 1 h), `step` (Go or Prometheus durations; default the range over 250 points), aligned as Tempo's frontend aligns it | `exemplars` (ignored; none are returned) |
+| `GET /api/metrics/query_range`, `/api/metrics/query` | `q`, `start`/`end` (seconds, nanoseconds of 13 or more digits, or RFC 3339) or `since` (default 1 h), `step` (Go or Prometheus durations; default the range over 250 points), aligned as Tempo's frontend aligns it; `query_range` answers `samples`, `query` one `value` a series (since 2026-12-24; before, `samples` too, which a Tempo client reads as 0) | `exemplars` (ignored; none are returned) |
 | `GET /api/echo` | `echo` (`text/plain`), as Tempo documents it; behind the key like every path, so a data source's test also checks its key (since 2026-11-19, review m-4) | |
 | `GET|POST /loki/api/v1/query_range` | `query`, `start`/`end`/`since` (an integer of ten or fewer digits is seconds, a longer one nanoseconds, a float seconds, or RFC 3339; default the last hour), `step` (default as above), `limit` (100, at most 100,000), `direction` | `interval` |
 | `GET|POST /loki/api/v1/query` | `query` (metric queries; a log query is 400 as in Loki), `time` (default now), `limit`, `direction` | |
@@ -1499,8 +1499,8 @@ answered 200, and an unusable value answered 503.
   the ones that decompose).
 - **Label-matcher access policies, OAuth and OIDC** (design §9): keys with the `read`
   scope see their whole tenant.
-- **Revocation.** A deleted or disabled key keeps working for up to 60 s (edge's key
-  cache), a changed limits record for 30 s, a changed pool map for 30 s.
+- **Revocation.** A deleted or disabled key keeps working for up to 50 s after KV has the change (edge's key
+  cache and KV's own), a changed limits record for 30 s, a changed pool map for 30 s.
 - **A real time limit on the engine.** The engine has no clock; the deadline is checked
   between phases and a timer races the I/O. A query inside the engine runs to its end,
   bounded by the sample, step-point and scan limits.

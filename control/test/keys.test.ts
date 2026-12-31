@@ -111,7 +111,7 @@ describe('keys', () => {
     const t = await newTenant()
     const k = await makeKey(t.admin, ['write', 'dashboards:read'])
     const t0 = Date.now()
-    expect(await edgeAccepts(k.key, 'write', t0)).toBe(t.tenant) // edge now holds a 60 s cache entry
+    expect(await edgeAccepts(k.key, 'write', t0)).toBe(t.tenant) // edge now holds a 20 s cache entry
     expect((await get(k.key, '/whoami')).status).toBe(200)
     expect(await kvGet(`revocation:${t.tenant}`)).toBeNull()
 
@@ -125,9 +125,9 @@ describe('keys', () => {
 
     // The control API asks the Tenant object, so it refuses immediately, cache or no cache.
     expect((await get(k.key, '/whoami')).status).toBe(401)
-    // Edge, with its cache entry from before: still accepted until the entry is 60 s old, refused after.
-    expect(await edgeAccepts(k.key, 'write', t0 + 59_000, true)).toBe(t.tenant)
-    expect(await edgeAccepts(k.key, 'write', t0 + 60_001, true)).toBe(401)
+    // Edge, with its cache entry from before: still accepted until the entry is 20 s old, refused after.
+    expect(await edgeAccepts(k.key, 'write', t0 + 19_000, true)).toBe(t.tenant)
+    expect(await edgeAccepts(k.key, 'write', t0 + 20_001, true)).toBe(401)
     expect(await edgeAccepts(k.key)).toBe(401)
 
     const en = await post(t.admin, `/keys/${k.id}/enable`)
@@ -599,7 +599,7 @@ describe('keys', () => {
     expect(rd.body.key.disabled).toBe(true)
     expect((await get(rd.body.secret, '/whoami')).status).toBe(401)
     expect((await post(t.admin, `/keys/${d.id}/enable`)).status).toBe(200)
-    clearAuthCache() // the disabled record read above is cached for up to 60 s, as edge's is (README, the bound on disable)
+    clearAuthCache() // the disabled record read above is cached for up to 20 s, as edge's is (README, the bound on disable)
     expect((await get(rd.body.secret, '/whoami')).status).toBe(200)
   })
 

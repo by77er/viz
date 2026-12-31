@@ -632,6 +632,10 @@ def main():
     for c in cases:
         o = tempo[c["id"]]
         viz = c["viz"]
+        if c["kind"] == "instant" and "error" not in viz:
+            # viz writes the HTTP form (one `value` a series, no time; godiff decodes it as Tempo's
+            # QueryInstantResponse); Tempo's engine, called directly, gives one sample at `end`.
+            viz = {**viz, "series": [{"labels": s["labels"], "samples": [{"timestampMs": str(int(c["end"]) // 1000000), "value": s["value"]}]} for s in viz["series"]]}
         verr = "error" in viz and len(viz) == 1
         terr = bool(o.get("error"))
         if o.get("viz_decode"):
