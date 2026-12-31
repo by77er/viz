@@ -2383,6 +2383,9 @@ stops being a window of values on the grid.
 
 ## D61. Registration before writes: a shard accepts a new stream only once its registration is LOGGED, derived by the ledger from its outbox; registration runs in the background; reads and the janitor re-register a lost stream
 
+(Switched on in production by D111, which also has a new tenant's streams, and those of a changed pool
+map, registered ahead of senders: the m-4 of "Would change if" below.)
+
 **Decision.** Variant R2 of spec/README.md "Proposed fixes", with the F16 fix and the changes
 of the adversarial review (`design/reviews/registration-before-writes.md`, verdict "build R2
 with changes"). A shard in registration mode `logged` accepts no write to a NEW stream (first
@@ -2392,9 +2395,9 @@ accepting while it is confirmed. The ledger DERIVES `logged`, and each stream's
 `loggedIncarnation`, at call time from its outbox (a committed registration is logged exactly
 when no pending `register_stream` change names it), never from a stored flag (B-1). An append
 to an unconfirmed new stream is refused at once, `backpressure` scope `registering` with
-`Retry-After` 0.5–1 s, nothing stored or held; the registration runs in the background, one
-call per stream at a time, at most four per shard, retried with backoff from the shard's one
-alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
+`Retry-After` 0.5–1 s (D111: 1.5–2 s at first), nothing stored or held; the registration runs in
+the background, one call per stream at a time, at most 64 per shard (four until D111), retried with
+backoff from the shard's one alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
 change is its owner's, `shard/README.md` "Needed changes elsewhere"). A tail read naming an
 incarnation the shard lost starts a fresh, newer stream, registers it and names it, so a query
 can finish (F6 liveness). The janitor asks a stream's shard (`ensureStream`) when its flush
@@ -6855,6 +6858,109 @@ protecting (then the image by digest); a runner of known speed exists (the budge
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
 
+## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
+
+**Decision.** Three parts, one release.
+1. **The switch.** viz-ingest runs with `SHARD_REGISTRATION: "logged"` (`stack/wrangler.jsonc`), and so
+   does every local and test configuration that puts edge, shards and ledger together. A shard takes the
+   first write of a stream only once the tenant's ledger has logged the stream's registration (D61).
+2. **Registered ahead.** viz-ingest exports a second named entrypoint, `TenantStreams`
+   (`contracts/ingest.ts`; edge/README.md). `register(tenant, pool)` has every shard edge would route the
+   tenant to under that map register the stream (`ensureStream`), in the metrics pool, `{pool}/traces` and
+   `{pool}/logs`, six calls at a time, and asks again until each is logged or four seconds have passed.
+   Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
+   Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
+   owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
+   What the shard does while a ledger is slow or silent used to concern lost streams only and now concerns
+   every new one, so five things changed there. Its alarm starts the calls and does not wait for them:
+   it also seals, notifies and discards for every other tenant. A call that outlasts its deadline moves
+   that deadline on. "Not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
+   the first second, then after a quarter of the time since it first asked, and doubles the pause only while
+   the ledger fails. It has up to 64 such calls in flight, not four: calls between objects take none of its
+   six connections (measured, `spikes/s34-object-calls/`). And ledgers in trouble hold up others little: the
+   first call for a stream waits two seconds at most; ledgers that failed the last time come last and leave
+   a quarter of the calls free; new streams take turns with those whose ledger has answered, since one that
+   answers and cannot log asks again and again. What is left: a new tenant waits for the first call of every
+   one that came before it, two seconds for each 64 silent ledgers (11 s behind 320 of them, 21 s behind
+   640, measured here), and after an eviction, which forgets that they failed, once more.
+3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
+   release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
+   edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
+   samples unless told to retry.
+
+**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
+after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
+a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
+down or an older release. When hundreds of tenants come at once it can be a few refusals: on Cloudflare, with 300
+whose ledgers had never run, half were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time
+after 33 and 65 s (S27, second run). Here, after a shard of 1,000 tenants lost its storage, each was refused once and
+all were let in within three seconds (ledgers that take 0.1 s to answer and 0.5 s to log). A stream that holds rows is never refused, whatever state its registration is in. A
+recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
+longer than the tick's retries (two to three seconds), that tick's sample is missing.
+
+**Alternatives.**
+- *The switch alone.* Every stream of every new tenant refuses its first write once.
+- *Ask a ledger that has not logged a stream yet at a constant pace.* A sender would be let in a few seconds
+  sooner after a wait of half a minute; a tenant whose ledger cannot log for a day would cost four alarms a
+  second all day. A quarter of the time already taken makes nobody wait more than a quarter longer.
+- *Four questions at a time, as D61 had it.* The four kept two of a shard's six connections free for its queue
+  send and its KV write, in case calls to other objects take them. They do not. With four, the last of those
+  1,000 tenants was let in after 43 s, and one beside 40 new tenants whose ledgers did not answer not within
+  140 s.
+- *64 at a time, whoever asked first.* Enough until hundreds of ledgers fail at once, as in a region whose R2 is
+  down; then the well ones would wait behind every call to them, not only the first. The order costs a few lines.
+- *Streams whose ledger has answered always before new ones*, since one more call usually opens them: how it was built
+  first. Tenants that all come back were let in no sooner for it, and beside 600 ledgers that take 1.5 s to answer and
+  never log, a new tenant had not been let in after 100 s; in turn it was after 29 s (the second review, REG-14).
+- *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
+  for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
+  that cannot log behind slow writes. The refusal is what senders already repeat.
+- *Control binds the Shard class.* Another Worker's Durable Object class, which the repository's rule
+  forbids: control would have to know pools, slots and signals, and a change of the shard's methods would
+  be a change of two Workers.
+- *The entrypoint reads the map from KV.* The map to register for is the one not yet published, and KV may
+  answer with an older one for a minute after it is. So the map is an argument.
+- *Refuse a pool change until its streams are registered* (what `shard/README.md` first asked for). One 503
+  for a sender is less than an operator who cannot move a tenant while a ledger is down.
+- *Publish the map, then register.* Leaves the window this decision closes, for every sender at once.
+- *Only the signals a tenant uses.* Nothing records which those are, and the first span would be refused.
+- *No repeat after a failure.* A tenant made during a release of viz-ingest would meet the refusal on every
+  stream instead of on those it writes to in the first seconds.
+
+**Why now.** F6(b) (`spec/README.md`) is a silent wrong answer: a query that plans before a stream's first
+flush can miss rows that are safe in a file, if the shard then loses its storage. Edge has answered the
+refusal 503 on every way in since `375e9ba` (2026-11-28); production has run that code for four weeks, and
+no release on `main` above shard schema 1 answers it otherwise.
+
+**A cost nobody had recorded, and its fix.** Registering ahead gives every tenant a stream in span and log
+shards it may never write to. After every group commit a shard asked SQLite two or three questions about
+*each* of its streams, so appends of all tenants of a shared shard slowed with the number of tenants: from
+1 ms to 8 ms beside 500 streams that hold nothing and to 34 ms beside 2,500 (measured here,
+`shard/bench/results/manystreams.txt`). The shard now passes over streams that never held a batch, and the
+same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
+risks").
+
+**What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
+longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes 32 to 36 requests and 7 alarms
+more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
+With the shard's repairs named in 2 it is the same 108 rows, three requests more, and fewer alarms (second run). Counted in
+workerd, where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it is 127 rows with an
+R2 that answers at once and 145 with one whose PUT takes 0.4 s (163 before the repairs): the longer the ledger takes
+to log, the more often it is asked. A tenant that writes to all six streams pays for the same registrations at its
+first flushes without this; one that never uses a signal pays for streams it does not need.
+
+**Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
+tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
+pool's shards exist already.
+
+**Would change if.** The refusal on slots older tenants never used is seen to matter (then register all
+tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
+held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
+pools of their own write from another continent than they are managed from (then a location hint in the
+map); stream retirement is built (D61, m-3), which must also undo a registration nobody used. Until then a
+tenant that is given a pool of its own before it has written anything keeps its six empty streams in the shared
+pool, and each of its queries goes on asking those shards (4 shards asked instead of 2, seen in a test).
+
 ## D112. A webhook points to a public host over https, and a destination has been told what it accepted
 
 ### Where a webhook may point
@@ -7325,7 +7431,6 @@ contract would promise for good a field that no client of Tempo reads. Nothing i
 calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
 
 **Would change if.** Tempo's instant answer changes, or gains a time beside the value.
-
 
 ## D137. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
 

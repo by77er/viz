@@ -312,6 +312,52 @@ This one and the next three were held back until their repair was in production 
   list of keys and the audit log tell people and programs apart by this name.
 - **Repair:** such a character is refused, by name, in the name of a key and in that of a dashboard's owner (`contracts/text.ts`). Names stored before stay.
 
+### CTL-F20, major, repaired in #41 and #48: a key that was disabled or replaced worked for up to 102 s, not 60
+
+This one and the next three were held back until their repair was in production (`05659f62`, 2026-12-31).
+
+- **Should:** "A change to a key reaches every service within 60 s" (`/docs/keys-and-scopes`).
+- **Did:** 18 changes in two runs, each service asked every 0.7 s with the old secret, the last time it was still taken, in seconds after the change (run 1 / run 2):
+
+| Change | Ingest | Query | Monitors |
+|---|---|---|---|
+| Disabled | 102 / 55 | 60 / 53 | 58 / 58 |
+| Rotated without overlap | 98 / 61 | 57 / 63 | 56 / 76 |
+| Deleted | 66 / 90 | 94 / 77 | 95 / 61 |
+
+  So 20 of 108 took longer than 60 s. Control and MCP refused at once. An overlap after a rotation, and a key's expiry, ended as late for the same reason.
+- **Cause:** each instance keeps what it read of a key for 60 s, on top of the 60 s for which KV may answer with an old value; and the end of a secret was only KV's own expiration.
+- **Repair:** an instance keeps a key for 20 s and takes it from KV's cache at most 30 s old, so a change is seen everywhere 50 s after KV has it (#41); and the record says when its
+  secret ends, so every copy ends with it (#48, D114).
+
+### CTL-F21, major, repaired in #48: after many changes to keys at once, the next ones waited for minutes
+
+- **Did:** a script deleted some keys, then disabled one more and made a new one, as somebody does who cleans up after a leak. Measured on Cloudflare, one run each:
+
+| Deleted before | Answered `"kv": "published"` | The disabled key was last taken by monitors / ingest / query, s | The new key was last refused, s |
+|---|---|---|---|
+| 10 in 6.5 s | all | 0.5 / 0.5 / 0.4 | never |
+| 10 at once | all | 0.5 / 62 / 0 | never |
+| 60 in 23 s | the first 11; the other 49 and both later changes `pending` | 152 / 186 / 201 | 161 |
+| about 400 in a minute | few | not tried | 553 |
+
+- **Cause:** each change also wrote one record of the tenant's own, always under the same name, and Workers KV takes about one write a second for a name. The queue to KV was one line: the first refusal
+  stopped everything behind it for 30 s. Nothing ever read that record.
+- **Repair:** the record is gone, each name has a queue of its own that holds the newest value only, and what KV refuses is tried again after a second, then at longer pauses (D114). This was also what lay behind CTL-F3 in a
+  tenant with many changes.
+
+### CTL-F22, major, repaired in #48: after 500 changes a dashboard could not be changed any more
+
+- **Did:** 499 changes of one dashboard took 41 s; every later change, revert and apply was a 409 `too-many-revisions`. Deleting it and making it again under its id was refused for 30 days. The limit of 2,000
+  dashboards counted deleted ones too, for 30 days (seen with the limit set to 2 on a copy).
+- **Repair:** old revisions go to make room, by a rule that keeps the current one, what open proposals are based on, and the last state of each of the last seven days and five weeks; deleted dashboards no longer count (D114).
+
+### CTL-F23, major, repaired in #48: proposals could fill a tenant's storage for good
+
+- **Did:** a tenant's 64 MiB held revisions and proposals, and nothing removed a proposal, whether it was applied, declined or out of date. On a copy with the limits as they are, 566 proposals from a key that may only propose filled
+  it: from then on every change to a dashboard of the tenant was a 409 `tenant-storage-full`. Declining all of them changed nothing, nor did 40 days. In ordinary use it was a slow leak.
+- **Repair:** closed proposals go after 30 days or sooner, open ones have a limit for each proposer and for the tenant, and neither counts towards the room for dashboards (D114).
+
 ### Small things
 
 - The `type` of every control-plane error, `https://viz.bitcru.sh/problems/<code>`, is a 404, in production too.
@@ -352,7 +398,7 @@ This one and the next three were held back until their repair was in production 
 - Other tenants' data (security review), retention itself (storage review), and the pages of the web app for all this (app
   review).
 
-Some results are still held back, and are added here when the repair of what they are about is in production, as CTL-F16 to CTL-F19 were.
+One more result is held back, and is added here when the repair of what it is about is in production, as CTL-F16 to CTL-F23 were.
 
 ## What I ran
 
