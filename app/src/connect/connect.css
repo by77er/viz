@@ -19,6 +19,8 @@
   .connect .connect-facts > dd:not(:last-child) { margin-bottom: var(--space-3); }
   /* Who is signed in is enough: with larger text the key's public part would push the page sideways. */
   .connect .connect-handle { display: none; }
+  /* A long tenant takes a second line of the bar, which would otherwise have to be scrolled sideways to read it. */
+  .connect-tenant { flex: 1; min-width: 0; justify-content: flex-end; text-align: end; overflow-wrap: anywhere; }
 }
 
 /* A host is read letter by letter: no two characters are drawn as one sign (the mono face joins "://", "--" and "->"), and each of
@@ -41,6 +43,12 @@
 
 /* While a key is checked its line keeps its height, so nothing under it moves when the answer comes. */
 .connect-who { min-height: var(--control-sm); }
+/* A waiting line lies over the row of controls above the two answers, which keeps its place and size, so nothing moves when it comes or goes. */
+.connect-strip { display: grid; align-items: center; justify-items: start; }
+.connect-strip > * { grid-area: 1 / 1; min-width: 0; }
+.connect-strip[data-waiting] > :first-child { visibility: hidden; }
+.connect-strip .vz-progress-text > :first-child { flex: none; }
+.connect-who > :empty { display: none; }
 /* Yes and no are further apart than two controls that belong together: a slip here is not undone by the next press. */
 .connect .connect-answers { column-gap: var(--space-4); }
 

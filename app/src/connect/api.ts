@@ -31,9 +31,9 @@ export async function load(search: string): Promise<Loaded> {
   return { reading, tab }
 }
 
-async function ask(key: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<Answer> {
+async function ask(key: string, method: 'GET' | 'POST', path: string, body?: unknown, signal = AbortSignal.timeout(GIVE_UP_MS)): Promise<Answer> {
   try {
-    const { status, body: answer } = await new PromClient({ token: key }).json(method, path, body, { signal: AbortSignal.timeout(GIVE_UP_MS) })
+    const { status, body: answer } = await new PromClient({ token: key }).json(method, path, body, { signal })
     return { status, body: answer }
   } catch {
     // Nothing answered, or it stopped half way: for an approval, whether it was made is then not known.
@@ -47,7 +47,10 @@ export async function checkKey(key: string, request: string): Promise<KeyCheck> 
   return readKeyCheck(keyPrefix(key), who, dry)
 }
 
-/** The approval. `ends`: the earlier connections to end with it. `uri`: the address the person was shown; an answer that names another is not followed. */
-export async function approve(key: string, request: string, scopes: readonly OAuthScope[], ends: readonly string[], uri: string): Promise<Approval> {
-  return readApproval(await ask(key, 'POST', APPROVE_PATH, { request, scopes, ...(ends.length > 0 ? { ends } : {}) }), uri)
+/** The approval. `ends`: the earlier connections to end with it. `uri`: the address the person was shown; an answer that names another is not followed. `stop`: ends the wait, not the approval. */
+export async function approve(key: string, request: string, scopes: readonly OAuthScope[], ends: readonly string[], uri: string, stop: AbortController): Promise<Approval> {
+  const late = setTimeout(() => stop.abort(), GIVE_UP_MS)
+  const answer = await ask(key, 'POST', APPROVE_PATH, { request, scopes, ...(ends.length > 0 ? { ends } : {}) }, stop.signal)
+  clearTimeout(late)
+  return readApproval(answer, uri)
 }

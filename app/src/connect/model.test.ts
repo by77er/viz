@@ -371,10 +371,15 @@ describe('what an application calls itself', () => {
 describe('a limit of the tenant', () => {
   const refusal = (code: string, retryAfterS: number | null = null) => ({ status: 409, code, detail: 'This tenant already has 50 live OAuth grants.', fix: 'POST /api/v1/x', retryAfterS })
   it('says which tenant is full, of what, and when it is not any more; nothing of an API', () => {
-    expect(limitWords(refusal('too-many-grants'), 'acme')).toEqual({ text: `Nothing can be approved now: acme has ${OAUTH_LIMITS.liveGrantsPerTenant} connections of applications, the most it can have. Each ends by itself after ${OAUTH_LIFETIMES.grantDays} days; an admin can end one sooner`, how: true })
-    expect(limitWords(refusal('too-many-approvals', 601), 'acme')!.text).toMatch(/Try again in about 11 min\.$/)
-    expect(limitWords(refusal('too-many-approvals'), 'acme')!.text).toMatch(/Try again later\.$/)
-    for (const code of ['too-many-grants', 'too-many-clients', 'too-many-keys', 'too-many-approvals']) expect(limitWords(refusal(code), 'acme')!.text).not.toMatch(/OAuth|grant|POST|\/api/)
+    const words = (code: string, retry: number | null = null) => limitWords(refusal(code, retry), 'acme')!.parts.map((p) => (typeof p === 'string' ? p : p.qty)).join('')
+    expect(words('too-many-grants')).toBe(`Nothing can be approved now: acme has ${OAUTH_LIMITS.liveGrantsPerTenant} connections of applications, the most it can have. Each ends by itself after ${OAUTH_LIFETIMES.grantDays} days; an admin can end one sooner`)
+    expect(limitWords(refusal('too-many-grants'), 'acme')!.how).toBe(true)
+    expect(words('too-many-approvals', 601)).toMatch(/This ends in about 11 min\.$/)
+    expect(words('too-many-approvals')).toMatch(/This ends within an hour\.$/)
+    for (const code of ['too-many-grants', 'too-many-clients', 'too-many-keys', 'too-many-approvals']) {
+      expect(words(code)).not.toMatch(/OAuth|grant|POST|\/api/)
+      for (const p of limitWords(refusal(code, 601), 'acme')!.parts) if (typeof p === 'string') expect(p, 'every number is a quantity').not.toMatch(/\d/)
+    }
     expect(limitWords(refusal('something-new'), 'acme')).toBeNull()
   })
   it('holds an approval back, but where ending the earlier connections makes the room and the person ends them', () => {

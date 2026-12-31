@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { OAUTH_LIFETIMES, type OAuthRequestRefusal, type OAuthRequestView } from '../../../contracts/oauth'
-import { useWaiting } from '../explore/waiting'
+import { WAIT } from '../explore/waiting'
 import { momentText, spanWords } from '../lib/timeInput'
 import { keyPrefix } from '../shell/session'
 import { approve, checkKey, load, type Loaded } from './api'
@@ -78,7 +78,7 @@ const Doc = ({ to, children }: { to: string; children: ReactNode }) => (
 )
 
 /** `onSeen`: the name and the return address have each been on screen. `id` names both, for the buttons that send the answer there. `onGrow`: what is under a press may have moved. */
-function Facts({ id, view, onSeen, onGrow }: { id: string; view: OAuthRequestView; onSeen: () => void; onGrow: () => void }) {
+function Facts({ id, view, onSeen, onGrow, began, counts }: { id: string; view: OAuthRequestView; onSeen: () => void; onGrow: () => void; began: Began; counts: () => boolean }) {
   const list = useRef<HTMLDListElement>(null)
   const [whole, setWhole] = useState(false)
   useEffect(() => {
@@ -114,7 +114,9 @@ function Facts({ id, view, onSeen, onGrow }: { id: string; view: OAuthRequestVie
               type="button"
               className="vz-button"
               data-size="sm"
+              {...began}
               onClick={() => {
+                if (!counts()) return
                 setWhole(true)
                 onGrow()
               }}
@@ -208,6 +210,59 @@ function Again({ afterS, onPress, began }: { afterS: number | null; onPress: () 
   )
 }
 
+/**
+ * How long the page has waited for `what`, in ms, ten times a second, once that is long enough to be said (the design system, "Waiting, by
+ * duration"); null before that, and in the frame that shows what was waited for. Each wait is counted from its own start.
+ */
+function useWait<T extends string>(what: T | null): number | null {
+  const [is, setIs] = useState<{ what: T; ms: number } | null>(null)
+  useEffect(() => {
+    setIs(null)
+    if (what === null) return
+    const from = performance.now()
+    const say = () => setIs({ what, ms: performance.now() - from })
+    let tick: ReturnType<typeof setInterval> | undefined
+    const show = setTimeout(() => {
+      say()
+      tick = setInterval(say, 100)
+    }, WAIT.showAfter)
+    return () => {
+      clearTimeout(show)
+      clearInterval(tick)
+    }
+  }, [what])
+  return is !== null && is.what === what ? is.ms : null
+}
+
+/** What the page waits for, and for how long already. `onStop`: offered once the wait is long. */
+function Waiting({ what, ms, onStop }: { what: string; ms: number; onStop?: () => void }) {
+  return (
+    <div className="vz-progress" data-unmeasured="" data-testid="waiting">
+      <div className="vz-progress-text">
+        <span role="status">{what}</span>
+        <span className="vz-qty" aria-hidden="true">
+          {(ms / 1000).toFixed(1)} s
+        </span>
+        {onStop && ms >= WAIT.cancelAfter && (
+          <button type="button" className="vz-progress-action" onClick={onStop} data-testid="stop-waiting">
+            Stop waiting
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** A waiting line over a row of controls that are of no use meanwhile. The row keeps its place, so nothing on the page moves; hidden, it takes no press and no focus. */
+function Strip({ over, children }: { over: ReactNode; children: ReactNode }) {
+  return (
+    <div className="connect-strip" data-waiting={over ? '' : undefined}>
+      {children}
+      {over}
+    </div>
+  )
+}
+
 /** A key by its owner's name for it and its public part. */
 function KeyName({ name, prefix }: { name: string | null; prefix: string }) {
   const id = <span className="vz-qty connect-breaks">{prefix}</span>
@@ -226,7 +281,7 @@ const NoAdminKey = () => (
   </>
 )
 
-/** On a control whose press may not count: when the press began, wherever it ends. */
+/** On a control whose press may not count: when the press began, wherever it ends. For a box, on its label: most presses begin on the words. */
 interface Began {
   onPointerDown: () => void
   onKeyDown: (e: KeyboardEvent) => void
@@ -251,8 +306,8 @@ function EndEarlier({ of, now, checked, onChange, began }: { of: readonly Earlie
   const one = of.length === 1
   const quiet = quietFor(of, now)
   return (
-    <label className="vz-check connect-choice" data-testid="earlier">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} {...began} />
+    <label className="vz-check connect-choice" {...began} data-testid="earlier">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>
         Also end the{' '}
         {one ? (
@@ -292,7 +347,15 @@ function Limit({ of, tenant, room }: { of: Refusal; tenant: string; room: boolea
   if (words === null) return said(of)
   return (
     <>
-      {words.text}
+      {words.parts.map((p, i) =>
+        typeof p === 'string' ? (
+          p
+        ) : (
+          <span className="vz-qty" key={i}>
+            {p.qty}
+          </span>
+        ),
+      )}
       {words.how && (
         <>
           {' '}
@@ -339,6 +402,9 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
   /** The key that will approve. In memory only, and dropped as soon as the page has no more use for it. */
   const key = useRef('')
   const inFlight = useRef(false)
+  /** Stops waiting for the approval that is on its way. */
+  const giveUp = useRef<AbortController | null>(null)
+  const notice = useRef<HTMLDivElement>(null)
   const guard = useRef(new PressGuard())
   const began = useRef<number | null>(null)
   /** Counts what was asked last: an answer to anything earlier is dropped. */
@@ -370,7 +436,9 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     return !stray
   }
 
-  const wait = useWaiting(reading === null || checking === 'tab')
+  const waited = useWait(reading === null ? 'reading' : checking !== null ? checking : approving ? 'approving' : null)
+  /** An approval is on its way, for long enough that the page says so. */
+  const sending = approving && waited !== null
   const view = reading?.kind === 'request' ? reading.view : null
   /** Control's time now (ms): what it said when it answered, and the browser's running clock since. */
   const now = () => (reading?.kind === 'request' ? Date.parse(reading.view.checkedAt) + performance.now() - reading.at : Date.now())
@@ -428,13 +496,29 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
             {none}
           </>
         ) : (
-          'This key was not accepted. Check that you pasted all of it: it starts with viz_ and has two parts after that, joined by an underscore. It may also be disabled or expired.'
+          <>
+            This key was not accepted. Check that you pasted all of it: it starts with <span className="vz-qty">viz_</span> and has two parts after that, joined by an underscore. It may also be disabled or expired.
+          </>
         ),
       })
       field.current?.focus()
       return
     }
-    setKeyProblem({ tone: 'critical', message: `${out.status === 0 ? 'viz did not answer' : `viz answered with an error (HTTP ${out.status})`}, so the key was not checked. Nothing was approved. Try again.` })
+    setKeyProblem({
+      tone: 'critical',
+      message: (
+        <>
+          {out.status === 0 ? (
+            'viz did not answer'
+          ) : (
+            <>
+              viz answered with an error (<span className="vz-qty">HTTP {out.status}</span>)
+            </>
+          )}
+          , so the key was not checked. Nothing was approved. Try again.
+        </>
+      ),
+    })
   }
 
   const take = ({ reading: r, tab }: Loaded) => {
@@ -521,7 +605,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     if (checking || !view || !field.current) return
     const candidate = field.current.value.trim()
     if (!/^[\x21-\x7e]+$/.test(candidate)) {
-      setKeyProblem({ tone: 'critical', message: candidate === '' ? 'Paste a key first.' : 'This is not a whole key. Copy it again: it starts with viz_ and has letters, digits and two underscores.' })
+      setKeyProblem({ tone: 'critical', message: candidate === '' ? 'Paste a key first.' : <>This is not a whole key. Copy it again: it starts with <span className="vz-qty">viz_</span> and has letters, digits and two underscores.</> })
       field.current.focus()
       return
     }
@@ -573,7 +657,11 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     inFlight.current = true
     setApproving(true)
     setProblem(null)
-    const out = await approve(key.current, view.request, chosen, endEarlier ? approver.earlier.map((e) => e.grant) : [], view.returnsTo.uri)
+    const stop = new AbortController()
+    giveUp.current = stop
+    const out = await approve(key.current, view.request, chosen, endEarlier ? approver.earlier.map((e) => e.grant) : [], view.returnsTo.uri, stop)
+    const stopped = giveUp.current === null
+    giveUp.current = null
     inFlight.current = false
     setApproving(false)
     if (out.kind === 'approved') return leave('approved', view.returnsTo, out.link)
@@ -587,13 +675,22 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       setKeyProblem({ tone: 'critical', message: 'Your key no longer works, and nothing was approved. Paste another key.' })
     } else if (out.kind === 'lost') {
       setUnanswered(true)
-      setProblem({ tone: 'critical', message: 'viz did not answer, so the approval may or may not have gone through. Press Approve again; it is safe to repeat.' })
+      setProblem({ tone: 'critical', message: `${stopped ? 'You stopped waiting' : 'viz did not answer'}, so the approval may or may not have gone through. Press Approve again; it is safe to repeat.` })
+      // The button that was pressed is gone: on to what it led to.
+      if (stopped) requestAnimationFrame(() => notice.current?.focus())
     } else {
       setApprover({ ...approver, notice: out.refusal })
       setEndEarlier(false)
     }
   }
-
+  /** No longer wait for the approval that is on its way. It was sent, so the page goes on as after one that got no answer. */
+  const stopWaiting = () => {
+    // A second press here would land on "Use another key".
+    guard.current.asks(performance.now())
+    const stop = giveUp.current
+    giveUp.current = null
+    stop?.abort()
+  }
 
   const again = (afterS: number | null) => <Again key={afterS ?? 'now'} afterS={afterS} began={noteBegan} onPress={read} />
   const returnTo = (to: { host: string }, link: string) => (
@@ -707,7 +804,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
               'Nothing was allowed. Check your connection and try again.'
             ) : (
               <>
-                viz answered with an error (HTTP <span className="vz-qty">{reading.status}</span>). Nothing was allowed. Try again. If it keeps failing, tell whoever runs your viz the time.
+                viz answered with an error (<span className="vz-qty">HTTP {reading.status}</span>). Nothing was allowed. Try again. If it keeps failing, tell whoever runs your viz the time.
               </>
             )}
           </p>
@@ -729,7 +826,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
             again(reading.retryAfterS)
           ) : tell ? (
             <div className="vz-controls">
-              <button type="button" className="vz-button" data-size="sm" onClick={() => leave('told', tell, tell.link)} data-testid="tell">
+              <button type="button" className="vz-button" data-size="sm" {...noteBegan} onClick={() => counts() && leave('told', tell, tell.link)} data-testid="tell">
                 Return to {tell.host}
               </button>
             </div>
@@ -750,7 +847,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
   const answers = (first: ReactNode) => (
     <div className="vz-controls connect-answers">
       {first}
-      <button type="button" className="vz-button" aria-describedby={`${id}-name ${id}-to`} {...noteBegan} onClick={decline} data-testid="decline">
+      <button type="button" className="vz-button" aria-describedby={`${id}-name ${id}-to`} disabled={sending} {...noteBegan} onClick={decline} data-testid="decline">
         Decline
       </button>
     </div>
@@ -760,7 +857,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       <header className="vz-nav">
         <span className="vz-nav-name">viz</span>
         {approver && (
-          <span className="vz-nav-end vz-secondary" title={`Your key belongs to the tenant ${approver.tenant}`} data-testid="tenant">
+          <span className="vz-nav-end vz-secondary connect-tenant" title={`Your key belongs to the tenant ${approver.tenant}`} data-testid="tenant">
             {approver.tenant}
           </span>
         )}
@@ -787,16 +884,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
           </div>
         </header>
 
-        {reading === null && wait.shown && (
-          <div className="vz-progress" data-unmeasured="" data-testid="reading">
-            <div className="vz-progress-text">
-              <span role="status">Loading the request.</span>
-              <span className="vz-qty" aria-hidden="true">
-                {(wait.elapsedMs / 1000).toFixed(1)} s
-              </span>
-            </div>
-          </div>
-        )}
+        {reading === null && waited !== null && <Waiting what="Loading the request." ms={waited} />}
 
         {end && (
           <div className="vz-section connect-end" data-testid="end" data-mark={end.mark ?? undefined}>
@@ -811,7 +899,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
 
         {view && !end && (
           <>
-            <Facts id={id} view={view} onSeen={() => guard.current.seen()} onGrow={() => guard.current.changes(performance.now())} />
+            <Facts id={id} view={view} onSeen={() => guard.current.seen()} onGrow={() => guard.current.changes(performance.now())} began={noteBegan} counts={counts} />
 
             <fieldset className="vz-field connect-scopes" aria-describedby={`${id}-terms`} data-testid="scopes">
               <legend>
@@ -821,14 +909,14 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                 {rows.map((r) => {
                   const about = aboutScope(r, approver?.tenant ?? null, approver?.mayApply ?? null)
                   return (
-                    <label className="vz-check connect-choice" key={r.scope}>
+                    <label className="vz-check connect-choice" key={r.scope} {...noteBegan}>
                       <input
                         type="checkbox"
                         checked={r.on}
                         disabled={!r.held}
                         onChange={(e) => {
                           // While the approval is on its way the boxes stay as they were sent.
-                          if (approving) return
+                          if (approving || !counts()) return
                           const on = e.target.checked
                           const { changed, said } = tick(rows, r.scope, on)
                           setPressed((cur) => new Map([...cur, ...changed.map((s) => [s, on] as const)]))
@@ -855,44 +943,53 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
             <section className="vz-section" aria-label="Your key" aria-busy={checking !== null} data-testid="your-key">
               {approver || asking ? (
                 <>
-                  <div className="vz-controls connect-who">
-                    <span role="status" data-testid="key">
-                      {asking ? (
-                        wait.shown && 'Checking your key.'
-                      ) : approver?.name == null ? (
-                        <>
-                          Signed in with <KeyName name={null} prefix={approver?.prefix ?? ''} />
-                        </>
+                  <Strip
+                    over={
+                      sending ? (
+                        <Waiting what="Approving." ms={waited} onStop={stopWaiting} />
                       ) : (
-                        <>
-                          Signed in as {approver.name}
-                          <span className="connect-handle">
-                            {' '}
-                            (<span className="vz-qty">{approver.prefix}</span>)
-                          </span>
-                        </>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      className="vz-button"
-                      data-size="sm"
-                      {...noteBegan}
-                      onClick={() => {
-                        if (approving || !counts()) return
-                        guard.current.asks(performance.now())
-                        asked.current++
-                        forget()
-                        setChecking(null)
-                        setApprover(null)
-                        setProblem(null)
-                        requestAnimationFrame(() => field.current?.focus())
-                      }}
-                      data-testid="another-key"
-                    >
-                      Use another key
-                    </button>
-                  </div>
+                        approver && asking && waited !== null && <Waiting what="Checking your key." ms={waited} />
+                      )
+                    }
+                  >
+                    <div className="vz-controls connect-who">
+                      {!approver && waited !== null && <Waiting what="Checking your key." ms={waited} />}
+                      <span role="status" data-testid="key">
+                        {approver === null ? null : approver.name == null ? (
+                          <>
+                            Signed in with <KeyName name={null} prefix={approver.prefix} />
+                          </>
+                        ) : (
+                          <>
+                            Signed in as {approver.name}
+                            <span className="connect-handle">
+                              {' '}
+                              (<span className="vz-qty">{approver.prefix}</span>)
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="vz-button"
+                        data-size="sm"
+                        {...noteBegan}
+                        onClick={() => {
+                          if (approving || !counts()) return
+                          guard.current.asks(performance.now())
+                          asked.current++
+                          forget()
+                          setChecking(null)
+                          setApprover(null)
+                          setProblem(null)
+                          requestAnimationFrame(() => field.current?.focus())
+                        }}
+                        data-testid="another-key"
+                      >
+                        Use another key
+                      </button>
+                    </div>
+                  </Strip>
                   {approver && approver.earlier.length > 0 && (
                     <EndEarlier of={approver.earlier} now={now()} checked={endEarlier} onChange={(on) => !approving && counts() && setEndEarlier(on)} began={noteBegan} />
                   )}
@@ -951,10 +1048,12 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                       </span>
                     )}
                   </div>
-                  <label className="vz-check">
-                    <input type="checkbox" checked={show} onChange={(e) => counts() && setShow(e.target.checked)} {...noteBegan} />
-                    Show the key
-                  </label>
+                  <Strip over={checking === 'typed' && waited !== null && <Waiting what="Checking your key." ms={waited} />}>
+                    <label className="vz-check" {...noteBegan}>
+                      <input type="checkbox" checked={show} onChange={(e) => counts() && setShow(e.target.checked)} />
+                      Show the key
+                    </label>
+                  </Strip>
                   {answers(
                     <button type="submit" className="vz-button" data-tone="blue" aria-busy={checking === 'typed'} data-testid="sign-in">
                       Sign in
@@ -990,13 +1089,15 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                 </div>
               )}
               {problem && (
-                <div className="vz-notice" role={problem.tone === 'note' ? 'status' : 'alert'} data-testid="notice">
+                <div className="vz-notice" ref={notice} tabIndex={-1} role={problem.tone === 'note' ? 'status' : 'alert'} data-testid="notice">
                   {problem.tone === 'critical' && <span className="vz-mark" data-state="critical" />}
                   <p>{problem.message}</p>
                 </div>
               )}
               <p className="vz-secondary" data-size="sm" data-testid="closing">
-                {unanswered ? (
+                {sending ? (
+                  'Closing this page may not stop the approval.'
+                ) : unanswered ? (
                   <>
                     Decline, or close this page. If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application
                     did not get its code.

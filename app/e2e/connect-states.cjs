@@ -98,6 +98,10 @@ const STATES = {
   // `short`: the height of the window it is opened in. The name and the address are below its edge, and the field and the button are gone to directly.
   unread: { title: 'A press before who is asking has been on screen', facts: view(), ...SIGNED, at: 'unread', short: 90 },
   'not-counted': { title: 'A press that came as the page came up', facts: view(), ...SIGNED, at: 'early-press' },
+  'signing-in-long': { title: 'The key has been checked for more than two seconds: Decline is the way out', facts: view(), who: 'wait', dry: 'wait', at: 'signing-in-long' },
+  'approving-long': { title: 'The approval has been on its way for more than two seconds: the wait can be stopped, Decline waits', facts: view(), ...SIGNED, approve: 'wait', at: 'approving-long' },
+  stopped: { title: 'The person stopped waiting for the approval', facts: view(), ...SIGNED, approve: 'wait', at: 'stopped' },
+  'long-tenant': { title: 'A tenant whose name is as long as one may be', facts: view(), ...SIGNED, who: { ...WHO, body: { ...WHO.body, tenant: 'acme-observability-production-eu-central-1-team-checkout-payment' } }, at: 'signed-in' },
   approving: { title: 'The approval is on its way: Approve is busy', facts: view(), ...SIGNED, approve: 'wait', at: 'approving' },
   limit: { title: 'The tenant has no room for another connection', facts: view(), ...SIGNED, dry: full(), at: 'signed-in' },
   'limit-earlier': { title: 'No room, and the application has an earlier connection that could make some', facts: view(), ...SIGNED, dry: full(EARLIER.slice(0, 1)), at: 'signed-in' },
@@ -168,6 +172,10 @@ async function reach(page, s) {
   if (at === 'signed-in') await ready()
   if (at === 'end-earlier') { await ready(); await page.waitForTimeout(COUNTS); await page.check('[data-testid=earlier] input') }
   if (at === 'signing-in') { await signIn(); await page.waitForSelector('[data-testid=sign-in][aria-busy=true]') }
+  const long = () => page.waitForFunction(() => parseFloat(document.querySelector('[data-testid=waiting] .vz-qty')?.textContent) >= 2.1)
+  if (at === 'signing-in-long') { await signIn(); await long() }
+  if (at === 'approving-long' || at === 'stopped') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await long() }
+  if (at === 'stopped') { await page.click('[data-testid=stop-waiting]'); await page.waitForSelector('[data-testid=notice]') }
   if (at === 'focus') { await ready(); await page.waitForFunction(() => document.activeElement.dataset.testid === 'title'); await page.focus('[data-testid=another-key]'); await page.keyboard.press('Tab'); await page.waitForFunction(() => document.activeElement.dataset.testid === 'approve') }
   if (at === 'hover' || at === 'pressed') { await ready(); await page.hover('[data-testid=approve]'); if (at === 'pressed') await page.mouse.down() }
   if (at === 'approving') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=approve][aria-busy=true]') }

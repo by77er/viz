@@ -69,14 +69,14 @@ const MUTANTS = [
   { name: 'every-mark-critical', property: 'A refusal\'s mark says how bad it is', edits: [[P, "mark: known?.mark ?? 'critical',", "mark: 'critical',"]], checks: ['e2e:behaviour'] },
   // What is approved.
   { name: 'limit-pressed-into', property: 'At a limit there is nothing to press that would be refused', edits: [[P, 'chosen.length === 0 || full}', 'chosen.length === 0}']], checks: ['e2e:behaviour'] },
-  { name: 'late-answer-signs-in', property: 'An answer about a key that was put aside signs nobody in', edits: [[P, '                        asked.current++\n                        forget()\n                        setChecking(null)\n', '                        forget()\n                        setChecking(null)\n']], checks: ['e2e:guard'] },
+  { name: 'late-answer-signs-in', property: 'An answer about a key that was put aside signs nobody in', edits: [[P, '                          asked.current++\n                          forget()\n                          setChecking(null)\n', '                          forget()\n                          setChecking(null)\n']], checks: ['e2e:guard'] },
   { name: 'facts-seen-once', property: 'Facts that were read again have to be seen again', edits: [[P, '    guard.current = new PressGuard()\n', '']], checks: ['e2e:facts'] },
   { name: 'no-wait-as-the-tab-is-shown', property: 'A press as the tab is shown again approves nothing', edits: [[P, "    document.addEventListener('visibilitychange', visible)\n", '']], checks: ['e2e:guard'] },
   { name: 'a-sliver-is-seen', property: 'On screen means most of it', edits: [[P, '{ threshold: 0.6 }', '{ threshold: 0 }']], checks: ['e2e:facts'] },
   { name: 'kept-answer', property: 'The facts are asked for afresh', edits: [[A, "cache: 'no-store', ", '']], checks: ['e2e:guard'] },
   { name: 'answer-from-elsewhere', property: 'The question about a request is not redirected', edits: [[A, "redirect: 'error', ", '']], checks: ['e2e:guard'] },
   { name: 'website-opened-by-decline', property: 'Decline opens no website', edits: [[P, 'if (view.returnsTo.loopback) return leave(', 'if (true) return leave(']], checks: ['e2e:behaviour'] },
-  { name: 'told-by-a-double-click', property: 'The second press of a double click on Decline tells no website', edits: [[P, 'onClick={() => counts() && leave(', 'onClick={() => leave(']], checks: ['e2e:behaviour'] },
+  { name: 'told-by-a-double-click', property: 'The second press of a double click on Decline tells no website', edits: [[P, 'onClick={() => counts() && leave(\'told\', view.returnsTo, ', 'onClick={() => leave(\'told\', view.returnsTo, ']], checks: ['e2e:behaviour'] },
   { name: 'approves-what-was-unticked', property: 'What is unticked is not approved', edits: [[P, 'await approve(key.current, view.request, chosen, ', 'await approve(key.current, view.request, view.scopes, ']], checks: ['e2e:behaviour'] },
   { name: 'withheld-offered', property: 'What the key does not hold cannot be ticked', edits: [[M, 'held: !withheld.includes(scope)', 'held: true']], checks: ['unit'] },
   { name: 'earlier-ticked-for-them', property: 'Ending an earlier connection is the person\'s choice', edits: [[P, '      setApprover(out.approver)\n      setEndEarlier(false)\n', '      setApprover(out.approver)\n      setEndEarlier(true)\n']], checks: ['e2e:behaviour'] },
@@ -87,6 +87,18 @@ const MUTANTS = [
   { name: 'old-page-from-memory', property: 'A page brought back by Back is loaded afresh', edits: [[P, '      if (e.persisted) window.location.reload()\n', '      void e\n']], checks: ['e2e:behaviour'] },
   { name: 'lost-said-refused', property: 'A lost answer is not said to be a refusal', edits: [[M, "{ kind: 'over', refusal } : { kind: 'lost' }", "{ kind: 'over', refusal } : { kind: 'refused', refusal: { status: 0, code: 'none', detail: 'Nothing was approved.', fix: '' } }"]], checks: ['unit', 'e2e:behaviour'] },
   { name: 'lost-said-unstored', property: 'With no answer the page does not say that nothing was stored', edits: [[P, '      setUnanswered(true)\n', '']], checks: ['e2e:behaviour'] },
+  // While it waits.
+  { name: 'scopes-unguarded', property: 'A second press on Sign in changes no permission', edits: [[P, 'if (approving || !counts()) return\n                          const on', 'if (approving) return\n                          const on']], checks: ['e2e:guard'] },
+  { name: 'key-check-unsaid', property: 'That a key is being checked is said', edits: [[P, "over={checking === 'typed' && waited !== null && ", 'over={false && waited !== null && ']], checks: ['e2e:waits'] },
+  { name: 'approval-unsaid', property: 'That an approval is on its way is said', edits: [[P, '                      sending ? (\n', '                      false ? (\n']], checks: ['e2e:waits'] },
+  { name: 'decline-during-an-approval', property: 'Decline is not offered while an approval is on its way', edits: [[P, 'disabled={sending} ', '']], checks: ['e2e:waits'] },
+  { name: 'nothing-allowed-while-approving', property: 'While an approval is on its way no line says that nothing is allowed', edits: [[P, '                {sending ? (\n', '                {false ? (\n']], checks: ['e2e:waits'] },
+  { name: 'stop-takes-the-key', property: 'A second press on Stop waiting takes no key away', edits: [[P, '    // A second press here would land on "Use another key".\n    guard.current.asks(performance.now())\n', '']], checks: ['e2e:waits'] },
+  { name: 'stopped-said-refused', property: 'Stopping is not said to have stopped the approval', edits: [[P, "${stopped ? 'You stopped waiting' : 'viz did not answer'}, so the approval may or may not have gone through.", 'Nothing was approved.']], checks: ['e2e:waits'] },
+  { name: 'line-outlives-the-wait', property: 'The waiting line goes in the frame that shows the answer', edits: [[P, 'return is !== null && is.what === what ? is.ms : null', 'return is?.ms ?? null']], checks: ['e2e:waits'] },
+  { name: 'line-moves-the-page', property: 'Nothing moves as the waiting line comes', edits: [['src/connect/connect.css', '.connect-strip > * { grid-area: 1 / 1; min-width: 0; }', '.connect-strip > * { min-width: 0; }']], checks: ['e2e:waits'] },
+  { name: 'numbers-as-prose', property: 'A number in a sentence is a quantity', edits: [[P, '          <span className="vz-qty" key={i}>\n            {p.qty}', '          <span key={i}>\n            {p.qty}']], checks: ['e2e:waits'] },
+  { name: 'long-tenant-cut', property: 'A long tenant is read whole on a phone', edits: [['src/connect/connect.css', '.connect-tenant { flex: 1; min-width: 0; justify-content: flex-end; text-align: end; overflow-wrap: anywhere; }', '']], checks: ['e2e:waits'] },
   // How it is served.
   { name: 'framed', property: 'No other page can frame it', edits: [['serve.json', "; frame-ancestors 'none'", ''], ['serve.json', '      "X-Frame-Options": "DENY",\n', '']], checks: ['e2e:behaviour'] },
   { name: 'referrer-sent', property: 'The application is told no address of viz\'s', edits: [['serve.json', '"Referrer-Policy": "no-referrer"', '"Referrer-Policy": "unsafe-url"']], checks: ['e2e:behaviour'] },
@@ -142,12 +154,12 @@ function main() {
   const list = MUTANTS.filter((m, i) => (pick.length === 0 || pick.includes(m.name)) && i % parts === part - 1)
   const lines = [`mutants of the approval page, ${new Date().toISOString()}`]
   if (!CHECK_ONLY) {
-    const plain = runChecks({ checks: ['unit', 'e2e:behaviour', 'e2e:guard', 'e2e:facts'] })
+    const plain = runChecks({ checks: ['unit', 'e2e:behaviour', 'e2e:waits', 'e2e:guard', 'e2e:facts'] })
     if (plain.some((r) => r.failed || r.broken)) {
       console.error(`the unmutated tests fail, so a mutant would prove nothing: ${JSON.stringify(plain.filter((r) => r.failed || r.broken)).slice(0, 2000)}`)
       process.exit(2)
     }
-    lines.push('unmutated: unit, e2e:behaviour, e2e:guard and e2e:facts pass')
+    lines.push('unmutated: unit, e2e:behaviour, e2e:waits, e2e:guard and e2e:facts pass')
     console.log(lines.at(-1))
   }
   let killed = 0

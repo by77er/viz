@@ -313,18 +313,30 @@ const ENDING_HELPS = new Set(['too-many-grants', 'too-many-keys'])
 export const atLimit = (a: Pick<Approver, 'notice' | 'earlier'>, ending: boolean): boolean => a.notice !== null && !(ending && canMakeRoom(a))
 export const canMakeRoom = (a: Pick<Approver, 'notice' | 'earlier'>): boolean => a.notice !== null && a.earlier.length > 0 && ENDING_HELPS.has(a.notice.code)
 
+/** A piece of a sentence. `qty`: a number with its unit, which stays on one line in the face of numbers (the system's `vz-qty`). */
+export type Piece = string | { qty: string }
+
 /** A limit of the tenant, for the person: what is full and what ends it. `how`: an admin can end a connection sooner, which the documentation shows. Null: not one this page knows. */
-export function limitWords(r: Refusal, tenant: string): { text: string; how: boolean } | null {
-  const ends = `Each ends by itself after ${OAUTH_LIFETIMES.grantDays} days; an admin can end one sooner`
+export function limitWords(r: Refusal, tenant: string): { parts: Piece[]; how: boolean } | null {
+  const now = `Nothing can be approved now: ${tenant}`
+  const ends: Piece[] = [', the most it can have. Each ends by itself after ', { qty: `${OAUTH_LIFETIMES.grantDays} days` }, '; an admin can end one sooner']
   switch (r.code) {
     case 'too-many-grants':
-      return { text: `Nothing can be approved now: ${tenant} has ${OAUTH_LIMITS.liveGrantsPerTenant} connections of applications, the most it can have. ${ends}`, how: true }
+      return { parts: [`${now} has `, { qty: String(OAUTH_LIMITS.liveGrantsPerTenant) }, ' connections of applications', ...ends], how: true }
     case 'too-many-clients':
-      return { text: `Nothing can be approved now: ${tenant} has ${OAUTH_LIMITS.clientsPerTenant} connected applications, the most it can have. ${ends}`, how: true }
+      return { parts: [`${now} has `, { qty: String(OAUTH_LIMITS.clientsPerTenant) }, ' connected applications', ...ends], how: true }
     case 'too-many-keys':
-      return { text: `Nothing can be approved now: ${tenant} has as many keys as it can have, and each connection needs one. An admin can delete a key in Settings.`, how: false }
+      return { parts: [`${now} has as many keys as it can have, and each connection needs one. An admin can delete a key in Settings.`], how: false }
     case 'too-many-approvals':
-      return { text: `Nothing can be approved now: ${tenant} approved ${OAUTH_LIMITS.approvalsPerHour} connections in the last hour, the most it may. ${r.retryAfterS === null ? 'Try again later.' : `Try again in about ${Math.ceil(r.retryAfterS / 60)} min.`}`, how: false }
+      return {
+        parts: [
+          `${now} approved `,
+          { qty: String(OAUTH_LIMITS.approvalsPerHour) },
+          ' connections in the last hour, the most it may. This ends ',
+          ...(r.retryAfterS === null ? ['within an hour.'] : ['in about ', { qty: `${Math.ceil(r.retryAfterS / 60)} min` }, '.']),
+        ],
+        how: false,
+      }
     default:
       return null
   }

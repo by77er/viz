@@ -3,10 +3,10 @@
 // the API from one table (connect-states.cjs), so that rare ones (an old copy, a lost answer, a full tenant) are here too.
 // The whole flow against the real control plane, with the official MCP client, is e2e/connect-flow.cjs.
 //
-//   node e2e/connect.cjs [part…]     needs `npm run build`; VIZ_ONLY=request,stale: only those of `states`; parts: states behaviour guard facts (all, when none is named)
+//   node e2e/connect.cjs [part…]     needs `npm run build`; VIZ_ONLY=request,stale: only those of `states`; parts: states behaviour waits guard facts (all, when none is named)
 const lib = require('./lib.cjs')
 const { chromium, makeChecker, axe, overflow, hitAreas, allowedColours, TOKENS } = lib
-const { COUNTS, STATES, SEARCH, KEY, PREFIX, view, openState, serveState, reach } = require('./connect-states.cjs')
+const { COUNTS, STATES, SEARCH, KEY, PREFIX, view, problem, openState, serveState, reach } = require('./connect-states.cjs')
 const { check: note, failed, results } = makeChecker()
 /** VIZ_FIRST_FAIL: one failure is all a mutant's run has to show (e2e/mutants-connect.cjs). */
 const check = (...a) => { note(...a); if (process.env.VIZ_FIRST_FAIL && failed()) { console.log('stopped at the first failure'); process.exit(1) } }
@@ -89,6 +89,135 @@ async function states(browser) {
         await ctx.close()
       }
     }
+  }
+}
+
+/** Where everything on the page stands, but for what is in a waiting line. */
+const places = (page) => page.evaluate(() => [...document.querySelectorAll('.connect [data-testid], .connect label, .connect button, .connect input')].filter((e) => !e.closest('[data-testid=waiting]')).map((e) => { const b = e.getBoundingClientRect(); return `${e.dataset.testid ?? e.dataset.scope ?? e.textContent.trim().slice(0, 20)} ${b.left.toFixed(1)} ${b.top.toFixed(1)} ${e.dataset.testid === 'closing' ? '' : b.height.toFixed(1)}` }))
+/** Puts a page where a wait is about to begin, and notes every frame of it from the press on. */
+const watch = (page) => page.evaluate(() => {
+  const from = performance.now()
+  window.__waits = []
+  const look = () => {
+    const line = document.querySelector('[data-testid=waiting]')
+    window.__waits.push({ at: performance.now() - from, line: line ? line.innerText.replace(/\s+/g, ' ') : null, tenant: document.querySelector('[data-testid=tenant]')?.textContent ?? null, end: !!document.querySelector('[data-testid=end]') })
+    requestAnimationFrame(look)
+  }
+  look()
+})
+
+async function waits(browser) {
+  for (const [layout, base] of [['1440', {}], ['400 touch', PHONE], ['320 touch', { ...PHONE, viewport: { width: 320, height: 640 } }]]) {
+    // ---- a key
+    {
+      const ctx = await browser.newContext(base)
+      const { asked, open } = await serveState(ctx, { ...STATES['signing-in'] })
+      const page = await ctx.newPage()
+      await page.goto(`${ORIGIN}/connect${SEARCH}`)
+      await page.fill('[data-testid=key-field]', KEY)
+      await page.locator('[data-testid=sign-in]').scrollIntoViewIfNeeded()
+      await watch(page)
+      await page.click('[data-testid=sign-in]')
+      const before = await places(page)
+      await page.waitForSelector('[data-testid=waiting]')
+      const shown = await places(page)
+      await page.waitForTimeout(2100)
+      const long = await places(page)
+      const line = (await text(page, 'waiting')).replace(/\s+/g, ' ')
+      const first = await page.evaluate(() => window.__waits.find((w) => w.line))
+      check(`[${layout}] while a key is checked the page says so, after 400 ms, with the time that runs, and nothing moves`, /^Checking your key\. [2-9]\.\d s$/.test(line) && /^Checking your key\. 0\.[45678] s$/.test(first.line) && before.join() === shown.join() && before.join() === long.join(), `${first.line} / ${line} / ${before.filter((x, i) => x !== long[i]).join('; ')}`)
+      check(`[${layout}] the way out is Decline, and it is true: nothing is allowed`, (await page.locator('[data-testid=decline]').isEnabled()) && (await text(page, 'closing')) === 'Decline, or close this page: nothing is allowed.')
+      await page.click('[data-testid=decline]')
+      await page.waitForSelector('[data-testid=end]')
+      check(`[${layout}] Decline while the key is checked declines`, (await text(page, 'title')) === 'Declined. Nothing was allowed.' && approvals(asked).length === 0 && outside(asked).length === 1, await text(page, 'title'))
+      open()
+      await ctx.close()
+    }
+    // ---- an approval
+    {
+      const { page, ctx, asked, open } = await openState(browser, ORIGIN, 'approving-long', base)
+      const line = (await text(page, 'waiting')).replace(/\s+/g, ' ')
+      check(`[${layout}] an approval on its way is said, with the time that runs, and from 2 s the wait can be stopped`, /^Approving\. [2-9]\.\d s Stop waiting$/.test(line), line)
+      check(`[${layout}] meanwhile Decline cannot be pressed, and no line says that nothing is allowed`, (await page.locator('[data-testid=decline]').isDisabled()) && (await text(page, 'closing')) === 'Closing this page may not stop the approval.' && !/nothing is allowed/i.test(await page.locator('.connect').innerText()), await text(page, 'closing'))
+      const on = await page.evaluate(() => { const b = document.querySelector('[data-testid=stop-waiting]').getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight })
+      check(`[${layout}] "Stop waiting" is on the screen on which Approve was pressed`, on)
+      const b = await page.locator('[data-testid=stop-waiting]').boundingBox()
+      const at = [b.x + b.width / 2, b.y + b.height / 2]
+      await page.mouse.click(...at)
+      await page.waitForTimeout(300)
+      await page.mouse.click(...at)
+      await page.waitForTimeout(200)
+      const is = { approve: await page.locator('[data-testid=approve]').isEnabled().catch(() => null), decline: await page.locator('[data-testid=decline]').isEnabled(), closing: await text(page, 'closing') }
+      check(`[${layout}] stopping leaves the approval open: yes and no can be pressed again, what becomes of it is said, and a second press there takes no key away`, is.approve === true && is.decline && /If the approval did go through, it ends by itself after/.test(is.closing) && approvals(asked).length === 1, JSON.stringify(is))
+      open()
+      await ctx.close()
+    }
+  }
+  {
+    const { page, ctx, asked, state, open } = await openState(browser, ORIGIN, 'stopped')
+    check('the person who stopped waiting is told that the approval may have gone through, and the focus goes there', /^You stopped waiting, so the approval may or may not have gone through\. Press Approve again; it is safe to repeat\.$/.test(await text(page, 'notice')) && (await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'notice', null, { timeout: 2000 }).then(() => true, () => false)), await text(page, 'notice'))
+    state.approve = STATES['signed-in'].approve
+    await page.waitForTimeout(COUNTS)
+    await page.click('[data-testid=approve]')
+    await page.waitForSelector('[data-testid=end]')
+    check('Approve again after that approves, and the answer that was given up is not followed', approvals(asked).length === 2 && outside(asked).length === 1 && (await text(page, 'title')) === 'The application can now use acme-prod', JSON.stringify(outside(asked).map((a) => a.url)))
+    open()
+    await ctx.close()
+  }
+  {
+    // Nothing new under 400 ms, nothing moved after it, and the line goes in the frame that shows the answer.
+    const slow = (a, after) => ({ ...a, after })
+    for (const [after, says] of [[150, false], [900, true]]) {
+      const ctx = await browser.newContext(PHONE)
+      const { state } = { state: { ...STATES['signed-in'], who: slow(STATES['signed-in'].who, after), dry: slow(STATES['signed-in'].dry, after), approve: slow(STATES['signed-in'].approve, after) } }
+      await serveState(ctx, state)
+      const page = await ctx.newPage()
+      await page.goto(`${ORIGIN}/connect${SEARCH}`)
+      await page.fill('[data-testid=key-field]', KEY)
+      await watch(page)
+      await page.click('[data-testid=sign-in]')
+      await page.waitForSelector('[data-testid=approve]:not([disabled])')
+      await page.waitForTimeout(COUNTS)
+      const before = await places(page)
+      const decline = await page.locator('[data-testid=decline]').isEnabled()
+      await page.click('[data-testid=approve]')
+      if (says) {
+        await page.waitForSelector('[data-testid=waiting]')
+        const during = await places(page)
+        check('nothing moves as "Approving." comes', before.join() === during.join() && decline, before.filter((x, i) => x !== during[i]).join('; '))
+      }
+      await page.waitForSelector('[data-testid=end]')
+      const seen = await page.evaluate(() => window.__waits)
+      const both = seen.filter((w) => w.line && (w.end || (w.tenant && /^Checking/.test(w.line)))).length
+      const lines = [...new Set(seen.filter((w) => w.line).map((w) => w.line.replace(/ \d.*/, '')))].join(' ')
+      check(`answers after ${after} ms: ${says ? 'each wait is said, and its line is gone in the frame that shows the answer' : 'no waiting line at all'}`, both === 0 && lines === (says ? 'Checking your key. Approving.' : ''), `${lines}; ${both} frames with both`)
+      await ctx.close()
+    }
+  }
+  {
+    const { page, ctx } = await openState(browser, ORIGIN, 'long-tenant', PHONE)
+    const bar = await page.evaluate(() => { const n = document.querySelector('.vz-nav'); const t = document.querySelector('[data-testid=tenant]').getBoundingClientRect(); return { scrolls: n.scrollWidth > n.clientWidth, in: t.left >= 0 && t.right <= innerWidth } })
+    check('a tenant of 64 characters is read whole in the bar of a phone, without scrolling sideways', !bar.scrolls && bar.in && (await text(page, 'tenant')).replace(/\s/g, '').length === 64, JSON.stringify(bar))
+    await ctx.close()
+  }
+  {
+    // Numbers in a sentence are quantities: in the face of numbers, on one line with their unit.
+    const loose = []
+    for (const name of ['limit', 'limit-earlier', 'limit-hour', 'earlier', 'earlier-several', 'signed-in', 'lost', 'approved', 'declined-site', 'key-503', 'no-answer', 'too-many']) {
+      const s = name === 'key-503' ? null : STATES[name]
+      const at = s ? await openState(browser, ORIGIN, name, PHONE) : await (async () => {
+        const ctx = await browser.newContext(PHONE)
+        await serveState(ctx, { ...STATES['key-refused'], who: problem(503, 'unavailable', 'x', 'x'), dry: problem(503, 'unavailable', 'x', 'x') })
+        const page = await ctx.newPage()
+        await page.goto(`${ORIGIN}/connect${SEARCH}`)
+        await reach(page, { at: 'sign-in' })
+        return { ctx, page }
+      })()
+      if (!s) check('that viz answered the check of a key with an error is said with its number', /\(HTTP 503\), so the key was not checked/.test(await text(at.page, 'key-error')), await text(at.page, 'key-error'))
+      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty:not(.connect-breaks)')) if (q.getClientRects().length > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
+      await at.ctx.close()
+    }
+    check('every number in a sentence of the page is a quantity, on one line with its unit', loose.length === 0, loose.join(' | '))
   }
 }
 
@@ -442,7 +571,7 @@ async function behaviour(browser) {
     const late = (await text(met.page, 'limit')).replace(/\s+/g, ' ')
     met.state.approve = approve
     check('at a limit nothing can be pressed that would be refused; "Check again" asks anew with the same key, and approves nothing', first === '1 true' && same === '1 true' && free === '0 false' && approvals(asked).length === 0, [first, same, free].join(' / '))
-    check('a limit that is met at the press is said the same way, with the time it lasts', /^Nothing can be approved now: acme-prod approved 20 connections in the last hour, the most it may\. Try again in about 10 min\. Check again$/.test(late) && (await met.page.locator('[data-testid=approve]').isDisabled()), late)
+    check('a limit that is met at the press is said the same way, with the time it lasts', /^Nothing can be approved now: acme-prod approved 20 connections in the last hour, the most it may\. This ends in about 10 min\. Check again$/.test(late) && (await met.page.locator('[data-testid=approve]').isDisabled()), late)
     await met.ctx.close()
     await ctx.close()
   }
@@ -798,6 +927,38 @@ async function guard(browser) {
         await ctx.close()
       }
     }
+    // The scopes too: with the page scrolled to its end, the focus on the title brings them under the finger. In a window this low or a phone this short, the widest one.
+    const boxes = (page) => page.locator('[data-scope]').evaluateAll((all) => all.map((b) => `${b.dataset.scope}=${b.checked}`).join(' '))
+    const moved = []
+    const hit = new Set()
+    let told = 0
+    for (const [width, height] of [[390, 664], [390, 760], [1280, 600]]) {
+      for (const gap of [250, 350, 600]) {
+        const ctx = await browser.newContext(width < 640 ? { ...PHONE, viewport: { width, height } } : { viewport: { width, height } })
+        const late = (a) => ({ ...a, after: 150 })
+        const { asked } = await serveState(ctx, { ...STATES.apply, who: late(STATES.apply.who), dry: late(STATES.apply.dry) })
+        const page = await ctx.newPage()
+        await page.goto(`${ORIGIN}/connect${SEARCH}`)
+        await page.fill('[data-testid=key-field]', KEY)
+        await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+        const before = await boxes(page)
+        const b = await page.locator('[data-testid=sign-in]').boundingBox()
+        const [x, y] = [b.x + b.width / 2, b.y + b.height / 2]
+        const press = () => (width < 640 ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
+        await press()
+        await page.waitForTimeout(gap)
+        const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('label')?.querySelector('[data-scope]')?.dataset.scope ?? '', [x, y])
+        hit.add(under)
+        await press()
+        await page.waitForTimeout(400)
+        const after = await boxes(page)
+        const said = (await page.locator('[data-testid=notice]').count()) ? await text(page, 'notice') : ''
+        if (under !== '' && /did not count/.test(said)) told++
+        if (after !== before || (under !== '' && !/did not count/.test(said)) || approvals(asked).length > 0) moved.push([width, height, gap, under, before, after, said])
+        await ctx.close()
+      }
+    }
+    check('a second press on Sign in that lands on a scope changes no box and says that it did not count, on two phones and in a low window', moved.length === 0 && told >= 3 && hit.has('dashboards:apply'), `under it: ${[...hit].join(', ')}; told ${told}; ${JSON.stringify(moved)}`)
     check('a second press on Sign in changes nothing, at 10 sizes and speeds: the key stays, nothing is ticked, sent or left', bad.length === 0, `under it: ${[...under].join(', ')}; ${JSON.stringify(bad)}`)
   }
   {
@@ -936,6 +1097,7 @@ async function main() {
   const browser = await chromium.launch()
   try {
     if (wants('behaviour')) await behaviour(browser)
+    if (wants('waits')) await waits(browser)
     if (wants('guard')) await guard(browser)
     if (wants('facts')) await facts(browser)
     if (wants('states')) await states(browser)
