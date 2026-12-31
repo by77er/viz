@@ -3,7 +3,10 @@ import published from '../openapi.json'
 import { buildOpenApi } from '../src/openapi'
 import { TARGET_TYPES } from '../src/ops-audit'
 import { PREFIX, ROUTES, SCOPES, parametersOf } from '../src/routes'
-import { get, newTenant } from './helpers'
+import { contractProblems } from '../../e2e/lib/contract.mjs'
+import { dashboardSchema } from '../../dashboard/src/schema.ts'
+import { get, newTenant } from './helpers' // before ops-settings: that one and the tenant object import each other
+import { LIMIT_KEYS } from '../src/ops-settings'
 
 const doc = published as any
 const documented = Object.entries(doc.paths as Record<string, Record<string, any>>).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({ key: `${method.toUpperCase()} ${path}`, path, op })))
@@ -47,6 +50,30 @@ describe('OpenAPI', () => {
     const refs = JSON.stringify(doc).match(/#\/components\/schemas\/[A-Za-z]+/g) ?? []
     for (const ref of refs) expect(doc.components.schemas[ref.split('/').pop()!], ref).toBeDefined()
     for (const f of ['code', 'detail', 'fix']) expect(doc.components.schemas.Problem.required).toContain(f)
+  })
+
+  it('describes a dashboard as the validator reads it, and the value of every section with the fields and ranges the code has', () => {
+    const { schemas } = doc.components
+    expect(Object.keys(schemas.DashboardSpec.properties).sort()).toEqual(Object.keys(dashboardSchema.properties).sort())
+    for (const [name, def] of Object.entries(dashboardSchema.$defs)) expect(JSON.stringify(schemas[`Spec${name}`]).replaceAll('#/components/schemas/Spec', '#/$defs/'), name).toBe(JSON.stringify(def))
+    expect(Object.fromEntries(Object.entries<any>(schemas.LimitSettings.properties).map(([k, v]) => [k, [v.minimum, v.maximum]]))).toEqual(LIMIT_KEYS)
+    const values = ['GeneralSettings', 'RetentionSettings', 'LimitSettings', 'PoolSettings', 'NotificationSettings'].map((n) => ({ $ref: `#/components/schemas/${n}` }))
+    expect(schemas.Setting.properties.value.anyOf).toEqual([...values, { type: 'null' }])
+    for (const v of values) expect(schemas[v.$ref.split('/').pop()!].additionalProperties).toBe(false)
+  })
+
+  it('does not send a reader to a file or a decision of this repository', () => {
+    expect(JSON.stringify(doc).match(/README|DESIGN|\bD\d+\b|contracts\/|\w+\.ts\b/g) ?? []).toEqual([])
+  })
+
+  it('a test that gets an answer the document does not describe fails', () => {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    const said = (json: unknown, status = 200) => contractProblems(doc, 'GET', `${PREFIX}/whoami`, {}, { status, headers, json })
+    const me = { tenant: 't', subject: 'key:k', kind: 'key', name: null, scopes: ['read'], mayApply: false }
+    expect(said(me)).toEqual([])
+    expect(said({ ...me, more: 1 })).toEqual(['200: /more is not described'])
+    expect(said({ ...me, scopes: ['nope'] })[0]).toContain('/scopes/0: not one of')
+    expect(said(me, 418)).toEqual(['418 is not listed'])
   })
 
   it('is served, without a credential, at /api/v1/control/openapi.json', async () => {

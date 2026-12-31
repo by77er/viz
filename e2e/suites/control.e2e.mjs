@@ -1096,23 +1096,6 @@ const tour = () => (toured ??= (async () => {
   await go('POST', `${d}/restore`)
 })())
 
-/** Where the answers and the document are known to differ. Each is a finding, and a `todo` test below or above is for the right behaviour: take the line out with it. */
-const KNOWN = [
-  /^PATCH \/dashboards\/\{dashboard\} 202 is not listed$/, // CTL-92, CTL-F7
-  /^POST \/proposals 200 is not listed$/,
-  /^[A-Z]+ \S+ (413|415) is not listed$/,
-  /^POST \/keys\/\{key\}\/(disable|enable) 422 is not listed$/,
-  /^PUT \/dashboards\/\{dashboard\}\/owner 409 is not listed$/,
-  /^[A-Z]+ \S+ (200|201|202): (\/items\/\[\])?\/(dryRun|usage|deletedBy|current|revertedTo|overlapSeconds|appliedChanges|skippedChanges|proposal) is not described$/, // CTL-93, CTL-F7
-  /^POST \/proposals\/\{proposal\}\/(apply|decline) 409: \/status: not integer$/, // CTL-58, CTL-F6
-  /^PUT \/proposals\/\{proposal\} 409: \/status: not integer$/,
-  /^GET \/(audit|dashboards) query parameter (by|Tag) is not listed$/, // CTL-87, CTL-F12
-  /^POST \/keys the request that was accepted: \/expiresAt: not a date-time$/, // CTL-08, CTL-F13
-  /^[A-Z]+ \S+ the request that was accepted: \/dryRun: not boolean$/, // CTL-18, CTL-F1
-  /^POST \/keys\/\{key\}\/(disable|enable|rotate) query parameter dryRun is not listed$/, // CTL-93, CTL-F7
-  /^POST \/keys query parameter dryRun is not listed$/,
-]
-
 test('CTL-90 every operation of the control plane answers as the OpenAPI document says, when it succeeds and when it refuses', async () => {
   await tour()
   const operations = Object.entries((await openapi()).paths).flatMap(([path, item]) => Object.keys(item).map((m) => `${m.toUpperCase()} ${path.replace(CONTROL, '')}`).filter(() => path.startsWith(CONTROL) && !path.includes('/oauth/')))
@@ -1121,7 +1104,7 @@ test('CTL-90 every operation of the control plane answers as the OpenAPI documen
   assert.deepEqual(operations.filter((o) => !ran(true).has(o)), [], 'never succeeded')
   assert.deepEqual(operations.filter((o) => !ran(false).has(o)), [], 'never refused')
   const differ = new Set(exchanges.flatMap((e) => e.problems.map((p) => `${e.operation} ${p}`)))
-  assert.deepEqual([...differ].filter((d) => !KNOWN.some((k) => k.test(d))), [], `of ${exchanges.length} exchanges`)
+  assert.deepEqual([...differ], [], `of ${exchanges.length} exchanges`)
 })
 
 test('CTL-91 the control plane’s own document has the same operations as its part of /openapi.json', async () => {
@@ -1131,7 +1114,7 @@ test('CTL-91 the control plane’s own document has the same operations as its p
   assert.deepEqual(own.paths, part)
 })
 
-test('CTL-92 the document lists every status an operation answers with', { todo: 'CTL-F7: 202 of PATCH and 200 of POST /proposals are only in prose; 415 is nowhere, 413 on four operations, and the 422 of disable and enable is missing' }, async () => {
+test('CTL-92 the document lists every status an operation answers with', async () => {
   const { paths } = await openapi()
   const statuses = (method, path) => Object.keys(paths[CONTROL + path][method].responses)
   const missing = [
@@ -1141,13 +1124,13 @@ test('CTL-92 the document lists every status an operation answers with', { todo:
   assert.deepEqual(missing, [])
 })
 
-test('CTL-93 the document describes every field of the answers', { todo: 'CTL-F7: dryRun, usage, deletedBy, revertedTo, overlapSeconds, appliedChanges, skippedChanges and proposal are not in it' }, async () => {
+test('CTL-93 the document describes every field of the answers', async () => {
   await tour()
   ok(await control('GET', '/keys'), 200)
   assert.deepEqual([...new Set(exchanges.flatMap((e) => e.problems.filter((p) => p.endsWith('is not described')).map((p) => `${e.operation} ${p}`)))], [])
 })
 
-test('CTL-94 the document describes a dashboard and the value of a setting', { todo: 'CTL-F7: both are `type: object` and nothing more, although docs/dashboards-and-monitors says /openapi.json has every schema' }, async () => {
+test('CTL-94 the document describes a dashboard and the value of a setting', async () => {
   const doc = await openapi()
   const body = (method, path) => deref(doc, doc.paths[CONTROL + path][method].requestBody.content['application/json'].schema)
   const spec = deref(doc, body('post', '/dashboards').properties.spec)

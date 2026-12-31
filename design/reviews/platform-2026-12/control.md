@@ -205,6 +205,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
 - **Also:** public descriptions send the reader to "the README" and name internal decisions (D84, D88, D89).
 - **Fix:** put the schema of `viz.dashboard/v1`, which `get_schema` already serves, and one for each section into
   `control/src/openapi.ts`, and add the statuses and fields. Medium; the test then keeps it true.
+- **Repaired** (D139): the document has the schema of a dashboard and the value of each settings section, every status and every field, and no pointer into the repository. Every answer that a test of `control/` gets is held against it (`control/test/helpers.ts`), as the suites do on a deployment.
 
 ### CTL-F3, minor: a new key can be refused, on and off, for a minute or more
 
@@ -214,6 +215,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   means is in the OpenAPI document only, and not that the key may be refused meanwhile.
 - **Cause**, and a sure way to reproduce it: with the lead.
 - **Fix:** say in the answer that a pending key may be refused for now. Small.
+- **Repaired** (D139): an answer with `"kv": "pending"` has a `note` that says so, and the page says what to expect until then. That a key can be pending at all is how KV works.
 
 ### CTL-F5, minor: no page says how many dashboards, revisions, proposals and keys there may be
 

@@ -46,7 +46,7 @@ The answer holds the key once. `expiresAt` (RFC 3339, at least 5 minutes away) m
 - `POST /api/v1/control/keys/{key}/rotate` gives the key a new id and secret. `overlapSeconds` (60 to 604,800) keeps the old secret working that long, so a sender can switch without a gap.
 - `POST /api/v1/control/keys/{key}/disable` and `/enable` stop and restart a key without losing it.
 - `DELETE /api/v1/control/keys/{key}` needs `confirmName` equal to the key's name, in the body or the query.
-- A change to a key reaches every service within 60 s.
+- A change to a key reaches every service within 60 s. When the answer to it says `"kv": "pending"`, it takes longer: the change is made, and nothing needs to be sent again, but until it has arrived a new key can be accepted by one request and refused with 401 by the next. Its `note` says so too.
 
 A tenant always keeps one enabled admin key with no expiry: the last one cannot be disabled, deleted, or rotated with an overlap under an hour (409 `last-admin-key`).
 

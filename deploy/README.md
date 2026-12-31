@@ -84,8 +84,8 @@ push to main
                                             have gone before it (exit 3)
                                             phase 1: upload every Worker (serves nothing); viz-control's
                                                      OAUTH_CLIENT_KEY put on its upload if missing
-                                            phase 2: promote viz-publisher, viz-ingest, viz-control,
-                                                     viz-query, viz-ruler, viz-mcp, viz-gateway
+                                            phase 2: promote viz-publisher, viz-ingest, viz-query,
+                                                     viz-control, viz-ruler, viz-mcp, viz-gateway
                  smoke.mjs                  /healthz until the new release answers; the web app as
                                             app/serve.json says it is served, every file byte for
                                             byte; Remote Write + query with SMOKE_KEY (both run)
@@ -121,7 +121,8 @@ app although no stage is recorded to have gone before it, "A stage before produc
  RecordedSamples              OAuthIntrospection bindings; TENANT  OAuthIntrospection
  and                          entrypoint;       (control's         entrypoint (no DO binding)
  TenantStreams                STREAMS: ingest's Tenant) by script_name;
- entrypoints                  TenantStreams (D111)
+ entrypoints                  TenantStreams (D111);
+                              QUERY: viz-query (D139)
      │ PUBLISHER (DO, by script_name): nudged by    cron */15
      │ maintenance runs, asked before deletion
  viz-publisher: Publisher DO, one per cell (Iceberg metadata in viz-lake); no route, no cron
@@ -302,7 +303,8 @@ service-bound callees took the same ~720 ms as six-at-a-time from one invocation
 Durable Object leaves had their own budgets (96 reads in 312 ms). The spike measured a Worker
 bound to *itself*; a callee that is a different script was "expected to share the budget too;
 not tested". So viz-ingest, viz-query and viz-control, called through the gateway, share the
-gateway request's six. That is acceptable here because none of them fans out from the
+gateway request's six. (viz-control plans the queries of a dashboard that is written at viz-query,
+three at a time, D139: what is over six waits.) That is acceptable here because none of them fans out from the
 Worker itself: an ingest request makes one `Shard.append` per slot the tenant's rows land on
 (a tenant spreads over `spread` = 2 slots, so 1 to 2 calls), and the query Worker reads R2
 only through `Leaf` Durable Objects (its coordinator "never touches R2"), each of which has

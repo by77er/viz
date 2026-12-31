@@ -83,6 +83,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -155,6 +165,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "source": {
+                          "type": "string"
+                        },
+                        "resolution": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "Where lastUsedAt and samples24h come from."
                     }
                   },
                   "required": [
@@ -187,6 +209,16 @@
           },
           "403": {
             "description": "The credential lacks the scope, or the action is not allowed for this identity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -262,7 +294,7 @@
                   "expiresAt": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "When the key stops working: at least 5 minutes from now, and at most 3650 days (about 10 years) from now and no later than a week before 2038-01-19T03:14:07Z, the last time KV can give a record (a bound measured in local workerd; Cloudflare documents no maximum expiration). Leave it out for a key that does not expire. A later time is refused (422) (D88)."
+                    "description": "When the key stops working: at least 5 minutes from now, and at most 3650 days (about 10 years) from now and no later than a week before 2038-01-19T03:14:07Z, the last time KV can give a record. Leave it out for a key that does not expire. A later time is refused (422)."
                   },
                   "dryRun": {
                     "type": "boolean",
@@ -328,8 +360,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -431,6 +493,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -446,7 +518,7 @@
       "delete": {
         "operationId": "DELETE_keys_key",
         "summary": "Delete a key",
-        "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=. Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour) (D84), as disable is.",
+        "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=. Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour), as disable is.",
         "security": [
           {
             "apiKey": [
@@ -519,6 +591,10 @@
                     "deleted": {
                       "type": "string"
                     },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+                    },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
                     },
@@ -581,8 +657,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -608,7 +714,7 @@
       "post": {
         "operationId": "POST_keys_key_disable",
         "summary": "Disable a key",
-        "description": "Takes effect on this API at once; on the data path within the bound stated in the README (edge cache plus KV propagation). Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour) (D84).",
+        "description": "Takes effect on this API at once; in the services that take data and answer queries within 60 s. Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour).",
         "security": [
           {
             "apiKey": [
@@ -669,6 +775,10 @@
                     "key": {
                       "$ref": "#/components/schemas/Key"
                     },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+                    },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
                     },
@@ -723,6 +833,46 @@
           },
           "409": {
             "description": "Conflict: stale revision or version, needs rebase, closed proposal, or a limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -808,6 +958,10 @@
                     "key": {
                       "$ref": "#/components/schemas/Key"
                     },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+                    },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
                     },
@@ -860,6 +1014,46 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -877,7 +1071,7 @@
       "post": {
         "operationId": "POST_keys_key_rotate",
         "summary": "Rotate a key's secret",
-        "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now). Refused (409 key-expired) for an expired key. For the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour) (D84), the overlap must be at least 3600 (409 last-admin-key, with field overlapSeconds). A rotation keeps the key's expiry.",
+        "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now). Refused (409 key-expired) for an expired key. For the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour), the overlap must be at least 3600 (409 last-admin-key, with field overlapSeconds). A rotation keeps the key's expiry.",
         "security": [
           {
             "apiKey": [
@@ -920,7 +1114,7 @@
                 "properties": {
                   "overlapSeconds": {
                     "type": "integer",
-                    "description": "0, or 60 to 604800; at least 3600 for the key the last-admin rule protects (D84)."
+                    "description": "0, or 60 to 604800; at least 3600 for the key the last-admin rule protects."
                   },
                   "dryRun": {
                     "type": "boolean",
@@ -992,8 +1186,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1162,6 +1386,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -1215,8 +1449,7 @@
                 "type": "object",
                 "properties": {
                   "spec": {
-                    "type": "object",
-                    "description": "viz.dashboard/v1"
+                    "$ref": "#/components/schemas/DashboardSpec"
                   },
                   "owner": {
                     "type": "string"
@@ -1288,7 +1521,17 @@
             }
           },
           "413": {
-            "description": "Too large",
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1298,7 +1541,17 @@
             }
           },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1404,16 +1657,25 @@
                       "type": "boolean"
                     },
                     "view": {
-                      "type": "string"
+                      "enum": [
+                        "spec",
+                        "outline",
+                        "resolved"
+                      ]
                     },
                     "spec": {
-                      "type": "object"
+                      "$ref": "#/components/schemas/DashboardSpec",
+                      "description": "With view=spec."
                     },
                     "outline": {
-                      "type": "object"
+                      "type": "object",
+                      "additionalProperties": true,
+                      "description": "With view=outline: title, intent, variables, and the panels in short."
                     },
                     "resolved": {
-                      "type": "object"
+                      "type": "object",
+                      "additionalProperties": true,
+                      "description": "With view=resolved: fragments expanded and variables filled in, as the app draws it."
                     }
                   }
                 }
@@ -1452,6 +1714,16 @@
           },
           "404": {
             "description": "No such resource in the caller's tenant",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1558,18 +1830,21 @@
         },
         "responses": {
           "200": {
-            "description": "Applied (or unchanged). 202 with a ProposalResult when it became a proposal.",
+            "description": "Applied, or unchanged",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/WriteResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ProposalResult"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "It became a proposal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResult"
                 }
               }
             }
@@ -1625,7 +1900,17 @@
             }
           },
           "413": {
-            "description": "Too large",
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1635,7 +1920,7 @@
             }
           },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1646,6 +1931,16 @@
           },
           "428": {
             "description": "baseRevision or If-Match is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1746,6 +2041,10 @@
                     "restorableUntil": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
                     }
                   }
                 }
@@ -1794,6 +2093,46 @@
           },
           "409": {
             "description": "Conflict: stale revision or version, needs rebase, closed proposal, or a limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1880,6 +2219,10 @@
                   "properties": {
                     "dashboard": {
                       "$ref": "#/components/schemas/Dashboard"
+                    },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
                     }
                   }
                 }
@@ -1928,6 +2271,46 @@
           },
           "409": {
             "description": "Conflict: stale revision or version, needs rebase, closed proposal, or a limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2019,17 +2402,24 @@
         },
         "responses": {
           "200": {
-            "description": "Set",
+            "description": "Set (or unchanged)",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "outcome": {
-                      "type": "string"
+                      "enum": [
+                        "applied",
+                        "unchanged"
+                      ]
                     },
                     "dashboard": {
                       "$ref": "#/components/schemas/Dashboard"
+                    },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
                     }
                   }
                 }
@@ -2076,8 +2466,48 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict: stale revision or version, needs rebase, closed proposal, or a limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2224,6 +2654,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -2318,6 +2758,16 @@
           },
           "404": {
             "description": "No such resource in the caller's tenant",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2479,8 +2929,28 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2491,6 +2961,16 @@
           },
           "428": {
             "description": "baseRevision or If-Match is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2665,7 +3145,17 @@
             }
           },
           "413": {
-            "description": "Too large",
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2675,7 +3165,7 @@
             }
           },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2686,6 +3176,16 @@
           },
           "428": {
             "description": "baseRevision or If-Match is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2836,6 +3336,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -2889,8 +3399,7 @@
                 "type": "object",
                 "properties": {
                   "spec": {
-                    "type": "object",
-                    "description": "viz.dashboard/v1"
+                    "$ref": "#/components/schemas/DashboardSpec"
                   },
                   "message": {
                     "type": "string",
@@ -2910,8 +3419,18 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Unchanged: this caller has the same proposal open already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResult"
+                }
+              }
+            }
+          },
           "202": {
-            "description": "Stored. 200 with outcome \"unchanged\" when this caller already has the same proposal open.",
+            "description": "Stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -2961,7 +3480,17 @@
             }
           },
           "413": {
-            "description": "Too large",
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2971,7 +3500,17 @@
             }
           },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3097,6 +3636,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -3176,7 +3725,7 @@
                     "type": "string"
                   },
                   "spec": {
-                    "type": "object",
+                    "$ref": "#/components/schemas/DashboardSpec",
                     "description": "Kind create only: the whole new spec."
                   },
                   "dryRun": {
@@ -3249,8 +3798,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3411,8 +3990,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3507,10 +4116,16 @@
                   "type": "object",
                   "properties": {
                     "outcome": {
-                      "type": "string"
+                      "enum": [
+                        "declined"
+                      ]
                     },
                     "proposal": {
                       "$ref": "#/components/schemas/Proposal"
+                    },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
                     }
                   }
                 }
@@ -3567,8 +4182,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3645,6 +4290,16 @@
           },
           "403": {
             "description": "The credential lacks the scope, or the action is not allowed for this identity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3741,6 +4396,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -3756,7 +4421,7 @@
       "put": {
         "operationId": "PUT_settings_section",
         "summary": "Replace a settings section",
-        "description": "Read the section, change \"value\", send it back: the value alone, or the whole document as it was read. general: {agentsMayApply, proposalTtlDays}. The value replaces the stored one, and a field left out returns to its default. retention: {metric_samples_days, log_days, trace_days}, each 30 days unless it is set; any change that shortens what is kept needs confirmShorter, including a field left out whose default is shorter. metric_5m_days and metric_1h_days are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and dropped when it is left out. limits: {active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes}; samples_per_second and the five that start with query_ are stored, and nothing applies them yet (notApplied names them, effective leaves them out); the two ingest rates (bytes a second of span or log batches, at least 1024, refused with 429 past them) are not limited when left out, unless the deployment has a ceiling for them, which then applies (edge caps every tenant at it where it reads the rate, and it is stored); the four trace and log query limits only lower the deployment limits. pool: {pool, slots, spread}; the pool is the dedicated pool of the tenant, tenant/<id> with _ written -, or the shared pool, and must be one the data path accepts (no _, at most 120 characters, not ending in /traces or /logs); only a first map or a larger spread is accepted, and the epoch goes up with it (it may be sent as it was read, no other). notifications: {email, webhookUrl, webhookFormat (alertmanager|json), sendResolved, webhookSecret (write-only: never returned; null removes it; left out it is kept while webhookUrl is unchanged)}; the response shows webhookSecretSetAt instead of the secret (viz sets it; another value than the current one is not used, which the answer says under \"ignored\"). The ruler notifier sends to webhookUrl as its receiver viz:default (contracts/control.ts); email is stored, not acted on.",
+        "description": "Read the section, change \"value\", send it back: the value alone, or the whole document as it was read. general: {agentsMayApply, proposalTtlDays}. The value replaces the stored one, and a field left out returns to its default. retention: {metric_samples_days, log_days, trace_days}, each 30 days unless it is set; any change that shortens what is kept needs confirmShorter, including a field left out whose default is shorter. metric_5m_days and metric_1h_days are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and dropped when it is left out. limits: {active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes}; samples_per_second and the five that start with query_ are stored, and nothing applies them yet (notApplied names them, effective leaves them out); the two ingest rates (bytes a second of span or log batches, at least 1024, refused with 429 past them) are not limited when left out, unless the deployment has a ceiling for them, which then applies (edge caps every tenant at it where it reads the rate, and it is stored); the four trace and log query limits only lower the deployment limits. pool: {pool, slots, spread}; the pool is the dedicated pool of the tenant, tenant/<id> with _ written -, or the shared pool, and must be one the data path accepts (no _, at most 120 characters, not ending in /traces or /logs); only a first map or a larger spread is accepted, and the epoch goes up with it (it may be sent as it was read, no other). notifications: {email, webhookUrl, webhookFormat (alertmanager|json), sendResolved, webhookSecret (write-only: never returned; null removes it; left out it is kept while webhookUrl is unchanged)}; the response shows webhookSecretSetAt instead of the secret (viz sets it; another value than the current one is not used, which the answer says under \"ignored\"). The ruler notifier sends to webhookUrl as its receiver viz:default ; email is stored, not acted on.",
         "security": [
           {
             "apiKey": [
@@ -3800,13 +4465,25 @@
                   "value": {
                     "anyOf": [
                       {
-                        "type": "object"
+                        "$ref": "#/components/schemas/GeneralSettings"
+                      },
+                      {
+                        "$ref": "#/components/schemas/RetentionSettings"
+                      },
+                      {
+                        "$ref": "#/components/schemas/LimitSettings"
+                      },
+                      {
+                        "$ref": "#/components/schemas/PoolSettings"
+                      },
+                      {
+                        "$ref": "#/components/schemas/NotificationSettings"
                       },
                       {
                         "type": "null"
                       }
                     ],
-                    "description": "What to store. Null is taken only where nothing was ever set, which is how such a section reads."
+                    "description": "What to store, in the form of the section. Null is taken only where nothing was ever set, which is how such a section reads."
                   },
                   "version": {
                     "type": "integer",
@@ -3863,6 +4540,10 @@
                       "properties": {
                         "outcome": {
                           "type": "string"
+                        },
+                        "dryRun": {
+                          "type": "boolean",
+                          "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
                         },
                         "kv": {
                           "$ref": "#/components/schemas/KvState"
@@ -3947,8 +4628,38 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3974,7 +4685,7 @@
       "get": {
         "operationId": "GET_audit",
         "summary": "Query the audit log",
-        "description": "Every mutation, once: who, when, what, before and after. Also each KV write set aside because it breaks a KV limit (action kv.refused, by system, target outbox <seq>, with the limit; D88). Append-only; there is no route that changes it.",
+        "description": "Every mutation, once: who, when, what, before and after. Also each KV write set aside because it breaks a KV limit (action kv.refused, by system, target outbox <seq>, with the limit). Append-only; there is no route that changes it.",
         "security": [
           {
             "apiKey": [
@@ -4148,6 +4859,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -4228,6 +4949,16 @@
           },
           "404": {
             "description": "No such resource in the caller's tenant",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4386,6 +5117,10 @@
                     "shownOnce": {
                       "type": "boolean"
                     },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+                    },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
                     },
@@ -4447,8 +5182,28 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Not valid: the body, the dashboard or the setting",
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4459,6 +5214,16 @@
           },
           "429": {
             "description": "Too many approvals in the last hour; retry after Retry-After seconds",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4592,6 +5357,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -4688,6 +5463,16 @@
               }
             }
           },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -4769,6 +5554,10 @@
                     "grant": {
                       "$ref": "#/components/schemas/OAuthGrant"
                     },
+                    "dryRun": {
+                      "type": "boolean",
+                      "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+                    },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
                     },
@@ -4825,6 +5614,46 @@
               }
             }
           },
+          "413": {
+            "description": "Too large: the request body (1 MiB), a dashboard or a proposal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid: the body, the dashboard, the setting, or the way a dry run is asked for",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in viz (code internal), or the deployment is misconfigured. Nothing was changed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The tenant is held by a newer release during a deployment or rollback (code schema-too-new); nothing was changed. Retry after Retry-After seconds",
             "content": {
@@ -4848,6 +5677,1310 @@
       }
     },
     "schemas": {
+      "DashboardSpec": {
+        "title": "viz.dashboard/v1",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "apiVersion",
+          "metadata",
+          "panels",
+          "layout"
+        ],
+        "properties": {
+          "apiVersion": {
+            "const": "viz.dashboard/v1"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/SpecMetadata"
+          },
+          "time": {
+            "$ref": "#/components/schemas/SpecTimeRange"
+          },
+          "variables": {
+            "type": "object",
+            "description": "Dashboard variables, referenced in query expressions as $name or ${name}.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpecVariable"
+            },
+            "maxProperties": 32
+          },
+          "queries": {
+            "type": "object",
+            "description": "Named queries. Panels reference them by id.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpecQuery"
+            },
+            "maxProperties": 200
+          },
+          "panels": {
+            "type": "object",
+            "description": "Panels keyed by stable id. Position lives in `layout`, not here.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpecPanel"
+            },
+            "maxProperties": 100
+          },
+          "layout": {
+            "$ref": "#/components/schemas/SpecLayout"
+          },
+          "fragments": {
+            "type": "object",
+            "description": "Reusable groups of queries + panels + layout with parameters.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpecFragment"
+            },
+            "maxProperties": 32
+          }
+        }
+      },
+      "SpecId": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,47}$",
+        "description": "Lowercase letter, then lowercase letters, digits or _. Max 48 chars."
+      },
+      "SpecUnit": {
+        "enum": [
+          "none",
+          "count",
+          "percent",
+          "ratio",
+          "s",
+          "ms",
+          "us",
+          "ns",
+          "bytes",
+          "bits",
+          "bytes/s",
+          "bits/s",
+          "req/s",
+          "ops/s",
+          "events/s",
+          "rows/s",
+          "errors/s",
+          "cores",
+          "celsius",
+          "usd"
+        ]
+      },
+      "SpecDuration": {
+        "type": "string",
+        "pattern": "^([0-9]+(ms|s|m|h|d|w|y))+$",
+        "description": "Prometheus duration, e.g. 30s, 5m, 1h30m."
+      },
+      "SpecMetadata": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "intent"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SpecId"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "intent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What question this dashboard answers, and for whom."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_.:-]{0,39}$"
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          }
+        }
+      },
+      "SpecTimeRange": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^(now(-([0-9]+(ms|s|m|h|d|w|y))+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2}))$",
+            "description": "now, now-6h, or an RFC 3339 timestamp."
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^(now(-([0-9]+(ms|s|m|h|d|w|y))+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2}))$"
+          },
+          "refresh": {
+            "$ref": "#/components/schemas/SpecDuration"
+          }
+        }
+      },
+      "SpecVariable": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SpecEnumVariable"
+          },
+          {
+            "$ref": "#/components/schemas/SpecQueryVariable"
+          },
+          {
+            "$ref": "#/components/schemas/SpecTextVariable"
+          },
+          {
+            "$ref": "#/components/schemas/SpecIntervalVariable"
+          }
+        ]
+      },
+      "SpecEnumVariable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "values"
+        ],
+        "properties": {
+          "kind": {
+            "const": "enum"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true
+          },
+          "multi": {
+            "type": "boolean",
+            "description": "Several values may be selected; use with =~ matchers only."
+          },
+          "includeAll": {
+            "type": "boolean",
+            "description": "Offer \"*\" (all), which resolves to the regex .*"
+          },
+          "default": {
+            "$ref": "#/components/schemas/SpecVariableDefault"
+          }
+        }
+      },
+      "SpecQueryVariable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "query"
+        ],
+        "properties": {
+          "kind": {
+            "const": "query"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "query": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "lang",
+              "expr"
+            ],
+            "properties": {
+              "lang": {
+                "enum": [
+                  "promql",
+                  "traceql",
+                  "logql"
+                ]
+              },
+              "expr": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          },
+          "multi": {
+            "type": "boolean"
+          },
+          "includeAll": {
+            "type": "boolean"
+          },
+          "default": {
+            "$ref": "#/components/schemas/SpecVariableDefault"
+          }
+        }
+      },
+      "SpecTextVariable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "const": "text"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "default": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 200
+          }
+        }
+      },
+      "SpecIntervalVariable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "values"
+        ],
+        "properties": {
+          "kind": {
+            "const": "interval"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpecDuration"
+            },
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "default": {
+            "$ref": "#/components/schemas/SpecDuration"
+          }
+        }
+      },
+      "SpecVariableDefault": {
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 200
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true
+          }
+        ]
+      },
+      "SpecQuery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lang",
+          "expr"
+        ],
+        "properties": {
+          "lang": {
+            "enum": [
+              "promql",
+              "traceql",
+              "logql"
+            ]
+          },
+          "expr": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "Query text. Variables: $name or ${name}; built-ins $__rate, $__interval, $__range."
+          },
+          "legend": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Series name template, e.g. {{route}}."
+          },
+          "instant": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SpecThreshold": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SpecThresholdAbove"
+          },
+          {
+            "$ref": "#/components/schemas/SpecThresholdBelow"
+          }
+        ]
+      },
+      "SpecThresholdAbove": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "above",
+          "level"
+        ],
+        "properties": {
+          "above": {
+            "type": "number"
+          },
+          "level": {
+            "enum": [
+              "info",
+              "warn",
+              "crit"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          }
+        }
+      },
+      "SpecThresholdBelow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "below",
+          "level"
+        ],
+        "properties": {
+          "below": {
+            "type": "number"
+          },
+          "level": {
+            "enum": [
+              "info",
+              "warn",
+              "crit"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          }
+        }
+      },
+      "SpecPanel": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SpecTimeseriesPanel"
+          },
+          {
+            "$ref": "#/components/schemas/SpecStatPanel"
+          },
+          {
+            "$ref": "#/components/schemas/SpecTablePanel"
+          },
+          {
+            "$ref": "#/components/schemas/SpecHeatmapPanel"
+          },
+          {
+            "$ref": "#/components/schemas/SpecTextPanel"
+          }
+        ]
+      },
+      "SpecTimeseriesPanel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "title",
+          "description",
+          "unit",
+          "queries"
+        ],
+        "properties": {
+          "kind": {
+            "const": "timeseries"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Short human title. Not the query text."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What the panel shows, how to read it, and what bad looks like."
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SpecUnit"
+          },
+          "queries": {
+            "type": "array",
+            "description": "Ids of named queries (keys of `queries`).",
+            "items": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "style": {
+                "enum": [
+                  "line",
+                  "area",
+                  "bars"
+                ]
+              },
+              "stack": {
+                "type": "boolean"
+              },
+              "yScale": {
+                "enum": [
+                  "linear",
+                  "log"
+                ]
+              },
+              "yMin": {
+                "type": "number"
+              },
+              "yMax": {
+                "type": "number"
+              },
+              "maxSeries": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500
+              },
+              "legend": {
+                "enum": [
+                  "list",
+                  "table",
+                  "hidden"
+                ]
+              }
+            }
+          },
+          "thresholds": {
+            "type": "array",
+            "description": "Value thresholds. The worst breached level is the panel state.",
+            "items": {
+              "$ref": "#/components/schemas/SpecThreshold"
+            },
+            "maxItems": 8
+          }
+        }
+      },
+      "SpecStatPanel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "title",
+          "description",
+          "unit",
+          "queries"
+        ],
+        "properties": {
+          "kind": {
+            "const": "stat"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Short human title. Not the query text."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What the panel shows, how to read it, and what bad looks like."
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SpecUnit"
+          },
+          "queries": {
+            "type": "array",
+            "description": "Ids of named queries (keys of `queries`).",
+            "items": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "reduce": {
+                "enum": [
+                  "last",
+                  "mean",
+                  "min",
+                  "max",
+                  "sum"
+                ]
+              },
+              "sparkline": {
+                "type": "boolean"
+              },
+              "decimals": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 6
+              }
+            }
+          },
+          "thresholds": {
+            "type": "array",
+            "description": "Value thresholds. The worst breached level is the panel state.",
+            "items": {
+              "$ref": "#/components/schemas/SpecThreshold"
+            },
+            "maxItems": 8
+          }
+        }
+      },
+      "SpecTablePanel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "title",
+          "description",
+          "queries"
+        ],
+        "properties": {
+          "kind": {
+            "const": "table"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Short human title. Not the query text."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What the panel shows, how to read it, and what bad looks like."
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SpecUnit"
+          },
+          "queries": {
+            "type": "array",
+            "description": "Ids of named queries (keys of `queries`).",
+            "items": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "minItems": 1,
+            "maxItems": 12,
+            "uniqueItems": true
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "reduce": {
+                "enum": [
+                  "last",
+                  "mean",
+                  "min",
+                  "max",
+                  "sum"
+                ]
+              },
+              "columns": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "query"
+                  ],
+                  "properties": {
+                    "query": {
+                      "$ref": "#/components/schemas/SpecId"
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60
+                    },
+                    "unit": {
+                      "$ref": "#/components/schemas/SpecUnit"
+                    }
+                  }
+                }
+              },
+              "sortBy": {
+                "$ref": "#/components/schemas/SpecId"
+              },
+              "sortDir": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              }
+            }
+          },
+          "thresholds": {
+            "type": "array",
+            "description": "Value thresholds. The worst breached level is the panel state.",
+            "items": {
+              "$ref": "#/components/schemas/SpecThreshold"
+            },
+            "maxItems": 8
+          }
+        }
+      },
+      "SpecHeatmapPanel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "title",
+          "description",
+          "unit",
+          "queries"
+        ],
+        "properties": {
+          "kind": {
+            "const": "heatmap"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Short human title. Not the query text."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What the panel shows, how to read it, and what bad looks like."
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SpecUnit"
+          },
+          "queries": {
+            "type": "array",
+            "description": "Ids of named queries (keys of `queries`).",
+            "items": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "minItems": 1,
+            "maxItems": 1,
+            "uniqueItems": true
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "yScale": {
+                "enum": [
+                  "linear",
+                  "log"
+                ]
+              },
+              "colorScale": {
+                "enum": [
+                  "linear",
+                  "sqrt",
+                  "log"
+                ]
+              },
+              "exemplars": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "SpecTextPanel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "title",
+          "content"
+        ],
+        "properties": {
+          "kind": {
+            "const": "text"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Short human title. Not the query text."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What the panel shows, how to read it, and what bad looks like."
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000,
+            "description": "Markdown."
+          }
+        }
+      },
+      "SpecLayout": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SpecRowsLayout"
+          },
+          {
+            "$ref": "#/components/schemas/SpecGridLayout"
+          }
+        ]
+      },
+      "SpecRowsLayout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "rows"
+        ],
+        "properties": {
+          "kind": {
+            "const": "rows"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpecRow"
+            },
+            "maxItems": 50
+          }
+        }
+      },
+      "SpecRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 40,
+            "maximum": 2000
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpecRowItem"
+            },
+            "minItems": 1,
+            "maxItems": 24
+          }
+        }
+      },
+      "SpecRowItem": {
+        "description": "A panel id, a panel with a span, a fragment instance, or a nested layout.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SpecId"
+          },
+          {
+            "$ref": "#/components/schemas/SpecPanelItem"
+          },
+          {
+            "$ref": "#/components/schemas/SpecFragmentUse"
+          },
+          {
+            "$ref": "#/components/schemas/SpecRowsLayout"
+          },
+          {
+            "$ref": "#/components/schemas/SpecGridLayout"
+          }
+        ]
+      },
+      "SpecPanelItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "panel"
+        ],
+        "properties": {
+          "panel": {
+            "$ref": "#/components/schemas/SpecId"
+          },
+          "span": {
+            "$ref": "#/components/schemas/SpecSpan"
+          }
+        }
+      },
+      "SpecSpan": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 12,
+        "description": "Width in twelfths of the row. Default: equal split."
+      },
+      "SpecFragmentUse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fragment",
+          "as"
+        ],
+        "properties": {
+          "fragment": {
+            "$ref": "#/components/schemas/SpecId"
+          },
+          "as": {
+            "$ref": "#/components/schemas/SpecId"
+          },
+          "with": {
+            "type": "object",
+            "description": "Arguments by parameter name: a literal string, or exactly one variable reference ($env).",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 200
+            },
+            "maxProperties": 16
+          },
+          "span": {
+            "$ref": "#/components/schemas/SpecSpan"
+          }
+        }
+      },
+      "SpecGridLayout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "items"
+        ],
+        "properties": {
+          "kind": {
+            "const": "grid"
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 48,
+            "description": "Default 24."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpecGridItem"
+            },
+            "maxItems": 100
+          }
+        }
+      },
+      "SpecGridItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "panel",
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "properties": {
+          "panel": {
+            "$ref": "#/components/schemas/SpecId"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 47
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "w": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 48
+          },
+          "h": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "SpecFragment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "description",
+          "panels",
+          "layout"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "What the fragment is for and when to reuse it."
+          },
+          "params": {
+            "type": "object",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "maxProperties": 16,
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "default": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "queries": {
+            "type": "object",
+            "description": "Queries local to the fragment. They may use only the fragment parameters and built-ins.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpecQuery"
+            },
+            "maxProperties": 50
+          },
+          "panels": {
+            "type": "object",
+            "description": "Panels local to the fragment; they reference the fragment queries.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/SpecId"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpecPanel"
+            },
+            "maxProperties": 50
+          },
+          "layout": {
+            "$ref": "#/components/schemas/SpecLayout"
+          }
+        }
+      },
+      "GeneralSettings": {
+        "type": "object",
+        "properties": {
+          "agentsMayApply": {
+            "type": "boolean",
+            "description": "Whether an agent may apply changes to dashboards; false when it is left out."
+          },
+          "proposalTtlDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90,
+            "description": "Days a proposal stays open; 30 when it is left out."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The value of the section general."
+      },
+      "RetentionSettings": {
+        "type": "object",
+        "properties": {
+          "metric_samples_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Days metrics are kept; 30 when it is left out."
+          },
+          "log_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Days logs are kept; 30 when it is left out."
+          },
+          "trace_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Days traces are kept; 30 when it is left out."
+          },
+          "metric_5m_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "deprecated": true,
+            "description": "Refused, since viz makes no rollups, unless it is what an older release stored."
+          },
+          "metric_1h_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "deprecated": true,
+            "description": "As metric_5m_days."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The value of the section retention."
+      },
+      "LimitSettings": {
+        "type": "object",
+        "properties": {
+          "active_series": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000,
+            "description": "Series that may be written to at a time; 1,000,000 when it is left out."
+          },
+          "samples_per_second": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000,
+            "description": "Stored, and applied by nothing yet."
+          },
+          "query_max_series": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000,
+            "description": "Stored, and applied by nothing yet."
+          },
+          "query_max_samples": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000000,
+            "description": "Stored, and applied by nothing yet."
+          },
+          "query_timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600,
+            "description": "Stored, and applied by nothing yet."
+          },
+          "query_max_range_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Stored, and applied by nothing yet."
+          },
+          "query_concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Stored, and applied by nothing yet."
+          },
+          "trace_ingest_bytes_per_second": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 10000000000,
+            "description": "Bytes of spans a second; more is refused with 429. Not limited when it is left out, unless the deployment has a ceiling."
+          },
+          "log_ingest_bytes_per_second": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 10000000000,
+            "description": "Bytes of logs a second; as for spans."
+          },
+          "trace_query_max_spans": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000,
+            "description": "Spans one trace query may read. Only lowers the limit of the deployment."
+          },
+          "trace_query_max_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1099511627776,
+            "description": "Bytes one trace query may read. Only lowers the limit of the deployment."
+          },
+          "log_query_max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000,
+            "description": "Rows one log query may read. Only lowers the limit of the deployment."
+          },
+          "log_query_max_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1099511627776,
+            "description": "Bytes one log query may read. Only lowers the limit of the deployment."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The value of the section limits."
+      },
+      "PoolSettings": {
+        "type": "object",
+        "properties": {
+          "pool": {
+            "type": "string",
+            "description": "The pool of the tenant alone, tenant/<id> with _ written -, or the shared pool."
+          },
+          "slots": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "spread": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "epoch": {
+            "type": "integer",
+            "description": "Set by viz. It may be sent as it was read."
+          }
+        },
+        "required": [
+          "pool",
+          "slots",
+          "spread"
+        ],
+        "additionalProperties": false,
+        "description": "The value of the section pool."
+      },
+      "NotificationSettings": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "description": "Stored, and sent nothing yet."
+          },
+          "webhookUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "https, and a public host."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "webhookFormat": {
+            "enum": [
+              "alertmanager",
+              "json"
+            ]
+          },
+          "sendResolved": {
+            "type": "boolean",
+            "description": "True when it is left out."
+          },
+          "webhookSecret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "writeOnly": true,
+            "description": "16 to 512 characters. Never returned. Null or an empty string removes it; left out, it is kept while webhookUrl stays the same."
+          },
+          "webhookSecretSetAt": {
+            "description": "Set by viz: when the secret was set, a number of Unix milliseconds; null when there is none. Whatever is sent here is not used."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The value of the section notifications."
+      },
       "Problem": {
         "type": "object",
         "properties": {
@@ -5121,6 +7254,14 @@
             "type": "boolean",
             "description": "True with a secret, which is never shown again; false in a dry run."
           },
+          "overlapSeconds": {
+            "type": "integer",
+            "description": "Of a rotation: for how long the old secret still works."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+          },
           "kv": {
             "$ref": "#/components/schemas/KvState"
           },
@@ -5210,7 +7351,11 @@
           },
           "deletedAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "Of a deleted one only."
+          },
+          "deletedBy": {
+            "$ref": "#/components/schemas/Actor"
           },
           "restorableUntil": {
             "type": "string",
@@ -5311,9 +7456,9 @@
           "outcome": {
             "enum": [
               "applied",
-              "unchanged",
-              "proposed"
-            ]
+              "unchanged"
+            ],
+            "description": "Not in the answer to POST /dashboards, which always creates."
           },
           "dashboard": {
             "$ref": "#/components/schemas/Dashboard"
@@ -5345,7 +7490,34 @@
             "description": "Queries of the change that nobody checked: there were more than 30, the query service was not reached, or the key may not read. Left out when there are none. A query that cannot be read is a warning in lint (query-invalid, query-unsupported) and refuses nothing."
           },
           "dryRun": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
+          },
+          "permitted": {
+            "type": "boolean",
+            "description": "False in a dry run of a creation that this caller may not make. Left out otherwise."
+          },
+          "revertedTo": {
+            "type": "integer",
+            "description": "Of a revert: the number of the revision whose content is current again."
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/Proposal",
+            "description": "Of an application: the proposal, now closed."
+          },
+          "appliedChanges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Of an application: the names of the changes that were applied. Empty for a proposal of kind create."
+          },
+          "skippedChanges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Of an application: the names of the changes that were left out."
           }
         },
         "required": [
@@ -5418,9 +7590,13 @@
           "bytes": {
             "type": "integer"
           },
+          "current": {
+            "type": "boolean",
+            "description": "Only on GET of one revision: whether it is the current one."
+          },
           "spec": {
-            "type": "object",
-            "description": "viz.dashboard/v1 (only on GET of one revision)."
+            "$ref": "#/components/schemas/DashboardSpec",
+            "description": "Only on GET of one revision."
           }
         },
         "required": [
@@ -5496,7 +7672,33 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "A Change; in lists, \"ops\" is the number of operations."
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "ops": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PatchOp"
+                      }
+                    },
+                    {
+                      "type": "integer",
+                      "description": "In a list, and once the proposal is closed or applied: how many there are."
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "reason",
+                "ops"
+              ]
             }
           },
           "resolvedAt": {
@@ -5554,8 +7756,8 @@
             ]
           },
           "spec": {
-            "type": "object",
-            "description": "Kind create, when one proposal is shown: the proposed viz.dashboard/v1 spec."
+            "$ref": "#/components/schemas/DashboardSpec",
+            "description": "Kind create, when one proposal is shown: the proposed dashboard."
           }
         },
         "required": [
@@ -5712,7 +7914,8 @@
             "$ref": "#/components/schemas/Review"
           },
           "dryRun": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True, and then the first field, in the answer to a dry run: nothing was changed. False or left out otherwise."
           }
         },
         "required": [
@@ -5740,23 +7943,48 @@
           "value": {
             "anyOf": [
               {
-                "type": "object"
+                "$ref": "#/components/schemas/GeneralSettings"
+              },
+              {
+                "$ref": "#/components/schemas/RetentionSettings"
+              },
+              {
+                "$ref": "#/components/schemas/LimitSettings"
+              },
+              {
+                "$ref": "#/components/schemas/PoolSettings"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationSettings"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "What was set, in the form of its section. Null when nothing was."
           },
           "effective": {
             "anyOf": [
               {
-                "type": "object",
-                "description": "What applies: the value, with the default of each field it leaves out, and without the fields named in notApplied."
+                "$ref": "#/components/schemas/GeneralSettings"
+              },
+              {
+                "$ref": "#/components/schemas/RetentionSettings"
+              },
+              {
+                "$ref": "#/components/schemas/LimitSettings"
+              },
+              {
+                "$ref": "#/components/schemas/PoolSettings"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationSettings"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "What applies: the value, with the default of each field it leaves out, and without the fields named in notApplied. Null for a pool that was not set: the shared one applies."
           },
           "notApplied": {
             "type": "array",
@@ -5764,6 +7992,10 @@
               "type": "string"
             },
             "description": "Fields of the value that are stored and that nothing applies yet. Left out when there are none."
+          },
+          "limitCeilingsError": {
+            "type": "string",
+            "description": "Section limits: the ceilings of the deployment cannot be read, for this reason, so effective does not have them."
           },
           "updatedAt": {
             "anyOf": [
@@ -5813,7 +8045,7 @@
           "dashboards:apply",
           "monitors:read"
         ],
-        "description": "The scopes an OAuth grant may hold (contracts/oauth.ts OAUTH_SCOPES): those the agent surface checks. Never admin, write, monitors:write or monitors:ack."
+        "description": "The scopes an OAuth grant may hold: those the agent surface checks. Never admin, write, monitors:write or monitors:ack."
       },
       "OAuthGrant": {
         "type": "object",
@@ -5846,6 +8078,17 @@
               "registeredAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "documentUrl": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "description": "Where the application publishes its description, for one that is known by a URL."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [

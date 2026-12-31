@@ -224,7 +224,7 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
 // At 1 KiB/s a tenant on one slot may burst 10 KiB, about one small export. Edge enforces whatever
 // the record holds: the floor is a check on what control writes.
 
-const LIMIT_KEYS: Record<string, [number, number]> = {
+export const LIMIT_KEYS: Record<string, [number, number]> = {
   active_series: [1, 1_000_000_000],
   samples_per_second: [1, 100_000_000],
   query_max_series: [1, 100_000_000],

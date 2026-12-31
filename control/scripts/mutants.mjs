@@ -448,6 +448,8 @@ const mutants = [
   ["D139 settings: a limit above the ceiling is taken from whoever has another one stored", [["src/ops-settings.ts", " && out[k] !== before[k]) {", " && before[k] === undefined) {"]]],
   ["D139 settings: the janitor's record has no days for metrics when they are left out", [["src/ops-settings.ts", "{ metric_samples_days, ...(value as Record<string, number>), revision", "{ ...(value as Record<string, number>), revision"]]],
   // ---- D139: what an answer says ----
+  ["D139 openapi: a write answers a field that the document does not have", [["src/ops-keys.ts", "return { status: 200, body: { deleted: row.id } }", "return { status: 200, body: { deleted: row.id, gone: true } }"]]],
+  ["D139 openapi: a limit has another range than the document says", [["src/ops-settings.ts", "query_concurrency: [1, 1000]", "query_concurrency: [1, 2000]"]]],
   ["D139 kept: one change takes away as many revisions as are too many", [["src/kept.ts", "gone.numbers.length >= most || (", "("]]],
   ["D139 outbox: a transaction that is rolled back forgets what others queued", [["src/tenant.ts", "this.outbox.backTo(before)", "this.outbox.backTo([])"]]],
   ["D139 queries: a query that cannot be read is not said", [["src/querycheck.ts", "if (said.errorType !== 'bad_data' && said.errorType !== 'unsupported') return 'not checked'", "return 'not checked'"]]],

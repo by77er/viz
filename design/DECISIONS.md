@@ -7482,6 +7482,10 @@ added: a filter by target already reads the log from its end, since none of the 
 of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. What was not checked is counted in
 `queriesNotChecked`, and nothing is refused. viz-control therefore binds viz-query and is deployed after it.
 
+(j) *The OpenAPI document describes everything the control API takes and answers*: the schema of `viz.dashboard/v1` itself, taken from `dashboard/src/schema.ts`, one schema for the
+value of each section, every status, every field. `control/test/helpers.ts` holds every answer of every test against it with the reader that the suites use on a deployment (`e2e/lib/contract.mjs`),
+so a field that is added without a word there fails.
+
 **Why.** A script that quotes `true`, or a filter with a typing error, got an answer that looked right: the key was deleted, the whole log was returned.
 Whoever set a limit that nothing reads was told that it applied. A refusal costs one more request; an answer that misleads costs what it was asked to protect.
 

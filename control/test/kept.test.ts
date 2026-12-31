@@ -115,9 +115,9 @@ describe('the revisions of a dashboard', () => {
     // As a dashboard would be whose limit was lowered: 2,300 revisions too many.
     await sql(t.tenant, `INSERT INTO revisions (tenant, dashboard, number, revision, at, by, kind, message, summary, spec, bytes)
       WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 2799)
-      SELECT tenant, dashboard, i, 'r' || i, at, by, kind, message, summary, spec, bytes FROM revisions, n WHERE tenant = ? AND number = 1`, t.tenant)
-    await sql(t.tenant, "UPDATE dashboards SET head = 2799, revision = 'r2799' WHERE tenant = ?", t.tenant)
-    let base = 'r2799'
+      SELECT tenant, dashboard, i, revision, at, by, kind, message, summary, spec, bytes FROM revisions, n WHERE tenant = ? AND number = 1`, t.tenant)
+    await sql(t.tenant, 'UPDATE dashboards SET head = 2799 WHERE tenant = ?', t.tenant)
+    let base: string = (await get(t.admin, '/dashboards/red')).body.revision
     const left: number[] = []
     for (let i = 0; i < 4; i++) {
       const res = await patch(t.admin, 'red', base, `edit ${i}`)

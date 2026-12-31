@@ -299,7 +299,7 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
   has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`: nothing in it can be looked up
   or used. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
 - **Queries** (D139). After the object has answered a write of a dashboard or a proposal, a dry run too, the Worker puts each new or changed PromQL query to viz-query with the
-  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen, not measured; each query costs viz-query one read of the ledger). One that cannot be read is a
+  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen, not measured; viz-query plans each one). One that cannot be read is a
   warning in `lint`; `queriesNotChecked` counts the rest. Nothing is refused. LogQL and TraceQL are not checked.
 - **Search** compares names, ids, intents, owners and tags in NFC and without regard to case, in every script (`list`,
   `src/ops-dashboards.ts`), and `tag` with a whole tag.
@@ -3100,7 +3100,6 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    review M-5 (`validBasePool` in `shard/src/pool.ts`), not a contract text.
 3. **`limits:<tenant>` has one reader field, `retention:<tenant>` three** (`active_series`;
    `metric_samples_days`, `trace_days`, `log_days`, the last two read by the janitor since D63).
-   The other field names published here (`samples_per_second`, `query_*`, `metric_5m_days`,
-   `metric_1h_days`) are this component's proposal, not an agreed contract.
+   The other field names published here (`samples_per_second`, `query_*`) are this component's proposal, not an agreed contract.
 4. **Key expiry is in edge's record since D114** (`expiresAt`). Before, only the record's KV
    expiration carried it, which cannot be less than 60 s away.

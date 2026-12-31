@@ -2,7 +2,7 @@
  * Whether the PromQL of a dashboard that was just written, proposed or tried can be read (CTL-F14, D139).
  *
  * The parser is the query service's, so it is asked: `/api/v1/plan` parses and plans an expression, and
- * reads nothing but the tenant's ledger. That happens in the Worker, after the tenant's object has
+ * does not run it. That happens in the Worker, after the tenant's object has
  * answered: no transaction waits for it, and the answer is the same with a warning more. It is asked with
  * the caller's own credential, so nobody learns more than their key allows. When the service is away, slow,
  * or refuses the key (it needs `read`), the answer says how many queries were not checked, and nothing is refused.
@@ -15,7 +15,7 @@ export interface AskedQuery {
   expr: string
 }
 
-/** Queries checked for one answer. Each is a request to the query service and one read of the ledger. */
+/** Queries checked for one answer. Each is a request to the query service, which plans it. */
 const MOST = 30
 /** At once. A Worker called through a service binding spends its caller's six connections (AGENTS.md). */
 const AT_ONCE = 3
