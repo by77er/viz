@@ -4,6 +4,25 @@ import worker from '../src/index'
 
 const raw = async (init: RequestInit & { path: string }) => worker.fetch!(new Request(BASE + init.path, init) as never, env as never, {} as ExecutionContext)
 
+/** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
+function endless(): { body: ReadableStream<Uint8Array>; asked: () => number; cancelled: () => boolean } {
+  let bytes = 0
+  let cancelled = false
+  const chunk = new Uint8Array(64 << 10).fill(0x20)
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (bytes >= 64 << 20) return ctl.close()
+        bytes += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    }),
+    asked: () => bytes,
+    cancelled: () => cancelled,
+  }
+}
+
 describe('HTTP surface', () => {
   it('errors are problem details with a code and a fix, whatever went wrong', async () => {
     const t = await newTenant()
@@ -42,6 +61,23 @@ describe('HTTP surface', () => {
     expect(huge.status).toBe(413)
     const patchType = await raw({ path: '/dashboards/red', method: 'PATCH', headers: { Authorization: `Bearer ${t.admin}`, 'Content-Type': 'application/json-patch+json' }, body: JSON.stringify({ ops: [] }) })
     expect(patchType.status).toBe(422) // understood as JSON; refused for its content
+  })
+
+  it('a body that never ends is refused at its limit, and no more of it is read: the API and the OAuth endpoints', async () => {
+    const t = await newTenant()
+    const cases: [string, string, Record<string, string>, number, number][] = [
+      [`${BASE}/keys`, 'POST', { Authorization: `Bearer ${t.admin}`, 'Content-Type': 'application/json' }, 1 << 20, 413],
+      ['https://viz.bitcru.sh/oauth/register', 'POST', { 'Content-Type': 'application/json' }, 8 << 10, 400],
+      ['https://viz.bitcru.sh/oauth/token', 'POST', { 'Content-Type': 'application/x-www-form-urlencoded' }, 16 << 10, 400],
+    ]
+    for (const [url, method, headers, limit, status] of cases) {
+      const e = endless()
+      const res = await worker.fetch!(new Request(url, { method, headers, body: e.body }) as never, env as never, {} as ExecutionContext)
+      expect(res.status, url).toBe(status)
+      // The chunk that passes the limit, and what the stream had ready behind it.
+      expect(e.asked(), url).toBeLessThanOrEqual(limit + (4 * 64 << 10))
+      expect(e.cancelled(), url).toBe(true)
+    }
   })
 
   it('CORS: only origins on the allow-list get CORS headers', async () => {

@@ -58,6 +58,8 @@ export const TS = [
   { dir: 'mcp' },
   { dir: 'engine/wasm', wasm: true, install: ['bench'] },
   { dir: 'deploy' },
+  // The end-to-end harness's own tests. The suites need a deployed stage: the workflow "End to end" (e2e.yml) runs them, by hand.
+  { dir: 'e2e', tsc: false },
   // The web app. Its sources import the design system's generated dist/ (git-ignored), which
   // scripts/ensure-design-system.mjs generates before tsc; the token check (check:tokens, without
   // the rendered audit) parses with css-tree and parse5 from design-system/node_modules. After

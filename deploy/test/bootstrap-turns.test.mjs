@@ -118,11 +118,13 @@ test('a second signal ends it at once, and takes the empty key files with it; a 
   const keyFile = join(tmp, 'second.key')
   const smokeKeyFile = join(tmp, 'second-smoke.key')
   let seen = null
+  let pressed = false
   const w = world({
     there: () => true,
     versions: () => [version('secret', -30)],
     onSleep: (s, x) => {
-      if (s < 3 || seen) return
+      if (s < 3 || pressed) return
+      pressed = true // the sleep below comes here again
       assert.ok(existsSync(keyFile) && existsSync(smokeKeyFile))
       x.signals.emit('SIGINT')
       x.deps.sleep(2000)

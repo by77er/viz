@@ -1,10 +1,16 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
-//   node scripts/mutants.mjs [substring of a mutant name]      (from edge/, in a COPY)
+//   node scripts/mutants.mjs [substring of a mutant name] [-- test/a.test.ts …]   (from edge/, in a COPY)
 //   node scripts/mutants.mjs --check                            only check that every pattern applies
 //
+// Test files after `--`: run only those (a mutant has to fail them).
+//
+// The suite must first pass without a mutant: any failure below counts as a kill, so a copy whose
+// tests cannot start would kill every mutant. When it does not pass, the script exits with 2.
+//
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
-// shared checkout. The script refuses to run inside a git checkout: copy `contracts/`,
-// `shard/` and `edge/` (with links to their node_modules) elsewhere and run it there.
+// shared checkout. The script refuses to run inside a git checkout: copy the repository without
+// `.git` elsewhere, with a link to `edge/node_modules`, and run it there. Of the others, the tests
+// need `contracts/`, `shard/src/` and `ledger/src/`.
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -44,6 +50,11 @@ const mutants = [
   ['secret not checked', 'src/auth.ts', 'if (!record || !match || record.disabled)', 'if (!record || record.disabled)'],
   ['disabled keys accepted', 'src/auth.ts', 'if (!record || !match || record.disabled)', 'if (!record || !match)'],
   ['scope not checked', 'src/auth.ts', 'if (!record.scopes.includes(scope))', 'if (false)'],
+  ['a secret\'s end is ignored', 'src/auth.ts', 'if (record.expiresAt !== undefined && now >= record.expiresAt)', 'if (false)'],
+  ['a secret works at the moment it ends', 'src/auth.ts', 'now >= record.expiresAt', 'now > record.expiresAt'],
+  ['an end that cannot be read counts as none', 'src/auth.ts', '  if (r.expiresAt !== undefined && !Number.isSafeInteger(r.expiresAt)) return null\n', ''],
+  ['a changed key is taken as it was for a minute by the isolate', 'src/auth.ts', 'const HIT_TTL_MS = 20_000', 'const HIT_TTL_MS = 60_000'],
+  ['a changed key is taken as it was for a minute by KV\'s cache', 'src/auth.ts', 'const KV_CACHE_TTL_S = 30', 'const KV_CACHE_TTL_S = 60'],
   ['labels not sorted', 'src/batch.ts', 'if (c < 0) break\n        order[j] = order[j - 1]!\n        j--', 'break'],
   ['empty-valued labels kept', 'src/batch.ts', 'if (valueLen === 0) continue\n      if (nameLen === 0)', 'if (nameLen === 0)'],
   ['series id: missing separator after value', 'src/batch.ts',
@@ -194,7 +205,7 @@ const mutants = [
   ['atomic (D77): E1 no reserve phase', 'src/route.ts', '  if (batches > 1) {\n    const granted', '  if (batches > 1e9) {\n    const granted'],
   ['atomic (D77): E2 a refusal at reserve still appends', 'src/route.ts', '      return { results: refused as SlotResult[], batches, plan }\n', ''],
   ['atomic (D77): E3 other grants not released', 'src/route.ts', '          await env.SHARD.get(env.SHARD.idFromName(shardName(map, slots[i]!.slot))).release(tenant, r.token)', '          void r.token'],
-  ['atomic (D77): E4 429 after a stored part', 'src/route.ts', "    if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }\n", ''],
+  ['atomic (D77): E4 a refusal after a stored part says that nothing was stored', 'src/route.ts', "    if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }\n", ''],
   ['atomic (D77): E5 grants not passed to the appends', 'src/route.ts', 'if (r?.status === \'ok\') tokens[i] = r.token', 'void r'],
   ['atomic (D77): E6 early refusal outlives the Retry-After', 'src/early.ts', '  if (now < e.until) return', '  if (now < e.until + 60_000) return'],
   ['atomic (D77): E7 the probe holds room', 'src/route.ts', 'reserveSlot(env, map, tenant, slot, batches, false, share)', 'reserveSlot(env, map, tenant, slot, batches, true, share)'],
@@ -213,13 +224,43 @@ const mutants = [
   ['review (D77): F1 a slot that stopped early does not release its grant (M-2)', 'src/route.ts', 'if (token !== null && stub !== null && sent < batches.length) {', 'if (false) {'],
   ['review (D77): F2 the refused-body cache not bounded by bytes (m-5)', 'src/early.ts', 'bodyBytes + cost > MAX_BODY_BYTES)', 'false)'],
   ['review (D77): F3 a plan over a sixteenth of the bound is remembered (m-5)', 'src/early.ts', 'if (cost > MAX_BODY_BYTES / 16) return', 'if (false) return'],
+  // the status decides whether the data survives (D116; README "What senders do with each status")
+  ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
+  ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],
+  ['status (D116): an unforeseen error without Retry-After', 'src/index.ts', "'ingest failed; retry the whole request', { 'Retry-After': '1' })", "'ingest failed; retry the whole request', {})"],
+  ['status (D116): an unforeseen error is echoed to the sender', 'src/index.ts', "return render(503, 'ingest failed; retry the whole request'", "return render(503, `ingest failed; retry the whole request (${e})`"],
+  ['status (D116): INGEST_LIMITS that is not JSON answered 500', 'src/limits.ts', "throw new HttpError(503, 'INGEST_LIMITS is not valid JSON'", "throw new HttpError(500, 'INGEST_LIMITS is not valid JSON'"],
+  ['status (D116): an unforeseen error on /v1/metrics answered in plain text, not as a Status', 'src/index.ts', "    return failure(e, fail)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs", "    return failure(e, text)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs"],
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-const only = process.argv[2]
+// No module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
+const rest = process.argv.slice(2)
+const files = rest.includes('--') ? rest.splice(rest.indexOf('--')).slice(1) : []
+const SUITE = ['npx vitest run --maxWorkers=2 --no-fsModuleCache', ...files].join(' ')
+/** The suite's output if it failed, or null. */
+const failure = () => {
+  try {
+    execSync(SUITE, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
+const only = rest[0]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+const out = failure()
+if (out !== null) {
+  console.error(`the unmutated tests fail (${SUITE}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
-for (const [name, file, from, to] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, file, from, to] of chosen) {
   const original = readFileSync(file, 'utf8')
   if (!original.includes(from)) {
     console.log(`NOT APPLIED  ${name} (pattern not found in ${file})`)
@@ -227,20 +268,18 @@ for (const [name, file, from, to] of mutants) {
     continue
   }
   writeFileSync(file, original.replace(from, () => to))
-  let failed = false
-  let detail = ''
+  let out
   try {
-    // No module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
-    execSync('npx vitest run --maxWorkers=2 --no-fsModuleCache', { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    failed = true
-    const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
+    out = failure()
   } finally {
     writeFileSync(file, original)
   }
-  if (!failed) survived++
-  console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
+  const failed = [...(out ?? '').matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1])
+  // A run that died, or whose failed tests only ran out of time, says nothing about the mutant: run it again.
+  const verdict = out === null ? 'SURVIVED ' : failed.length > (out.match(/^TestTimeoutError: /gm) ?? []).length ? 'KILLED   ' : 'NO RESULT'
+  if (verdict !== 'KILLED   ') survived++
+  const detail = failed.slice(0, 3).join(' | ') || (out?.match(/Error: .*/)?.[0] ?? '')
+  console.log(`${verdict} ${name}${detail ? `  ← ${detail}` : ''}`)
 }
 console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived or not applied`)
 process.exit(survived === 0 ? 0 : 1)

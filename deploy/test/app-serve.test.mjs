@@ -139,7 +139,7 @@ test('every document: 200 from the Worker with the document\'s headers; never an
   }
 })
 
-test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version holds is answered by the asset layer before the Worker runs, as on viz; a document and a missing asset reach the Worker and are a 308 to viz', async () => {
+test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version holds is answered by the asset layer before the Worker runs, as on viz; a document and a missing asset reach the Worker and are a 308 to viz (this local run speaks plain http: a POST is refused there, D137)', async () => {
   const vis = { Host: 'vis.bitcru.sh' }
   // Cloudflare's part runs first and knows no host: run_worker_first takes path patterns only. So the
   // build's files are served on the alias too (accepted: deploy/README.md, "The app on vis.bitcru.sh").
@@ -150,21 +150,23 @@ test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version 
     assert.deepEqual(r.body, readFileSync(join(APP_FIXTURE, f.path.slice(1))), f.path)
   }
   // The Worker's part: every document, a hashed asset this version does not hold, /index.html, a
-  // document with a trailing slash. D75's redirect, never the page, never kept.
+  // document with a trailing slash. D75's redirect, never the page, never kept. Over plain http, as here,
+  // a POST is 403 (D137); over https it is redirected as well: gateway/test/app.test.ts.
   for (const path of [...SERVE.documents, `${SERVE.assetsPrefix}index-00000000.js`, '/index.html', `${SERVE.documents.find((d) => d !== '/') ?? '/explore'}/`]) {
     for (const method of ['GET', 'HEAD', 'POST']) {
       const r = await raw(`${path}?q=up`, { method, headers: { ...vis, Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } })
-      assert.equal(r.status, 308, `${method} ${path}`)
-      assert.equal(r.headers.location, `https://viz.bitcru.sh${path}?q=up`, `${method} ${path}`)
+      assert.equal(r.status, method === 'POST' ? 403 : 308, `${method} ${path}`)
+      assert.equal(r.headers.location, method === 'POST' ? undefined : `https://viz.bitcru.sh${path}?q=up`, `${method} ${path}`)
       assert.equal(r.headers['cache-control'], 'no-store', `${method} ${path}`)
-      assert.equal(r.headers['x-viz-route'], 'redirect', `${method} ${path}`)
+      assert.equal(r.headers['x-viz-route'], method === 'POST' ? 'gateway' : 'redirect', `${method} ${path}`)
       assert.equal(r.headers['content-security-policy'], undefined)
       assert.doesNotMatch(r.body.toString(), /<!doctype/i)
     }
   }
-  // The canonical host itself serves the document.
+  // The canonical host over plain http sends a page to https; the document itself is served on this loopback host (above).
+  // Read from the body: `wrangler dev` rewrites a Location that names the host it was asked for to its own scheme.
   const viz = await raw('/', { headers: { Host: 'viz.bitcru.sh' } })
-  assert.deepEqual([viz.status, viz.headers['x-viz-route'], viz.body.toString()], [200, 'app', DOCUMENT])
+  assert.deepEqual([viz.status, JSON.parse(viz.body.toString()).location], [308, 'https://viz.bitcru.sh/'])
 })
 
 test('a hashed asset this version does not hold reaches the Worker: the JSON 404, never stored, never the asset headers, never the document', async () => {

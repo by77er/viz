@@ -38,8 +38,8 @@ function makeCopy() {
   fs.mkdirSync(ROOT, { recursive: true })
   for (const f of ['src', 'mock', 'e2e', 'public', 'scripts', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'serve.json']) fs.cpSync(path.join(SOURCE, f), path.join(ROOT, f), { recursive: true })
   fs.symlinkSync(path.join(SOURCE, 'node_modules'), path.join(ROOT, 'node_modules'))
-  // What the app imports from beside itself: the design system's build and the dashboard model's source.
-  for (const sibling of ['design-system', 'dashboard']) {
+  // What the app and its unit tests read from beside it: the design system's build, the dashboard model's source, the ruler's OpenAPI.
+  for (const sibling of ['design-system', 'dashboard', 'ruler']) {
     const link = path.join(ROOT, '..', sibling)
     if (!fs.existsSync(link)) fs.symlinkSync(path.resolve(SOURCE, '..', sibling), link)
   }
@@ -157,10 +157,12 @@ const only = process.env.ONLY
 const part = process.env.PART
 const unitOnly = ([, checks]) => checks.length === 1 && checks[0] === 'unit'
 const list = (only ? SET.list.filter(([name]) => name.includes(only)) : SET.list).filter((x) => (part === 'unit' ? unitOnly(x) : part === 'e2e' ? !unitOnly(x) : true))
-const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })
+// No colours, which vitest adds on a CI machine: the failed tests' names are read from its lines.
+const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', ...env }, maxBuffer: 64 * 1024 * 1024 })
 const BASE = Number(process.env.VIZ_MUTANT_PORT || 18860)
 const E2E_ENV = { VIZ_E2E_APP_PORT: String(BASE), VIZ_E2E_MOCK_PORT: String(BASE + 1), VIZ_PROD_PORT: String(BASE + 40) }
 
+let built = false // whether dist/ is of the copy as it is now
 function checksOf(checks) {
   const failed = []
   if (checks.includes('unit')) {
@@ -170,8 +172,9 @@ function checksOf(checks) {
   }
   const dash = checks.filter((c) => c.startsWith('dash:')).map((c) => c.slice(5))
   const sections = checks.filter((c) => c !== 'unit' && c !== 'prod' && !c.startsWith('dash:'))
-  if (sections.length || dash.length || checks.includes('prod')) {
+  if (!built && (sections.length || dash.length || checks.includes('prod'))) {
     const b = run(process.execPath, ['node_modules/vite/bin/vite.js', 'build'])
+    built = b.status === 0
     if (b.status !== 0) return [...failed, `build failed: ${(b.stderr || b.stdout).split('\n').find((l) => /error/i.test(l)) || ''}`.slice(0, 160)]
   }
   if (sections.length) {
@@ -193,9 +196,18 @@ function checksOf(checks) {
 }
 
 makeCopy()
+// Every check the chosen mutants name must pass on the copy as it is, before the first of them: one that fails anyway, or cannot
+// start (no Playwright, no node_modules), would "kill" every mutant.
+for (const check of new Set(list.flatMap(([, checks]) => checks))) {
+  const failed = checksOf([check])
+  if (failed.length === 0) continue
+  console.error(`the unmutated tests fail (${check}):\n  ${failed.slice(0, 8).join('\n  ')}`)
+  process.exit(2)
+}
 const lines = []
 let survived = 0
 for (const [name, checks, edits] of list) {
+  built = false
   const saved = new Map()
   let applied = true
   for (const [file, from, to] of edits) {
@@ -220,4 +232,4 @@ for (const [name, checks, edits] of list) {
 const summary = `${lines.filter((l) => l.startsWith('KILLED')).length} of ${list.length} killed, ${survived} survived, ${lines.filter((l) => l.startsWith('NOT APPLIED')).length} not applied`
 console.log('\n' + summary)
 if (!only) fs.writeFileSync(path.join(SOURCE, 'e2e', 'measurements', `${SET.file}${part ? `-${part}` : ''}.txt`), `${SET.title}, applied to a copy in the session's scratch area.\n${new Date().toISOString()}\n\n${lines.join('\n')}\n\n${summary}\n`)
-process.exit(survived ? 1 : 0)
+process.exit(lines.length && lines.every((l) => l.startsWith('KILLED')) ? 0 : 1)

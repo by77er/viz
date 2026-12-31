@@ -883,7 +883,8 @@ impl<'a> Parser<'a> {
                 "rootName" => Ok(FieldExpr::Intrinsic(Intrinsic::TraceRootName, w)),
                 "rootServiceName" => Ok(FieldExpr::Intrinsic(Intrinsic::TraceRootService, w)),
                 "parent" => Err(Error::unsupported("the parent intrinsic")),
-                "nestedSetLeft" | "nestedSetRight" | "nestedSetParent" => Ok(FieldExpr::Intrinsic(Intrinsic::NestedSet, w)),
+                "nestedSetParent" => Ok(FieldExpr::Intrinsic(Intrinsic::NestedSetParent, w)),
+                "nestedSetLeft" | "nestedSetRight" => Ok(FieldExpr::Intrinsic(Intrinsic::NestedSet, w)),
                 _ => Err(self.err_at(start, format!("unknown identifier {w:?} (attributes start with '.' or a scope)"))),
             },
             other => Err(self.err_at(start, format!("unexpected {}", describe(&other)))),
@@ -957,8 +958,14 @@ impl<'a> Parser<'a> {
                         if !comparable(ta, tb, *op) {
                             return Err(self.verr(p, format!("cannot compare {ta:?} with {tb:?} using {}", op.text())));
                         }
-                        if (ta == Type::Nil && is_service_name(b)) || (tb == Type::Nil && is_service_name(a)) {
-                            return Err(self.verr(p, "resource.service.name cannot be compared with nil"));
+                        if *op == BinOp::Eq {
+                            // Every span has the intrinsics of a span and of its trace, and a service name, so
+                            // asking for one without is a mistake. An event's or a link's may be missing;
+                            // Tempo refuses to ask for that too. `!= nil` holds for what has a value.
+                            let never_nil = |e: &FieldExpr| matches!(e, FieldExpr::Intrinsic(..)) || is_service_name(e);
+                            if let Some(e) = [(ta, &**b), (tb, &**a)].iter().find(|(t, e)| *t == Type::Nil && never_nil(e)) {
+                                return Err(self.verr(p, format!("{} cannot be compared with nil using =, only with !=", crate::eval::expr_text(e.1))));
+                            }
                         }
                         Type::Bool
                     }
@@ -1337,8 +1344,7 @@ fn comparable(a: Type, b: Type, op: BinOp) -> bool {
         return true;
     }
     if a == Nil || b == Nil {
-        let other = if a == Nil { b } else { a };
-        return matches!(other, Nil | Attribute | Str) && matches!(op, BinOp::Eq | BinOp::Neq);
+        return matches!(op, BinOp::Eq | BinOp::Neq);
     }
     if a == Attribute || b == Attribute {
         return true;

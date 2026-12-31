@@ -6,7 +6,7 @@ import { breakLedgerLog, healLedgerLog } from '../../flush/test/helpers'
 import { canonOf } from '../../flush/test/read'
 import { consumeFlushBatch, sweepPending } from '../../flush/src/index'
 import { expireTenant } from '../../janitor/src/janitor'
-import { FLUSH_QUEUE_NAME, MAINT_QUEUE_NAME, consumeMaintBatch, engine, flushTenant, noteFlushed } from '../src/index'
+import { FLUSH_QUEUE_NAME, MAINT_QUEUE_NAME, consumeMaintBatch, engine, finishTenant, flushTenant, noteFlushed, tidyTenant } from '../src/index'
 import { checkedOrphans, checkedPurge, quiesce as quiesceTenant, settle } from './settle'
 import { parquetReadObjects } from '../../bench/node_modules/hyparquet/src/index.js'
 import { sendLogs, sendSpans } from './signals'
@@ -89,8 +89,7 @@ describe('soak', () => {
     })
 
     // Registration before writes: each tenant's first request to each slot is refused
-    // `registering` (edge as built answers it 429; it is to answer 503: shard/README.md, "Needed
-    // changes elsewhere") until the ledger has logged the registration. The sender retries the
+    // `registering`, a 503, until the ledger has logged the registration. The sender retries the
     // same bytes; the shard and the ledger are evicted between attempts half the time.
     const t0 = Date.now()
     for (const t of sim.tenants) {
@@ -168,22 +167,30 @@ describe('soak', () => {
         const batch = take(sim.maintQueue, 1 + r.int(3), r)
         if (batch.length > 0) {
           const d = await deliver(sim, sim.maintQueue, MAINT_QUEUE_NAME, batch, 5, (b) =>
-            consumeMaintBatch(b, sim.env, engine, { ...maint, now: Date.now() + r.pick([0, 0, 0, 3_600_000, 3 * DAY_MS]), compaction: compaction(), run: async (e, eng, tenant, o) => {
-              if (r.chance(0.15)) throw new Error('injected: maintenance run failed')
-              const tt = sim.tenants.find((x) => x.name === tenant)!
-              // Retention inside a maintenance run removes whole days from the lake. The model can
-              // follow that only if nothing of those days is still in a tail: flush first.
-              await quiesce(tt)
-              const report = await (await import('../src/maintain')).maintainTenant(e, eng, tenant, o)
-              if (report.expired.beforeDay !== null) tt.model.expire(report.expired.beforeDay)
-              tt.signals?.expire(report.expired)
-              did('files expired', report.expired.removed.length)
-              did('merges', report.compaction.merged)
-              for (const x of report.compaction.steps) if (x.status === 'merged' && x.job.table) did(`merges of ${x.job.table}`)
-              did('objects purged', report.purged.deleted.length)
-              did('orphans deleted', report.orphans?.deleted.length ?? 0)
-              return report
-            } }))
+            consumeMaintBatch(b, sim.env, engine, {
+              ...maint, now: Date.now() + r.pick([0, 0, 0, 3_600_000, 3 * DAY_MS]), compaction: compaction(),
+              tidy: async (e, tenant, o) => {
+                if (r.chance(0.08)) throw new Error('injected: the first half of a maintenance run failed')
+                const tt = sim.tenants.find((x) => x.name === tenant)!
+                // Retention inside a maintenance run removes whole days from the lake. The model can
+                // follow that only if nothing of those days is still in a tail: flush first.
+                await quiesce(tt)
+                const tidied = await tidyTenant(e, tenant, o)
+                if (tidied.expired.beforeDay !== null) tt.model.expire(tidied.expired.beforeDay)
+                tt.signals?.expire(tidied.expired)
+                did('files expired', tidied.expired.removed.length)
+                did('objects purged', tidied.purged.deleted.length)
+                did('orphans deleted', tidied.orphans?.deleted.length ?? 0)
+                return tidied
+              },
+              finish: async (...run) => {
+                if (r.chance(0.08)) throw new Error('injected: the merges of a maintenance run failed')
+                const report = await finishTenant(...run)
+                did('merges', report.compaction.merged)
+                for (const x of report.compaction.steps) if (x.status === 'merged' && x.job.table) did(`merges of ${x.job.table}`)
+                return report
+              },
+            }))
           did('maintenance messages delivered', batch.length)
           did('maintenance messages retried', d.retried)
           touched = sim.tenants.filter((x) => batch.some((m) => m.body.tenant === x.name))

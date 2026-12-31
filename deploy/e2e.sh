@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 # The end-to-end suites (e2e/) on a stage of their own: made, tested, destroyed.
 #
-#   deploy/e2e.sh all    --stage <name> --out <dir> [--only a,b]    the three steps below; `down` whatever happened, Ctrl-C and a
+#   deploy/e2e.sh all    --stage <name> --out <dir> [--only a,b]    `up`, `suites` and `down`: this last whatever happened, Ctrl-C and a
 #                                                                   closed terminal included
 #
+#   deploy/e2e.sh check  --stage <name>                             whether `up` could start; changes nothing
 #   deploy/e2e.sh up     --stage <name> --state <dir>               deploy it, make two tenants, start the webhook receiver
 #   deploy/e2e.sh suites --state <dir> --out <dir> [--only a,b]     run the suites: junit.xml and results.json in --out
 #   deploy/e2e.sh down   --stage <name>                             delete all of it; fails while anything named viz-<name>-… is left
 #
-# The "End to end" workflow (.github/workflows/e2e.yml) runs `up`, `suites` and `down` as steps of two jobs; a person runs `all`.
-# `up` and `down` need CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; `suites` runs without them. deploy.sh's variables apply to
-# `up` (VIZ_WASM_PREBUILT, VIZ_SKIP_NPM_CI, VIZ_APP_BUILD, …).
+# The "End to end" workflow (.github/workflows/e2e.yml) runs `check`, `up`, `suites` and `down` as steps of its jobs; a person runs
+# `all`. All but `suites` need CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; `suites` runs without them. deploy.sh's variables apply
+# to `up` (VIZ_WASM_PREBUILT, VIZ_SKIP_NPM_CI, VIZ_APP_BUILD, …).
 #
-# `up` takes only a name nothing is deployed under, because `down` deletes everything under it: a stage that is there is somebody's,
-# or was left by a run whose `down` failed. It then changes nothing and exits 4 (and says `not_ours=true` to the workflow).
+# `up` checks two things before it makes anything, and `check` checks only them. There are suites to run (e2e/run.mjs); exit 1 if not.
+# And nothing is deployed under the name, because `down` deletes everything under it: a stage that is there is somebody's, or was left
+# by a run whose `down` failed; exit 4 (and `not_ours=true` said to the workflow).
 #
 # --state holds the tenants' owner keys, the receiver's secrets and the stage's address, in files of mode 0600. It is never part of
 # the results. `all` keeps its own in a temporary directory and removes it.
 #
-# Cost: spikes/s25-ci-stage/README.md (measured), and at the top of the workflow (the worst case).
+# Cost: US$0.02 to 0.08 a run, modelled from what two runs used (spikes/s25-ci-stage/README.md); the worst case is at the top of the workflow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -47,9 +49,12 @@ mask() {
   if [ "${GITHUB_ACTIONS:-}" = true ]; then node -e 'import("./deploy/lib/cf.mjs").then(async (m) => console.log("::add-mask::" + (await m.workersSubdomain())))'; fi
 }
 
-up() {
-  need STAGE STATE
-  mask
+# Exits unless there are suites to run and the stage's name is free. When Cloudflare cannot be asked, that is an exit too.
+startable() {
+  if [ ! -f e2e/run.mjs ]; then
+    echo "::error::e2e/run.mjs is not in this checkout: there are no end-to-end suites to run on a stage. Nothing was deployed." >&2
+    exit 1
+  fi
   local there
   there=$(node deploy/resources.mjs leftovers --stage "$STAGE" | node -e 'const l=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(Object.values(l).flat().join(" "))')
   if [ -n "$there" ]; then
@@ -57,6 +62,19 @@ up() {
     echo "::error::The stage \"$STAGE\" is already there: $there. Somebody is using it, or an earlier run could not delete it. Nothing was changed. Once it is nobody's: deploy/e2e.sh down --stage $STAGE (or the workflow with only_destroy)." >&2
     exit 4
   fi
+}
+
+check() {
+  need STAGE
+  mask
+  startable
+  echo "Nothing is deployed as the stage \"$STAGE\", and there are suites to run."
+}
+
+up() {
+  need STAGE STATE
+  mask
+  startable
   OURS=1
   mkdir -p "$STATE"
   chmod 700 "$STATE"
@@ -110,7 +128,13 @@ down() {
   return 1
 }
 
+# Runs a command where the terminal's Ctrl-C does not come: in a session of its own. (Without setsid, as on macOS, it runs here.)
+apart() {
+  if command -v setsid > /dev/null; then setsid --wait "$@"; else "$@"; fi
+}
+
 case "$CMD" in
+  check) check ;;
   up) up ;;
   suites) suites ;;
   down) down ;;
@@ -122,13 +146,14 @@ case "$CMD" in
     clean() {
       local rc=$?
       trap - EXIT
-      # Nothing stops the deletion: not a second Ctrl-C, and not that nobody reads any more (a closed terminal, a `| tee` that the
-      # same Ctrl-C ended), where the first line written would end what writes it. So it writes to a file, shown at the end.
+      # Nothing stops the deletion. Not a second Ctrl-C: this shell ignores it, and the deletion runs apart from the terminal, because
+      # Node takes a signal back that its parent ignores. And not that nobody reads any more (a closed terminal, a `| tee` that the same
+      # Ctrl-C ended), where the first line written would end what writes it: it writes to a file, shown at the end.
       trap '' HUP INT PIPE TERM
       if [ "$OURS" = 1 ]; then
         echo "e2e.sh: deleting the stage \"$STAGE\" (what that says goes to $OUT/destroy.log)" >&2 || true
         mkdir -p "$OUT"
-        down > "$OUT/destroy.log" 2>&1 || rc=1
+        apart bash deploy/e2e.sh down --stage "$STAGE" > "$OUT/destroy.log" 2>&1 || rc=1
         cat "$OUT/destroy.log" >&2 || true
       fi
       rm -rf "$STATE"
@@ -142,5 +167,5 @@ case "$CMD" in
     up
     suites
     ;;
-  *) echo "usage: deploy/e2e.sh all|up|suites|down [--stage <name>] [--state <dir>] [--out <dir>] [--only a,b]" >&2; exit 2 ;;
+  *) echo "usage: deploy/e2e.sh all|check|up|suites|down [--stage <name>] [--state <dir>] [--out <dir>] [--only a,b]" >&2; exit 2 ;;
 esac

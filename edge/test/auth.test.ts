@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
+import { authenticate } from '../src/auth'
+import type { HttpError } from '../src/errors'
 import { clearCaches } from '../src/index'
 import { DEFAULT_MAP, type PrwSeries, call, canon, makeKey, newTenant, postOtlp, postWrite, sha256Hex, snappyCompress, tail, tailOfSlot, writeRequest } from './helpers'
 
@@ -116,6 +118,64 @@ describe('authentication', () => {
     const record = (await env.CONFIG.get(`key:${keyId}`, 'json')) as { secretSha256: string }
     expect(record.secretSha256).toBe(await sha256Hex(secret!))
     expect(JSON.stringify(record)).not.toContain(secret!)
+  })
+})
+
+describe('a secret that ends', () => {
+  const T0 = Date.parse('2027-03-01T00:00:00Z')
+  const END = T0 + 15_000 // while the isolate still has the record it took at T0
+  /** Ask as at `now`; the isolate's cache is the real one, KV is counted. */
+  async function at(key: string, now: number, kv: KVNamespace = env.CONFIG): Promise<'ok' | number> {
+    try {
+      await authenticate(new Request('https://x/', { headers: { Authorization: `Bearer ${key}` } }), kv, 'write', now)
+      return 'ok'
+    } catch (e) {
+      return (e as HttpError).status
+    }
+  }
+  async function keyWith(extra: Record<string, unknown>): Promise<string> {
+    const key = await makeKey(newTenant())
+    const name = `key:${/^viz_([^_]+)_/.exec(key)![1]!}`
+    await env.CONFIG.put(name, JSON.stringify({ ...((await env.CONFIG.get(name, 'json')) as object), ...extra }))
+    return key
+  }
+
+  it('is refused from the moment its record names, though the record is still cached and still in KV', async () => {
+    const key = await keyWith({ expiresAt: END })
+    clearCaches()
+    let gets = 0
+    const counting = { get: (...a: unknown[]) => (gets++, (env.CONFIG.get as (...a: unknown[]) => unknown)(...a)) } as unknown as KVNamespace
+    expect(await at(key, T0, counting)).toBe('ok')
+    expect(await at(key, END - 1, counting)).toBe('ok')
+    expect(await at(key, END, counting)).toBe(401)
+    expect(await at(key, END + 1, counting)).toBe(401)
+    expect(gets).toBe(1) // all of it from the cached record
+    clearCaches()
+    expect(await at(key, END, counting)).toBe(401)
+    expect(gets).toBe(2)
+  })
+
+  it('without the field, as an older release wrote the record, has no end of its own; an end that cannot be read authenticates nobody', async () => {
+    expect(await at(await keyWith({}), T0 + 10 * 365 * 86_400_000)).toBe('ok')
+    for (const expiresAt of ['2027-03-01T00:00:30Z', null, 1.5, END / 1000 + 0.1, {}]) expect(await at(await keyWith({ expiresAt }), T0), JSON.stringify(expiresAt)).toBe(401)
+  })
+})
+
+describe('a key that was changed', () => {
+  it('is taken as it was for 20 s in an isolate, from a copy KV has kept for at most 30 s: 50 s in all', async () => {
+    const key = await makeKey(newTenant())
+    const name = `key:${/^viz_([^_]+)_/.exec(key)![1]!}`
+    const asked: unknown[] = []
+    const kv = { get: (...a: unknown[]) => (asked.push(a), (env.CONFIG.get as (...a: unknown[]) => unknown)(...a)) } as unknown as KVNamespace
+    const at = async (now: number) => authenticate(new Request('https://x/', { headers: { Authorization: `Bearer ${key}` } }), kv, 'write', now).then(() => 'ok', (e: HttpError) => e.status)
+    clearCaches()
+    const T0 = Date.now()
+    expect(await at(T0)).toBe('ok')
+    await env.CONFIG.put(name, JSON.stringify({ ...((await env.CONFIG.get(name, 'json')) as object), disabled: true }))
+    expect(await at(T0 + 19_999)).toBe('ok')
+    expect(asked).toEqual([[name, { cacheTtl: 30 }]])
+    expect(await at(T0 + 20_000)).toBe(401)
+    expect(asked).toHaveLength(2)
   })
 })
 

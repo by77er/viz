@@ -31,7 +31,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `ci/matrix.mjs` | Which components CI checks in this checkout |
 | `ci/browsers.mjs`, `ci/browsers/` | The suites that need a browser: the jobs, what each runs and reads, which a pull request's files start, and running one by hand; and the lockfile that pins Playwright for them ("In a browser", D109) |
 | `ci/passed.mjs` | The verdict of the check "CI passed": every job that had something to do ran and passed |
-| `ci/mutants-check.cjs` | What a mutation harness's `--check` does: each mutant's text still occurs in its file, once; nothing is run or written. `test/mutants-check.test.mjs` runs it for every harness in the repository |
+| `ci/mutants-check.cjs` | What a mutation harness's `--check` does: each mutant's text still occurs in its file, once; nothing is run or written. `test/mutants-check.test.mjs` runs it for every harness in the repository. It also runs each harness in a copy where no test can start: a harness must first show that the tests pass without a mutant, and otherwise say so and exit with 2, because a run whose tests could not start proves nothing |
 | `e2e.sh` | The end-to-end suites on a stage made for the run and deleted after it ("End to end, on a stage") |
 | `ci/app-build.mjs` | CI, in `app/` after the export build (`app.mjs handover --release ci-export`): the build read by `app/serve.json`'s rules as the deploy reads it |
 | `scripts/mutants-app.mjs` | Mutation check of the web app's path from sources to a release (`lib/app.mjs`, `app.mjs`, its use in `configure.mjs`, `release.mjs`, `smoke.mjs`, `deploy.sh`, the CI matrix, the deploy workflow's job boundary; run on a copy of the whole tracked tree; `--check` lists mutants that no longer apply and changes nothing). The Worker's part is in `gateway/scripts/mutants.mjs` |
@@ -182,9 +182,27 @@ setting. What a Worker keeps for whoever may read its own answer (viz-control's 
 is not passed on. **It says that the Workers answer and have what they need, not that data flows**: a queue that delivers
 nothing, or a cron that never fires, leaves it `healthy`. That is what the smoke test is for.
 
+### Schemes (D137)
+
+viz is served over https. In production the zone redirects plain http before the gateway is asked (seen on 2026-12-24 for
+`/`, `/docs` and `/healthz`; that setting is the zone's, not this repository's). Where nothing does so, on a stage's
+workers.dev name for example, the gateway answers plain http itself, on every host but a loopback one:
+
+| Over plain http | Answer |
+|---|---|
+| A path of the API (`gateway/src/api-roots.json`), a method other than GET and HEAD, or a request with `Authorization` | 403, `errorType` `https_required`, with the https address; no backend is asked. With a credential, the message says to replace it |
+| Any other GET or HEAD (a page) | 308 to the same address over https, `no-store`, also with a `Cookie`: viz sets none |
+| `localhost`, `127.0.0.1`, `[::1]` | served as over https: `wrangler dev` and `app/real` run the gateway there. A development machine reached by another name or address needs https |
+
+An alias host names the canonical host's address in both. Every https answer of the gateway on the canonical host carries
+`Strict-Transport-Security: max-age=86400`: one day to begin with, to be raised once it has been in production without
+trouble. Not on an alias host, not on a workers.dev name, and without `includeSubDomains` and `preload` (the zone holds sites
+that are not viz's). The static files that Cloudflare serves before the Worker runs (`/assets/…`) do not carry it; the
+document that names them does.
+
 ## What the smoke test checks
 
-What this table says of data, control, agents and rules is asked only where the smoke test has a key ("The key of the smoke test").
+What the table below says of data, control, agents and rules is asked only where the smoke test has a key ("The key of the smoke test").
 
 `smoke.mjs` runs after every deploy and after every rollback, over the public address, and by hand at any time: `node
 deploy/smoke.mjs`, with `--stage <name>` for a stage. First it waits until `/healthz` answers 200 and the gateway and every
@@ -1573,7 +1591,8 @@ existed would carry it, but the gateway refuses the token 10 minutes after it wa
 
 **Neither setting the secret nor deleting it takes effect at once.** Each makes a new version of the
 gateway, and a location goes on running the version it has until it takes up the new one. The longest
-such lag measured is about 34 s, so count on a minute.
+such lag seen is about 34 s (measured on Cloudflare, `spikes/s25-ci-stage/README.md`; no bound is
+documented), so count on a minute.
 
 - *After the deletion*, a location that has not caught up still compares a token with the deleted
   secret's hash. So the deletion is not what makes the token good for one key: `provision` is, which
@@ -1588,9 +1607,11 @@ A real mismatch is not hidden by that. Only the gateway's own 401 is asked again
 bootstrap`; a 401 from something in front of it ends the run at once), a refusal of any other kind ends
 it at once, and a 401 that lasts 90 s fails the run with how often each answer came and what can cause
 it: another bootstrap of the same gateway at the same time, an address that is not this gateway's, or
-something on the way that changes the `Authorization` header. 90 s is chosen well above the longest lag
-measured; nothing Cloudflare documents bounds it. The alternative, a wait before the first request,
-would delay every run and still be a guess at the same number.
+something on the way that changes the `Authorization` header. A 404 that lasts has two causes, and the
+message names both: the address does not lead to this gateway, or another bootstrap of it ended first and
+deleted this run's secret. So make tenants one after another, not side by side. 90 s is chosen well above
+the longest lag seen; nothing Cloudflare documents bounds it. The alternative, a wait before the first
+request, would delay every run and still be a guess at the same number.
 
 **A run that is stopped deletes the secret too.** Ctrl-C, SIGTERM and a closed terminal (SIGHUP) would
 end Node at once, `finally` or not, so the script listens for them for as long as the secret may be set.
@@ -1599,8 +1620,11 @@ tenant's only key, which is handed over as always, and a `secret put` cut off ha
 effect after the deletion (wrangler runs in a process group of its own here, out of reach of the
 terminal's Ctrl-C). It deletes the secret through the API, says what exists (nothing, or the first key
 and where it is), and ends by that signal, so that a script around it stops too. If the secret could not
-be deleted, the last line says so, with the command that deletes it and the time from which the gateway
-refuses its token anyway. A second Ctrl-C ends the run at once and says the same. What cannot be caught
+be deleted, or is still set afterwards, the last line says so, however the run ended (stopped, refused, or
+wrangler could not set it), with the command that deletes it and the time from which the gateway
+refuses its token anyway; a secret that is still set may also be another bootstrap's that runs at the same
+time, which the line says too, since deleting that one would stop the other run. A second Ctrl-C ends the run at
+once and says the same. What cannot be caught
 (SIGKILL, a machine that dies) leaves the secret set: it is refused from its expiry on, and the next
 bootstrap on that gateway replaces and deletes it.
 
@@ -1639,12 +1663,15 @@ says a key is in a path that does not hold it (review d83-keys-r3, N3-3). A writ
 truncates the file again, so no part of a key is left.
 
 **Verification, the wait and a run that is stopped (2026-12-24, measured here).**
-`node --test test/bootstrap.test.mjs test/bootstrap-signals.test.mjs test/owner.test.mjs`: 50 of 50.
+`node --test test/bootstrap.test.mjs test/bootstrap-signals.test.mjs test/owner.test.mjs`: 53 of 53.
 `bootstrap.test.mjs` runs `bootstrap()` against a gateway that answers as a location behind does.
 `bootstrap-signals.test.mjs` runs the script as a process of its own and sends its process group real
 signals; wrangler is a script there, and one local server is the gateway and the Cloudflare API, so the
 test reads what was set, what was asked and what is left. Mutants (`scripts/mutants-bootstrap.mjs`, on a
-copy of the repository), those on the wait, the signals and the clean-up: **39 of 39 killed**.
+copy of the repository, on a runner): **77 of 77 killed**; the table has those on the wait, the signals and the clean-up.
+On a stage (measured on Cloudflare the same day, `spikes/s25-ci-stage/README.md`): ten tenants made one after
+another, ten times exit 0 in 6.5 to 10.6 s; four runs stopped by real signals left no secret on the gateway, one
+of them after it had waited out a real 401.
 
 | Mutants | Caught by |
 |---|---|
@@ -1656,12 +1683,16 @@ copy of the repository), those on the wait, the signals and the clean-up: **39 o
 | wrangler's put is within the terminal's reach (in `bootstrap.mjs`, in `lib/wrangler.mjs`) | "Ctrl-C while wrangler sets the secret…" |
 | A request under way is abandoned; a stopped run goes on to the owner key, or does not say that the first key is the only one | "Ctrl-C while the request that makes the tenant's only key is under way…" |
 | A secret left set is not said, before a key exists or after | "a secret that cannot be deleted is said in the last line…" |
+| The one-time secret is good for ten hours; the API is not tried when wrangler cannot delete it | "the one-time secret expires ten minutes after it was made; where wrangler cannot delete it, the API does" |
+| A second Ctrl-C while the secret is set does not say that it may be | "a second Ctrl-C while wrangler still sets the secret…" |
+| What failed hides that the secret is still set; a secret that is still set is said to be this run's, whoever set it | "the secret is removed even when setting it fails or handing over the first key throws; when it cannot be, the error says that too" |
+| A 404 that lasts is said to mean another address only | "a 404 that lasts says both things it can mean…" |
 | One press that arrives twice, or a closed terminal's second SIGHUP, ends it at once | "one press can arrive twice…" |
 | A second Ctrl-C is ignored, or what it may leave is not said | "a second Ctrl-C ends a deletion that takes too long at once…" |
 | A line nobody can read any more ends the run where it stands | "a terminal that is gone…" |
 | It listens on once the secret is gone, or after a run that ended early; a signal before the secret is set does not stop it | "once the secret is gone…", "the signals are listened to only while there is something to take back…", "a signal before the secret is set…" |
 | A signal hides how the asking had ended, or that the put failed | "a signal does not hide how the asking had ended…" |
-| No `finally`; `--key-file` or `--smoke-key-file` not created before provisioning (their text had moved) | "the secret is removed even when handing over the first key throws", "with --key-file…", "the smoke key goes to a new 0600 file…" |
+| No `finally`; `--key-file` or `--smoke-key-file` not created before provisioning (their text had moved) | "the secret is removed even when setting it fails or handing over the first key throws…", "with --key-file…", "the smoke key goes to a new 0600 file…" |
 
 **Verification, round 4 (after the third review, 2026-12-05, measured here).**
 `node --test test/owner.test.mjs test/bootstrap.test.mjs`: 32 of 32. New: N3-3 (R4, the file moved
@@ -1871,6 +1902,9 @@ suites had only run on a machine where `bench/node_modules` and the fixtures alr
 Each exclusion names the import that justifies it, and
 `test/matrix.test.mjs` fails once the file no longer contains it (commit 587f3df, which
 also dropped the exclusion of `query/test/http.test.ts`: it no longer imports `app/`).
+A newer push to a branch, or to a pull request, stops the run before it, whose result nobody will read. A deploy's
+checks are this same file called by `deploy.yml`, and are never stopped so: the called file sees that run's event and
+ref, `push` on `main` or a start by hand. Neither are the weekly run and any run started by hand.
 Actions are pinned to full commit SHAs (checkout v7.0.1, setup-node v7.1.0, cache v6.1.0,
 upload-artifact v7.0.2, download-artifact v8.0.2; SHAs read from the tags through the Go
 module proxy and cross-checked against GitHub's tag pages). Rust comes from the runner's
@@ -1887,7 +1921,7 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
 | When | What | Can it stop a merge |
 |---|---|---|
 | A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`) | yes, through "CI passed" |
-| Mondays on `main`, by hand on any branch, and on a branch that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
+| Mondays on `main`, by hand on any branch, and on a pull request that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
 | By hand, on one machine | What measures speed (`app/e2e/measure-*.cjs`, `design-system/tools/speed.mjs`), the design-review images, the mutants that need a browser | no |
 
 - **Which pull requests.** `discover` takes the files that differ between the pull request's merge and the
@@ -1907,6 +1941,10 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
 - **No speed is judged on a runner.** Its speed is not the reference machine's and changes from run to run. The
   suites' upper limits on how long something took are printed and not judged (`VIZ_E2E_TIMES=0`); each waits for
   what it expects instead, with a generous limit. The budgets are measured by hand, before and after.
+- **A suite passes when three things hold**: it exits with 0, no line of it says FAIL, and it made at least as many
+  checks as its entry in `ci/browsers.mjs` names. The number is there because a suite that stops half-way, or whose
+  part no longer runs, says nothing of what it left out. It is the smallest that the suite makes in any of the three
+  engines. Whoever adds checks raises it, and whoever takes checks out lowers it, in the same change.
 - **When one fails**, the job's summary names the failed checks, and its artifact (kept 14 days) has the log of
   each command and an image of every page that was open at each failed check.
 - **By hand**, from the repository's root:
@@ -1922,29 +1960,33 @@ protection of `main` (Settings, Branches); the repository cannot check that sett
 
 ### End to end, on a stage
 
-The suites in `e2e/` test what a user of viz can rely on through the public address of a real deployment.
-`deploy/e2e.sh` makes that deployment, runs them and deletes it:
+The suites in `e2e/` test what a user of viz can rely on through the public address of a real deployment
+(`e2e/README.md`). `deploy/e2e.sh` makes that deployment, runs them and deletes it:
 
 ```
 deploy/e2e.sh all --stage <name> --out <dir> [--only ingest,query]     # needs the two Cloudflare variables
 ```
 
 - `up` refuses a name under which anything exists, because the end deletes everything under it (exit 4, nothing
-  changed). It deploys the stage with the migrations acknowledged (there is no data one could lose), bootstraps two
-  tenants, and starts the webhook receiver. The stage's ruler and the receiver stop by themselves after three hours.
+  changed), and a checkout without suites. (`check` looks at these two and does nothing else.) It deploys the stage with
+  the migrations acknowledged (there is no data one could lose), bootstraps two tenants, and starts the webhook
+  receiver. The stage's ruler and the receiver stop by themselves after three hours.
 - `suites` runs without the Cloudflare variables. What it leaves in `--out` (`junit.xml`, `results.json`) does not
   hold the account's workers.dev name. A run in which no test ran is a failure.
 - `down` deletes the stage and fails while anything named `viz-<name>-…` is left. `all` runs it whatever happened:
-  after Ctrl-C, when the terminal is closed, and when nothing reads its output any more (`| tee` stopped first). What
-  the deletion says is also in `<dir>/destroy.log`. Killed outright (`kill -9`, the machine switched off), it cannot:
-  run `deploy/e2e.sh down --stage <name>`.
+  after Ctrl-C, when the terminal is closed, and when nothing reads its output any more (`| tee` stopped first). A
+  second Ctrl-C does not cut it off. What the deletion says is also in `<dir>/destroy.log`. Killed outright (`kill -9`,
+  the machine switched off), it cannot: run `deploy/e2e.sh down --stage <name>`.
 
 The workflow "End to end" (`.github/workflows/e2e.yml`) runs the same steps on a stage called `e2e`: started by
-hand only, from `main` only, in the `production` environment that holds the Cloudflare secrets. Its `destroy` job
-runs also when a suite failed, when the deploy did, and when the run was cancelled. When GitHub itself is told to
-force-cancel, or `destroy` fails, run it again with `only_destroy`. As in the deploy, the engines and the web app
-are built in a job without secrets, and only the steps that call Cloudflare get the credentials. What a run costs
-is measured in `spikes/s25-ci-stage/README.md`.
+hand only, from `main` only, with the Cloudflare secrets of the `production` environment. Its first job is `check`: when
+the name is taken or there are no suites, the run ends there. Its `destroy` job runs also when a suite failed, when the
+deploy did, and when the run was cancelled, but only after a `check` that found the name free, so it never deletes a
+stage it did not make. When GitHub itself is told to force-cancel, or `destroy` fails, run it again with `only_destroy`. As
+in the deploy, the engines and the web app are built in a job without secrets, and only the steps that call Cloudflare
+get the credentials. Its jobs name the environment with `deployment: false`, GitHub's key for using an environment's
+secrets without recording a deployment, so the list of deployments to `production` stays the list of deploys. A run costs
+US$0.02 to 0.08, modelled from what two runs used (`spikes/s25-ci-stage/README.md`), and at worst US$2.
 
 **A suite that drives a browser is skipped there**, and the run's summary says so: Playwright's browser builds come
 without a hash, and the runner of this job has held the account's credentials. By hand such a suite runs where
@@ -1954,11 +1996,63 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
+  359 of 359, `tsc` clean.
+  New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
+  the header (`gateway/test/hosts.test.ts`); five backends asked once by many callers at a time and again after five seconds
+  (`gateway/test/gateway.test.ts`); a body of the bootstrap that does not end (`gateway/test/bootstrap.test.ts`). Five of them fail on
+  the source before. Mutants, on a copy outside git whose unmutated tests passed first: the nine of D137, the two of the health
+  and the bootstrap's in `gateway/scripts/mutants.mjs`, and the four of D75 whose text moved: **16 of 16 killed**; `--check`: all
+  110 apply. The local stack (`app/real/stack.mjs start`) came up, and made its tenant and keys, over http on a loopback
+  address; asked by another `Host` it answered 403. Not tested: a stage, the end-to-end suites, the browser suites, and what
+  the zone does with plain http on every path.
+- **The browser suites on GitHub's runners (D109, 2026-12-24).** The workflow "Browsers", started by hand on the branch, so
+  every engine and every time of day it has for the suites: run 51505873297 at `008fb651`, **29 of 29 jobs green** in 13
+  minutes, no failure and no rerun. How many checks each suite makes in each engine is in `app/README.md`, "In Firefox and
+  WebKit"; the design system's audit at every width makes 630. The jobs a pull request to the app starts, in Chromium: run
+  51505876841 at the same commit, eight of eight green, the design system's checks (890, and 180 of the quick audit) and the
+  local stack (157 and 31) among them.
+  *Time* (measured on GitHub by this change's reviewer): a run takes 5 to 7 minutes with or without them, because the
+  slowest component's job decides; one that touches the app has 38 jobs and 52 minutes of runners, 19 of them the browser's.
+  *Steadiness* (the same source): with four busy loops beside them on the runner's four cores, 30 of 30 runs of the eight
+  jobs passed, none near its time limit; with the browser killed at 30 different moments, 30 failures. Two races that
+  only some kinds of runner lost were found so and repaired (40 of 40 and 20 of 20 afterwards, on ten runners).
+  *Mutants* (`scripts/mutants-ci.mjs`, on a copy, on a runner): **91 of 91 killed**, among them one for each of the three
+  conditions under which a suite passes, and those the reviewer had found to survive (the runs at other times without their
+  time, packages installed with install scripts, the results of a failed end-to-end run not kept, five minutes for the
+  deletion).
+- **The end-to-end run (D109, 2026-12-24).** Its steps ran by hand on a stage, measured on Cloudflare:
+  `spikes/s25-ci-stage/README.md`. The workflow around them has not run: GitHub starts it from `main` only. Its rules
+  (who gets a secret, what is deleted when) are held by `test/workflow.test.mjs`, which evaluates its conditions for every
+  way `check` and `suites` can end, and `e2e.sh` by `test/e2e-stage.test.mjs`, with stand-ins for the deploy and real
+  signals. On Cloudflare: all the suites there were at that hour once (188 tests, 140 passed, 0 failed, 40 known defects, 8
+  skipped), and one run stopped with Ctrl-C while the suites ran and three times more while it deleted: exit 130, nothing left.
+  The suites as they are on `main` since #35 were run whole on another stage the same day: 316 passed, 0 failed, 113 known
+  defects, 11 skipped, in 28 minutes. The workflow gives them 60.
 - **The smoke test asks `/mcp` of every host it is served on (D109's change, 2026-12-24).** `test/smoke.test.mjs`
   answers as the gateway does on viz and on vis, and breaks one thing at a time in twenty-one ways: each must fail
   the smoke test with one problem that names it. Mutants on it in `scripts/mutants-release.mjs`: of the first eleven one
   survived, which took a `Link` without `Deprecation`, because the test always left both headers out together. Each is
   now also left out alone, and a twelfth mutant takes `Deprecation` without the `Link`: **12 of 12 killed**.
+- **Every mutation harness first shows that the tests pass (2026-12-24).** `test/mutants-check.test.mjs` runs each
+  of the 31 in a copy where no test can start: no test files, no packages, and an `npx`, `npm`, `cargo` and `go`
+  that fail. Each must say "the unmutated tests fail" and exit with 2: 63 of 63 tests in 4 s, 31 of them these.
+  **Before the change 28 of the 31 did not**: thirteen counted mutants as killed there (one ended "43 of 43 mutants
+  caught"); the others stopped with another status or without the reason. Two mutants in `scripts/mutants-ci.mjs`
+  take the first run out of a harness again.
+- **The suites at other times (2026-12-24, measured here).** Each component's suite was run on a copy with its
+  processes' clock moved (a small preloaded library, not in the repository). At 2027-01-01T00:05Z and at
+  2027-11-30T12:00Z: shard 185, ledger 120, edge 172, control 409, mcp 250, query 218, flush 85, compact 44, janitor
+  34, stack 60 and 4 (one skipped, as always), anomaly 292 (three skipped, as always), ruler 449, publisher 152,
+  docs 24, app 297 and the gateway's 418, all passing; the deploy scripts' 319 at the first of the two. At
+  2026-12-27T23:57:30Z, so that a day ended while they ran, shard, flush, compact, janitor and stack passed too. So
+  none of these takes today for granted at the times that have broken tests before (stack's retention tests, fixed
+  in #26). What did were browser suites (D109) and the app's local stack, whose fixed day of data had become older
+  than the 30 days a tenant keeps. **These runs missed one**, which CI met at 04:12:55Z the same day: stack's "a seal leads to a
+  flush…" took the minute for granted. With samples on both sides of a full hour its files sometimes lie in an order that
+  leaves nothing to merge: 0.5 to 1% of the cases between 7 and 25 minutes past the hour (the real planner, asked with modelled
+  files). Its samples now end in the last minute of the hour before (0.01%); 80 runs at 20 minutes of the hour passed, as did 80
+  without the change, so the planner's answers are the evidence, not these runs.
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
   viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in
@@ -3434,6 +3528,12 @@ production").
   documentation, not tried). Look at "Browsers" under Actions before a release that changes the app.
 
 - **"CI passed" stops nothing until the owner requires it** in the branch protection of `main` ("In a browser").
+
+- **A reviewer or a waiting time on the `production` environment holds back "End to end" too (D109)**, its `destroy`
+  job among them: the stage then stands until somebody approves (its ruler and the receiver stop by themselves after three
+  hours). A custom deployment protection rule makes those jobs fail, because `deployment: false` does not go with one
+  (both from GitHub's documentation, read on 2026-12-24, not tried). The owner would then give the workflow an
+  environment of its own, for `main` only, with the same two secrets, and name it in `e2e.yml`.
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
   that has keys, and no other route makes a key without one. control keeps an enabled admin key

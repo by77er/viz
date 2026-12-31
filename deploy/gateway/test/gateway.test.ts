@@ -362,6 +362,27 @@ describe('health', () => {
     expect(body.backends.control).toMatchObject({ ok: false, status: 503 })
   })
 
+  it('an isolate asks once, however many callers wait, and keeps what it found for five seconds', async () => {
+    let asked = 0
+    let answers = 200
+    const counted = { fetch: async () => (asked++, await new Promise((r) => setTimeout(r, 50)), new Response('ok', { status: answers })) } as unknown as Fetcher
+    const e = { ...env, INGEST: counted, QUERY: counted, CONTROL: counted, RULER: counted, MCP: counted } as unknown as Env
+    const get = async () => (await handle(new Request(`${BASE}/healthz`), e)).status
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      expect(await Promise.all(Array.from({ length: 20 }, get))).toEqual(Array(20).fill(200))
+      expect(asked).toBe(5)
+      answers = 500
+      vi.advanceTimersByTime(4_000)
+      expect([await get(), asked]).toEqual([200, 5])
+      vi.advanceTimersByTime(1_001)
+      expect([await get(), asked]).toEqual([503, 10])
+      expect([await get(), asked]).toEqual([503, 10])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('refuses methods other than GET and HEAD', async () => {
     expect((await call('/healthz', { method: 'POST' })).status).toBe(405)
     expect((await call('/healthz', { method: 'HEAD' })).status).toBe(200)

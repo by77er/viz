@@ -10,10 +10,9 @@
 //
 // It edits the sources in place (here and in ../contracts), so run it from control/ in a COPY
 // of the repository outside any git work tree (AGENTS.md: a mutant caught in a commit ships).
-// The copy needs control/ (with node_modules), contracts/, edge/src, shard/src, ruler/src,
-// mcp/src and dashboard/{src,examples,schema,package.json}, and janitor/src, compact/src and
-// flush/src (test/settings.test.ts reads retention with the janitor's own parser). It refuses to
-// run in a work tree.
+// The copy needs control/ with node_modules, and most of the other components, whose own code the
+// tests drive (the ruler, the MCP server, the janitor's parser of a retention record): leave out only
+// `.git`. It refuses to run in a work tree.
 import { execSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -52,7 +51,7 @@ const mutants = [
     "  if (base !== dash.revision) throw staleProblem(t, dash, base)\n  const before = specAt(t, dash.id, dash.head)\n  const r = applyPatch(before, ops, { baseRevision: base })",
     "  const before = specAt(t, dash.id, dash.head)\n  const r = applyPatch(before, ops, { baseRevision: dash.revision })"]]],
   ['apply without the apply scope', [['src/routes.ts', "'proposals.apply', D_APPLY)", "'proposals.apply', D_WRITE)"]]],
-  ['agent self-apply allowed', [['src/ops-proposals.ts', "if (c.id.kind === 'agent' && own && !general(t).agentsMayApply) {", 'if (false) {']]],
+  ['agent self-apply allowed', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (false) {\n    const own']]],
   ['proposal applied against a moved dashboard without the rebase check', [['src/ops-proposals.ts', 'if (ev.needsRebase) {', 'if (false) {']]],
   ['mutation not atomic with its audit row: a failure part-way, then a retry, leaves a change with no entry', [
     ['src/tenant.ts', 'const result = this.ctx.storage.transactionSync(() => {\n        const audits', 'const result = (() => {\n        const audits'],
@@ -176,7 +175,7 @@ const mutants = [
   ['review M-2: revocation re-arms the alarm after a request that wrote nothing', [['src/tenant.ts', "    if (this.rowsWritten !== before) await this.settle()\n    // Whether the token is dead now", "    await this.settle()\n    // Whether the token is dead now"]]],
   ['review M-2: a request that wrote something does not re-arm the alarm or publish', [['src/tenant.ts', '    if (this.rowsWritten !== before) await this.settle()\n    return out', '    return out']]],
   ['review m-1: an approver key\'s expiry is no alarm deadline', [['src/ops-oauth.ts', '    if (expires !== null) out.push(expires)\n', '']]],
-  ['review m-2: a body without Content-Length is read whole before its size is checked', [['src/oauth-http.ts', '    if (size > max) {\n      await reader.cancel().catch(() => {})\n      return null\n    }\n    parts.push(value)', '    parts.push(value)'], ['src/oauth-http.ts', '  const out = new Uint8Array(size)\n', '  if (size > max) return null\n  const out = new Uint8Array(size)\n']]],
+  ['review m-2: a body without Content-Length is read whole before its size is checked', [['../contracts/body.ts', '    if (size > max) {\n      await reader.cancel().catch(() => {})\n      return null\n    }\n    chunks.push(value)', '    chunks.push(value)'], ['../contracts/body.ts', '  if (chunks.length === 1) return chunks[0]!\n', '  if (size > max) return null\n  if (chunks.length === 1) return chunks[0]!\n']]],
   ['review m-3: a redirect URI may carry non-ASCII (bidirectional, invisible) characters', [['src/oauth.ts', "  if (/[^\\x20-\\x7e]/.test(u)) return 'must be ASCII", "  if (false) return 'must be ASCII"]]],
   ['review m-5: the approval warns to approve only what one started for loopback redirects only', [['src/ops-oauth.ts', '  const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]\n', '  const warnings: string[] = isLoopback(req.redirect_uri) ? [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`] : []\n']]],
   ['review m-5: the authorize page warns for loopback redirects only', [['src/oauth-http.ts', "    'Approve only a connection you started yourself, in the application you mean to connect.',\n    'Anyone can make a link to this page and send it to you.',\n", "    ...(isLoopback(redirectUri) ? ['Approve only a connection you started yourself, in the application you mean to connect.', 'Anyone can make a link to this page and send it to you.'] : []),\n"]]],
@@ -236,6 +235,14 @@ const mutants = [
   ["rate limit (D70) M-2: an absent limiter is logged on every request", [["src/ratelimit.ts", "  if (logged.has(what)) return\n", ""]]],
   ["rate limit (D70) M-2: an absent limiter is not logged", [["src/ratelimit.ts", "  logOnce(`${name}:absent`, ", "  void (`${name}:absent`, "]]],
   ["rate limit (D70) M-2: /healthz does not report the limiters", [["src/index.ts", "...LIMITERS.map((n) => `${n}: ${limits[n]}`), ", ""]]],
+  // ---- D70, answers and counts (24 December 2026); tests: test/oauth-answers.test.ts, test/ratelimit.test.ts ----
+  ["rate limit (D70) answers and counts: one count for every use of a network", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, key]"]]],
+  ["rate limit (D70) answers and counts: a count for each sender a request claims", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, `${use}.${req.headers.get('Sec-Fetch-Site')}|${key}`]"]]],
+  ["rate limit (D70) answers and counts: what nobody sees is served and counted", [["src/oauth-http.ts", "if (authorizes && unseen(req)) return", "if (false) return"]]],
+  ["rate limit (D70) answers and counts: a window of another site is refused too", [["src/oauth-http.ts", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') || ("]]],
+  ["rate limit (D70) answers and counts: every scope that is not offered is named", [["src/oauth.ts", "unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null", "unknown.join(' ')"]]],
+  ["rate limit (D70) answers and counts: error_description keeps every character", [["src/oauth-http.ts", "description.replace(/[^\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]/g, '')", "description"]]],
+  ["rate limit (D70) answers and counts: a repeated parameter is named whatever it is called", [["src/oauth-http.ts", "FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'", "`The parameter ${k}`"]]],
   // ---- the second review of D70 (design/reviews/d70-rate-limits-r2.md): the cascade, the share, m-2, and the list of dead credentials ----
   ["rate limit (D70) R2-M1: a wider key is asked after a narrower one was skipped (the fuse alone counts a dead credential again)", [["src/ratelimit.ts", "    if (verdict === 'unchecked') return null\n", ""]]],
   ["rate limit (D70) R2 m-2: an expired refresh token or code is counted against its network again", [["src/oauth-http.ts", "  if (credentialExpired(presented)) return unknownGrant()\n", "  if (credentialExpired(presented)) return refusedHere(req, env, unknownGrant())\n"]]],
@@ -299,14 +306,51 @@ const mutants = [
   ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  // ---- D114: who may apply, and what a name, a body and a patch may be ----
+  ['D114 agents: one agent applies what another wrote', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (!mayApply(t, c) && (by.subject === c.id.subject || editors.some((e) => e.subject === c.id.subject))) {\n    const own']]],
+  ['D114 body: nested as deep as the sender likes', [['src/index.ts', 'if (deeperThan(body, MAX_BODY_DEPTH)) throw', 'if (false) throw']]],
+  ['D114 body: each change of a proposal has a count of its own for what it copies', [['src/ops-proposals.ts', 'applyOps(doc, ch.ops, copies)', 'applyOps(doc, ch.ops)']]],
+  ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
+  ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
+  ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
+  ['D114 names: only control characters are refused', [['src/util.ts', '(?![\\u{FE00}-\\u{FE0F}])${INVISIBLE_CLASS}|[\\p{Zl}\\p{Zp}\\u{2800}]', '[\\p{Cc}]']]],
+  ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
+  // The name an application gives itself, without the characters that show as nothing (contracts/text.ts); what a granted scope includes (contracts/oauth.ts).
+  ['names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFB}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
+  ['names: one that an earlier release signed is shown as it signed it', [['src/oauth.ts', 'name: displayName(r.name)', 'name: r.name']]],
+  ['names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', '({ ...c, name: displayName(c.name) })', 'c']]],
+  ['names: the approval\'s answer puts the name into a sentence', [['src/ops-oauth.ts', `warnings.push("The application's name is the one it gives itself. viz has not checked it.")`, 'warnings.push(`The application\'s name ("${client.name}") is the one it gives itself. viz has not checked it.`)']]],
+  ['includes: what a granted scope includes is said to be withheld', [['src/ops-oauth.ts', 'req.scope.filter((s) => !covers(granted, s))', 'req.scope.filter((s) => !granted.includes(s))']]],
+  ['includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) {\n', '  if (false) {\n']]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 
+/** The suite's error, with its output, if it failed, or null. */
+const failure = () => {
+  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
+  try {
+    // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
+    // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
+    execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return Object.assign(e, { out: String(e.stdout ?? '') + String(e.stderr ?? '') })
+  } finally {
+    rmSync(cache, { recursive: true, force: true })
+  }
+}
+
 const only = process.argv[2]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
+const unmutated = failure()
+if (unmutated) {
+  console.error(`the unmutated tests fail (${process.env.MUTANT_TESTS ?? 'the whole suite'}):\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800) || unmutated.message}`)
+  process.exit(2)
+}
 let survived = 0
 let n = 0
-for (const [name, edits] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, edits] of chosen) {
   n++
   const originals = new Map()
   let applied = true
@@ -322,17 +366,15 @@ for (const [name, edits] of mutants) {
   let noResult = false
   let timedOut = false
   let detail = ''
-  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
   if (applied) {
     try {
       // The generated document must follow its source, as it would in a real change.
       if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
-      // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
-      // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
-      execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+      const e = failure()
+      if (e) throw e
     } catch (e) {
       if (e.status === 124 || e.status === 137) timedOut = true
-      const out = String(e.stdout ?? '') + String(e.stderr ?? '')
+      const out = e.out ?? ''
       const tests = /Tests\s+(\d+) failed/.exec(out)
       const files = [...new Set([...out.matchAll(/FAIL\s+(test\/[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1].replace('test/', '').replace('.test.ts', '')))]
       // Only a test that ran and failed, or a run that hung past the timeout, kills a mutant. A
@@ -347,7 +389,6 @@ for (const [name, edits] of mutants) {
       } else noResult = true
     }
   }
-  rmSync(cache, { recursive: true, force: true })
   for (const [file, text] of originals) writeFileSync(file, text)
   if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
   if (!applied) {
