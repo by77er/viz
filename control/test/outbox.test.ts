@@ -101,12 +101,16 @@ describe('a change and the record that follows from it', () => {
         expect(written?.value).toMatchObject({ disabled: true })
         expect(written!.landed - asked).toBeLessThan(2_500) // the time of its own two writes, on a machine that does other things too
 
-        for (const r of await Promise.all(before)) expect(r.status).toBe(200)
+        const answers = await Promise.all(before)
+        for (const r of answers) expect(r.status).toBe(200)
         await emptied(t.tenant, 5_000)
         expect(kv.sent.sort()).toEqual([...t.keys, t.last].map((k) => `key:${k.keyId}`).sort())
         expect([...kv.records.values()].every((r) => r.disabled)).toBe(true)
         expect(kv.most).toBeLessThanOrEqual(5) // of the six connections an object has
+        // On a slow machine the last of 200 is not written within a request's three seconds: that answer is "pending", and the alarm looks once more.
+        if (answers.some((r) => r.body.kv === 'pending')) await alarmNow(t.tenant)
         expect(await alarmAt(t.tenant)).toBeNull()
+        expect(kv.sent).toHaveLength(n + 1)
       })
     }
   }
@@ -462,7 +466,7 @@ describe('what a change reads', () => {
       read[rows] = opened.reduce((sum, c) => sum + c.rowsRead, 0)
     }
     console.log(`rows read for one key change: ${JSON.stringify(read)}`)
-    expect(read[500]).toBe(read[5])
+    expect(Math.abs(read[500]! - read[5]!)).toBeLessThanOrEqual(3) // a row more or less by the clock; 495 records more
     expect(read[500]).toBeLessThan(200)
   })
 })

@@ -1217,11 +1217,11 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ## Verification
 
 2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
-`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 474 of 474 in 35 files; `tsc` clean. With it `edge/` 175 of 175, `mcp/` 252 of 252, `dashboard/` 322 of 322, `deploy/` 418 of 418 and 359 of 359.
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 474 of 474 in 36 files; `tsc` clean. With it `edge/` 175 of 175, `mcp/` 252 of 252, `dashboard/` 322 of 322, `deploy/` 418 of 418 and 359 of 359.
 New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
 Against the source before each change, the three cases of `keys.test.ts` fail, and all 15 of `kept.test.ts`.
 `outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
-One key change reads 48 rows, whether 5 or 500 records wait (counted by `outbox.test.ts`).
+One key change reads about 125 rows in a tenant with 21 keys, whether 5 or 500 records wait (`outbox.test.ts`); 88 of them are the tenant's secrets, read four times, so the number grows with the keys (200 at most).
 
 *How long the upgrade takes, measured here* (workerd on the shared machine, two runs, the first request to an object whose storage is at version 3, evicted before; the time includes the call itself).
 On Cloudflare it is not measured; a constructor has 30 s of CPU there.
