@@ -14,7 +14,7 @@ export const RECORDING_META = 'viz-recording'
 /** contracts/public.ts `RecordingDescriptor`, with its instants as Unix ms. */
 export interface Recording {
   tenant: string
-  /** "A recording of the synthetic demo shop": the page completes it with the instant. */
+  /** What was recorded, "A made-up shop in a payments outage": the page completes it with the instant. */
   notice: string
   /** The instant every answer is as of: the app's "now" (`clock.ts`). */
   frozenAt: number

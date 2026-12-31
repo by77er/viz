@@ -366,6 +366,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Reproduce.** Let only the chart's query of a firing monitor be answered with 503.
 - **Happens.** "The ruler runs the same query, which is why the monitor cannot be evaluated", under "Firing since 00:35".
 - **Cause.** One sentence for every failure (`MonitorPage.tsx:832`). **Fix, small.** Say it only for a refused query (400, 422).
+- **Repaired** that way (`app/src/monitors/ChartFailure.tsx`), and not for a limit or a range too long, which are the chart's alone.
 
 ### APP-F21 (minor): on a device whose clock runs ahead, figures are too low, without a word
 

@@ -7,8 +7,8 @@ export function instantText(ms: number, readerNowMs: number): string {
   return `${momentText(ms / 1000, readerNowMs)} ${zoneName(LOCAL, ms)}`.replaceAll(' ', '\u00a0')
 }
 
-/** "A recording of the synthetic demo shop as of 24 Dec 10:15 UTC." `readerNowMs` is the real time, not the app's: a recording is read long after it was made. */
-export const noticeText = (r: Recording, readerNowMs: number): string => `${r.notice} as of ${instantText(r.frozenAt, readerNowMs)}.`
+/** "A made-up shop in a payments outage, recorded 24 Dec 10:15 UTC. Not live, read-only." Two lines on a phone at most. `readerNowMs` is the real time, not the app's: a recording is read long after it was made. */
+export const noticeText = (r: Recording, readerNowMs: number): string => `${r.notice}, recorded ${instantText(r.frozenAt, readerNowMs)}. Not live, read-only.`
 
 /** Said on every page of a recording. A note, not a state that needs attention: no mark. */
 export function RecordingBanner({ recorded }: { recorded: Recording }) {

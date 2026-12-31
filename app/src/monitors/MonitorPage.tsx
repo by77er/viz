@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, isLimited } from '../api/errors'
 import { getMonitor, getRenderedAlerts, listMonitors, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
@@ -14,8 +14,11 @@ import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { listKey, NoMonitorPermission } from './MonitorsListPage'
+import { AppLink } from '../shell/AppLink'
+import { useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
+import { ChartFailure } from './ChartFailure'
 import { Ago, Status, Words } from './Status'
 import { isFrozen, now as clockNow } from '../lib/clock'
 
@@ -129,8 +132,6 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const monitor = useMemo<Monitor | null>(() => (base && override ? { ...base, ...override } : base), [base, override])
   const firing = monitor ? monitor.alerts.filter((a) => a.state === 'firing') : []
   const now = doc ? doc.nowMs + (tick - doc.receivedAt) : tick
-  // Who acknowledged is part of a recording; that nobody did is not worth a column there, where nobody can.
-  const ackShown = !recorded || (monitor?.alerts.some((a) => a.acknowledged) ?? false)
 
   useEffect(() => {
     document.title = monitor ? `${monitor.name} · Monitors · viz` : 'Monitors · viz'
@@ -318,7 +319,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
           <p className="vz-page-sub" data-lines="2" data-waiting={monitor ? undefined : ''} data-testid="monitor-sub">
             {monitor ? (
               <>
-                {firing.length > 0 && !monitor.acknowledged && !recorded ? 'Not acknowledged. ' : ''}
+                {firing.length > 0 && !monitor.acknowledged ? 'Not acknowledged. ' : ''}
                 {notified.length ? (
                   <>
                     Notified {receiverWords(monitor)} at <time className="vz-qty">{when(Math.min(...notified), now)}</time>
@@ -348,11 +349,17 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
           </p>
         </div>
         {/* While it is asked for, the row of actions is reserved and holds no button: which actions the monitor has is not known yet, and a
-            button drawn now would stand where Acknowledge lands when it arrives (second review, N1). A recording has no actions. */}
+            button drawn now would stand where Acknowledge lands when it arrives (second review, N1). A recording has no actions, and only
+            says who has the monitor. */}
         {!monitor && !recorded && (
           <div className="vz-notice-group" data-testid="monitor-actions">
             <div className="vz-controls" data-waiting="" />
           </div>
+        )}
+        {recorded && doneText && (
+          <span className="vz-status" data-state="ack" data-testid="ack-done-words">
+            {doneText}
+          </span>
         )}
         {monitor && !recorded && (
           <div className="vz-notice-group" data-testid="monitor-actions">
@@ -494,11 +501,9 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                           <th role="columnheader" className="vz-label">
                             Value
                           </th>
-                          {ackShown && (
-                            <th role="columnheader" className="vz-label">
-                              Acknowledged
-                            </th>
-                          )}
+                          <th role="columnheader" className="vz-label">
+                            Acknowledged
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
@@ -521,11 +526,9 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                             <td role="cell" data-label="Value">
                               {a.noData ? 'no data' : valueWords(a.value, monitor)}
                             </td>
-                            {ackShown && (
-                              <td role="cell" data-label="Acknowledged" data-testid="alert-ack">
-                                {a.acknowledged ? `By ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, now)}` : a.state === 'firing' ? 'Nobody yet' : 'Not firing yet'}
-                              </td>
-                            )}
+                            <td role="cell" data-label="Acknowledged" data-testid="alert-ack">
+                              {a.acknowledged ? `By ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, now)}` : a.state === 'firing' ? 'Nobody yet' : 'Not firing yet'}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -570,9 +573,9 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 <dt>Runbook</dt>
                 <dd>
                   {monitor.runbookUrl ? (
-                    <a className="vz-link" href={monitor.runbookUrl} rel="noreferrer noopener" target="_blank" data-testid="runbook">
+                    <AppLink href={monitor.runbookUrl} testId="runbook">
                       Open the runbook
-                    </a>
+                    </AppLink>
                   ) : (
                     'none'
                   )}
@@ -642,7 +645,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 {/* Written when opened: a closed disclosure holds no well to scroll or focus. */}
                 {textOpen && (
                   <pre className="vz-query code-scroll is-prose" tabIndex={0} aria-label="Text form of this monitor" data-testid="monitor-digest">
-                    {monitorText({ ...doc, monitor }, me, now, doneText, recorded)}
+                    {monitorText({ ...doc, monitor }, me, now, doneText)}
                   </pre>
                 )}
               </details>
@@ -804,8 +807,9 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
   }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, thresholdLabel])
   const stale = result.isPlaceholderData
   const failed = result.isError ? result.error : null
+  const againAt = useAskAgain(failed, () => void result.refetch())
   return (
-    <section className="vz-panel" aria-labelledby="chart-title" aria-busy={result.isFetching} data-testid="monitor-chart" data-state={result.isFetching ? 'waiting' : failed ? 'failed' : drawn ? 'drawn' : result.data ? 'empty' : 'idle'}>
+    <section className="vz-panel" aria-labelledby="chart-title" aria-busy={result.isFetching} data-testid="monitor-chart" data-state={result.isFetching ? 'waiting' : failed ? (isLimited(failed) ? 'limited' : 'failed') : drawn ? 'drawn' : result.data ? 'empty' : 'idle'}>
       <div className="vz-panel-head">
         <h2 className="vz-panel-title" id="chart-title">
           The query, with its threshold
@@ -846,16 +850,9 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
           </div>
         )}
         {failed && !drawn ? (
-          <div className="vz-empty" role="alert" data-testid="chart-error">
-            <p className="vz-empty-title">
-              <span className="vz-mark" data-state="critical" />
-              The query could not be drawn
-            </p>
-            <p data-testid="chart-error-message">{failed.message}</p>
-            <p>{answerLine(failed)} The ruler runs the same query, which is why the monitor cannot be evaluated.</p>
-          </div>
+          <ChartFailure error={failed} againAt={againAt} />
         ) : drawn ? (
-          <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.data!.window.step)} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? { title: 'The latest query failed', node: <p>{failed.message}</p> } : null} parked={false} />
+          <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.data!.window.step)} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? (againAt !== null ? { title: failed.message, node: <ChartFailure error={failed} againAt={againAt} /> } : { title: 'The latest query failed', node: <p>{failed.message}</p> }) : null} parked={false} />
         ) : result.data ? (
           <div className="vz-empty" role="status" data-testid="chart-empty">
             <p className="vz-empty-title">The query returned no series</p>

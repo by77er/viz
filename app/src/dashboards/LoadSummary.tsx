@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { AgainIn } from '../shell/Limited'
 import type { Limited, LoadSummary } from './store'
 
 /**
@@ -32,24 +32,11 @@ export function LoadSummaryText({ summary, before }: { summary: LoadSummary; bef
  * panels, and when the store asks them again, counted down on the real clock. No mark: there is nothing for the reader to do.
  */
 export function LimitedBanner({ limited }: { limited: Limited }) {
-  const [left, setLeft] = useState(() => limited.retryAt - performance.now())
-  useEffect(() => {
-    setLeft(limited.retryAt - performance.now())
-    const tick = setInterval(() => setLeft(limited.retryAt - performance.now()), 1000)
-    return () => clearInterval(tick)
-  }, [limited])
   const n = limited.panels
   return (
     <div className="vz-banner" data-testid="limited-line">
       <p>
-        {limited.error.message} {n === 1 ? 'The panel it refused is' : `The ${n} panels it refused are`} asked again{' '}
-        {left > 500 ? (
-          <>
-            in <span className="vz-qty">{Math.ceil(left / 1000)} s</span>.
-          </>
-        ) : (
-          'now.'
-        )}
+        {limited.error.message} {n === 1 ? 'The panel it refused is' : `The ${n} panels it refused are`} asked again <AgainIn retryAt={limited.retryAt} />.
       </p>
     </div>
   )

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { substitute } from '../../../dashboard/src/index.ts'
 import { PromApiError } from '../api/client'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, isLimited } from '../api/errors'
 import type { DashboardDocument, DashboardList, DashboardSummary } from '../api/types'
 import { CopyButton } from '../explore/CopyButton'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
@@ -14,6 +14,7 @@ import { momentText } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { actorWords, agentOf, AgentBy, DashboardsListPage, listKey, NoPermission, PAGE } from './DashboardsListPage'
+import { AgainIn, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
@@ -388,7 +389,7 @@ function DashboardText({ resolved, store, summaryKey, agent, facts }: { resolved
         const all = panelSentences(s.result.resolved, id, d, s.result.window, now, agent)
         return { id, title, head: all[0]!, lines: all.slice(1) }
       }
-      return { id, title, lines: [s.waiting ? 'Waiting for its answer.' : s.halted ? 'Its request was stopped before it was answered.' : 'It has no answer for this range: its query could not run.'], head: `${title}.` }
+      return { id, title, lines: [s.waiting ? 'Waiting for its answer.' : s.halted ? 'Its request was stopped before it was answered.' : isLimited(s.error) ? 'Not answered yet: it is asked again with the others, as the line above says.' : 'It has no answer for this range: its query could not run.'], head: `${title}.` }
     })
     const wNow = w as QueryWindow | null
     return { panels, digest: () => dashboardText(resolved, digests, wNow), range: wNow }
@@ -463,6 +464,7 @@ function VariableField({ name, def, resolved, window: w, store, onChange }: { na
     staleTime: 60_000,
     queryFn: ({ signal }) => store.limiter.run((s) => client.labelValues(lookup!.label, { ...(lookup!.match ? { match: [lookup!.match] } : {}), start, end }, { signal: s }), signal),
   })
+  const againAt = useAskAgain(asked.error, () => void asked.refetch())
 
   if (def.kind === 'text')
     return (
@@ -513,7 +515,15 @@ function VariableField({ name, def, resolved, window: w, store, onChange }: { na
       </select>
       {(unread || asked.isError) && (
         <span className="vz-help" id={`${id}-help`} data-testid={`variable-${name}-help`}>
-          {unread ? 'This variable\'s values come from a query this app cannot run yet; only the value in use is offered.' : `The values could not be listed: ${asked.error?.message}`}
+          {unread ? (
+            'This variable\'s values come from a query this app cannot run yet; only the value in use is offered.'
+          ) : againAt !== null ? (
+            <>
+              The other values are asked for again <AgainIn retryAt={againAt} />.
+            </>
+          ) : (
+            `The values could not be listed: ${asked.error?.message}`
+          )}
         </span>
       )}
     </div>

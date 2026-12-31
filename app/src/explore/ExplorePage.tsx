@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { PromApiError } from '../api/client'
-import { answerLine, busyLine, errorAdvice, errorKind, retryDelayMs, shouldRetry } from '../api/errors'
+import { answerLine, busyLine, errorAdvice, errorKind, isLimited, retryDelayMs, shouldRetry } from '../api/errors'
 import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
 import { Chart, figureFormat, toSpec, type ShownRange } from '../charts'
@@ -21,6 +21,7 @@ import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { useBackendInfo } from '../shell/AppShell'
 import { MOD, useCommands } from '../shell/commands'
+import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
 import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
@@ -490,7 +491,11 @@ export function ExplorePage() {
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
   const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
   const shown = drawn ? description : null
-  const errorNode: ReactNode = error ? (
+  // Refused by a recording's limit: nothing is wrong with the query, and it goes again by itself.
+  const againAt = useAskAgain(error, () => void query.refetch())
+  const errorNode: ReactNode = isLimited(error) && againAt !== null ? (
+    <LimitedState error={error} retryAt={againAt} />
+  ) : error ? (
     <ErrorState
       error={error}
       tries={query.failureCount}

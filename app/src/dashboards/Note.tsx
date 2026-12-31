@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
+import { AppLink, placeOf } from '../shell/AppLink'
 
 /**
  * A text note's Markdown as text a person reads (D-M1 of the third design review): headings as
  * headings, paragraphs and lists as the system's prose, strong emphasis as weight. Only the
  * Markdown a note uses is read: `#` headings, paragraphs, `-`/`*`/`1.` lists, `**strong**`,
  * `*emphasis*` (shown as plain text: the system has no italics), `` `code` `` (mono) and
- * `[text](https://…)` links. Nothing is ever written as HTML: every part is a React text node.
+ * `[text](https://…)` links, whose address may also be a page of this app (`/monitors`). A list whose every item begins with a
+ * link is a way on, not prose: it is drawn as the system's list of links, a finger tall each. Nothing is ever written as HTML: every part is a React text node.
  */
 export interface NoteBlock {
   kind: 'heading' | 'paragraph' | 'list'
@@ -83,13 +85,16 @@ function inlineParts(line: string): Part[] {
     if (m.index > at) out.push({ text: line.slice(at, m.index) })
     if (m[1] !== undefined || m[2] !== undefined) out.push({ text: (m[1] ?? m[2])!, strong: true })
     else if (m[3] !== undefined) out.push({ text: m[3], code: true })
-    else if (m[4] !== undefined) out.push(/^https?:\/\//.test(m[5]!) ? { text: m[4], href: m[5]! } : { text: m[4] })
+    else if (m[4] !== undefined) out.push(placeOf(m[5]!, '') ? { text: m[4], href: m[5]! } : { text: m[4] })
     else out.push({ text: (m[6] ?? m[7])! })
     at = m.index + m[0].length
   }
   if (at < line.length) out.push({ text: line.slice(at) })
   return out
 }
+
+/** Whether a list is a way on: each of its items begins with a link. Pure. */
+export const leadsOn = (b: NoteBlock): boolean => b.kind === 'list' && !b.ordered && b.lines.every((l) => inlineParts(l)[0]?.href !== undefined)
 
 function Inline({ line }: { line: string }) {
   return (
@@ -102,9 +107,9 @@ function Inline({ line }: { line: string }) {
             {p.text}
           </code>
         ) : p.href ? (
-          <a key={i} className="vz-link" href={p.href} rel="noreferrer noopener" target="_blank">
+          <AppLink key={i} href={p.href}>
             {p.text}
-          </a>
+          </AppLink>
         ) : (
           <span key={i}>{p.text}</span>
         ),
@@ -135,7 +140,7 @@ export function Note({ markdown, level, lead }: { markdown: string; level: 2 | 3
               ))}
             </ol>
           ) : (
-            <ul key={i} className="vz-text">
+            <ul key={i} className={leadsOn(b) ? 'vz-links' : 'vz-text'}>
               {b.lines.map((l, j) => (
                 <li key={j}>
                   <Inline line={l} />

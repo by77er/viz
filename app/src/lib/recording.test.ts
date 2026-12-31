@@ -5,7 +5,7 @@ import { parseRecording, recording, setRecording } from './recording'
 const descriptor = {
   readOnly: true,
   tenant: 'demo',
-  notice: 'A recording of the synthetic demo shop',
+  notice: 'A made-up shop in a payments outage',
   frozenAt: '2026-12-09T20:28:00Z',
   expiresAt: '2026-12-16T00:00:00Z',
   heldFrom: '2026-12-08T19:28:00Z',
@@ -18,7 +18,7 @@ describe('what a recording says it is (recording.ts)', () => {
   it('is read from the descriptor, its instants as Unix ms', () => {
     expect(read()).toEqual({
       tenant: 'demo',
-      notice: 'A recording of the synthetic demo shop',
+      notice: 'A made-up shop in a payments outage',
       frozenAt: Date.UTC(2026, 11, 9, 20, 28),
       expiresAt: Date.UTC(2026, 11, 16),
       heldFrom: Date.UTC(2026, 11, 8, 19, 28),

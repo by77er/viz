@@ -41,6 +41,20 @@ export function errorKind(error: unknown): ErrorKind {
   return 'server'
 }
 
+/**
+ * Refused by a recording's limit per address, the only 429 it has: nothing is wrong with the query, and the wait is short and
+ * known, so what was refused is asked again by itself when it is over. On a live deployment a 429 is an error like another.
+ */
+export const isLimited = (e: unknown): e is PromApiError => isFrozen() && e instanceof PromApiError && e.status === 429
+/** Without a `Retry-After`, a refused query is asked again after this long. */
+export const LIMITED_RETRY_MS = 60_000
+
+/**
+ * Whether the API refused the query for what it says (400 or 422), so that whoever else runs it is refused too. A refusal for how
+ * much is asked is not one: a limit or a resolution is of the range on screen.
+ */
+export const refusedForWhatItAsks = (e: unknown): boolean => ['query', 'unsupported'].includes(errorKind(e))
+
 /** Asking again: at most this many retries (so four tries), and never past the waiting table's 60 s stop. */
 export const RETRY = {
   /** Retries after the first try. */
@@ -140,8 +154,6 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
     case 'scope':
       return 'The key this tab signed in with cannot read metrics. Sign in again with a key that has the read scope.'
     case 'busy':
-      // The only thing that is ever busy on a recording is its limit per address, which names its own wait.
-      if (isFrozen() && error instanceof PromApiError && error.status === 429) return `Run the query again in ${seconds(error.retryAfterMs ?? 60_000)}.`
       return tries > 1
         ? `The API stayed busy: the query was sent ${tries} times over ${seconds(elapsedMs)}. Run it again in a moment.`
         : 'The API was busy. Run the query again in a moment.'

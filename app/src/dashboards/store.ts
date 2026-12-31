@@ -9,13 +9,14 @@
  * A panel's state is an immutable object, replaced when it changes, and each panel subscribes
  * to its own: an answer for one panel renders that panel and nothing else.
  */
-import { PromApiError, type PromClient } from '../api/client'
+import type { PromApiError, PromClient } from '../api/client'
+import { isLimited, LIMITED_RETRY_MS } from '../api/errors'
 import type { PromQueryData } from '../api/types'
 import type { SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import type { ResolvedDashboard } from './model'
 import { Limiter, Loader, type PanelOutcome, type PanelRequest } from './scheduler'
-import { isFrozen, now as clockNow } from '../lib/clock'
+import { now as clockNow } from '../lib/clock'
 
 /** A panel's answer, with what it answers: the dashboard as it was resolved (queries, variables) and the window. Everything a panel says about its data comes from here. */
 export interface PanelResult {
@@ -56,14 +57,6 @@ export interface Limited {
   panels: number
   retryAt: number
 }
-
-/**
- * Refused by a recording's limit per address, the only 429 it has: the wait is short and known, so the panels are asked again
- * together when it is over. On a live deployment a 429 is one panel's error, with its own Retry.
- */
-export const isLimited = (e: unknown): e is PromApiError => isFrozen() && e instanceof PromApiError && e.status === 429
-/** Without a `Retry-After`, a limited panel is asked again after this long. */
-export const LIMITED_RETRY_MS = 60_000
 
 const IDLE: PanelState = { waiting: false, since: 0, result: null, stale: false, error: null, halted: null }
 /** The waiting table's last row: stop, keep what arrived, and say so. */
