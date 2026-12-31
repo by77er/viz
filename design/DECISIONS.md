@@ -808,7 +808,8 @@ fit to page.
 ## D34. The publisher is nudged by the maintenance run and driven by its own alarm; no cron, no queue
 
 **Decision.** Every maintenance run (`stack/src/maintain.ts`, the consumer of `viz-maint`)
-ends by nudging its cell's publisher with `nudge(PUBLISHER, cell, [tenant])`
+nudges its cell's publisher (since D113 before its merges, and again if they changed the ledger) with
+`nudge(PUBLISHER, cell, [tenant])`
 (`publisher/src/nudge.ts`): one RPC to `Publisher.notify`, which writes the tenant to
 `pending` and a `publish` deadline (`publishIntervalMs`, 2 min, after the first nudge, so
 nudges coalesce into one commit per table). The nudge is best effort and bounded (2 s); if it
@@ -821,7 +822,7 @@ two has left the window, so one expiry drops them all). The alarm is set at the 
 deadline and deleted when there is none. Nothing on the ingest or flush path, and nothing in
 the cron, calls the publisher. As built in `publisher/`, and **wired since 2026-11-19**:
 `stack/wrangler.jsonc` binds `PUBLISHER` (class `Publisher` of viz-publisher, which deploys
-first), `maintainTenant` (`stack/src/maintain.ts`) ends with the nudge only when that binding
+first), a run (`stack/src/maintain.ts`) nudges only when that binding
 exists, and the janitor's purge also waits for the publisher's `safeToDelete`
 (`stack/README.md`, "The publisher wired in"; on Cloudflare, `deploy/README.md`, Trial 3).
 A tenant whose only waiting tombstones are held back by the publisher is looked at again after
@@ -5867,6 +5868,12 @@ revocation row that breaks a limit is now set aside too). This entry replaces th
 TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
 reachable through the keys API.
 
+**Since D114 (d)** (2026-12-24) the outbox writes each KV name on its own (`control/src/outbox.ts`), so there
+is no head for a row to block and no drain to bound. What this entry decides still holds: KV's limits are
+checked before the write, only a row that breaks one is set aside, with its audit entry, a key's record
+becoming a delete, and whatever KV throws is retried. "Head", "behind it" and "drain" below describe the
+outbox as it was.
+
 **The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
 `drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
 expiry is its KV record's `expiration`, and the KV binding takes that as a 32-bit count of
@@ -7020,12 +7027,162 @@ four times as much, on the strength of one reading of a page.
 **Would change if.** A tenant needs a long value whole in a message (then a link to the alert, which has
 it from the data, not a longer message).
 
-## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
+## D113. The work nobody waits for goes on when a part of it fails
+
+Compaction, retention, deletion and publication have no caller who would notice that they stopped. This
+entry records what keeps them going when a part of them fails.
+
+**Decision.**
+
+1. **A merge that fails costs only itself.** A merge that ends in an error, or throws anywhere between
+   reading its inputs and the ledger's answer, ends the run's work on its kind of table (the two metric
+   tables together, `spans`, `trace_index` or `logs`). The other kinds go on with what is left of the
+   run's CPU budget, and so does the rest of the maintenance run. A swap that the ledger refuses twice
+   in one run for the same files counts as a failure too: planning again changes nothing.
+2. **Its files rest.** The merge is noted with the names of its files, and they are left out of every
+   other merge for ten minutes, after a second failure for an hour, then six hours, then a day each
+   time. They are then tried among themselves, half as many at a time as the merge that failed had, so
+   a file that no merge can take is soon alone and what it was merged with goes on without it. (While
+   its day is open the fewest are two: one file alone is a merge only once the day has closed.)
+   Whatever else is due goes first, in every table. Files that rest are still live: no merge may jump
+   over them (D22), so some of their neighbours can wait with them until a day closes.
+
+   A file that failed alone is **set aside**: of all such files of a kind one is tried a day, in turn, and
+   if it merges the next is due at once. While any file of a kind is known to fail, the kind is merged from
+   its newest day and newest files backwards, not from its oldest. So old files that no merge can take, however
+   many, do not hold up new ones: with 32, 128, 320 and 960 of a closed day, files that arrive every ten minutes
+   are merged as if there were none (counted in a pretend lake over six days). Each run also pays
+   for one merge that fails until all are set aside, about two in all for each such file. Point 3 has the one delay.
+3. **A kind of which nothing can be merged pauses.** Eight merges of a kind that fail one after another,
+   none succeeding in between, begin a pause of six hours. If the last of them was of new files of the newest
+   day, the kind itself seems at fault (an engine that is broken for it, or a store that did not answer) and nothing
+   of it is merged, whatever is flushed and whatever is due again. If it was of older files or a retry, that says nothing
+   of new ones: those of the newest day go on, and the rest waits. After the pause one merge
+   is tried, the newest first. If it fails the kind pauses again; if it succeeds the row is forgotten and the kind goes on in
+   the same run. So a tenant pays for eight merges and then for about four a day, however many files it has (eight a day at
+   most, if merges of older files and of the newest day fail in turn),
+   and a kind that works again is merged within six hours. The price is one delay: if a kind has nothing to merge
+   but eight merges' worth of files that fail, or such files are of the newest day itself, its new files wait for that
+   pause: the first was merged after 7.2 hours in the pretend lake. The pause comes back for as long as so many of the
+   new files fail that nearly every merge of the newest day holds one: with one bad file for every two good ones nothing
+   of the kind was merged from the second day on, at four failing merges a day, and merging went on the day after the bad ones
+   stopped; with one for every three it never stopped. A failure during the pause does not make the
+   files of that merge wait longer: it says nothing new of them. Those of its last failures before the
+   pause wait their time, a day at most. Of each kind a hundred failed merges are
+   remembered one by one; past that, the files of the one that had the fewest are set aside (point 2). At most 5,000 files
+   of a kind are set aside, 40 KB. Past that the one that has waited the longest is forgotten and tried again
+   like any other file, after all that is newer: a run then pays for one such merge again, and new files still go first.
+4. **The notes live in KV**, in a key of their own, `maint-failed:<tenant>` (format `kv.maint-failed`
+   version 1): the content hashes of the files, how many the merge had, how often and when it failed,
+   and a reason from a closed list; and of each kind how many merges failed in a row, when the last did and whether it was of new files of the newest day, and the files set aside, eight characters each. It has at most 160 KB of those. The key is deleted with its last note and expires by itself a day
+   after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
+   is tried once more; no answer depends on it. A release that does not know the key does not read it,
+   so it holds back no rollback.
+5. **The merges come last.** A maintenance run first expires, deletes what may be deleted, sweeps and
+   nudges the publisher, for every tenant of its batch, and only then merges, tenant by tenant. If the
+   first half fails, the merges run all the same and the message comes back for the rest; but if it was
+   refused (an old copy of the retention record, D89, or a marker of a later version), nothing is merged. If the merges
+   changed the ledger, the publisher is nudged again.
+6. **A merge's price is what its files hold.** D82 priced a merge by the rows and the size that the ledger
+   knows of its files. Neither says how much work is in them: a day of constant series was priced at
+   0.12 of what it costs, log lines with many metadata entries at 0.17. After the policy has picked files
+   their Parquet footers are read (the last 128 KiB of each, by range), which say how many values and how
+   many bytes before compression every column has. The price is a factor for each, by table, fitted to
+   merges measured on Cloudflare (S28) so that none that the policy can pick costs more. If it does not
+   fit, the policy picks again. Until a footer is read the price is a guess from rows and size, which
+   decides only which footers are read first. A tenant can have very many files that look as if they could be
+   merged and, by what they hold, cannot. So prices are kept in the isolate's memory from run to run (files
+   never change; 10,000 of them), and one invocation reads at most 2,000 footers (up to 4,000 requests, since a footer above 128 KiB takes two; an
+   invocation may make 10,000), shared equally by the
+   tenants of its batch, 512 for one tenant, a quarter of that for each kind of table. Half of a kind's
+   part is read in the policy's order and, if that is not enough, the other half from a random place on, so
+   every file has its turn even if no run remembers a price. A run that passed files over is followed by
+   another at once if it merged something, otherwise within six hours.
+7. **What is delivered again does less.** A message that comes back may follow an invocation that a merge
+   ended; nobody can tell. The whole batch then does one merge, for the tenant whose message came back
+   most often if it has one to do, of half the files and half the price for each time it was delivered
+   before. Everything else that is due goes to a message of its own.
+8. **A merge that may take long is noted before it starts**: one priced at 4 s or more (half of the most), and every merge of a
+   batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
+   removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
+   its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
+   `cut_off`. Two KV writes (US$0.00001) for each such merge.
+9. **A merge that failed or was cut off is said**, in one line at error level: tenant, kind, reason, the part of
+   the merge and the class of the exception, how many files, how often they have failed, how many merges
+   of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
+   viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
+   change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
+
+**Alternatives.**
+
+- *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
+  the next run chooses the same merge, and pays for it, after every flush.
+- *The consumer's memory.* Lost with the isolate, and two isolates know different things.
+- *The maintenance marker.* Its metadata holds 1,024 bytes, too few for eight merges of eight files. Its
+  value has room, but every flush rewrites the marker from the copy it can read, which may be a minute
+  old, and would undo what a run had just noted.
+- *The ledger.* It would never be stale. It costs a migration and new content in the change log of the
+  one object that everything depends on, to keep a hint.
+- *An object in R2.* No expiry of its own, and one more kind of object for the orphan sweep to know.
+- *Set a file aside for good after some failures.* Nobody would look at it again, and a failure can end
+  by itself: a release with a corrected engine, a merge with other neighbours. One attempt a day costs
+  next to nothing.
+- *Delete in a `finally` after the merges.* That covers a merge that throws. An invocation stopped at its
+  CPU limit runs no `finally`.
+- *The merges in a message of their own.* It gives what the order gives, for a send and a delivery more
+  on every run (three queue operations, US$1.2 per million runs) and a second state to keep between the
+  two. It would also give every tenant's merges an invocation of their own, which nothing needs yet.
+- *One tenant a batch.* Tenants would no longer wait for each other's merges, but each tenant's own
+  deletion and publication still would.
+- *A bound on the merges that rest* (eight of a kind; point 3 until its review). Whichever way it counts, it
+  fails: if only those still waiting count, one comes due every few minutes and a merge of other files
+  takes its place, about one a run for ever; if all count, eight files that no merge can take end the
+  merging of their kind for good.
+- *Forget a failed merge when there are too many* (point 3 until the second round of its review). Its files are then as new
+  as any and fail again: with more than a hundred such files of an old day nothing newer of the kind was merged.
+- *The newest day first always.* Without failures the order makes no difference to what is merged, and oldest first
+  finishes a day before it starts the next.
+- *Try all files that were set aside once a day.* That is a merge a day for each, for as long as they live.
+- *A pause that grows.* It saves two merges a day and makes a kind that works again wait longer.
+- *A price kept in the ledger or in KV*, so that no run ever reads a footer twice. A second store to keep true,
+  for US$0.36 per million reads that the bound already limits.
+- *A place in the note where the next run goes on reading.* The policy does not ask for files in one order, so
+  a file that it asks for late would be passed over each time. A random place needs no memory.
+- *A worst-case price for each row and byte.* A row of spans has from 57 to more than 500 values: priced for
+  the most, ordinary data would be merged two files at a time.
+- *The number of values in the ledger's entries.* It would save the reads. It is a change of the ledger's
+  format for a number that the file itself holds, existing files would not have it, and the footers of a
+  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads. (A run
+  can also read footers and merge nothing: point 6 bounds that.)
+- *A higher CPU limit for the Worker.* It holds for every invocation of viz-ingest, and so also for a request
+  or an object that runs away. A batch needs a price in any case, to know when to stop.
+- *Stopping a merge midway.* It would need a clock that runs while code does.
+- *The queue one message at a time (`max_batch_size: 1`).* Then a kill costs one tenant a delivery, but every
+  tenant's run pays an invocation, and the merge that kills is still tried again as it was.
+
+**Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
+succeed must not be paid for again and again. Naming the files by content, instead of counting
+failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
+stays true, and a merge of other files is another merge. The order costs nothing: what a merge removes
+may be deleted an hour later at the earliest, so the run that merged never deleted it.
+
+A price that is far too low for some data ends invocations, one that is far too high leaves files unmerged,
+and rows and bytes gave both. The count of deliveries is the one trace that a stopped invocation always
+leaves, and a note written beforehand the only one that names the merge.
+
+**Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
+million, hours apart once a merge keeps failing); or the ledger
+gets another reason to keep facts about files that readers do not see; or merges move to an invocation
+of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
+engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
+
+## D114. The record of a key says when its secret ends, control writes each KV name on its own, and what a request may contain and a tenant keeps has stated limits
 
 **Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
 expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
-`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. Readers know the field from this
-release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. The readers were released first
+(`contracts/COMPATIBILITY.md`, readers before writers). The record's KV expiration only clears it away: a record that ends sooner than 90 s from the write is given an expiration 90 s away, so an
+overlap of 60 s, the shortest that is taken, lasts 60 s. *And a changed record is seen everywhere
 50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
 
 (b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
@@ -7035,26 +7192,75 @@ of at most 100 levels, and its copies add at most 1 MiB of JSON together, counte
 (c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
 blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
 
-**Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+(d) *From storage to KV, each name on its own* (`control/src/outbox.ts`; this replaces the drain in order that
+D88 and D89 describe):
+- One waiting record a KV name. A newer one takes its place, in the transaction of its own change.
+- One write at a time for a name, and a row goes only when KV has taken it or a newer one. So the records of
+  a name land in order, also after an eviction or a crash, when the rows that are left are written again.
+- Names do not wait for each other. One that KV refuses, whatever the reason, is tried again after 1 s, then
+  after 2, 4 and so on up to 60 s, and the others go on.
+- The request writes what it queued: up to five names at a time for the whole object, keys before settings,
+  and among waiting keys the newest and the oldest by turns. It answers `kv: "published"`, or `"pending"`
+  after 3 s. The alarm takes what is left after 5 s, or when a refused name is due.
+- `revocation:<tenant>` is no longer written, since nothing ever read it, and its name is retired.
+
+(e) *What is kept of dashboards and proposals gives way before a change is refused* (`control/src/kept.ts`, caps in `control/src/caps.ts`):
+- Dashboards in use, deleted ones and proposals are counted apart. Deleting a dashboard, or closing a proposal, makes room at once.
+- Past 500 revisions of a dashboard, or 64 MiB in use, old revisions go, those left being spread over the whole history (`grid`). What a dashboard
+  was at the end of each of the last seven days and of the last five weeks (UTC) stays, and so do the current one and what an open proposal is based on; the newest 50 go last.
+- Deleted dashboards stay for 30 days, within 2,000 and 64 MiB; past that, the ones that existed for the shortest time go first, so a later deletion can shorten
+  the time that an earlier one was given.
+- Open proposals are limited for each proposer as well as for the tenant. Closed ones go after 30 days, or sooner past 1,000 or 16 MiB, those closed first going first. The audit log has their outline, not their content.
+
+**Why.** (a) An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
 says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
 
-Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+(b) Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
 
-Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+(c) Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
 
-**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+(d) KV takes about one write a second for a name and refuses more. Changes to one name that come faster have to be joined, and a refusal of one name says nothing about another.
+
+(e) Nobody should have to tidy up before they can work, and the removal of history must not lose what a person may want back: however often a
+dashboard is changed in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
+Simulated with hourly edits and 12 of 60 kept, the largest gap is 10 h, against 49 h for the two orders below; after 40 good versions and a script
+that writes each minute for two days, all 40 are kept, against 3 for oldest first.
+The ends of days and weeks are fixed in time, and the end of a week is one of a day, so what has to stay later has stayed all along. They cost at most
+twelve revisions a dashboard with the current one, and that many only when it changes every day: a tenant that changes all its dashboards daily has room for about 5 MiB of
+current ones (680 of 8 KB) before a change is refused, against 64 MiB when they rarely change.
+
+**Alternatives.** (a) *A longer shortest overlap* (120 s): refuses what callers send today, and the end stays late by the caches. *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
 longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
 reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
 (modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
 document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
 (D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
-what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same.
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same. (d) *One queue in order, with a time for the next try on each row*: finding the
+next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
+own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
+request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody
+has to see to it each time. *What it was 1, 7 and 30 days before each removal*: what it was three days ago is then free to go, and missing
+four days later. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
 
-**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
+the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
+(`tries`, `retry_at`) and three indexes. The release before reads and empties the same rows in the order of
+the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and four indexes. The release before,
+after a rollback, has one limit of 64 MiB for dashboards in use, deleted ones and proposals together: once they pass it, it answers every change to a dashboard, and every new proposal, with 409
+`tenant-storage-full`. It counts deleted dashboards towards the 2,000, and refuses changes to dashboards numbered 500 or higher.
+
+**Not covered.** (d) KV has no conditional write. When an object is lost while a write is on its way, its
+successor waits a second before it writes; a write that needs longer to arrive would land after a newer one.
+(e) The 64 MiB are the tenant's, not shared out: the new dashboards of one key with `dashboards:apply` can take the place of most of the history of the others, all but what has to stay. That is accepted, because
+such a key may change and delete every dashboard anyway, the ends of days and weeks stay, and the audit entry says what went and by whose change; a share for each key would leave room unused
+in a tenant with one busy key. Closed proposals are not shared out either: many closed by one proposer make those of others go sooner. One proposer can hold all 50 open proposals of one dashboard.
+A change in a tenant at its 64 MiB looks at every dashboard when little may go: about 10 rows read for each.
 
 **Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
 case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
-the name they need without a joiner.
+the name they need without a joiner. (d) KV gets a conditional write, or a
+tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
+or the audit log gets a limit of its own.
 
 ## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
 

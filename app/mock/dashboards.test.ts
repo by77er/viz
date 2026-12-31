@@ -90,7 +90,7 @@ describe('control\'s dashboard read routes, as the mock answers them', () => {
     expect(get('/api/v1/control/dashboards/nope')).toMatchObject({ status: 404, body: { code: 'not-found', detail: 'No such dashboard.' } })
     expect(get('/api/v1/control/dashboards/service_red?view=png')).toMatchObject({ status: 400, body: { code: 'bad-view' } })
     expect(get('/api/v1/control/dashboards?tenant=other')).toMatchObject({ status: 400, body: { code: 'tenant-not-accepted' } })
-    expect(get('/api/v1/control/dashboards/service_red?revision=2')).toMatchObject({ status: 404, body: { detail: 'No such revision.' } })
+    expect(get('/api/v1/control/dashboards/service_red?revision=2')).toMatchObject({ status: 404, body: { detail: 'No such revision, or it is no longer kept.' } })
     const post = createMockApi().handle('POST', '/api/v1/control/dashboards', '{}', {})
     expect(post.status).toBe(405)
   })

@@ -12,8 +12,10 @@ data path never calls it.
 | `src/identity.ts` | `Identity` and `identify()`, the one function that makes one. Today: API keys, verified by edge's own `authenticate` |
 | `src/routes.ts` | The route table: method, path, operation, scopes. The Worker dispatches from it and the object authorises from it |
 | `src/schema.ts` | The `Tenant` storage schema as versioned migrations (`TENANT_SCHEMA`), and `FORMATS`: the version of everything this component writes for other releases |
-| `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the outbox drain, the alarm, `provision`, `resolveKey`, `recordUsage` |
+| `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the alarm, `provision`, `resolveKey`, `recordUsage` |
+| `src/outbox.ts` | From storage to KV: the queue of records to write, one waiting record a name; what a request waits for, what the alarm takes, and when a refused name is tried again |
 | `src/ops-keys.ts` | Keys: create, list, disable/enable, rotate, delete; the KV records |
+| `src/kept.ts` | What is kept of dashboards and proposals, and what gives way when a cap is reached (D114 (e)) |
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
@@ -73,7 +75,7 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 | `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique; every character of it can be seen: what shows as nothing or turns the text around it (`contracts/text.ts`) and blank characters are a 422 that names the first, joiners inside emoji and scripts included; the sixteen variation selectors that signs are written with are let through; a name an earlier release stored stays as it is and usable), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
-| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
+| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long, and not a moment longer ("KV" below). An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
 | `DELETE /keys/{key}` | Needs `confirmName` equal to the key's name, in the body or the query |
 
 A tenant keeps an enabled admin key with no expiry (a *standing* admin key; D84, rewritten after
@@ -106,8 +108,8 @@ had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc -
 **A write that breaks KV's limits does not hold up the rest; anything KV throws is retried** (D88,
 from `design/reviews/d83-keys-r3.md` N3-1, rewritten after `design/reviews/d83-keys-r4.md`). KV
 takes a record's `expiration` as 32-bit seconds, so a key expiring after 2038-01-19T03:14:07Z made
-its record's `put` throw, and the in-order outbox stopped there for good: later deletes and disables
-answered `kv: "pending"` and never reached edge.
+its record's `put` throw, and the outbox, which wrote in order until D114, stopped there for good:
+later deletes and disables answered `kv: "pending"` and never reached edge.
 
 - **The cap.** `expiresAt` is refused (422) past `maxExpiryMs(now)`: the earlier of now + 3650 days
   and 2^31 − 1 s less 7 days (the longest overlap), so the cap never passes 2038 (N4-2: 3650 days
@@ -123,30 +125,28 @@ answered `kv: "pending"` and never reached edge.
   raises one for a lost connection too): the row stays, the call answers `kv: "pending"`, the alarm
   retries it. Round 4 set aside on a TypeError, and a transient failure on the only admin key's new
   secret then locked the tenant out when the overlap ended.
-- **A revocation generation KV cannot take is set aside too** (review d83-keys-r5, N5-1), audited
-  like any other; the next revocation bump publishes a newer one. Round 4 kept such a row at the
-  head (N4-3), where it would have blocked every later write, key deletions included.
-- **The drain is bounded.** A row is set aside at most once in a drain; met again, the drain ends
-  and the alarm retries. No edit to `setAside` can loop it.
+- **Whatever its name** (review d83-keys-r5, N5-1): a setting KV can never take goes the same way,
+  audited like any other, and the next change of it publishes a newer one.
+- **It ends.** A row is set aside at most once while its name is being written; met again, the name
+  is left to the alarm. No edit to `setAside` can loop it.
 
 No other field reaches KV's limits: every KV key is `key:` plus 16 characters or a section plus a
 tenant id of at most 64 characters, and every value is a small record or a setting.
 
 Tests, `test/keys.test.ts`: "an expiry beyond 3650 days is refused…" (2099 and 3651 days refused,
 3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`);
-"W2: …" (a refused key record and a refused setting at the head of the outbox; a later delete
-publishes, the leaked key gets 401 at edge, the refused key's record is gone, two `kv.refused`
-entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
+"W2: …" (a key record and a setting KV can never take, waiting since before a later delete; the
+delete publishes, the leaked key gets 401 at edge, the refused key's record is gone after the alarm,
+two `kv.refused` entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
 "refused"; whatever KV throws is retried, a TypeError included" (a fake KV that rejects after a 1 ms
 timer with a TypeError for a lost connection, a RangeError, and errors carrying 400, 503 and 429: each
 rotation answers "pending", nothing is audited, and after the alarm the new secret works at edge;
 then a create whose record is forced past 2^31 s answers "refused", its key gets 401, one audit
-entry); "a KV that keeps failing ends the drain at once…" (`{ timeout: 5000 }`, the fake KV rejecting
-after a 1 ms timer: a delete answers "pending" and lands on the alarm); "a revocation generation KV
-cannot take is set aside and audited, so the key deletion behind it lands; the next bump publishes a
-newer one…" (round 6, N5-1: an over-long key row, a revocation row expiring at 2^32 and a key's
-deletion queued in that order; after one alarm the outbox is empty, the key gets 401 at edge, two
-`kv.refused` entries, and a later disable publishes a newer generation); "kvLimitBroken at its
+entry); "a KV that keeps failing does not keep the call…" (`{ timeout: 5000 }`, the fake KV rejecting
+after a 1 ms timer: a delete answers "pending" and lands on the alarm); "records KV can never take are
+set aside and audited, whatever their name…" (round 6, N5-1: an over-long key row, a row of another
+name expiring at 2^32 and a key's deletion queued in that order; after one alarm the outbox is empty,
+the key gets 401 at edge, two `kv.refused` entries); "kvLimitBroken at its
 boundaries" (N5-4: 512 and 513 bytes of key, 25 MiB and one byte over, 2^31 − 1 and 2^31, a
 delete); "create refuses an expiry past the 2038 bound when "now" is 2030" (N5-2, through
 `expiryOf`, the pure check `create` calls); and "the expiry cap is 3650 days, and never past 2^31 s
@@ -224,17 +224,34 @@ The D88 and D89 mutants were **not rerun** on this head; all 22 of their replace
 still apply to it (D85 changed `ops-settings.ts` and `tenant.ts` outside the mutated lines).
 
 **KV.** Every change is written through in edge's record format, exactly:
-`key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
-are KV expirations on the record, so edge needs no new field. A rotation issues a new
+`key:<keyId>` → `{ tenant, secretSha256, scopes, disabled, expiresAt? }`. A rotation issues a new
 `keyId`, because edge's record holds one hash per `keyId`.
 
-Since D114 whoever reads the record also refuses a secret from the `expiresAt` (Unix ms) in it, when it has one. This component does not write that field yet:
-readers come before the writer (`design/UPGRADES.md`).
+A secret that ends says so in its record (D114): `expiresAt`, Unix milliseconds, is when the key
+expires or when the overlap after a rotation is over, whichever is first. Every service refuses the
+secret from that moment, also from a copy it has cached. The record's KV expiration only clears it
+away afterwards. KV takes no expiration nearer than 60 s, so a record that ends sooner than 90 s from
+the write is given one 90 s away (`kvExpiration`), and the shortest overlap the API takes, 60 s, is
+60 s long. A record written by an earlier release has no `expiresAt`: its secret ends when KV
+removes the record and the copies of it have gone, until the next change to the key writes it again.
 
-**Revocation generation.** `revocation:<tenant>` → `{ generation, revokedBefore }` is
-bumped whenever a credential stops being valid (disable, delete, rotation without overlap).
-`revokedBefore` is Unix milliseconds: a verifier that remembers when it last checked a key
-against KV can refuse anything checked earlier and look again. Nothing reads it yet.
+**From storage to KV** (D114 (d), `src/outbox.ts`). The records a change leads to are rows of `outbox`,
+committed with it, and KV is written from those rows only.
+
+- **One waiting record a name.** A newer record replaces the one that still waits, in the
+  transaction of its own change.
+- **In order for each name.** One write at a time for a name, and a row goes only when KV has taken it
+  or a newer one. After an eviction or a crash the rows are still there and are written again.
+- **Names are independent.** KV takes about one write a second for one name (Cloudflare's documented
+  limit) and answers 429 to more. A name it refuses, for this or any other reason, is tried again
+  after 1 s, then after 2, 4 and so on up to 60 s; the others go on.
+- **Who writes.** The request writes what it queued, five names at a time for the whole object, keys
+  before settings, and among waiting keys the newest and the oldest by turns. It answers
+  `kv: "published"` when KV has all of it, and `kv: "pending"` after 3 s when it has not. The alarm
+  takes what is left 5 s after it was queued, or when a refused name is due, up to 500 names at a time.
+
+`revocation:<tenant>` (`{ generation, revokedBefore }`), which releases before D114 wrote, is not
+written any more: nothing ever read it. The name is not to be used for anything else.
 
 **How long a revoked key keeps working.**
 
@@ -246,7 +263,7 @@ against KV can refuse anything checked earlier and look again. Nothing reads it 
 | Total on the data path | 50 s after KV has the change, longer if KV itself is slow to pass it on, for which it gives no bound | The sum. To measure: disable a key on a deployed viz-* stack and time the first 401 from several regions |
 
 A deleted key is the same. If KV itself is down when a key
-is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
+is revoked, the response says `"kv": "pending"` and the write is tried again as above; the
 key keeps working at edge until it lands, whatever KV threw. A write that breaks one of KV's
 limits (checked before it is sent) is not retried: it is set aside (a key's record deleted
 instead), recorded as `kv.refused` in the audit log, and the response says `"kv": "refused"` (D88).
@@ -268,7 +285,7 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
 | `GET /dashboards` | `q` (name, id, intent, owner, tags), `tag`, `owner`, `deleted=true`; returns name, intent, tags, owner, panels, last changed at and by whom, `total`, and `state: null` |
 | `PATCH /dashboards/{id}` | RFC 6902 `ops` against `baseRevision` or `If-Match`. Stale: 409 `stale-revision` with `currentRevision`, `currentNumber`, `changedUnderneath` (a diff summary from the base to now) and `revisionsSince` (who, when, message) |
 | `POST …/revisions/{n}/revert` | A new revision with the old content |
-| `DELETE /dashboards/{id}`, `POST …/restore` | Soft: not listed, restorable for 30 days, then purged by the alarm with its revisions and proposals |
+| `DELETE /dashboards/{id}`, `POST …/restore` | Soft: not listed, restorable until `restorableUntil`, 30 days unless the tenant keeps very many (below), then purged by the alarm with its revisions and proposals |
 | `GET …/revisions`, `GET …/revisions/{n}` | Who, when, message, kind, diff summary, proposal and proposer if any |
 | `PUT …/owner` | The owner column of screen 1 is control-plane metadata, not part of the spec |
 
@@ -276,9 +293,20 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
   inside the same transaction, which is then rolled back, so the report (validation, lint,
   diff summary, new revision id and number) is what the real call does. A dry-run key
   creation returns `secret: null`.
-- **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`): 256 KiB per spec (413), 500
-  revisions per dashboard, 64 MiB of revisions and proposals per tenant, 2,000 dashboards,
-  200 keys, 50 open proposals per dashboard (all 409, each with a code and a fix).
+- **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`), and what is kept (`src/kept.ts`, D114 (e)):
+  - *Refused*: a spec over 256 KiB (413); more than 2,000 dashboards in use, 200 keys, or open proposals past 50 a
+    dashboard, 100 or 4 MiB a proposer, 1,000 or 16 MiB a tenant (409 `too-many-proposals`, with `per` saying which). Whoever is
+    refused can make room at once: a deleted dashboard and a closed proposal no longer count.
+  - *Gives way*: a dashboard keeps 500 revisions, and the dashboards in use 64 MiB of them. Past either, old ones are
+    removed, so that those left are spread over the whole history. The current one, what an open proposal is based on and what
+    the dashboard was at the end of each of the last seven days and of the last five weeks (UTC, a week ending with its Sunday) always stay: at most twelve and
+    the bases. The newest 50 go last. A change is refused (409
+    `tenant-storage-full`) only when nothing that may go is left. The audit entry of the change names what went
+    (`revisionsRemoved`). Numbers are never used again, so they have gaps; a removed revision is a 404 that says it may be gone.
+  - *Deleted dashboards* are kept for 30 days, up to 2,000 and 64 MiB of them. Past that, those that had existed for the shortest time
+    go first; the answer to the deletion says until when (`restorableUntil`), a later deletion can make it sooner, and the purge has an audit entry of its own.
+  - *Closed proposals* are kept for 30 days, up to 1,000 and 16 MiB of the whole tenant; past that, those closed first go sooner. Their removal is not audited. The audit entries
+    of a proposal say who proposed what and why, its size and its outline, and not its content, which is in the revision it became.
 - **The `state` hook.** `state` is computed from data, which this component never holds.
   `createWorker({ dashboardStates })` takes a function `(tenant, ids) → states`; the list
   then fills each item's `state`. The default Worker has no hook and returns `null`.
@@ -379,16 +407,16 @@ the janitor then kept traces and logs 30 days.
 `revision`, the section's new version. Once the outbox has written a changed record to KV, the
 same transaction that removes the row records a maintenance request as owed (`tenant_meta`
 `maint.owed`: the highest revision published).
-- **The send.** After the drain, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
+- **The send.** After the write to KV, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
   the maintenance queue (`MAINT_QUEUE`, bound to `viz-maint`; `contracts/maintenance.ts`) with
   `delaySeconds` 120 (`RETENTION_APPLY_DELAY_S`). viz-ingest then runs the tenant's maintenance.
 - **On a stale copy.** If the run reads a record older than `retentionRevision`, it expires nothing
   with it and retries; after 5 deliveries (about 6 minutes after the change) it stops waiting, still
   expires nothing, logs that, and looks again within the hour (`stack/README.md`; re-check r2-M1).
 - **What the request is independent of.** It is apart from the outbox: a queue that is down holds
-  back only the request, which the one alarm retries every 30 s. A key's disable, a revocation or
-  any other KV publication behind it is not held back (review of D89, M-1; before that fix the
-  request sat in the in-order drain). `kv` in a response says only whether KV was written.
+  back only the request, which the one alarm retries every 30 s. A key's disable or any other KV
+  publication is not held back (review of D89, M-1). `kv` in a response says only whether KV was
+  written.
 - **What sends.** A dry run, a refusal, an unchanged value and any other section send nothing. A
   longer retention sends too (the run then finds nothing to expire). Without the binding, nothing
   is sent (as before).
@@ -505,7 +533,7 @@ when a newer release holds the storage, and carry `v: 1` (formats `rpc.notificat
 - **`serviceKey(tenant, service, instance)`** → a key `viz_<keyId>_<secret>` named
   `service:<service>/<instance>` with the scopes the contract fixes (`viz-ruler`: `read`,
   `write`). Created on the first call, rotated on every later one (the previous secret ends at
-  once, revocation generation bumped), one audit entry `key.service` by `system:viz-ruler`. It
+  once), one audit entry `key.service` by `system:viz-ruler`. It
   is an ordinary key: listed, and a person can disable it (then the call answers `disabled` and
   issues nothing until it is enabled) or delete it (the next call issues a new one). Names
   starting with `service:` are refused for keys a person creates (422), so a person's key can
@@ -690,7 +718,7 @@ The interface goes through design review (AGENTS.md, "Design changes"); none is 
   (`exchange-failed`: wrong verifier, client, redirect URI or resource; nothing was issued, so it
   could never issue), on reuse (`code-reuse`, `refresh-reuse`, `wrong-client`), by the client (RFC 7009, `client`) or by a person
   (`POST /oauth/grants/{id}/revoke`, `person`). Ending a grant deletes its tokens and code and
-  its key (from KV too, revocation generation bumped), in one transaction, one audit entry. Ended
+  its key (from KV too), in one transaction, one audit entry. Ended
   grants stay listed 90 days (`GET /oauth/grants?status=all`); a client with no live grant is
   deleted after 30 days (`oauth.client.expire`).
 - The grant's key may be **disabled** like any key (the grant is `suspended`: the resource refuses
@@ -1041,7 +1069,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ### Durable Object rules
 
 - **All state is SQLite.** In memory there is the configuration, the bound tenant (read
-  back in the constructor) and a promise that serialises outbox drains. No caches.
+  back in the constructor) and which KV writes are under way. No caches.
 - **An object nobody provisioned writes nothing.** A brand-new object (no tables) is not
   migrated on construction; `provision` opens its storage. Until then every entry point answers
   "not provisioned" without touching SQLite. Added with OAuth: an OAuth credential names its
@@ -1056,14 +1084,17 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Every statement names the tenant** (a test reads the source and checks; the one
   exception reads which tenant the object is bound to).
 - **Mutation, audit row and outbox rows commit in one transaction.** KV is written only
-  afterwards, from the outbox, in order, by one drain at a time. A row that breaks one of KV's
-  limits is set aside with its `kv.refused` audit row in one transaction, so the rows behind it go
-  on; a `revocation:` row never is (D88). (The Worker, outside any object,
+  afterwards, from the outbox, the records of one name in order ("From storage to KV" above). A row
+  that breaks one of KV's limits is set aside with its `kv.refused` audit row in one transaction
+  (D88). (The Worker, outside any object,
   writes one other kind of record: the list of dead OAuth credentials, `oauth-dead:`, which holds no
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
-  time, and, as a third deadline the task did not list, 30 s after a KV publication failed
-  (and the OAuth deadlines above). It is deleted when none applies. The handler is idempotent.
+  time, the next try of a record KV has not taken, 30 s after a maintenance request could not be sent,
+  and the OAuth deadlines above. It is deleted when none applies. The handler is idempotent.
+- **What a change reads does not grow with what waits.** Every deadline is the first entry of an
+  index, and no query on the way of a change counts or scans the queue or the audit log
+  (`test/outbox.test.ts` counts the rows read for one key change with 5 and with 500 records waiting).
 - **Tenant identity only from the credential, also over the binding.** `invoke` accepts an
   identity only with an API key id, and replaces what the caller says about the key (subject,
   kind, name, scopes) with the object's own record of it: a holder of the binding cannot make an
@@ -1080,7 +1111,16 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   **Version 2** adds one nullable column, `proposals.spec`, for proposals that create a
   dashboard (`readableFrom: 1`, additive: the previous release stays a valid rollback
   target). **Version 3** adds the four OAuth tables (`readableFrom: 1`, "OAuth for agents"
-  above); `schemaRelease` is `{ latest: 3, compat: 1 }`. A creation is a row with
+  above). **Version 4** adds two columns to `outbox` (`tries`, `retry_at`) and three indexes
+  (`readableFrom: 1`): the previous release writes the same rows in order of `seq`, and this one takes
+  the rows that release queued, several of one name included. **Version 5** adds the size of a dashboard's
+  revisions (`dashboards.bytes`, kept by two triggers), a proposal's proposer (a generated column) and three indexes
+  (`readableFrom: 1`): the triggers hold whichever release writes. After a rollback the previous release works with
+  what is there, under its own limits: 64 MiB for dashboards in use, deleted ones and all proposals together. Once they pass
+  that, it answers every change to a dashboard, and every new proposal, with 409 `tenant-storage-full`; it counts deleted dashboards towards the 2,000, and
+  refuses a change to a dashboard whose number is 500 or higher.
+  `schemaRelease` is `{ latest: 5, compat: 1 }`. Nothing has to be done for the upgrade; how long it
+  takes is under "Verification". A creation is a row with
   `base_number` 0 and `spec` set; both conditions, because a release that does not know the
   column may rewrite the row. What release 1 does with such a row, read from its handlers
   (not run; see "Known risks"): lists it as a proposal with no changes; shows it with no
@@ -1098,7 +1138,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   status, `provision` throws `SchemaTooNewError`, and the alarm only re-arms itself. Nothing
   else is read or written. The OpenAPI document lists 503 on every operation.
 - **Formats** (`FORMATS` in `src/schema.ts`, each pinned by `test/golden/formats/`): the KV
-  records `key:`, `revocation:`, `retention:`/`limits:`, `pool:`; the API key's shape; list
+  records `key:`, `retention:`/`limits:`, `pool:`; the API key's shape; list
   cursors; dashboard revision ids. None of them carries a version field yet: their readers
   (edge, shard routing, janitor, query) would ignore one, so a `v` is useful only once they
   check it (`design/UPGRADES.md` §7). Until then these records may only gain optional fields.
@@ -1120,7 +1160,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   and returns 3 series" and "linked from 1 runbook"; the panel preview with today's data.
   The checks returned are validation, lint and the diff.
 - **A caller of `recordUsage`.** The shard does not know which key a batch came from.
-- **A reader of `revocation:<tenant>`**, and of every `limits` and `retention` field except
+- **A reader** of every `limits` and `retention` field except
   `active_series`, `metric_samples_days`, `trace_days` and `log_days` (the janitor reads the last
   three). `metric_5m_days` and `metric_1h_days` are validated and stored, and nothing reads them: no
   rollup tier is built (S20 checked on a stage; DESIGN §5.1).
@@ -1132,7 +1172,6 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Proposals to delete a dashboard**; accepting the rest of a proposal after a partial
   apply; extending a proposal's expiry; an owner on a proposal that creates a dashboard
   (set it after applying, `PUT …/owner`).
-- **Pruning old revisions.** A dashboard at its revision cap has to be copied to a new id.
 - **Idempotency keys.** A retry after a lost response is refused (name taken, dashboard
   exists, stale revision) rather than recognised as the same request. The exceptions are
   proposals that create a dashboard (the same caller and spec get the open proposal back)
@@ -1182,6 +1221,121 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 432 of 432, `tsc` clean. New: the test in
 `service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
+
+2026-12-31, review of what is kept, of the queue and of the end of a secret (somebody who did not write them; two majors, none in the queue or in the end of a secret). What became of it:
+
+| Finding | |
+|---|---|
+| What stays was reckoned back from each removal, so a state of three days ago could go and be missing when it was a week old | Changed: the ends of the last seven days and of the last five weeks stay, which are fixed in time (`moments` in `src/kept.ts`). A test edits a dashboard 219 times over more than 60 days with 13 revisions kept, and finds each of these states after every edit |
+| At 64 MiB, a change read the open proposals once for each dashboard | Changed: they are read once. 2,000 dashboards of four revisions that all have to stay, 1,000 open proposals, one change: 21,012 rows and 2,010 statements, before 2,020,012 and 4,009 (measured here). A test counts the rows with 300 of each |
+| No test for dashboards in use beside deleted ones (`trimDeleted`), nor for the most that one change removes | Tests added; both mutants are in the script and killed |
+| `restorableUntil` and the 30 days of a closed proposal can become shorter; the history of all dashboards has one limit for all keys; what the release before refuses after a rollback | Said in the documentation, above, and in D114 (e), with why it is accepted |
+| Five writes to KV that never end hold up all names | Said under "Known risks" |
+| Older rows of a name when its newest is set aside: held by a test that reads the source (`rules.test.ts`), by none of the behaviour | Not changed |
+| Second look: no test in which one dashboard's proposals hold its revisions while another dashboard is changed, or two proposals of one dashboard are based on different revisions | Test added; both mutants are in the script and killed |
+| Second look: the purge read all of the tenant's proposals for each dashboard it removed (older than this change) | Changed: an index has the dashboard of a proposal (`proposals_of`, in version 5). 2,000 deleted dashboards due at once beside 2,000 proposals for another one: 14,020 rows and 83 to 95 ms, before 4,014,020 and 527 ms (measured here). A test counts the rows with 300 of each |
+
+On the reviewed source three of the six new tests fail (what it was at the end of a day, the same over months, the rows read); the two for the missing cases pass there, as they should, and the sixth is about `moments` itself, which
+was not there. Of the two tests of the second look the one about the purge fails on the source before it; the other holds what the code did already. Mutants on a copy: all 42 of `D114 kept` killed (table below); `--check` 307 of 307.
+
+2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 483 of 483 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
+New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
+Against the source before each change, the three cases of `keys.test.ts` fail, and all of the first 15 of `kept.test.ts` (the review below added six).
+`outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
+One key change reads about 125 rows in a tenant with 21 keys, whether 5 or 500 records wait (`outbox.test.ts`); 88 of them are the tenant's secrets, read four times, so the number grows with the keys (200 at most).
+
+*How long the upgrade takes, measured here* (workerd on the shared machine, two runs, the first request to an object whose storage is at version 3, evicted before; the time includes the call itself).
+On Cloudflare it is not measured; a constructor has 30 s of CPU there.
+
+| Storage | Size | First request | Next |
+|---|---|---|---|
+| Empty | 0 MB | 6 to 7 ms | 2 to 5 ms |
+| 100,000 audit entries | 139 MB | 4 to 44 ms | 1 to 2 ms |
+| The same, 2,000 dashboards with 8,000 revisions (64 MB), 1,000 proposals | 206 MB | 104 to 199 ms | 2 to 3 ms |
+| The same audit log, 400 dashboards with 200,000 revisions (66 MB), 1,000 proposals | 239 MB | 345 to 460 ms | 3 to 5 ms |
+| The same audit log, 2,000 dashboards, 200,000 proposals | 248 MB | 304 to 537 ms | 2 to 3 ms |
+
+Versions 4 and 5 do not touch the audit log. The first alarm after the upgrade, which removes the closed proposals that are past their limits, took 0.9 to 1.1 s for 149,000 of them.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D114 end: the record does not say when its secret ends | keys (2) |
+| D114 end: a record with less than a minute to go is removed at once | keys (2) |
+| D114 end: a record with less than a minute to go is written with an expiration KV refuses | keys (2) |
+| D114 end: a record that does not say its end outlives it | keys (1) |
+| D114 end: the later of the overlap and the expiry | keys (1) |
+| D114 queue: an older record of the name goes on waiting | outbox (3) |
+| D114 queue: a record queued during a write goes with the one that was written | outbox (1) |
+| D114 queue: two writes of one name at once | outbox (1) |
+| D114 queue: the record is read before the wait for a lane | outbox (1) |
+| D114 queue: a row goes before KV has it | outbox (12) |
+| D114 queue: one write at a time for all names | outbox (2) |
+| D114 queue: as many writes at once as there are names | outbox (5) |
+| D114 queue: a lane goes to the oldest key | outbox (1) |
+| D114 queue: a lane goes to the newest key | outbox (1) |
+| D114 queue: settings go before keys | outbox (2) |
+| D114 queue: a new object writes at once over what may still be on its way | outbox (3) |
+| D114 queue: a refused name is tried again at once | outbox (3) |
+| D114 queue: the pause does not grow | outbox (3) |
+| D114 queue: the pause grows without end | outbox (1) |
+| D114 queue: a request leaves a refused record to the alarm at once | outbox (5) |
+| D114 queue: a request tries again after its own pause, though the alarm has just been refused | outbox (3) |
+| D114 queue: a request waits for KV however long it takes | outbox (4) |
+| D114 queue: a request asks over and over whether a slow write is done | outbox (1) |
+| D114 queue: the alarm is set for the time a row of an older release has, which is 0 | outbox (2) |
+| D114 queue: nothing arms the alarm for what waits | outbox (8) |
+| D114 queue: the alarm tries every name, due or not | outbox (1) |
+| D114 queue: one alarm takes on any number of names | outbox (1) |
+| D114 queue: an alarm waits for its writes however long they take | outbox (1) |
+| D114 queue: what a rolled-back change queued is left for the next request | outbox (2) |
+| D114 queue: the queue is counted for every change | outbox (1) |
+| D114 kept: the oldest revisions go first, however long they were current | kept (3) |
+| D114 kept: the revisions that were current for the shortest time go first, those in the place of others too | kept (1) |
+| D114 kept: the newest revisions go with the rest | kept (1) |
+| D114 kept: what an open proposal is based on may go | kept (2) |
+| D114 kept: what a dashboard was at the end of a day or a week may go | kept (6) |
+| D114 kept: the moments are counted back from now | kept (2) |
+| D114 kept: only the last five days stay | kept (2) |
+| D114 kept: only what it was four weeks back stays | kept (2) |
+| D114 kept: only what the changed dashboard's proposals are based on stays, for every dashboard | kept (1) |
+| D114 kept: of a dashboard with several open proposals one base stays | kept (1) |
+| D114 kept: the purge reads all the proposals for each dashboard | kept (1), compat (4) |
+| D114 kept: the open proposals are read again for every dashboard | kept (1) |
+| D114 kept: one change removes any number of revisions | kept (1) |
+| D114 kept: dashboards in use are given up with the deleted ones | kept (1) |
+| D114 kept: revisions past their number stay | kept (5) |
+| D114 kept: a full tenant refuses a change while there is history to remove | kept (3) |
+| D114 kept: history goes from the dashboard with the least first | kept (1) |
+| D114 kept: a tenant may hold any number of bytes | kept (4) |
+| D114 kept: the bytes of a deleted dashboard count until it is purged | kept (2) |
+| D114 kept: a deleted dashboard counts as one until it is purged | kept (1) |
+| D114 kept: a dashboard is restored past the number a tenant may have | kept (1) |
+| D114 kept: a dashboard is restored past the bytes a tenant may have | kept (1) |
+| D114 kept: any number of deleted dashboards is kept | kept (1) |
+| D114 kept: the ones deleted first are given up first | kept (1) |
+| D114 kept: deleted dashboards are counted, not weighed | kept (1) |
+| D114 kept: a deletion promises 30 days, whatever is given up | kept (1) |
+| D114 kept: the audit log does not say which revisions went | kept (2) |
+| D114 kept: one proposer may have any number of open proposals | kept (1) |
+| D114 kept: one proposer may have open proposals of any size | kept (1) |
+| D114 kept: a tenant may have any number of open proposals | kept (1) |
+| D114 kept: a tenant may have open proposals of any size | kept (1) |
+| D114 kept: an edit counts in full, not by what it adds | kept (2) |
+| D114 kept: what a reviewer adds counts against the proposer | kept (1) |
+| D114 kept: past a limit not even a smaller proposal is taken | kept (1) |
+| D114 kept: a closed proposal stays for ever | kept (1) |
+| D114 kept: nothing wakes the object for a closed proposal | kept (1) |
+| D114 kept: closed proposals have no limit but their time | kept (1) |
+| D114 kept: the proposals closed last go first | kept (1) |
+| D114 kept: only a decline makes room among the closed | kept (1) |
+| D114 kept: the audit log repeats all that a proposal holds | kept (1) |
+| D114 kept: the size of a dashboard does not follow what is removed | compat, kept (8) |
+| D114 kept: an upgrade starts every size at nothing | compat (2) |
+
+`what an open proposal is based on may go` survived the first run and is killed since a test of its own was added; so is `D114 queue: the record is read before the wait for a lane`. Mutants in the older tables below
+whose text is gone were taken out of the script: the revocation generation (its record is not written any more), and the revision and byte caps that refused.
+Again on this source: the 15 of D88 are killed, two of them by cases new in `outbox.test.ts`, which had survived without them; of the 7 of D89 R7 survives, as before, and is equivalent.
 
 2026-12-24, who may apply, what a body, a patch and a name may be, and edge's shorter caches (D29, D114): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite:
 421 of 421 in 33 files; `tsc` clean. `dashboard/` 322 in 9 files, `mcp/` 251 in 13, both `tsc` clean. New: `test/bodies.test.ts` (nesting, on every route that writes; copies and depth of a patch, written or proposed;
@@ -1674,11 +1828,11 @@ What the tests establish:
 - **Golden formats** (`golden.test.ts`, 9 tests). Every format in `FORMATS` has a file for
   its current version under `test/golden/formats/`, produced through the API with fixed
   inputs (random parts replaced after their shape is checked): the `key:` record enabled and
-  disabled, `revocation:`, `retention:` and `limits:`, `pool:`, the API key's shape, a list
+  disabled, `retention:` and `limits:`, `pool:`, the API key's shape, a list
   cursor (and that it still decodes), the revision ids of the three example dashboards.
 - **House rules** (`rules.test.ts`, 2 tests), read from the source: every SQL statement
-  names the tenant; the audit table is only inserted into; KV is written only in the
-  outbox drain; the Worker has one `idFromName`, on `identity.tenant`.
+  names the tenant; the audit table is only inserted into; KV is written only in one function
+  of the outbox; the Worker has one `idFromName`, on `identity.tenant`.
 
 ### Rate limits in front of OAuth (D70)
 
@@ -2467,10 +2621,16 @@ ratelimit (1).
 - **Revocation on the data path is bounded by caches, not by this component** (table above),
   and the KV half of the bound is not a guarantee. "Revocable at the shard" (DESIGN §9)
   does not exist yet.
-- **KV write limits.** Cloudflare limits writes to one KV key to about one per second
-  (training knowledge). Rapid changes to one key or setting would then fail in the drain
-  and be retried by the alarm 30 s later, in order. Local KV does not enforce the limit, so
-  this path is tested only with a KV that fails entirely.
+- **KV write limits.** Cloudflare limits writes to one KV key to one per second (documented). Rapid
+  changes to one key or setting are then refused and written again a little later, only the newest of
+  them. Local KV does not enforce the limit: `test/outbox.test.ts` uses a stand-in that does.
+- **An older record can still land after a newer one in one case.** KV has no conditional write. When
+  the object is lost while a write is on its way, its successor writes nothing for the first second
+  (`QUIET_MS`) and then the newest record; a write that takes longer than that to arrive would land
+  after it, and stay until the next change of that key or setting. How long a write of a lost object
+  can take is not documented and not measured.
+- **A write to KV that never ends** holds its name, and one of the object's five places for writes,
+  until the runtime ends the request it belongs to; five of them hold up all names until then. The change itself is safe in storage.
 - **Release 1 against a proposal that creates a dashboard was not run.** That the previous
   release fails closed on such a row ("Versioned storage" above) rests on reading its
   handlers. What is tested: its runner opens version 2 storage unchanged, and this release
@@ -2487,8 +2647,7 @@ ratelimit (1).
 - **The rebase check is syntactic.** It is conservative for arrays (any edit in the same
   array is a conflict, so layout changes often need a rebase) and blind to meaning (a
   proposal that adds a panel on a query whose expression was changed underneath is clean).
-- **The audit log and the revisions of live dashboards are never pruned.** The tenant byte
-  cap bounds revisions; nothing bounds the audit log but the object's 10 GB.
+- **The audit log is never pruned.** Nothing bounds it but the object's 10 GB.
 - **Audit entries for dashboards hold revision ids and summaries, not specs.** After a
   purge the specs are gone and the entries point at nothing.
 - **Three round trips per request**: a KV read (cached by edge's code for 60 s per isolate)
@@ -2684,10 +2843,9 @@ Things outside this directory that this component needs or exposes. Only the gat
    mandatory. The control plane needs to verify a key without naming a scope, and to ask for
    other scopes. It casts and retries per scope. Wanted: `scope: string`, or an exported
    `verify(req, kv) → Principal`.
-2. **`edge/src/auth.ts`**: `Principal` should carry `verifiedAt` (when the record was last
-   read from KV), and edge or the shard should compare it with
-   `revocation:<tenant>.revokedBefore`. That is what would make a revocation take effect
-   faster than the two caches (50 s together).
+2. **A revocation faster than the caches** needs a way to tell edge or the shard that does not go
+   through KV, or a record both read more often than a key's. (Releases before D114 wrote
+   `revocation:<tenant>` for this; nothing came to read it.)
 3. **Usage reporting**: something on the data path has to call
    `Tenant.recordUsage`. Today the key id stops at edge; the shard sees only the tenant.
 4. **`edge/README.md`** lists "any tooling to create keys" as not implemented; it now exists here.
@@ -2864,8 +3022,8 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    makes the two changes that need no handover.
 2. **The KV records are not in `contracts/`.** `key:`, `pool:`, `limits:` and `retention:`
    are defined by their readers' source (`edge/src/auth.ts`, `shard/src/pool.ts`,
-   `edge/src/route.ts`, `janitor/src/janitor.ts`); `revocation:` is defined here. A
-   `contracts/config.ts` with the five shapes would let writer and readers share one type, and,
+   `edge/src/route.ts`, `janitor/src/janitor.ts`). A
+   `contracts/config.ts` with the four shapes would let writer and readers share one type, and,
    for `retention:`, the defaults of absent fields, which control now copies from the janitor
    (`KEPT_WHEN_ABSENT`, tied by a test; D63). The pool map's validity rule is shared code since
    review M-5 (`validBasePool` in `shard/src/pool.ts`), not a contract text.
@@ -2873,5 +3031,5 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    `metric_samples_days`, `trace_days`, `log_days`, the last two read by the janitor since D63).
    The other field names published here (`samples_per_second`, `query_*`, `metric_5m_days`,
    `metric_1h_days`) are this component's proposal, not an agreed contract.
-4. **Key expiry is not in edge's record.** It is carried as a KV expiration, which cannot
-   be less than 60 s away; a key within 61 s of its end is removed from KV instead.
+4. **Key expiry is in edge's record since D114** (`expiresAt`). Before, only the record's KV
+   expiration carried it, which cannot be less than 60 s away.

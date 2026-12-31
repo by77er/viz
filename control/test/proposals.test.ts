@@ -340,11 +340,11 @@ describe('proposed changes', () => {
     const audit = await auditOf(t.admin, '&action=proposal.expire')
     expect(audit).toHaveLength(1)
     expect(audit[0]).toMatchObject({ by: { subject: 'system', kind: 'system' }, target: { id } })
-    // one alarm, now at the next deadline; gone when nothing is open
+    // one alarm, now at the next deadline; when nothing is open, at the removal of the first that was closed
     expect(await runInDurableObject(stub, (_i, s) => s.storage.getAlarm())).toBe(Date.parse((await get(dana.key, `/proposals/${second}`)).body.proposal.expiresAt))
     await post(dana.key, `/proposals/${second}/decline`, { reason: 'tidy' })
-    expect(await runInDurableObject(stub, (_i, s) => s.storage.getAlarm())).toBeNull()
-    expect(await runDurableObjectAlarm(stub)).toBe(false)
+    const closed = Date.parse((await get(dana.key, `/proposals/${id}`)).body.proposal.resolvedAt)
+    expect(await runInDurableObject(stub, (_i, s) => s.storage.getAlarm())).toBe(closed + 30 * 86_400_000)
 
     // the tenant can shorten the default
     await call(t.admin, 'PUT', '/settings/general', { value: { proposalTtlDays: 7 } })
