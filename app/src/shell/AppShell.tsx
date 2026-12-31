@@ -4,9 +4,11 @@ import { useQuery } from '@tanstack/react-query'
 import { PromApiError } from '../api/client'
 import { useWaiting } from '../explore/waiting'
 import { installFocusKeeper } from '../lib/focusKeeper'
+import { recording } from '../lib/recording'
 import { CommandPalette } from './CommandPalette'
 import { ErrorBoundary } from './ErrorBoundary'
 import { useCommands, useCommandsControl, type Command } from './commands'
+import { RecordingBanner } from './RecordingBanner'
 import { isReleased, type View } from './released'
 import { useSession } from './session'
 import { SignIn } from './SignIn'
@@ -68,6 +70,7 @@ export function AppShell() {
   const { session, signOut } = useSession()
   const { setPaletteOpen } = useCommandsControl()
   const info = useBackendInfo()
+  const recorded = recording()
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -103,7 +106,8 @@ export function AppShell() {
       { id: 'theme-light', group: 'Settings', title: 'Use the light theme', run: () => setPref('light') },
       { id: 'theme-dark', group: 'Settings', title: 'Use the dark theme', run: () => setPref('dark') },
       { id: 'theme-system', group: 'Settings', title: 'Follow the system theme', run: () => setPref('system') },
-      ...(signedIn && session.unchecked !== 'no-control' ? [{ id: 'sign-out', group: 'Settings' as const, title: 'Sign out', keywords: 'api key forget', run: () => signOut('left') }] : []),
+      // A recording has nothing to sign out of.
+      ...(signedIn && session.unchecked !== 'no-control' && !recorded ? [{ id: 'sign-out', group: 'Settings' as const, title: 'Sign out', keywords: 'api key forget', run: () => signOut('left') }] : []),
     ],
     signedIn ? 'in' : 'out',
   )
@@ -128,7 +132,7 @@ export function AppShell() {
         {isReleased('help') && <Link to="/help">Help</Link>}
         {/* The tenant is the key's, never a choice: text, not a link. */}
         {tenant && (
-          <span className="vz-nav-end vz-secondary" data-testid="tenant" title={`Signed in to the tenant ${tenant}`}>
+          <span className="vz-nav-end vz-secondary" data-testid="tenant" title={recorded ? `A recording of the tenant ${tenant}` : `Signed in to the tenant ${tenant}`}>
             {tenant}
           </span>
         )}
@@ -139,8 +143,9 @@ export function AppShell() {
         )}
       </nav>
 
-      {(mock || unreachable) && (
+      {(mock || unreachable || recorded) && (
         <div className="vz-page app-notices">
+          {recorded && <RecordingBanner recorded={recorded} />}
           {mock && <MockBanner />}
           {unreachable && (
             <div role="alert" className="vz-banner" data-testid="offline-banner">

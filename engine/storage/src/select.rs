@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::json::parse_labels;
 use crate::pq::{self, Table};
 use crate::util::IdMap;
-use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int64Type};
+use parquet::data_type::{ByteArrayType, DoubleType, Int64Type};
 use parquet::file::reader::FileReader;
 use parquet::file::statistics::Statistics;
 use regex::Regex;
@@ -175,7 +175,6 @@ pub fn select_with(input: &ScanInput<'_>, matchers: &[Matcher], min_ts: i64, max
     });
 
     // 1. Resolve series from the lake.
-    let (mut names, mut sids, mut labels) = (Vec::<ByteArray>::new(), Vec::<i64>::new(), Vec::<ByteArray>::new());
     for (fi, f) in input.series_files.iter().enumerate() {
         let (r, src) = pq::open(f, Table::MetricSeries, fi)?;
         for g in 0..r.num_row_groups() {
@@ -192,23 +191,35 @@ pub fn select_with(input: &ScanInput<'_>, matchers: &[Matcher], min_ts: i64, max
             }
             let n = pq::group_rows(&r, g, fi)?;
             let rg = r.get_row_group(g).map_err(pq::perr(Some(fi)))?;
-            pq::read_col::<ByteArrayType>(&*rg, 0, n, fi, &mut names)?;
-            pq::read_col::<Int64Type>(&*rg, 1, n, fi, &mut sids)?;
-            let mut have_labels = false;
-            for i in 0..n {
-                if name_eq.is_some_and(|want| want.as_bytes() != names[i].data()) || known.contains_key(&sids[i]) {
-                    continue;
+            let mut names = pq::Column::<ByteArrayType>::open(&*rg, 0, fi)?;
+            let mut sids = pq::Column::<Int64Type>::open(&*rg, 1, fi)?;
+            let mut labels = pq::Column::<ByteArrayType>::open(&*rg, 2, fi)?;
+            let mut at = 0;
+            while at < n {
+                let k = (n - at).min(pq::PIECE_ROWS);
+                at += k;
+                names.read(k)?;
+                sids.read(k)?;
+                let mut have_labels = false;
+                for i in 0..k {
+                    let sid = sids.vals[i];
+                    if name_eq.is_some_and(|want| want.as_bytes() != names.vals[i].data()) || known.contains_key(&sid) {
+                        continue;
+                    }
+                    if !have_labels {
+                        labels.read(k)?;
+                        have_labels = true;
+                    }
+                    let text = std::str::from_utf8(labels.vals[i].data()).map_err(|_| Error::Json("labels is not UTF-8".into()))?;
+                    let l = parse_labels(text)?;
+                    let hit = matches(&ms, &l);
+                    known.insert(sid, hit.then_some(accs.len() as u32));
+                    if hit {
+                        accs.push(Acc { labels: l, ts: Vec::new(), values: Vec::new() });
+                    }
                 }
                 if !have_labels {
-                    pq::read_col::<ByteArrayType>(&*rg, 2, n, fi, &mut labels)?;
-                    have_labels = true;
-                }
-                let text = std::str::from_utf8(labels[i].data()).map_err(|_| Error::Json("labels is not UTF-8".into()))?;
-                let l = parse_labels(text)?;
-                let hit = matches(&ms, &l);
-                known.insert(sids[i], hit.then_some(accs.len() as u32));
-                if hit {
-                    accs.push(Acc { labels: l, ts: Vec::new(), values: Vec::new() });
+                    labels.pass(k);
                 }
             }
         }
@@ -248,7 +259,7 @@ pub fn select_with(input: &ScanInput<'_>, matchers: &[Matcher], min_ts: i64, max
             accs.iter().filter_map(|a| a.labels.iter().find(|(n, _)| n == NAME_LABEL)).map(|(_, v)| v.as_bytes().to_vec()).collect();
         want_names.sort_unstable();
         want_names.dedup();
-        let (mut ts, mut val) = (Vec::<i64>::new(), Vec::<f64>::new());
+        let (mut sids, mut ts, mut val) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<f64>::new());
         let (mut runs, mut spans) = (Vec::<(usize, usize, u32)>::new(), Vec::<(usize, usize)>::new());
         for (fi, f) in input.sample_files.iter().enumerate() {
             let (r, src) = pq::open(f, Table::MetricSamples, fi)?;

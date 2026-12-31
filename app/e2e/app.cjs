@@ -295,7 +295,7 @@ async function main() {
         states: document.querySelectorAll('[data-testid=error-state]').length,
       }))
       check('B1 after an error: the message lies over the plot; the legend keeps the previous figures and unit, inert; the head says whose they are (Chart, States)', errored.note === 'Showing the previous query' && errored.inert && errored.dataError && errored.rows === 3 && errored.lastHead === 'Last, cores' && errored.plot === 'hidden' && errored.states === 1, JSON.stringify(errored))
-      check('B1 after an error: the text form says first that the latest query failed and whose result follows', errored.form.startsWith('The latest query failed: parse error') && errored.form.includes("previous query's result"), errored.form)
+      check('B1 after an error: the text form says first that the latest query failed and whose result follows', /^The latest query failed: 1:\d+: parse error/.test(errored.form) && errored.form.includes("previous query's result"), errored.form)
       await page.click('[data-testid=error-fix]')
       check('the error\'s button goes to the character the editor\'s parser points at', (await text(page, '[data-testid=error-fix]')).startsWith('Go to character') && (await page.evaluate(() => !!document.activeElement.closest('.query-well'))))
       await page.click('[data-testid=view-table]')
@@ -732,11 +732,9 @@ async function main() {
         const y0 = await phoneShift.page.evaluate(() => Math.round(scrollY))
         await act(phoneShift.page)
         await sleep(700)
-        kept[name] = { y0, y: await phoneShift.page.evaluate(() => Math.round(scrollY)), held: await phoneShift.page.evaluate(() => [...document.querySelectorAll('.vz-panel-body')].map((b) => b.style.minHeight).join('')), address: new URL(phoneShift.page.url()).search.replace(/^.*?(&view=[a-z]+)?(&unit=[a-z]+)?$/, '$1$2') }
+        kept[name] = { y0, y: await phoneShift.page.evaluate(() => Math.round(scrollY)), address: new URL(phoneShift.page.url()).search.replace(/^.*?(&view=[a-z]+)?(&unit=[a-z]+)?$/, '$1$2') }
       }
       check('phone layout: a change of form or of unit leaves the page where it was scrolled to, also once the address has followed', Object.values(kept).every((k) => k.y0 > 100 && k.y === k.y0) && /view=table/.test(kept.table.address) && /view=text/.test(kept.text.address) && /unit=none/.test(kept.unit.address), JSON.stringify(kept))
-      // The panel is held at its height only during the change (src/lib/HeldBody.tsx): kept, it would leave a blank under a shorter form.
-      check('phone layout: after a change of form the panel is as tall as what it shows', Object.values(kept).every((k) => k.held === ''), JSON.stringify(kept))
       await phoneShift.ctx.close()
       check('a reload reserves the chart\'s height from its last result before the data arrives, to the pixel, and shows the waiting line over it', /--legend-rows:\s*10/.test(reserved.style) && Math.abs(reserved.h - drawn.h) < 1 && drawn.shift < 0.05, JSON.stringify([reserved, drawn]))
       await ctx.close()

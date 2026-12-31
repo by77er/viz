@@ -668,7 +668,7 @@ total orders for `min`/`max`/`topk`), so a split answer is byte-identical to one
 bound (plus tail) over `maxSamples`, and the series the query loads, estimated from the
 series files' row groups before any fetch, over `maxSeries`. A query splits when either is
 above its threshold (`splitAboveSamples`, `splitAboveSeries`), or its files do not fit one
-place. `/api/v1/plan` returns that decision from the ledger alone.
+place. `/api/v1/plan` returns that decision from the ledger and, since D138, the series files of the range.
 
 **Why.** Sized by samples alone, a query over many series with few samples each ran in one
 place, or on too few leaves, and was refused by `max_series`: measured here, `sum by (job)`
@@ -1877,7 +1877,8 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 60 s (D106); the
+key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
+the production deploy job since D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -2382,6 +2383,9 @@ stops being a window of values on the grid.
 
 ## D61. Registration before writes: a shard accepts a new stream only once its registration is LOGGED, derived by the ledger from its outbox; registration runs in the background; reads and the janitor re-register a lost stream
 
+(Switched on in production by D111, which also has a new tenant's streams, and those of a changed pool
+map, registered ahead of senders: the m-4 of "Would change if" below.)
+
 **Decision.** Variant R2 of spec/README.md "Proposed fixes", with the F16 fix and the changes
 of the adversarial review (`design/reviews/registration-before-writes.md`, verdict "build R2
 with changes"). A shard in registration mode `logged` accepts no write to a NEW stream (first
@@ -2391,9 +2395,9 @@ accepting while it is confirmed. The ledger DERIVES `logged`, and each stream's
 `loggedIncarnation`, at call time from its outbox (a committed registration is logged exactly
 when no pending `register_stream` change names it), never from a stored flag (B-1). An append
 to an unconfirmed new stream is refused at once, `backpressure` scope `registering` with
-`Retry-After` 0.5–1 s, nothing stored or held; the registration runs in the background, one
-call per stream at a time, at most four per shard, retried with backoff from the shard's one
-alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
+`Retry-After` 0.5–1 s (D111: 1.5–2 s at first), nothing stored or held; the registration runs in
+the background, one call per stream at a time, at most 64 per shard (four until D111), retried with
+backoff from the shard's one alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
 change is its owner's, `shard/README.md` "Needed changes elsewhere"). A tail read naming an
 incarnation the shard lost starts a fresh, newer stream, registers it and names it, so a query
 can finish (F6 liveness). The janitor asks a stream's shard (`ensureStream`) when its flush
@@ -3310,7 +3314,8 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 60 s of wall-clock time (D106), and an upload
+   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
+   production deploy job since D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -6291,6 +6296,54 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
+## D93. Public read mode in the gateway, for a live public demo: considered, not adopted (D97 is what the demo is)
+
+(Considered 2026-12-09. Nothing on `main` implements it.)
+
+**What was considered.** The owner asked for a demo that anyone can read without a key. The first
+answer was a *public read mode* of a live stage: the gateway would lend the authorization of one
+read-only key to a request that carries no credential, for an allowlist of read paths. A limit for
+each client address, and one budget for all of them (per minute, and in total), would refuse a
+request before any backend was reached, and the mode would end with the stage. It was built on the
+branch `claude/cloudflare-observability-platform-ibaqya-demo` and ran there on a stage for about an
+hour and a half.
+
+**Why it was not adopted.** It is a new way into the gateway for a request without a credential, and
+its security review was stopped before it reported. A live stage costs money for as long as it
+stands: seven Workers, Durable Objects, R2 and a feeder every minute, about US$1.85 a week measured on
+Cloudflare that day, against a stated worst case of US$8.70. Its visitors would have met the limits
+as failures at load and in panels. And what a demo has to show, an incident with its monitors
+firing, one recorded instant shows as well. The owner's decision the same day: "Frozen demo is fine."
+
+**What is left of it.** The code stays on that branch (`deploy/gateway/src/public.ts`, its tests, and
+the support for it in `deploy/`). None of it may reach `main` without the review it did not have. On
+`main`, a request to a tenant's data without a credential is refused, in production and on every stage.
+
+**Would change if.** Anonymous reading of live data is wanted (then this design with its security
+review, or an anonymous identity that control issues and can revoke, which production would need).
+
+## D94. The public demo has one hostname, `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` and of nothing else
+
+(Owner decision, 2026-12-09.)
+
+**Decision.** `demo.viz.bitcru.sh` belongs to the Worker of the public demo (D97). It is a Workers
+Custom Domain set by that Worker's own generated configuration (`demo/frozen/scripts/frozen.mjs config
+--domain`), so Cloudflare makes and renews its DNS record and its certificate: no record is made by
+hand, and no other hostname of the zone is touched. It is the one exception to the rule that only
+production has hostnames (`AGENTS.md`). `deploy/` does not know it: a stage is still served on
+workers.dev only, and a production deploy neither reads nor changes it (`deploy/lib/domains.mjs`
+refuses to take a hostname that another Worker holds, and detaches only what the gateway itself
+holds). It ends with the Worker: `frozen.mjs destroy` detaches it, which deletes its DNS record, and
+deletes the Worker. Each deploy compares the account's custom domains before and after
+(`demo/README.md`, "Deploy").
+
+**Alternatives.** workers.dev only (the account's subdomain in a public address, and a long,
+unfamiliar name); a path under `viz.bitcru.sh` (the demo inside production's Worker and its
+release); `viz-demo.bitcru.sh` (accepted by the owner as a fallback, and not needed).
+
+**Would change if.** The demo is deleted (then only production has hostnames again), or another
+deployment outside production needs one (then the owner decides again).
+
 ## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
 
 (Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
@@ -6466,6 +6519,57 @@ full-window element); the app gains an overlay that must be over a floating noti
 (then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
 is found to read the body-placed list out of order (then the list moves back beside the editor, in
 a box that does not clip, alternative (a) without the well's clip).
+
+## D97. The public demo is a recording of one instant: one Worker with the web app and a read-only API that answers as of it, metrics through the real query engine, everything else as a stage answered
+
+(Owner decision, 2026-12-09: "Frozen demo is fine". Made instead of D93.)
+
+**Decision.** The public demo, `viz-demo-frozen` (`demo/frozen/`), is one Worker with the web app's
+build as static files and a small handler. It has no Durable Object, R2, KV, queue, cron or secret. It
+answers as of one instant T, in the middle of an incident of a synthetic shop.
+
+- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query runs)
+  over Parquet files bundled into the Worker: the 25 hours up to T. The shop's generator makes them
+  again from the feeder's seed, through the code a stage's data goes through (Remote Write body, edge's
+  decoder and collector, the storage engine's `encodeSegment`). So any PromQL over those hours works, in
+  Explore and on every dashboard. The snapshot is held to the stage: metric reads the stage answered
+  after T are compared with the Worker's, byte for byte.
+- **Everything else is what a stage answered at T**: dashboards, monitors with their histories, rules,
+  alerts, and a list of trace and log reads. The list is `demo/frozen/requests.mjs`, one entry for each
+  request a view makes; a new view is recorded by adding its requests there.
+- **What it cannot answer, it says** (`contracts/public.ts`): 404 `not_recorded` for a read it has no
+  answer to, 405 `read_only` for a write, and after its end 410 `recording_ended` on every path: as JSON
+  from the API, as a small page elsewhere.
+- **The document says that it is a recording.** The Worker adds one `meta` element, `viz-recording`,
+  to the head of the app's document, with the instant, where the metrics begin, the notice, the page to
+  open and a few queries that Explore offers to begin with. That is all that makes the app behave as
+  one: it reads the element before it draws, and asks nothing for it. A deployment without the element
+  (production, every stage) gets the app exactly as it is, with no request more.
+- **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
+  earlier than the metrics do. It says "A recording of the synthetic demo shop as of" T under the bar
+  on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
+  nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry.
+- **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
+  CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
+
+**Alternatives.**
+
+1. *A live stage, readable without a key* (D93). Live monitors, but a running cost, a new way into the
+   gateway to review, and limits for visitors to understand.
+2. *Recorded answers only.* Smaller, but Explore would answer nothing but the recorded queries, and
+   every other time range would be "not in this recording". The engine fits a Worker, so metrics did not
+   need it; traces and logs have it, until the app has views of them.
+3. *The stage's own files as the snapshot.* The same bytes in principle, but it reads the stage's
+   storage with the account's credentials, and a stage holds only the hours it was fed. The generator
+   is deterministic, so its output, held to the stage's answers, is the simpler source.
+4. *The app asks `GET /api/v1/public` at start* (as the first version did). One request before every
+   page, in production too, to learn what the document can say.
+
+**Would change if.** The demo should be live again (then D93, with its review); the recording should
+be of another instant, or the app reads something that was not recorded (then it is recorded again:
+`demo/README.md`); engine queries come to cost something (then a lower limit, or stored answers, which
+never change).
 
 ## D98. Public documentation and the agents' way in: generated from the code, served by viz-gateway from one bundled file
 
@@ -6788,33 +6892,26 @@ again.
 
 **Would change if.** MCP annotations gain per-argument effects.
 
-## D106. A deploy tries again when Cloudflare does not find yet what it has just made, a version or a Worker, for at most 60 s
+## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
 
 **Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
 read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
-not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff.
-A Worker that did not exist before the run goes out through `deployNew`: on 10007 ("This Worker does not
-exist on your account") alone, the whole `wrangler deploy` runs again. Both stay inside the one freshness
-budget the secret re-reads use (`VIZ_FRESH_READ_MS`), which `deploy.sh` sets to 60 s wherever it runs,
-production or a stage; `release.mjs` alone, and the tests, keep 10 s. Past the budget the deploy stops and
-says that running the same command again is the remedy, not a new commit.
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
+inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
+deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
+applies to the secret re-reads in that job too.
 
-**Why.** Measured on Cloudflare: `versions deploy` of a version uploaded 24.7 s earlier answered 100146
-though the version list showed it (deploy of `5538e83`, 2026-12-10); the release rolled back and a re-run
-passed. First deployments of a stage stopped on 10007 in each of three trials, at one to four Workers each,
-and a person had to know that the cure is to run the command again. 60 s is chosen above the one lag that was
-timed, not measured as a bound. A longer wait only delays a deploy that would otherwise fail; it never lets a
-missing key or version through.
+**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
+uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
+and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
+delays a deploy that would otherwise fail; it never lets a missing key or version through.
 
-**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release, or a first
-deployment. (b) Retry any error: hides real failures and can deploy twice. (c) Separate variables for a
-version, a Worker and a secret: several budgets for the same read-after-write lag, with no measurement that they
-differ. (d) After 10007, only the triggers again (`wrangler triggers deploy`), since the version is uploaded:
-wrangler's command does more after the upload than that (the workers.dev address, the deployment itself), and
-which of it had happened is not known.
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
+(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
+promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
 
-**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or either
-answer is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
+100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
@@ -6859,6 +6956,289 @@ until it is mended); Playwright publishes hashes of its builds (check them), or 
 protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
+
+## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
+
+**Decision.** Three parts, one release.
+1. **The switch.** viz-ingest runs with `SHARD_REGISTRATION: "logged"` (`stack/wrangler.jsonc`), and so
+   does every local and test configuration that puts edge, shards and ledger together. A shard takes the
+   first write of a stream only once the tenant's ledger has logged the stream's registration (D61).
+2. **Registered ahead.** viz-ingest exports a second named entrypoint, `TenantStreams`
+   (`contracts/ingest.ts`; edge/README.md). `register(tenant, pool)` has every shard edge would route the
+   tenant to under that map register the stream (`ensureStream`), in the metrics pool, `{pool}/traces` and
+   `{pool}/logs`, six calls at a time, and asks again until each is logged or four seconds have passed.
+   Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
+   Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
+   owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
+   What the shard does while a ledger is slow or silent used to concern lost streams only and now concerns
+   every new one, so five things changed there. Its alarm starts the calls and does not wait for them:
+   it also seals, notifies and discards for every other tenant. A call that outlasts its deadline moves
+   that deadline on. "Not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
+   the first second, then after a quarter of the time since it first asked, and doubles the pause only while
+   the ledger fails. It has up to 64 such calls in flight, not four: calls between objects take none of its
+   six connections (measured, `spikes/s34-object-calls/`). And ledgers in trouble hold up others little: the
+   first call for a stream waits two seconds at most; ledgers that failed the last time come last and leave
+   a quarter of the calls free; new streams take turns with those whose ledger has answered, since one that
+   answers and cannot log asks again and again. What is left: a new tenant waits for the first call of every
+   one that came before it, two seconds for each 64 silent ledgers (11 s behind 320 of them, 21 s behind
+   640, measured here), and after an eviction, which forgets that they failed, once more.
+3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
+   release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
+   edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
+   samples unless told to retry.
+
+**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
+after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
+a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
+down or an older release. When hundreds of tenants come at once it can be a few refusals: on Cloudflare, with 300
+whose ledgers had never run, half were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time
+after 33 and 65 s (S27, second run). Here, after a shard of 1,000 tenants lost its storage, each was refused once and
+all were let in within three seconds (ledgers that take 0.1 s to answer and 0.5 s to log). A stream that holds rows is never refused, whatever state its registration is in. A
+recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
+longer than the tick's retries (two to three seconds), that tick's sample is missing.
+
+**Alternatives.**
+- *The switch alone.* Every stream of every new tenant refuses its first write once.
+- *Ask a ledger that has not logged a stream yet at a constant pace.* A sender would be let in a few seconds
+  sooner after a wait of half a minute; a tenant whose ledger cannot log for a day would cost four alarms a
+  second all day. A quarter of the time already taken makes nobody wait more than a quarter longer.
+- *Four questions at a time, as D61 had it.* The four kept two of a shard's six connections free for its queue
+  send and its KV write, in case calls to other objects take them. They do not. With four, the last of those
+  1,000 tenants was let in after 43 s, and one beside 40 new tenants whose ledgers did not answer not within
+  140 s.
+- *64 at a time, whoever asked first.* Enough until hundreds of ledgers fail at once, as in a region whose R2 is
+  down; then the well ones would wait behind every call to them, not only the first. The order costs a few lines.
+- *Streams whose ledger has answered always before new ones*, since one more call usually opens them: how it was built
+  first. Tenants that all come back were let in no sooner for it, and beside 600 ledgers that take 1.5 s to answer and
+  never log, a new tenant had not been let in after 100 s; in turn it was after 29 s (the second review, REG-14).
+- *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
+  for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
+  that cannot log behind slow writes. The refusal is what senders already repeat.
+- *Control binds the Shard class.* Another Worker's Durable Object class, which the repository's rule
+  forbids: control would have to know pools, slots and signals, and a change of the shard's methods would
+  be a change of two Workers.
+- *The entrypoint reads the map from KV.* The map to register for is the one not yet published, and KV may
+  answer with an older one for a minute after it is. So the map is an argument.
+- *Refuse a pool change until its streams are registered* (what `shard/README.md` first asked for). One 503
+  for a sender is less than an operator who cannot move a tenant while a ledger is down.
+- *Publish the map, then register.* Leaves the window this decision closes, for every sender at once.
+- *Only the signals a tenant uses.* Nothing records which those are, and the first span would be refused.
+- *No repeat after a failure.* A tenant made during a release of viz-ingest would meet the refusal on every
+  stream instead of on those it writes to in the first seconds.
+
+**Why now.** F6(b) (`spec/README.md`) is a silent wrong answer: a query that plans before a stream's first
+flush can miss rows that are safe in a file, if the shard then loses its storage. Edge has answered the
+refusal 503 on every way in since `375e9ba` (2026-11-28); production has run that code for four weeks, and
+no release on `main` above shard schema 1 answers it otherwise.
+
+**A cost nobody had recorded, and its fix.** Registering ahead gives every tenant a stream in span and log
+shards it may never write to. After every group commit a shard asked SQLite two or three questions about
+*each* of its streams, so appends of all tenants of a shared shard slowed with the number of tenants: from
+1 ms to 8 ms beside 500 streams that hold nothing and to 34 ms beside 2,500 (measured here,
+`shard/bench/results/manystreams.txt`). The shard now passes over streams that never held a batch, and the
+same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
+risks").
+
+**What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
+longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes 32 to 36 requests and 7 alarms
+more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
+With the shard's repairs named in 2 it is the same 108 rows, three requests more, and fewer alarms (second run). Counted in
+workerd, where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it is 127 rows with an
+R2 that answers at once and 145 with one whose PUT takes 0.4 s (163 before the repairs): the longer the ledger takes
+to log, the more often it is asked. A tenant that writes to all six streams pays for the same registrations at its
+first flushes without this; one that never uses a signal pays for streams it does not need.
+
+**Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
+tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
+pool's shards exist already.
+
+**Would change if.** The refusal on slots older tenants never used is seen to matter (then register all
+tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
+held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
+pools of their own write from another continent than they are managed from (then a location hint in the
+map); stream retirement is built (D61, m-3), which must also undo a registration nobody used. Until then a
+tenant that is given a pool of its own before it has written anything keeps its six empty streams in the shared
+pool, and each of its queries goes on asking those shards (4 shards asked instead of 2, seen in a test).
+
+## D112. A webhook points to a public host over https, and a destination has been told what it accepted
+
+### Where a webhook may point
+
+**Decision.** One function, `webhookUrlProblem` in `contracts/webhook.ts`, says where a webhook may
+point. The ruler applies it to every receiver of a notifier config, control to the default destination.
+
+1. **The rule.** `https:` only, to a public host name: not an IP address in any spelling, not a name
+   without a dot, not one under a top-level name that is reserved or private by convention. No user
+   name or password in the address, at most 2,000 characters. Any port. An address that breaks it is
+   refused when it is saved, with the field and what to do.
+2. **Redirects are not followed.** A 3xx is a delivery that failed, and the monitor's history says to
+   save the address the receiver points to. The message may have arrived there all the same, so it is sent
+   there again as a repeat would be, after `repeat_interval`: at the default six times a day at most. A
+   message that tells of an end is sent again after 4 h at the latest, because an end is not repeated and is
+   kept for a day only. It goes at once when the settings change or its group has something new to say.
+3. **An address stored before the rule** does not take the rest of the config with it. One over
+   http, with a user name or a password, or too long is still sent to, but nothing in its config can
+   be saved until it is replaced, because a config is checked and saved whole. One where nothing can
+   arrive (an IP address, a name that is not public) is not tried: each notification for it fails at
+   once, with the reason in the monitor's history. Both are named wherever a receiver is shown
+   (`integrations[].problem`).
+4. **A read shows where an address points and a mark, never its path** or query, which for many
+   services are the credential: `https://hooks.example.com/…#7f3a9c21…`. The mark is random, stored
+   beside the config and the same wherever the same address stands. An address sent back in that
+   form means the stored one; one that means none is refused. So is a shown one that a tool has
+   changed on its way: that is why there is a `…` at both ends and why an address may have no
+   fragment. A webhook's secret goes with its address; where that leaves two answers, or
+   `has_secret` says something else than what is stored, the save is refused. A field viz does not
+   use is refused, and in a config stored before that it is shown without its value.
+5. **What one receiver may spend is bounded.** At most 16 destinations, and `delivery` within bounds:
+   `max_attempts` 1 to 50, `base_backoff` 1 s to 1 h, `max_backoff` from that to 1 h, `timeout` 100 ms
+   to 30 s. A config stored before this keeps its destinations, and a value outside counts as the
+   nearest one inside.
+
+**Why.** viz sends these requests from its own network to an address somebody typed, and the body holds
+the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
+receiver's place so that nobody is told. An address that can never be reached is better refused in
+front of the person who types it than found out when an alert does not arrive. The rule would say
+nothing about the second hop if redirects were followed, and a 302 turns the request into a `GET`
+without its body: the receiver gets nothing and answers 200. Stored addresses are treated by what they do
+today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
+noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
+on. Every destination is a stored row for each group that has something to say, and requests until it is
+accepted; `base_backoff` and `max_backoff` say how close together they are, and a request that never
+answers holds one of five places for `timeout`. So these are what a config can cost.
+
+**Not covered.** A public name can resolve to a private address, today or after it was saved. A Worker
+does not see the address it connects to, so that is left to the platform: `fetch` goes out over the
+public internet, and the ruler keeps the flag `global_fetch_strictly_public`. An address that worked
+only through a redirect stops working with this release, and the history says why. A receiver behind a page
+that redirects for a while hears what it missed only after `repeat_interval`, because nothing in the answer
+tells that page from a receiver that has done its work.
+
+**Alternatives.** (a) Look the name up first (DNS over HTTPS) and refuse private addresses: a request
+more for each delivery, and the answer can change before the connection is made, which a Worker cannot
+pin. (b) A list of allowed receivers: the narrowest rule, and most webhooks are a team's own service.
+(c) Not to send again what a redirect answered until the settings change (as this entry first had it): one
+such answer ended the repeats for as long as the alert fired. (d) Follow redirects and apply the rule to each hop: the body and its signature would go to a host the
+tenant never named, and an address that moved is a setting to correct. (e) Refuse every stored address
+that breaks the rule from the deploy on: working alert channels would stop without anybody having
+changed anything. (f) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
+would be changing what the tenant wrote. For what a read shows: the host alone, as Slack's addresses
+were shown (two on one host look the same, and one sent back can only be matched by its place in the
+list, which is wrong after a deletion); the last characters of the address (a part of the
+credential); a hash of it (a short or guessable path can be tried against it).
+
+**Would change if.** A Worker can see or pin the address it connects to (then private addresses are
+refused at delivery too); a tenant needs a receiver inside a private network (then a tunnel, as a
+feature of its own, not an exception to the rule).
+
+**Storage.** The marks are a new row of the notifier's `meta` (k `marks`), which earlier releases do
+not read. After a rollback a config is shown as that release did, and an address sent to it in the new
+shown form would be saved as it stands; this release then names it as a problem and fails its
+notifications with the reason.
+
+### When somebody has been told
+
+**Decision.** A destination has been told something once it answered 2xx, and not before.
+
+1. **Only what was accepted counts:** for the notification log a group decides from, for
+   `repeat_interval`, and for what a monitor says (`lastNotifiedAt`, and beside it `lastFailure`).
+2. **What was not accepted is decided anew at every tick of its group**, from what the destination had
+   been told before. The same notification goes on waiting, with its key and its bytes; or a newer one
+   takes its place; or there is nothing left to say, and it is withdrawn.
+3. **It is tried for as long as it is true,** whatever the receiver answered. The pause grows to a
+   minute, and at an address that has failed for more than 100 minutes to a hundredth of that time, at
+   most `max_backoff` (5 min); a `max_backoff` below a minute holds for the first `max_attempts` tries.
+   The address has a pause of its own, so one that is gone is asked once for all that waits for it.
+   Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
+   answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
+   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
+   exception: it is tried again no sooner than a repeat (above, 2).
+4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
+   said is ended or taken back like something that was heard.
+5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
+   and went while a destination did not answer is not told to it. When new settings take a destination from
+   a group, the group tells it first what is over. An end that waits and has no group any more is withdrawn
+   when its alert fires again.
+6. **When the settings change, whoever they name now is told what fires,** at once and once. A
+   destination is its address: what it has been told moves with it, whatever its receiver is called and
+   wherever in the list it stands, and an address that takes another's place has been told nothing. A
+   notification that waits stays only for the same address and the same messages; any other is given up
+   on, and decided again for whoever stands there now. An alert that came while the stored config could
+   not be used is told when one can.
+
+**Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
+holds a notification from the moment it is decided says that somebody was told when nobody was, and has
+nothing more to say until `repeat_interval`, four hours by default. Alertmanager writes its log after the
+delivery, and so tells the receiver when it is back. A person who opens a monitor must be able to see that
+nobody was told.
+
+**Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
+an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
+Three cases, all with a receiver that is away while the settings are changed, in which it is not told that
+an alert is over and goes on believing that it fires: (a) `group_by` or a route changes while the alert
+fires, and the alert ends before the receiver has accepted the first message of its new group. That group
+does not know what the receiver heard from the old one. (b) An end waits without a group, and is withdrawn because another
+alert in the same message fires again. (c) The last message of a group that goes is tried
+`max_attempts` times (about two minutes at the default), and only once if it is answered with a redirect or
+a 4xx; then it is given up, and the history says so.
+(a) and (b) would go if new groups were given what their destinations had been told, (c) if such a message were kept
+for a day like any other end. Both change what is decided or kept after every change of the settings, so they are
+left for a change of their own.
+
+**Alternatives.** (a) Alertmanager's own way: try for one `group_interval`, stop at once at a 4xx, and
+decide again at the next flush. A receiver that answers 404 for a minute while it is deployed is then
+told five minutes later, and a retry holds its group. (b) Deliver every notification in order, however
+old: after an hour's outage a receiver would get a pile of messages, most of them no longer true. (c)
+Keep the log as it was and only raise `max_attempts`: the longest outage it covers is still a number
+somebody chose, and what is told after it may be over. (d) Try on without end at a fixed pause: a
+receiver that is gone for good costs the most, for every tenant that has one. (e) Say the end of every
+alert, heard of or not: a "resolved" about something nobody was told is a riddle at night. (f) Keep what
+was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
+renamed hears everything again, and an address that takes another's place hears nothing until
+`repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
+the old entry, and a receiver that refuses that is never told.
+
+**Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
+5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
+$0.06 to $0.30 a month, for each address and however many alerts wait. Measured here on a fake clock,
+the first day of a dead address: 609 tries with one group, 1,097 with 500 groups that began at once. To settle: the object's rows and
+duration from the analytics API over a day with one dead address.
+
+**Would change if.** The tries at dead addresses show in the bill (then a longer pause after a day, or
+the address is switched off and its owner told by another way); receivers need every change and not
+the state (then a log of changes to read, not more messages).
+
+**Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
+earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
+told, and one that was given up on is tried again if its alert still fires. After a rollback the
+earlier release reads the log as if everything in it had been told, and tries what waits until
+`max_attempts`; what it gives up on then is taken up again by this release.
+
+### What a row holds
+
+**Decision.** Labels and annotations are bounded in bytes before they reach a row, and what does not fit
+is shortened or left out, counted, and said where people read it: in the message (`truncatedAlerts`, an
+annotation `viz_truncated` that names what is shortened) and in the monitor's history. The bounds are for
+2 MB a row (`ruler/src/sizes.ts`; the table is in `ruler/README.md`, part 20). Which alert it is stays
+decided from the whole labels. Only a rule whose alerts take more than 16 MB together, and an SLO whose
+series' labels take more than 1 MB, are refused at their evaluation, with an error that names the longest
+label.
+
+**Why.** An alert whose label holds a whole address or a stack trace is still an alert, and somebody has
+to hear of it. The first few hundred characters say what it is; the rest is in the data. Cloudflare's page
+named 2 MB for long and 8 MB on 2026-12-24; the smaller number is the one that is safe in every place, and
+a message of more than 1 MB is one that few receivers take.
+
+**Alternatives.** (a) Refuse the rule: one long value would end the alerts of all its other series. (b)
+Leave the long alert out: nobody hears of it. (c) Split a text over several rows: every reader and every
+release has to know how, for something that a receiver does not take either. (d) Move large bodies to R2: a
+write to R2 on the way to every such notification, for the same reason not worth it. (e) Bounds for 8 MB:
+four times as much, on the strength of one reading of a page.
+
+**Would change if.** A tenant needs a long value whole in a message (then a link to the alert, which has
+it from the data, not a longer message).
 
 ## D113. The work nobody waits for goes on when a part of it fails
 
@@ -7118,72 +7498,6 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
 
 **Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
 
-## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
-
-**Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
-versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
-the token every deploy has. The next deploy reads it before it uploads anything (`deploy/lib/good.mjs`):
-- What serves is that release: it goes back to that, as before.
-- What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
-  smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
-- No whole release is known, or the one that is known may not be restored over what has run since (the rules of every
-  rollback, D46, D53, D69): it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts.
-
-The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
-that Worker are restored. A record that cannot be read or written never fails a deploy.
-
-**Why.** The way back used to be whatever served when a run started. A deploy that was killed half-way left some Workers of
-the broken release serving, and the run that was meant to repair it kept those as "previous" and put them back. The bucket
-is one place that a run of the workflow, a laptop and a stage can all read and write with what they have; it outlives the
-workflow's artifacts, and goes away with a stage. A read after a write is consistent there.
-
-**Alternatives.** (a) Cloudflare's own list of deployments: it says what served, not what passed, and holds each Worker's
-history separately. (b) The artifact of the last successful workflow run: 90 days, needs a permission the deploy job does
-not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
-rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
-
-**Decision, what a deploy checks.** With a key in `SMOKE_KEY` the smoke test asks what a sender, a person, an agent and a rule
-would (`deploy/lib/checks.mjs`): samples, log lines and a trace are written and must come back, exactly; 4.5 MB of log lines, more
-than an ingest shard keeps to itself, must come back from a file in R2, because a viz that acknowledges and never stores passes
-every other check; `whoami` and one tool of `/mcp` must answer; and the tenant's rules must be evaluated. With a key that may
-write rules the check keeps a recording rule of its own while it runs, and its result must come back; with one that may only read them
-it asks when the tenant's watchdog was last evaluated. Everything written carries the run's id and leaves with the tenant's
-retention. Without a key the deploy passes on the rest, and its summary, the run's annotations and `smoke.json` carry a warning
-that names what was not checked and how to set the key.
-
-**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that stored
-nothing would have been called healthy, and one line of a log said so.
-
-**Alternatives.** (a) A deploy without a key fails: then nobody can release until the owner has set it, also a repair. (b) The
-one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just released, each taking up
-to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for one secret. (c) A key the
-deploy makes for itself with the credentials it has, for a tenant of its own: no chore and nothing long-lived outside Cloudflare,
-but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
-itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
-
-**Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
-binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
-anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
-workflow's input, or `VIZ_ACK_MIGRATIONS` in a shell.
-
-**Why.** A Worker without its queue or its cron answers every request and stores nothing. Nobody removes one by accident and
-notices it in a log.
-
-**Alternatives.** (a) Only a warning: a deploy from the workflow has no reader. (b) A list of allowed losses in `workers.json`: it
-would have to be emptied again after each release, or the next loss of the same name passes. (c) Compare with the last release's
-config in Git: it says what was meant, not what serves.
-
-**Decision, whether the start page draws.** The build is opened in Chrome where it is made, and its description says what the page
-drew. A build whose page draws nothing is not handed over. The machine that holds the Cloudflare token never opens it. Where there
-is no Chrome the build passes, with a warning in the log and again in the smoke test's.
-
-**Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
-root element in the document: it is there also when the script throws.
-
-**Would change if.** The key of (c) above passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
-deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
-release has to be known to something that does not hold the deploy's token.
-
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 
 **Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
@@ -7217,7 +7531,6 @@ calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse 
 
 **Would change if.** Tempo's instant answer changes, or gains a time beside the value.
 
-
 ## D137. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
 
 **Decision.** Over plain http, on any host but a loopback one, the gateway answers 403 (`https_required`, with the https address)
@@ -7236,3 +7549,40 @@ protocol to change to on the same connection (RFC 9110 §15.5.22), which is not 
 
 **Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
 sender turns out to retry a 403 without end.
+
+## D138. A query over many series: its series files are read in pieces, and past 8 MiB of label sets the evaluating place reads them itself
+
+**Decision.** A series file is decoded 1,024 rows at a time, labels only where a series is not decided yet. Resolving a query's matchers
+keeps an id a series, a mark a row group, and the label sets of the selected series (the carrier) only up to 8 MiB; past that the
+carrier is let go, and whoever evaluates reads the series files as before D41. A plan (`/api/v1/plan`) resolves the matchers too, so
+that it can say what `max_series`, `max_step_points` and `max_samples` will answer.
+
+A leaf of a split holds the label sets of its own part, at most 8 MiB of them (their text and 40 bytes a label). A split is cut for 4 MiB
+a part where the matchers were resolved; a part that turns out to have more is refused by its leaf before anything is written, with the
+whole number, and the query is cut again, at most twice. When there are no more parts to have, the query is refused
+(`max_label_bytes`) and the refusal says what loads fewer.
+
+The bound comes before `maxQuerySeries` for ordinary series: 32 parts hold 256 MiB so counted, about 475,000 series with ten ordinary labels (computed;
+565 bytes counted for each). When the tail does not fit the coordinator, at most `maxTailReadParts` (16) parts, over all runs, may read it (D54): the first
+split is then sized by the label sets of what was read of the tail, and a query that needs more than those parts is refused, naming both limits, until the
+tail is flushed. The reads of refused runs are in the answer's figures.
+
+**Why.** What one isolate holds must not grow with the label sets it passes. Measured here: resolving
+123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"), and as much on a stage, whose leaves held 53 at most. The carrier saves one
+place a second parse; a query over more series than fit in it mostly runs over leaves, which read their own parts. A leaf's memory
+follows the bytes of its label sets more closely than their number, for a few long labels as for many short ones (measured here), and a leaf
+shares its isolate with others, so the bound leaves room (`query/README.md`, "What a part holds").
+
+**Alternatives.** (a) A lower `max_query_series`: it bounds what a query loads, not what finding its series holds. (b) No
+carrier at all: every query that is resolved would parse its label sets twice. (c) Resolve in the leaves: one more round of calls
+for every such query. (d) A plan from the ledger alone, as before: it counted every series that shares a row group with the query's own.
+(e) Only the size of the split, no bound: a query that selects by name alone is not resolved, so the size is not known before the leaves
+read. (f) Only the bound: most queries over many series would run twice. (g) Resolve every query first: a round of reads and a parse of
+all its label sets for queries that do not need it. (h) An estimate from the series files' sizes: how far labels compress depends on what is in them.
+(i) More than `maxTailReadParts` readers for such a query: each scans the shards' tails on the object
+that acknowledges writes.
+
+**Would change if.** Queries in one place over 10,000 to 20,000 series with long labels turn out to be common and the second parse to
+matter (then a larger bound), or series files get an index of labels; for the leaves, if `max_label_bytes` refuses queries people need
+(then more leaves, or parts evaluated one after another); or if queries by name alone over so many series are common: each is run twice, 6 to 10 s for
+123,000 series on a stage (then the ledger keeps the bytes of a file's label sets, so that the first split is right).

@@ -322,27 +322,6 @@ async function listObjects(bucket) {
   return keys
 }
 
-/** Between two lines about how far a deletion is. */
-const SAY_EVERY_MS = 30_000
-
-/**
- * Deletes the objects of a bucket, one after the other: the API has no call for many. Cloudflare allows an account 1,200 calls in five
- * minutes, and a deploy that runs meanwhile needs some of them, so nothing here runs side by side. Says how many there are,
- * and every half minute how many are left and about how long they take. Stopped, it goes on where it was when it is run again.
- */
-export async function emptyBucket(bucket, keys, { remove = (key) => cf('DELETE', `/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`), now = Date.now, say = log } = {}) {
-  const start = now()
-  let said = start
-  if (keys.length > 100) say(`${bucket}: ${keys.length} objects to delete, one at a time`)
-  for (const [i, key] of keys.entries()) {
-    await remove(key)
-    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue
-    said = now()
-    const left = keys.length - i - 1
-    say(`${bucket}: ${left} of ${keys.length} objects left, about ${Math.ceil(((said - start) / (i + 1)) * left / 60_000)} min. If this is stopped, run the same command again: it goes on from here.`)
-  }
-}
-
 export async function destroy(stage) {
   if (!stage) throw new Error('destroy needs --stage: production resources are never deleted by this script')
   checkStage(stage)
@@ -386,7 +365,7 @@ export async function destroy(stage) {
   for (const b of await listBuckets()) {
     if (!w.r2.includes(b.name)) continue
     const keys = await listObjects(b.name)
-    await emptyBucket(b.name, keys)
+    for (const key of keys) await cf('DELETE', `/r2/buckets/${b.name}/objects/${encodeURIComponent(key)}`)
     await cf('DELETE', `/r2/buckets/${b.name}`)
     done.push(`R2 bucket ${b.name} (${keys.length} objects)`)
   }

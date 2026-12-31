@@ -143,6 +143,9 @@ c98a86f.
   so a message that is given up (`:661`, `:677`) counts as sent.
 - **Fix:** a message that is given up takes its entry out of the log, so that the next `group_interval` makes a new one.
   Medium. Then show it on the monitor.
+- **Repaired in #50** (D112): a notification waits until its receiver has accepted it, for as long as it is true, and the
+  monitor says who was not told and why (`lastFailure`). On a stage on 2026-12-31 a receiver that had answered 404 for 45 s
+  and one that had answered 500 for 150 s were each told within a minute of being back.
 
 ### MON-F2, blocker: an SLO monitor over data that arrives once a minute says `ok` during a total outage
 
@@ -198,6 +201,10 @@ c98a86f.
   receiver that refuses old signatures, as they should, refuses it.
 - **Fix:** send to different receivers at the same time (a Durable Object has six connections), and sign when a message
   is sent. Small to medium.
+- **Less of it since #50** (D112): five addresses are sent to at the same time, and a message is signed when it goes out. A new
+  alert is still decided only when the requests that are out have ended, so it can wait for as long as one receiver may
+  take, ten seconds unless it is set. On a stage on 2026-12-31, beside three messages to a receiver that takes 8 s, another's was
+  14.8 s late.
 
 ### MON-F6, major: adding a route sends every firing alert behind it again
 
@@ -238,6 +245,8 @@ c98a86f.
 - **Cause:** `ruler/src/http.ts:153` ignores every other value; `:394`, `:462` and `:506` (a monitor, a silence, a
   group) ask for the query only. The control plane has the first half: CTL-F1.
 - **Fix:** read the body of a `DELETE` too, and refuse any other value with 422, in both the same way. Small.
+- **Repaired in #50** (D112): one place reads it for every write of the monitors, from the query and from the body, a `DELETE`'s
+  too, and any other spelling is refused with 422.
 
 ### MON-F10, major: one busy group makes every other alert of the tenant late, and nothing says so
 
@@ -323,6 +332,7 @@ c98a86f.
 - **Does:** `PUT /monitors/notifier`, `PUT /monitors/groups/{name}`, `POST /monitors/backtest` and
   `POST /monitors/silences/undo` say "internal error" (MON-12). `POST /monitors` is right: 422 with what to send.
   **Fix:** the same check for all. Small.
+- **Repaired in #50**: every write and both backtests answer 422 with what to send.
 
 ### MON-F16, minor: a monitor names the wrong receiver when a route goes by a label of the series
 
@@ -361,6 +371,7 @@ c98a86f.
   ignored the same way.
 - **Should:** refuse both by name. **Cause:** `ruler/src/amconfig.ts:271-283` looks only at the fields it knows.
   **Fix:** small.
+- **Repaired in #50** (D112): both are refused by name, with the fields that viz takes.
 
 ### MON-F21, minor: saving a large rule group is one request of up to two minutes
 

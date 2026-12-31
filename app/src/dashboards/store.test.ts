@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { resolve } from '../../../dashboard/src/index.ts'
 import { SEED_DASHBOARDS } from '../../mock/dashboards'
 import { createMockApi } from '../../mock/handler'
 import { PromApiError, PromClient } from '../api/client'
+import { setRecording } from '../lib/recording'
 import { resolveFor } from './model'
 import { DashboardStore, NotSent } from './store'
 
@@ -220,5 +221,57 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     await settle(store)
     expect(store.get('checkout.rate')).toMatchObject({ halted: null, error: null })
     expect(store.get('checkout.rate').result).not.toBeNull()
+  })
+})
+
+describe('a 429 to a dashboard\'s panels', () => {
+  afterEach(() => setRecording(null))
+
+  /** An API whose first answers are all 429 with `Retry-After: 1`, until it is let go. */
+  function limited() {
+    const api = createMockApi({ requireToken: 'r', dashboardsToken: KEY })
+    const h = { asked: 0, refuse: true }
+    const fetchFn: typeof fetch = async (input, init) => {
+      h.asked++
+      if (h.refuse) return new Response(JSON.stringify({ status: 'error', errorType: 'rate_limited', error: 'Too many queries from this address: the demo answers 120 a minute to each.' }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } })
+      return api.fetch(input, { ...init, signal: undefined })
+    }
+    const store = new DashboardStore(new PromClient({ token: KEY, fetch: fetchFn }))
+    store.load(resolveFor(spec('checkout_path'), {}, W), W, 'a')
+    return { h, store }
+  }
+  const wait = (ms: number) => new Promise((res) => setTimeout(res, ms))
+
+  it('on a recording is said once for the page, and every panel it refused is asked again once, when Retry-After is up', async () => {
+    setRecording({ tenant: 'demo', notice: 'A recording', frozenAt: W.end * 1000, expiresAt: W.end * 1000 + 1, heldFrom: null, landing: null, examples: [] })
+    const { h, store } = limited()
+    await settle(store)
+    const first = store.summary()
+    expect(first).toMatchObject({ total: 4, answered: 0, failed: 4, waiting: 0, limited: { panels: 4 } })
+    expect(first.limited?.error.message).toMatch(/120 a minute/)
+    const sent = h.asked
+    h.refuse = false
+    // Not before the wait the API named.
+    await wait(500)
+    expect(h.asked).toBe(sent)
+    await wait(700)
+    await settle(store)
+    expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
+    // Once each: one request per query of the refused panels, and none after.
+    expect(h.asked).toBe(sent * 2)
+    await wait(50)
+    expect(h.asked).toBe(sent * 2)
+    store.dispose()
+  })
+
+  it('on a live deployment stays each panel\'s own error: nothing is asked again by itself', async () => {
+    const { h, store } = limited()
+    await settle(store)
+    const sent = h.asked
+    h.refuse = false
+    await wait(1200)
+    expect(h.asked).toBe(sent)
+    expect(store.summary()).toEqual({ total: 4, answered: 0, failed: 4, waiting: 0 })
+    store.dispose()
   })
 })

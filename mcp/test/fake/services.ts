@@ -20,6 +20,8 @@ export interface PromOptions {
   errors?: Record<string, string>
   /** `/api/v1/plan`: refuse (in `refusal`, as the query service does before fetching) a query whose text contains the key. */
   planRefusals?: Record<string, string>
+  /** `/api/v1/plan`: these `warnings` for a query whose text contains the key. */
+  planWarnings?: Record<string, string[]>
   /** `/api/v1/plan` answers 404, as a query service from before the endpoint does. */
   noPlan?: boolean
   /** Return these warnings with every successful query. */
@@ -135,6 +137,8 @@ function answer(path: string, params: URLSearchParams, storage: FakeStorage, now
           execution: named.length === 0 ? 'none' : 'single', splitReason: named.length === 0 ? '' : 'the query fits in one place', leaves: 0, ledgerVersion: 1,
           filesListed: 0, filesSkipped: 0, filesToRead: 0, bytesToRead: 0, scanSamples: 0, seriesEstimate: named.length,
           refusal: refusal ? { errorType: 'execution', error: refusal[1] } : null,
+          // As a query service before 2026-12-31 answers unless a test asks for them.
+          ...(opts.planWarnings ? { warnings: Object.entries(opts.planWarnings).filter(([k]) => q.includes(k)).flatMap(([, w]) => w), limitsChecked: ['max_files'] } : {}),
         })
       }
       case '/api/v1/labels': {

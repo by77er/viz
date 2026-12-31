@@ -23,7 +23,7 @@ fn opts() -> Options {
 
 fn reference_error(e: viz_promql::Error) -> (&'static str, String) {
     match e {
-        viz_promql::Error::Parse(m) => ("bad_data", format!("parse error: {m}")),
+        viz_promql::Error::Parse(m) => ("bad_data", m),
         viz_promql::Error::Unsupported(m) => ("unsupported", m),
         viz_promql::Error::Eval(m) => ("execution", m),
         viz_promql::Error::Source(m) => ("internal", m),

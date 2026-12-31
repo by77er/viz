@@ -59,7 +59,7 @@ const step = (line) => ({ line, checks: 0 })
  * be set (workerd's). `clocks`: also run weekly at the times that break a test which takes today for granted.
  */
 export const JOBS = [
-  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 157)], clocks: true },
+  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 156)], clocks: true },
   { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 129)], clocks: true },
   { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 88)], clocks: true },
   { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 135)], clocks: true },

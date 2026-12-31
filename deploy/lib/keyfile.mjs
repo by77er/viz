@@ -23,8 +23,6 @@ export function assertAbsent(path, flag) {
     if (e.code === 'ENOENT') return
     throw e
   }
-  // What a run that was killed before it had a key leaves, and what one that is still running has.
-  if (st.isFile() && st.size === 0) throw new Error(`${flag} ${path} exists and is empty: no key was ever written to it (a bootstrap that was killed leaves such a file, and one that is still running has one). If none is running, remove it and run this again. Nothing was done.`)
   const what = st.isSymbolicLink() ? 'is a symbolic link' : 'exists'
   throw new Error(`${flag} ${path} ${what}; it may hold a key from an earlier run. Move it away or name another path. Nothing was done.`)
 }

@@ -4,17 +4,17 @@
  */
 import { env } from 'cloudflare:workers'
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import spec from '../openapi.json'
 import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
-import worker from '../src/index'
+import worker, { health } from '../src/index'
 import { ALL_SCOPES, apiKey, call } from './api'
 import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
 
 const amConfig = {
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
-  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
 }
 
 /** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
@@ -92,6 +92,64 @@ describe('authentication and scopes (edge\'s API-key verification, imported)', (
   })
 })
 
+describe('every answer, and what a failure nobody planned for leaves behind', () => {
+  it('every answer says that no cache may keep it and that its type is what it says: JSON, YAML, errors, the health check', async () => {
+    const tenant = newTenant('hdr')
+    const key = await apiKey(tenant)
+    const ro = await apiKey(tenant, ['monitors:read'])
+    const answers = [
+      await call(key.auth, 'GET', '/api/v1/monitors'), await call(key.auth, 'GET', '/api/v1/monitors/rulefile'), await call(key.auth, 'GET', '/api/v1/rules'),
+      await call(key.auth, 'PUT', '/api/v1/monitors/notifier', amConfig), await call(key.auth, 'PUT', '/api/v1/monitors/notifier', {}),
+      await call(null, 'GET', '/api/v1/monitors'), await call(ro.auth, 'PUT', '/api/v1/monitors/notifier', amConfig), await call(key.auth, 'GET', '/api/v1/monitors/mon_00000000000000aa'),
+      await call(key.auth, 'PATCH', '/api/v1/monitors'), await call(key.auth, 'GET', '/api/v1/rules?type=x'),
+    ]
+    expect(answers.map((a) => a.status)).toEqual([200, 200, 200, 200, 422, 401, 403, 404, 405, 400])
+    const probes = [health(new Request('https://ruler.internal/healthz'), env as never), health(new Request('https://ruler.internal/healthz'), {} as never), health(new Request('https://ruler.internal/healthz', { method: 'POST' }), env as never)]
+    expect(probes.map((r) => r.status)).toEqual([200, 503, 405])
+    for (const a of [...answers, ...probes]) {
+      expect([a.headers.get('Cache-Control'), a.headers.get('X-Content-Type-Options')], `${a.status}`).toEqual(['no-store', 'nosniff'])
+    }
+    // The headers an answer already had are kept.
+    expect(answers[5]!.headers.get('WWW-Authenticate')).toBe('Bearer realm="viz"')
+    expect(answers[1]!.headers.get('content-type')).toBe('application/yaml; charset=utf-8')
+  })
+
+  it('a 500 is logged once: the route, the kind of error and where it was thrown, and nothing of the tenant\'s', async () => {
+    const tenant = newTenant('oops')
+    const key = await apiKey(tenant)
+    const logged: string[] = []
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(' ')))
+    try {
+      const failing = (e: unknown) => ({ ...(env as unknown as Record<string, unknown>), RULER_INDEX: { idFromName: () => { throw e } } }) as unknown as ApiEnv
+      const get = async (path: string, e: unknown) => {
+        const res = await api.fetch(new Request(`https://viz.test${path}`, { headers: { Authorization: key.auth } }), failing(e))
+        return [res.status, await res.text(), res.headers.get('Cache-Control')]
+      }
+      const quoting = new TypeError(`Unexpected token in "payments-secret-label"\n    at the tenant ${tenant}`)
+      expect(await get('/api/v1/monitors/mon_00000000000000aa', quoting)).toEqual([500, '{"error":{"code":"internal","message":"internal error"}}', 'no-store'])
+      expect(await get('/api/v1/alerts', quoting)).toEqual([500, '{"status":"error","errorType":"internal","error":"internal error"}', 'no-store'])
+      expect(logged).toHaveLength(2)
+      expect(logged[0]).toMatch(/^ruler: unexpected failure in GET \/api\/v1\/monitors\/\{id\}: TypeError \| at .+http\.test\.ts/)
+      expect(logged[1]).toMatch(/^ruler: unexpected failure in GET \/api\/v1\/alerts: TypeError \| at /)
+      for (const line of logged) {
+        expect(line).not.toContain('\n')
+        for (const text of ['payments-secret-label', tenant, 'mon_00000000000000aa', key.auth, key.keyId]) expect(line, text).not.toContain(text)
+      }
+      // The runtime's own errors say what happened; those are printed.
+      logged.length = 0
+      await get('/api/v1/monitors', Object.assign(new Error('Network connection lost.'), { retryable: true }))
+      expect(logged).toEqual([expect.stringContaining('GET /api/v1/monitors: Error | Network connection lost. | at ')])
+      // An answer that is not a failure of ours logs nothing.
+      logged.length = 0
+      expect((await call(key.auth, 'GET', '/api/v1/monitors/mon_00000000000000aa')).status).toBe(404)
+      expect((await call(null, 'GET', '/api/v1/monitors')).status).toBe(401)
+      expect(logged).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
 describe('headers of every answer', () => {
   it('every route, whatever it answers, says no-store and nosniff', async () => {
     const key = await apiKey(newTenant('headers'))
@@ -120,6 +178,17 @@ describe('request bodies', () => {
       expect(await res.json()).toEqual({ error: { code: 'too_large', message: `the request body is larger than ${4 << 20} bytes` } })
       expect(e.asked(), path).toBeLessThanOrEqual((4 << 20) + (4 * 64 << 10))
       expect(e.cancelled(), path).toBe(true)
+    }
+  })
+
+  // The writes read their body for `dryRun` first, and "dryRun on every write" sends them the same.
+  it('a backtest with a body that is no object is refused, and says why', async () => {
+    const a = await populate('noobject')
+    for (const path of ['/api/v1/monitors/backtest', `/api/v1/monitors/${a.id}/backtest`]) {
+      for (const body of ['null', '[]', '"x"', '3', 'true']) {
+        const res = await call(a.key.auth, 'POST', path, body, { 'content-type': 'application/json' })
+        expect([res.status, res.json.problems], `${path} with ${body}: ${res.text.slice(0, 200)}`).toEqual([422, [{ path: '', message: 'the request body must be a JSON object', fix: expect.any(String) }]])
+      }
     }
   })
 })
@@ -304,7 +373,7 @@ async function populate(marker: string) {
   w.range = (_q, from) => ({ resultType: 'matrix', result: [{ metric: { instance: `${marker}-host` }, values: [[from / 1000, '9']] }] })
   const ruler = rulerStub(tenant)
   ok(await ruler.configure(tenant, { deadman: false }))
-  expect((await call(key.auth, 'PUT', '/api/v1/monitors/notifier', { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: `https://receiver.test/${marker}`, secret: `${marker}-secret-0123456789` }] }] })).status).toBe(200)
+  expect((await call(key.auth, 'PUT', '/api/v1/monitors/notifier', { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: `https://receiver.example.com/${marker}`, secret: `${marker}-secret-0123456789` }] }] })).status).toBe(200)
   const created = await call(key.auth, 'POST', '/api/v1/monitors', { name: `${marker}-latency`, query: `${marker}_metric`, condition: { op: '>', threshold: 1, unit: 'ms' }, notify: 'hook', message: `${marker} is slow`, owner: `${marker}-team` })
   expect(created.status).toBe(201)
   expect((await call(key.auth, 'PUT', `/api/v1/monitors/groups/${marker}-group`, { interval: '1m', rules: [{ alert: `${marker}-alert`, expr: `${marker}_up == 0` }, { record: `${marker}:rec`, expr: `${marker}_x` }] })).status).toBe(200)
@@ -411,19 +480,18 @@ describe('routes and documentation agree (openapi.json)', () => {
   })
 })
 
-describe('tenant isolation on every route', () => {
-  it('dryRun on every write: a well-formed request answers 2xx, says dryRun, and changes nothing the API can show', async () => {
+describe('dryRun on every write', () => {
+  /** A tenant with something every write would change, and a well-formed request for each. */
+  async function writes() {
     const a = await populate('dry')
     // Acknowledged first, for real, so that a dry un-acknowledgement has something it would change.
     expect((await call(a.key.auth, 'POST', `/api/v1/monitors/${a.id}/acknowledge`, {})).status).toBe(200)
-    const before = await a.state()
-    const yaml = 'groups:\n  - name: dry-imported\n    rules:\n      - alert: Imported\n        expr: up == 0\n'
-    const bodies: Record<string, unknown> = {
+    const bodies: Record<string, object | undefined> = {
       'POST /api/v1/monitors': { name: 'dry-new', query: 'dry_metric', condition: { op: '>', threshold: 2 } },
       'PUT /api/v1/monitors/groups/{name}': { interval: '1m', rules: [{ alert: 'Replaced', expr: 'up == 0' }] },
       'DELETE /api/v1/monitors/groups/{name}': undefined,
-      'POST /api/v1/monitors/rulefile': yaml,
-      'PUT /api/v1/monitors/notifier': { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/elsewhere' }] }] },
+      'POST /api/v1/monitors/rulefile': { groups: [{ name: 'dry-imported', rules: [{ alert: 'Imported', expr: 'up == 0' }] }] },
+      'PUT /api/v1/monitors/notifier': { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/elsewhere' }] }] },
       'POST /api/v1/monitors/silences/undo': { undoToken: a.undoToken },
       'DELETE /api/v1/monitors/silences/{silenceId}': undefined,
       'PUT /api/v1/monitors/{id}': { name: 'dry-renamed', query: 'dry_metric', condition: { op: '<', threshold: 5 }, interval: '5m' },
@@ -432,22 +500,80 @@ describe('tenant isolation on every route', () => {
       'POST /api/v1/monitors/{id}/unacknowledge': {},
       'POST /api/v1/monitors/{id}/silence': { duration: '4h' },
     }
-    const writes = ROUTES.filter((r) => r.dryRun)
-    expect(writes.map((r) => `${r.method} ${r.path}`).sort()).toEqual(Object.keys(bodies).sort())
-    for (const r of writes) {
-      const path = r.path.replace('{id}', a.id).replace('{name}', `${a.marker}-group`).replace('{silenceId}', a.silenceId)
-      for (const how of ['query', 'body'] as const) {
-        let body = bodies[`${r.method} ${r.path}`]
-        if (how === 'body' && (typeof body !== 'object' || body === null)) continue // no JSON body to carry the flag
-        if (how === 'body') body = { ...(body as object), dryRun: true }
-        const res = await call(a.key.auth, r.method, how === 'query' ? `${path}?dryRun=true` : path, body)
-        expect(res.status, `${r.method} ${r.path} (${how}): ${res.text.slice(0, 300)}`).toBeLessThan(300)
-        expect(res.json?.dryRun, `${r.method} ${r.path} (${how})`).toBe(true)
-        expect(await a.state(), `${r.method} ${r.path} (${how}) changed something`).toEqual(before)
+    // Every route that is not a read, whatever the table says of it: only the backtests are POSTs that change nothing.
+    const all = ROUTES.filter((r) => r.method !== 'GET' && !r.path.endsWith('/backtest'))
+    expect(all.map((r) => `${r.method} ${r.path}`).sort(), 'a new write needs a request here').toEqual(Object.keys(bodies).sort())
+    const requests = all.map((r) => ({
+      name: `${r.method} ${r.path}`,
+      body: bodies[`${r.method} ${r.path}`],
+      send: (query: string, body: unknown) => call(a.key.auth, r.method, `${r.path.replace('{id}', a.id).replace('{name}', `${a.marker}-group`).replace('{silenceId}', a.silenceId)}${query}`, body),
+    }))
+    return { ...a, requests }
+  }
+
+  it('asked for in the query or in the body, a DELETE\'s too: 2xx, says dryRun, and changes nothing the API can show', async () => {
+    const a = await writes()
+    const before = await a.state()
+    for (const { name, body, send } of a.requests) {
+      for (const [query, sent] of [['?dryRun=true', body], ['', { ...body, dryRun: true }], ['?dryRun=true', { ...body, dryRun: true }]] as const) {
+        const res = await send(query, sent)
+        const how = `${name} with "${query}" and ${JSON.stringify(sent)}`
+        expect(res.status, `${how}: ${res.text.slice(0, 300)}`).toBeLessThan(300)
+        expect(res.json?.dryRun, how).toBe(true)
+        expect(await a.state(), `${how} changed something`).toEqual(before)
       }
     }
   })
 
+  it('spelled any other way, or given as both: refused, and nothing changes', async () => {
+    const a = await writes()
+    const before = await a.state()
+    const spelled: [string, object][] = [
+      ...['?dryRun=TRUE', '?dryRun=1', '?dryRun=yes', '?dryRun=', '?dryRun', '?dryrun=true', '?dry_run=true', '?dryRun=true&dryRun=false'].map((q): [string, object] => [q, {}]),
+      ...[{ dryRun: 'true' }, { dryRun: 1 }, { dryRun: null }, { dryRun: [true] }, { dryrun: true }, { dry_run: true }, { DryRun: true }].map((b): [string, object] => ['', b]),
+      ['?dryRun=true', { dryRun: false }], ['?dryRun=false', { dryRun: true }],
+    ]
+    for (const { name, body, send } of a.requests) {
+      for (const [query, extra] of spelled) {
+        const how = `${name} with "${query}" and ${JSON.stringify(extra)}`
+        const res = await send(query, Object.keys(extra).length === 0 ? body : { ...body, ...extra })
+        expect(res.status, `${how}: ${res.text.slice(0, 300)}`).toBe(422)
+        expect(res.json.problems[0], how).toEqual({
+          path: expect.stringMatching(/^dry_?run$/i),
+          message: expect.stringMatching(/^(dryRun must be true or false|dryRun is given as true and as false|unknown field "(dryrun|dry_run|DryRun)"; a dry run is asked for with "dryRun")$/),
+          fix: 'Send "dryRun": true in the body, or ?dryRun=true in the query, to see what would happen. Leave it out to make the change.',
+        })
+      }
+      // A body that cannot hold the field is no reason to go on without it.
+      for (const [sent, status] of [['{"dryRun": tru', 400], ['[{"dryRun": true}]', 422], ['null', 422]] as const) {
+        const res = await call(a.key.auth, ...(name.split(' ') as [string, string]).map((x) => x.replace('{id}', a.id).replace('{name}', `${a.marker}-group`).replace('{silenceId}', a.silenceId)) as [string, string], sent, { 'content-type': 'application/json' })
+        expect(res.status, `${name} with ${sent}: ${res.text.slice(0, 300)}`).toBe(status)
+      }
+    }
+    expect(await a.state()).toEqual(before)
+  })
+
+  it('a rule file as YAML takes it in the query; written into the file it is refused', async () => {
+    const a = await writes()
+    const before = await a.state()
+    const yaml = 'groups:\n  - name: dry-imported\n    rules:\n      - alert: Imported\n        expr: up == 0\n'
+    const dry = await call(a.key.auth, 'POST', '/api/v1/monitors/rulefile?dryRun=true', yaml)
+    expect([dry.status, dry.json.dryRun]).toEqual([200, true])
+    for (const [query, text] of [['?dryRun=TRUE', yaml], ['', `dryRun: true\n${yaml}`]] as const) expect((await call(a.key.auth, 'POST', `/api/v1/monitors/rulefile${query}`, text)).status, query).toBe(422)
+    expect(await a.state()).toEqual(before)
+  })
+
+  it('`false`, or nothing, makes the change', async () => {
+    const a = await writes()
+    const by = (name: string) => a.requests.find((r) => r.name === name)!
+    expect((await by('POST /api/v1/monitors').send('?dryRun=false', by('POST /api/v1/monitors').body)).status).toBe(201)
+    expect((await by('DELETE /api/v1/monitors/{id}').send('', { dryRun: false })).json).toMatchObject({ dryRun: false, deleted: true })
+    expect((await by('DELETE /api/v1/monitors/groups/{name}').send('', undefined)).json).toMatchObject({ dryRun: false })
+    expect((await call(a.key.auth, 'GET', '/api/v1/monitors')).json.monitors.map((m: { name: string }) => m.name)).toEqual(['dry-new'])
+  })
+})
+
+describe('tenant isolation on every route', () => {
   it('a direct attempt on another tenant\'s monitor, group, silence or undo token finds nothing and changes nothing', async () => {
     const a = await populate('aaa')
     const b = await populate('bbb')

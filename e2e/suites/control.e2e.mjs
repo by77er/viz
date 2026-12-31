@@ -195,7 +195,7 @@ test('CTL-12 with an overlap, the old secret and the new one work side by side i
   }
 })
 
-test('CTL-13 an overlap of 60 s, the shortest the documentation gives, keeps the old secret working', { todo: 'CTL-F2: the old secret stops at once, although the answer says it is valid for 60 s' }, async () => {
+test('CTL-13 an overlap of 60 s, the shortest the documentation gives, keeps the old secret working', async () => {
   const { key, secret } = await makeKey('short overlap') // not used before: a cached copy would hide the gap for a while
   const r = ok(await control('POST', `/keys/${key.id}/rotate`, { json: { overlapSeconds: 60 } }), 200).json
   const until = Date.parse(r.key.previousSecretValidUntil)

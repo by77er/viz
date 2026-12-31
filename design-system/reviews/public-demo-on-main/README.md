@@ -1,0 +1,62 @@
+# The public demo on main: images for its design review
+
+What changed for a person: the app, when the page it was served in says that it is a recording (D97,
+`contracts/public.ts`), and nothing else. A page without that `meta` element is the app as it was; the
+last section says how that was checked.
+
+This is the recording mode that `../public-demo-frozen/` was approved for (its `review-3.md`), brought to the
+app as it is now, with three additions: Explore's start page offers five queries; the monitor page of a
+detector says why no threshold line is drawn, and writes its threshold as text, so that it wraps; and the demo's
+dashboards and notes were reworked (`demo/src/catalog.ts`), so that the landing page says what is happening and
+leads on.
+
+**Not finished (2026-12-24): the images are not here yet.** They are taken from the final recording, which is not made. `tools/all-images.sh`
+takes them all.
+
+**Not reviewed yet.** An independent design review of these images is still to be done; nothing here is a
+verdict.
+
+## How the images were taken
+
+All on one machine, a GitHub runner (Ubuntu 24.04, Chromium of Playwright 1.63), with
+`design-system/tools/shots.mjs`, from the recording that the demo serves.
+
+- *After*, *states* and *dashboards*: the frozen Worker of `demo/frozen/` on `wrangler dev`.
+- *Before*: main's app (c98a86f1) over the same Worker's answers, signed in with a key that may read and
+  acknowledge, its clock at the recording's instant. So both sides ask for the same data.
+- `states/limited`: a copy of the Worker that answers four metric queries a minute to one address (the demo: 120).
+  `states/ended`: a copy whose `EXPIRES_AT` is one minute after the instant.
+
+Every image is there in both themes, at 1440 and at 400 px; at 400 px with a coarse pointer. They are reduced to 256
+colours without dithering: text reads the same, but judge a colour on the live page.
+
+| Folder | What | How to read it |
+|---|---|---|
+| `compare/` | Nine views before and after | Left: main's app. Right: the recording. |
+| `states/` | Ten states only a recording has | Light beside dark, one image for each width. |
+| `dashboards/` | The four dashboards that are not in `compare/` | As `states/`. |
+
+## What to look at
+
+| Image | Address |
+|---|---|
+| `compare/overview-*` | Shop overview, which a recording opens at `/` |
+| `compare/dashboards-*`, `compare/monitors-*` | the two lists |
+| `compare/monitor-firing-*` | a monitor that fires and was acknowledged |
+| `compare/monitor-anomaly-*` | the detector, which has no threshold line |
+| `compare/explore-*`, `compare/explore-24h-*` | a query over the last hour, and over the longest range there is |
+| `compare/help-*`, `compare/settings-*` | Help begins with "This demo"; Settings has no key |
+| `states/explore-empty-*` | Explore before a query |
+| `states/explore-7d-*` | a link that asks for more than the recording has |
+| `states/explore-before-*` | a range before the recording |
+| `states/explore-wrong-*` | a query that is wrong |
+| `states/monitor-refused-*`, `states/dashboard-refused-*` | a link to something the recording does not hold |
+| `states/dashboard-text-*` | a dashboard as text |
+| `states/commands-*` | the command palette |
+| `states/limited-*` | too many queries from one address: said once, and asked again by itself |
+| `states/ended-*` | the page after 2027-03-31 |
+
+## Checks
+
+To fill in with the final recording: `design-system/tools/check.mjs`, the tour (`demo/frozen/e2e/tour.mjs`). That a page without
+the `meta` element is main's page, and as fast: `app/README.md`, "Verification (recording)".

@@ -19,6 +19,7 @@ data path never calls it.
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
+| `src/streams.ts` | Has viz-ingest register a tenant's streams before its senders write: for a new tenant and for a changed pool map (D111) |
 | `src/ops-audit.ts` | The audit log's two read routes |
 | `src/openapi.ts`, `openapi.json` | OpenAPI 3.1, written next to the handlers, generated to JSON, held equal to the route table by a test |
 | `src/oauth.ts` | OAuth building blocks: issuer and resource, credentials (with their tag) and their hashes, sealing, signed registrations, PKCE, scopes, redirect URIs, the authorization request handle |
@@ -389,7 +390,7 @@ a person for review instead of describing it in text.
 | `retention` | `{ metric_samples_days, metric_5m_days?, metric_1h_days?, log_days?, trace_days? }`, 1 to 3650 days, coarser tiers not shorter than finer ones. The value replaces the stored one, so a field left out returns to its default. Any change that shortens what is kept needs `confirmShorter: true`, a field left out included (below) | `retention:<tenant>`, the value as is |
 | `limits` | `{ active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes }`, any subset (the last six since D85: "Trace and log limits" below). `LIMIT_CEILINGS` (JSON, operator) caps them, and fills a left-out ingest rate | `limits:<tenant>`, the value as is |
 | `pool` | `{ pool, slots, spread }`. The pool must be the tenant's dedicated pool, `dedicatedPool(tenant)`: `tenant/<id>` with `_` written `-`, or the shared pool of `DEFAULT_POOL`, and one edge accepts (`validBasePool`: `POOL_NAME`, and no `/traces` or `/logs` suffix; D66, below) | `pool:<tenant>` → `{ pool, slots, spread, epoch }` |
-| `notifications` | `{ email[], webhookUrl, webhookFormat, sendResolved, webhookSecret }`. `webhookFormat` is `alertmanager` (default) or `json` (`viz.notification/v1`); `webhookSecret` (16–512 characters) is **write-only**: kept in `tenant_meta`, never in the value, so no read, list or audit entry holds it; the value shows `webhookSecretSetAt` instead. Left out, the secret is kept while `webhookUrl` is unchanged and dropped when it changes; `null` removes it. The ruler's notifier sends to this webhook as its receiver `viz:default` (below). `email` is stored, not acted on | no: read over the binding (`notificationTarget`), so the secret is not in KV |
+| `notifications` | `{ email[], webhookUrl, webhookFormat, sendResolved, webhookSecret }`. `webhookUrl` is held to `contracts/webhook.ts` when it is saved (https, a public host name, no user name or password; D112); one stored before that goes on as it is until the section is next saved. `webhookFormat` is `alertmanager` (default) or `json` (`viz.notification/v1`); `webhookSecret` (16–512 characters) is **write-only**: kept in `tenant_meta`, never in the value, so no read, list or audit entry holds it; the value shows `webhookSecretSetAt` instead. Left out, the secret is kept while `webhookUrl` is unchanged and dropped when it changes; `null` removes it. The ruler's notifier sends to this webhook as its receiver `viz:default` (below). `email` is stored, not acted on | no: read over the binding (`notificationTarget`), so the secret is not in KV |
 
 **Retention.** A PUT replaces the stored value, as in every section, so a field it leaves out
 returns to its reader's default: 30 days for `trace_days` and `log_days` (the janitor's
@@ -440,6 +441,25 @@ tenant's dedicated pool is `dedicatedPool(tenant)`: `tenant/<id>` with `_` writt
 own map, streams and epoch (D38). Tenants `traces` and `logs` can be created (tenant ids are
 unchanged) and use the shared pool, but cannot have the dedicated pool `tenant/<id>`. A shared pool
 (`DEFAULT_POOL`) that breaks the rule is refused for every tenant, with a fix for the operator.
+
+**A tenant's streams are registered before its senders write (D111).** In production a shard refuses
+the first write of a stream until the tenant's ledger has logged it (D61), and the sender gets one
+503. So control has viz-ingest register them ahead, through its entrypoint `TenantStreams`
+(`contracts/ingest.ts`; the binding `STREAMS`, no Durable Object class of another Worker):
+- **A new tenant.** `provision` asks before it makes the first key, for the shared pool. The bootstrap
+  route waits for it: 1.4 s on Cloudflare (`spikes/s27-registration/`), and up to five while the tenant's
+  ledger cannot write its log.
+- **A changed pool map.** `PUT /settings/pool` asks before the change is made and published, for the
+  map the change would store, and takes as much longer. That map comes from a trial of the change itself,
+  rolled back. The key is checked again after the wait, because it may have been disabled meanwhile. A dry
+  run, a refusal and a map that changes nothing ask nothing.
+- **It never fails what it is done for.** A viz-ingest that is down, slow, or a release without the
+  entrypoint: the tenant is created and the map published all the same, and a note is kept
+  (`tenant_meta` `streams.owed`). The object's one alarm asks again after 2 s, then twice as long each
+  time up to 15 minutes, 20 calls in all (about three hours), then logs one error and stops. A stream
+  nobody registered ahead registers itself when it is first written to, at the cost of that one 503.
+- **What asks nothing.** Changes of limits, retention and the other sections: they change no shard.
+  Spans and logs have no switch per tenant; all three signals' streams are registered at once.
 
 ### Trace and log limits (D85, 2026-12-05; revised after its review and its re-check the same day)
 
@@ -1002,10 +1022,10 @@ through.
   request. An absent one is logged whether or not a request comes to ask it (a wider one is not
   asked while a narrower one is absent). The list logs the same way (`control: the OAuth
   dead-credential list …`).
-- **`/healthz`** lists under `says` `OAUTH_CLIENT_KEY: set|absent` (never its value), each
+- **`/healthz`** lists, after `ok`, `OAUTH_CLIENT_KEY: set|absent` (never its value), each
   limiter as `bound`, `absent`, or `skipped` (failed in this isolate in the last 10 s), and
-  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503. The gateway does not pass
-  these lines on in its own public `/healthz`.
+  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503; the gateway reads only the
+  status.
 
 | Endpoint | Limiter fault | Why |
 |---|---|---|
@@ -1055,10 +1075,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - JSON under `/api/v1/control/…`; `GET /api/v1/control/openapi.json` needs no credential.
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
-  (the gateway never forwards `/healthz`, so it is not public). It answers with the Worker's release
-  and the bindings it found and lacks (`contracts/health.ts`, `src/bindings.ts`): 200 when the Worker runs
-  with its `TENANT` and `CONFIG` bindings, 503 when one is missing, 405 for other methods; without
-  `MAINT_QUEUE` it is 200 and names it as absent. It
+  (the gateway never forwards `/healthz`, so it is not public). 200 `ok` when the Worker runs
+  with its `TENANT` and `CONFIG` bindings; 503 naming a missing one; 405 for other methods. It
   calls no Tenant object and no KV: without a credential there is no tenant to ask, and a
   probe object would be storage of its own to migrate on every release.
 - Errors are problem details (`application/problem+json`) with `code` and `fix`.
@@ -1093,7 +1111,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
   time, the next try of a record KV has not taken, 30 s after a maintenance request could not be sent,
-  and the OAuth deadlines above. It is deleted when none applies. The handler is idempotent.
+  the next call for streams still to be registered (D111), and the OAuth deadlines above. It is deleted
+  when none applies. The handler is idempotent.
 - **What a change reads does not grow with what waits.** Every deadline is the first entry of an
   index, and no query on the way of a change counts or scans the queue or the audit log
   (`test/outbox.test.ts` counts the rows read for one key change with 5 and with 500 records waiting).
@@ -1220,6 +1239,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   limits on the OAuth endpoints: D70, above.)
 
 ## Verification
+
+2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 484 of 484 in 36 files (with `main` at 05659f62), `tsc` clean. New: the test in
+`service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
 
 2026-12-31, review of what is kept, of the queue and of the end of a secret (somebody who did not write them; two majors, none in the queue or in the end of a secret). What became of it:
 
@@ -1364,6 +1386,38 @@ whole suite: 416 of 416 in 31 files; `tsc` clean. New: `test/oauth-answers.test.
 the endpoints has a count of its own, and no header a sender writes gives it another; what another site's page asks of `/oauth/authorize` other than in a window is a 403 before it is counted).
 Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
 character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
+
+2026-12-24, D111 (a tenant's streams registered before its senders write): `npx vitest run --maxWorkers=2
+--fsModuleCachePath <fresh dir>`: **435 passed (31 files)**; `npx tsc --noEmit` clean (CI, commit `8a5744c9`).
+New: `test/streams.test.ts` (26), against a stand-in for viz-ingest that answers, throws, hangs or is absent as
+each test says. The same calls against the real entrypoint, shards and ledger, from the bootstrap on, are in
+`stack/test/gateway/registration.e2e.test.ts`. The tests found one mistake of this change: 21 calls instead of
+20 for a viz-ingest that never answers. **Mutants** (`MUTANT_TESTS=test/streams.test.ts node scripts/mutants.mjs
+'streams (D111)'`, on a GitHub runner, in a full copy of the checkout without `.git` in which the unmutated file
+passed first, a fresh module cache each): **20 of 20 killed**, one of them only after a test was added. "The alarm
+asks before it writes to KV" survived, since a key's change publishes itself; what the order protects is a change
+that KV refused the first time. Again 2026-12-31 with D114 below it (`7bd3bbd4`, a GitHub runner): **509 passed (37 files)**, 20 of 20
+killed; the test of the alarm's order now makes the next try of the refused KV name due as well.
+
+| Mutant | Caught by (tests failed) |
+|---|---|
+| never asked for a new tenant | "its streams are registered once, in the shared pool, before its first key exists…" and others (13) |
+| a tenant is not made when its streams are not registered; or when viz-ingest refuses the call | "is created all the same, and its key works, when…" (12; 8) |
+| a call that never ends is waited for without end | "a call that never ends holds the creation back five seconds, and no longer" (1) |
+| a new tenant whose streams are not registered owes nothing | "is created all the same, and its key works, when…; the alarm asks again" (12) |
+| two creations at once both make a first key | "one that exists is refused without asking; of two made at once, one is made" (1) |
+| not asked before a changed map is published, only by the alarm after it | "its streams are registered before it is in KV: the first own map, and a raised spread…" and others (3) |
+| not asked again after a map change, before or after | the same, and "is published all the same when…; the alarm asks again, for the map as it is then" (10) |
+| the shared pool is asked for, not the map of the change; a dry run asks | "its streams are registered before it is in KV…" (1 each) |
+| a map is not published when its streams are not registered; or owes nothing then | "is published all the same when…" (11; 8) |
+| a map whose streams are registered is still owed | "a note of the tenant's creation goes once a new map's streams are registered" (2) |
+| a key disabled during the wait still makes the change | "a key disabled while the streams are being registered changes nothing" (1) |
+| the alarm is not set for what is owed; the alarm does not ask | "is created all the same…; the alarm asks again" (16; 17) |
+| the alarm asks before it writes to KV | "the alarm publishes a key change that KV refused before it asks viz-ingest, which may hang" (1) |
+| asked again before it is due; asked for ever | "asked less and less often while it fails, never while it is not due, and not for ever" (1 each) |
+| the answer for an older map settles a newer one | "a map changed while the alarm asks for the one before: its note is not taken for done" (1) |
+
+All 327 patterns of `scripts/mutants.mjs` apply to the present source (`--check`, 2026-12-31).
 
 2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
 with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and
@@ -1746,9 +1800,8 @@ What the tests establish:
   `rpc.oauth`), each read back by its decoder; the house rules cover the three OAuth sources
   (every statement names the tenant, KV only through the outbox, one `idFromName`, on the
   credential's tenant, and one log line, without request data).
-- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 with the release and the
-  bindings found, `HEAD` 200, `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing;
-  200 naming `MAINT_QUEUE` when that one is; only that path.
+- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 `ok`, `HEAD` 200,
+  `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing; only that path.
 - **Settings and audit** (`settings.test.ts`, 12 tests). KV shapes for retention, limits and
   pool; the published pool map is accepted by `shard/src/pool`'s routing; the refused pool
   changes. Tenants `traces` and `logs` are provisioned, and their dedicated pools `tenant/traces`
@@ -2134,7 +2187,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
     the failed bindings and the third pair takes under 100 ms. `/healthz` then says `skipped`.
 - **One budget per request**: with the credential and tenant limiters hanging, the first refresh
   calls only the first, and the second refresh tries the second.
-- **`/healthz`** says `OAUTH_CLIENT_KEY: set` (never the value) and each limiter `bound` or `absent`,
+- **`/healthz`**: `ok`, `OAUTH_CLIENT_KEY: set` (never the value), each limiter `bound` or `absent`,
   still 200; `absent` when the key is.
 - **Placement**: neither `control/wrangler.jsonc` nor `mcp/wrangler.jsonc` sets `placement`.
 - **Reset**: a real binding with a 10 s window refuses at its limit and serves again in the next

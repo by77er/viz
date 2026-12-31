@@ -36,7 +36,7 @@ curl -sS https://viz.bitcru.sh/api/v1/query_range \
 
 ### Plan before you run {#plan}
 
-`/api/v1/plan` takes a query's parameters and answers how it would run (`execution`: one place, split over workers, or nothing to read), how many files and bytes it would read, an estimate of its series and samples, and the refusal the limits would give, if any, without reading any data. An agent or a dashboard editor can check a query's cost before running it.
+`/api/v1/plan` takes a query's parameters and answers how it would run (`execution`: one place, split over workers, or nothing to read), how many files and bytes it would read, how many series it selects and how many samples it may decode, the `refusal` a limit would give, `warnings` about limits it may pass, and in `limitsChecked` which limits were compared. The series it counts are those of the files: one whose samples in a file lie on both sides of the range counts although the query does not load it. No sample is read. Rows that arrived in the last minutes and are not in files yet are not counted. An agent or a dashboard editor can check a query's cost before running it.
 
 ```sh title=Plan_a_query check=curl
 curl -sS https://viz.bitcru.sh/api/v1/plan \
@@ -55,7 +55,9 @@ Every answer, errors included, carries headers named `X-Viz-…` that say what t
 
 {{block:errors-query}}
 
-`execution` covers PromQL evaluation errors and every limit (series, samples, bytes read); `unsupported` is valid PromQL that viz does not implement. `unavailable` and `timeout` are worth retrying with backoff; the others are not.
+`execution` covers PromQL evaluation errors and every limit (series, samples, bytes read, bytes of labels); `unsupported` is valid PromQL that viz does not implement. `unavailable` and `timeout` are worth retrying with backoff; the others are not.
+
+A query over many series is split over workers by itself. One worker holds at most 8 MiB of label text, counting 40 bytes more for each label; a query whose parts are larger, with as many parts as there can be, is refused and the message names `max_label_bytes`. With ten ordinary labels a series, that is from about 475,000 series on (computed). It comes earlier while very much recent data is not in files yet: the message then also names `max_tail_read_parts`, and the same query may be answered a few minutes later. Select fewer series with another label matcher, aggregate fewer of them in one query, or send fewer or shorter labels.
 
 ## Tempo API (traces) {#tempo}
 

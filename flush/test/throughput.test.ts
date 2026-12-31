@@ -140,10 +140,10 @@ describe('a run waits for the ledger\'s log (D82)', () => {
     } as unknown as typeof real
     const t = Date.now()
     const r = await flushTenant({ ...env, LEDGER: ledger }, engine, s.tenant, s.shardName, { logWaitMs: 4000, logPollMs: 100, logStallMs: 1500 })
-    const waited = Date.now() - t
+    // Not `awaitingLog`: the wait ended because the log arrived, not at a stall or at `logWaitMs`. How long the whole run took says nothing
+    // more: it has the encoding and the writes in it, and took 5.75 s once on a slow runner.
     expect(r).toMatchObject({ status: 'ok', awaitingLog: false, recordedThrough: 3 })
-    expect(waited).toBeGreaterThanOrEqual(1900)
-    expect(waited).toBeLessThan(4000)
+    expect(Date.now() - t).toBeGreaterThanOrEqual(1900) // longer than one stall
   })
 
   it('does not wait at all by default (a direct caller is answered at once)', async () => {
