@@ -789,7 +789,7 @@ export function parseLabelSet(s: string, max = Number.POSITIVE_INFINITY): [strin
     // A value over the limit is refused for it: the rest of it is read for its syntax only.
     let v = ''
     const add = (x: string): void => {
-      if (v.length <= LOG.maxValueBytes) v += x
+      if (v.length <= LOG.maxValueBytes) v += x.slice(0, LOG.maxValueBytes + 1 - v.length)
     }
     for (;;) {
       if (i >= s.length) return null

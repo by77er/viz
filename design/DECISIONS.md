@@ -7493,7 +7493,7 @@ matter (then a larger bound), or series files get an index of labels; for the le
 **Decision.** Ingest builds a label name, a label value, a metadata name or value, a log line and the JSON of a nested value up to its own limit and at most a
 piece of 1,024 characters more. A point's labels are read up to one more than a series may have, the metadata of a log level up to one more than a record may have,
 a resource's labels up to the size of a batch. What comes after that is not read. No limit changes, and what was stored before is stored
-byte for byte as before, but for the second case below.
+byte for byte as before, but for the second case below. The contract is `contracts/BATCH.md`, "Decode limits".
 
 Two things follow for a sender. A point or a record that breaks two rules is refused with the one that is met first, which can now be the number of its labels. And a
 resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
