@@ -25,7 +25,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'c
 import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Ledger } from '../../ledger/src/ledger'
-import { type AppendResult, SHARD_SCHEMA, Shard, type ShardConfig } from '../src/shard'
+import { type AppendResult, DEFAULT_CONFIG, SHARD_SCHEMA, Shard, type ShardConfig } from '../src/shard'
 import { Shard as ShardPrereg } from '../bench/prereg/shard'
 
 type Stub = DurableObjectStub<Shard>
@@ -666,7 +666,7 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
     for (const until = Date.now() + 10_000; (await fewest()) < 4; await sleep(50)) expect(Date.now(), 'some of them are not asked any more').toBeLessThan(until)
   })
 
-  it('a stream whose ledger has answered is asked about again before the ledgers of new ones, and the pause does not count the wait for its first slot', async () => {
+  it('new streams and those whose ledger has answered take turns, and the pause does not count the wait for the first slot', async () => {
     const { s } = await setup({ maxRegistrations: 1, registerBackoffMs: 20, registerBackoffMaxMs: 30_000 })
     const tenants = Array.from({ length: 16 }, () => `t-${id()}`)
     const asked: string[] = []
@@ -678,22 +678,92 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
       expect(Date.now(), 'the last one is never asked about').toBeLessThan(until)
       await runInDurableObject(s, (i: Shard) => { const r = reg(i, last); if (r?.attempts === 1 && !r.inFlight) pause.set(last, r.at - Date.now()) })
     }
-    const second = asked.indexOf(tenants[0]!, asked.indexOf(tenants[0]!) + 1)
-    expect(second, 'the first one is asked about again').toBeGreaterThan(0)
-    expect(second, 'before the last of the new ones').toBeLessThan(asked.indexOf(last))
+    // How many of those that had been asked before had another question while the new ones had their first.
+    const again = asked.indexOf(last) + 1 - tenants.length
+    expect(again, 'they wait until the last new one has been asked').toBeGreaterThanOrEqual(5)
+    expect(again, 'they go before the new ones').toBeLessThanOrEqual(tenants.length)
     // It waited 1.5 s or longer for its slot, and its ledger took 0.1 s: a quarter of that, not of all.
     expect(pause.get(last)!).toBeLessThan(200)
   })
 
-  it('a refusal never says to wait longer than the longest pause, whatever the clock does in between', async () => {
+  it('beside forty tenants whose ledgers answer and cannot log, a new one is asked about at once', async () => {
+    // A quarter of the time they have waited is less than one round of questions takes, for the first four seconds: they always have one waiting.
+    const { s, tenant, l } = await setup({ maxRegistrations: 4, registerBackoffMs: 20, registerBackoffMaxMs: 30_000 })
+    const stuck = Array.from({ length: 40 }, () => `stuck-${id()}`)
+    let calls = 0
+    let before = -1
+    await useLedgers(s, wrappedLedgers((t, real) => (stuck.includes(t)
+      ? { registerStream: async () => { calls++; await sleep(100); return { logged: false } as never } }
+      : { registerStream: (ref) => { if (before < 0) before = calls; return real.registerStream(ref) } })))
+    for (const t of stuck) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
+    for (const until = Date.now() + 10_000; calls < 60; await sleep(10)) expect(Date.now(), 'the others are not asked about').toBeLessThan(until)
+    let asked = 0 // until its write came
+    expect(await runInDurableObject(s, (i: Shard) => { asked = calls; return i.append({ tenant, epoch: 1, fingerprint: 'x', payload: new Uint8Array(8), rows: 1 }) })).toMatchObject({ scope: 'registering' })
+    await loggedAndKnown(s, l, tenant)
+    expect(before - asked, 'calls to the others before the first to its ledger').toBeLessThanOrEqual(40) // about ten; two hundred if they went first
+    expect(await put(s, tenant, 'x')).toMatchObject({ status: 'ok' })
+  })
+
+  it('a ledger that failed waits for the new ones, and with one slot it still has its turn', async () => {
+    const { s } = await setup({ maxRegistrations: 1, registerBackoffMs: 20 })
+    const [failing, slow, late] = ['failing', 'slow', 'late'].map((x) => `${x}-${id()}`) as [string, string, string]
+    const asked: string[] = []
+    let release = () => {}
+    const held = new Promise<void>((r) => { release = r })
+    await useLedgers(s, wrappedLedgers((t) => ({
+      registerStream: async () => {
+        asked.push(t)
+        if (t === failing) throw new Error('not now')
+        if (t === slow) await held
+        return { logged: true } as never
+      },
+      loggedWatermarks: async () => [],
+    })))
+    const waiting = (t: string) => runInDurableObject(s, (i: Shard) => Boolean(reg(i, t)?.inFlight))
+    expect(await put(s, failing, 'x')).toMatchObject({ scope: 'registering' })
+    expect(await put(s, slow, 'x')).toMatchObject({ scope: 'registering' })
+    for (const until = Date.now() + 10_000; !(asked.includes(slow) && (await waiting(failing))); await sleep(10)) expect(Date.now(), 'the one that failed does not ask again').toBeLessThan(until)
+    expect(await put(s, late, 'x')).toMatchObject({ scope: 'registering' })
+    const queued = asked.length
+    release()
+    for (const until = Date.now() + 10_000; asked.length < queued + 2; await sleep(10)) expect(Date.now(), 'the one that failed is never asked about again').toBeLessThan(until)
+    expect(asked.slice(queued, queued + 2)).toEqual([late, failing])
+  })
+
+  it('a ledger that did not answer at first and then refuses is asked what it has, and the stream begins again above it (spec S5)', async () => {
+    const { s, name, tenant } = await setup({ registerFirstTimeoutMs: 100 })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let calls = 0
+    const theirs = Number.MAX_SAFE_INTEGER - 10
+    await useLedgers(s, wrappedLedgers(() => ({
+      registerStream: (ref) => (++calls === 1 ? never() : ref.incarnation > theirs ? Promise.resolve({ logged: true } as never) : Promise.reject(new Error('lower'))),
+      loggedWatermarks: async () => [{ shard: name, incarnation: theirs }] as never,
+    })))
+    expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
+    expect(await registered(s, tenant)).toBe(theirs + 1)
+    expect(calls).toBe(3)
+  })
+
+  it('by default 64 registrations are asked at once, and a first question waits two seconds, a later one five', () => {
+    expect(DEFAULT_CONFIG).toMatchObject({ maxRegistrations: 64, registerFirstTimeoutMs: 2_000, registerTimeoutMs: 5_000 })
+  })
+
+  it('a clock that has stepped back an hour holds up nobody: the next write asks the ledger at once, and its refusal does not speak of the hour', async () => {
     const { s, tenant } = await setup({ registerBackoffMs: 5_000, registerBackoffMaxMs: 10_000, registerRetryAfterMs: 100, registerExpectedMs: 0 })
-    await s.ensureStream(tenant) // asked once: committed, not logged; the next question is five seconds away
+    let calls = 0
+    await useLedgers(s, wrappedLedgers(() => ({ registerStream: async () => { calls++; return { logged: false } as never } })))
+    await s.ensureStream(tenant) // asked once, not logged: the next question is five seconds away
+    const write = async () => {
+      const r = await runInDurableObject(s, (i: Shard) => i.append({ tenant, epoch: 1, fingerprint: 'x', payload: new Uint8Array(8), rows: 1 }))
+      expect(r).toMatchObject({ status: 'backpressure', scope: 'registering' })
+      return (r as { retryAfterMs: number }).retryAfterMs
+    }
+    expect(await write()).toBeGreaterThan(4_000)
+    expect(calls).toBe(1)
     const real = Date.now
     vi.spyOn(Date, 'now').mockImplementation(() => real() - 3_600_000)
-    const r = await runInDurableObject(s, (i: Shard) => i.append({ tenant, epoch: 1, fingerprint: 'x', payload: new Uint8Array(8), rows: 1 }))
-    expect(r).toMatchObject({ status: 'backpressure', scope: 'registering' })
-    expect((r as { retryAfterMs: number }).retryAfterMs).toBeGreaterThanOrEqual(5_000)
-    expect((r as { retryAfterMs: number }).retryAfterMs).toBeLessThanOrEqual(10_100)
+    expect(await write()).toBeLessThanOrEqual(200)
+    expect(calls).toBe(2)
   })
 
   const THEIRS = Number.MAX_SAFE_INTEGER - 10

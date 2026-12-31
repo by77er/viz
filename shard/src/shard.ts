@@ -548,8 +548,8 @@ export type TailResult =
   /**
    * The stream was recreated (storage loss), or the shard held no stream for this tenant while
    * the caller names an incarnation. In the second case (D61) the shard first starts a fresh
-   * stream, newer than the one named, and registers it with the tenant's ledger (one call,
-   * awaited up to `registerTimeoutMs`; the rest in the background), and names it here, so the
+   * stream, newer than the one named, and registers it with the tenant's ledger (one call, awaited:
+   * the wait for a slot, then `registerFirstTimeoutMs`; the rest in the background), and names it here, so the
    * next plan names it and a query can finish after a storage loss (spec F6, `LIVE_impl`). It
    * holds nothing acknowledged: read from 0 it is empty. 0 only from a shard without a
    * `LEDGER` binding, or of a release before D61.
@@ -798,6 +798,8 @@ export class Shard extends DurableObject<ShardEnv> {
   private regSlots = { all: 0, failing: 0 }
   /** Calls waiting for one of the `maxRegistrations` slots, by `Turn`. */
   private regWaiters: [(() => void)[], (() => void)[], (() => void)[]] = [[], [], []]
+  /** Which of the two that take turns has the next slot, if any of it waits. */
+  private regTurn: typeof NEW | typeof ANSWERED = NEW
 
   constructor(ctx: DurableObjectState, env: ShardEnv) {
     super(ctx, env ?? {})
@@ -965,8 +967,7 @@ export class Shard extends DurableObject<ShardEnv> {
     const now = Date.now()
     const r = this.regs.get(tenant)
     const usually = usual - Math.max(0, now - (r?.since ?? now))
-    // Two readings of a clock that may have stepped back in between: never longer than the longest pause.
-    const asked = r && r.inFlight === null ? Math.min(r.at - now, this.cfg.registerBackoffMaxMs) : 0
+    const asked = r && r.inFlight === null ? this.pauseLeft(r, now) : 0
     return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(ms, usually, asked) + Math.floor(Math.random() * ms) }
   }
 
@@ -1912,7 +1913,8 @@ export class Shard extends DurableObject<ShardEnv> {
   /**
    * What an append does before it is accepted, without a batch (D61): the tenant's stream in
    * this shard exists (a fresh incarnation if the shard holds none) and its registration is
-   * asked of the ledger once (awaited, up to `registerTimeoutMs`), unless already confirmed;
+   * asked of the ledger once, unless already confirmed (awaited: the wait for a slot, then
+   * `registerFirstTimeoutMs`, or `registerTimeoutMs` if it has been asked before);
    * the rest goes on in the background. For the janitor, which needs a shard that lost a stream
    * to start and register a fresh one so the old incarnation's files can be judged dead (spec
    * F16), and for a map change or a new tenant, which can register every new slot before
@@ -1947,7 +1949,13 @@ export class Shard extends DurableObject<ShardEnv> {
     const s = this.streams.get(tenant)
     if (!this.ledgerNs || !s || s.registered) return
     const r = this.registration(tenant, s)
-    if (r.inFlight === null && r.at <= Date.now()) void this.register(tenant)
+    if (r.inFlight === null && this.pauseLeft(r, Date.now()) === 0) void this.register(tenant)
+  }
+
+  /** How long until this registration's ledger may be asked again. Longer than the longest pause: the clock has stepped back since, and nobody waits for it to catch up. */
+  private pauseLeft(r: Registration, now: number): number {
+    const left = r.at - now
+    return left > this.cfg.registerBackoffMaxMs ? 0 : Math.max(0, left)
   }
 
   /**
@@ -2076,10 +2084,11 @@ export class Shard extends DurableObject<ShardEnv> {
   }
 
   /**
-   * A slot among `maxRegistrations` registration calls in flight (review m-5). Streams whose ledger has
-   * answered before are asked about first: one more call usually opens them. Then new ones. A ledger that
-   * failed the last time comes last, and such calls leave a quarter of the slots free: tenants whose
-   * ledgers do not answer hold up each other and nobody else.
+   * A slot among `maxRegistrations` registration calls in flight (review m-5). New streams and those whose
+   * ledger has answered before take turns: one more call usually opens the latter, but a ledger that cannot
+   * log answers "not yet" again and again. A ledger that failed the last time comes after both, and such
+   * calls leave a quarter of the slots free. So a new tenant waits for the first call of each new one before
+   * it, which is short (`registerFirstTimeoutMs`), and for no more calls of others than that.
    */
   private acquire(turn: Turn): Promise<void> {
     return new Promise<void>((resolve) => {
@@ -2098,10 +2107,15 @@ export class Shard extends DurableObject<ShardEnv> {
     const slots = Math.max(1, this.cfg.maxRegistrations)
     const forFailing = Math.max(1, slots - Math.ceil(slots / 4))
     while (this.regSlots.all < slots) {
-      const next = this.regWaiters[ANSWERED].shift() ?? this.regWaiters[NEW].shift()
-      const again = next || this.regSlots.failing >= forFailing ? undefined : this.regWaiters[FAILING].shift()
-      if (again) this.regSlots.failing++
-      const go = next ?? again
+      const other = this.regTurn === NEW ? ANSWERED : NEW
+      const turn = this.regWaiters[this.regTurn].length > 0 ? this.regTurn : other
+      let go = this.regWaiters[turn].shift()
+      if (go) {
+        this.regTurn = turn === NEW ? ANSWERED : NEW
+      } else if (this.regSlots.failing < forFailing) {
+        go = this.regWaiters[FAILING].shift()
+        if (go) this.regSlots.failing++
+      }
       if (!go) return
       this.regSlots.all++
       go()
