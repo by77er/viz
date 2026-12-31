@@ -206,16 +206,18 @@ test('the time axis: every round time of a range that begins and ends at one, at
 test('the words round the plot: the unit clear of the top tick, the axes one group nobody has to listen to, what is marked still said', { skip }, async () => {
   const p = await open(); await p.page.evaluate(() => window.chart.setData({ ...window.make(4), threshold: { value: 500, label: '500 req/s limit' }, markers: [{ t: window.make(1).t0 + 3600000, label: 'Deploy 10:30' }], spans: [{ from: window.make(1).t0 + 7200000, to: window.make(1).t0 + 1e8, label: 'Firing since 11:30' }] }))
   const [unit, tick] = await p.page.evaluate(() => { const box = (e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom] }, ticks = [...document.querySelectorAll('svg.vz-plot > g[aria-hidden] > text[text-anchor=end]:not(.vz-axis-unit)')].filter((t) => /^[\d,]+$/.test(t.textContent)); return [box(document.querySelector('.vz-axis-unit')), box(ticks.at(-1))] })
-  assert.ok(unit[1] <= tick[0] + 0.5, `the unit ends at ${unit[1]} and the top tick begins at ${tick[0]}`)
+  assert.ok(unit[1] <= tick[0], `the unit ends at ${unit[1]} and the top tick begins at ${tick[0]}`)
   const said = await p.page.$$eval('svg.vz-plot text', (els) => els.filter((e) => !e.closest('[aria-hidden]')).map((e) => e.textContent)); assert.deepEqual(said.sort(), ['500 req/s limit', 'Deploy 10:30', 'Firing since 11:30'])
   await p.close()
 })
 test('the words of an interval that began near the end: on a second line, whole, before they are cut', { skip }, async () => {
-  const p = await open(), words = async (from) => { await p.page.evaluate((from) => { const s = window.make(1); window.chart.setData({ ...s, spans: [{ from: s.t0 + from * s.step, to: s.t0 + 1e8, label: 'Firing since 11:30' }] }) }, from)
+  const p = await open(), words = async (from, label = 'Firing since 11:30') => { await p.page.evaluate(([from, label]) => { const s = window.make(1); window.chart.setData({ ...s, spans: [{ from: s.t0 + from * s.step, to: s.t0 + 1e8, label }] }) }, [from, label])
     return p.page.evaluate(() => { const end = +document.querySelector('.vz-baseline').getAttribute('x2'), from = +document.querySelector('.vz-span').getAttribute('x'); return [...document.querySelectorAll('.vz-plot text.vz-on-plot')].map((t) => { const b = t.getBBox(); return { text: t.textContent, inside: b.x >= from - 0.5 && b.x + b.width <= end + 0.5, y: b.y } }) }) }
   const at = (list) => list.map((w) => w.text), room = await words(20); assert.deepEqual(at(room), ['Firing since 11:30'])
   const two = await words(53); assert.deepEqual(at(two), ['Firing since', '11:30']); assert.ok(two.every((w) => w.inside) && two[1].y >= two[0].y + 15, JSON.stringify(two))
-  assert.deepEqual(at(await words(57)), ['Firing'], 'no room for either line: the first word'); await p.close()
+  assert.deepEqual(at(await words(57)), ['Firing'], 'no room for either line: the first word')
+  // two words, one of them wider than the room: two lines would do for the count, and not for the width
+  assert.deepEqual([at(await words(54, 'Deployment started')), at(await words(57, 'Deployment started'))], [['Deployment', 'started'], ['Deployment']]); await p.close()
 })
 test('a chart that was taken away does nothing more: no drawing, no listening, no word; its element keeps its height', { skip }, async () => {
   const p = await open()
