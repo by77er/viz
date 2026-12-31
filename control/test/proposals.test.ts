@@ -121,7 +121,7 @@ describe('proposed changes', () => {
     const yes: string = (await propose(agent.key, title('yes'))).body.proposal.id
     expect((await post(dana.key, `/proposals/${yes}/apply`)).status).toBe(200)
     const other = structuredClone((await current(t.admin)).spec)
-    other.metadata.name = 'another'
+    other.metadata.id = 'another'
     expect((await post(t.admin, '/dashboards', { spec: other, message: 'made' })).status).toBe(201)
 
     const all = await auditOf(t.admin, '&targetId=checkout_api')
@@ -304,6 +304,8 @@ describe('proposed changes', () => {
     const stranger = await makeKey(t.admin, ['dashboards:read', 'dashboards:write'], { name: 'stranger' })
     expect((await call(stranger.key, 'PUT', `/proposals/${id}`, { ops: [{ op: 'replace', path: `/panels/${P0}/title`, value: 'hijack' }] })).status).toBe(403)
     expect((await call(dana.key, 'PUT', `/proposals/${id}`, { ops: [{ op: 'replace', path: '/panels/nope/title', value: 'x' }] })).status).toBe(422)
+    const tried = await call(dana.key, 'PUT', `/proposals/${id}`, { ops: [{ op: 'replace', path: `/panels/${P0}/title`, value: 'tried' }], dryRun: true })
+    expect([tried.status, tried.body.dryRun, tried.body.outcome, tried.body.proposal.id], tried.text).toEqual([200, true, 'edited', id]) // it exists, unlike one that a dry run proposes
     const edit = await call(dana.key, 'PUT', `/proposals/${id}`, { message: 'agent idea, reworded', changes: [{ name: 'title', reason: 'Dana prefers this', ops: [{ op: 'replace', path: `/panels/${P0}/title`, value: 'dana wording' }] }] })
     expect(edit.status, edit.text).toBe(200)
     expect(edit.body.proposal).toMatchObject({ by: { name: 'investigator' }, editedBy: [{ name: 'Dana' }], message: 'agent idea, reworded' })

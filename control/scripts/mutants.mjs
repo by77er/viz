@@ -364,7 +364,7 @@ const mutants = [
   ['D114 queue: the alarm tries every name, due or not', [['src/outbox.ts', "'SELECT kv_key FROM outbox WHERE tenant = ? AND retry_at <= ? ORDER BY retry_at LIMIT ?', this.t.tenant, Date.now(), ALARM_NAMES", "'SELECT kv_key FROM outbox WHERE tenant = ? AND retry_at <= ? ORDER BY retry_at LIMIT ?', this.t.tenant, 1e15, ALARM_NAMES"]]],
   ['D114 queue: one alarm takes on any number of names', [['src/outbox.ts', 'const ALARM_NAMES = 500', 'const ALARM_NAMES = 100_000']]],
   ['D114 queue: an alarm waits for its writes however long they take', [['src/outbox.ts', 'const ALARM_WAITS_MS = 10_000', 'const ALARM_WAITS_MS = 600_000']]],
-  ['D114 queue: what a rolled-back change queued is left for the next request', [['src/tenant.ts', '      this.outbox.taken() // rolled back with the rest\n', '']]],
+  ['D114 queue: what a rolled-back change queued is left for the next request', [['src/tenant.ts', '      this.outbox.backTo(before) // rolled back with the rest\n', '']]],
   ['D114 queue: the queue is counted for every change', [['src/outbox.ts', "    this.queued.add(name)\n", "    this.queued.add(name)\n    t.one('SELECT COUNT(*) AS n, MIN(created_at) AS m FROM outbox WHERE tenant = ?', t.tenant)\n"]]],
   // ---- D114 (e): what is kept, and what gives way (src/kept.ts) ----
   ['D114 kept: the oldest revisions go first, however long they were current', [['src/kept.ts', 'grid: grid(r.at, kept[i + 1]?.at ?? r.at)', 'grid: 0']]],
@@ -375,7 +375,7 @@ const mutants = [
   ['D114 kept: the moments are counted back from now', [['src/kept.ts', 'for (const moment of moments(now)) stays', 'for (const moment of [1, 7, 30].map((d) => now - d * DAY_MS)) stays']]],
   ['D114 kept: only the last five days stay', [['src/kept.ts', 'const STAYS_DAYS = 7', 'const STAYS_DAYS = 5']]],
   ['D114 kept: only what it was four weeks back stays', [['src/kept.ts', 'const STAYS_WEEKS = 5', 'const STAYS_WEEKS = 4']]],
-  ['D114 kept: only what the changed dashboard\'s proposals are based on stays, for every dashboard', [['src/kept.ts', 'thin(t, d, now, bases.get(d.id) ?? [], want)', 'thin(t, d, now, bases.get(dash.id) ?? [], want)']]],
+  ['D114 kept: only what the changed dashboard\'s proposals are based on stays, for every dashboard', [['src/kept.ts', 'thin(t, d, now, bases.get(d.id) ?? [], want, left)', 'thin(t, d, now, bases.get(dash.id) ?? [], want, left)']]],
   ['D114 kept: of a dashboard with several open proposals one base stays', [['src/kept.ts', 'bases.set(p.dashboard, [...(bases.get(p.dashboard) ?? []), p.base])', 'bases.set(p.dashboard, [p.base])']]],
   ['D114 kept: the purge reads all the proposals for each dashboard', [['src/schema.ts', 'CREATE INDEX IF NOT EXISTS proposals_of ON proposals (tenant, dashboard, status);\n', '']]],
   ['D114 kept: the open proposals are read again for every dashboard', [['src/kept.ts', 'bases ??= openBases(t)', 'bases = openBases(t)']]],
@@ -448,6 +448,8 @@ const mutants = [
   ["D139 settings: a limit above the ceiling is taken from whoever has another one stored", [["src/ops-settings.ts", " && out[k] !== before[k]) {", " && before[k] === undefined) {"]]],
   ["D139 settings: the janitor's record has no days for metrics when they are left out", [["src/ops-settings.ts", "{ metric_samples_days, ...(value as Record<string, number>), revision", "{ ...(value as Record<string, number>), revision"]]],
   // ---- D139: what an answer says ----
+  ["D139 kept: one change takes away as many revisions as are too many", [["src/kept.ts", "gone.numbers.length >= most || (", "("]]],
+  ["D139 outbox: a transaction that is rolled back forgets what others queued", [["src/tenant.ts", "this.outbox.backTo(before)", "this.outbox.backTo([])"]]],
   ["D139 audit: the entries of a dashboard leave out the proposals for it", [["src/ops-audit.ts", "(target_id = ? OR (target_type = 'proposal' AND json_extract(after, '$.dashboard') = ?))", "(target_id = ? AND ? <> '')"]]],
   ["D139 audit: a declined proposal does not say which dashboard it was for", [["src/ops-proposals.ts", "{ dashboard: row.dashboard, status: 'declined', reason }", "{ status: 'declined', reason }"]]],
   ["D139 answers: a dry run says so last", [["src/tenant.ts", "{ dryRun: c.dryRun, ...body }", "{ ...body, dryRun: c.dryRun }"]]],

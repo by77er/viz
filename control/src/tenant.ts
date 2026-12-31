@@ -206,10 +206,11 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
 
   /** One synchronous transaction. One that may have queued a KV write or moved a deadline is followed by `settle`. */
   transaction<T>(fn: () => T): T {
+    const before = this.outbox.mark()
     try {
       return this.ctx.storage.transactionSync(fn)
     } catch (e) {
-      this.outbox.taken() // rolled back with the rest
+      this.outbox.backTo(before) // rolled back with the rest
       throw e
     }
   }
