@@ -466,14 +466,17 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   has rows of, so together they can be several times the decoded data. `edge` first plans them: which rows are in
   which. Of a request of up to six it makes all, once. Of a larger one it makes each for its fingerprint and size,
   lets it go, and makes it again when it is sent, one for each shard and at most six shards at a time; the
-  memory of a batch is given back when the shard has answered, not when the garbage collector comes to it.
+  memory of a batch is given back when the shard has answered, not when the garbage collector comes to it. While
+  the fingerprints are made it can be seven: the six that are kept until it is known that there are more, and the one in hand.
   The points of one series are put next to each other first, in the order they arrived, so that its labels are in as
   few batches as can be. All of them together are at most `maxAppendBytes`.
 - **The series table** grows by doubling up to its limit, and what it did not need is given back once the request
   is read, if that is more than 2 MiB. A series is found again by 30 bits of its hash mixed with two numbers chosen for the
   request, and then by comparing its entry; what is compared in vain is counted (`MAX_COMPARED`).
 - **Labels are read only for a point that is stored** (OTLP metrics): its value and its time are looked at first, a gauge or sum
-  point with the attributes of the one before it has that one's series, and `maxLabelBytes` bounds the rest.
+  point with the attributes of the one before it has that one's series, and `maxLabelBytes` bounds the rest. The name of a
+  metric is made once for each of its types, however many data messages it has, and put before the labels of a point
+  only if another one stands there; it counts each time.
 - **Names and values up to their limits** (`src/text.ts`). A label name, a label value, a metadata name
   or value, a log line, an attribute's typed or plain JSON is built up to its own limit and at most a
   piece of 1,024 characters more: that is enough to refuse it, and what follows is not built. The JSON
@@ -1361,6 +1364,11 @@ loaded machine); batches and their hash 10.5 ms before, 12.5 to 13 now. Remote W
 in workerd (the harness keeps all batches, where the Worker holds at most six). What a request with histograms takes on Cloudflare was not measured
 with the six-batch rule.
 
+**What a request at `maxLabelBytes` costs** (Node 22, here, 2026-12-31, CPU time to the 413, three runs each): with a resource of 120 labels of two
+characters 0.71 to 0.80 s, or 0.84 to 1.13 s if they are not ASCII; with 16 labels of 8,000 bytes 0.44 to 0.48 s, or 0.58 to 0.59 s; with 17 ordinary ones
+0.56 to 0.57 s. Not measured on Cloudflare. 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
+in them can be stored, and 0.35 to 0.44 s, to the limit, if each needs the name again.
+
 **What finding a series costs** (Node 22, here): a request of 100,000 ordinary series takes 0.19 to 0.20 s, 0.21 s before. One whose series
 all share a hash is a 413 after 0.02 to 0.03 s.
 
@@ -1754,6 +1762,14 @@ typed, and every request's resource is hashed over its canonical JSON.
   with no upper bound. What does not fit is refused and named in the answer, which the Collector logs and
   the SDKs do not show. The next export carries the totals again, but a sender whose order does not
   change loses the same histograms every time. `docs/pages/30-ingest.md` asks for batches of 500.
+  One that repeats the same histograms, as a sender does that catches up, meets `maxLabelBytes` first, while its size, series
+  and batches are far below their limits, because the labels are read for each of a histogram's series and for every
+  export again. Measured in the review with 14 bounds and 4 attributes: of 512 histograms in 16 exports (8,192 points, 3.2 MiB)
+  with the 17 attributes of the Java agent's resource 1,958 points are refused, at 8.4 of 16 MiB of series and 10.4 of 48 MiB of
+  batches; with 17 Kubernetes and cloud attributes more, 311 of 4,096 (256 histograms, 16 exports) and 4,407 of 8,192
+  (32 exports). With a resource of 5 attributes nothing is refused (61 MiB read), and 48,000 gauge points with the largest
+  resource read 83 MiB. The labels are not read once for all the series of a histogram, because a series' hash runs over them in
+  the order of their names, with `__name__` and `le` among them.
 - **One string that is not UTF-8 in a gauge, a sum, a resource, or a metric's name or unit costs the whole
   metrics request** (400, nothing stored), where traces and logs replace the bytes, as metrics do in what D108 added
   (histograms, summaries and scopes).

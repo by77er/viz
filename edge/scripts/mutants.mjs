@@ -265,7 +265,7 @@ const mutants = [
   ['points (D108): R5 bounds without any counts accepted', 'src/distribution.ts', '(nCounts !== 0 || nAt !== 0)', '(nCounts !== 0)'],
   ['points (D108): R6 one quantile twice accepted', 'src/distribution.ts', 'if (a === b || (a !== a && b !== b)) return REFUSED.quantiles', ''],
   ['points (D108): R7 a histogram outside the accept window stored', 'src/otlp.ts', '    if (outside !== 0) return this.c.reject(outside, 1)\n    let reason', '    let reason'],
-  ["points (D108): R8 the first metric refused for a reason not named", "src/otlp.ts", "  rejectPoint(reason: Refusal): void {\n    this.c.reject(reason, 1, this.name)", "  rejectPoint(reason: Refusal): void {\n    this.c.reject(reason, 1)"],
+  ["points (D108): R8 the first metric refused for a reason not named", "src/otlp.ts", "  rejectPoint(reason: Refusal): void {\n    this.c.reject(reason, 1, this.is.name)", "  rejectPoint(reason: Refusal): void {\n    this.c.reject(reason, 1)"],
   ['points (D108): R9 more buckets held than a batch can have', 'src/distribution.ts', '    if (this.nCounts > this.most) this.over = true\n', ''],
   // … and whole or not at all.
   ['points (D108): W1 no check for room: a histogram over the limits is a 413', 'src/otlp.ts', '      refused = c.room(rows, bytes)', '      refused = 0 * bytes'],
@@ -285,11 +285,11 @@ const mutants = [
   // … and the scope they were recorded under
   ["points (D108): C1 the scope not on the series of a histogram (protobuf)", "src/otlp.ts", "  m.scope(scope, labelled, labelled && meter.over ?", "  m.scope(scope, false, labelled && meter.over ?"],
   ['points (D108): C2 the scope on gauges and sums as well', 'src/otlp.ts', '    if (labelled) {\n', '    if (true) {\n'],
-  ["points (D108): C3 a gauge or sum of two metrics in one series: the sender is not told", "src/otlp.ts", "    if (this.ofAnotherMetric(series)) this.c.note(NOTED, this.name)\n    else this.take(series)", "    this.take(series)"],
+  ["points (D108): C3 a gauge or sum of two metrics in one series: the sender is not told", "src/otlp.ts", "    if (this.ofAnotherMetric(series)) this.c.note(NOTED, this.is.name)\n    else this.take(series)", "    this.take(series)"],
   ["points (D108): C4 a histogram of another metric written over the first", "src/otlp.ts", "if (this.ofAnotherMetric(this.partSeries[i]!)) reason = REFUSED.twice", ";"],
   ['points (D108): C5 only a histogram\'s first series looked up', 'src/otlp.ts', 'for (let i = 0; i < d.rows && reason === 0; i++)', 'for (let i = 0; i < 1 && reason === 0; i++)'],
   ['points (D108): C6 only a histogram\'s first series taken', 'src/otlp.ts', '    for (let i = 0; i < d.rows; i++) this.take(this.partSeries[i]!)\n', '    this.take(this.partSeries[0]!)\n'],
-  ["points (D108): C7 a series goes to each metric that is noted", "src/otlp.ts", "this.c.note(NOTED, this.name)\n    else this.take(series)", "this.c.note(NOTED, this.name)\n    this.take(series)"],
+  ["points (D108): C7 a series goes to each metric that is noted", "src/otlp.ts", "this.c.note(NOTED, this.is.name)\n    else this.take(series)", "this.c.note(NOTED, this.is.name)\n    this.take(series)"],
   ['points (D108): C8 a scope known by its name alone', 'src/otlp.ts', 'hashes([name, version, schemaUrl])', 'hashes([name])'],
   ['points (D108): C9 a scope\'s attributes do not make it another', 'src/otlp.ts', '    a += x\n    b += y\n', '    void (x + y)\n'],
   ['points (D108): C10 the order of its attributes makes a scope another', 'src/otlp.ts', '    a += x\n    b += y\n', '    a = Math.imul(a, 31) + x\n    b = Math.imul(b, 31) + y\n'],

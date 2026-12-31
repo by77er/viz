@@ -6877,7 +6877,7 @@ ordinary way showed no latency at all.
     0 with a text, which OTLP has for warnings), names the metric and says to add an attribute that tells the
     two apart. A histogram or summary that no label tells from another metric's of the request is refused.
 13. **What one request may take is bounded by what it makes, not only by its size** (`contracts/BATCH.md`,
-    "Decode limits"). At most six of its batches are in memory at once, one for each shard being written to;
+    "Decode limits"). At most six of its batches are in memory at once (seven while they are fingerprinted), one for each shard being written to;
     the points of one series go next to each other, so that its labels are in as few batches as can be; all
     its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
     at most 128 MiB (`maxLabelBytes`, OTLP metrics), and what is compared in vain to find its series again at
@@ -6934,8 +6934,12 @@ ordinary way showed no latency at all.
   made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
   ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
   64 MiB of one tenant, so a request that needed more could never be stored whole. **128 MiB**: four exports of
-  2,048 default histograms read about 59 MiB (modelled); at the limit it is about half a second of CPU
-  (modelled from the decode throughput in `edge/README.md`). **131,072**: of 100,000 series about five pairs
+  2,048 default histograms read about 59 MiB (modelled), with a resource of 5 attributes. With the 17 of the Java
+  agent 512 histograms in 16 exports reach the limit, and a quarter of their points are refused (measured in the
+  second review), far below the other limits. That is a sender that catches up; the documented batches of 500 are
+  far from it. A request at the limit takes 0.45 to 1.1 s of CPU, the most with 120 labels of a few bytes (measured
+  here, Node 22). Half the limit would take half of that and refuse ordinary histograms sooner, twice would take 2 s.
+  **131,072**: of 100,000 series about five pairs
   share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
 - *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
   request would be 141 MiB of batches, and 21 MiB so (modelled).
