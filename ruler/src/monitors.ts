@@ -19,6 +19,7 @@ import {
   type DetectorGuide,
   type AlertNotifyState,
   type ConditionOp,
+  type DeliveryFailure,
   type DescribeResult,
   type GroupSnapshot,
   type MonitorAlertView,
@@ -85,6 +86,19 @@ export interface MonitorPlan {
   anomaly: boolean
   /** An SLO monitor: default groups are `slos/<interval>`, for the same reason. */
   slo: boolean
+}
+
+const MAX_RUNBOOK = 2048
+
+/**
+ * The address of a runbook if it is a web address, else ''. Whatever shows it makes a link of it, so
+ * the one rule holds for a monitor's `runbookUrl`, for its `runbook_url` annotation and for what a read
+ * says. A template may be part of the address ("https://runbooks/{{ $labels.alertname }}") but not its
+ * beginning, which decides what kind of address it becomes. A rule file may hold any annotation, as in
+ * Prometheus: one that is no address is shown with the annotations, and is not a link.
+ */
+export function runbookLink(v: string): string {
+  return v.length <= MAX_RUNBOOK && /^https?:\/\/\S+$/i.test(v.replace(/\{\{.*?\}\}/gs, 'x')) ? v : ''
 }
 
 /**
@@ -180,8 +194,11 @@ export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string
     if (receivers === null) err('notify', 'no notifier config is set, so there is nobody to notify', 'Save the notifier config (receivers and routes) first, or leave "notify" out.')
     else if (!receivers.includes(notify)) err('notify', `receiver "${notify}" is not defined`, receivers.length > 0 ? `Use one of: ${receivers.join(', ')}.` : 'Add a receiver to the notifier config.')
   }
-  const runbookUrl = str('runbookUrl', 2048)
-  if (runbookUrl !== undefined && runbookUrl !== '' && !/^https?:\/\/\S+$/.test(runbookUrl)) err('runbookUrl', 'runbookUrl must be an http(s) URL', 'Give the full link to the runbook.')
+  const runbookUrl = str('runbookUrl', MAX_RUNBOOK)
+  const runbook = (path: string, v: unknown) => {
+    if (typeof v === 'string' && v !== '' && runbookLink(v) === '') err(path, `${path} must be an http(s) URL`, 'Give the full link to the runbook.')
+  }
+  runbook('runbookUrl', runbookUrl)
   if (m.startInvestigation !== undefined && typeof m.startInvestigation !== 'boolean') err('startInvestigation', 'startInvestigation must be true or false', 'Use a boolean.')
   const map = (k: 'labels' | 'annotations'): Record<string, string> => {
     const v = m[k]
@@ -194,6 +211,7 @@ export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string
   }
   const labels = { ...map('labels') }
   const annotations = { ...map('annotations') }
+  runbook('annotations.runbook_url', annotations.runbook_url)
   if (RECEIVER_LABEL in labels) err(`labels.${RECEIVER_LABEL}`, `${RECEIVER_LABEL} is set from "notify"`, 'Remove the label and use "notify".')
   const interval = str('interval', 32) ?? DEFAULT_MONITOR_INTERVAL
   const group = str('group', 256) ?? null
@@ -346,6 +364,7 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
         inhibited: n?.inhibited ?? false,
         lastNotifiedAt: n?.lastNotifiedAt ?? null,
         nextRepeatAt: n?.nextRepeatAt ?? null,
+        lastFailure: n?.lastFailure ?? null,
         handedOff: n?.known ?? false,
       }
     })
@@ -356,6 +375,8 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
   const silences = alerts.map((a) => a.silencedUntil)
   const allSilenced = alerts.length > 0 && silences.every((s) => s !== null)
   const min = (xs: number[]): number | null => (xs.length > 0 ? Math.min(...xs) : null)
+  const told = firing.map((a) => a.lastNotifiedAt).filter((at) => at !== null)
+  const failures = firing.map((a) => a.lastFailure).filter((f) => f != null)
   const c = rule.monitor?.condition ?? null
   return {
     id: monitorIdOf(group.name, rule),
@@ -375,7 +396,7 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     intervalMs: group.intervalMs,
     description: rule.annotations.description ?? '',
     message: rule.annotations.summary ?? '',
-    runbookUrl: rule.annotations.runbook_url ?? '',
+    runbookUrl: runbookLink(rule.annotations.runbook_url ?? ''),
     owner: rule.monitor?.owner ?? '',
     notify: rule.labels[RECEIVER_LABEL] ?? null,
     notifies: notify?.receivers ?? [],
@@ -390,6 +411,8 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     lastEvaluationMs: snap.lastEvaluationMs,
     acknowledged: allAcked ? (acks as Acknowledgement[]).reduce((a, b) => (a.at <= b.at ? a : b)) : null,
     silencedUntil: allSilenced ? Math.min(...(silences as number[])) : null,
+    lastNotifiedAt: told.length > 0 ? Math.max(...told) : null,
+    lastFailure: failures.reduce<DeliveryFailure | null>((a, b) => (a && a.at >= b.at ? a : b), null),
     alerts,
     historyRecorded: rule.monitor !== undefined,
     anomaly:

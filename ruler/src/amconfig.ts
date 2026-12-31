@@ -3,8 +3,9 @@
  * routing tree, matchers, inhibition rules and silence matching. Pure; no storage.
  */
 import type { NotificationTarget, WebhookFormat } from '../../contracts/control'
+import { SHORTENED, webhookUrlProblem, type WebhookUrlProblem } from '../../contracts/webhook'
 import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
-import { LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
+import { formatDuration, LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
 
 export interface Matcher {
   name: string
@@ -34,6 +35,8 @@ export interface Integration {
   key: string
   kind: 'webhook' | 'slack'
   url: string
+  /** What the rule for addresses (contracts/webhook.ts) has against `url`: only in a config stored before the rule. */
+  problem: WebhookUrlProblem | null
   sendResolved: boolean
   maxAlerts: number
   channel: string | null
@@ -90,8 +93,17 @@ function matcherText(m: Matcher): string {
 
 class Ctx {
   errors: ValidationError[] = []
+  /**
+   * `stored`: the config was accepted by a release with fewer rules. What later rules refuse in it
+   * is not an error then, because that would take the whole config, and every notification, with it.
+   */
+  constructor(readonly stored = false) {}
   err(path: string, message: string, fix: string) {
     this.errors.push({ path, message, fix })
+  }
+  /** What an earlier release accepted: an error only in a config that is being saved. */
+  late(path: string, message: string, fix: string) {
+    if (!this.stored) this.err(path, message, fix)
   }
 }
 
@@ -156,6 +168,16 @@ function duration(c: Ctx, v: unknown, path: string, fallback: number, min: numbe
   return ms
 }
 
+/** Destinations of one receiver. Each of them is a row for every group that has something to say, and requests until it is accepted. */
+export const MAX_DESTINATIONS = 16
+
+/** A duration of `delivery`. Earlier releases had no upper bound: what they stored counts as the nearest value inside. */
+function bounded(c: Ctx, v: unknown, path: string, fallback: number, min: number, max: number): number {
+  const ms = duration(c, v, path, fallback, 1)
+  if (ms < min || ms > max) c.late(path, `must be from ${formatDuration(min)} to ${formatDuration(max)}`, `Use e.g. "${formatDuration(fallback)}", or leave it out for that.`)
+  return Math.min(max, Math.max(min, ms))
+}
+
 const ROUTE_FIELDS = new Set(['receiver', 'group_by', 'match', 'match_re', 'matchers', 'continue', 'group_wait', 'group_interval', 'repeat_interval', 'routes'])
 
 function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null, index: number, receivers: Set<string>, budget: { routes: number }): Route | null {
@@ -213,28 +235,42 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
   return route
 }
 
-function httpUrl(c: Ctx, v: unknown, path: string): string {
-  try {
-    const u = new URL(String(v))
-    if (typeof v === 'string' && (u.protocol === 'https:' || u.protocol === 'http:')) return v
-  } catch {
-    // fall through
-  }
-  c.err(path, 'must be an http(s) URL', 'Give the full URL of the receiving endpoint.')
-  return ''
+/** The fields of a part of a config, each with the type of its value (`typeof`). */
+type Fields = Readonly<Record<string, string>>
+const WEBHOOK_FIELDS: Fields = { url: 'string', send_resolved: 'boolean', max_alerts: 'number', format: 'string', secret: 'string' }
+const SLACK_FIELDS: Fields = { api_url: 'string', channel: 'string', send_resolved: 'boolean' }
+const INHIBIT_FIELDS: Fields = { source_match: 'object', source_match_re: 'object', source_matchers: 'object', target_match: 'object', target_match_re: 'object', target_matchers: 'object', equal: 'object' }
+const DELIVERY_FIELDS: Fields = { max_attempts: 'number', base_backoff: 'string', max_backoff: 'string', timeout: 'string' }
+
+/** Every field of a part is one viz uses. Alertmanager has more (`http_config`): silence about them would say that they work. */
+function onlyKnown(c: Ctx, o: Record<string, unknown>, fields: Fields, path: string) {
+  for (const k of Object.keys(o)) if (!Object.hasOwn(fields, k)) c.late(`${path}.${k}`, `viz does not use "${k}"`, `Remove it. Supported: ${Object.keys(fields).join(', ')}.`)
+}
+
+/** An address under the one rule for them (contracts/webhook.ts). A stored one the rule refuses keeps its place, with the problem. */
+function address(c: Ctx, v: unknown, path: string): { url: string; problem: WebhookUrlProblem | null } {
+  const problem = webhookUrlProblem(v)
+  if (problem) c.late(path, problem.message, problem.shown ? `${problem.fix} ${problem.shown}` : problem.fix)
+  return { url: typeof v === 'string' ? v : '', problem }
+}
+
+/** Why nothing is sent to this destination, as the reason of a notification that failed; null when it is sent to. */
+export function unsendable(i: Integration): string | null {
+  return i.problem && i.problem.kind !== 'unsafe' ? `the address ${i.problem.message}; give this receiver another one` : null
 }
 
 /** The receiver standing for control's destination (contracts/rules.ts `CONTROL_RECEIVER`): one webhook, or none. */
 export function controlIntegrations(target: NotificationTarget | null): Integration[] {
   if (!target) return []
-  return [{ key: 'webhook[0]', kind: 'webhook', url: target.url, sendResolved: target.sendResolved, maxAlerts: 0, channel: null, secret: target.secret, format: target.format === 'json' ? 'json' : 'alertmanager' }]
+  return [{ key: 'webhook[0]', kind: 'webhook', url: target.url, problem: webhookUrlProblem(target.url), sendResolved: target.sendResolved, maxAlerts: 0, channel: null, secret: target.secret, format: target.format === 'json' ? 'json' : 'alertmanager' }]
 }
 
 /**
  * Compile the tenant's notifier config, with the destination set in control
  * (`control`, contracts/control.ts) added as the receiver `CONTROL_RECEIVER`. No own config:
  * the whole config is `route: { receiver: CONTROL_RECEIVER }` with Alertmanager's default
- * timers, or nothing at all when control has no destination either (`null`).
+ * timers, or nothing at all when control has no destination either (`null`). `own` is what is
+ * stored, so it is held to the rules it was saved under (`Ctx.stored`).
  */
 export function effectiveConfig(own: unknown | null, control: NotificationTarget | null): CompiledConfig | null {
   if (own === null || own === undefined) {
@@ -242,12 +278,12 @@ export function effectiveConfig(own: unknown | null, control: NotificationTarget
     const compiled = compileConfig({ route: { receiver: CONTROL_RECEIVER }, receivers: [] }, control)
     return compiled.ok ? compiled.config : null
   }
-  const compiled = compileConfig(own, control)
+  const compiled = compileConfig(own, control, true)
   return compiled.ok ? compiled.config : null
 }
 
-export function compileConfig(input: unknown, control: NotificationTarget | null = null): { ok: true; config: CompiledConfig } | { ok: false; errors: ValidationError[] } {
-  const c = new Ctx()
+export function compileConfig(input: unknown, control: NotificationTarget | null = null, stored = false): { ok: true; config: CompiledConfig } | { ok: false; errors: ValidationError[] } {
+  const c = new Ctx(stored)
   if (!isObject(input)) return { ok: false, errors: [{ path: '', message: 'config must be an object', fix: 'Send { "route": {...}, "receivers": [...] }.' }] }
   const doc = input as unknown as NotifierConfigInput & Record<string, unknown>
   for (const k of Object.keys(doc)) {
@@ -269,17 +305,23 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         if (!Array.isArray(v)) return c.err(`${p}.${field}`, `${field} must be a list`, 'Wrap the config in a list.')
         v.forEach((cfg: unknown, j: number) => (isObject(cfg) ? fn(cfg, `${p}.${field}[${j}]`, j) : c.err(`${p}.${field}[${j}]`, 'must be an object', 'Give the integration its settings.')))
       }
-      each(r.webhook_configs, 'webhook_configs', (cfg, path, j) => {
+      each(r.webhook_configs, 'webhook_configs', ({ has_secret: _shown, ...cfg }, path, j) => {
+        onlyKnown(c, cfg, WEBHOOK_FIELDS, path)
         const max = cfg.max_alerts === undefined ? 0 : cfg.max_alerts
         if (typeof max !== 'number' || !Number.isInteger(max) || max < 0) c.err(`${path}.max_alerts`, 'max_alerts must be a non-negative integer', 'Use 0 for no limit.')
         if (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.length > 512)) c.err(`${path}.secret`, 'secret must be a string of at most 512 characters', 'Give the shared secret the receiver verifies the signature with.')
         else if (typeof cfg.secret === 'string' && cfg.secret !== '' && cfg.secret.length < 16) c.err(`${path}.secret`, 'secret is shorter than 16 characters', 'Use a random secret of at least 16 characters.')
+        if (cfg.send_resolved !== undefined && typeof cfg.send_resolved !== 'boolean') c.late(`${path}.send_resolved`, 'send_resolved must be true or false', 'Leave it out for true.')
         if (cfg.format !== undefined && cfg.format !== 'alertmanager' && cfg.format !== 'json') c.err(`${path}.format`, 'format must be "alertmanager" or "json"', '"alertmanager" sends Alertmanager\'s webhook JSON (version 4); "json" sends viz.notification/v1.')
-        list.push({ key: `webhook[${j}]`, kind: 'webhook', url: httpUrl(c, cfg.url, `${path}.url`), sendResolved: cfg.send_resolved !== false, maxAlerts: typeof max === 'number' ? max : 0, channel: null, secret: typeof cfg.secret === 'string' && cfg.secret !== '' ? cfg.secret : null, format: cfg.format === 'json' ? 'json' : 'alertmanager' })
+        list.push({ key: `webhook[${j}]`, kind: 'webhook', ...address(c, cfg.url, `${path}.url`), sendResolved: cfg.send_resolved !== false, maxAlerts: typeof max === 'number' ? max : 0, channel: null, secret: typeof cfg.secret === 'string' && cfg.secret !== '' ? cfg.secret : null, format: cfg.format === 'json' ? 'json' : 'alertmanager' })
       })
       each(r.slack_configs, 'slack_configs', (cfg, path, j) => {
-        list.push({ key: `slack[${j}]`, kind: 'slack', url: httpUrl(c, cfg.api_url, `${path}.api_url`), sendResolved: cfg.send_resolved === true, maxAlerts: 0, channel: typeof cfg.channel === 'string' ? cfg.channel : null, secret: null, format: 'alertmanager' })
+        onlyKnown(c, cfg, SLACK_FIELDS, path)
+        if (cfg.send_resolved !== undefined && typeof cfg.send_resolved !== 'boolean') c.late(`${path}.send_resolved`, 'send_resolved must be true or false', 'Leave it out for false.')
+        if (cfg.channel !== undefined && typeof cfg.channel !== 'string') c.late(`${path}.channel`, 'channel must be a string', 'Write e.g. "#alerts", or leave it out for the address\'s own channel.')
+        list.push({ key: `slack[${j}]`, kind: 'slack', ...address(c, cfg.api_url, `${path}.api_url`), sendResolved: cfg.send_resolved === true, maxAlerts: 0, channel: typeof cfg.channel === 'string' ? cfg.channel : null, secret: null, format: 'alertmanager' })
       })
+      if (list.length > MAX_DESTINATIONS) c.late(p, `receiver "${r.name}" has ${list.length} destinations; the limit is ${MAX_DESTINATIONS}`, 'Send to one address that passes it on, or split the receiver and route to both parts with "continue": true.')
       receivers.set(r.name, list)
     })
   }
@@ -294,6 +336,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         const p = `inhibit_rules[${i}]`
         const r = raw as InhibitRuleInput
         if (!isObject(r)) return c.err(p, 'an inhibit rule must be an object', 'Give source_match, target_match and equal.')
+        onlyKnown(c, r, INHIBIT_FIELDS, p)
         const source = compileMatchers(c, `${p}.source_match`, r.source_match, r.source_match_re, r.source_matchers)
         const target = compileMatchers(c, `${p}.target_match`, r.target_match, r.target_match_re, r.target_matchers)
         if (source.length === 0) c.err(`${p}.source_match`, 'an inhibit rule needs source matchers', 'Say which alerts inhibit.')
@@ -304,14 +347,17 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
       })
     }
   }
+  if (doc.delivery !== undefined && !isObject(doc.delivery)) c.late('delivery', 'delivery must be an object', 'Give max_attempts, base_backoff, max_backoff or timeout, or leave it out.')
   const d = isObject(doc.delivery) ? doc.delivery : {}
+  onlyKnown(c, d, DELIVERY_FIELDS, 'delivery')
   const maxAttempts = d.max_attempts === undefined ? 8 : d.max_attempts
   if (typeof maxAttempts !== 'number' || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) c.err('delivery.max_attempts', 'max_attempts must be an integer from 1 to 50', 'Use e.g. 8.')
+  const baseBackoffMs = bounded(c, d.base_backoff, 'delivery.base_backoff', 1000, 1000, 3_600_000)
   const delivery: Delivery = {
     maxAttempts: typeof maxAttempts === 'number' ? maxAttempts : 8,
-    baseBackoffMs: duration(c, d.base_backoff, 'delivery.base_backoff', 1000, 1),
-    maxBackoffMs: duration(c, d.max_backoff, 'delivery.max_backoff', 5 * 60_000, 1),
-    timeoutMs: duration(c, d.timeout, 'delivery.timeout', 10_000, 100),
+    baseBackoffMs,
+    maxBackoffMs: bounded(c, d.max_backoff, 'delivery.max_backoff', Math.max(baseBackoffMs, 5 * 60_000), baseBackoffMs, 3_600_000),
+    timeoutMs: bounded(c, d.timeout, 'delivery.timeout', 10_000, 100, 30_000),
   }
   if (doc.external_url !== undefined && typeof doc.external_url !== 'string') c.err('external_url', 'external_url must be a string', 'Give the URL of the alerting UI.')
   if (c.errors.length > 0 || !root) return { ok: false, errors: c.errors }
@@ -372,34 +418,88 @@ export function groupKey(route: Route, group: Labels): string {
   return `${route.key}:{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`
 }
 
+/** An alert that may inhibit others: it fires from `from` on, and no more at `until`. */
+export interface InhibitSource {
+  fingerprint: string
+  labels: Labels
+  from: number
+  until: number
+}
+
 /**
- * Is `target` inhibited by any of `sources` (the firing alerts)?
+ * Which of `sources` (the firing alerts) inhibits a target, or null: one question, asked for many targets.
  * alertmanager/inhibit/inhibit.go: a source inhibits when the rule's source matchers match
  * it, the target matchers match the target, and both carry the same value for every
  * `equal` label (a label missing on both counts as equal). An alert that matches both
  * sides of a rule cannot be inhibited by a source that also matches both sides, which
  * stops an alert from inhibiting itself.
+ *
+ * The sources are gone over once for each rule, when it is first needed, and a target's rules once;
+ * after that an answer is a search in a sorted list, whatever the time that is asked for. So many
+ * targets, each asked about at a time of its own, cost the number of alerts, not its square.
  */
-export function inhibitedBy(rules: InhibitRule[], target: Labels, sources: Iterable<{ fingerprint: string; labels: Labels }>): string | null {
-  let list: { fingerprint: string; labels: Labels }[] | null = null
-  for (const rule of rules) {
-    if (!matchesAll(rule.target, target)) continue
-    const targetIsAlsoSource = matchesAll(rule.source, target)
-    list ??= [...sources]
+export function inhibitors(rules: InhibitRule[], sources: () => Iterable<InhibitSource>): (target: Labels, at: number) => string | null {
+  /** Who inhibits when, in order and without overlap. */
+  type Spans = { from: number; until: number; by: string }[]
+  /** By the values of the `equal` labels: all sources there are, and those that are not targets too. */
+  type Index = { any: Map<string, Spans>; only: Map<string, Spans> }
+  const indexes = new Map<InhibitRule, Index>()
+  let list: InhibitSource[] | null = null
+  const equal = (rule: InhibitRule, labels: Labels): string => JSON.stringify(rule.equal.map((n) => labelValue(labels, n)))
+  /** `s` comes after all that are there; what it adds is the time they do not cover. */
+  const add = (index: Map<string, Spans>, key: string, s: InhibitSource): void => {
+    const spans = index.get(key) ?? []
+    if (spans.length === 0) index.set(key, spans)
+    const from = Math.max(s.from, spans.at(-1)?.until ?? -Infinity)
+    if (s.until > from) spans.push({ from, until: s.until, by: s.fingerprint })
+  }
+  const indexOf = (rule: InhibitRule): Index => {
+    let index = indexes.get(rule)
+    if (index) return index
+    indexes.set(rule, (index = { any: new Map(), only: new Map() }))
+    list ??= [...sources()].sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
     for (const s of list) {
       if (!matchesAll(rule.source, s.labels)) continue
-      if (targetIsAlsoSource && matchesAll(rule.target, s.labels)) continue
-      let equal = true
-      for (const n of rule.equal) {
-        if (labelValue(s.labels, n) !== labelValue(target, n)) {
-          equal = false
-          break
-        }
-      }
-      if (equal) return s.fingerprint
+      const key = equal(rule, s.labels)
+      add(index.any, key, s)
+      if (!matchesAll(rule.target, s.labels)) add(index.only, key, s)
     }
+    return index
   }
-  return null
+  const spansAt = (spans: Spans, at: number): string | null => {
+    let [lo, hi] = [0, spans.length]
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if ((spans[mid] as Spans[number]).until > at) hi = mid
+      else lo = mid + 1
+    }
+    const span = spans[lo]
+    return span && span.from <= at ? span.by : null
+  }
+  const known = new Map<Labels, Spans[]>()
+  const spansFor = (target: Labels): Spans[] => {
+    const out: Spans[] = []
+    for (const rule of rules) {
+      if (!matchesAll(rule.target, target)) continue
+      const { any, only } = indexOf(rule)
+      const spans = (matchesAll(rule.source, target) ? only : any).get(equal(rule, target))
+      if (spans) out.push(spans)
+    }
+    known.set(target, out)
+    return out
+  }
+  return (target, at) => {
+    for (const spans of known.get(target) ?? spansFor(target)) {
+      const by = spansAt(spans, at)
+      if (by !== null) return by
+    }
+    return null
+  }
+}
+
+/** The same question for one target and sources that all fire. */
+export function inhibitedBy(rules: InhibitRule[], target: Labels, sources: Iterable<{ fingerprint: string; labels: Labels }>): string | null {
+  return inhibitors(rules, () => [...sources].map((s) => ({ ...s, from: 0, until: Infinity })))(target, 0)
 }
 
 export interface CompiledSilence {
@@ -452,73 +552,111 @@ export function silencedBy(silences: Iterable<CompiledSilence>, labels: Labels, 
   return out
 }
 
+/** What is wrong with an address that could not be saved today, and whether it is still sent to. */
+function addressProblem(i: Integration): string | null {
+  if (!i.problem) return null
+  return `the address ${i.problem.message}. ${unsendable(i) ? 'Nothing can arrive there, so every notification for it fails' : 'It is still used, but no change of the notifier config can be saved until it is replaced'}`
+}
+
 /** Who a receiver is and how it notifies, with nothing secret in it. */
 export function receiverSummary(config: CompiledConfig, name: string): ReceiverSummary {
-  return { name, integrations: (config.receivers.get(name) ?? []).map((i) => ({ kind: i.kind, channel: i.channel, signed: i.secret !== null })) }
+  return { name, integrations: (config.receivers.get(name) ?? []).map((i) => ({ kind: i.kind, channel: i.channel, signed: i.secret !== null, problem: addressProblem(i) })) }
 }
-
-const REDACTED = '\u2026'
-
-function redactUrl(v: unknown, whole: boolean): unknown {
-  if (typeof v !== 'string') return v
-  try {
-    const u = new URL(v)
-    if (whole) return `${u.origin}/${REDACTED}`
-    if (u.username === '' && u.password === '' && u.search === '') return v
-    return `${u.origin}${u.pathname}${u.search === '' ? '' : `?${REDACTED}`}`
-  } catch {
-    return REDACTED
-  }
-}
-
-const isRedacted = (v: unknown): boolean => typeof v === 'string' && v.endsWith(REDACTED)
 
 type RawReceiver = { name?: unknown; webhook_configs?: unknown; slack_configs?: unknown }
 const configs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObject) : [])
+const receiversOf = (config: unknown): RawReceiver[] => (isObject(config) && Array.isArray(config.receivers) ? config.receivers.filter(isObject) : [])
+
+/** Every address in a config, as often as it stands there. */
+export function addressesOf(config: unknown): string[] {
+  return receiversOf(config)
+    .flatMap((r) => [...configs(r.webhook_configs).map((w) => w.url), ...configs(r.slack_configs).map((s) => s.api_url)])
+    .filter((v) => typeof v === 'string')
+}
+
+/** The mark of each address (`WebhookConfig.url`): the notifier makes and keeps them. */
+export type Marks = ReadonlyMap<string, string>
 
 /**
- * The stored config as it may be shown: webhook secrets become `has_secret`, credentials
- * in a webhook URL and the whole path of a Slack URL (it IS the credential) are cut.
+ * An address as it may be shown: where it points, and its mark if it has one. The rest can be the
+ * credential. It is made so that whatever a tool does to it (encodes or loses the ellipsis, drops the
+ * fragment) is refused as an address, and that it ends as an earlier release knows a shown one.
  */
-export function redactConfig(stored: unknown): unknown {
+export function shownAddress(url: string, marks: Marks): string {
+  const mark = marks.get(url)
+  return `${URL.canParse(url) ? `${new URL(url).origin}/` : ''}${SHORTENED}${mark === undefined ? '' : `#${mark}${SHORTENED}`}`
+}
+
+/** `o` with only what `fields` lists of it, each as its type. The rest is not used and may be anything, a credential too, so it is only named. */
+function known(o: Record<string, unknown>, fields: Fields): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Object.hasOwn(fields, k) && typeof v === fields[k] ? v : SHORTENED]))
+}
+
+/** The stored config as it may be shown: a webhook's secret becomes `has_secret`, an address its shown form. */
+export function redactConfig(stored: unknown, marks: Marks): unknown {
   if (!isObject(stored)) return stored
   const out = JSON.parse(JSON.stringify(stored)) as Record<string, unknown>
-  for (const r of Array.isArray(out.receivers) ? (out.receivers as RawReceiver[]) : []) {
-    for (const w of configs(r?.webhook_configs)) {
-      const had = typeof w.secret === 'string' && w.secret !== ''
-      delete w.secret
-      w.has_secret = had
-      w.url = redactUrl(w.url, false)
+  for (const r of receiversOf(out)) {
+    if (r.webhook_configs !== undefined) {
+      r.webhook_configs = configs(r.webhook_configs).map(({ secret, ...w }) => ({ ...known(w, WEBHOOK_FIELDS), url: shownAddress(String(w.url), marks), has_secret: typeof secret === 'string' && secret !== '' }))
     }
-    for (const sl of configs(r?.slack_configs)) sl.api_url = redactUrl(sl.api_url, true)
+    if (r.slack_configs !== undefined) r.slack_configs = configs(r.slack_configs).map((s) => ({ ...known(s, SLACK_FIELDS), api_url: shownAddress(String(s.api_url), marks) }))
   }
+  if (Array.isArray(out.inhibit_rules)) out.inhibit_rules = configs(out.inhibit_rules).map((r) => known(r, INHIBIT_FIELDS))
+  if (out.delivery !== undefined) out.delivery = isObject(out.delivery) ? known(out.delivery, DELIVERY_FIELDS) : SHORTENED
   return out
 }
 
 /**
- * A config about to be saved, completed from the stored one: a webhook with no `secret`
- * field keeps the secret stored for the same receiver and position, and a URL sent back in
- * its redacted form keeps the stored URL. `secret: ""` removes a secret.
+ * A config about to be saved, completed from the stored one. An address in its shown form stands
+ * for the stored one, wherever in the config it has moved to and whatever its receiver is called
+ * now; one that stands for none stays as it is, and is refused (contracts/webhook.ts).
+ *
+ * A webhook without a `secret` field keeps the secret that its receiver has for its address, or, if
+ * its receiver has none, the one stored with the address: an address in its shown form brings it
+ * along, and so does one with `has_secret: true`. `secret: ""` removes it. Nothing is guessed: when
+ * several secrets are stored for the address and nothing says which one is meant, or `has_secret` is
+ * not what is stored, that is an error. A receiver that checks signatures would refuse every
+ * notification signed with another secret, or with none.
  */
-export function keepSecrets(incoming: unknown, stored: unknown): unknown {
-  if (!isObject(incoming)) return incoming
+export function keepSecrets(incoming: unknown, stored: unknown, marks: Marks): { config: unknown; errors: ValidationError[] } {
+  const c = new Ctx()
+  if (!isObject(incoming)) return { config: incoming, errors: [] }
   const out = JSON.parse(JSON.stringify(incoming)) as Record<string, unknown>
-  const old = new Map<string, RawReceiver>()
-  if (isObject(stored) && Array.isArray(stored.receivers)) for (const r of stored.receivers as RawReceiver[]) if (isObject(r) && typeof r.name === 'string') old.set(r.name, r)
-  for (const r of Array.isArray(out.receivers) ? (out.receivers as RawReceiver[]) : []) {
-    if (!isObject(r)) continue
-    const before = typeof r.name === 'string' ? old.get(r.name) : undefined
-    configs(r.webhook_configs).forEach((w, i) => {
-      const was = configs(before?.webhook_configs)[i]
+  const full = new Map(addressesOf(stored).map((url) => [shownAddress(url, marks), url]))
+  /** What tells two entries of one address apart, besides the secret. */
+  const like = (w: Record<string, unknown>) => JSON.stringify([w.format, w.send_resolved, w.max_alerts])
+  const held = receiversOf(stored).flatMap((r) => configs(r.webhook_configs).map((w) => ({ receiver: r.name, url: w.url, like: like(w), secret: typeof w.secret === 'string' ? w.secret : '' })))
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  list(out.receivers).forEach((r, i) => {
+    if (!isObject(r)) return
+    for (const s of configs(r.slack_configs)) s.api_url = full.get(s.api_url as string) ?? s.api_url
+    const hooks = list(r.webhook_configs).map((w, j) => (isObject(w) ? { w, says: w.has_secret, shown: full.get(w.url as string), path: `receivers[${i}].webhook_configs[${j}]` } : null)).filter((h) => h !== null)
+    for (const { w, shown } of hooks) {
       delete w.has_secret
-      if (isRedacted(w.url) && was) w.url = was.url
-      if (w.secret === undefined && was && typeof was.secret === 'string' && was.url === w.url) w.secret = was.secret
+      if (shown !== undefined) w.url = shown
+    }
+    for (const { w, says, shown, path } of hooks) {
+      if (says !== undefined && typeof says !== 'boolean') c.err(`${path}.has_secret`, 'has_secret must be true or false', 'Take it out: it is what a read shows.')
       if (w.secret === '') delete w.secret
-    })
-    configs(r.slack_configs).forEach((sl, i) => {
-      const was = configs(before?.slack_configs)[i]
-      if (isRedacted(sl.api_url) && was) sl.api_url = was.api_url
-    })
-  }
-  return out
+      else if (w.secret === undefined) {
+        const all = held.filter((h) => h.url === w.url)
+        const own = all.filter((h) => h.receiver === r.name)
+        // An address written out in full in another receiver is a new destination, unless it says that there is a secret for it.
+        const known = own.length > 0 || shown !== undefined || says === true ? all : []
+        const fit = typeof says === 'boolean' ? known.filter((h) => says === (h.secret !== '')) : known
+        // Of something that is no address, it is enough to say that.
+        if (webhookUrlProblem(w.url) && all.length === 0) continue
+        if (fit.length === 0 && says === true) c.err(`${path}.has_secret`, 'has_secret is true, but no secret is stored for this address', 'Send the secret, or take has_secret out if the messages are not to be signed.')
+        else if (fit.length === 0 && known.length > 0) c.err(`${path}.has_secret`, 'has_secret is false, but a secret is stored for this address', 'Send "secret": "" if the messages are not to be signed any more, or take has_secret out to keep the secret.')
+        const here = hooks.filter((h) => h.w.url === w.url)
+        const asBefore = JSON.stringify(here.map((h) => like(h.w))) === JSON.stringify(own.map((h) => h.like))
+        const its = fit.filter((h) => (asBefore ? own[here.findIndex((x) => x.w === w)] === h : own.includes(h)))
+        const secrets = [...new Set((its.length > 0 ? its : fit).map((h) => h.secret))]
+        if (secrets.length > 1) c.err(`${path}.secret`, 'several secrets are stored for this address, and nothing says which one this entry signs with', 'Send the secret itself.')
+        else if (secrets[0]) w.secret = secrets[0]
+      }
+    }
+  })
+  return { config: out, errors: c.errors }
 }

@@ -1,4 +1,4 @@
-import { createApi, type ApiEnv } from './http'
+import { createApi, privateAnswer, type ApiEnv } from './http'
 import { sweep } from './registry'
 import type { RulerEnv } from './ruler'
 import { stageExpired } from './util'
@@ -35,12 +35,12 @@ const REQUIRED: (keyof Env)[] = ['CONFIG', 'RULER', 'NOTIFIER', 'RULER_INDEX', '
  * there is no tenant to ask, as in viz-control's and viz-query's health routes.
  */
 export function health(req: Request, env: Env): Response {
-  if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('method not allowed\n', { status: 405, headers: { Allow: 'GET, HEAD' } })
+  if (req.method !== 'GET' && req.method !== 'HEAD') return privateAnswer(new Response('method not allowed\n', { status: 405, headers: { Allow: 'GET, HEAD' } }))
   const missing: string[] = REQUIRED.filter((b) => !env[b])
   if (!env.QUERY && !env.EVALUATOR) missing.push('QUERY')
   if (!env.SINK && !env.INGEST) missing.push('SINK')
   const body = missing.length === 0 ? 'ok\n' : `missing binding: ${missing.join(', ')}\n`
-  return new Response(req.method === 'HEAD' ? null : body, { status: missing.length === 0 ? 200 : 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
+  return privateAnswer(new Response(req.method === 'HEAD' ? null : body, { status: missing.length === 0 ? 200 : 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))
 }
 
 export default {

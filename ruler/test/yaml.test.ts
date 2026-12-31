@@ -11,13 +11,21 @@ import { parse as referenceParse } from 'yaml'
 import { DEFAULT_RULER_CONFIG } from '../src/ruler'
 import { exportRuleFile, importRuleFile, ruleFileDocument } from '../src/rulefile'
 import { parseRuleFile } from '../src/rules'
-import { core, parseYaml, toYaml, YamlError } from '../src/yaml'
+import { core, parseYaml, toYaml, yamlComment, YamlError } from '../src/yaml'
 import edgeCases from './fixtures/edge-cases.yaml?raw'
 import kubernetesApps from './fixtures/kubernetes-apps.yaml?raw'
 import nodeExporter from './fixtures/node-exporter.yaml?raw'
+import oddNames from './fixtures/odd-names.yaml?raw'
 import recording from './fixtures/recording.yaml?raw'
 
-const FIXTURES: Record<string, string> = { 'node-exporter': nodeExporter, 'kubernetes-apps': kubernetesApps, recording, 'edge-cases': edgeCases }
+const FIXTURES: Record<string, string> = { 'node-exporter': nodeExporter, 'kubernetes-apps': kubernetesApps, recording, 'edge-cases': edgeCases, 'odd-names': oddNames }
+
+/**
+ * The characters every YAML reader takes, in values and in comments (YAML 1.2.2 §5.1 `c-printable`,
+ * without the line breaks that only YAML 1.1 knows and the byte order mark). Many readers refuse the
+ * whole file for one other character; the two that read back here do not, so it is checked by itself.
+ */
+const READABLE = /^[\n\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\u{10000}-\u{10ffff}]*$/u
 
 const load = (text: string) => {
   const r = importRuleFile(text)
@@ -100,6 +108,7 @@ describe('the parser agrees with an independent YAML implementation', () => {
       fc.string(),
       fc.constantFrom('', ' ', 'true', 'null', '~', '1', '1.5', '-', '- a', 'a: b', 'a #b', '#', '{{ $labels.x }}', "it's", '"q"', 'a\nb', 'a\nb\n', 'a\n\nb', ' lead', 'trail ', '\ttab', 'x\n  y\n', '| pipe', '> gt', '& amp', '* star', '! bang', '% pct', '@ at', '`tick`', '[a]', '{a}', 'a:', ':a', 'é', 'a\r\nb', '0x1f', '.inf', '1e3', 'yes', 'on'),
       fc.array(fc.constantFrom('a', ' ', '\n', ':', '#', '-', '"', "'", '{', '}', '\\', '|', '>', 'é', '0'), { maxLength: 12 }).map((cs) => cs.join('')),
+      fc.array(fc.constantFrom('a', 'b', '\n', '\0', '\x1b', '\x7f', '\x80', '\x85', '\x9f', '\u2028', '\u2029', '\ufeff', '\ufffe', '\uffff', '😀'), { maxLength: 8 }).map((cs) => cs.join('')),
     )
     const leaf = fc.oneof(text, fc.integer(), fc.boolean(), fc.constant(null), fc.double({ noNaN: true, noDefaultInfinity: true }))
     const key = text.filter((k) => k !== '__proto__')
@@ -109,6 +118,7 @@ describe('the parser agrees with an independent YAML implementation', () => {
     fc.assert(
       fc.property(tree, (value) => {
         const yaml = toYaml(value)
+        expect(yaml).toMatch(READABLE)
         const ours = core(parseYaml(yaml))
         // -0 and 0 are the same number in YAML.
         const want = JSON.parse(JSON.stringify(value))
@@ -200,6 +210,35 @@ describe('rule files: import, validate, export, and back', () => {
       expect(load(toYaml(file))).toEqual(file)
     })
   }
+
+  it('a comment stays one line that every reader takes, whatever is in it', () => {
+    const text = 'a\nb: c\r\u0085d\u2028e\0\x7f\ufeff\uffff é 😀 #'
+    const line = yamlComment(text)
+    expect(line).toBe('# a\\u000ab: c\\u000d\\u0085d\\u2028e\\u0000\\u007f\\ufeff\\uffff é 😀 #\n')
+    expect(line).toMatch(READABLE)
+    expect(referenceParse(`${line}groups: []\n`)).toEqual({ groups: [] })
+  })
+
+  it('half a character, from a text that was cut in the middle of one, is written as U+FFFD: no reader takes it, also not as an escape', () => {
+    // Made here: a transpiler writes half a character in a string literal as U+FFFD.
+    const [half, other] = [`disk full ${String.fromCharCode(0xd83d)}`, `${String.fromCharCode(0xde00)} disk full`]
+    const groups = normalize({ groups: [{ name: half, rules: [{ alert: half, expr: 'up == 0', labels: { team: other }, annotations: { summary: `${half}: 😀`, description: `${other}\nand\n${half}` } }] }] })
+    const { yaml } = exportRuleFile(groups, { extensions: true })
+    // First, and as yes or no: a failure that quotes half a character ends the test runner, not the test.
+    expect([yaml, yamlComment(half)].map((s) => /\p{Surrogate}/u.test(s))).toEqual([false, false])
+    expect(yaml).toMatch(READABLE)
+    expect(yaml).not.toMatch(/\\u/i)
+    const [text, rest] = ['disk full \ufffd', '\ufffd disk full']
+    expect(referenceParse(yaml)).toEqual({ groups: [{ name: text, interval: '1m', rules: [{ alert: text, expr: 'up == 0', labels: { team: rest }, annotations: { summary: `${text}: 😀`, description: `${rest}\nand\n${text}` } }] }] })
+    expect(yamlComment(half)).toBe('# disk full \ufffd\n')
+  })
+
+  it('a name longer than a reader takes as a key is refused when it is saved', () => {
+    const file = (name: string) => ({ groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'A', expr: 'up == 0', labels: { [name]: 'x' }, annotations: { [name]: 'y' } }] }] })
+    expect(referenceParse(exportRuleFile(normalize(file('n'.repeat(1024))), { extensions: true }).yaml)).toEqual(file('n'.repeat(1024)))
+    const problem = (field: string) => ({ path: `groups[0].rules[0].${field}.${'n'.repeat(40)}…`, message: 'the name is longer than 1024 characters', fix: 'Shorten the name; put long text in the value.' })
+    expect(parseRuleFile(file('n'.repeat(1025)), DEFAULT_RULER_CONFIG).errors).toEqual([problem('labels'), problem('annotations')])
+  })
 
   it('viz fields round-trip with extensions and are listed as dropped without them', () => {
     const file = {

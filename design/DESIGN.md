@@ -826,7 +826,12 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   plane (webhook URL, Alertmanager's JSON or viz's plain `viz.notification/v1`, a write-only
   signing secret); the notifier reads it over the `Tenant` binding and offers it as the
   receiver `viz:default` (D39). Bodies are built once, at the decision, and every attempt
-  sends the same bytes under the same `Idempotency-Key`.
+  sends the same bytes under the same `Idempotency-Key`. A destination has been told what it
+  accepted: until then every tick of the group decides again what it still has to hear, and it is
+  tried again with a growing pause for as long as that is true. A webhook points to a public host
+  over https, and a redirect is not followed. What comes from telemetry is bounded in bytes before
+  it is stored or sent: long labels are shortened, and the message and the monitor's history say so
+  (D112).
 - **As built, until query exports an RPC entrypoint** (D39), a tick sends its group's
   expressions to viz-query's Prometheus HTTP API one at a time (one engine call in flight per
   `Ruler` object: a service-bound callee shares its caller's six connections), authenticated
