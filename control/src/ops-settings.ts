@@ -20,6 +20,7 @@ import { fields, int, isRecord, iso } from './util'
  * (`webhookSecretSetAt`).
  */
 import type { NotificationTargetResult, WebhookFormat } from '../../contracts/control'
+import { webhookUrlProblem } from '../../contracts/webhook'
 import { DERIVED_SIGNALS, dedicatedPool, validBasePool } from '../../shard/src/pool'
 import { INGEST_RATE_FIELDS, MIN_INGEST_RATE } from '../../contracts/limits.mjs'
 
@@ -326,13 +327,10 @@ function validateNotifications(v: Record<string, unknown>, before: Notifications
   if (!Array.isArray(email) || email.length > 20 || !email.every((e) => typeof e === 'string' && /^[^\s@]{1,64}@[^\s@]{1,255}$/.test(e))) throw invalid('"email" must be a list of at most 20 addresses.', 'Send e.g. ["oncall@example.com"].', { field: 'email' })
   let webhookUrl: string | null = null
   if (o.webhookUrl !== undefined && o.webhookUrl !== null) {
-    let ok = false
-    try {
-      ok = typeof o.webhookUrl === 'string' && o.webhookUrl.length <= 2000 && new URL(o.webhookUrl).protocol === 'https:'
-    } catch {
-      ok = false
-    }
-    if (!ok) throw invalid('"webhookUrl" must be an https URL.', 'Send an https:// URL, or null.', { field: 'webhookUrl' })
+    // One that is stored from before this rule goes on as it is until the section is next saved.
+    const problem = webhookUrlProblem(o.webhookUrl)
+    // The first sentence of the fix: what may follow is about the shortened addresses of the ruler's own config, which mean nothing here.
+    if (problem) throw invalid(`"webhookUrl" ${problem.message}.`, `${/^.*?\.(?= |$)/.exec(problem.fix)?.[0]} Or send null for none.`, { field: 'webhookUrl' })
     webhookUrl = o.webhookUrl as string
   }
   const format = o.webhookFormat ?? 'alertmanager'

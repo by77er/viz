@@ -100,6 +100,30 @@ describe('notifications settings: a webhook format and a write-only secret', () 
     expect(await stubOf(t.tenant).notificationTarget(t.tenant)).toMatchObject({ target: { url: 'https://hooks.example.com/a', format: 'alertmanager', sendResolved: true, secret: null } })
   })
 
+  it('holds the address to the rule of contracts/webhook.ts when it is saved, and says which part of it and what to do; one stored before it goes on working', async () => {
+    const t = await newTenant('notify')
+    for (const [webhookUrl, message, fix] of [
+      ['https://10.0.0.7/hook', 'must name a public host, not an IP address', 'Use a host name that can be reached from the public internet.'],
+      ['https://alerts/hook', 'must name a public host: a name without a dot exists only inside a network', 'Use a host name that can be reached from the public internet.'],
+      ['https://me:pass@hooks.example.com/a', 'must not hold a user name or a password', 'Take them out.'],
+      ['https://hooks.example.com/\u2026#7f3a9c21', 'is the shortened form viz shows, not the address itself', 'Give the full address of the receiving endpoint.'],
+      ['http://hooks.example.com/a', 'must be https: over http, anyone on the way can read and change what is sent', 'Give the https:// address of the receiving endpoint.'],
+      [`https://hooks.example.com/${'x'.repeat(2000)}`, 'must be at most 2000 characters', 'Use a shorter address.'],
+      [7, 'must be an https URL', 'Give the full https:// address of the receiving endpoint.'],
+    ] as const) {
+      const r = await put(t.admin, { webhookUrl })
+      expect([r.status, r.body.detail, r.body.fix, r.body.field], message).toEqual([422, `"webhookUrl" ${message}.`, `${fix} Or send null for none.`, 'webhookUrl'])
+    }
+    expect(await stubOf(t.tenant).notificationTarget(t.tenant)).toEqual({ v: 1, status: 'ok', version: 0, target: null })
+    const old = 'https://me:pass@hooks.example.com/a'
+    await put(t.admin, { webhookUrl: 'https://hooks.example.com/a' })
+    await runInDurableObject(stubOf(t.tenant), (_i, s) => {
+      s.storage.sql.exec("UPDATE settings SET value = ? WHERE tenant = ? AND section = 'notifications'", JSON.stringify({ email: [], webhookUrl: old }), t.tenant)
+    })
+    expect((await get(t.admin, '/settings/notifications')).body.value.webhookUrl).toBe(old)
+    expect(await stubOf(t.tenant).notificationTarget(t.tenant)).toMatchObject({ target: { url: old } })
+  })
+
   it('answers only for the tenant the object is bound to', async () => {
     const a = await newTenant('notify-a')
     const b = await newTenant('notify-b')
