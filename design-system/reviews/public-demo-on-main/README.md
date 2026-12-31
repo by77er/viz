@@ -18,7 +18,7 @@ yet**: nothing here is a verdict.
 
 ## How the images were taken
 
-On 31 December 2026, 21:39 to 21:49 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
+On 31 December 2026, 23:02 to 23:14 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
 `design-system/tools/shots.mjs`, from the recording that the demo serves (its instant is 31 December 2026, 21:31 UTC).
 `tools/all-images.sh` takes them all.
 

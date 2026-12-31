@@ -23,8 +23,10 @@ const sets = {
   },
   // Copies of their own: one with a limit of 4 queries a minute, one whose EXPIRES_AT has passed. Their addresses are in LIMITED and ENDED.
   special: { limited: [process.env.LIMITED + '/dashboards?id=shop_overview'], ended: [process.env.ENDED + '/dashboards'],
-    // The dashboard first: it uses up the minute's four queries, whichever minute it is.
-    'monitor-limited': [process.env.LIMITED + '/dashboards?id=shop_overview', [{ eval: `location.assign('${mon(/^Checkouts failing/)}')` }, { wait: 3000 }]] },
+    // The dashboard first: it uses up the minute's four queries. The local limit counts by the clock's minute, so not near its end.
+    'monitor-limited': [process.env.LIMITED + '/dashboards?id=shop_overview', [
+      { eval: '(async () => { while (Date.now() % 60000 > 45000) await new Promise((r) => setTimeout(r, 500)) })()' }, { eval: 'location.reload()' }, { wait: 2500 },
+      { eval: `location.assign('${mon(/^Checkouts failing/)}')` }, { wait: 3000 }], { height: 1200 }] },
   pages: { drilldown: ['/dashboards?id=service_drilldown'], infrastructure: ['/dashboards?id=shop_infrastructure'], orders: ['/dashboards?id=orders_and_stock'], runbook: ['/dashboards?id=runbook_checkouts'] },
 }
 const states = []
