@@ -8,7 +8,7 @@ looked at, with plain GETs.
 number, or, where no such test can show it, listed in [open.md](open.md). The change that repairs a finding takes the mark or
 the row away and says "Repaired" under the finding; `npm test` in `e2e/` holds the three to each other. Apart from that the reports below
 describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
-repair is out, with the repair's number (STO-F13, OPS-F19, CTL-F16 to F19).
+repair is out, with the repair's number (STO-F13, OPS-F19, CTL-F16 to F19, MCP-F22 to F26).
 
 ## In short
 
@@ -49,7 +49,7 @@ A row is one thing a user can do, tried on the stage. "Not there": a user would 
 | [Asking for it](query.md) | 60 | 37 | 8 | 12 | 3 | 1, 5, 5 |
 | [Storage](storage.md) | 38 | 24 | 7 | 2 | 5 | 0, 6, 7 |
 | [Keys, dashboards, settings](control.md) | 79 | 60 | 8 | 9 | 2 | 0, 6, 13 |
-| [The agents' tools](mcp.md) | 69 | 46 | 8 | 13 | 2 | 0, 7, 13 |
+| [The agents' tools](mcp.md) | 69 | 46 | 8 | 13 | 2 | 0, 9, 16 |
 | [The public documentation](docs.md) | 59 | 29 | 10 | 19 | 0 | 0, 8, 10 |
 | [Monitors and who is told](monitors.md) | 50 | 23 | 10 | 15 | 2 | 2, 12, 8 |
 | [The web app](app.md) | 89 | 43 | 11 | 19 | 16 | 0, 5, 20 |
