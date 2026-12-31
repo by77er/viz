@@ -591,8 +591,8 @@ its Prometheus HTTP API over the `QUERY` service binding: each request of a batc
 `POST /api/v1/query` with `query` and `time` (the evaluation time in seconds, exact to the
 millisecond), in order; a failing request fails alone (its rule `err`, alerts untouched); a
 request after the group's budget is spent fails with the abort reason. Backtests use
-`/api/v1/query_range`; save-time validation uses `/api/v1/plan` (parse and plan, one ledger
-read, nothing fetched or evaluated): `bad_data` and `unsupported` refuse the save with the
+`/api/v1/query_range`; save-time validation uses `/api/v1/plan` (parse and plan: one ledger
+read and the range's series files, nothing evaluated): `bad_data` and `unsupported` refuse the save with the
 engine's message at the expression's path; any other failure (an outage, a key not yet
 propagated) saves without blocking, as before. Matrices and strings are refused as a rule
 result. An `EVALUATOR` RPC binding, when one exists, wins.
@@ -763,7 +763,7 @@ format `store.warmup` v1) in the save's transaction. At its group's first tick, 
    window begins in) and the rest of the compliance window as coarse buckets, each with `$window` at
    its own width. A detector without history (the threshold) is `not_needed`.
 2. **The cost, first**: every read, cut into pieces of at most 11,000 steps, is planned with
-   viz-query's `/api/v1/plan` (`start`, `end`, `step`; one ledger read, nothing fetched). Over
+   viz-query's `/api/v1/plan` (`start`, `end`, `step`; one ledger read and the range's series files, no sample). Over
    `RulerLimits.maxWarmupScanSamples` (3,000,000) or `maxWarmupBytes` (16 MiB) summed, or when any
    plan carries the engine's own refusal, the warm-up is **refused whole**: nothing is fetched, the
    rule starts cold, and its status says why with the plan's numbers and the budget. A plan without

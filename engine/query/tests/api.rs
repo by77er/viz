@@ -144,10 +144,10 @@ fn errors_carry_prometheus_error_types() {
         assert_eq!(e.error_type, ErrorType::BadData);
         assert!(e.message.starts_with("zero or negative query resolution step widths are not accepted"), "{e}");
     }
-    let e = err(&s, "up", 0, 11_000_000, 1000); // 11 001 steps
+    let e = err(&s, "up", 0, 11_001_000, 1000); // 11 001 steps from start to end
     assert_eq!(e.error_type, ErrorType::BadData);
     assert!(e.message.starts_with("exceeded maximum resolution of 11000 points per timeseries"), "{e}");
-    assert!(viz_query::query_range(&s.input(), "up", 0, 10_999_000, 1000).is_ok(), "11 000 steps are allowed");
+    assert!(viz_query::query_range(&s.input(), "up", 0, 11_000_000, 1000).is_ok(), "11 000 steps are allowed");
     // The same checks guard selectors() and plan().
     assert_eq!(viz_query::selectors("up", T, T - 1, 1000).unwrap_err().error_type, ErrorType::BadData);
     assert_eq!(viz_query::plan("up", T, T + 1000, 0).unwrap_err().error_type, ErrorType::BadData);

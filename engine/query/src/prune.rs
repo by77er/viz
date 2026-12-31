@@ -8,10 +8,10 @@ use crate::error::QueryError;
 use crate::plan::FetchRange;
 use crate::split::SplitKey;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use viz_promql::{CompiledMatcher, MatchOp, NAME_LABEL};
-use viz_storage::batch::{Row, SeriesDef};
-use viz_storage::FileIndex;
+use viz_storage::batch::{Encoder, Row};
+use viz_storage::{FileIndex, RowGroupIndex};
 
 /// For each index fragment (one per file, of either table): `true` if the file may hold
 /// a row some range of the plan reads, `false` if it provably holds none and need not
@@ -119,21 +119,38 @@ pub struct ReadPlan {
     /// the distinct series whose labels match and that are in the read's time range in some
     /// series file (decided per file). Exact for the lake; the tail is not in it.
     pub series: u64,
+    /// The same per read, in the order of `reads`.
+    pub per_read: Vec<u64>,
+    /// What the label sets of the series some read selects take ([`crate::split::label_bytes`]), each
+    /// series once: what the parts of a split hold together. `None` when every read selects by the
+    /// metric's name alone: no label set was read then.
+    pub label_bytes: Option<u64>,
+    /// Of the rows in `files`, those that are certainly samples the reads load, as they are
+    /// stored (one that is in two files counts twice): row groups that lie inside a read's times
+    /// and hold no series it does not select. With the sum of [`FilePlan::rows`] this bounds what
+    /// the reads load of the lake from both sides. Only from [`counted_plan`].
+    pub sure: Option<u64>,
     /// When every read selects by more than its metric's name (so every label set was
     /// parsed): a `VZB1` batch whose series table holds exactly the series some read
     /// selects, with one row each at a timestamp no read covers. Evaluating over the planned
     /// sample files with this batch first among the tail batches, and no series files, gives
     /// the same result as with the series files (the extract's carrier, `crate::split`): the
     /// series are then not resolved a second time, and the series files need not be held.
+    /// `None` too when it would be larger than [`CARRIER_MOST_BYTES`].
     pub carrier: Option<Vec<u8>>,
 }
 
+/// Most bytes of label sets kept for [`ReadPlan::carrier`]. Only a query that runs in one place
+/// uses it; a query over more series than fit runs over leaves, which read the label sets of
+/// their own parts, so nothing is lost by letting them go.
+pub const CARRIER_MOST_BYTES: usize = 8 << 20;
+
 /// Which row groups of one fragment the reads use, and the rows they decode.
-fn groups_of(index: &FileIndex, uses: &dyn Fn(&viz_storage::RowGroupIndex) -> u64) -> (Vec<usize>, u64) {
+fn groups_of(index: &FileIndex, uses: &dyn Fn(usize, &RowGroupIndex) -> u64) -> (Vec<usize>, u64) {
     let mut groups = Vec::new();
     let mut rows = 0u64;
     for (g, rg) in index.row_groups.iter().enumerate() {
-        let k = uses(rg);
+        let k = uses(g, rg);
         if k > 0 {
             groups.push(g);
             rows = rows.saturating_add(rg.rows.saturating_mul(k));
@@ -175,7 +192,7 @@ pub fn file_plan(indexes: &[&str], ranges: &[FetchRange], gap: u64) -> Vec<FileP
         .iter()
         .map(|text| {
             let Ok(index) = FileIndex::from_json(text) else { return FilePlan { read: FileRead::Whole, rows: None } };
-            let (groups, rows) = groups_of(&index, &|g| {
+            let (groups, rows) = groups_of(&index, &|_, g| {
                 ranges.iter().zip(&names).filter(|(r, n)| g.overlaps(r.min_ts, r.max_ts) && n.is_none_or(|n| g.may_hold(n.as_bytes(), &ANY_SID))).count() as u64
             });
             decide(&index, &groups, rows, gap)
@@ -205,6 +222,9 @@ pub struct PartFilter<'a> {
 /// series file only (a series of another shard or another time is not looked for in it).
 /// Without a pair, a sample file is planned for every selected series.
 ///
+/// The rows of the series files are gone through once and not kept: held are the id and one number
+/// a series, a mark a row group, and the carrier within its bound (README, "Many series").
+///
 /// Guarantee (tested as `the_sample_plan_never_changes_a_result`): evaluating over the
 /// sample files read as planned (skipped, whole, or as sparse files of the ranges) gives the
 /// same result as over the whole files.
@@ -216,35 +236,224 @@ pub fn sample_plan(
     pairs: Option<&[Option<usize>]>,
     gap: u64,
 ) -> Result<ReadPlan, QueryError> {
-    struct Read {
-        ms: Vec<CompiledMatcher>,
-        name: Option<Vec<u8>>,
-        /// Only `__name__ = x`: no labels needed.
-        name_only: bool,
-        min_ts: i64,
-        max_ts: i64,
-        /// Wanted sids per metric name (sorted, then turned into intervals).
-        sids: BTreeMap<Vec<u8>, Vec<i64>>,
-        /// Distinct series in the window (decided per file).
-        seen: HashSet<i64>,
-        /// With `pairs`: the wanted sids per metric name of each series file.
-        per_file: Vec<BTreeMap<Vec<u8>, Vec<i64>>>,
+    resolve(series_files, indexes, reads, part, pairs, gap, false)
+}
+
+/// [`sample_plan`] of the whole query, with [`ReadPlan::sure`]: what [`crate::foresee`] judges.
+/// Its own call, because telling the two apart also looks for the series that are not selected.
+pub fn counted_plan(series_files: &[&[u8]], indexes: &[&str], reads: &[FetchRange], pairs: Option<&[Option<usize>]>, gap: u64) -> Result<ReadPlan, QueryError> {
+    resolve(series_files, indexes, reads, None, pairs, gap, true)
+}
+
+/// One read, with what is known of the series it selects.
+struct Read {
+    ms: Vec<CompiledMatcher>,
+    name: Option<Vec<u8>>,
+    /// Only `__name__ = x`: no labels needed.
+    name_only: bool,
+    min_ts: i64,
+    max_ts: i64,
+    /// Distinct series it selects that are in its time range in some file.
+    series: u64,
+}
+
+/// What one read makes of one series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Takes {
+    No,
+    Yes,
+    /// Yes, and it is in [`Read::series`].
+    Counted,
+}
+
+/// A sample file while the series go by: which of its row groups may hold a series a read selects
+/// (`wanted`), and which one that it does not (`other`), by read and then by row group.
+struct Marks {
+    index: FileIndex,
+    wanted: Vec<Vec<bool>>,
+    other: Vec<Vec<bool>>,
+}
+
+impl Marks {
+    fn new(index: FileIndex, reads: usize) -> Marks {
+        let none = vec![vec![false; index.row_groups.len()]; reads];
+        Marks { index, wanted: none.clone(), other: none }
     }
-    let paired = pairs.is_some();
-    let mut rs: Vec<Read> = reads
+
+    /// `sids`: sorted, of metric `name`.
+    fn mark(&mut self, read: usize, wanted: bool, name: &[u8], sids: &[(i64, i64)]) {
+        let list = if wanted { &mut self.wanted[read] } else { &mut self.other[read] };
+        for (g, m) in self.index.row_groups.iter().zip(list) {
+            if !*m && g.may_hold(name, sids) {
+                *m = true;
+            }
+        }
+    }
+}
+
+/// Rows of the series files gathered before the marks are made: enough that a mark is not made for
+/// a row at a time, few enough to be nothing.
+const RUN_ROWS: usize = 1024;
+
+/// The reads against the rows of the series files, one row at a time.
+struct Resolver<'a> {
+    reads: Vec<Read>,
+    part: Option<PartFilter<'a>>,
+    /// The `without` labels as they are written in a label set's JSON text.
+    needles: Vec<Vec<u8>>,
+    /// Also mark what is not selected ([`ReadPlan::sure`]).
+    count: bool,
+    /// series_id -> its place in `kinds`, decided once from its labels: the same series comes back
+    /// in file after file of a day.
+    known: HashMap<i64, u32>,
+    /// What the reads make of a series, each combination that occurs once.
+    kinds: Vec<Vec<Takes>>,
+    kind_at: HashMap<Vec<Takes>, u32>,
+    /// `None`: the fragment does not parse.
+    samples: Vec<Option<Marks>>,
+    /// The sample files written with each series file, and those with no series file here.
+    paired: Vec<Vec<usize>>,
+    loose: Vec<usize>,
+    /// Rows of one series file under `run_name`: id, kind, and whether it was new.
+    run: Vec<(i64, u32, bool)>,
+    run_name: Vec<u8>,
+    label_bytes: u64,
+    carrier: Option<Encoder>,
+}
+
+impl Resolver<'_> {
+    /// As canonical JSON keys, `"name":` can only occur in the labels text as a key (a quote inside
+    /// a value is escaped), so a text without any `without` label needs no parse to place the series:
+    /// its split key is its series_id.
+    fn carries(&self, json: &[u8]) -> bool {
+        self.needles.iter().any(|n| json.windows(n.len()).any(|w| w == &n[..]))
+    }
+
+    fn kind(&mut self, k: Vec<Takes>) -> u32 {
+        if let Some(i) = self.kind_at.get(&k) {
+            return *i;
+        }
+        let i = self.kinds.len() as u32;
+        self.kinds.push(k.clone());
+        self.kind_at.insert(k, i);
+        i
+    }
+
+    /// What the reads make of a series seen for the first time.
+    fn decide(&mut self, row: &catalog::SeriesRow<'_>) -> Result<u32, QueryError> {
+        let placed_by_labels = self.part.is_some_and(|p| !p.key.without.is_empty()) && self.carries(row.labels_json);
+        let parse = placed_by_labels || self.reads.iter().any(|r| !r.name_only);
+        let labels = if parse { Some(catalog::parse_labels(row.labels_json)?) } else { None };
+        let labels_or = || labels.as_ref().ok_or_else(|| QueryError::internal("sample plan: labels were not read"));
+        let mine = match self.part {
+            None => true,
+            Some(p) if !placed_by_labels => SplitKey::part_of(row.series_id as u64, p.parts) == p.part,
+            Some(p) => p.key.part(labels_or()?, p.parts) == p.part,
+        };
+        let mut takes: Vec<Takes> = Vec::with_capacity(self.reads.len());
+        for r in &self.reads {
+            let hit = mine
+                && if r.name_only {
+                    r.name.as_deref() == Some(row.metric_name)
+                } else {
+                    let l = labels_or()?;
+                    r.ms.iter().all(|m| m.matches(l))
+                };
+            takes.push(if hit { Takes::Yes } else { Takes::No });
+        }
+        if let (true, Some(l)) = (takes.contains(&Takes::Yes), &labels) {
+            self.label_bytes = self.label_bytes.saturating_add(crate::split::label_bytes(l));
+        }
+        if let (true, Some(e), Some(l)) = (takes.contains(&Takes::Yes), &mut self.carrier, &labels) {
+            e.series(row.series_id, l).map_err(|e| QueryError::internal(format!("sample plan: carrier batch: {e}")))?;
+            if e.bytes() > CARRIER_MOST_BYTES {
+                self.carrier = None;
+            }
+        }
+        Ok(self.kind(takes))
+    }
+
+    fn row(&mut self, file: usize, row: &catalog::SeriesRow<'_>) -> Result<(), QueryError> {
+        let before = self.known.get(&row.series_id).copied();
+        let mut kind = match before {
+            Some(k) => k,
+            None => self.decide(row)?,
+        };
+        let in_time = |r: &Read| row.min_ts <= r.max_ts && row.max_ts >= r.min_ts;
+        if self.kinds[kind as usize].iter().zip(&self.reads).any(|(t, r)| *t == Takes::Yes && in_time(r)) {
+            let mut takes = self.kinds[kind as usize].clone();
+            for (t, r) in takes.iter_mut().zip(&mut self.reads) {
+                if *t == Takes::Yes && in_time(r) {
+                    *t = Takes::Counted;
+                    r.series += 1;
+                }
+            }
+            kind = self.kind(takes);
+        }
+        if before != Some(kind) {
+            self.known.insert(row.series_id, kind);
+        }
+        // Wanted whatever its time here: the row groups' own times decide.
+        if self.count || self.kinds[kind as usize].iter().any(|t| *t != Takes::No) {
+            if self.run_name != row.metric_name || self.run.len() >= RUN_ROWS {
+                self.mark_run(file);
+                self.run_name.clear();
+                self.run_name.extend_from_slice(row.metric_name);
+            }
+            self.run.push((row.series_id, kind, before.is_none()));
+        }
+        Ok(())
+    }
+
+    /// Marks the row groups that may hold the series of the run: of the sample files written with
+    /// `file`, and, for a series not seen before, of those with no series file here.
+    fn mark_run(&mut self, file: usize) {
+        self.run.sort_unstable_by_key(|r| r.0);
+        let mut sids: Vec<(i64, i64)> = Vec::new();
+        for read in 0..self.reads.len() {
+            for wanted in [true, false] {
+                if !wanted && !self.count {
+                    continue;
+                }
+                for (files, only_new) in [(&self.paired[file], false), (&self.loose, true)] {
+                    if files.is_empty() {
+                        continue;
+                    }
+                    sids.clear();
+                    sids.extend(self.run.iter().filter(|(_, k, new)| (*new || !only_new) && (self.kinds[*k as usize][read] != Takes::No) == wanted).map(|r| (r.0, r.0)));
+                    if sids.is_empty() {
+                        continue;
+                    }
+                    for i in files {
+                        if let Some(m) = &mut self.samples[*i] {
+                            m.mark(read, wanted, &self.run_name, &sids);
+                        }
+                    }
+                }
+            }
+        }
+        self.run.clear();
+    }
+}
+
+fn resolve(
+    series_files: &[&[u8]],
+    indexes: &[&str],
+    reads: &[FetchRange],
+    part: Option<PartFilter<'_>>,
+    pairs: Option<&[Option<usize>]>,
+    gap: u64,
+    count: bool,
+) -> Result<ReadPlan, QueryError> {
+    let rs: Vec<Read> = reads
         .iter()
         .map(|r| {
             let ms = r.matchers.iter().map(|m| m.compile()).collect::<Result<Vec<_>, _>>().map_err(QueryError::from_promql)?;
             let name = r.matchers.iter().find(|m| m.name == NAME_LABEL && m.op == MatchOp::Eq).map(|m| m.value.as_bytes().to_vec());
             let name_only = name.is_some() && r.matchers.iter().all(|m| m.name == NAME_LABEL && m.op == MatchOp::Eq);
-            let per_file = if pairs.is_some() { vec![BTreeMap::new(); series_files.len()] } else { Vec::new() };
-            Ok(Read { ms, name, name_only, min_ts: r.min_ts, max_ts: r.max_ts, sids: BTreeMap::new(), seen: HashSet::new(), per_file })
+            Ok(Read { ms, name, name_only, min_ts: r.min_ts, max_ts: r.max_ts, series: 0 })
         })
         .collect::<Result<_, QueryError>>()?;
-    let part_needs_labels = part.is_some_and(|p| !p.key.without.is_empty());
-    // A series' split key is its series_id unless it carries a `without` label: as canonical
-    // JSON keys, `"name":` can only occur in the labels text as a key (a quote inside a
-    // value is escaped), so a text without any of them needs no parse to place the series.
     let needles: Vec<Vec<u8>> = part
         .map(|p| {
             p.key
@@ -259,134 +468,75 @@ pub fn sample_plan(
                 .collect()
         })
         .unwrap_or_default();
-    let carries = |json: &[u8]| needles.iter().any(|n| json.windows(n.len()).any(|w| w == &n[..]));
-    let need_labels = part_needs_labels || rs.iter().any(|r| !r.name_only);
+    let need_labels = !needles.is_empty() || rs.iter().any(|r| !r.name_only);
     let names: Option<BTreeSet<Vec<u8>>> = rs.iter().map(|r| r.name.clone()).collect();
     let want = |n: &[u8]| names.as_ref().is_none_or(|s| s.contains(n));
     let want_range = |lo: &[u8], hi: &[u8]| lo > hi || names.as_ref().is_none_or(|s| s.range(lo.to_vec()..=hi.to_vec()).next().is_some());
 
-    // series_id -> (in the part, which reads match), decided once from its labels.
-    // series_id -> its decision (in the part, which reads match) in `decisions`, made once
-    // from its labels; the same series comes back in file after file of a day.
-    let decided: RefCell<HashMap<i64, u32>> = RefCell::new(HashMap::new());
-    let mut decisions: Vec<(bool, Vec<bool>)> = Vec::new();
-    // A row group's labels are decoded only if it holds an id not decided yet.
-    let labels_for = |sids: &[i64]| need_labels && {
-        let d = decided.borrow();
-        sids.iter().any(|s| !d.contains_key(s))
-    };
-    // The selected series' labels, for the carrier (only when every read parses labels).
-    let carry = part.is_none() && !rs.is_empty() && rs.iter().all(|r| !r.name_only);
-    let mut selected: Vec<SeriesDef> = Vec::new();
-    for (fi, f) in series_files.iter().enumerate() {
-        catalog::for_each_series_with(f, fi, &want_range, &want, &labels_for, &mut |row| {
-            let known = decided.borrow().get(&row.series_id).copied();
-            let at = match known {
-                Some(i) => i as usize,
-                None => {
-                    let parse = rs.iter().any(|r| !r.name_only) || (part_needs_labels && carries(row.labels_json));
-                    let labels = if parse { Some(catalog::parse_labels(row.labels_json)?) } else { None };
-                    let labels_or = || labels.as_ref().ok_or_else(|| QueryError::internal("sample plan: labels were not read"));
-                    let mine = match part {
-                        None => true,
-                        Some(p) if p.key.without.is_empty() || !carries(row.labels_json) => SplitKey::part_of(row.series_id as u64, p.parts) == p.part,
-                        Some(p) => p.key.part(labels_or()?, p.parts) == p.part,
-                    };
-                    let mut hits: Vec<bool> = Vec::with_capacity(rs.len());
-                    for r in rs.iter() {
-                        let hit = if r.name_only {
-                            r.name.as_deref() == Some(row.metric_name)
-                        } else {
-                            let l = labels_or()?;
-                            r.ms.iter().all(|m| m.matches(l))
-                        };
-                        hits.push(hit);
-                    }
-                    if carry && mine && hits.iter().any(|h| *h) {
-                        if let Some(l) = labels {
-                            selected.push(SeriesDef { series_id: row.series_id, labels: l });
-                        }
-                    }
-                    decisions.push((mine, hits));
-                    decided.borrow_mut().insert(row.series_id, (decisions.len() - 1) as u32);
-                    decisions.len() - 1
-                }
-            };
-            let (mine, hits) = &decisions[at];
-            if !mine {
-                return Ok(());
-            }
-            for (r, hit) in rs.iter_mut().zip(hits) {
-                if *hit {
-                    // Wanted whatever its time here: the row groups' own times decide.
-                    let v = match r.sids.get_mut(row.metric_name) {
-                        Some(v) => v,
-                        None => r.sids.entry(row.metric_name.to_vec()).or_default(),
-                    };
-                    if v.last() != Some(&row.series_id) {
-                        v.push(row.series_id);
-                    }
-                    if paired {
-                        let f = &mut r.per_file[fi];
-                        match f.get_mut(row.metric_name) {
-                            Some(v) => v.push(row.series_id),
-                            None => {
-                                f.insert(row.metric_name.to_vec(), vec![row.series_id]);
-                            }
-                        }
-                    }
-                    if row.min_ts <= r.max_ts && row.max_ts >= r.min_ts {
-                        r.seen.insert(row.series_id);
-                    }
-                }
-            }
-            Ok(())
-        })?;
+    // The selected series' labels, for the carrier: only when every read parses labels, there is a
+    // time no read covers, and something will be evaluated with it (a plan evaluates nothing).
+    let nowhere = crate::split::outside(reads).filter(|_| !count && part.is_none() && !rs.is_empty() && rs.iter().all(|r| !r.name_only));
+    let samples: Vec<Option<Marks>> = indexes.iter().map(|text| FileIndex::from_json(text).ok().map(|i| Marks::new(i, rs.len()))).collect();
+    let (mut paired, mut loose) = (vec![Vec::new(); series_files.len()], Vec::new());
+    for i in 0..samples.len() {
+        match pairs.and_then(|p| p.get(i).copied().flatten()).filter(|fi| *fi < series_files.len()) {
+            Some(fi) => paired[fi].push(i),
+            None => loose.push(i),
+        }
     }
-    let series = rs.iter().map(|r| r.seen.len() as u64).sum();
-    type Wanted = Vec<(Vec<u8>, Vec<(i64, i64)>)>;
-    let intervals = |m: BTreeMap<Vec<u8>, Vec<i64>>| -> Wanted {
-        m.into_iter()
-            .map(|(n, mut ids)| {
-                ids.sort_unstable();
-                ids.dedup();
-                (n, ids.into_iter().map(|i| (i, i)).collect())
-            })
-            .collect()
+    let resolver = RefCell::new(Resolver {
+        reads: rs,
+        part,
+        needles,
+        count,
+        known: HashMap::new(),
+        kinds: Vec::new(),
+        kind_at: HashMap::new(),
+        samples,
+        paired,
+        loose,
+        run: Vec::new(),
+        run_name: Vec::new(),
+        label_bytes: 0,
+        carrier: nowhere.map(|_| Encoder::new()),
+    });
+    // Labels are decoded only where there is an id not decided yet.
+    let labels_for = |sids: &[i64]| need_labels && {
+        let r = resolver.borrow();
+        sids.iter().any(|s| !r.known.contains_key(s))
     };
-    // Per read: the wanted keys of all series files, and of each one.
-    let wanted: Vec<Wanted> = rs.iter_mut().map(|r| intervals(std::mem::take(&mut r.sids))).collect();
-    let wanted_file: Vec<Vec<Wanted>> = rs.iter_mut().map(|r| std::mem::take(&mut r.per_file).into_iter().map(intervals).collect()).collect();
-    let files = indexes
-        .iter()
-        .enumerate()
-        .map(|(i, text)| {
-            let Ok(index) = FileIndex::from_json(text) else { return FilePlan { read: FileRead::Whole, rows: None } };
-            let pair = pairs.and_then(|p| p.get(i).copied().flatten()).filter(|fi| *fi < series_files.len());
-            let (groups, rows) = groups_of(&index, &|g| {
-                rs.iter()
-                    .enumerate()
-                    .filter(|(k, r)| {
-                        let w = match pair {
-                            Some(fi) => &wanted_file[*k][fi],
-                            None => &wanted[*k],
-                        };
-                        g.overlaps(r.min_ts, r.max_ts) && w.iter().any(|(n, iv)| g.may_hold(n, iv))
-                    })
-                    .count() as u64
-            });
-            decide(&index, &groups, rows, gap)
-        })
-        .collect();
-    let carrier = match (carry, crate::split::outside(reads)) {
-        (true, Some(nowhere)) => {
-            selected.sort_by_key(|d| d.series_id);
-            let rows: Vec<Row> = (0..selected.len()).map(|i| Row::new(i as u32, nowhere, 0.0)).collect();
-            Some(viz_storage::batch::encode(&selected, &rows).map_err(|e| QueryError::internal(format!("sample plan: carrier batch: {e}")))?)
+    for (fi, f) in series_files.iter().enumerate() {
+        catalog::for_each_series_with(f, fi, &want_range, &want, &labels_for, &mut |row| resolver.borrow_mut().row(fi, &row))?;
+        resolver.borrow_mut().mark_run(fi);
+    }
+    let Resolver { reads: rs, samples, carrier, label_bytes, .. } = resolver.into_inner();
+    let label_bytes = rs.iter().any(|r| !r.name_only).then_some(label_bytes);
+
+    let mut sure = 0u64;
+    let mut files = Vec::with_capacity(samples.len());
+    for m in &samples {
+        let Some(m) = m else {
+            files.push(FilePlan { read: FileRead::Whole, rows: None });
+            continue;
+        };
+        // With a name pinned in every read, the series of other metrics were not looked at: a row group
+        // that may hold some says nothing.
+        for (g, rg) in m.index.row_groups.iter().enumerate().filter(|(_, rg)| count && (names.is_none() || rg.min_name == rg.max_name)) {
+            let whole = rs.iter().enumerate().filter(|(k, r)| r.min_ts <= rg.min_ts && rg.max_ts <= r.max_ts && m.wanted[*k][g] && !m.other[*k][g]).count() as u64;
+            sure = sure.saturating_add(rg.rows.saturating_mul(whole));
+        }
+        let (groups, rows) = groups_of(&m.index, &|g, rg| rs.iter().enumerate().filter(|(k, r)| rg.overlaps(r.min_ts, r.max_ts) && m.wanted[*k][g]).count() as u64);
+        files.push(decide(&m.index, &groups, rows, gap));
+    }
+    let carrier = match (carrier, nowhere) {
+        (Some(e), Some(nowhere)) => {
+            let rows: Vec<Row> = (0..e.n_series()).map(|i| Row::new(i, nowhere, 0.0)).collect();
+            Some(e.finish(&rows).map_err(|e| QueryError::internal(format!("sample plan: carrier batch: {e}")))?)
         }
         _ => None,
     };
-    Ok(ReadPlan { files, series, carrier })
+    let per_read: Vec<u64> = rs.iter().map(|r| r.series).collect();
+    Ok(ReadPlan { files, series: per_read.iter().sum(), per_read, label_bytes, sure: count.then_some(sure), carrier })
 }
 
 /// The `series_id`s whose split key is in part `part` of `parts` when the key is the
@@ -425,7 +575,7 @@ pub fn part_plan(indexes: &[&str], ranges: &[FetchRange], part: u32, parts: u32,
         .iter()
         .map(|text| {
             let Ok(index) = FileIndex::from_json(text) else { return FilePlan { read: FileRead::Whole, rows: None } };
-            let (groups, rows) = groups_of(&index, &|g| {
+            let (groups, rows) = groups_of(&index, &|_, g| {
                 ranges.iter().zip(&names).filter(|(r, n)| g.overlaps(r.min_ts, r.max_ts) && n.is_none_or(|n| g.may_hold(n.as_bytes(), &sids))).count() as u64
             });
             decide(&index, &groups, rows, gap)

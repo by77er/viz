@@ -17,6 +17,7 @@
 //! | [`parse_selector`] | a `match[]` string to matchers |
 //! | [`files_needed`], [`scan_rows`] | which files a plan can skip, and how many rows it decodes from the others, from the ledger's index fragments |
 //! | [`file_plan`], [`sample_plan`] | which byte ranges of each file to read: by name and time from the fragments, or by series once the matchers are resolved against the series files |
+//! | [`counted_plan`], [`foresee`] | what the limits will say of the query, from the series files and the fragments |
 //! | [`StorageSource`] | the `viz_promql::SeriesSource` over a `viz_storage::ScanInput` |
 //!
 //! Division of labour between the three crates is documented on [`source`].
@@ -30,6 +31,7 @@ pub mod cardinality;
 pub mod catalog;
 mod error;
 pub mod exact;
+mod foresee;
 mod limits;
 mod meta;
 mod plan;
@@ -38,10 +40,11 @@ pub mod source;
 pub mod split;
 
 pub use error::{ErrorType, Limit, QueryError};
+pub use foresee::{foresee, Foresight, Known};
 pub use limits::{estimate_depth, Limits};
 pub use meta::{label_names, label_names_part, label_names_with, label_values, label_values_part, label_values_with, series, series_part, series_with, Labels, MetaPart};
 pub use plan::{plan, plan_with, FetchRange};
-pub use prune::{file_plan, files_needed, part_plan, part_sids, sample_plan, scan_rows, FilePlan, FileRead, PartFilter, ReadPlan, RANGE_GAP};
+pub use prune::{counted_plan, file_plan, files_needed, part_plan, part_sids, sample_plan, scan_rows, FilePlan, FileRead, PartFilter, ReadPlan, CARRIER_MOST_BYTES, RANGE_GAP};
 pub use source::{to_storage_matcher, Stats, StorageSource};
 pub use split::{split_plan, SplitKey, SplitPlan};
 pub use viz_promql::{EvalOptions, MatchOp, Matcher, Matrix, SelectorInfo, SeriesSource, Value};
@@ -102,14 +105,16 @@ pub(crate) fn check_range(start_ms: i64, end_ms: i64, step_ms: i64, opts: &Optio
     if step_ms <= 0 {
         return Err(QueryError::bad_data("zero or negative query resolution step widths are not accepted. Try a positive integer"));
     }
-    let steps = ((end_ms as i128 - start_ms as i128) / step_ms as i128 + 1) as u128;
+    // Prometheus bounds the steps from start to end, not the points at them (one more): a range
+    // of exactly `max_steps` steps is answered.
+    let steps = ((end_ms as i128 - start_ms as i128) / step_ms as i128) as u128;
     if steps > opts.eval.max_steps as u128 {
         return Err(QueryError::bad_data(format!(
             "exceeded maximum resolution of {} points per timeseries. Try decreasing the query resolution (?step=XX)",
             opts.eval.max_steps
         )));
     }
-    Ok(steps as u64)
+    Ok(steps as u64 + 1)
 }
 
 /// The selectors of `query` and the inclusive sample range each reads when the query is
