@@ -7126,8 +7126,12 @@ the token every deploy has. The next deploy reads it before it uploads anything 
 - What serves is that release: it goes back to that, as before.
 - What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
   smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
-- No whole release is known, or the one that is known may not be restored over what has run since (the rules of every
-  rollback, D46, D53, D69): it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts.
+- The recorded release may not be restored over what has run since (the rules of every rollback, D46, D53, D69): it goes back to
+  what serves, if that is one whole release and may be restored.
+- Neither may, or no whole release is known: it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts. A promotion that fails
+  still puts the Workers it had promoted back to what they served seconds before, if that was one whole release.
+
+A rollback of some Workers is recorded as the mix it leaves, and as one that no smoke test passed.
 
 The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
 that Worker are restored. A record that cannot be read or written never fails a deploy.
@@ -7161,6 +7165,21 @@ deploy makes for itself with the credentials it has, for a tenant of its own: no
 but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
 itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
 
+**Decision, what is not held against a release.** The same checks run before the upload too. A key that `whoami` refuses, or that lacks
+`write` or `read`, is then treated as no key. A check that had failed already does not put the older release back when nothing
+else fails: the new one stays, the deploy fails and says so, and the release is not recorded as good. `no_automatic_rollback` (`VIZ_NO_ROLLBACK=1`)
+does the same whatever the smoke test finds.
+
+**Why.** An expired key would have rolled back every healthy release after minutes of serving it, and the release that repairs a stuck flush
+would have been replaced by the broken one, because a backlog drains more slowly than a smoke test waits. *Cost:* one more run of the
+checks, some seconds and 4.5 MB of log lines where viz works, up to a minute and a half where it does not (modelled from their
+time limits). *Risk taken:* a check that fails once by chance before the deploy, and then for a reason of the release's, does not roll back;
+the deploy still fails and names it. And where what serves is itself the broken half of a stopped deploy, the older release might have
+passed; the summary gives the command that puts it back.
+
+**Alternatives.** (a) Refuse a deploy whose key does not work: then an expired key blocks a repair. (b) Only the input: whoever repairs a
+viz in a hurry has to know of it beforehand. (c) Give the checks more time: a backlog has no bound, and a release that is broken would serve longer.
+
 **Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
 binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
 anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
@@ -7180,7 +7199,7 @@ is no Chrome the build passes, with a warning in the log and again in the smoke 
 **Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
 root element in the document: it is there also when the script throws.
 
-**Would change if.** The key of (c) above passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
+**Would change if.** The deploy's own key, (c) under what a deploy checks, passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
 deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
 release has to be known to something that does not hold the deploy's token.
 

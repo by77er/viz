@@ -22,7 +22,7 @@ Somebody has to look, and "What to look at" is short enough for once a day. The 
 | Look at | How | Wrong when |
 |---|---|---|
 | Whether every Worker answers and serves one release | `curl -s https://<host>/healthz` | `status` is not `healthy`, or `notes` is not empty |
-| Whether data flows | `node deploy/smoke.mjs` with `SMOKE_KEY` in the environment, `--stage <name>` for a stage (`README.md`, "The key of the smoke test"). Not every few minutes: each run stores some megabytes | it ends with anything but 0, or with a warning |
+| Whether data flows | `node deploy/configure.mjs --ids-optional > /dev/null && node deploy/smoke.mjs` with `SMOKE_KEY` in the environment, both with `--stage <name>` for a stage (`README.md`, "The key of the smoke test"). Not every few minutes: each run stores some megabytes | it ends with anything but 0, or with a warning |
 | The queues | Cloudflare's dashboard, Queues: the backlog of `viz-flush` and `viz-maint` | messages wait for more than a few minutes. The backlog is shown about 3 minutes late |
 | Dead letters | the dashboard, R2, bucket `viz-lake`, prefix `cell-0/dead-letters/` | there is a new object |
 | Errors and CPU | the dashboard, each Worker's metrics: errors, and the **maximum** of CPU and wall time, not a percentile | exceptions, or `Exceeded CPU Limit` |
@@ -75,6 +75,10 @@ checkout, run `node deploy/configure.mjs --ids-optional > /dev/null` first, with
 passed, every Worker of it, not the mix it found (`README.md`, "What a deploy goes back to"). To go back at once: the workflow Deploy with
 `rollback_to` set to the full commit of a release whose deploy succeeded.
 
+The workflow reads the trailers `Migration:` and `Drops:` since the oldest release that a Worker still serves, so what was acknowledged for
+the deploy that was stopped counts again. From a shell, set `VIZ_ACK_MIGRATIONS` again. Should the run be refused (exit 3), it names what
+is missing: give it in the input `acknowledge_migrations`.
+
 If the plan says `NO AUTOMATIC ROLLBACK`, it says why; the usual reasons are a migration, or that no release has passed here yet.
 
 **Tried:** in tests, against an account that is played (`test/good.test.mjs`). Not yet on Cloudflare.
@@ -93,11 +97,17 @@ on a stage at 1 MB/s of log lines and 50,000 series every 15 s: log lines were r
 2. Delivery may be paused (the dashboard, the queue's settings). `npx wrangler queues resume-delivery viz-flush` resumes it.
 3. If viz-ingest throws, `npx wrangler tail viz-ingest --status error` shows it. If that began with a deploy, roll back
    ("Rollback" in `README.md`). If not, look at Cloudflare's status page for Queues, R2 and Durable Objects.
-4. Afterwards the backlog drains by itself. What became a dead letter meanwhile is taken up by the next hourly run.
+4. If the repair is a release, deploy it as always. A backlog can take longer to drain than the smoke test waits. A deploy with
+   `SMOKE_KEY` asks beforehand what works, and does not go back for a check that had failed then: it ends with exit 1, the repair
+   stays, and its summary says so. **Where something else may fail too, or without that, start the workflow Deploy by hand with
+   `no_automatic_rollback`** (from a shell `VIZ_NO_ROLLBACK=1`): the smoke test then only reports.
+5. Afterwards the backlog drains by itself. What became a dead letter meanwhile is taken up by the next hourly run.
+6. A release that stayed that way is not known as good, and a later deploy that fails would go back to an older one. Once the backlog
+   is gone, run the workflow Deploy again: it deploys what `main` holds then, and records it when it passes.
 
 **Tried** on a stage: a paused queue (`e2e/ops/stuck-flush.mjs`; writes were taken again 9 to 50 s after it went on, everything acknowledged
 was there once) and a consumer that throws for ten minutes (files were written 22 s after the repair, nothing lost). The queue was resumed through
-Cloudflare's API there; `wrangler queues resume-delivery` was read in its help, not run.
+Cloudflare's API there; `wrangler queues resume-delivery` was read in its help, not run. What the deploy does (4 and 6) was tried in tests only.
 
 ## Dead letters
 

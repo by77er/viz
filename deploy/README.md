@@ -89,6 +89,8 @@ push to main
                                             build that is missing, stale or altered (D74), and a
                                             LIMIT_CEILINGS its readers cannot use (D85: parsed by
                                             contracts/limits.mjs, as control and edge parse it)
+                 smoke.mjs before           with a key: does it work, and which checks of the
+                                            data fail already ("What works before the deploy")
                  release.mjs deploy         plan → refuse unacknowledged migrations and losses
                                             ("What a release takes away"), again a web
                                             app build that is not this release's, and the first
@@ -100,12 +102,13 @@ push to main
                                                      viz-query, viz-ruler, viz-mcp, viz-gateway
                  smoke.mjs                  /healthz until the new release answers in every Worker; the
                                             web app as app/serve.json says it is served, every file
-                                            byte for byte; with a key it makes for itself, whether
+                                            byte for byte; with the key in SMOKE_KEY, whether
                                             data is kept, stored and answered ("What the smoke test
                                             checks"). All of them run, whatever one finds
                  on smoke failure           back to the last good release and fail; where nothing may be
-                                            put back (a migration, a forward-only release): fail, and
-                                            say so
+                                            put back (a migration, a forward-only release), or only
+                                            what had failed before fails, or no_automatic_rollback
+                                            was set: fail, and say so
             5. upload the release record, and the web app's stamp (app.json: every file of the
                build with its SHA-256), as artifact release-<sha> (90 days) and print the record
                in the job summary
@@ -113,8 +116,9 @@ push to main
 
 A manual run (`workflow_dispatch`) does the same with an `acknowledge_migrations` input, or,
 with `rollback_to: <sha>`, restores the release recorded for that commit instead. Either only on
-`main`: a run on any other ref is refused before checkout (D69; review of D69, M-2). Two more
-inputs are the web app's: `app_drop_kept_files` (keep no file of earlier builds in this release:
+`main`: a run on any other ref is refused before checkout (D69; review of D69, M-2).
+`no_automatic_rollback` leaves the new release where it is when its smoke test fails ("What works
+before the deploy"). Two more inputs are the web app's: `app_drop_kept_files` (keep no file of earlier builds in this release:
 how a known-bad build's files stop being served, "Update in place") and
 `app_without_stage_evidence` (the owner's reason to make the first production release with the
 app although no stage is recorded to have gone before it, "A stage before production").
@@ -212,8 +216,9 @@ What the table below says of data, control, agents and rules is asked only where
 
 `smoke.mjs` runs after every deploy and after every rollback, over the public address, and by hand at any time: `node
 deploy/smoke.mjs`, with `--stage <name>` for a stage. First it waits until `/healthz` answers 200 and the gateway and every
-Worker behind it serve the release just promoted. Then everything below runs side by side, each for a minute or a minute and a
-half at most, and every result is reported; one failure fails the deploy.
+Worker behind it serve the release just promoted. Then the hosts, the web app and the docs are checked one after another, and
+beside them all the checks that need the key at once, each for a minute or a minute and a half at most. Every result is reported,
+and one failure fails the deploy.
 
 | Check | What must be so |
 |---|---|
@@ -245,6 +250,22 @@ file is read by the shell, so the key is in no command line that a process listi
 - `rules` asks when the tenant's watchdog was last evaluated. A tenant in which no rule was ever saved has none, and the check is
   then "not checked". With the scope `monitors:write` besides, the check saves a recording rule of its own (`viz-deploy-…`), waits
   for its result and deletes it, which works in any tenant. Give that scope only to a key of a tenant kept for this.
+
+### What works before the deploy
+
+A deploy with a key runs the checks of the data twice: before it uploads anything, against the release that serves, and after
+(`smoke.mjs before`; D120). A viz that works answers the first in seconds; one in trouble in up to a minute and a half.
+
+- **A key that this viz does not accept, or that lacks `write` or `read`, is treated as no key**, with the same warning. An expired key
+  neither stops a deploy nor puts a release back. A key that worked before the deploy and does not after it is a fault of the release.
+- **A check that had already failed does not put the release before this one back**: that release fails it too, and this one may be its
+  repair, which needs longer to take effect than the smoke test waits. When nothing else fails, the new release stays, the
+  deploy fails, and its summary names the checks, and the command that puts the other release back all the same. A check that fails
+  only since the deploy, or the web app, the hosts or the docs, rolls back as always.
+- **`VIZ_NO_ROLLBACK=1`, in the workflow the input `no_automatic_rollback`**, leaves the release where it is whatever its smoke test
+  finds. A promotion that fails half-way still puts back what it had promoted.
+
+A release that stays this way is not recorded as the last good one. The next deploy that passes is, the same commit deployed again too.
 
 **After a rollback** (`--after-rollback`, which `deploy.sh` and the workflow use) it expects the releases that `rollback.json`
 says were put back, and leaves out what compares with this checkout's manifest or asks for what an older release may not have:
@@ -1463,7 +1484,14 @@ Before the deploy starts, the versions it would go back to are looked up and jud
 with "NO AUTOMATIC ROLLBACK" and the reason, and as a warning in the workflow's run. `release.mjs status` shows what
 serves, by Worker, and the release in the record.
 
-A record that cannot be read or written never fails a deploy: it goes on as it would without one, and says so. `--skip-smoke`
+A rollback of some Workers only leaves a mix, and is recorded as that, by the release of each Worker; the record says that it passed
+only when every Worker serves the versions that did.
+
+Each Worker that is put back is tried four times, with pauses of 7 s in all, or 42 s in `deploy.sh` (they are parts of `VIZ_FRESH_READ_MS`). Where neither release may be restored, a promotion that fails
+still puts the Workers it had promoted back to what they served, if that was one whole release.
+
+A record that cannot be read or written never fails a deploy: it goes on as it would without one, and says so, for one that could not
+be written with the command that records it (`release.mjs passed`). `--skip-smoke`
 records nothing. **In the first deploy after this was added there is no record yet**, so a deploy stopped before it is still
 taken for the previous release where every Worker carries one release, and for nothing where they do not.
 
@@ -1513,6 +1541,8 @@ is refused for it, and the log says which ("The web app", "Rolling viz-gateway b
 | Phase 2, after a migration was applied | a mix; nothing is rolled back | fix forward |
 | The run was killed (a cancelled job, a closed laptop) in phase 2 or during the smoke test | whatever had been promoted: often a mix of two releases, or a release nobody checked | run the deploy again, of the same commit or a repaired one. It sees that the Workers do not carry one release and, should it fail, puts the last good release back whole ("What a deploy goes back to"). To go back at once: the workflow with `rollback_to`, or `release.mjs rollback --record` with that release's record |
 | Smoke test, no migration | the last good release, restored automatically | the job fails; read the smoke output |
+| Smoke test, and only checks that had failed before the deploy; or `no_automatic_rollback` was set | the new release | wait or repair, then deploy the same commit again, which records it when it passes; or put the release before it back with the command in the summary ("What works before the deploy") |
+| Cloudflare could not be read after the last promotion | the new release | nothing: the record says what this run promoted, the log warns, and the smoke test decides |
 | Smoke test, with migration, or forward-only, or with no whole earlier release known | the new release | fix forward |
 
 ## Concurrency
@@ -2009,7 +2039,7 @@ without a hash, and the runner of this job has held the account's credentials. B
 All measured here unless it says Cloudflare.
 
 - **Deploying is safe to repeat (D120, 2026-12-31).** Measured on GitHub's runners, with `main` up to #48; **nothing of it has run on Cloudflare**, where
-  `spikes/s32-operations/README.md` says what is to be tried. Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,
+  `spikes/s32-operations/README.md` says what is to be tried. The repairs of its review were measured on the shared machine (below). Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,
   `stack/` 81 with 1 skipped, and at the merge before that `ruler/` 451, `mcp/` 267, `edge/` 179, `publisher/` 152; `tsc` clean in each (`query/` without its benchmark). The app's suite
   in Chromium: 160 of 160.
   What the tests play: Cloudflare's API and wrangler (`test/fake-account.mjs`, `test/fake-wrangler.mjs`), and for the checks with a key a small
