@@ -7290,7 +7290,7 @@ split is then sized by the label sets of what was read of the tail, and a query 
 tail is flushed. The reads of refused runs are in the answer's figures.
 
 **Why.** What one isolate holds must not grow with the label sets it passes. Measured here: resolving
-123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"). The carrier saves one
+123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"), and as much on a stage, whose leaves held 53 at most. The carrier saves one
 place a second parse; a query over more series than fit in it mostly runs over leaves, which read their own parts. A leaf's memory
 follows the bytes of its label sets more closely than their number, for a few long labels as for many short ones (measured here), and a leaf
 shares its isolate with others, so the bound leaves room (`query/README.md`, "What a part holds").
@@ -7306,4 +7306,5 @@ that acknowledges writes.
 
 **Would change if.** Queries in one place over 10,000 to 20,000 series with long labels turn out to be common and the second parse to
 matter (then a larger bound), or series files get an index of labels; for the leaves, if `max_label_bytes` refuses queries people need
-(then more leaves, or parts evaluated one after another), or a leaf's memory on Cloudflare is not what it is here.
+(then more leaves, or parts evaluated one after another); or if queries by name alone over so many series are common: each is run twice, 6 to 10 s for
+123,000 series on a stage (then the ledger keeps the bytes of a file's label sets, so that the first split is right).

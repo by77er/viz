@@ -531,7 +531,7 @@ split is sized by them too (D138). They are counted as their text and 40 bytes a
   refused naming both limits, and the way out that needs no other query: ask again once the tail is flushed, within minutes.
 - **How the bound was chosen.** By measuring what a leaf's engine holds, reading a part from six files and gathering it, for a few long labels and for
   many short ones: it follows the bytes counted here more closely than the number of series. A part of very many series with short labels is bounded by `maxSeries` and
-  `maxSamples` instead. Measured here in Node, not on Cloudflare.
+  `maxSamples` instead. Measured here in Node; on a stage a leaf with a 32nd of 123,000 series with 23 labels held 53 MiB at most ("How it was verified").
 - **What it costs.** A refused run has read its files, and may be followed by two more. Their leaf calls, reads and bytes are in the answer's `X-Viz-*` figures. A part that found a
   file missing, or whose leaf failed for good, is in `X-Viz-Leaf-Calls` only.
 - **Releases.** A refused part is a `refused` answer with one more field, so a coordinator of an earlier release answers 503 with the reason.
@@ -1667,8 +1667,21 @@ Its second look (approve with changes, nothing above minor):
 | `limitsChecked` did not list `max_label_bytes` | it does where the plan compares it |
 
 With `main` (05659f62) merged: `npx vitest run --maxWorkers 2`: **239 of 239** in 25 files; `npx tsc --noEmit` names only the two
-git-ignored fixtures of a benchmark. The twelve mutants of `tools/mutants.mjs` named D138 that came with it and with the review, on a scratch copy: 12 of 12 killed. Not run on Cloudflare: neither a leaf's memory
-there is measured, nor how often a query by name alone is run twice.
+git-ignored fixtures of a benchmark. The twelve mutants of `tools/mutants.mjs` named D138 that came with it and with the review, on a scratch copy: 12 of 12 killed.
+
+*On Cloudflare* (a stage of this branch with D112's, 2026-12-31, 20:10 to 20:18 UTC; one metric with 123,000 series of 23 labels, about 680 bytes a series, one sample each, 15 MiB of files;
+each question put eight times from outside, so the times are with the way there):
+
+| Question | The front held, MiB | A leaf, at most | Parts, leaf calls | Time, s |
+|---|---:|---:|---|---|
+| `count` or `sum by (le)` of all, by name and one more matcher; one step or nine | 63 | 53 | 32, 33 to 35 | 5.5 to 9.9 |
+| `count` of all, by name alone | 2 | 52 | 8, refused, then 32; 40 or 41 | 6.1 to 10.5 |
+| `sum by (job)` of every fifteenth series | 52 | - | in one place | 1.8 to 2.6 |
+| one series | 44 | - | in one place | 1.3 to 2.4 |
+| the plan of the first | - | - | 1 | 1.3 to 2.0 |
+
+A query by name alone over this many series is run twice each time: the ledger knows how many series a file has, not how many bytes their label sets take, so the first split is by series,
+and is refused.
 
 **What a plan says, and queries over many series (D138, 2026-12-31):** `npx vitest run --maxWorkers 2`: **231 of 231** in 25 files, with
 the module rebuilt; `npx tsc --noEmit` names only two git-ignored fixtures of a benchmark. `plan.test.ts` sets each limit at and one under what the query

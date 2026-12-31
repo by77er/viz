@@ -308,8 +308,8 @@ WebAssembly memory of a fresh instance after one call, measured here (Node, 2026
 | 123,000, one short label | 25 | 14 | 15 |
 | 400,000, one short label | 57 | 30 | 33 |
 
-A leaf holds its part's own label sets, and the caller bounds them (`query/README.md`, "What a part holds"). Not measured on Cloudflare: a stage with 123,000 series would settle it
-(`X-Viz-Wasm-Memory-Bytes`).
+A leaf holds its part's own label sets, and the caller bounds them (`query/README.md`, "What a part holds"). On Cloudflare 123,000 such series were resolved in 63 MiB
+and a leaf held 53 at most (a stage, 2026-12-31; `query/README.md`, "How it was verified").
 
 ### Cardinality
 
