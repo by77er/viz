@@ -401,7 +401,7 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     expect(inhibitedBy(cfg.inhibit, { severity: 'warning' }, [{ fingerprint: 't', labels: { severity: 'critical' } }])).toBe('t')
   })
 
-  it('answers for many targets as for one at a time, and goes over the sources once', () => {
+  it('answers for many targets and times as for one at a time, and goes over the sources once', () => {
     const cfg = compile({
       ...base, route: { receiver: 'default' },
       inhibit_rules: [
@@ -422,18 +422,27 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     }
     const all = ['A', 'B', 'C'].flatMap((alertname) => ['critical', 'warning', 'info', ''].flatMap((severity) => ['a', 'b', ''].flatMap((cluster) => ['x', ''].map((zone) => Object.fromEntries(Object.entries({ alertname, severity, cluster, zone }).filter(([, v]) => v !== ''))))))
       .map((labels, i) => ({ fingerprint: `f${i}`, labels }))
-    let muted = 0
+    let [muted, free] = [0, 0]
     for (let from = 0; from < all.length; from += 5) {
-      const sources = all.filter((_, i) => i >= from && (i - from) % 7 === 0)
+      // They begin and end at times of their own, some at the same time, and some never end.
+      const sources = all.filter((_, i) => i >= from && (i - from) % 3 === 0).map((s, i) => ({ ...s, from: (i * 7) % 10, until: i % 5 === 0 ? Infinity : ((i * 7) % 10) + (i % 4) }))
       let asked = 0
       const by = inhibitors(cfg.inhibit, () => (asked++, sources))
       for (const t of all) {
-        expect(by(t.labels), `${from} ${JSON.stringify(t.labels)}`).toBe(plain(t.labels, sources))
-        if (by(t.labels) !== null) muted++
+        for (const at of [11, 0, 5, 3, 4, 9, 6]) {
+          const firing = sources.filter((s) => s.from <= at && at < s.until)
+          const one = by(t.labels, at)
+          expect(one !== null, `${from} ${at} ${JSON.stringify(t.labels)}`).toBe(plain(t.labels, firing) !== null)
+          // Whoever is named does it on its own.
+          if (one !== null) expect(plain(t.labels, firing.filter((s) => s.fingerprint === one))).toBe(one)
+          if (one === null) free++
+          else muted++
+        }
       }
       expect(asked).toBe(1)
     }
-    expect(muted).toBeGreaterThan(100)
+    expect(muted).toBeGreaterThan(500)
+    expect(free).toBeGreaterThan(500)
   })
 
   it('matches silences by matchers and time window', () => {

@@ -829,20 +829,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     return a.receivedAt <= tick && !(a.status === 'resolved' && (a.resolvedReceivedAt as number) <= tick)
   }
 
-  private *sourcesAsOf(tick: number): Iterable<StoredAlert> {
-    for (const a of this.alerts.values()) if (this.firingAsOf(a, tick)) yield a
-  }
-
   /** What is inhibited at which tick, for as long as no alert changes: for one pass over the groups, never kept. */
   private inhibition(): Inhibition {
     const { cfg } = this
     if (!cfg || cfg.inhibit.length === 0) return () => false
-    const byTick = new Map<number, ReturnType<typeof inhibitors>>()
-    return (labels, tick) => {
-      let by = byTick.get(tick)
-      if (!by) byTick.set(tick, (by = inhibitors(cfg.inhibit, () => this.sourcesAsOf(tick))))
-      return by(labels) !== null
-    }
+    // The times are those of `firingAsOf`.
+    const by = inhibitors(cfg.inhibit, () =>
+      [...this.alerts.values()].map((a) => ({ fingerprint: a.fingerprint, labels: a.labels, from: a.receivedAt, until: a.status === 'resolved' ? (a.resolvedReceivedAt as number) : Infinity })))
+    return (labels, tick) => by(labels, tick) !== null
   }
 
   private muted(a: StoredAlert, tick: number, inhibited: Inhibition): boolean {
