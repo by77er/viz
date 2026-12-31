@@ -2404,9 +2404,9 @@ measured on Cloudflare (spikes S1, S2, S4; DO call 10 to 70 ms; a round of up to
 |---|---|---:|
 | ledger, 2 `plan` calls and 580 files | 2 x 10..70 + 580 x 0.025..0.04 | 35 to 163 |
 | tail, 1 call deep | 10..70 | 10 to 70 |
-| leaves: one DO call, then their 776 reader calls at once | 10..70 + **1 to 25 rounds** x 55..203 (1 if each call has its own six connections, 776 / 32 if calls to one object share them: not measured) | 65 to 5,145 |
+| leaves: one DO call, then their 776 reader calls at once | 10..70 + **25 rounds** x 55..203 (776 calls / 32 objects: calls to one object share its six connections, `spikes/s34-object-calls/`) | 1,385 to 5,145 |
 | CPU on the critical path | 2 x (slowest leaf's own engine 2,061 + readers: longest call 240 .. all 10,105 ms over 32 objects = 316 + merge 37) | 4,676 to 4,828 |
-| **total, warm objects** | | **about 4.8 to 10.2 s** |
+| **total, warm objects** | | **about 6.1 to 10.2 s** |
 
 With the median leaf instead of the slowest (1,050 ms own) and this machine's load taken
 out (the same run's 1-hour query was 2.4 times its quiet-machine engine time), the CPU part
@@ -2419,8 +2419,8 @@ capped at `maxLeaves` = **32 leaves of about 1.58 M samples**, so about **70 MiB
 It fits the limits (scan bound 50.4 M of `maxQueryScanSamples` 100 M; 4,060 files of
 `maxQueryFiles` 20,000; 181 MiB of `maxQueryFetchBytes` 512 MiB). **But with ten-minute
 flush files it is not fast:** every leaf reads every file, so 32 x 677 file groups = about
-21,700 reader calls and 130,000 file reads; at 1 to 677 rounds of 55 to 203 ms that is
-0.1 to 137 s of I/O, and the readers decode every file's `series_id` column 32 times
+21,700 reader calls and 130,000 file reads; at 677 rounds of 55 to 203 ms that is
+37 to 137 s of I/O, and the readers decode every file's `series_id` column 32 times
 (about 32 x 7 x 11 s / 5 of local reader time spread over 32 objects: 15 s each, 31 s at
 twice local). Over the 30 s time limit. Compacted day files (16 MB, a handful per day)
 cut the groups to about 10 per leaf; row-group reads by key range ("Needed changes", 2)
@@ -2814,9 +2814,10 @@ New with split execution, each with its alternative:
 
 - **Split execution reads every file once per part.** With whole-file reads of
   ten-minute flush files, `L` parts mean `L` reads of each file (Cache API hits after the
-  first) and `L` decodes of its `series_id` column; whether calls to one leaf object
-  share its six connections (which would serialise reader calls per object) was not
-  measured. See "Measurements" and "Needed changes", 2.
+  first) and `L` decodes of its `series_id` column. Reader calls to one leaf object share its
+  six connections (measured on Cloudflare, `spikes/s34-object-calls/`), so they go one after
+  another: 16 calls of six small reads each took 2.1 s where one takes 0.15 s. See "Measurements"
+  and "Needed changes", 2.
 - **Leaves share an engine instance per isolate** (`leafEngine`, separate from the
   coordinator's): a split leaf's gathering session lives in it, so it is never reset
   while a session is open, and a trap in one call (it drops the instance) fails every
