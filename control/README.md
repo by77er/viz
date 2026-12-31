@@ -1217,7 +1217,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ## Verification
 
 2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
-`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 474 of 474 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 266 of 266, `dashboard/` 322 of 322, `deploy/` 418 of 418 and 359 of 359.
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 475 of 475 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
 New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
 Against the source before each change, the three cases of `keys.test.ts` fail, and all 15 of `kept.test.ts`.
 `outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
