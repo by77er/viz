@@ -142,14 +142,16 @@ test('a last value that is no number is in the legend as it came', { skip }, asy
   assert.deepEqual((await points(p)).words, ['+Inf', 'NaN', '14']); assert.deepEqual(await p.page.evaluate(() => window.chart.figures().map((f) => f.last)), ['+Inf', 'NaN', '14']); await p.close()
 })
 test('a scale from outside: other words and the shared axis, the same range, crosshair and chosen rows; a part of the result has an axis of its own', { skip }, async () => {
-  const p = await open(), top = () => p.page.$$eval('svg.vz-plot > g[aria-hidden] > text[text-anchor=end]', (t) => Math.max(...t.map((x) => +x.textContent.replace(/,/g, '')).filter(isFinite)))
+  // the words of the top tick, as they are written: from 10,000 on they have a letter
+  const p = await open(), top = () => p.page.$$eval('svg.vz-plot > g[aria-hidden] > text[text-anchor=end]', (t) => t.map((x) => x.textContent).filter((x) => /^[\d,.]+[kMGTP]?$/.test(x)).at(-1))
   const look = async () => ({ top: await top(), range: await p.page.evaluate(() => [window.chart.state.t0, window.chart.state.t1, window.chart.state.cursor]), last: (await points(p)).words[0] })
-  await p.page.evaluate(() => { const s = window.make(3); s.unit = 's'; window.chart.setData(s) }); await p.plot.focus(); await p.page.keyboard.press('Home'); const own = await look(); assert.deepEqual([own.top, own.last], [60, '30'], 'whole numbers, in their own unit')
-  await p.page.evaluate(() => { window.scale = { unit: { unit: 'ms', div: 0.001, letter: '', binary: false, dec: 3 }, axis: { lo: 0, hi: 0.15, threshold: null, whole: false } }; window.chart.setScale(window.scale) }); assert.deepEqual(await look(), { ...own, top: 60000, last: '30,000' })
-  await p.page.evaluate(() => { window.scale.unit = { unit: 's', div: 1, letter: '', binary: false, dec: 3 }; window.scale.axis.hi = 150; window.chart.setScale({ ...window.scale }) }); assert.deepEqual(await look(), { ...own, top: 200 })
-  await p.page.locator('.vz-series').nth(2).click(); assert.equal(await top(), 20, 'a chosen row fits the axis to itself'); await p.page.locator('.vz-series').nth(2).click(); assert.equal(await top(), 200)
-  await p.page.click('[data-zoom=in]'); assert.equal(await top(), 60, 'a part of the range too'); await p.page.click('[data-zoom=out]'); assert.equal(await top(), 200)
-  await p.page.evaluate(() => window.chart.setScale(null)); assert.equal(await top(), 60); await p.close()
+  await p.page.evaluate(() => { const s = window.make(3); s.unit = 's'; window.chart.setData(s) }); await p.plot.focus(); await p.page.keyboard.press('Home'); const own = await look(); assert.deepEqual([own.top, own.last], ['60', '30'], 'whole numbers, in their own unit')
+  const scale = (unit, div, hi) => p.page.evaluate(([unit, div, hi]) => window.chart.setScale({ unit: { unit, div, letter: '', binary: false, dec: 3 }, axis: { lo: 0, hi, threshold: null, whole: false } }), [unit, div, hi])
+  await scale('ms', 0.001, 0.15); assert.deepEqual(await look(), { ...own, top: '60k', last: '30,000' })
+  await scale('s', 1, 150); assert.deepEqual(await look(), { ...own, top: '150' })
+  await p.page.locator('.vz-series').nth(2).click(); assert.equal(await top(), '20', 'a chosen row fits the axis to itself'); await p.page.locator('.vz-series').nth(2).click(); assert.equal(await top(), '150')
+  await p.page.click('[data-zoom=in]'); assert.equal(await top(), '60', 'a part of the range too'); await p.page.click('[data-zoom=out]'); assert.equal(await top(), '150')
+  await p.page.evaluate(() => window.chart.setScale(null)); assert.equal(await top(), '60'); await p.close()
 })
 test('text that a person spaces out (WCAG 1.4.12) is measured as it is drawn: the chart is drawn again, and nothing is cut by its own cell', { skip }, async () => {
   const p = await open('{}', { n: 12 }), cut = () => p.page.$$eval('.vz-legend-table td, .vz-legend-table th, .vz-series-name, .vz-sort', (els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map((e) => `${e.textContent} (${e.scrollWidth} in ${e.clientWidth})`))
