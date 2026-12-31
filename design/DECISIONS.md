@@ -6575,7 +6575,7 @@ and `none` among its token endpoint methods. viz advertised `false`, so every cl
    keeps its own fetch time too) and whether it was a copy past its freshness (`stale`, since
    `fetched < iat` cannot tell a cached copy from a stale one; added after the consent page's second
    design review, R2-1). A client bound in the tenant takes the document's current name and redirect URIs at each approval.
-   The page shows the document's URL under "Published on: <host>", the one verified fact about the
+   The page shows the document's URL under "Described at", the one verified fact about the
    client (the draft §10.6), and says what that is worth: it shows only where the description is
    published, and anyone who can put files on that host could have written it (review A7, and the
    design review of the page, C1); when the redirect URI's host is not the client id's host, the page
@@ -6828,7 +6828,7 @@ page's words are the work of two security reviews and two design reviews of D99 
 2. *A browser gets there by a page, not a redirect.* `/oauth/authorize` has three forms, chosen by `Accept`
    (`authorizeForm` in `control/src/oauth-http.ts`). A request that names `text/html` gets a small HTML page, the
    door: one script that opens `/connect` with the same query, and, for a browser that runs none, what this is, the rule
-   and a link to the text form. Everyone else (a wildcard, `application/json`, no `Accept`) gets plain text, as
+   and a link to the text form, which a browser gets as a page whose lines fit its window. Everyone else (a wildcard, `application/json`, no `Accept`) gets plain text, as
    before: its words are for people and may change, its last line, `request: ` and the handle, is for programs and does not.
    The door checks, fetches and counts nothing: it is the same for every request.
 3. *The facts come from control.* The page asks `/oauth/authorize` with the query it was opened with and the media type
@@ -6843,9 +6843,13 @@ page's words are the work of two security reviews and two design reviews of D99 
    (`OAUTH_SCOPE_INCLUDES`) is listed even when only the wider one was asked for. Their boxes are linked: ticking the wider one ticks it, and
    unticking it unticks the wider one, and a line under the list says which others changed and why. The services let the holder of
    the wider one do both, so an empty box beside it would say what is not so. (Not a box that is ticked and cannot be changed: it
-   takes from the person the choice they came to make, and is drawn too faintly to read.) `dashboards:apply` is not ticked beforehand.
+   takes from the person the choice they came to make, and is drawn too faintly to read.) `dashboards:apply` is not ticked beforehand,
+   stands last, and says that colleagues see each change at once and whether this tenant lets applications do it now (`agentsMayApply`
+   in the answer to the dry run). At a limit of the tenant the page says so before the press, in its own words, and Approve waits:
+   until "Check again" finds room, or the person ticks an earlier connection whose end makes some.
 5. *Declining* opens the link control made (`access_denied`, with the application's state and viz's `iss`), needs no key,
-   and happens only by a press. Closing the page tells nobody anything. This departs from RFC 9700 §4.11.2, by which a server
+   and happens only by a press. For a program on the person's device that is the press on Decline. For a website it is a second one,
+   "Tell <host>": the link opens that site, which somebody who has just said no did not ask for. Closing the page tells nobody anything. This departs from RFC 9700 §4.11.2, by which a server
    signs a person in before it sends their browser to an address of the client's, also with an error. The rule is there
    so that nobody is sent on by a link alone; here a press on a button that names the host does it, and asking for a key of
    somebody who came to say no would be the worse habit.
@@ -6875,11 +6879,11 @@ removed; `connect` is `app/e2e/connect.cjs`, `flow` is `app/e2e/connect-flow.cjs
 | Someone could | What stops it | Tested |
 |---|---|---|
 | show the page in a frame, under buttons of their own | the door and `/connect` both send `frame-ancestors 'none'` and `X-Frame-Options: DENY` | forms, connect, flow |
-| ask for a double click, or for a key to be held, and bring this window up under it | a press counts only if it began 500 ms or more after the button appeared or the window came to the front; a repeated key never counts; nothing has the focus on load, and signing in moves it to the tenant, not to Approve. A press that is not counted says so | model, connect |
+| ask for a double click, or for a key to be held, and bring this window up under it | a press counts only if it began 500 ms or more after the button appeared or the window came to the front; a repeated key never counts; nothing has the focus on load, and signing in moves it to the title, which now names the tenant, not to Approve. The same holds for every control that appears or moves with the sign-in. A press that is not counted says so | model, connect |
 | hide what the page says: a link that opens it further down (`#:~:text=`), a window a few lines high, a fragment added later by the window that opened it | a press counts only once the name and the return address have been on screen; the page's ids are new on every load; the fragment it is opened with is dropped | model, connect |
 | have another site approve (a forged request) | what approves is a header no other site can send: there is no cookie, and control's API answers no other origin | flow |
-| name an application "Claude", or give it a name that speaks for viz | the name is said to be unchecked, stands once, on a line of its own, isolated as text; it is in no title and in no sentence of viz's; control puts a space where a character is that shows as nothing or changes direction (the set mcp uses for what agents read, `contracts/text.ts`), cuts it at 100, and calls one of which nothing shows "unnamed application"; a name in letters that only look like others is not found out. What viz did check, the host that publishes the description, is said with what that is worth | names, forms, connect, flow |
-| prepare a request and have someone else approve it | the rule comes first on the page; the return address says who receives the code, with a mark when it is another site than the publisher's; the tenant is shown before the button works; a grant never exceeds the key, is audited, and can be revoked. This risk stays (below) | connect |
+| name an application "Claude", or give it a name that speaks for viz | the name is said to be what the application calls itself, stands once, on a line of its own, in quotation marks it cannot close, isolated as text, cut at 40 signs until the person asks for the rest; it is in no title and in no sentence of viz's; control puts a space where a character is that shows as nothing or changes direction (the set mcp uses for what agents read, `contracts/text.ts`), cuts it at 100, and calls one of which nothing shows "unnamed application"; a name in letters that only look like others is not found out. What viz did check, the host that publishes the description, is said with what that is worth | names, forms, connect, flow |
+| prepare a request and have someone else approve it | the rule comes first on the page and says who gets access: a program on this device, or whoever runs a named site; the return address is marked when it is another site than the publisher's; the tenant is shown before the button works; a grant never exceeds the key, is audited, and can be revoked. This risk stays (below) | connect |
 | have the answer sent somewhere else | control accepts only a registered address and builds every link; the page opens a link only if it is the address it showed (scheme, host, port, path), and says so when it is not | model, connect |
 | use viz to send people elsewhere (an open redirect) | no OAuth endpoint answers with a redirect; the door's only destination is written into it; a refused address is never offered as a link; telling the application takes a press | forms, connect |
 | read the handle, or the page's address, from a `Referer` or a history | the handle is never in an address: it comes in an answer that is not stored and goes back in a request body, and it is worth nothing without an admin key; both pages send `no-referrer` and are replaced in the tab's history | forms, connect, flow |
@@ -6937,6 +6941,10 @@ a new id each time. Its name would not do instead, since anyone can take it. `GE
   grant when the words change signs everybody in again for something most do not need. A scope for each addition (one for logs, one for traces)
   is right for what a person would want to allow by itself; here it would be three boxes for one thing, and every client that asks for `read` would have
   to learn it. Keeping the text of the words with each grant tells a person but no program what was allowed.
+- *Telling a website that the person declined.* Doing it with the press on Decline is what most servers do, and it opens a site that the person has just refused, with viz's own link.
+  Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
+  own device is told at once: nothing opens that was not running already.
+- *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
 - *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
   other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.
 - *Asking for the key every time*, also in a signed-in tab, would add a paste to every approval and teach people to paste admin keys
