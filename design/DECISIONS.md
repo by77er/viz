@@ -6860,8 +6860,10 @@ point. The ruler applies it to every receiver of a notifier config, control to t
    name or password in the address, at most 2,000 characters. Any port. An address that breaks it is
    refused when it is saved, with the field and what to do.
 2. **Redirects are not followed.** A 3xx is a delivery that failed, and the monitor's history says to
-   save the address the receiver points to. The message may have arrived there all the same, so it is not
-   sent there again until the settings change or its group has something new to say.
+   save the address the receiver points to. The message may have arrived there all the same, so it is sent
+   there again as a repeat would be, after `repeat_interval`: at the default six times a day at most. A
+   message that tells only of ends, which are not repeated, is sent again after 4 h, for the day that an end
+   is kept. It goes at once when the settings change or its group has something new to say.
 3. **An address stored before the rule** does not take the rest of the config with it. One over
    http, with a user name or a password, or too long is still sent to, but nothing in its config can
    be saved until it is replaced, because a config is checked and saved whole. One where nothing can
@@ -6889,21 +6891,25 @@ nothing about the second hop if redirects were followed, and a 302 turns the req
 without its body: the receiver gets nothing and answers 200. Stored addresses are treated by what they do
 today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
 noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
-on. Every destination is a stored row and up to `max_attempts` requests for each notification, and a
-request that never answers holds the notifier for `timeout`, so the three are what a config can cost.
+on. Every destination is a stored row for each group that has something to say, and requests until it is
+accepted; `base_backoff` and `max_backoff` say how close together they are, and a request that never
+answers holds one of five places for `timeout`. So these are what a config can cost.
 
 **Not covered.** A public name can resolve to a private address, today or after it was saved. A Worker
 does not see the address it connects to, so that is left to the platform: `fetch` goes out over the
 public internet, and the ruler keeps the flag `global_fetch_strictly_public`. An address that worked
-only through a redirect stops working with this release, and the history says why.
+only through a redirect stops working with this release, and the history says why. A receiver behind a page
+that redirects for a while hears what it missed only after `repeat_interval`, because nothing in the answer
+tells that page from a receiver that has done its work.
 
 **Alternatives.** (a) Look the name up first (DNS over HTTPS) and refuse private addresses: a request
 more for each delivery, and the answer can change before the connection is made, which a Worker cannot
 pin. (b) A list of allowed receivers: the narrowest rule, and most webhooks are a team's own service.
-(c) Follow redirects and apply the rule to each hop: the body and its signature would go to a host the
-tenant never named, and an address that moved is a setting to correct. (d) Refuse every stored address
+(c) Not to send again what a redirect answered until the settings change (as this entry first had it): one
+such answer ended the repeats for as long as the alert fired. (d) Follow redirects and apply the rule to each hop: the body and its signature would go to a host the
+tenant never named, and an address that moved is a setting to correct. (e) Refuse every stored address
 that breaks the rule from the deploy on: working alert channels would stop without anybody having
-changed anything. (e) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
+changed anything. (f) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
 would be changing what the tenant wrote. For what a read shows: the host alone, as Slack's addresses
 were shown (two on one host look the same, and one sent back can only be matched by its place in the
 list, which is wrong after a deletion); the last characters of the address (a part of the
@@ -6935,11 +6941,13 @@ notifications with the reason.
    answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
    tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
    history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
-   exception: it is not tried again as it is (above, 2).
+   exception: it is tried again no sooner than a repeat (above, 2).
 4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
    said is ended or taken back like something that was heard.
 5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
-   and went while a destination did not answer is not told to it.
+   and went while a destination did not answer is not told to it. When new settings take a destination from
+   a group, the group tells it first what is over. An end that waits and has no group any more is withdrawn
+   when its alert fires again.
 6. **When the settings change, whoever they name now is told what fires,** at once and once. A
    destination is its address: what it has been told moves with it, whatever its receiver is called and
    wherever in the list it stands, and an address that takes another's place has been told nothing. A
@@ -6954,7 +6962,9 @@ delivery, and so tells the receiver when it is back. A person who opens a monito
 nobody was told.
 
 **Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
-an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
+an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds. An
+end that is withdrawn because its alert fires again takes with it the ends of other alerts in the same
+message, when its group has gone with a change of the settings.
 
 **Alternatives.** (a) Alertmanager's own way: try for one `group_interval`, stop at once at a 4xx, and
 decide again at the next flush. A receiver that answers 404 for a minute while it is deployed is then
