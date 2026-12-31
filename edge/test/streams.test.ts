@@ -140,7 +140,8 @@ describe('TenantStreams.register (contracts/ingest.ts)', () => {
 
   it('answers in time whatever the shards do: one that hangs, one that fails, one that is never registered are `pending`; the others are registered', async () => {
     const [hangs, fails, never] = streamShards(map(), 'acme')
-    const s = shards((shard) => (shard === hangs ? later(60_000, true) : shard === fails ? new Error('internal error') : shard !== never))
+    // Three seconds: longer than the call may take, shorter than the test may, so that waiting for it fails an expectation and not the test's own time limit.
+    const s = shards((shard) => (shard === hangs ? later(3_000, true) : shard === fails ? new Error('internal error') : shard !== never))
     const t0 = Date.now()
     expect(await reg(s.env, 'acme', map(), 700)).toEqual({ v: 1, status: 'pending', streams: 9, registered: 6 })
     expect(Date.now() - t0).toBeLessThan(1500)
