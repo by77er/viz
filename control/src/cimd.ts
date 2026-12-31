@@ -361,7 +361,7 @@ export async function verifyDocument(secret: string | null, s: unknown): Promise
     if (d.v !== 1 || typeof d.cid !== 'string' || !isClientIdUrl(d.cid) || typeof d.name !== 'string' || !Number.isSafeInteger(d.iat)) return null
     if (!Number.isSafeInteger(d.fetched) || d.fetched! > d.iat! || typeof d.stale !== 'boolean') return null
     if (!Array.isArray(d.uris) || d.uris.length === 0 || d.uris.length > CLIENT_METADATA.maxRedirectUris || !d.uris.every((u) => typeof u === 'string' && redirectProblem(u) === null)) return null
-    return { v: 1, cid: d.cid, name: d.name, uris: d.uris, iat: d.iat!, fetched: d.fetched!, stale: d.stale }
+    return { v: 1, cid: d.cid, name: displayName(d.name), uris: d.uris, iat: d.iat!, fetched: d.fetched!, stale: d.stale }
   } catch {
     return null
   }

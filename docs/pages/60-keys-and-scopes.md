@@ -28,7 +28,7 @@ Each service checks its own scopes, exactly as written; a key holds any of them.
 
 ## Kinds {#kinds}
 
-A key is made as kind `key` (a person or a program) or `agent`. Changes made with an agent's key are shown as made by an agent, and an agent cannot apply its own proposals unless the tenant's setting `agentsMayApply` is on. Give each agent a key of its own with only the scopes it needs; OAuth grants for MCP clients are agent keys too.
+A key is made as kind `key` (a person or a program) or `agent`. Changes made with an agent's key are shown as made by an agent, and an agent cannot apply proposals, its own or anyone's, unless the tenant's setting `agentsMayApply` is on. Give each agent a key of its own with only the scopes it needs; OAuth grants for MCP clients are agent keys too.
 
 ## Make a key {#create}
 
@@ -39,7 +39,7 @@ curl -sS https://viz.bitcru.sh/api/v1/control/keys \
   -d '{"name": "claude-readonly", "kind": "agent", "scopes": ["read", "dashboards:read", "monitors:read"]}'
 ```
 
-The answer holds the key once. `expiresAt` (RFC 3339, at least 5 minutes away) makes a key that stops working by itself.
+The answer holds the key once. `expiresAt` (RFC 3339, at least 5 minutes away) makes a key that stops working by itself. A name has up to 80 characters of any script; line breaks and characters that are not shown, or that change the direction of the text, are refused (422).
 
 ## Rotate, disable, delete {#lifecycle}
 

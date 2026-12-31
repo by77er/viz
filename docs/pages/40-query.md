@@ -65,7 +65,7 @@ Every answer, errors included, carries headers named `X-Viz-…` that say what t
 | `GET /api/search` | `q` (TraceQL), `limit`, `spss`, `start`, `end` (default the last hour) | Tag-based search (`tags`, `minDuration`, `maxDuration`) |
 | `GET /api/search/tags`, `/api/v2/search/tags` | `scope`, `start`, `end`, `limit` | |
 | `GET /api/search/tag/{tag}/values`, `/api/v2/search/tag/{tag}/values` | Attribute values; v2 with types and `q` | |
-| `GET /api/metrics/query_range`, `/api/metrics/query` | TraceQL metrics: `q`, `start`, `end` or `since`, `step` | Exemplars |
+| `GET /api/metrics/query_range`, `/api/metrics/query` | TraceQL metrics: `q`, `start`, `end` or `since`, `step`. The first answers `samples` for each series, the second one `value` | Exemplars |
 | `GET /api/echo` | Answers `echo`, so a data source's test also checks its key | |
 
 Tempo's answers have no envelope, and its errors are plain text.

@@ -80,6 +80,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.limits.tenantFields,
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
+    'remote_write', // Prometheus's name for it
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata'],
   ])
   const unknown = new Set()
@@ -138,6 +139,17 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
   for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
   // and nothing the gateway does not route
   for (const p of Object.keys(openapi.paths)) assert.ok(f.gateway.routeOf(concrete(p)) !== null, `/openapi.json describes ${p}, which is not routed`)
+})
+
+test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
+  const statuses = Object.fromEntries(f.gateway.ingestPaths.filter((p) => p !== '/api/v1/push').map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
+  const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
+  assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
+  for (const [p, got] of Object.entries(statuses)) {
+    assert.deepEqual(got.filter((s) => s < '300'), [p.startsWith('/v1/') ? '200' : '204'], p)
+    assert.equal(got.includes('429'), f.gateway.signalIngestPaths.includes(p), `${p}: only traces and logs have a rate (contracts/BATCH.md)`)
+    assert.ok(got.includes('503'), p)
+  }
 })
 
 test('the server card and the catalog name the endpoints as they are', () => {

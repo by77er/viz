@@ -90,8 +90,8 @@ describe('soak', () => {
     })
 
     // Registration before writes: each tenant's first request to each slot is refused
-    // `registering` (edge answers 503) until the ledger has logged the registration. The sender
-    // retries the same bytes; the shard and the ledger are evicted between attempts half the time.
+    // `registering`, a 503, until the ledger has logged the registration. The sender retries the
+    // same bytes; the shard and the ledger are evicted between attempts half the time.
     const t0 = Date.now()
     for (const t of sim.tenants) {
       for (let slot = 0; slot < sim.shards.length; slot++) {

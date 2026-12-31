@@ -1,14 +1,18 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
-//   node scripts/mutants.mjs [substring of a mutant name]      (from edge/, in a COPY)
+//   node scripts/mutants.mjs [substring of a mutant name] [-- test/a.test.ts …]   (from edge/, in a COPY)
 //   node scripts/mutants.mjs --check                            only check that every pattern applies
 //
+// Test files after `--`: run only those (a mutant has to fail them).
+//
+// The suite must first pass without a mutant: any failure below counts as a kill, so a copy whose
+// tests cannot start would kill every mutant. When it does not pass, the script exits with 2.
+//
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
-// shared checkout. The script refuses to run inside a git checkout: copy `contracts/`,
-// `shard/` and `edge/` (with links to their node_modules) elsewhere and run it there.
+// shared checkout. The script refuses to run inside a git checkout: copy the repository without
+// `.git` elsewhere, with a link to `edge/node_modules`, and run it there. Of the others, the tests
+// need `contracts/`, `shard/src/` and `ledger/src/`.
 import { execSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -20,24 +24,22 @@ if (!check && existsSync(`${ROOT}.git`)) {
 process.chdir(`${ROOT}edge`)
 
 const ST = 'src/streams.ts'
-// [name, file, from, to, tests]: `tests` limits the run to the files that should notice (default: the whole suite).
-const STREAMS = 'test/streams.test.ts'
 const mutants = [
-  // ── a tenant's streams registered ahead of its senders (D111) ──
-  ['streams (D111): asked for metrics only', ST, 'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]', STREAMS],
-  ["streams (D111): asked for the tenant's first slot only", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = tenantSlots(map, tenant).slice(0, 1)\n  return', STREAMS],
-  ["streams (D111): asked for every slot of the pool, not the tenant's", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = Array.from({ length: map.slots }, (_, i) => i)\n  return', STREAMS],
-  ['streams (D111): a shard that answers "not registered" is taken as done', ST, 'r?.registered === true', "typeof r?.registered === 'boolean'", STREAMS],
-  ['streams (D111): a shard that fails is taken as done', ST, '.catch(() => false), late])', '.catch(() => true), late])', STREAMS],
-  ['streams (D111): asked once, never again', ST, 'if (Date.now() + pause >= deadline) return', 'if (Date.now() + pause >= 0) return', STREAMS],
-  ['streams (D111): a shard that hangs is waited for without end', ST, 'setTimeout(() => r(false), Math.max(0, ms))', 'setTimeout(() => r(false), 2 ** 30)', STREAMS],
-  ['streams (D111): a shard whose stream is registered is asked again', ST, '    waiting = left\n', '    waiting = shards\n', STREAMS],
-  ['streams (D111): a shard there was no time to ask is taken as done', ST, 'if (ms <= 0 || !(await registeredWithin(ask(shard), ms))) left.push(shard)', 'if (ms > 0 && !(await registeredWithin(ask(shard), ms))) left.push(shard)', STREAMS],
-  ['streams (D111): more than six calls at once', ST, 'const IN_FLIGHT = 6\n', 'const IN_FLIGHT = 60\n', STREAMS],
-  ['streams (D111): the caller is not checked', ST, "if (typeof caller !== 'string' || !TENANT_STREAMS_CALLERS.includes(caller)) return", 'if (false) return', STREAMS],
-  ['streams (D111): the tenant id is not checked', ST, "if (typeof tenant !== 'string' || !TENANT_ID.test(tenant)) return", "if (typeof tenant !== 'string') return", STREAMS],
-  ['streams (D111): a map edge would not route with is used', ST, 'pool === null ? defaultMap(env) : mapOf(pool)', 'pool === null ? defaultMap(env) : (pool as PoolMap)', STREAMS],
-  ['streams (D111): no limit on the slots', ST, 'if (tenantSlots(map, tenant).length > TENANT_STREAMS_MAX_SLOTS) return', 'if (false) return', STREAMS],
+  // ── a tenant's streams registered ahead of its senders (D111): -- test/streams.test.ts ──
+  ['streams (D111): asked for metrics only', ST, 'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
+  ["streams (D111): asked for the tenant's first slot only", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = tenantSlots(map, tenant).slice(0, 1)\n  return'],
+  ["streams (D111): asked for every slot of the pool, not the tenant's", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = Array.from({ length: map.slots }, (_, i) => i)\n  return'],
+  ['streams (D111): a shard that answers "not registered" is taken as done', ST, 'r?.registered === true', "typeof r?.registered === 'boolean'"],
+  ['streams (D111): a shard that fails is taken as done', ST, '.catch(() => false), late])', '.catch(() => true), late])'],
+  ['streams (D111): asked once, never again', ST, 'if (Date.now() + pause >= deadline) return', 'if (Date.now() + pause >= 0) return'],
+  ['streams (D111): a shard that hangs is waited for without end', ST, 'setTimeout(() => r(false), Math.max(0, ms))', 'setTimeout(() => r(false), 2 ** 30)'],
+  ['streams (D111): a shard whose stream is registered is asked again', ST, '    waiting = left\n', '    waiting = shards\n'],
+  ['streams (D111): a shard there was no time to ask is taken as done', ST, 'if (ms <= 0 || !(await registeredWithin(ask(shard), ms))) left.push(shard)', 'if (ms > 0 && !(await registeredWithin(ask(shard), ms))) left.push(shard)'],
+  ['streams (D111): more than six calls at once', ST, 'const IN_FLIGHT = 6\n', 'const IN_FLIGHT = 60\n'],
+  ['streams (D111): the caller is not checked', ST, "if (typeof caller !== 'string' || !TENANT_STREAMS_CALLERS.includes(caller)) return", 'if (false) return'],
+  ['streams (D111): the tenant id is not checked', ST, "if (typeof tenant !== 'string' || !TENANT_ID.test(tenant)) return", "if (typeof tenant !== 'string') return"],
+  ['streams (D111): a map edge would not route with is used', ST, 'pool === null ? defaultMap(env) : mapOf(pool)', 'pool === null ? defaultMap(env) : (pool as PoolMap)'],
+  ['streams (D111): no limit on the slots', ST, 'if (tenantSlots(map, tenant).length > TENANT_STREAMS_MAX_SLOTS) return', 'if (false) return'],
   ['tenant taken from a header', 'src/index.ts',
     "const { tenant } = await authenticate(req, env.CONFIG, 'write')\n\n  const contentType",
     "const tenant = req.headers.get('X-Scope-OrgID') ?? (await authenticate(req, env.CONFIG, 'write')).tenant\n\n  const contentType"],
@@ -64,6 +66,11 @@ const mutants = [
   ['secret not checked', 'src/auth.ts', 'if (!record || !match || record.disabled)', 'if (!record || record.disabled)'],
   ['disabled keys accepted', 'src/auth.ts', 'if (!record || !match || record.disabled)', 'if (!record || !match)'],
   ['scope not checked', 'src/auth.ts', 'if (!record.scopes.includes(scope))', 'if (false)'],
+  ['a secret\'s end is ignored', 'src/auth.ts', 'if (record.expiresAt !== undefined && now >= record.expiresAt)', 'if (false)'],
+  ['a secret works at the moment it ends', 'src/auth.ts', 'now >= record.expiresAt', 'now > record.expiresAt'],
+  ['an end that cannot be read counts as none', 'src/auth.ts', '  if (r.expiresAt !== undefined && !Number.isSafeInteger(r.expiresAt)) return null\n', ''],
+  ['a changed key is taken as it was for a minute by the isolate', 'src/auth.ts', 'const HIT_TTL_MS = 20_000', 'const HIT_TTL_MS = 60_000'],
+  ['a changed key is taken as it was for a minute by KV\'s cache', 'src/auth.ts', 'const KV_CACHE_TTL_S = 30', 'const KV_CACHE_TTL_S = 60'],
   ['labels not sorted', 'src/batch.ts', 'if (c < 0) break\n        order[j] = order[j - 1]!\n        j--', 'break'],
   ['empty-valued labels kept', 'src/batch.ts', 'if (valueLen === 0) continue\n      if (nameLen === 0)', 'if (nameLen === 0)'],
   ['series id: missing separator after value', 'src/batch.ts',
@@ -93,7 +100,7 @@ const mutants = [
   ['label set larger than a batch not rejected', 'src/batch.ts', 'if (pad8(16 + bytes) + 8 + 16 > L.maxBatchBytes) return -Reject.SeriesTooLarge', ''],
   ['OTLP point attribute job/instance not renamed', 'src/otlp.ts', "return name === 'job' ? 'exported_job' : name === 'instance' ? 'exported_instance' : name", 'return name'],
   ['too_large from a shard treated as success', 'src/route.ts', "const tooLarge = results.filter((r) => r.status === 'too_large')", 'const tooLarge = [] as typeof results'],
-  ['no re-split after too_large', 'src/route.ts', ';({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, stored))\n', ''],
+  ['no re-split after too_large', 'src/route.ts', ';({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored))\n', ''],
   // review fixes, early refusal, compatibility, names (2026-11-19)
   ['R-4: Remote Write answers 429 for new series over the limit', 'src/index.ts',
     "    return text(400, `${limitMessage(outcome.limited)}; ${outcome.rows} samples written${also}`, written)",
@@ -216,10 +223,10 @@ const mutants = [
   ['atomic (D77): E1 no reserve phase', 'src/route.ts', '  if (batches > 1) {\n    const granted', '  if (batches > 1e9) {\n    const granted'],
   ['atomic (D77): E2 a refusal at reserve still appends', 'src/route.ts', '      return { results: refused as SlotResult[], batches, plan }\n', ''],
   ['atomic (D77): E3 other grants not released', 'src/route.ts', '          await env.SHARD.get(env.SHARD.idFromName(shardName(map, slots[i]!.slot))).release(tenant, r.token)', '          void r.token'],
-  ['atomic (D77): E4 429 after a stored part', 'src/route.ts', "    if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }\n", ''],
+  ['atomic (D77): E4 a refusal after a stored part says that nothing was stored', 'src/route.ts', "    if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }\n", ''],
   ['atomic (D77): E5 grants not passed to the appends', 'src/route.ts', 'if (r?.status === \'ok\') tokens[i] = r.token', 'void r'],
   ['atomic (D77): E6 early refusal outlives the Retry-After', 'src/early.ts', '  if (now < e.until) return', '  if (now < e.until + 60_000) return'],
-  ['atomic (D77): E7 the probe holds room', 'src/route.ts', 'reserveSlot(env, map, tenant, slot, batches, false)', 'reserveSlot(env, map, tenant, slot, batches, true)'],
+  ['atomic (D77): E7 the probe holds room', 'src/route.ts', 'reserveSlot(env, map, tenant, slot, batches, false, share)', 'reserveSlot(env, map, tenant, slot, batches, true, share)'],
   ['atomic (D77): E8 every body of a suspect tenant refused early', 'src/early.ts', '  const e = bodies.get(key)\n  if (!e) return null', "  const e = bodies.get(key) ?? [...bodies.entries()].find(([k]) => k.startsWith(key.slice(0, key.lastIndexOf('\\u0000'))))?.[1] ?? [...bodies.values()][0]\n  if (!e) return null"],
   ['atomic (D77): E9 no refusal before decoding', 'src/early.ts', '  if (key === null) return null\n  const e', '  if (key === null || true) return null\n  const e'],
   ['atomic (D77): E10 the probe ignored: refused bodies always refused until forgotten', 'src/early.ts', '  if (full === 0) return null\n', "  if (full === 0) return { status: 'backpressure', retryAfterMs: 1000 }\n"],  // the review of D77 (design/reviews/d77-ingest-reservations.md, m-4: R1-R9 are its M1-M9), and the fixes' own (F1-F3)
@@ -231,41 +238,66 @@ const mutants = [
   ['review (D77): R6 an accepted body is not forgotten', 'src/early.ts', "} else if (key !== null && outcome.status === 'ok') {\n    forget(key)", '} else if (false) {\n    forget(key)'],
   ['review (D77): R7 every body hashed, no suspect gate', 'src/early.ts', '  if (t === undefined) return null\n  if (t <= Date.now()) {', '  if (false) {'],
   ['review (D77): R8 the probe\'s overload answer ignored', 'src/early.ts', "  if (overload > 0) return { status: 'overloaded'", "  if (false) return { status: 'overloaded'"],
-  ['review (D77): R9 an early refusal\'s Retry-After fixed at 1 s', 'src/early.ts', "if (now < e.until) return { status: 'backpressure', retryAfterMs: e.until - now }", "if (now < e.until) return { status: 'backpressure', retryAfterMs: 1000 }"],
+  ['review (D77): R9 an early refusal\'s Retry-After fixed at 1 s', 'src/early.ts', "if (now < e.until) return { status: 'backpressure', retryAfterMs: e.until - now,", "if (now < e.until) return { status: 'backpressure', retryAfterMs: 1000,"],
   ['review (D77): F1 a slot that stopped early does not release its grant (M-2)', 'src/route.ts', 'if (token !== null && stub !== null && sent < batches.length) {', 'if (false) {'],
   ['review (D77): F2 the refused-body cache not bounded by bytes (m-5)', 'src/early.ts', 'bodyBytes + cost > MAX_BODY_BYTES)', 'false)'],
   ['review (D77): F3 a plan over a sixteenth of the bound is remembered (m-5)', 'src/early.ts', 'if (cost > MAX_BODY_BYTES / 16) return', 'if (false) return'],
+  // the status decides whether the data survives (D116; README "What senders do with each status")
+  ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
+  ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],
+  ['status (D116): an unforeseen error without Retry-After', 'src/index.ts', "'ingest failed; retry the whole request', { 'Retry-After': '1' })", "'ingest failed; retry the whole request', {})"],
+  ['status (D116): an unforeseen error is echoed to the sender', 'src/index.ts', "return render(503, 'ingest failed; retry the whole request'", "return render(503, `ingest failed; retry the whole request (${e})`"],
+  ['status (D116): INGEST_LIMITS that is not JSON answered 500', 'src/limits.ts', "throw new HttpError(503, 'INGEST_LIMITS is not valid JSON'", "throw new HttpError(500, 'INGEST_LIMITS is not valid JSON'"],
+  ['status (D116): an unforeseen error on /v1/metrics answered in plain text, not as a Status', 'src/index.ts', "    return failure(e, fail)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs", "    return failure(e, text)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs"],
 ]
+if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-const only = check ? undefined : process.argv[2]
+// No module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
+const rest = process.argv.slice(2)
+const files = rest.includes('--') ? rest.splice(rest.indexOf('--')).slice(1) : []
+const SUITE = ['npx vitest run --maxWorkers=2 --no-fsModuleCache', ...files].join(' ')
+/** The suite's output if it failed, or null. */
+const failure = () => {
+  try {
+    execSync(SUITE, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
+const only = rest[0]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+const out = failure()
+if (out !== null) {
+  console.error(`the unmutated tests fail (${SUITE}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
-for (const [name, file, from, to, tests = ''] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, file, from, to] of chosen) {
   const original = readFileSync(file, 'utf8')
   if (!original.includes(from)) {
     console.log(`NOT APPLIED  ${name} (pattern not found in ${file})`)
     survived++
     continue
   }
-  if (check) continue
-  writeFileSync(file, original.replace(from, to))
-  let failed = false
-  let detail = ''
-  // A module cache of the run's own, or it could be served the mutant before it (AGENTS.md, "Shared machine").
-  const cache = mkdtempSync(join(tmpdir(), 'viz-edge-mutant-'))
+  writeFileSync(file, original.replace(from, () => to))
+  let out
   try {
-    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${tests}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    failed = true
-    const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
+    out = failure()
   } finally {
     writeFileSync(file, original)
-    rmSync(cache, { recursive: true, force: true })
   }
-  if (!failed) survived++
-  console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
+  const failed = [...(out ?? '').matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1])
+  // A run that died, or whose failed tests only ran out of time, says nothing about the mutant: run it again.
+  const verdict = out === null ? 'SURVIVED ' : failed.length > (out.match(/^TestTimeoutError: /gm) ?? []).length ? 'KILLED   ' : 'NO RESULT'
+  if (verdict !== 'KILLED   ') survived++
+  const detail = failed.slice(0, 3).join(' | ') || (out?.match(/Error: .*/)?.[0] ?? '')
+  console.log(`${verdict} ${name}${detail ? `  ← ${detail}` : ''}`)
 }
-if (check) console.log(survived === 0 ? `all ${mutants.length} patterns apply` : `${survived} pattern(s) do not apply`)
-else console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived or not applied`)
+console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived or not applied`)
 process.exit(survived === 0 ? 0 : 1)
