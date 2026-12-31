@@ -1,8 +1,11 @@
 /* eslint-disable */
 // Shared by the end-to-end suites: servers, design tokens, small helpers.
 // Ports default to 8820 (app) and 8821 (mock); set VIZ_E2E_APP_PORT / VIZ_E2E_MOCK_PORT when
-// those are taken. Uses the globally pre-installed Playwright.
-const { chromium } = require('playwright')
+// those are taken. Playwright is not a dependency of the app: it is the machine's global one, or the
+// pinned one of deploy/ci/browsers, on NODE_PATH. VIZ_E2E_BROWSER=firefox|webkit runs a functional
+// suite in another engine, VIZ_E2E_NOW at another time (clock.cjs).
+const clock = require('./clock.cjs') // first: everything below it runs at the suites' time
+const playwright = require('playwright')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -48,15 +51,85 @@ function allowedColours(theme) {
   return [...set]
 }
 
+const ENGINE = process.env.VIZ_E2E_BROWSER || 'chromium'
+if (!['chromium', 'firefox', 'webkit'].includes(ENGINE)) throw new Error(`VIZ_E2E_BROWSER is "${ENGINE}": chromium, firefox or webkit`)
+
+// What a failing run saw. With VIZ_E2E_OUT=<dir> (CI sets it), an image of every open page is written there at each failed check, and
+// of the pages still open when the browser closes (a wait that ran out leaves the page it waited on). Unset, nothing is kept.
+const OUT = process.env.VIZ_E2E_OUT ? path.resolve(process.env.VIZ_E2E_OUT) : null
+const pagesOpen = new Set()
+let taking = []
+let images = 0
+function shoot(what) {
+  if (!OUT) return
+  fs.mkdirSync(OUT, { recursive: true })
+  for (const page of pagesOpen) {
+    if (images >= 60) return // enough to see what went wrong
+    const name = `${path.basename(process.argv[1], '.cjs')}-${String(++images).padStart(2, '0')}-${what.replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 70)}.png`
+    taking.push(page.screenshot({ path: path.join(OUT, name), timeout: 5000 }).catch(() => {}))
+  }
+}
+/** The browser, at the suites' time, its open pages known, and none closed before its images are written. */
+function watched(browser) {
+  clock.inPages(browser)
+  const written = async () => { const t = taking; taking = []; await Promise.all(t) }
+  const before = (object, method, first) => { const real = object[method].bind(object); object[method] = async (...a) => { await first(); return real(...a) } }
+  const open = browser.newContext.bind(browser)
+  browser.newContext = async (options) => {
+    const context = await open(options)
+    context.on('page', (page) => { pagesOpen.add(page); page.on('close', () => pagesOpen.delete(page)); before(page, 'close', written) })
+    before(context, 'close', written)
+    return context
+  }
+  before(browser, 'close', () => { shoot('open when the browser closed'); return written() })
+  return browser
+}
+
+/** The functional suites' browser. */
+async function launch(options) {
+  // Firefox has no permission a test could grant for reading the clipboard (readsClipboard): a preference of its own tests lets every page.
+  const firefoxUserPrefs = { 'dom.events.testing.asyncClipboard': true }
+  const browser = watched(await playwright[ENGINE].launch(ENGINE === 'firefox' ? { ...options, firefoxUserPrefs } : options))
+  if (ENGINE === 'firefox') {
+    // Firefox has no mobile emulation: a phone there is a narrow window with a touch screen.
+    const open = browser.newContext.bind(browser)
+    browser.newContext = ({ isMobile, ...rest } = {}) => open(rest)
+  }
+  return browser
+}
+/** Lets the pages of `origin` read the clipboard, so that a suite sees what a Copy button put there. WebKit grants reading alone. */
+async function readsClipboard(context, origin) {
+  if (ENGINE !== 'firefox') await context.grantPermissions(ENGINE === 'webkit' ? ['clipboard-read'] : ['clipboard-read', 'clipboard-write'], { origin })
+}
+/** The browser of what is only taken in Chromium: images, and the measurements (they use its DevTools protocol). */
+const chromium = { launch: async (options) => clock.inPages(await playwright.chromium.launch(options)) }
+
+/** Checks, printed as they are made. `skip` is for one that this engine or machine cannot make: it is printed too, never counted as passed. */
 function makeChecker() {
   const results = []
   let failed = 0
+  let skipped = 0
   function check(name, ok, detail = '') {
     results.push({ name, ok: !!ok, detail })
-    if (!ok) failed++
+    if (!ok) {
+      failed++
+      shoot(name)
+    }
     console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`)
   }
-  return { check, results, failed: () => failed }
+  function skip(name, why) {
+    skipped++
+    console.log(`SKIP  ${name}  — ${why}`)
+  }
+  /**
+   * How soon something came: true of the machine the budgets are for, so it is judged there and only printed where VIZ_E2E_TIMES=0
+   * (a CI runner). That something did not come too early is a `check`: no machine, however slow, makes a timer fire early.
+   */
+  function timed(name, ok, detail = '') {
+    if (process.env.VIZ_E2E_TIMES === '0') skip(name, `a speed, not judged on this machine (VIZ_E2E_TIMES=0): ${detail}`)
+    else check(name, ok, detail)
+  }
+  return { check, skip, timed, results, failed: () => failed, skipped: () => skipped }
 }
 
 /** The status of a GET, 0 when nothing answers; never waits more than 3 s (a port held by something that does not answer counts as taken). */
@@ -101,6 +174,16 @@ async function startServers(root = ROOT) {
 }
 
 /**
+ * Calls `fn` with every uncaught error of a page. WebKit counts as one a request that a navigation or a closing page cut off,
+ * whatever the page does about it, and words it as a cross-origin refusal; to these suites' own servers nothing is cross-origin,
+ * so there it is left out.
+ */
+const onPageError = (page, fn) => page.on('pageerror', (e) => {
+  if (ENGINE === 'webkit' && /^(https?:\/)?\/127\.0\.0\.1:\d+\/\S* due to access control checks\.$/.test(e.message)) return
+  fn(e)
+})
+
+/**
  * Artificial latency of the mock's query endpoints, in ms (0 = off). Like the real API, the
  * mock answers 503 `timeout` at 30 s; `stall` makes the delay a stalled connection instead,
  * to which no API time limit applies (the app's own 60 s stop is then what ends the wait).
@@ -136,8 +219,13 @@ async function realUp(base = REAL) {
   }
 }
 
+/** The suites against the local stack run at the machine's time: workerd's clock cannot be moved, and theirs would then not be its. */
+function machineClockOnly() {
+  if (clock.offset) throw new Error('the local stack keeps the machine\'s clock: run this suite without VIZ_E2E_NOW')
+}
 /** Make sure the real stack is up and seeded; returns a function that stops it if this call started it. */
 async function ensureRealStack() {
+  machineClockOnly()
   if ((await realUp()) && fs.existsSync(REAL_KEYS)) return () => {}
   const { spawnSync } = require('node:child_process')
   const run = (...args) => {
@@ -194,13 +282,29 @@ async function contextWithKey(browser, key, options = {}) {
   return ctx
 }
 
+/** The centre of a control once it has stood still for 200 ms: a person aims at it where it stays, not where it first appears. */
+const atRest = (page, selector) => page.evaluate(async (s) => {
+  const place = () => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }
+  let at = place(), since = performance.now()
+  for (const end = since + 3000; performance.now() < end && performance.now() - since < 200;) {
+    await new Promise((r) => requestAnimationFrame(r))
+    const now = place()
+    if (now.x !== at.x || now.y !== at.y) { at = now; since = performance.now() }
+  }
+  return at
+}, selector)
+
 /**
  * What a finger can reach, for every control in the viewport: found by asking the page which
  * element is at each point (as design-system/tools/shots.mjs measures it), so an area clipped
  * by a scrolling strip or covered by a neighbour is measured as it behaves. Returns the
  * controls under 44 px, those covered at their centre, and whether the pointer is coarse.
+ *
+ * `least`: 44 px less one step of the walk below, which is all it can tell apart. Firefox snaps the far edge of a small
+ * button's area (a pseudo-element centred by a transform) to a whole pixel, so an area that lies between two pixels takes
+ * taps over 43.5 to 44 px of it (measured with a search to a thousandth, at 24 offsets): half a pixel more is let pass there.
  */
-const hitAreas = (page) => page.evaluate(() => {
+const hitAreas = (page) => page.evaluate((least) => {
   const sel = 'a[href], button, input, select, textarea, summary, [role^="menuitem"], label.vz-check, [tabindex="0"]'
   const owner = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.closest(sel) }
   const name = (el) => (el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent || el.value || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 32)
@@ -225,11 +329,12 @@ const hitAreas = (page) => page.evaluate(() => {
     while (left > cx - 60 && owner(left - q, cy) === el) left -= q
     while (right < cx + 60 && owner(right + q, cy) === el) right += q
     out.count++
-    const w = right - left + q, h = bottom - top + q
-    if (h < 44 || w < 44) out.small.push(`${name(el)} ${w.toFixed(0)}x${h.toFixed(0)}`)
+    const w = right - left + q, h = bottom - top + q // true to one step of `q`: a control between two pixels measures a step less
+    const px = (v) => v.toFixed(v < least && v >= 43.5 ? 2 : 0) // never "44" of a side that is refused
+    if (h < least || w < least) out.small.push(`${name(el)} ${px(w)}x${px(h)}`)
   }
   return out
-})
+}, ENGINE === 'firefox' ? 43.25 : 43.75)
 
 /**
  * Makes the pointer coarse in Blink itself, with no touch emulation: the only way to read a
@@ -243,14 +348,22 @@ const COARSE_IN_BLINK = '--blink-settings=primaryPointerType=2,availablePointerT
 /**
  * Where a reload lands (design review B3). For each case [name, address, anchor selector, wait]:
  * a page of its own is loaded, scrolled until the anchor is 120 px under the top of the window,
- * reloaded, and read 1.5 s after it has drawn again. Returns, per case, the scroll position
+ * reloaded, and read 1.5 s after it has drawn again. After the reload the mock answers `late` ms
+ * later, so the page is first drawn as it waits: what the answers move is then always seen, not
+ * only on a machine slow enough to draw before them. Returns, per case, the scroll position
  * before and after, how far the anchor is from where it was, every layout-shift entry of the
  * reload summed, and whether the pointer was coarse before and after. No input is given.
  */
-async function reloadLandings(ctx, cases) {
-  await ctx.addInitScript(() => { window.__shift = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__shift += e.value }).observe({ type: 'layout-shift', buffered: true }) } catch {} })
+async function reloadLandings(ctx, cases, { late = 400 } = {}) {
+  await ctx.addInitScript(() => {
+    window.__shift = 0
+    window.__shifted = [] // when, how much, and what moved from where to where: for the message of a check that fails
+    const what = (n) => { const e = n?.nodeType === 1 ? n : n?.parentElement; return e ? `${e.tagName.toLowerCase()}${e.className?.split ? '.' + e.className.split(' ').slice(0, 2).join('.') : ''}${e.closest('[data-panel]') ? ` in ${e.closest('[data-panel]').dataset.panel}` : ''}` : 'gone' }
+    const box = (r) => `${Math.round(r.y)}+${Math.round(r.height)}`
+    try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { window.__shift += e.value; if (e.value >= 0.001) window.__shifted.push(`${e.value.toFixed(3)} at ${Math.round(e.startTime)} ms: ${e.sources.map((s) => `${what(s.node)} ${box(s.previousRect)} to ${box(s.currentRect)}`).join(', ')}`) } }).observe({ type: 'layout-shift', buffered: true }) } catch {}
+  })
   // An anchor is a selector, or [selector, n] for the n-th match (from the end when negative).
-  const read = (page, sel) => page.evaluate((sel) => { const el = Array.isArray(sel) ? [...document.querySelectorAll(sel[0])].at(sel[1]) : document.querySelector(sel); return { y: Math.round(scrollY), top: el ? Math.round(el.getBoundingClientRect().top * 10) / 10 : null, shift: window.__shift, coarse: matchMedia('(pointer: coarse)').matches, height: document.documentElement.scrollHeight } }, sel)
+  const read = (page, sel) => page.evaluate((sel) => { const el = Array.isArray(sel) ? [...document.querySelectorAll(sel[0])].at(sel[1]) : document.querySelector(sel); return { y: Math.round(scrollY), top: el ? Math.round(el.getBoundingClientRect().top * 10) / 10 : null, shift: window.__shift, shifted: window.__shifted, coarse: matchMedia('(pointer: coarse)').matches, height: document.documentElement.scrollHeight } }, sel)
   const rows = []
   for (const [name, address, anchor, wait] of cases) {
     const page = await ctx.newPage()
@@ -262,12 +375,14 @@ async function reloadLandings(ctx, cases) {
       await page.evaluate((sel) => { const el = Array.isArray(sel) ? [...document.querySelectorAll(sel[0])].at(sel[1]) : document.querySelector(sel); scrollTo(0, Math.round(el.getBoundingClientRect().top + scrollY - 120)) }, anchor)
       await page.waitForTimeout(400)
       const before = await read(page, anchor)
+      await setMockDelay(late)
       await page.reload()
       await wait(page)
       await page.waitForTimeout(1500)
       const after = await read(page, anchor)
-      rows.push({ name, y0: before.y, y: after.y, moved: after.top === null || before.top === null ? null : Math.round((after.top - before.top) * 10) / 10, shift: Math.round(after.shift * 10000) / 10000, coarse: before.coarse && after.coarse, fine: !before.coarse && !after.coarse })
+      rows.push({ name, y0: before.y, y: after.y, moved: after.top === null || before.top === null ? null : Math.round((after.top - before.top) * 10) / 10, shift: Math.round(after.shift * 10000) / 10000, ...(after.shifted.length ? { shifted: after.shifted } : {}), coarse: before.coarse && after.coarse, fine: !before.coarse && !after.coarse })
     } finally {
+      await setMockDelay(0)
       await page.close()
     }
   }
@@ -289,7 +404,7 @@ async function axe(page, label, check) {
 }
 
 module.exports = {
-  chromium, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
+  launch, readsClipboard, ENGINE, chromium, clock, dated: clock.dated, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
   makeChecker, startServers, setMockDelay, setMockFailure, overflow, axe, ping, waitFor,
-  REAL, realUp, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings,
+  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, atRest, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
 }

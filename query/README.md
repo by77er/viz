@@ -877,7 +877,7 @@ Nothing ran on Cloudflare.
 | `GET /api/search` | `q` (TraceQL; default `{ }`), `limit` (20), `spss` (3), `start`/`end` (seconds; default the last hour) | `tags`, `minDuration`, `maxDuration` (tag-based search) |
 | `GET /api/search/tags`, `/api/v2/search/tags` | `scope` (`resource`, `span`, `intrinsic`, `event`, `link`, `instrumentation`), `start`/`end`, `limit` per scope | `maxStaleValues` (ignored), `q` on v2 tags (ignored) |
 | `GET /api/search/tag/<tag>/values`, `/api/v2/search/tag/<tag>/values` | v1: string values of a span or resource attribute; v2: TraceQL identifiers (`.k`, `span.k`, `resource.k`, `event.k`, `link.k`, `instrumentation.k`, `name`, `status`, `kind`, `statusMessage`) with types, and `q` (a filter that does not parse filters nothing, as Tempo documents) | other intrinsics as tags (400), `maxStaleValues` (ignored) |
-| `GET /api/metrics/query_range`, `/api/metrics/query` | `q`, `start`/`end` (seconds, nanoseconds of 13 or more digits, or RFC 3339) or `since` (default 1 h), `step` (Go or Prometheus durations; default the range over 250 points), aligned as Tempo's frontend aligns it | `exemplars` (ignored; none are returned) |
+| `GET /api/metrics/query_range`, `/api/metrics/query` | `q`, `start`/`end` (seconds, nanoseconds of 13 or more digits, or RFC 3339) or `since` (default 1 h), `step` (Go or Prometheus durations; default the range over 250 points), aligned as Tempo's frontend aligns it; `query_range` answers `samples`, `query` one `value` a series (since 2026-12-24; before, `samples` too, which a Tempo client reads as 0) | `exemplars` (ignored; none are returned) |
 | `GET /api/echo` | `echo` (`text/plain`), as Tempo documents it; behind the key like every path, so a data source's test also checks its key (since 2026-11-19, review m-4) | |
 | `GET|POST /loki/api/v1/query_range` | `query`, `start`/`end`/`since` (an integer of ten or fewer digits is seconds, a longer one nanoseconds, a float seconds, or RFC 3339; default the last hour), `step` (default as above), `limit` (100, at most 100,000), `direction` | `interval` |
 | `GET|POST /loki/api/v1/query` | `query` (metric queries; a log query is 400 as in Loki), `time` (default now), `limit`, `direction` | |
@@ -1501,8 +1501,8 @@ answered 200, and an unusable value answered 503.
   the ones that decompose).
 - **Label-matcher access policies, OAuth and OIDC** (design §9): keys with the `read`
   scope see their whole tenant.
-- **Revocation.** A deleted or disabled key keeps working for up to 60 s (edge's key
-  cache), a changed limits record for 30 s, a changed pool map for 30 s.
+- **Revocation.** A deleted or disabled key keeps working for up to 50 s after KV has the change (edge's key
+  cache and KV's own), a changed limits record for 30 s, a changed pool map for 30 s.
 - **A real time limit on the engine.** The engine has no clock; the deadline is checked
   between phases and a timer races the I/O. A query inside the engine runs to its end,
   bounded by the sample, step-point and scan limits.
@@ -2404,9 +2404,9 @@ measured on Cloudflare (spikes S1, S2, S4; DO call 10 to 70 ms; a round of up to
 |---|---|---:|
 | ledger, 2 `plan` calls and 580 files | 2 x 10..70 + 580 x 0.025..0.04 | 35 to 163 |
 | tail, 1 call deep | 10..70 | 10 to 70 |
-| leaves: one DO call, then their 776 reader calls at once | 10..70 + **1 to 25 rounds** x 55..203 (1 if each call has its own six connections, 776 / 32 if calls to one object share them: not measured) | 65 to 5,145 |
+| leaves: one DO call, then their 776 reader calls at once | 10..70 + **25 rounds** x 55..203 (776 calls / 32 objects: calls to one object share its six connections, `spikes/s34-object-calls/`) | 1,385 to 5,145 |
 | CPU on the critical path | 2 x (slowest leaf's own engine 2,061 + readers: longest call 240 .. all 10,105 ms over 32 objects = 316 + merge 37) | 4,676 to 4,828 |
-| **total, warm objects** | | **about 4.8 to 10.2 s** |
+| **total, warm objects** | | **about 6.1 to 10.2 s** |
 
 With the median leaf instead of the slowest (1,050 ms own) and this machine's load taken
 out (the same run's 1-hour query was 2.4 times its quiet-machine engine time), the CPU part
@@ -2419,8 +2419,8 @@ capped at `maxLeaves` = **32 leaves of about 1.58 M samples**, so about **70 MiB
 It fits the limits (scan bound 50.4 M of `maxQueryScanSamples` 100 M; 4,060 files of
 `maxQueryFiles` 20,000; 181 MiB of `maxQueryFetchBytes` 512 MiB). **But with ten-minute
 flush files it is not fast:** every leaf reads every file, so 32 x 677 file groups = about
-21,700 reader calls and 130,000 file reads; at 1 to 677 rounds of 55 to 203 ms that is
-0.1 to 137 s of I/O, and the readers decode every file's `series_id` column 32 times
+21,700 reader calls and 130,000 file reads; at 677 rounds of 55 to 203 ms that is
+37 to 137 s of I/O, and the readers decode every file's `series_id` column 32 times
 (about 32 x 7 x 11 s / 5 of local reader time spread over 32 objects: 15 s each, 31 s at
 twice local). Over the 30 s time limit. Compacted day files (16 MB, a handful per day)
 cut the groups to about 10 per leaf; row-group reads by key range ("Needed changes", 2)
@@ -2814,9 +2814,10 @@ New with split execution, each with its alternative:
 
 - **Split execution reads every file once per part.** With whole-file reads of
   ten-minute flush files, `L` parts mean `L` reads of each file (Cache API hits after the
-  first) and `L` decodes of its `series_id` column; whether calls to one leaf object
-  share its six connections (which would serialise reader calls per object) was not
-  measured. See "Measurements" and "Needed changes", 2.
+  first) and `L` decodes of its `series_id` column. Reader calls to one leaf object share its
+  six connections (measured on Cloudflare, `spikes/s34-object-calls/`), so they go one after
+  another: 16 calls of six small reads each took 2.1 s where one takes 0.15 s. See "Measurements"
+  and "Needed changes", 2.
 - **Leaves share an engine instance per isolate** (`leafEngine`, separate from the
   coordinator's): a split leaf's gathering session lives in it, so it is never reset
   while a session is open, and a trap in one call (it drops the instance) fails every

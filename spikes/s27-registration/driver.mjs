@@ -16,6 +16,8 @@
 //   node driver.mjs check --file STATE/writers-….jsonl    every stored request of that file is answered by a query, once
 //   node driver.mjs streams --label L          what the shards and the ledger know of these tenants' streams
 //   node driver.mjs spread --tenant T --slots 8 --spread 2    a pool of the tenant's own, through the control API
+//   node driver.mjs open --label L --n 20      wakes n shards that no tenant has: what a new shard costs without
+//        any registration (`usage.mjs --labels L`)
 //   node driver.mjs ids                        STATE/ids.json for spikes/s10-signals-trial/analytics.mjs
 //
 // Keys: STATE/probe.key and STATE/tenants.json (each tenant's admin and senders' key), mode 0600, never
@@ -346,6 +348,12 @@ async function spread(tenant, slots, n) {
   if (res.status === 200) remember(tenant, { map: body.value })
 }
 
+async function open(label, n) {
+  const shards = Array.from({ length: n }, (_, i) => `tenant/reg-${label}-00/${i}`)
+  const { status, body } = await probe({ op: 'describe', tenant: `reg-${label}-00`, shards })
+  console.log(status, `${Object.values(body).filter((d) => d === null).length} of ${n} shards woken, none with a stream`)
+}
+
 async function ids() {
   const namespaces = Object.fromEntries((await cfm.listDurableObjectNamespaces()).filter((n) => n.script?.startsWith(`viz-${STAGE}-`)).map((n) => [n.id, `${n.script}:${n.class}`]))
   const scripts = (await cfm.listScripts()).map((s) => s.id).filter((s) => s.startsWith(`viz-${STAGE}-`))
@@ -366,5 +374,6 @@ else if (what === 'read-writers') console.log(JSON.stringify(readWriters(opt('fi
 else if (what === 'check') await check(opt('file'))
 else if (what === 'streams') await streams(opt('label'))
 else if (what === 'spread') await spread(opt('tenant'), Number(opt('slots')), Number(opt('spread')))
+else if (what === 'open') await open(opt('label'), Number(opt('n', '20')))
 else if (what === 'ids') await ids()
 else throw new Error('see the header of this file')

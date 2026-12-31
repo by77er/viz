@@ -63,7 +63,10 @@ export interface ShardConfig {
    * shard is under write pressure (spec/README.md F5). Younger recorded payloads still count.
    */
   reclaimMinAgeMs: number
-  /** Remember fingerprints this long, independent of discard, for client retries. */
+  /**
+   * Remember fingerprints at least this long, independent of discard, for client retries. They are
+   * forgotten a fifteenth of this at a time (`FORGET_GROUPS`), so up to that much later.
+   */
   fingerprintTtlMs: number
   /** A seal notification that could not be sent is tried again after this long. */
   notifyRetryMs: number
@@ -127,7 +130,13 @@ export interface ShardConfig {
   registerBackoffMaxMs: number
   /** One registration call waits at most this long for the ledger (whose start alone may hold it 2 s). */
   registerTimeoutMs: number
-  /** Registration calls in flight at once, per shard, over all tenants (review m-5: a shard has six outbound connections). */
+  /** The first call for a stream waits at most this long: nothing is known of its ledger yet, and other new streams may wait for the slot. */
+  registerFirstTimeoutMs: number
+  /**
+   * Registration calls in flight at once, per shard, over all tenants. A call to another object takes none of
+   * a shard's six outbound connections (measured, spikes/s34-object-calls/), so a queue send or a KV write
+   * never waits for one: this bounds what a shard with thousands of new streams starts at the same moment.
+   */
   maxRegistrations: number
   /** A stream that has waited this long for its registration to be logged is reported (error log, `stats`; review m-1). */
   registerAlertMs: number
@@ -141,7 +150,7 @@ export interface ShardConfig {
    * The burst of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's level,
    * in time, drains one second per second, and a batch is refused while the level is at or above
    * this (in bytes, `bytesPerSecond` x this, the allowance). The level is rebuilt from the batch
-   * rows, which the alarm keeps `fingerprintTtlMs` (15 minutes) after their payload is given up.
+   * rows, which the alarm keeps for at least `fingerprintTtlMs` (15 minutes) after they came.
    */
   rateWindowMs: number
 }
@@ -172,7 +181,8 @@ export const DEFAULT_CONFIG: ShardConfig = {
   registerBackoffMs: 250,
   registerBackoffMaxMs: 30_000,
   registerTimeoutMs: 5_000,
-  maxRegistrations: 4,
+  registerFirstTimeoutMs: 2_000,
+  maxRegistrations: 64,
   registerAlertMs: 60_000,
   reservationTtlMs: 5_000,
   rateWindowMs: 10_000,
@@ -219,6 +229,7 @@ const CONFIG_RULES: { [K in keyof ShardConfig]: 'positive' | 'nonNegative' | 're
   registerBackoffMs: 'nonNegative',
   registerBackoffMaxMs: 'nonNegative',
   registerTimeoutMs: 'positive',
+  registerFirstTimeoutMs: 'positive',
   maxRegistrations: 'positive',
   registerAlertMs: 'nonNegative',
   reservationTtlMs: 'nonNegative',
@@ -239,6 +250,12 @@ export function configFault(key: string, value: unknown): string | null {
 export function pairFault(cfg: ShardConfig): string | null {
   return cfg.reservationTtlMs < cfg.rateWindowMs ? null : `reservationTtlMs (${cfg.reservationTtlMs}) must be less than rateWindowMs (${cfg.rateWindowMs})`
 }
+
+/**
+ * The rows kept to recognise a retry are forgotten in this many groups per `fingerprintTtlMs`: a
+ * minute's worth at a time, 15 to 16 minutes after they came, with one alarm a minute.
+ */
+const FORGET_GROUPS = 15
 
 /** A `bytesPerSecond` the shard enforces (D85): a positive safe integer. */
 const validRate = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1
@@ -485,8 +502,9 @@ export type AppendResult =
    * may run maps it (shard/README.md, "Rollout").
    * `rate` (added 2026-12-05, D85): the tenant is over the ingest byte rate the request named
    * (`bytesPerSecond`); `retryAfterMs` is when enough of the window's bytes have aged out. The
-   * tenant over a limit, like `tenant`: edge answers it 429. A caller before D85 never sends
-   * `bytesPerSecond`, so never receives it (and would treat it as `tenant`).
+   * only refusal edge answers 429: the tenant has used up a limit of its own (D116; the others are
+   * 503). A caller before D85 never sends `bytesPerSecond`, so never receives it (and would treat it
+   * as `tenant`).
    */
   | { status: 'backpressure'; scope: BackpressureScope; retryAfterMs: number }
   | { status: 'stale_epoch'; epoch: number }
@@ -678,6 +696,8 @@ interface Registration {
   /** When this instance began waiting for it (the alert's clock: an eviction restarts it). */
   since: number
   attempts: number
+  /** When its ledger was first asked; before that it waited for a slot. */
+  asked: number | null
   /** The next call is not made before this (`askAgain`). While a call is in flight: when the alarm tries again if that call is lost with the instance. */
   at: number
   /** The first of the errors in a row up to now; null after an answer. */
@@ -687,11 +707,20 @@ interface Registration {
   reported: boolean
 }
 
-/** `p`, or a rejection after `ms`; the timer never outlives the call. */
+/** In whose turn a registration call gets a slot (`acquire`): the ledger has answered before, has not been asked yet, or failed the last time. */
+const ANSWERED = 0
+const NEW = 1
+const FAILING = 2
+type Turn = typeof ANSWERED | typeof NEW | typeof FAILING
+
+/** No answer in time, as opposed to one that says no. */
+class Silence extends Error {}
+
+/** `p`, or a rejection (`Silence`) after `ms`; the timer never outlives the call. */
 async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms} ms`)), ms) })])
+    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Silence(`${what} did not answer within ${ms} ms`)), ms) })])
   } finally {
     clearTimeout(timer)
   }
@@ -765,9 +794,10 @@ export class Shard extends DurableObject<ShardEnv> {
   private clock: () => number = () => Date.now()
   /** Registrations not yet answered as logged, by tenant (a schedule, rebuilt in `load`). */
   private regs = new Map<string, Registration>()
-  /** Registration calls in flight, and calls waiting for one of the `maxRegistrations` slots. */
-  private regSlots = 0
-  private regWaiters: (() => void)[] = []
+  /** Registration calls in flight, and how many of them are to ledgers that failed the last time (`acquire`). */
+  private regSlots = { all: 0, failing: 0 }
+  /** Calls waiting for one of the `maxRegistrations` slots, by `Turn`. */
+  private regWaiters: [(() => void)[], (() => void)[], (() => void)[]] = [[], [], []]
 
   constructor(ctx: DurableObjectState, env: ShardEnv) {
     super(ctx, env ?? {})
@@ -935,7 +965,8 @@ export class Shard extends DurableObject<ShardEnv> {
     const now = Date.now()
     const r = this.regs.get(tenant)
     const usually = usual - Math.max(0, now - (r?.since ?? now))
-    const asked = r && r.inFlight === null ? r.at - now : 0
+    // Two readings of a clock that may have stepped back in between: never longer than the longest pause.
+    const asked = r && r.inFlight === null ? Math.min(r.at - now, this.cfg.registerBackoffMaxMs) : 0
     return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(ms, usually, asked) + Math.floor(Math.random() * ms) }
   }
 
@@ -1901,7 +1932,7 @@ export class Shard extends DurableObject<ShardEnv> {
   // ───────────────────────────── registration (D61) ─────────────────────────────
 
   private newRegistration(incarnation: number, now: number): Registration {
-    return { incarnation, since: now, attempts: 0, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
+    return { incarnation, since: now, attempts: 0, asked: null, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
   }
 
   /** The registration schedule of this stream's incarnation. */
@@ -1947,23 +1978,27 @@ export class Shard extends DurableObject<ShardEnv> {
     await this.armBy(r.at).catch(() => undefined)
     let logged = false
     let failed = false
-    await this.acquire()
+    const turn: Turn = r.failingSince !== null ? FAILING : r.attempts > 0 ? ANSWERED : NEW
+    await this.acquire(turn)
     try {
+      r.asked ??= Date.now()
+      const patience = r.attempts === 0 ? Math.min(this.cfg.registerFirstTimeoutMs, this.cfg.registerTimeoutMs) : this.cfg.registerTimeoutMs
       r.attempts++
       this.counters.registerCalls++
       const ledger = ns.get(ns.idFromName(tenant))
       try {
-        const answer = await within(ledger.registerStream({ shard: name, incarnation: r.incarnation }), this.cfg.registerTimeoutMs, `the ledger of ${tenant}`)
+        const answer = await within(ledger.registerStream({ shard: name, incarnation: r.incarnation }), patience, `the ledger of ${tenant}`)
         // A ledger of a release before D61 sends no `logged`: not logged (contracts/ledger.ts).
         logged = answer.logged === true
         r.lastError = logged ? null : 'registered, not yet logged'
       } catch (e) {
         failed = true
         r.lastError = (e instanceof Error ? e.message : String(e)).slice(0, 300)
-        await this.lowerThanLedger(tenant, r, ledger)
+        // Only a ledger that said no may have a higher incarnation; one that said nothing is not asked a second thing.
+        if (!(e instanceof Silence)) await this.lowerThanLedger(tenant, r, ledger)
       }
     } finally {
-      this.releaseRegSlot()
+      this.releaseRegSlot(turn)
     }
     if (logged) this.confirm(tenant, r.incarnation)
     else this.askAgain(tenant, r, failed)
@@ -1993,14 +2028,14 @@ export class Shard extends DurableObject<ShardEnv> {
 
   /**
    * When to ask this registration's ledger again. "Not logged yet" is no failure: a quarter of the time it
-   * has taken so far, so the shard learns of it at most that much late and a ledger that cannot log for
-   * long is asked less and less. After errors, as long as they have gone on, which doubles the wait. Both
+   * has taken so far (the wait for the first slot not counted), so the shard learns of it at most that much
+   * late and a ledger that cannot log for long is asked less and less. After errors, as long as they have gone on, which doubles the wait. Both
    * go by the time and not by the number of calls, since control and readers ask too (`ensureStream`).
    */
   private askAgain(tenant: string, r: Registration, failed: boolean): void {
     const now = Date.now()
     r.failingSince = failed ? (r.failingSince ?? now) : null
-    const wait = r.failingSince === null ? (now - r.since) / 4 : now - r.failingSince
+    const wait = r.failingSince === null ? (now - (r.asked ?? r.since)) / 4 : now - r.failingSince
     r.at = now + Math.min(this.cfg.registerBackoffMaxMs, Math.max(this.cfg.registerBackoffMs, Math.round(wait)))
     if (!r.reported && now - r.since >= this.cfg.registerAlertMs && this.regs.get(tenant) === r) {
       r.reported = true
@@ -2040,19 +2075,37 @@ export class Shard extends DurableObject<ShardEnv> {
     this.regs.set(tenant, this.newRegistration(fresh, Date.now()))
   }
 
-  /** A slot among `maxRegistrations` registration calls in flight (review m-5). */
-  private acquire(): Promise<void> {
-    if (this.regSlots < Math.max(1, this.cfg.maxRegistrations)) {
-      this.regSlots++
-      return Promise.resolve()
-    }
-    return new Promise<void>((resolve) => this.regWaiters.push(resolve))
+  /**
+   * A slot among `maxRegistrations` registration calls in flight (review m-5). Streams whose ledger has
+   * answered before are asked about first: one more call usually opens them. Then new ones. A ledger that
+   * failed the last time comes last, and such calls leave a quarter of the slots free: tenants whose
+   * ledgers do not answer hold up each other and nobody else.
+   */
+  private acquire(turn: Turn): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.regWaiters[turn].push(resolve)
+      this.nextRegistrations()
+    })
   }
 
-  private releaseRegSlot(): void {
-    const next = this.regWaiters.shift()
-    if (next) next() // the slot passes to the next call
-    else this.regSlots--
+  private releaseRegSlot(turn: Turn): void {
+    this.regSlots.all--
+    if (turn === FAILING) this.regSlots.failing--
+    this.nextRegistrations()
+  }
+
+  private nextRegistrations(): void {
+    const slots = Math.max(1, this.cfg.maxRegistrations)
+    const forFailing = Math.max(1, slots - Math.ceil(slots / 4))
+    while (this.regSlots.all < slots) {
+      const next = this.regWaiters[ANSWERED].shift() ?? this.regWaiters[NEW].shift()
+      const again = next || this.regSlots.failing >= forFailing ? undefined : this.regWaiters[FAILING].shift()
+      if (again) this.regSlots.failing++
+      const go = next ?? again
+      if (!go) return
+      this.regSlots.all++
+      go()
+    }
   }
 
   /** Per-stream state, for the ledger, for tests and for operators. */
@@ -2097,7 +2150,7 @@ export class Shard extends DurableObject<ShardEnv> {
       if (rec !== null) due = Math.min(due, rec + this.cfg.retainRecordedMs)
     }
     if (!this.marked && this.env.CONFIG && this.anyPending()) due = Math.min(due, Date.now() + this.cfg.notifyRetryMs)
-    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + this.cfg.fingerprintTtlMs)
+    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, this.forgetAt(at))
     // A registration's next call (or the deadline of one in flight): the same one alarm (D61).
     for (const r of this.regs.values()) due = Math.min(due, r.at)
     if (due === Infinity) {
@@ -2116,16 +2169,49 @@ export class Shard extends DurableObject<ShardEnv> {
   private discardThrough(tenant: string, s: Stream, hi: number): number {
     if (hi <= s.discardedThrough || hi > s.recordedThrough) return 0
     const sql = this.ctx.storage.sql
-    const freed = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b, MIN(at) AS at FROM batch WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi).one()
-    sql.exec(`UPDATE stream SET discarded_through = ? WHERE tenant = ?`, hi, tenant)
-    sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi)
-    sql.exec(`DELETE FROM segment WHERE tenant = ? AND seq_hi <= ?`, tenant, hi)
+    // From the last discard on: the rows before it are only kept to recognise a retry, and reading
+    // those here would cost every discard the tenant's last 15 minutes.
+    const lo = s.discardedThrough
+    const freed = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b, MIN(at) AS at FROM batch WHERE tenant = ? AND seq > ? AND seq <= ? AND payload IS NOT NULL`, tenant, lo, hi).one()
+    // All three or none: the next discard starts above the mark, so it would not find a payload left below it.
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`UPDATE stream SET discarded_through = ? WHERE tenant = ?`, hi, tenant)
+      sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ? AND seq > ? AND seq <= ? AND payload IS NOT NULL`, tenant, lo, hi)
+      sql.exec(`DELETE FROM segment WHERE tenant = ? AND seq_hi <= ?`, tenant, hi)
+    })
     s.discardedThrough = hi
     s.bufferedBytes -= freed.b as number
     s.retainedBytes = Math.max(0, s.retainedBytes - (freed.b as number))
     this.totalBytes -= freed.b as number
     if (freed.at !== null) this.fingerprintsFrom.set(tenant, Math.min(this.fingerprintsFrom.get(tenant) ?? Infinity, freed.at as number))
     return freed.b as number
+  }
+
+  /**
+   * When an alarm is set for the rows from `oldest` on: once it has been kept `fingerprintTtlMs`, and
+   * a group of a `FORGET_GROUPS`th of that has gathered behind it. An alarm for each row alone would
+   * be as many alarms as the tenant sent requests. An alarm that runs earlier for another reason
+   * drops what is due by then.
+   */
+  private forgetAt(oldest: number): number {
+    return oldest + this.cfg.fingerprintTtlMs + Math.floor(this.cfg.fingerprintTtlMs / FORGET_GROUPS)
+  }
+
+  /**
+   * Drop the rows of `tenant` that are kept only to recognise a retry (their payload is given up)
+   * and have been for `fingerprintTtlMs`. Those rows are the stream's first, through
+   * `discardedThrough`, in the order they came: this reads the rows it drops and one more, whatever
+   * the tenant sent in the last 15 minutes. After a clock step back a row can be older than the one
+   * before it; it is then kept until that one goes, never dropped early.
+   */
+  private forget(tenant: string, s: Stream, now: number): void {
+    const sql = this.ctx.storage.sql
+    const kept = sql
+      .exec(`SELECT seq, at FROM batch WHERE tenant = ? AND seq <= ? AND at + ? > ? ORDER BY seq LIMIT 1`, tenant, s.discardedThrough, this.cfg.fingerprintTtlMs, now)
+      .toArray()[0]
+    sql.exec(`DELETE FROM batch WHERE tenant = ? AND seq < ?`, tenant, kept ? (kept.seq as number) : s.discardedThrough + 1)
+    if (kept) this.fingerprintsFrom.set(tenant, kept.at as number)
+    else this.fingerprintsFrom.delete(tenant)
   }
 
   /** Housekeeping. Idempotent: alarms are at-least-once. */
@@ -2156,13 +2242,11 @@ export class Shard extends DurableObject<ShardEnv> {
         .one().hi as number | null
       if (hi !== null) this.discardThrough(tenant, s, hi)
       // 3. Forget fingerprints of discarded batches once clients can no longer be retrying
-      //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12).
-      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {
-        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)
-        const left = sql.exec(`SELECT MIN(at) AS at FROM batch WHERE tenant = ? AND payload IS NULL`, tenant).one().at as number | null
-        if (left === null) this.fingerprintsFrom.delete(tenant)
-        else this.fingerprintsFrom.set(tenant, left)
-      }
+      //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12). The alarm is
+      //    set for a group of them (`forgetAt`), but whatever it runs for, it drops what is due of
+      //    every tenant, so that the tenants of a shard share alarms.
+      const oldest = this.fingerprintsFrom.get(tenant)
+      if (oldest !== undefined && oldest + this.cfg.fingerprintTtlMs <= now) this.forget(tenant, s, now)
     }
     // 4. Seals made above, and anything a previous attempt could not send.
     await this.deliver()
@@ -2176,8 +2260,8 @@ export class Shard extends DurableObject<ShardEnv> {
       if (r.inFlight === null) ask.push(tenant)
       r.at = this.lostBy(now)
     }
-    // The next alarm is set before any of these calls starts, and none is waited for: a silent ledger
-    // holds back its own tenant only, never the next seal, notice or discard of the others.
+    // The next alarm is set before any of these calls starts, and none is waited for: a silent ledger never
+    // holds back a seal, a notice or a discard, nor for long the first write of another tenant (`acquire`).
     await this.arm()
     for (const tenant of ask) void this.register(tenant)
   }

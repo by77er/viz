@@ -6,6 +6,7 @@
  *
  *   node scripts/mutants.mjs          all mutants
  *   node scripts/mutants.mjs 3 7      only these
+ *   node scripts/mutants.mjs --check  runs nothing: every change still applies, once (deploy/ci/mutants-check.cjs)
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -19,12 +20,15 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 // caught in a commit ships). The copy needs mcp/ (with node_modules), control/{src,openapi.json},
 // dashboard/{src,examples,schema,package.json}, edge/src, shard/src, ledger/src, contracts/ and
 // ruler/openapi.json, which the tests import (directly or through control/src and edge/src).
-try {
-  execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' })
-  console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
-  process.exit(2)
-} catch {
-  // Not a work tree (or no git): a copy. Go on.
+const CHECK = process.argv.includes('--check')
+if (!CHECK) {
+  try {
+    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' })
+    console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
+    process.exit(2)
+  } catch {
+    // Not a work tree (or no git): a copy. Go on.
+  }
 }
 
 /** Each change is [file, exact text (must occur once), replacement]. */
@@ -62,7 +66,7 @@ const MUTANTS = [
   },
   {
     name: 'Telemetry URL rendered as a link: URLs are not defanged',
-    changes: [['src/untrusted.ts', ".replace(URL_SCHEME, (_m, scheme: string) => `${scheme.replace(/t/gi, 'x')}[://]`)", '']],
+    changes: [['src/untrusted.ts', ".replace(WEB_SCHEME, (_m, start: string, rest: string) => `${start.replace(/t/i, 'x')}x${rest}`)\n    .replace(URL_SCHEME, '[://]')", '']],
   },
   {
     name: 'Did-you-mean leaks another tenant\'s names: the names cache is not keyed by tenant',
@@ -78,7 +82,7 @@ const MUTANTS = [
   },
   {
     name: 'Long values not cut',
-    changes: [['src/untrusted.ts', 'if (s.length <= max) return s', 'return s']],
+    changes: [['src/untrusted.ts', 'if (s.length <= max && before === 0) return s', 'return s']],
   },
   {
     name: 'Role tags and special tokens not neutralised',
@@ -220,10 +224,76 @@ const MUTANTS = [
     name: 'D70: the 429 carries no Retry-After',
     changes: [['src/index.ts', "  if (e.retryAfterS !== undefined) headers['Retry-After'] = String(e.retryAfterS)\n", '']],
   },
+  {
+    name: 'A refused cursor is quoted in the refusal',
+    changes: [['src/page.ts', "bad('The cursor belongs to another tool.')", 'bad(`The cursor belongs to "${c.t}".`)']],
+  },
+  {
+    name: 'The kind of an error is repeated as the service sent it',
+    changes: [['src/tools/common.ts', "(/^[a-z_]{1,20}$/.test(type) ? type : 'error')", 'type']],
+  },
+  {
+    name: 'query quotes a label value first and cleans it afterwards',
+    changes: [['src/tools/query.ts', '=${quoted(v)}', '=${JSON.stringify(v)}']],
+  },
+  {
+    name: 'Two repeats side by side in one expression of clean()',
+    changes: [['src/untrusted.ts', '([\\\\s*_]*)[:：]', '([\\\\s*_]*[\\\\s*_]*)[:：]']],
+  },
+  {
+    name: 'Runs of spaces kept, and role tags looked for across any number of them',
+    changes: [
+      ['src/untrusted.ts', ".replace(SPACE_RUN, (run) => ` ␠×${run.length} `)", ''],
+      ['src/untrusted.ts', '/\\[\\s{0,8}(?:\\/\\s{0,8})?(', '/\\[\\s*\\/?\\s*('],
+    ],
+  },
+  {
+    name: 'A batch of any size the SDK takes',
+    changes: [['src/mcp.ts', 'MAX_BATCH_MESSAGES = 10', 'MAX_BATCH_MESSAGES = 100']],
+  },
+  {
+    name: 'List changes are promised',
+    changes: [['src/mcp.ts', 'tools: { listChanged: false }', 'tools: { listChanged: true }']],
+  },
+  {
+    name: 'An answer is waited for without end',
+    changes: [['src/mcp.ts', 'setTimeout(() => resolve(null), ms)', 'setTimeout(() => {}, ms)']],
+  },
+  {
+    name: 'A selector is shown as a cell of a table is: the bars of its regular expressions become other characters',
+    changes: [['src/untrusted.ts', 'JSON.stringify(clean(value, { max }))', 'JSON.stringify(cell(value, max))']],
+  },
+  {
+    name: 'An answer that is cut off ends in the middle of an event',
+    changes: [['src/mcp.ts', "return whole < 0 ? '' : text.slice(0, whole + 2)", 'return text']],
+  },
 ]
+if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
 
 const only = process.argv.slice(2).map(Number)
 const out = mkdtempSync(join(tmpdir(), 'viz-mcp-mutants-'))
+/** Runs the suite; its report, or null when it did not finish. */
+const suite = (name) => {
+  const report = join(out, `${name}.json`)
+  try {
+    execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
+  } catch {
+    /* a failing suite is what a mutant is for */
+  }
+  try {
+    return JSON.parse(readFileSync(report, 'utf8'))
+  } catch {
+    return null
+  }
+}
+// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
+const unmutated = suite('unmutated')
+if (!unmutated?.success) {
+  const failed = (unmutated?.testResults ?? []).filter((f) => f.status === 'failed').map((f) => `${f.name.replace(/^.*\/test\//, '')}: ${f.assertionResults.find((a) => a.status === 'failed')?.fullName ?? String(f.message).split('\n')[0]}`)
+  console.error(`the unmutated tests fail:\n${failed.slice(0, 8).join('\n') || 'the suite wrote no report; run `npx vitest run` in this copy to see why'}`)
+  rmSync(out, { recursive: true, force: true })
+  process.exit(2)
+}
 const rows = []
 for (const [i, m] of MUTANTS.entries()) {
   const n = i + 1
@@ -237,23 +307,12 @@ for (const [i, m] of MUTANTS.entries()) {
       const current = readFileSync(path, 'utf8')
       const count = current.split(from).length - 1
       if (count !== 1) throw new Error(`mutant ${n}: expected exactly one occurrence in ${file}, found ${count}: ${from}`)
-      writeFileSync(path, current.replace(from, to))
+      writeFileSync(path, current.replace(from, () => to))
     }
-    const report = join(out, `m${n}.json`)
-    try {
-      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
-    } catch {
-      /* a failing suite is what we want */
-    }
-    let r
-    let noResult = false
-    try {
-      r = JSON.parse(readFileSync(report, 'utf8'))
-    } catch {
-      // The suite did not finish (it hung or timed out): reported as such, never as killed.
-      r = { numFailedTests: 0, testResults: [] }
-      noResult = true
-    }
+    // No report: the suite did not finish (it hung or timed out). Reported as such, never as killed.
+    const report = suite(`m${n}`)
+    const noResult = report === null
+    const r = report ?? { numFailedTests: 0, testResults: [] }
     const failedFiles = r.testResults.filter((f) => f.status === 'failed').map((f) => f.name.replace(/^.*\/test\//, '').replace('.test.ts', ''))
     const failedTests = r.numFailedTests
     rows.push({ n, name: m.name, killed: failedTests > 0, noResult, failedTests, by: failedFiles.join(', ') })

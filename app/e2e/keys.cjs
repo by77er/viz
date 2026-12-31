@@ -8,7 +8,7 @@
 //
 // The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed], [lost], [own].
 const lib = require('./lib.cjs')
-const { chromium, makeChecker, axe, hitAreas, overflow } = lib
+const { makeChecker, axe, hitAreas, overflow } = lib
 const { check, failed, results } = makeChecker()
 const only = (process.env.VIZ_ONLY || '').split(',').filter(Boolean)
 const want = (name) => only.length === 0 || only.includes(name)
@@ -76,18 +76,22 @@ async function main() {
   const stops = []
   stops.push(await lib.startMock(MOCK_PORT, ['--require-token', READ, '--admin-token', OWNER]))
   stops.push(await lib.startPreview(APP_PORT, MOCK))
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   const open = async (key = OWNER, options = {}) => {
     const ctx = await lib.contextWithKey(browser, key, options)
-    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP })
+    await lib.readsClipboard(ctx, APP)
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
+    lib.onPageError(page, (e) => errors.push(String(e)))
     const w = watch(page)
     await page.goto(`${APP}/settings`)
     return { ctx, page, errors, w }
   }
-  const ready = (page) => page.waitForSelector('[data-testid=keys-table]', { timeout: 15000 })
+  // The rows that the window shows are drawn first, the others a frame later: until then the caption says "6 of 10 keys".
+  const ready = async (page) => {
+    await page.waitForSelector('[data-testid=keys-table]', { timeout: 15000 })
+    await page.waitForFunction(() => /^\s*\d+ keys? in /.test(document.querySelector('[data-testid=keys-caption]')?.textContent ?? ''), null, { timeout: 15000 })
+  }
   const menu = async (page, name) => {
     await rowOf(page, name).locator('button[aria-haspopup=menu]').click()
     await page.waitForSelector('[data-testid=key-menu][data-open]')
@@ -365,6 +369,8 @@ async function main() {
       await page.click('[data-testid=secret-discard]')
       await page.waitForSelector('[data-testid=secret-dialog]', { state: 'detached' })
       const del = keyWrites(dw).find((r) => r.method === 'DELETE')
+      // The dialog closes when the key is deleted; the list is read again after that.
+      await rowOf(page, 'not-wanted').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
       check('then Delete deletes it (with its name as confirmation), it leaves the list, and the page says so', !!del && JSON.parse(del.body).confirmName === 'not-wanted' && (await rowOf(page, 'not-wanted').count()) === 0 && /^Deleted “not-wanted”/.test(await text(page, '[data-testid=keys-notice]')))
       check('no page errors', errors.length === 0, errors.join(' | '))
       await ctx.close()

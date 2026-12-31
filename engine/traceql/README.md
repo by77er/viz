@@ -37,7 +37,7 @@ let p = plan(query, start, end)?;                       // columns, predicates, 
 | `parse(query) -> RootExpr` | Parse and validate. Errors: `Parse{pos,line,col,msg}`, `Validation{…}`, `Unsupported(msg)` |
 | `search(source, query, &SearchRequest) -> SearchResponse` | `limit` (default 20, most recent traces first), `spans_per_spanset` (default 3; `matched` counts all), optional `[start, end]` window (traces that overlap it). `search_with(…, &mut metrics::Meter)` (2026-11-19) charges each span result as it is made and releases the traces the limit cuts; past the meter, `Error::Memory` |
 | `query_range(source, query, &RangeRequest)`, `query_range_with(…, &Limits)` | Metrics over `(start, end]` at `step`; `RangeRequest::instant(start, end)` for `/api/metrics/query`. `Limits`: series per query (10,000), points (11,000), and (2026-11-19) `max_bytes` (default none): every series' accumulator and the output series it will make (one per quantile) charged when the group is made, a histogram's output series when its bucket first appears, buckets and exact-sum partials as they grow, the series of arithmetic between queries; refused with `Error::Memory` before the structure is built (`metrics::Meter`; the query Worker's budget, design/reviews/signals-end-to-end-r2.md R2-M2). `MetricsResponse::held_bytes` and `json_len()` let a caller charge the answer before it is written |
-| `query_instant(source, query, start, end)` | One point at `end` covering `(start, end]` |
+| `query_instant(source, query, start, end)` | One point at `end` covering `(start, end]`; `to_json()` writes it as Tempo's `/api/metrics/query` does ("Metrics JSON") |
 | `plan(query, start, end) -> ReadPlan` | What a query reads, from the text alone: `columns` (intrinsics and attributes by scope), `span_filter` (spans failing it can be dropped), `trace_filter` (traces with no span passing it can be dropped; `And` across different spans), `trace_window` (search), `span_window` (metrics; prunes spans only when `span_local`), `full_traces` (structural operators, `span:childCount`) |
 | `trait SpanSource { fn traces(&self, &ReadPlan, visit) }` | The only data seam. A source may return more than the plan admits, never less (contract in the doc comment) |
 | `MemSource` | In-memory source; `.pruning(true)` applies the plan as storage would (used to test that pruning never changes a result) |
@@ -86,8 +86,11 @@ Everything here is covered by `tests/api.rs` and the differential run unless not
   `by(resource.service.name)`, …), span `attributes` echoing the fields the query reads,
   `serviceStats`, `metrics.inspectedTraces/inspectedSpans`.
 - **Metrics JSON**: `series[].labels` (typed `AnyValue`; `__name__` without `by`; `p` for
-  quantiles, `__bucket` for histograms), `samples[].timestampMs` (string) and `value`; NaN
-  samples left out.
+  quantiles, `__bucket` for histograms). Over a range, `samples[].timestampMs` (string) and
+  `value`; NaN samples left out. For an instant request, one `value` beside `labels` and no
+  `samples`, no series without a number (since 2026-12-24: before, viz wrote the range form, which
+  a client of Tempo reads as 0). A value of 0 is written; Tempo leaves the field out, which a
+  JSON client reads as absent and a protobuf one as 0.
 
 ### Semantics settled by observing Tempo (where the documentation is silent)
 
@@ -99,7 +102,10 @@ Everything here is covered by `tests/api.rs` and the differential run unless not
 | empty arrays | neither `= nil` nor `!= nil`; no element compares | `{ span.ea != nil }` and `{ span.ea = nil && name = "query" }` both empty |
 | NaN | unequal to every number; skipped by `sum/avg/min/max_over_time` | `{ span.r != 1.5 }` matched r = NaN; `avg_over_time` over `[1.5, NaN, 2.5]` is 2 |
 | numbers | int, float, duration compare and combine by value; int/int division truncates (`5/2 = 2`) | `{ .n / 2 = 2 }` matched n=5; `{ .n * 1.0 > 4 }` matched 4.5 |
-| `resource.service.name` | a missing one reads as `""`; `= nil` is a validation error | `by(resource.service.name)` gave `""` for a resource without it |
+| `resource.service.name` | a missing one reads as `""`; `= nil` is a validation error, `!= nil` holds | `by(resource.service.name)` gave `""` for a resource without it; `{ resource.service.name != nil }` matched it (v3.1.2) |
+| nil and intrinsics | `!= nil` holds wherever there is a value: every span for span and trace intrinsics, spans with an event or link for theirs; `= nil` is a validation error for each | 29 names in three forms (v3.1.2): `{ duration != nil }` every span, `{ event:name != nil }` those with events, `{ duration = nil }` 400 |
+| a trace without its root span | `rootName` and `rootServiceName` are `""`: they compare and group as that | `{ rootName = "" }` and `by (rootName)` on a trace whose first span has a parent that never came (v3.1.2) |
+| `nestedSetParent` | -1 for a span without a parent (every root of a trace with several), 0 for one whose parent is not in the trace, else a number of Tempo's own | `select(nestedSetParent, nestedSetLeft, nestedSetRight)` over a tree, an orphan, two roots (v3.1.2) |
 | event and link fields | the whole filter is evaluated per event (link); one event must satisfy it | `{ event:name = "log" && event.exception.message = "boom" }` empty when the two are on different events |
 | structural operators | only spans connected to a root take part; several roots are siblings | trace with a dangling parent: `{ } > { }` skipped the orphan subtree |
 | result keys | scoped span/trace intrinsics print by legacy name: `kind`, `duration`, `rootServiceName`, `traceDuration` | `by(span:kind)` → label `kind`; `sum(span:duration)` → `sum(duration)` |
@@ -146,8 +152,11 @@ Each returns `Error::Unsupported`, or a parse error where Tempo also rejects it.
 
 - `compare()` (Unsupported; its misuse with second stages and arithmetic is rejected as
   Tempo does).
-- The `parent.` scope and the `parent` intrinsic; the undocumented `nestedSetLeft`,
-  `nestedSetRight`, `nestedSetParent` intrinsics (type-checked, then Unsupported).
+- The `parent.` scope and the `parent` intrinsic; the undocumented `nestedSetLeft` and
+  `nestedSetRight` intrinsics (type-checked, then Unsupported). `nestedSetParent` is answered where
+  it only asks whether a span is a root (`{ nestedSetParent < 0 }`, which Grafana writes; `= -1`,
+  `>= 0`, `!= -1`, `!= nil`); compared with another number, selected or grouped by, it is
+  Unsupported: those numbers are Tempo's own.
 - Scalar filters other than `aggregate op constant`: aggregate against aggregate,
   arithmetic on aggregates, arithmetic between wrapped scalar pipelines (Tempo reports
   these as unsupported too).
@@ -629,7 +638,7 @@ What is still needed:
 ## Contract issues
 
 - `contracts/engine.ts` defines the TraceQL shapes since 2026-11-19 (`TempoSearchResponse`,
-  `TempoMetricsResponse`, `OtlpTrace`, the tag bodies) and the binding returns the JSON text of
+  `TempoMetricsResponse`, since 2026-12-24 `TempoInstantMetricsResponse`, `OtlpTrace`, the tag bodies) and the binding returns the JSON text of
   `to_json()`, as `viz-promql`'s `queryRangeJson` does.
 - `contracts/TRACES.md` is implemented by `engine/storage` (span and `trace_index` files, D57, D68)
   and read through this crate by `engine/wasm-query` (D62).

@@ -174,7 +174,7 @@ async function main() {
   const { check, failed } = lib.makeChecker()
   const stops = [await lib.startMock(PORT + 2), await lib.startMock(PORT + 3, ['--require-token', KEY])]
   stops.push(await lib.startPreview(PORT, MOCK, appDir), await lib.startPreview(PORT + 4, KEYED, appDir))
-  const browser = await lib.chromium.launch()
+  const browser = await lib.launch()
   const got = {}
   const taps = []
   try {
