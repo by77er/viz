@@ -84,7 +84,8 @@ pub struct RangeRequest {
     pub start_unix_nano: u64,
     pub end_unix_nano: u64,
     pub step_nano: u64,
-    /// One point at `end` covering the whole range (Tempo's `/api/metrics/query`).
+    /// One point at `end` covering the whole range, written as one `value` a series (Tempo's
+    /// `/api/metrics/query`).
     pub instant: bool,
 }
 

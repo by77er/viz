@@ -387,14 +387,14 @@ test('QRY-34 TraceQL metrics count every span once, by any attribute', async () 
   assert.ok(Math.abs(Math.max(...slowest.samples.map((p) => p.value)) - traceMs(7) / 1000) < 1e-9)
 })
 
-test('QRY-35 an instant TraceQL metrics query answers one value per series, as Tempo and Grafana read it', { todo: 'QRY-F1: the value is in samples[0].value, not value, and Grafana shows 0' }, async () => {
+test('QRY-35 an instant TraceQL metrics query answers one value per series, as Tempo and Grafana read it', async () => {
   // Tempo 3.1.2: {"series":[{"labels":[…],"value":3}]}
   const { series } = ok(await http('GET', '/api/metrics/query', { key: read, query: { q: `{ resource.service.name = "${SHOP}" } | count_over_time()`, ...traceWindow } }), 200).json
   assert.equal(series.length, 1)
   assert.equal(series[0].value, 3 * TRACES)
 })
 
-test('QRY-45 a span has a service: "resource.service.name != nil" is true, not an error', { todo: 'QRY-F8: 400 "cannot be compared with nil"; Grafana\'s Traces Drilldown asks this for every breakdown' }, async () => {
+test('QRY-45 a span has a service: "resource.service.name != nil" is true, not an error', async () => {
   // Tempo refuses `= nil` here and answers `!= nil`; its documentation offers `!= nil` for any attribute.
   assert.deepEqual(await found(`{ resource.service.name != nil && resource.service.name = "${WEB}" }`), [7, 6, 5, 4, 3, 2, 1, 0])
 })
