@@ -493,7 +493,7 @@ object (§3.2).
   and from S28's figures; not run.
 - **Many files that no merge can take, and nothing else to merge,** look like a kind that is at fault, and so do such
   files on the newest day: they fail one after another with no success in between, and new files of that kind then
-  wait up to six hours, once. So does a store that does not answer for eight runs. Files that arrive late for a day before the
+  wait for one pause: the first was merged after 7.2 hours (above). So does a store that does not answer for eight runs. Files that arrive late for a day before the
   newest wait with the pause.
 - **Very many files that no merge can take cost a merge a run until all are set aside**, about two for each file in
   all: 960 of them, at a run every ten minutes, took five days. With more than 5,000 of a kind it does not end until they
