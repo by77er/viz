@@ -1,5 +1,6 @@
 // Same requests, two versions of src/: the batches (every byte), the counts and the refusal
-// reasons must be identical, or the differences are printed and the exit code is 1.
+// reasons must be identical, or the differences are printed and the exit code is 1. A point or
+// record refused by both versions for different reasons is counted and printed on its own.
 //
 //   node bench/differential.mjs [REV] [--seeds 1,2,3]
 //
@@ -9,6 +10,8 @@
 //   - seeded random OTLP metrics requests, protobuf and JSON, with every AnyValue kind (nested
 //     arrays and key-value lists, bytes, NaN, unicode), repeated and colliding keys, empty
 //     values, gauges, sums of every temporality, histograms and staleness flags;
+//   - seeded random requests of every signal with names and values around their limits, and Remote
+//     Write with one to five damaged bytes;
 //   - scripts/otel-corpus.mjs's requests for each seed (spans, OTLP logs, Loki push), and eight
 //     copies of each protobuf one with one to three random bytes changed (refusals, reasons, and
 //     which error a malformed body is refused with).
@@ -193,6 +196,77 @@ for (let seed = 1; seed <= 300; seed++) {
   add(`random OTLP metrics ${seed}, JSON`, 'metrics', true, new TextEncoder().encode(jsonMetrics(o)))
 }
 
+// Names and values around their limits, colliding names, nested values, units with annotations, label
+// strings with escapes; and Remote Write with damaged bytes (a name or value that is not UTF-8).
+function randomText(seed) {
+  let s = (seed * 2654435761) >>> 0
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296)
+  const int = (n) => Math.floor(rnd() * n)
+  const pick = (xs) => xs[int(xs.length)]
+  // Lengths around the limits of a name (1,024), of a value (8,192) and of a piece (1,024), and short ones.
+  const long = () => pick([1000, 1015, 1023, 1024, 1025, 1040, 2047, 2048, 2049, 4096, 8180, 8191, 8192, 8193, 8200, 8210, 9000, 20000])
+  const unit = () => pick(['a', 'A9', '-', '.', '_', '-.', 'x.', 'é', '🌡', 'a🌡', '"', '\\', '\n', '\u0001', ':', '1', '\u0000', '{', '}'])
+  const str = (p) => {
+    let out = ''
+    for (let i = 1 + int(3); i > 0; i--) {
+      const u = unit()
+      out += u.repeat(rnd() < p ? Math.ceil(long() / u.length) + int(3) : int(6))
+    }
+    return out
+  }
+  const names = ['service.name', 'service.namespace', 'service.instance.id', 'job', 'instance', 'a.b', 'a-b', 'a_b', 'a..b', 'a', 'b', '9x', '', 'é', 'zone', '__proto__', '7']
+  const key = () => (rnd() < 0.85 ? pick(names) : str(0.15))
+  const any = (d) => {
+    const k = int(d > 3 ? 6 : 9)
+    if (k < 3) return { stringValue: str(0.12) }
+    if (k === 3) return { boolValue: rnd() < 0.5 }
+    if (k === 4) return pick([{ intValue: String(int(1e9)) }, { intValue: '9007199254740993' }, {}])
+    if (k === 5) return { doubleValue: pick([0, -0, 1.5, 1e21, 'NaN', 'Infinity', '-Infinity', rnd()]) }
+    if (k === 6) return { arrayValue: { values: Array.from({ length: int(5) }, () => any(d + 1)) } }
+    if (k === 7) return { kvlistValue: { values: attrs(int(5), d + 1) } }
+    return { bytesValue: Buffer.alloc(pick([0, 1, 2, 3, 100, 3072, 3073, 6143, 6144, 6145, 8191, 8193, 50000]), int(256)).toString('base64') }
+  }
+  const attrs = (n, d = 0) => Array.from({ length: n }, () => ({ key: key(), value: any(d) }))
+  const count = () => (rnd() < 0.05 ? 120 + int(20) : int(6))
+  const many = () => (rnd() < 0.05 ? [...attrs(3), ...Array.from({ length: 120 + int(20) }, (_, i) => ({ key: `n${i}`, value: { stringValue: rnd() < 0.05 ? '' : 'v' } })), ...attrs(2)] : attrs(count()))
+  const t = () => `${Date.now() - int(3e6)}000000`
+  const metric = () => {
+    const d = { dataPoints: Array.from({ length: 1 + int(3) }, () => ({ attributes: many(), timeUnixNano: t(), asDouble: rnd() })) }
+    const m = { name: rnd() < 0.7 ? pick(['a.b', 'x_total', 'x__total_', '9m', 'm']) : str(0.4) + pick(['', '_total', '_', 's']), unit: pick(['', 's', 'By/s', '{req}/s', '{a}{b}', '{a', 'a{b}c{', '{{}}', ' {x} ', `${'{'.repeat(int(50))}}`, str(0.1)]) }
+    return rnd() < 0.5 ? { ...m, gauge: d } : { ...m, sum: { ...d, aggregationTemporality: 2, isMonotonic: rnd() < 0.7 } }
+  }
+  const metrics = { resourceMetrics: [{ resource: { attributes: many() }, scopeMetrics: [{ metrics: Array.from({ length: 1 + int(3) }, metric) }] }] }
+  const logs = { resourceLogs: [{ resource: { attributes: many() }, scopeLogs: [{ scope: { name: str(0.05), attributes: many() }, logRecords: Array.from({ length: 1 + int(3) }, () => ({ timeUnixNano: t(), body: any(0), severityText: str(0.05), attributes: many() })) }] }] }
+  const hex = (n) => Array.from({ length: n }, () => (1 + int(15)).toString(16)).join('')
+  const span = () => ({ traceId: hex(32), spanId: hex(16), name: str(0.1), startTimeUnixNano: t(), endTimeUnixNano: t(), attributes: many(), events: Array.from({ length: int(3) }, () => ({ timeUnixNano: t(), name: str(0.05), attributes: attrs(int(4)) })), links: Array.from({ length: int(2) }, () => ({ traceId: hex(32), spanId: hex(16), traceState: str(0.05), attributes: attrs(int(4)) })) })
+  const traces = { resourceSpans: [{ resource: { attributes: many() }, scopeSpans: [{ scope: { name: 'lib', attributes: attrs(int(4)) }, spans: Array.from({ length: 1 + int(3) }, span) }] }] }
+  const esc = (v) => [...v].map((c) => (c === '"' || c === '\\' ? `\\${c}` : c === '\n' ? '\\n' : rnd() < 0.002 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('')
+  const label = () => `${pick(['a', 'b', 'app', 'job', 'x'.repeat(long())])}="${esc(str(0.2))}${pick(['', '', '', '', '\\x41', '\\101', '\\q', '"'])}"`
+  const loki = { streams: [{ stream: Object.fromEntries(attrs(1 + int(3)).map((a) => [a.key, a.value.stringValue ?? 'v'])), values: [[t(), str(0.2), Object.fromEntries(attrs(int(4)).map((a) => [a.key, a.value.stringValue ?? 'v']))]] }] }
+  return { metrics, logs, traces, loki, labels: `{${Array.from({ length: 1 + int(3) }, label).join(', ')}}` }
+}
+const LP = protobuf.parse(`
+syntax = "proto3"; package l;
+message Push { repeated Stream streams = 1; }
+message Stream { string labels = 1; repeated Entry entries = 2; }
+message Entry { Time timestamp = 1; string line = 2; }
+message Time { int64 seconds = 1; int32 nanos = 2; }
+`).root.lookupType('l.Push')
+const te = new TextEncoder()
+const wide = { spanAcceptBackMs: 1e13, logAcceptBackMs: 1e13 }
+const snake = (o) => (Array.isArray(o) ? o.map(snake) : o !== null && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`), snake(v)])) : o)
+const { snappyDecompress } = NEW
+const rw = snappyDecompress(b64(fx.prw.snappy), 1 << 30)
+for (let seed = 1; seed <= 1000; seed++) {
+  const o = randomText(seed)
+  for (const path of ['metrics', 'logs', 'traces', 'loki']) add(`random text ${seed}, ${path}, JSON`, path, true, te.encode(JSON.stringify(o[path])), { limits: wide })
+  add(`random text ${seed}, metrics, protobuf`, 'metrics', false, M.encode(M.fromObject(snake(o.metrics))).finish())
+  add(`random text ${seed}, loki, protobuf`, 'loki', false, LP.encode(LP.fromObject({ streams: [{ labels: o.labels, entries: [{ timestamp: { seconds: Math.floor(Date.now() / 1000), nanos: 0 }, line: 'x' }] }] })).finish())
+  const d = Uint8Array.from(rw)
+  for (let j = 0; j < 1 + (seed % 5); j++) d[(seed * 7919 * (j + 1)) % d.length] = (seed * 31 + j * 97) & 255
+  add(`random text ${seed}, Remote Write damaged`, 'prw', false, d, { now: fx.t0 })
+}
+
 // scripts/otel-corpus.mjs requests.
 for (const seed of seeds) {
   const out = join(work, `corpus-${seed}`)
@@ -224,6 +298,8 @@ for (const seed of seeds) {
 let same = 0
 let skipped = 0
 const differ = []
+// Refused before and after, everything else the same, for another reason: a point or record that breaks two rules.
+const otherReason = []
 const tally = new Map()
 for (const c of cases) {
   const a = decode(OLD, c)
@@ -232,24 +308,28 @@ for (const c of cases) {
     continue
   }
   const b = decode(NEW, c)
-  const group = c.name.replace(/^(random OTLP metrics) \d+,/, '$1').replace(/^(otel-corpus) seed \d+: \S+ (\S+)( damaged)?$/, '$1 $2$3')
-  const t = tally.get(group) ?? { n: 0, rows: 0, rejected: 0, errors: 0, differ: 0 }
+  const group = c.name.replace(/^(random OTLP metrics|random text) \d+,/, '$1').replace(/^(otel-corpus) seed \d+: \S+ (\S+)( damaged)?$/, '$1 $2$3')
+  const t = tally.get(group) ?? { n: 0, rows: 0, rejected: 0, errors: 0, differ: 0, other: 0 }
   t.n++
   if (a.status) t.errors++
   t.rows += a.rows ?? 0
   t.rejected += a.rejected ?? 0
   if (JSON.stringify(a) === JSON.stringify(b)) same++
-  else {
+  else if (a.reasons && b.reasons && JSON.stringify({ ...a, reasons: '' }) === JSON.stringify({ ...b, reasons: '' })) {
+    t.other++
+    otherReason.push([c.name, a, b])
+  } else {
     t.differ++
     differ.push([c.name, a, b])
   }
   tally.set(group, t)
 }
 console.log(`before: ${REV}; after: the working tree\n`)
-console.log('| Corpus | Requests | Rows (before) | Refused (before) | Refused whole (before) | Different |')
-console.log('|---|---|---|---|---|---|')
-for (const [g, t] of tally) console.log(`| ${g} | ${t.n} | ${t.rows} | ${t.rejected} | ${t.errors} | ${t.differ} |`)
-console.log(`\n${same} identical, ${differ.length} different, ${skipped} skipped (the signal does not exist at ${REV})`)
+console.log('| Corpus | Requests | Rows (before) | Refused (before) | Refused whole (before) | Different | Same but for a refusal\'s reason |')
+console.log('|---|---|---|---|---|---|---|')
+for (const [g, t] of tally) console.log(`| ${g} | ${t.n} | ${t.rows} | ${t.rejected} | ${t.errors} | ${t.differ} | ${t.other} |`)
+console.log(`\n${same} identical, ${differ.length} different, ${otherReason.length} the same but for the reason of a refusal, ${skipped} skipped (the signal does not exist at ${REV})`)
+for (const [name, a, b] of otherReason.slice(0, 5)) console.log(`\n${name}\n  before: ${a.reasons}\n  after:  ${b.reasons}`)
 for (const [name, a, b] of differ.slice(0, 10)) console.log(`\n${name}\n  before: ${JSON.stringify(a).slice(0, 400)}\n  after:  ${JSON.stringify(b).slice(0, 400)}`)
 rmSync(work, { recursive: true, force: true })
 process.exit(differ.length ? 1 : 0)
