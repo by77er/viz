@@ -51,7 +51,7 @@ const mutants = [
     "  if (base !== dash.revision) throw staleProblem(t, dash, base)\n  const before = specAt(t, dash.id, dash.head)\n  const r = applyPatch(before, ops, { baseRevision: base })",
     "  const before = specAt(t, dash.id, dash.head)\n  const r = applyPatch(before, ops, { baseRevision: dash.revision })"]]],
   ['apply without the apply scope', [['src/routes.ts', "'proposals.apply', D_APPLY)", "'proposals.apply', D_WRITE)"]]],
-  ['agent self-apply allowed', [['src/ops-proposals.ts', "if (c.id.kind === 'agent' && own && !general(t).agentsMayApply) {", 'if (false) {']]],
+  ['agent self-apply allowed', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (false) {\n    const own']]],
   ['proposal applied against a moved dashboard without the rebase check', [['src/ops-proposals.ts', 'if (ev.needsRebase) {', 'if (false) {']]],
   ['mutation not atomic with its audit row: a failure part-way, then a retry, leaves a change with no entry', [
     ['src/tenant.ts', 'const result = this.ctx.storage.transactionSync(() => {\n        const audits', 'const result = (() => {\n        const audits'],
@@ -306,6 +306,22 @@ const mutants = [
   ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  // ---- D114: who may apply, and what a name, a body and a patch may be ----
+  ['D114 agents: one agent applies what another wrote', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (!mayApply(t, c) && (by.subject === c.id.subject || editors.some((e) => e.subject === c.id.subject))) {\n    const own']]],
+  ['D114 body: nested as deep as the sender likes', [['src/index.ts', 'if (deeperThan(body, MAX_BODY_DEPTH)) throw', 'if (false) throw']]],
+  ['D114 body: each change of a proposal has a count of its own for what it copies', [['src/ops-proposals.ts', 'applyOps(doc, ch.ops, copies)', 'applyOps(doc, ch.ops)']]],
+  ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
+  ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
+  ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
+  ['D114 names: only control characters are refused', [['src/util.ts', '(?![\\u{FE00}-\\u{FE0F}])${INVISIBLE_CLASS}|[\\p{Zl}\\p{Zp}\\u{2800}]', '[\\p{Cc}]']]],
+  ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
+  // The name an application gives itself, without the characters that show as nothing (contracts/text.ts); what a granted scope includes (contracts/oauth.ts).
+  ['names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFB}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
+  ['names: one that an earlier release signed is shown as it signed it', [['src/oauth.ts', 'name: displayName(r.name)', 'name: r.name']]],
+  ['names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', '({ ...c, name: displayName(c.name) })', 'c']]],
+  ['names: the approval\'s answer puts the name into a sentence', [['src/ops-oauth.ts', `warnings.push("The application's name is the one it gives itself. viz has not checked it.")`, 'warnings.push(`The application\'s name ("${client.name}") is the one it gives itself. viz has not checked it.`)']]],
+  ['includes: what a granted scope includes is said to be withheld', [['src/ops-oauth.ts', 'req.scope.filter((s) => !covers(granted, s))', 'req.scope.filter((s) => !granted.includes(s))']]],
+  ['includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) {\n', '  if (false) {\n']]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 

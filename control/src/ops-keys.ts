@@ -6,7 +6,7 @@ import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { SCOPES } from './routes'
 import type { Ctx, Op, Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, int, iso, pageLimit, randomId, str } from './util'
+import { decodeCursor, encodeCursor, fields, int, iso, nameStr, pageLimit, randomId } from './util'
 
 /**
  * API keys. The Tenant object is the authority; KV is what edge reads.
@@ -278,7 +278,7 @@ const get: Op = (t, c) => ({ status: 200, body: { key: keyView(t, load(t, c.inpu
 
 const create: Op = (t, c) => {
   const b = fields(c.input.body, ['name', 'scopes', 'kind', 'expiresAt', 'dryRun'], 'request body')
-  const name = str(b.name, 'name', { max: 80 })!
+  const name = nameStr(b.name, 'name', { max: 80 })!
   if (name.startsWith(SERVICE_KEY_PREFIX)) {
     // Service keys are issued by viz (contracts/control.ts): a person's key under such a name would be taken over by the service.
     throw invalid(`Key names starting with "${SERVICE_KEY_PREFIX}" are reserved for keys viz issues to its own services.`, 'Choose another name.', { field: 'name' })
