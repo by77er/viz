@@ -121,7 +121,8 @@ export function makeRoom(t: Tenant, dash: { id: string; head: number }, now: num
     if (over <= 0 || left <= 0) return removed
     over -= take(d, { bytes: over })
   }
-  if (over <= 0) return removed
+  // Nothing more may go now, or nothing more may go at all: only the second is a reason to refuse.
+  if (over <= 0 || left <= 0) return removed
   const used = t.caps.maxTenantBytes + over
   throw new Problem(409, 'tenant-storage-full', `The tenant's dashboards would come to ${used} bytes, with as little of their history as viz keeps; the limit is ${t.caps.maxTenantBytes}. Nothing was changed.`, 'Delete a dashboard that is no longer needed, which makes room at once (it can be restored for a while, normally 30 days), or ask the operator to raise the limit.', { usedBytes: used, limitBytes: t.caps.maxTenantBytes })
 }

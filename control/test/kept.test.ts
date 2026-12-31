@@ -129,6 +129,28 @@ describe('the revisions of a dashboard', () => {
     await sizes(t.tenant)
   })
 
+  it('so does one that needs their room, and it is not refused when the thousandth goes in the last dashboard that has history', async () => {
+    clock(T)
+    for (const [ids, each, left] of [[['a'], 1_500, [501, 40, 40]], [['a', 'b'], 700, [401, 40, 40]]] as const) {
+      const t = await newTenant('kept')
+      for (const id of ids) await createDashboard(t.admin, id)
+      await sql(t.tenant, `INSERT INTO revisions (tenant, dashboard, number, revision, at, by, kind, message, summary, spec, bytes)
+        WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+        SELECT tenant, dashboard, i, revision, at, by, kind, message, summary, spec, bytes FROM revisions, n WHERE tenant = ? AND number = 1`, each, t.tenant)
+      await sql(t.tenant, 'UPDATE dashboards SET head = ? WHERE tenant = ?', each, t.tenant)
+      const one = (await sizes(t.tenant)).a! / each
+      await setCaps(t.tenant, { maxRevisionsPerDashboard: 5_000, maxTenantBytes: Math.round(one * 40.5) })
+      const were: number[] = []
+      for (const id of ['x', 'y', 'z']) {
+        const res = await post(t.admin, '/dashboards', { spec: example('service_red', id) })
+        expect(res.status, `${ids.length} x ${each}, ${id}: ${res.text}`).toBe(201)
+        were.push((await sql<{ n: number }>(t.tenant, 'SELECT COUNT(*) AS n FROM revisions WHERE tenant = ?', t.tenant))[0]!.n)
+      }
+      expect(were, `${ids.length} x ${each}`).toEqual(left)
+      await sizes(t.tenant)
+    }
+  })
+
   it('what is left is spread over the whole history, not the last stretch of it', async () => {
     clock(T + HOUR)
     const t = await newTenant('kept')

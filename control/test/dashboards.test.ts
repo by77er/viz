@@ -202,6 +202,10 @@ describe('dashboards', () => {
     const noop = await patch(t.admin, 'red', { ops: [{ op: 'test', path: '/metadata/id', value: 'red' }], baseRevision: p2.body.revision })
     expect(noop.status).toBe(200)
     expect(noop.body).toMatchObject({ outcome: 'unchanged', number: 3 })
+    // The ETag is that of the revision there is, tried as well as done.
+    expect(noop.headers.get('ETag')).toBe(`"${p2.body.revision}"`)
+    const tried = await patch(t.admin, 'red', { ops: [{ op: 'test', path: '/metadata/id', value: 'red' }], baseRevision: p2.body.revision, dryRun: true })
+    expect([tried.body.outcome, tried.headers.get('ETag')]).toEqual(['unchanged', `"${p2.body.revision}"`])
 
     const revs = await get(t.admin, '/dashboards/red/revisions')
     expect(revs.body.items.map((r: any) => [r.number, r.kind, r.message])).toEqual([[3, 'patch', 'tag'], [2, 'patch', 'clearer title'], [1, 'create', 'Created']])

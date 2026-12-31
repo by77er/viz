@@ -97,6 +97,21 @@ describe('the queries of a dashboard', () => {
       const res = await send(binding, t.admin, 'POST', '/dashboards', { spec: board(`away_${++n}`, 'sum(up') })
       expect([res.status, said(res.body.lint), res.body.queriesNotChecked], what).toEqual([201, [], all])
     }
+    const writer = await makeKey(t.admin, ['dashboards:write'])
+    const proposed = await send(undefined, writer.key, 'POST', '/proposals', { message: 'm', spec: board('proposed', 'sum(up') })
+    expect([proposed.status, proposed.body.review.result.queriesNotChecked], proposed.text).toEqual([202, all])
+  })
+
+  it('one that the defaults of its variables do not fill in is not asked about: lint says so, and it is not counted', async () => {
+    const t = await newTenant('queries')
+    const spec = board('red', 'up > $limit')
+    spec.variables = { ...spec.variables, limit: { kind: 'text', label: 'Limit' } }
+    const s = service()
+    const res = await send(s.binding, t.admin, 'POST', '/dashboards', { spec })
+    expect([res.status, said(res.body.lint), res.body.queriesNotChecked], res.text).toEqual([201, [], undefined])
+    expect(res.body.lint.map((l: { code: string; path: string }) => [l.code, l.path])).toContainEqual(['bare-variable', `/queries/${QID}/expr`])
+    expect(s.asked.length).toBe(queriesOf(board('red', 'up')).length - 1)
+    expect(s.asked.filter((a) => a.query.includes('$limit'))).toEqual([])
   })
 
   it('a service that hangs is waited for once, however many queries there are; no more than three are asked at a time, and thirty in all', async () => {

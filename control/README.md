@@ -296,12 +296,13 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
   other value or spelling, or `true` in one place and `false` in the other, is a 422 and changes nothing. The same code runs
   inside the same transaction, which is then rolled back, so the report (validation, lint,
   diff summary, new revision id and number) is what the real call does. The answer begins with `dryRun: true`. It
-  has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`: nothing in it can be looked up
-  or used. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
+  has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`. A dashboard has the `revision` and `number`
+  that the change would give it. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
 - **Queries** (D139). After the object has answered a write of a dashboard or a proposal, a dry run too, the Worker puts each new or changed PromQL query to viz-query with the
   caller's own key: at most 30, three at a time, three seconds in all (bounds chosen). It asks for a plan at the beginning of 1970: whether an expression can be read is the same
   then, and viz-query finds no files to read. Measured on Cloudflare (`spikes/s35-notify-stage/README.md`), over a metric of 123,000 series: a dashboard of ten queries is answered in 0.6 to 1.0 s and one of thirty in 1.4 to 1.9 s, each query checked; planned for now it was 3.4 to 5.5 s and 4.3 to 5.9 s, most of them not checked. One that cannot be read is a
-  warning in `lint`; `queriesNotChecked` counts the rest. Nothing is refused. LogQL and TraceQL are not checked.
+  warning in `lint`; `queriesNotChecked` counts those it could not ask about. Nothing is refused. Neither checked nor counted: LogQL and TraceQL, a query that the defaults of its variables do not fill in (`lint` has `bare-variable`), and
+  the uses of a fragment after its first. A query that names its own time (`@`) is planned for that time, and may have files read.
 - **Search** compares names, ids, intents, owners and tags in NFC and without regard to case, in every script (`list`,
   `src/ops-dashboards.ts`), and `tag` with a whole tag.
 - **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`), and what is kept (`src/kept.ts`, D114 (e)):
@@ -1090,8 +1091,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 - JSON under `/api/v1/control/…`; `GET /api/v1/control/openapi.json` needs no credential.
 - `HEAD` is answered wherever `GET` is, without the body. `OPTIONS` names the methods of the path in `Allow`.
-- A query parameter that the route does not take (`query` in `src/routes.ts`) is a 400 `unknown-parameter`, a value outside a parameter's list a 400
-  `bad-parameter`. Times are RFC 3339 with a zone (`timeOf`, `src/util.ts`): 422 in a body, 400 `bad-time` in a query (D139).
+- A query parameter that the route does not take (`query` in `src/routes.ts`) is a 400 `unknown-parameter`; a value outside a parameter's list, or a name sent twice, a 400
+  `bad-parameter`. Only `var.<name>` has several values so (`mayRepeat`), and `dryRun` may be repeated with the same value. Times are RFC 3339 with a zone (`timeOf`, `src/util.ts`): 422 in a body, 400 `bad-time` in a query (D139).
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
   (the gateway never forwards `/healthz`, so it is not public). 200 `ok` when the Worker runs
@@ -1260,10 +1261,12 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ## Verification
 
 2026-12-31, what a request asks for is done or refused, and an answer says what applies (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite,
-553 of 553 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
+556 of 556 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
 `test/helpers.ts` holds every answer that a test gets, and every request that was accepted, against `openapi.json`. On its first run that found a field, a status (500) and a type that the document did not have. One test is let off: it puts a dashboard
-without an intent into storage. viz-query itself behind `QUERY`: on the local stack (`app/README.md`) and on a stage (`spikes/s35-notify-stage/README.md`), where the suites `control`, `docs`, `storage`, `mcp` and `security` ran against this change. Mutants on a copy whose unmutated files passed first: 62 of 62 killed. The one about the id of an edited
-proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 389 of 389.
+without an intent into storage. viz-query itself behind `QUERY`: on the local stack (`app/README.md`) and on a stage (`spikes/s35-notify-stage/README.md`), where the suites `control`, `docs`, `storage`, `mcp` and `security` ran against this change. Mutants on a copy whose unmutated files passed first: 68 of 68 killed. The one about the id of an edited
+proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 395 of 395.
+Six of the 68, and three of the tests, came with the independent review (`design/reviews/d139-control-api.md`), which found three properties that no test held. Once a thousand revisions went, `makeRoom` looks at no further dashboard: leaving that
+stop out of the loop changes no answer, only what is read, and no test holds it.
 
 | Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
 |---|---|
@@ -1329,6 +1332,12 @@ proposal survived a first run, and `proposals.test.ts` has a test for it since. 
 | D139 search: an accent that is a character of its own is another text | dashboards (1) |
 | D139 search: a part of a tag is the tag | dashboards (1) |
 | D139 answers: "pending" without what that means | durability (1) |
+| D139 kept: a change is refused when the most that may go at once went in the last dashboard with history | kept (1) |
+| D139 query: of a parameter that is sent twice the first counts | requests (1) |
+| D139 query: a variable cannot have several values | requests (1) |
+| D139 queries: the answer to a proposal does not count what was not checked | querycheck (1) |
+| D139 queries: one that its variables do not fill in is asked about | querycheck (1) |
+| D139 answers: an unchanged answer has no ETag | dashboards (1) |
 
 2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 484 of 484 in 36 files (with `main` at 05659f62), `tsc` clean. New: the test in
 `service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
@@ -2755,6 +2764,7 @@ ratelimit (1).
 
 ## Known risks
 
+- **A JSON body with the field `dryRun` twice** counts as the last of them says (D139): the runtime's parser drops the others, so a difference cannot be seen.
 - **A refusal is an outage for that tenant's control plane**, until the newer release serves
   the object again: safe (nothing written), not available. It happens only after a rollback
   across a forward-only release (`contracts/COMPATIBILITY.md` §6).
