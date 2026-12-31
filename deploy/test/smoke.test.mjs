@@ -466,6 +466,9 @@ test('after a rollback it expects what the rollback put back, asks nothing of th
   assert.match(good.log, /expecting release fake-1, which a rollback put back/)
   assert.deepEqual([good.r.hosts, good.r.web, good.r.docs], ['skipped', 'skipped', 'skipped'])
   assert.deepEqual(good.asked.mayBeOff, { logs: true, traces: true })
+  // The Worker put back is from before Workers said their release: there is nothing to compare, and it is taken as it is.
+  const silent = await rolled({ health: { backends: backends({ control: null }) } })
+  assert.equal(silent.r.ok, true, silent.log)
   // One Worker did not come back.
   const bad = await rolled({ health: { backends: backends({ control: 'fake-1' }) } })
   assert.equal(bad.r.ok, false)
