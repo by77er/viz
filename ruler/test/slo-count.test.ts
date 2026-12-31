@@ -11,11 +11,11 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import type { SloRuleV2 } from '../contracts-proposal/rules.v2'
-import { byStep, piecesFor, sloWarmReads, warmSlo } from '../src/history'
+import { byStep, MAX_REREAD_ATTEMPTS, piecesFor, sloWarmReads, warmSlo } from '../src/history'
 import { parseRuleFile } from '../src/rules'
 import { DEFAULT_RULER_CONFIG } from '../src/ruler'
 import { bucketText, cellOf } from '../src/sli'
-import { bucketsOf, coarseExprOf, evalSlo, newSloRt, readSloRows, tickExpr, type SloRow } from '../src/slo'
+import { bucketsNeeded, bucketsOf, coarseExprOf, evalSlo, newSloRt, noteRefusal, readSloRows, sloRequest, tickExpr, tickRows, type SloRow, type SloStep } from '../src/slo'
 import { FREE_PLAN, T0, world } from './harness'
 import { decode, MIN, ok, rulerStub, setup, type ConfigPatch } from './helpers'
 import { Metrics, rng } from './metrics'
@@ -161,6 +161,8 @@ describe('the expression a bucket is read with', () => {
       ['sum by (le) (rate(x_bucket[$window] offset 5m)) # the last hour', `sum by (le) (${counted('x_bucket', ' offset 5m').replace('* 15', '* 0.25')})  `],
       ['increase( ( x [ $window ] ) )', counted('x')],
       ['increase(\n # a\n x # b\n {a="b"} # c\n [$window] offset -30s)', counted('x{a="b"}', ' offset -30s')],
+      // A bare number is seconds.
+      ['increase(x[$window] offset 30)', counted('x', ' offset 30s')],
       ["sum(increase({__name__='a b'}[$window]))", `sum(${counted("{__name__='a b'}")})`],
       // A subquery, another function, another range, a time of its own, a name that only begins the same, text in a string.
       ['increase(x[$window:1m]) + sum_over_time(x[$window]) + rate(x[5m]) + increase(x[$window] @ 5)', 'increase(x[1m:1m]) + sum_over_time(x[1m]) + rate(x[5m]) + increase(x[1m] @ 5)'],
@@ -180,6 +182,32 @@ describe('the expression a bucket is read with', () => {
     serve(m, { from: T0 - HOUR, to: T0, every: MIN, perMinute: () => 90 })
     const q = tickExpr({ kind: 'error_ratio', good: null, bad: null, total: null, errorRatio: `sum(rate(${NAME}[$window]))` }, MIN, T0)
     expect(byStep(m.range(q, T0, T0, MIN, Infinity)).get(T0)![0]!.value).toBeCloseTo(1.5, 12)
+  })
+
+  it("the compliance window's buckets begin and end where the evaluation's do, at an evaluation time off any round second", () => {
+    const rand = rng(3)
+    const m = new Metrics()
+    const end = T0 + 7_300
+    const shown = serve(m, { from: end - DAY - HOUR - 2_000, to: end, every: 7 * SEC, perMinute: () => 60 + Math.floor(600 * rand()), bad: () => rand() })
+    const rule = parsed(SHORT)
+    const { coarse } = sloWarmReads(rule, MIN, end)
+    expect(coarse!.stepMs).toBe(2 * MIN)
+    const at = byStep(m.range(coarse!.promql, coarse!.toMs - HOUR, coarse!.toMs, coarse!.stepMs, Infinity))
+    for (let t = coarse!.toMs - HOUR; t <= coarse!.toMs; t += coarse!.stepMs) {
+      const b = bucketsOf(rule, at.get(t) ?? []) as { buckets: Map<string, { bad: number; tot: number }> }
+      const [got] = b.buckets.values()
+      expect([got!.bad, got!.tot], `the bucket that ends ${(end - t) / SEC} s before`).toEqual(eventsIn(shown, t - coarse!.stepMs, t))
+    }
+  })
+
+  it('an error_ratio says when it is saved what it needs of the samples; bad and total say nothing', () => {
+    const warned = (sli: unknown) => parseRuleFile({ groups: [{ name: 'g', interval: '1m', rules: [entry({ sli })] }] }, DEFAULT_RULER_CONFIG).warnings.filter((w) => w.path.includes('.sli'))
+    expect(warned({ error_ratio: 'sum(rate(bad[$window])) / sum(rate(all[$window]))' })).toEqual([{
+      path: 'groups[0].rules[0].slo.sli.error_ratio',
+      message: expect.stringMatching(/^an error_ratio has no value for a bucket of 1m without events.* with a sample about every 1m or less often, or with little traffic, it can stay silent through an outage$/),
+      fix: expect.stringMatching(/^Give "bad" and "total" instead of "error_ratio"/),
+    }])
+    expect(warned(SLI)).toEqual([])
   })
 
   it('a function that needs two samples in a bucket is left as it is, and saving it says what that asks of the samples', () => {
@@ -290,7 +318,128 @@ describe('an outage in data sent once a minute', () => {
   })
 })
 
+describe('a good count that arrives after the total', () => {
+  const GOOD = { sli: { good: 'sum(increase(d_bucket{le="0.5"}[$window]))', total: 'sum(increase(d_count[$window]))' }, ...SHORT }
+  /** Two counters in requests of their own: the total a second after its time, the good one four. From `outage` on nothing is good. */
+  const send = (m: Metrics, from: number, to: number, every: number, outage: number, share = 1) => {
+    let [good, onTime, total] = [0, 0, 0]
+    for (let ts = from; ts <= to; ts += every) {
+      total += 100
+      if (ts <= outage) {
+        good += 100 * share
+        onTime += 100 * (1 - share)
+      }
+      m.add({ __name__: 'd_count' }, ts, total, ts + SEC)
+      m.add({ __name__: 'd_bucket', le: '0.5', pod: 'late' }, ts, good, ts + 4 * SEC)
+      m.add({ __name__: 'd_bucket', le: '0.5', pod: 'soon' }, ts, onTime, ts + SEC)
+    }
+  }
+
+  for (const [every, share] of [[MIN, 1], [MIN, 0.8], [2 * MIN, 1], [2 * MIN, 0.5], [30 * SEC, 1]] as const) {
+    it(`never pages a healthy service by itself: a sample every ${every / SEC} s, ${100 * share}% of the good events late`, async () => {
+      const r = await rig(() => [], { slo: GOOD })
+      send(r.m, r.first - DAY - 2 * SEC, r.first + HOUR, every, Infinity, share)
+      let short = 0
+      for (let i = 0; i < 20; i++) {
+        await r.tick(i, 200)
+        const fine = (await r.stored()).series[0]!.fine as number[]
+        if (fine.at(-2)! > 0) short++
+        expect((await r.rule()).alerts, `tick ${i}`).toEqual([])
+        expect((await r.rule()).slo!.burning).toEqual({ page: 0, ticket: 0 })
+      }
+      expect(short, 'ticks that saw the total without the good count').toBeGreaterThanOrEqual(9)
+    })
+  }
+
+  it('an outage pages one evaluation later than one counted by its failures, with a sample behind it', async () => {
+    const first: Record<string, number> = {}
+    for (const kind of ['good', 'bad']) {
+      const r = await rig((f) => (kind === 'bad' ? [{ from: f - DAY - 2 * SEC, to: f + HOUR, every: MIN, bad: (ts) => (ts > f + 5 * MIN ? 1 : 0) }] : []), { slo: kind === 'good' ? GOOD : SHORT })
+      if (kind === 'good') send(r.m, r.first - DAY - 2 * SEC, r.first + HOUR, MIN, r.first + 5 * MIN)
+      for (let i = 0; i < 15 && !(kind in first); i++) {
+        await r.tick(i, 200)
+        if ((await r.page()) === 'firing') first[kind] = i
+      }
+    }
+    expect(first).toEqual({ bad: 6, good: 7 })
+  })
+})
+
 describe('late samples, skipped evaluations, interrupted reads', () => {
+  it('after refusals the rule reads more again, catches up on what came late meanwhile, and says so while it cannot', async () => {
+    // Every sample comes 3 s after a tick; ticks 2 and 3 are refused for a reason that then goes.
+    const r = await rig((first) => [{ from: first - DAY - SEC, to: first + 2 * HOUR, every: MIN, late: () => 3 * SEC, bad: (ts) => (ts > first + 10 * MIN ? 1 : 0) }])
+    const good = r.w.evaluate
+    const steps: number[] = []
+    const said: number[] = []
+    let page = -1
+    for (let i = 0; i < 25; i++) {
+      r.w.evaluate = i === 2 || i === 3 ? () => { throw new Error('execution: query exceeded limit max_series: 20001 series, the limit is 20000') } : good
+      const before = r.w.evalCalls.length
+      await r.tick(i, 200)
+      steps.push(r.w.evalCalls.length - before)
+      const { slo } = await r.rule()
+      if (/samples that arrive after their evaluation are not counted for now/.test(slo!.message ?? '')) said.push(i)
+      if (page < 0 && (await r.page()) === 'firing') page = i
+      // What it is waiting for is stored.
+      if (i % 3 === 1 && i > 3) await evictDurableObject(r.stub)
+    }
+    // Five answers with its own bucket, five with the usual three, then what neither had read again.
+    // (and once twice as far, as after any late sample found that far back).
+    expect(steps.slice(4)).toEqual([1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 15, 29, ...Array(9).fill(3)])
+    expect(said).toEqual([4, 5, 6, 7, 8])
+    expect(page).toBe(12)
+    expect(await r.stored()).toEqual(await r.warmed(world.now - 200))
+  })
+
+  it('a limit that stays is asked against ever less often, once in sixty evaluations at last', () => {
+    const rule = parsed(SHORT)
+    const rt = newSloRt(rule)
+    const one = [{ metric: { viz_slo_part: 'total' }, value: 5, text: '5' }]
+    const refused: number[] = []
+    for (let i = 0; i < 400; i++) {
+      const ts = T0 + i * MIN
+      const ask = sloRequest(rule, rt, ts, MIN)
+      if (ask.range) {
+        refused.push(i)
+        noteRefusal(rt, 'execution: query exceeded limit max_samples: 3 samples, the limit is 2')
+      } else expect(evalSlo(rule, rt, one, ts, MIN).ok).toBe(true)
+    }
+    // Refused at once for all it wants and for the usual, then after 5, 10, 20, 40, 60, 60 … answers.
+    expect(refused).toEqual([1, 2, 8, 19, 40, 81, 142, 203, 264, 325, 386])
+  })
+
+  it('a bucket filled in after its evaluation was skipped is stored, also in the block before the current one', () => {
+    const rule = parsed(SHORT)
+    const rt = newSloRt(rule)
+    const at = (slot: number) => slot * MIN
+    const n = Math.ceil(T0 / MIN / 60) * 60
+    const total = (v: number) => [{ metric: { viz_slo_part: 'total' }, value: v, text: String(v) }]
+    evalSlo(rule, rt, total(1), at(n - 4), MIN)
+    const earlier: SloStep[] = [-3, -2, -1, 0, 1].map((k) => ({ ts: at(n + k), series: total(10 + k) }))
+    const ev = evalSlo(rule, rt, total(12), at(n + 2), MIN, true, earlier)
+    if (!ev.ok) throw new Error(ev.error)
+    const { rows } = tickRows(rt, rule, MIN, ev.blocks)
+    expect(rows.filter((x) => x.part === 'fine').map((x) => x.block)).toEqual([n / 60 - 1, n / 60])
+    const read = readSloRows(rule, MIN, rows)
+    if ('error' in read) throw new Error(read.error)
+    expect(decode(read.rt).series[0]!.fine).toEqual(decode(rt).series[0]!.fine)
+  })
+
+  it('the budget covers the time from the earliest bucket on record, also one that was filled in late', () => {
+    const rule = parsed(SHORT)
+    const rt = newSloRt(rule)
+    const total = [{ metric: { viz_slo_part: 'total' }, value: 5, text: '5' }]
+    for (let i = 0; i < 3; i++) evalSlo(rule, rt, [], T0 + i * MIN, MIN)
+    expect(rt.firstTs).toBeNull()
+    evalSlo(rule, rt, total, T0 + 3 * MIN, MIN, true, [{ ts: T0 + MIN, series: total }, { ts: T0 + 2 * MIN, series: total }])
+    expect(rt.firstTs).toBe(T0)
+  })
+
+  it('the buckets a window needs: a share of them, rounded down to whole ones, and exactly where it comes out whole', () => {
+    expect([[0.9, 5], [0.9, 60], [0.29, 100], [0.57, 100], [1, 5], [0.01, 5], [0, 5]].map(([c, w]) => bucketsNeeded(c!, w!))).toEqual([4, 54, 29, 57, 5, 1, 0])
+  })
+
   it('samples up to 110 s late, evaluations skipped for up to six minutes and evictions between them: the buckets are those of a warm-up that sees everything', async () => {
     const rand = rng(7)
     const late = new Map<number, number>()
@@ -423,6 +572,14 @@ describe('late samples, skipped evaluations, interrupted reads', () => {
     expect(await r.stored()).toEqual(await r.warmed(world.now))
   })
 
+  it('a read that is cut up is held against the budget with the plans of its pieces: over it, nothing is kept and the rule starts cold', async () => {
+    // The plan is a constant for each query, so the whole reads fit and four or more pieces do not.
+    const r = await rig((first) => Array.from({ length: 90 }, (_x, k) => ({ pod: `p${k}`, from: first - 20 * MIN - 20 * SEC, to: first + 5 * MIN, every: MIN })), { slo: { window: '3d' }, config: { limits: { maxWarmupScanSamples: 5_000 } } })
+    r.w.plan = () => ({ scanSamples: 1_300, bytesToRead: 0, seriesEstimate: 2, refusal: null })
+    await r.tick(0)
+    expect((await r.rule()).slo!.warmup).toMatchObject({ status: 'refused', message: expect.stringMatching(/^over budget: the engine evaluates at most a bounded number of points a query, and in queries of \d+ steps the read would scan \d+ samples/) })
+  })
+
   it('how many queries: a tenth more than the bound asks for, two at least; nothing for another error', () => {
     const e = (reached: number, max: number) => new Error(`execution: query exceeded limit max_step_points: ${reached} step points, the limit is ${max}`)
     expect(piecesFor(e(1_000_001, 1_000_000))).toBe(2)
@@ -450,8 +607,8 @@ describe('no events to judge', () => {
       expect(slo!.status, `tick ${i}`).toBe(i < 10 ? 'ok' : 'no_data')
     }
     expect(seen).toEqual(['ok', 'no_data'])
-    expect(message).toBe('1 of 1 series without events to judge: no events for 5 minutes, where the 1 hour before had some at every evaluation')
-    expect((await r.rule()).slo!.message).toMatch(/no value on record for the last 5 minutes$|^the SLI returns no series/)
+    expect(message).toBe('1 of 1 series without events to judge: no events for 5 minutes, where the 1 hour before had some at every evaluation (only samples that arrive within 2 minutes are counted)')
+    expect((await r.rule()).slo!.message).toMatch(/no value on record for the last 5 minutes \(|^the SLI returns no series/)
   })
 
   it('a counter that is still sent but stands still is silent too; one that pauses as it always does is not', async () => {
@@ -468,7 +625,35 @@ describe('no events to judge', () => {
     // More than twice eight minutes after its last request.
     expect(at).toBeGreaterThanOrEqual(62 + 14)
     expect(at).toBeLessThanOrEqual(62 + 18)
-    expect((await r.rule()).slo!.message).toMatch(/^1 of 1 series without events to judge: no events for \d+ minutes, where the 1 hour before had none for at most 8 minutes$/)
+    expect((await r.rule()).slo!.message).toMatch(/^1 of 1 series without events to judge: no events for \d+ minutes, where the 1 hour before had none for at most 8 minutes \(only samples that arrive within 2 minutes are counted\)$/)
+  })
+
+  it('once silent it stays so until an event comes, also when the events before the silence have left the window, and through evictions', async () => {
+    const working = (first: number) => (ts: number) => (ts < first + 5 * MIN || ts > first + 75 * MIN ? 60 : 0)
+    const r = await rig((first) => [{ from: first - DAY - 20 * SEC, to: first + 2 * HOUR, every: MIN, perMinute: working(first) }])
+    const seen: [string, number][] = []
+    for (let i = 0; i < 80; i++) {
+      await r.tick(i)
+      const { status } = (await r.rule()).slo!
+      if (seen.at(-1)?.[0] !== status) seen.push([status, i])
+      if (i === 57) expect((await r.rule()).slo!.message).toMatch(/^1 of 1 series without events to judge: no events for 52 minutes \(only samples that arrive within 2 minutes are counted\)$/)
+      if (i % 7 === 3) await evictDurableObject(r.stub)
+    }
+    expect(seen).toEqual([['ok', 0], ['no_data', 10], ['ok', 76]])
+  })
+
+  it('a pause the record begins with counts as one it made', () => {
+    const rule = parsed({ alerts: ALERTS })
+    const rt = newSloRt(rule)
+    const status: string[] = []
+    // Twenty silent minutes, twelve with events, then none.
+    for (let i = 0; i < 60; i++) {
+      const n = i >= 20 && i < 32 ? 5 : 0
+      const ev = evalSlo(rule, rt, [{ metric: { viz_slo_part: 'total' }, value: n, text: String(n) }], T0 + i * MIN, MIN)
+      if (!ev.ok) throw new Error(ev.error)
+      status.push(ev.status.status)
+    }
+    expect(status.slice(54)).toEqual(Array(6).fill('ok'))
   })
 
   it('a job that runs once an hour is not silent between two runs; one that has not run over the longest window is', () => {
@@ -509,7 +694,7 @@ describe('no events to judge', () => {
     // Two of five are missing: the short window does not count.
     expect(run(74, NaN)).toMatchObject({ flagged: [], status: { status: 'warming', message: expect.stringMatching(/the 5 minutes window has 60% of its buckets/) } })
     for (let i = 75; i < 78; i++) run(i, NaN)
-    expect(run(78, NaN).status).toMatchObject({ status: 'no_data', message: '1 of 1 series without events to judge: no value on record for the last 5 minutes' })
+    expect(run(78, NaN).status).toMatchObject({ status: 'no_data', message: '1 of 1 series without events to judge: no value on record for the last 5 minutes (only samples that arrive within 2 minutes are counted)' })
   })
 })
 
@@ -571,6 +756,56 @@ describe('buckets an earlier release did not count', () => {
     expect((await r.rule()).slo!.status).toBe('ok')
     expect((await r.rule()).alerts).toMatchObject([{ state: 'firing', activeAt: firing!.activeAt, firedAt: firing!.firedAt }])
     expect(await r.stored()).toEqual(await r.warmed(world.now))
+  })
+
+  it('are tried for about an hour, with longer and longer pauses, when the engine cannot be read; and then read as soon as it can', async () => {
+    const r = await rig(outage)
+    for (let i = 0; i < 6; i++) await r.tick(i)
+    await uncounted(r)
+    r.w.plan = () => { throw new Error('unavailable: a storage component did not answer; retry') }
+    const tried: number[] = []
+    let attempts = 0
+    for (let i = 6; i < 20; i++) {
+      await r.tick(i)
+      const w = (await r.rule()).slo!.warmup!
+      expect(w.status).toBe('pending')
+      if (w.attempts > attempts) tried.push(i - 6)
+      attempts = w.attempts
+      expect(w.nextAttemptAt!).toBeGreaterThan(world.now)
+      if (i === 9) await evictDurableObject(r.stub)
+    }
+    expect(tried).toEqual([0, 1, 2, 4, 8])
+    expect((await r.rule()).slo!.warmup!.message).toMatch(/; the rule goes on with the state it had, and it is tried again after a pause of 8m$/)
+    r.w.plan = () => FREE_PLAN
+    for (let i = 20; i < 23; i++) await r.tick(i)
+    expect((await r.rule()).slo!.warmup).toMatchObject({ status: 'done', attempts: 6 })
+    expect(await r.page()).toBe('firing')
+    expect(await r.stored()).toEqual(await r.warmed(world.now))
+  })
+
+  it('are given up on after nine attempts', async () => {
+    const r = await rig(outage)
+    for (let i = 0; i < 6; i++) await r.tick(i)
+    await uncounted(r)
+    r.w.plan = () => { throw new Error('unavailable: a storage component did not answer; retry') }
+    let last = 0
+    for (let i = 6; i < 90; i++) {
+      await r.tick(i)
+      if ((await r.rule()).slo!.warmup!.status !== 'pending') break
+      last = i - 6
+    }
+    expect((await r.rule()).slo!.warmup).toMatchObject({ status: 'failed', attempts: MAX_REREAD_ATTEMPTS, message: expect.stringMatching(/the rule goes on with the state it had$/) })
+    expect(last).toBeGreaterThanOrEqual(55)
+    expect(last).toBeLessThanOrEqual(65)
+  })
+
+  it('of a newer release, which this one cannot read, are left alone, and so is what is said of their history', async () => {
+    const r = await rig(outage)
+    for (let i = 0; i < 3; i++) await r.tick(i)
+    await runInDurableObject(r.stub, (_i, st) => void st.storage.sql.exec("UPDATE slo_state SET body = json_set(body, '$.v', 99) WHERE tenant = ? AND part = 'head'", r.tenant))
+    await uncounted(r)
+    await r.tick(3)
+    expect((await r.rule()).slo).toMatchObject({ status: 'state_unreadable', warmup: { status: 'done' } })
   })
 
   it('a group that arrives from a shard running such a release is read again too; from one that counts, it is not', async () => {

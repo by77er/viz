@@ -69,6 +69,9 @@ export const LATE_MS = 2 * MINUTE
 export const MAX_REREAD = 60
 /** A bucket this wide is read as PromQL's `increase` gives it: what is lost at its ends is under a sample in ten. */
 export const PLAIN_BUCKET_MS = 10 * MINUTE
+/** After a read the engine refused, this many are answered before a longer one is asked for again; twice as many each time that is refused too. */
+export const WIDEN_AFTER = 5
+export const WIDEN_MOST = 60
 /** Buckets with events a series must have on record before a pause can be called longer than it ever made. */
 const PAUSE_EVIDENCE = 10
 /** The stored row format (`slo_state.body`), pinned by `test/golden/formats/store.slo-state.v1.json`. */
@@ -265,6 +268,9 @@ export function parseSloSpec(c: ParseContext, v: unknown, path: string, interval
       if (two.length > 0) {
         const fns = two.map((f) => `${f}()`).join(' and ')
         c.warn(p, `${fns} here ${two.length === 1 ? 'needs' : 'need'} two samples in every bucket of ${formatDuration(intervalMs)}: with a sample every ${formatDuration(intervalMs)} or less often there is nothing to judge`, `Count events with increase(<metric>{…}[${WINDOW_TOKEN}]) or rate(<metric>{…}[${WINDOW_TOKEN}]), which are counted whatever the scrape interval, or keep the interval at several times the scrape interval.`)
+      }
+      if (k === 'error_ratio') {
+        c.warn(p, `an error_ratio has no value for a bucket of ${formatDuration(intervalMs)} without events, and an alert is judged only while min_coverage (${fmt(100 * SLO_DEFAULTS.minCoverage)}% by default) of its buckets have one: with a sample about every ${formatDuration(intervalMs)} or less often, or with little traffic, it can stay silent through an outage`, `Give "bad" and "total" instead of "error_ratio", e.g. { "bad": "sum(increase(<metric>{code=~\"5..\"}[${WINDOW_TOKEN}]))", "total": "sum(increase(<metric>[${WINDOW_TOKEN}]))" }: they are counted whatever the scrape interval.`)
       }
     }
     if (kind !== null && errors.length === 0) {
@@ -507,6 +513,8 @@ export interface SloSeriesState {
   last: { page: SloFlag | null; ticket: SloFlag | null; warming: string | null } | null
   /** Last query time at which the SLI returned the series; null until it has been evaluated once. */
   seenAt: number | null
+  /** The slot of its last event (or just before the record) when it was found silent; null while it is not. */
+  silentAt: number | null
 }
 
 export interface SloRt {
@@ -518,10 +526,12 @@ export interface SloRt {
   /** Start of the earliest bucket on record (a coarse read's first bucket, or the first tick's): bounds what the budget figure covers. */
   firstTs: number | null
   series: Map<string, SloSeriesState>
-  /** Buckets before its own the next tick reads again, while samples come later than `LATE_MS`; 0 = the usual number. */
+  /** Buckets before its own the next tick reads again, while samples come later than `LATE_MS` or after shorter reads; 0 = the usual number. */
   reread: number
-  /** How often the engine has refused this rule's read as over one of its limits: it reads fewer buckets then, at last only its own. In memory only. */
+  /** How much less than it wants the rule reads, since the engine refused a read as over one of its limits: 0 = all, 1 = the usual buckets, 2 = its own only. */
   narrow: number
+  /** While `narrow`: answers still to come before a longer read is tried, how many that takes, and whether the last step was such a try. */
+  widen: { left: number; wait: number; tried: boolean }
   status: SloRuleStatus
   pruned: number
   /** The stored rows are in a format this release does not read: refused, kept as they are. */
@@ -536,14 +546,14 @@ export function emptySloStatus(maxSeries: number): SloRuleStatus {
 }
 
 export function newSloRt(rule: SloRuleV2): SloRt {
-  return { origin: null, lastSlot: null, lastCoarse: null, lastTs: null, firstTs: null, series: new Map(), reread: 0, narrow: 0, status: emptySloStatus(rule.slo.maxSeries), pruned: 0, unreadable: null, rawRows: null, stateBytes: 0 }
+  return { origin: null, lastSlot: null, lastCoarse: null, lastTs: null, firstTs: null, series: new Map(), reread: 0, narrow: 0, widen: { left: 0, wait: 0, tried: false }, status: emptySloStatus(rule.slo.maxSeries), pruned: 0, unreadable: null, rawRows: null, stateBytes: 0 }
 }
 
 /** A working copy for one tick: the committed state is untouched until the tick commits. */
 export function cloneSloRt(rt: SloRt): SloRt {
   const series = new Map<string, SloSeriesState>()
-  for (const [k, s] of rt.series) series.set(k, { labels: s.labels, fine: s.fine.clone(), coarse: s.coarse.clone(), last: s.last, seenAt: s.seenAt })
-  return { ...rt, series, status: { ...rt.status } }
+  for (const [k, s] of rt.series) series.set(k, { labels: s.labels, fine: s.fine.clone(), coarse: s.coarse.clone(), last: s.last, seenAt: s.seenAt, silentAt: s.silentAt })
+  return { ...rt, series, status: { ...rt.status }, widen: { ...rt.widen } }
 }
 
 export type SloEval =
@@ -584,7 +594,7 @@ export const residue = (t: number, m: number) => ((t % m) + m) % m
 
 /** A series with empty rings, never evaluated (`seenAt` null). */
 export function newSeries(labels: Labels, g: ReturnType<typeof sloGeometry>): SloSeriesState {
-  return { labels, fine: new Ring(g.fineSize, FINE_BLOCK), coarse: new Ring(g.coarseSize, COARSE_BLOCK), last: null, seenAt: null }
+  return { labels, fine: new Ring(g.fineSize, FINE_BLOCK), coarse: new Ring(g.coarseSize, COARSE_BLOCK), last: null, seenAt: null, silentAt: null }
 }
 
 /** One series' parts at one evaluation: the bucket (bad, total), NaN when missing. */
@@ -695,7 +705,14 @@ function judge(rule: SloRuleV2, s: SloSeriesState, n: number, k: number, ts: num
       }
     }
   }
-  const results = evaluateWindows({ objective: spec.objective, periodMs: spec.windowMs, rules: spec.alerts as BurnRule[], minEvents: spec.minEvents, stepMs: intervalMs, minCoverage: spec.minCoverage }, agg)
+  const burning = (at: Map<number, WindowAggregate>) => evaluateWindows({ objective: spec.objective, periodMs: spec.windowMs, rules: spec.alerts as BurnRule[], minEvents: spec.minEvents, stepMs: intervalMs, minCoverage: spec.minCoverage }, at)
+  let results = burning(agg)
+  if (spec.sli.kind === 'good_total' && results.some((r) => r.firing)) {
+    // A good count that has not arrived yet reads as failures, and good and total can come in different
+    // requests. So the newest bucket alone never fires an alert: it must hold for the windows that end before it too.
+    const before = burning(windowsBefore(rule, s, n, intervalMs, g))
+    results = results.filter((_r, i) => before[i]?.firing)
+  }
   const best: Record<SloSeverity, RuleResult | null> = { page: null, ticket: null }
   for (const r of results) {
     if (!r.firing) continue
@@ -731,12 +748,28 @@ function judge(rule: SloRuleV2, s: SloSeriesState, n: number, k: number, ts: num
   return { page: flag(best.page), ticket: flag(best.ticket), warming, budget }
 }
 
+/** The alert windows that end one bucket before slot `n`, less those with too few buckets. The ring holds nothing older than its size: a window as long as that is one bucket short here. */
+function windowsBefore(rule: SloRuleV2, s: SloSeriesState, n: number, intervalMs: number, g: ReturnType<typeof sloGeometry>): Map<number, WindowAggregate> {
+  const sizes = g.windows.map((w) => Math.min(w, g.fineSize - 1))
+  const sums = s.fine.windowSums(n - 1, sizes)
+  const agg = new Map<number, WindowAggregate>()
+  for (const a of rule.slo.alerts) {
+    for (const ms of [a.longMs, a.shortMs]) {
+      const i = g.windows.indexOf(Math.max(1, Math.round(ms / intervalMs)))
+      const x = sums[i]!
+      agg.set(ms, x.present >= bucketsNeeded(rule.slo.minCoverage, sizes[i]!) ? { bad: x.bad, total: x.tot } : { bad: 0, total: 0 })
+    }
+  }
+  return agg
+}
+
 /**
  * Why a series shows no events to judge at slot `n`, or null when it does. Three cases: the SLI has returned
  * nothing over the shortest alert window; it has counted no event over the longest; or it has counted none
  * for at least the shortest window and more than twice as long as it ever paused in the buckets on record.
  * The last is measured against the series' own pauses, so that a service that is quiet at night, or a job
- * that runs once an hour, is not taken for one that has stopped.
+ * that runs once an hour, is not taken for one that has stopped. Silent like that, it stays so until an event
+ * is counted (`silentAt`), also when the events it was measured against have left the window.
  */
 function silenceOf(rule: SloRuleV2, s: SloSeriesState, n: number, intervalMs: number, g: ReturnType<typeof sloGeometry>): string | null {
   const shortest = g.windows[0] as number
@@ -746,10 +779,16 @@ function silenceOf(rule: SloRuleV2, s: SloSeriesState, n: number, intervalMs: nu
   const long = sums[sums.length - 1]!
   const events = (i: number) => s.fine.get(n - i)[1]
   if (short.present === 0) return `no value on record for the last ${duration(shortest * intervalMs)}`
-  if (short.tot > 0) return null
+  if (short.tot > 0) {
+    s.silentAt = null
+    return null
+  }
   let quiet = 0
   while (quiet < longest && !(events(quiet) > 0)) quiet++
-  if (quiet >= longest) return long.present >= bucketsNeeded(rule.slo.minCoverage, longest) ? `no events in the last ${duration(longest * intervalMs)}` : null
+  const last = n - quiet
+  if (s.silentAt !== null && quiet < longest && last > s.silentAt) s.silentAt = null
+  const still = s.silentAt === null ? null : `no events for ${roughDuration((n - s.silentAt) * intervalMs)}`
+  if (quiet >= longest) return long.present >= bucketsNeeded(rule.slo.minCoverage, longest) ? `no events in the last ${duration(longest * intervalMs)}` : still
   let busy = 0
   let pause = 0
   let run = 0
@@ -767,13 +806,15 @@ function silenceOf(rule: SloRuleV2, s: SloSeriesState, n: number, intervalMs: nu
   }
   // The run the record begins with: only its buckets with data are known to have been a pause.
   pause = Math.max(pause, known)
-  if (busy < PAUSE_EVIDENCE || quiet < shortest || quiet <= 2 * pause) return null
+  if (busy < PAUSE_EVIDENCE || quiet < shortest || quiet <= 2 * pause) return still
+  s.silentAt = last
   return `no events for ${roughDuration(quiet * intervalMs)}, where the ${duration(longest * intervalMs)} before had ${pause === 0 ? 'some at every evaluation' : `none for at most ${roughDuration(pause * intervalMs)}`}`
 }
 
 /**
  * What a tick at `ts` asks for: the bucket that ends then, and again those that ended in the last `LATE_MS`
  * and any that an evaluation was skipped for (at most `MAX_REREAD`). A rule without buckets asks for its own only.
+ * After a refusal (`noteRefusal`) it asks for less for a while.
  */
 export function sloRequest(rule: SloRuleV2, rt: SloRt, ts: number, intervalMs: number): SloRequest {
   const ask: SloRequest = { promql: tickExpr(rule.slo.sli, intervalMs, ts), timeMs: ts }
@@ -785,10 +826,37 @@ export function sloRequest(rule: SloRuleV2, rt: SloRt, ts: number, intervalMs: n
   return back < 1 ? ask : { ...ask, range: { startMs: ts - back * intervalMs, stepMs: intervalMs } }
 }
 
-/** The engine refused the rule's read (`error`): over one of its limits, the next one reads fewer buckets. */
+/**
+ * The engine refused the rule's read (`error`): over one of its limits, the next one reads fewer buckets.
+ * What a long read was for is given up. Longer reads are tried again after `WIDEN_AFTER` answers, and after
+ * twice as many, up to `WIDEN_MOST`, each time that is refused: the limit may have been passed for a reason
+ * that has gone (`max_series` in another hour), or be there to stay.
+ */
 export function noteRefusal(rt: SloRt, error: string): void {
-  if (/exceeded limit/.test(error)) rt.narrow++
+  if (!/exceeded limit/.test(error)) return
+  if (rt.narrow === 0) rt.reread = 0
+  const { wait, tried } = rt.widen
+  const next = wait === 0 ? WIDEN_AFTER : tried ? Math.min(WIDEN_MOST, 2 * wait) : wait
+  rt.widen = { left: next, wait: next, tried: false }
+  rt.narrow = Math.min(2, rt.narrow + 1)
 }
+
+/** A read of a rule that reads less than it wants was answered, `moved` buckets on from the one before. */
+function noteAnswer(rt: SloRt, moved: number, intervalMs: number): void {
+  if (rt.narrow === 0) {
+    rt.widen = { left: 0, wait: 0, tried: false }
+    return
+  }
+  // What was not read again since is asked for by the first read that may be long enough.
+  rt.reread = Math.min(Math.max(MAX_REREAD, rereadBase(intervalMs)), Math.max(rt.reread, rereadBase(intervalMs)) + moved)
+  rt.widen.tried = false
+  if (--rt.widen.left > 0) return
+  rt.narrow--
+  rt.widen = { ...rt.widen, left: rt.widen.wait, tried: true }
+}
+
+/** How late a sample may arrive and still be counted when nothing else is looked for: the buckets a tick reads again. */
+const inTime = (intervalMs: number): string => `within ${duration(rereadBase(intervalMs) * intervalMs)}`
 
 /** Move the rings on to the bucket that ends at `ts` and put it in; the buckets in between are missing. */
 function moveTo(rt: SloRt, g: ReturnType<typeof sloGeometry>, slot: number, ts: number, intervalMs: number, buckets: Map<string, Parts>): void {
@@ -909,6 +977,7 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
   rt.origin = origin
   const slotOf = (t: number) => Math.round((t - origin) / intervalMs)
   const passed = rt.lastSlot
+  let ownOnly = false
   if (rt.lastTs !== null && passed !== null) {
     // For each bucket on record that was read again, oldest first: whether it changed.
     const again: boolean[] = []
@@ -925,7 +994,10 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
     }
     // The oldest of them changed: what came late may reach further back, so the next tick looks there too.
     const late = again.slice(0, Math.max(1, again.length >> 2)).some((x) => x)
-    rt.reread = late ? Math.min(Math.max(MAX_REREAD, rereadBase(intervalMs)), 2 * again.length) : 0
+    if (rt.narrow === 0) rt.reread = late ? Math.min(Math.max(MAX_REREAD, rereadBase(intervalMs)), 2 * again.length) : 0
+    // Whether samples that come after their evaluation went uncounted in this one.
+    ownOnly = rt.narrow > 1
+    noteAnswer(rt, slotOf(ts) - passed, intervalMs)
   }
   moveTo(rt, g, slotOf(ts), ts, intervalMs, buckets)
   makeRoom(rt, buckets)
@@ -966,13 +1038,18 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
   status.budgetCoveredMs = covered
   if (rt.series.size === 0) {
     status.status = 'no_data'
-    status.message = `the SLI returns no series: check the names and labels in it, and that its counters have a sample at least every ${duration(lookbackOf(intervalMs))}`
+    status.message = `the SLI returns no series: check the names and labels in it, and that its counters have samples less than ${duration(lookbackOf(intervalMs))} apart that arrive ${inTime(intervalMs)}`
   } else if (silent > 0) {
     status.status = 'no_data'
-    status.message = `${silent} of ${rt.series.size} series without events to judge: ${silentMessage}`
+    status.message = `${silent} of ${rt.series.size} series without events to judge: ${silentMessage} (only samples that arrive ${inTime(intervalMs)} are counted)`
   } else {
     status.status = status.warming > 0 ? 'warming' : 'ok'
     status.message = status.warming > 0 ? `${status.warming} of ${rt.series.size} series warming: ${warmingMessage}` : null
+  }
+  if (ownOnly) {
+    const again = rt.narrow > 1 ? `after ${rt.widen.left} more evaluation${rt.widen.left === 1 ? '' : 's'}` : 'at the next evaluation'
+    const missing = `samples that arrive after their evaluation are not counted for now: the engine refused a longer read as over one of its limits; it is asked for again ${again}`
+    status.message = status.message === null ? missing : `${status.message}; ${missing}`
   }
   rt.status = status
   return { ok: true, flagged: flaggedOf(rt, rule), present, status, changed: true, blocks }
@@ -999,8 +1076,9 @@ function flaggedOf(rt: SloRt, rule: SloRuleV2): (Series & { annotations: Record<
  * One `slo_state` row. `head` (block 0): the rule's slot counters and each series' labels and last
  * outcome. `fine` / `coarse` (block b): buckets b·B .. b·B + B - 1 of every series, null where
  * missing. A tick writes the head and the current block of each ring; blocks that left the
- * window are deleted. The head has `reread` while samples come late (optional: a release that does not
- * know it reads the usual buckets again, or none). Format `store.slo-state` v1.
+ * window are deleted. The head has `reread` while samples come late, `narrow` (`[narrow, left, wait, tried]`) while the
+ * engine refuses longer reads, and a series `silent` while it is (`silentAt`): all optional, and a release that does
+ * not know them reads the usual buckets again, or none. Format `store.slo-state` v1.
  */
 export interface SloRow {
   part: 'head' | 'fine' | 'coarse'
@@ -1040,9 +1118,9 @@ function blockBody(rt: SloRt, which: 'fine' | 'coarse', block: number): string {
 export function headBody(rt: SloRt, intervalMs: number, coarseMs: number): string {
   const series = [...rt.series.keys()].sort().map((k) => {
     const s = rt.series.get(k) as SloSeriesState
-    return { k, l: s.labels, last: s.last, seen: s.seenAt }
+    return { k, l: s.labels, last: s.last, seen: s.seenAt, ...(s.silentAt !== null ? { silent: s.silentAt } : {}) }
   })
-  return JSON.stringify({ v: SLO_STATE_VERSION, origin: rt.origin, stepMs: intervalMs, budgetStepMs: coarseMs, lastSlot: rt.lastSlot, lastCoarse: rt.lastCoarse, lastTs: rt.lastTs, first: rt.firstTs, pruned: rt.pruned, ...(rt.reread > 0 ? { reread: rt.reread } : {}), series })
+  return JSON.stringify({ v: SLO_STATE_VERSION, origin: rt.origin, stepMs: intervalMs, budgetStepMs: coarseMs, lastSlot: rt.lastSlot, lastCoarse: rt.lastCoarse, lastTs: rt.lastTs, first: rt.firstTs, pruned: rt.pruned, ...(rt.reread > 0 ? { reread: rt.reread } : {}), ...(rt.narrow > 0 ? { narrow: [rt.narrow, rt.widen.left, rt.widen.wait, rt.widen.tried ? 1 : 0] } : {}), series })
 }
 
 /**
@@ -1108,7 +1186,7 @@ export function readSloRows(rule: SloRuleV2, intervalMs: number, rows: SloRow[])
   }
   const head = parsed.find((p) => p.row.part === 'head')
   if (!head) return rows.length === 0 ? { rt } : { error: 'slo_state has blocks but no head row' }
-  const h = head.body as { origin: number | null; stepMs: number; lastSlot: number | null; lastCoarse: number | null; lastTs: number | null; first?: number | null; pruned?: number; reread?: number; series: { k: string; l: Labels; last: SloSeriesState['last']; seen: number }[] }
+  const h = head.body as { origin: number | null; stepMs: number; lastSlot: number | null; lastCoarse: number | null; lastTs: number | null; first?: number | null; pruned?: number; reread?: number; narrow?: [number, number, number, number]; series: { k: string; l: Labels; last: SloSeriesState['last']; seen: number; silent?: number }[] }
   if (h.stepMs !== intervalMs) return { rt } // another interval: the state describes another rule (the caller deleted it at save)
   rt.origin = h.origin
   rt.lastSlot = h.lastSlot
@@ -1117,7 +1195,12 @@ export function readSloRows(rule: SloRuleV2, intervalMs: number, rows: SloRow[])
   rt.firstTs = h.first ?? null
   rt.pruned = h.pruned ?? 0
   rt.reread = h.reread ?? 0
-  for (const e of h.series) rt.series.set(e.k, { ...newSeries(e.l, g), last: e.last, seenAt: e.seen })
+  if (h.narrow) {
+    const [narrow, left, wait, tried] = h.narrow
+    rt.narrow = narrow
+    rt.widen = { left, wait, tried: tried === 1 }
+  }
+  for (const e of h.series) rt.series.set(e.k, { ...newSeries(e.l, g), last: e.last, seenAt: e.seen, silentAt: e.silent ?? null })
   for (const { row, body } of parsed) {
     if (row.part === 'head') continue
     const fine = row.part === 'fine'

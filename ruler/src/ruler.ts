@@ -42,7 +42,7 @@ import type {
 import { ANOMALY_LIMIT_DEFAULTS, anomalyLimits, emptyStatus, evalAnomaly, fullAnomalyWrite, historyOf, maxClass, newAnomalyRt, readAnomalyRows, type AnomalyEval, type AnomalyRt } from './anomaly'
 import type { AnomalyWrite } from './anomalystore'
 import { MAX_BACKTEST_STEPS, resolutionNote } from './backtest'
-import { anomalyWarmPoints, anomalyWarmReads, backtestAlert, backtestAnomaly, backtestSlo, byStep, CPU, HISTORY_LIMIT_DEFAULTS, historyBudgets, MAX_WARMUP_ATTEMPTS, readWarmup, sloWarmReads, warmAnomaly, warmSlo, warmupBody, warmupStatus, type HistoryIo, type Read } from './history'
+import { anomalyWarmPoints, anomalyWarmReads, backtestAlert, backtestAnomaly, backtestSlo, byStep, CPU, HISTORY_LIMIT_DEFAULTS, historyBudgets, MAX_REREAD_ATTEMPTS, MAX_WARMUP_ATTEMPTS, readWarmup, rereadPauseMs, sloWarmReads, warmAnomaly, warmSlo, warmupBody, warmupStatus, type HistoryIo, type Read } from './history'
 import { allRows, cloneSloRt, emptySloStatus, evalSlo, newSloRt, noteRefusal, readSloRows, shownSloRule, SLO_LIMIT_DEFAULTS, sliExpressions, sloHistory, sloRequest, tickRows, type SloBlocks, type SloEval, type SloRequest, type SloRow, type SloRt, type SloStep } from './slo'
 import { classify } from './classify'
 import type { ServiceKeyResult, TenantServiceRpc } from '../../contracts/control'
@@ -1169,7 +1169,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
    * next alarm, without counting an attempt. Returns the keys of rules that wait.
    *
    * A rule that has state already (`recountSlos`) never waits and never starts cold: it goes on with
-   * what it has until a warm-up has replaced it.
+   * what it has until a warm-up has replaced it, and one that failed is tried again after a pause, for about an hour.
    */
   private async warmUp(g: GroupRt, endTs: number, current: () => boolean): Promise<Set<string>> {
     const waiting = new Set<string>()
@@ -1180,6 +1180,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     for (const rule of stateRules(g.spec)) {
       const job = g.warmup.get(rule.key)
       if (!job || job.status !== 'pending') continue
+      if (job.nextAttemptAt && this.now() < job.nextAttemptAt) continue
       const base0: WarmupStatus = { ...job, attempts: job.attempts }
       const unreadable = rule.kind === 'anomaly' ? g.anomaly.get(rule.key)?.unreadable : g.slo.get(rule.key)?.unreadable
       if (unreadable) {
@@ -1234,8 +1235,10 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         used = run.ok ? run.cpu.modelledMs : 'refused' in run ? (run.cpu?.spentMs ?? Math.ceil(CPU.base / 1000)) : room
       } catch (e) {
         const attempts = job.attempts + 1
-        const last = attempts >= MAX_WARMUP_ATTEMPTS
-        finish({ ...base, status: last ? 'failed' : 'pending', attempts, message: `the engine failed the read (${errorText(e)}); ${last ? cold : 'tried again at the next tick'}`, finishedAt: last ? this.now() : null })
+        const last = attempts >= (keeps ? MAX_REREAD_ATTEMPTS : MAX_WARMUP_ATTEMPTS)
+        const pauseMs = keeps ? rereadPauseMs(attempts) : 0
+        const next = keeps ? `${cold}, and it is tried again after a pause of ${formatDuration(pauseMs)}` : 'tried again at the next tick'
+        finish({ ...base, status: last ? 'failed' : 'pending', attempts, message: `the engine failed the read (${errorText(e)}); ${last ? cold : next}`, finishedAt: last ? this.now() : null, ...(keeps && !last ? { nextAttemptAt: this.now() + pauseMs } : {}) })
         if (!last) wait()
         continue
       } finally {

@@ -62,6 +62,13 @@ export const HISTORY_LIMIT_DEFAULTS = {
 
 /** A warm-up the engine failed is tried at this many ticks before the rule starts cold. */
 export const MAX_WARMUP_ATTEMPTS = 3
+/**
+ * One of a rule that has state and goes on with it (`Ruler.recountSlos`) can wait: every rule is read again at once
+ * when a release does so, while the services it reads from are being replaced too. About an hour in all.
+ */
+export const MAX_REREAD_ATTEMPTS = 9
+/** How long such a rule waits after its `attempts`th failure: 30 s, twice as long each time, 15 minutes at most. */
+export const rereadPauseMs = (attempts: number): number => Math.min(15 * 60_000, 30_000 * 2 ** (attempts - 1))
 
 /** The two budgets from a ruler's limits. */
 export function historyBudgets(limits: Partial<Record<keyof typeof HISTORY_LIMIT_DEFAULTS, number>>): { warmup: Budget; backtest: Budget; warmupMemory: number; backtestMemory: number; warmupCpuMs: number; backtestCpuMs: number } {

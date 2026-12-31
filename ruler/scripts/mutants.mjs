@@ -20,7 +20,7 @@
 //   node scripts/mutants.mjs --check    runs nothing: every edit still applies, once (deploy/ci/mutants-check.cjs)
 
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -2208,12 +2208,12 @@ export const MUTANTS = [
   },
   {
     name: 'SLO ticks: samples that come later than two minutes are not looked for further back',
-    edits: one('src/slo.ts', '    rt.reread = late ?', '    rt.reread = late && !late ?'),
+    edits: one('src/slo.ts', 'rt.reread = late ?', 'rt.reread = late && !late ?'),
     tests: ['test/slo-count.test.ts'],
   },
   {
     name: 'SLO ticks: a read the engine refused as too large is asked again as it was',
-    edits: one('src/slo.ts', 'if (/exceeded limit/.test(error)) rt.narrow++', 'if (/exceeded limit/.test(error)) rt.narrow += 0'),
+    edits: one('src/slo.ts', 'rt.narrow = Math.min(2, rt.narrow + 1)', 'rt.narrow += 0'),
     tests: ['test/slo-count.test.ts'],
   },
   {
@@ -2238,7 +2238,7 @@ export const MUTANTS = [
   },
   {
     name: 'SLO status: a pause no longer than those it always makes is taken for silence',
-    edits: one('src/slo.ts', 'quiet <= 2 * pause) return null', 'quiet <= 0) return null'),
+    edits: one('src/slo.ts', 'quiet <= 2 * pause) return still', 'quiet <= 0) return still'),
     tests: ['test/slo-count.test.ts'],
   },
   {
@@ -2271,6 +2271,106 @@ export const MUTANTS = [
     edits: one('src/engine.ts', '            range\n              ? call(q, cred,', '            range && r.id === undefined\n              ? call(q, cred,'),
     tests: ['test/wiring.test.ts'],
   },
+  {
+    name: 'SLO good counts: the newest bucket alone fires an alert (a good count that arrives after the total pages)',
+    edits: one('src/slo.ts', 'spec.sli.kind === \'good_total\' && results.some', 'spec.sli.kind === \'error_ratio\' && results.some'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: an alert needs only the windows that end a bucket earlier to hold, whatever they hold',
+    edits: one('src/slo.ts', 'before[i]?.firing)', 'before[i])'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: after refusals a rule never reads more again',
+    edits: one('src/slo.ts', '  rt.narrow--\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: a limit that stays is asked against as often as at first',
+    edits: one('src/slo.ts', 'tried ? Math.min(WIDEN_MOST, 2 * wait) : wait', 'wait'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: what was not read again after a refusal is forgotten',
+    edits: one('src/slo.ts', 'Math.max(rt.reread, rereadBase(intervalMs)) + moved)', '0)'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: that a rule reads less is not stored',
+    edits: one('src/slo.ts', '...(rt.narrow > 0 ? { narrow:', '...(rt.narrow > 9 ? { narrow:'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: nothing says that late samples are not counted',
+    edits: one('src/slo.ts', '    ownOnly = rt.narrow > 1', '    ownOnly = rt.narrow > 9'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO save: an error_ratio is saved without a word about seldom samples',
+    edits: one('src/slo.ts', 'if (k === \'error_ratio\') {\n        c.warn', 'if (k === \'error-ratio\') {\n        c.warn'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: silence is forgotten when the events before it have left the window',
+    edits: one('src/slo.ts', '  s.silentAt = last\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: silence is forgotten by an eviction',
+    edits: one('src/slo.ts', '...(s.silentAt !== null ? { silent: s.silentAt } : {})', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO upgrade: the read of history is given up after three attempts',
+    edits: one('src/ruler.ts', '(keeps ? MAX_REREAD_ATTEMPTS : MAX_WARMUP_ATTEMPTS)', 'MAX_WARMUP_ATTEMPTS'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO upgrade: the read of history is tried at every tick',
+    edits: one('src/ruler.ts', '      if (job.nextAttemptAt && this.now() < job.nextAttemptAt) continue\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO buckets: one that was filled in late is not stored in the block before the current one',
+    edits: one('src/slo.ts', '        blocks.fine.add(Math.floor(slot / FINE_BLOCK))\n        blocks.coarse', '        blocks.coarse'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO warm-up: the compliance window\'s buckets end at other times than the evaluation\'s',
+    edits: one('src/history.ts', 'coarseExprOf(sli, g.coarseMs, coarseFrom)', 'coarseExprOf(sli, g.coarseMs)'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO warm-up: the pieces of a read that is cut up are not held against the budget',
+    edits: one('src/history.ts', 'if (over(total) || total.queries > MAX_HISTORY_QUERIES) {\n      return `over budget: the engine evaluates', 'if (total.queries < 0) {\n      return `over budget: the engine evaluates'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO buckets: a bare number after offset is taken for milliseconds',
+    edits: one('src/sli.ts', 'Math.round(Number(text) * 1000)', 'Number(text)'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: the pause a record begins with does not count',
+    edits: one('src/slo.ts', '  pause = Math.max(pause, known)\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO budget: the time it covers does not begin with a bucket that was filled in late',
+    edits: one('src/slo.ts', '    rt.firstTs = Math.min(rt.firstTs ?? ts - intervalMs, ts - intervalMs)\n    changed', '    changed'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO coverage: a share that comes out whole is rounded down by one',
+    edits: one('src/slo.ts', 'minCoverage * w + 1e-9', 'minCoverage * w'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO upgrade: state of a newer release is marked for reading again',
+    edits: one('src/ruler.ts', 'if (g.slo.get(r.key)?.unreadable || g.warmup', 'if (g.warmup'),
+    tests: ['test/slo-count.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 
@@ -2286,8 +2386,8 @@ function makeCopy() {
   const dir = mkdtempSync(join(base, 'ruler-mutants-'))
   // control/src and dashboard/src: the tests bind control's real Tenant object (test/harness.ts), which imports the dashboard
   // package and shard/src (its ops settings import `DERIVED_SIGNALS` from shard/src/pool.ts).
-  // engine/: the module and the block writer behind `test/metrics.ts`.
-  for (const d of ['contracts', 'edge/src', 'anomaly/src', 'control/src', 'control/openapi.json', 'dashboard/src', 'shard/src', 'engine/wasm-query/js', 'engine/wasm/test/vzb1.ts']) cpSync(join(repo, d), join(dir, d), { recursive: true })
+  // engine/: the module and the block writer behind `test/metrics.ts`. Without one of these the unmutated tests fail, and say so.
+  for (const d of ['contracts', 'edge/src', 'anomaly/src', 'control/src', 'control/openapi.json', 'dashboard/src', 'shard/src', 'engine/wasm-query/js', 'engine/wasm/test/vzb1.ts']) if (existsSync(join(repo, d))) cpSync(join(repo, d), join(dir, d), { recursive: true })
   const skip = new Set(['node_modules', '.capture', '.wrangler'].map((d) => join(source, d)))
   cpSync(source, join(dir, 'ruler'), { recursive: true, filter: (p) => ![...skip].some((s) => p === s || p.startsWith(`${s}/`)) })
   symlinkSync(join(source, 'node_modules'), join(dir, 'ruler', 'node_modules'), 'dir')
