@@ -15,3 +15,14 @@
  * The source of one character class, for a regular expression with the `u` flag.
  */
 export const INVISIBLE_CLASS = String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFC}]`
+
+/** Marks that look like the ones `quoted` puts around a text, so that none inside it can seem to end it. An apostrophe is not one. */
+const QUOTES = /["\u{201C}-\u{201F}\u{2039}\u{203A}\u{AB}\u{BB}\u{275D}\u{275E}\u{2760}\u{275F}\u{2E42}\u{301D}-\u{301F}\u{FF02}\u{2033}\u{2036}\u{2BA}\u{2EE}]/gu
+
+/**
+ * Somebody else's words for themselves, as a person is shown them: between quotation marks, with none of its own inside. An
+ * application's name on the approval page and in its text form (D107): what stands between the marks is theirs, what stands outside is viz's.
+ */
+export const quoted = (text: string): string => `\u201C${unquoted(text)}\u201D`
+/** The same without the marks around it. */
+export const unquoted = (text: string): string => text.replace(QUOTES, ' ').replace(/ {2,}/g, ' ').trim()

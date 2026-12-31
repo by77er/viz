@@ -74,12 +74,15 @@ export type OAuthScope = (typeof OAUTH_SCOPES)[number]
  * What each scope lets an application do, in the words a person approves: the text form of
  * `/oauth/authorize` and the approval page (D107) say the same. True for what the agent surface serves
  * today, which is all a grant reaches: `read` runs PromQL there, and no tool returns traces or logs.
+ *
+ * Whether the tenant lets applications use `dashboards:apply` is not in its words: it is a setting that can change after the
+ * approval, and `agentsMayApply` below says what it is now.
  */
 export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
   read: 'read your metrics',
   'dashboards:read': 'read dashboards and their history',
   'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
-  'dashboards:apply': 'change dashboards without asking, if this tenant allows it',
+  'dashboards:apply': 'change dashboards by itself, without asking',
   'monitors:read': 'read monitors and their alerts',
 }
 
@@ -632,8 +635,9 @@ export interface OAuthEarlierConnection {
  * keeps the code, at least `codeSeconds`; a later approval makes a grant whose code nobody waits for, which ends
  * after `codeSeconds` (`not-exchanged`).
  *
- * A refusal at a limit of the tenant (409 `too-many-grants`, `too-many-clients`, `too-many-keys`, 429 `too-many-approvals`) carries `earlier`
- * and `withheld` as this answer would, so that the person can make room with `ends`, and is not shown as allowed what the key does not hold.
+ * A refusal at a limit of the tenant (409 `too-many-grants`, `too-many-clients`, `too-many-keys`, 429 `too-many-approvals`) carries `earlier`,
+ * `withheld` and `agentsMayApply` as this answer would, so that the person can make room with `ends`, and is not shown as allowed what the key does
+ * not hold. `too-many-approvals` says also in how many seconds the next one is accepted: `retryAfterS`, and the header `Retry-After`.
  */
 export interface OAuthApproveAnswer {
   outcome: 'approved'
@@ -651,6 +655,11 @@ export interface OAuthApproveAnswer {
    * an earlier connection of this application by this key is refused (422), and then nothing is approved.
    */
   ended: OAuthEarlierConnection[]
+  /**
+   * Whether the tenant lets applications change dashboards by themselves now (its setting `agentsMayApply`). False: `dashboards:apply` is
+   * granted and does nothing until an admin turns the setting on. Absent from a control of a release before the approval page: not known.
+   */
+  agentsMayApply?: boolean
   /** Where the approval code goes: the redirect URI and its host (with port). */
   returnsTo: { host: string; uri: string }
   /**
