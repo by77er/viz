@@ -22,13 +22,9 @@ const asked = process.env.VIZ_E2E_TENANT_LIMITS === '1' ? {} : { skip: 'changes 
 
 const put = async (section, value, more = {}) => ok(await control('PUT', `/settings/${section}`, { json: { value, ...more } }), 200).json
 const read = async (section) => ok(await control('GET', `/settings/${section}`), 200).json
-/**
- * Sets fields of a section while `fn` runs, and puts back the value it had, whatever happens. A tenant that had no
- * limits gets the default number of active series, which is the same as none: a record of limits cannot be emptied again.
- */
+/** Sets fields of a section while `fn` runs, and puts back the value it had, whatever happens. */
 async function withSetting(section, value, fn) {
-  const set = (await read(section)).value ?? {}
-  const was = section === 'limits' && !Object.keys(set).length ? { active_series: 1_000_000 } : set
+  const was = (await read(section)).value ?? {}
   try {
     await put(section, { ...was, ...value })
     return await fn()
@@ -107,7 +103,8 @@ test('CTL-102 the log and trace query limits refuse a query past them with 422 a
     [{ log_query_max_rows: 1, trace_query_max_spans: 1 }, /limit max_rows/, /limit max_spans/],
     [{ log_query_max_bytes: 1, trace_query_max_bytes: 1 }, /limit max_fetch_bytes/, /limit max_(query_)?fetch_bytes/],
   ]) {
-    await withSetting('limits', limits, async () => {
+    // A record of limits cannot be emptied again; the default number of active series is the same as none.
+    await withSetting('limits', { active_series: 1_000_000, ...limits }, async () => {
       for (const [what, ask, says] of [['log', askLogs, saysLogs], ['trace', askSpans, saysSpans]]) {
         const { value: res } = await eventually(`${Object.keys(limits)} to be in effect for a ${what} query`, async () => { const x = await ask(); return says.test(x.text) && x }, REACHED)
         assert.equal(res.status, 422, res.text.slice(0, 200))

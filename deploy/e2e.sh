@@ -74,6 +74,14 @@ check() {
 up() {
   need STAGE STATE
   mask
+  # Before a stage is made: bootstrap never writes over a key, and would say so only once the stage stands.
+  local key
+  for key in owner.key other.key; do
+    if [ -e "$STATE/$key" ] || [ -L "$STATE/$key" ]; then
+      echo "e2e.sh: $STATE/$key exists; it may hold a key of an earlier stage. Move it away or name another --state. Nothing was deployed." >&2
+      exit 1
+    fi
+  done
   startable
   OURS=1
   mkdir -p "$STATE"

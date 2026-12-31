@@ -9,15 +9,50 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
+  wasm:
+    name: WASM engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/wasm/target
+            engine/wasm-query/target
+          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Build
+        run: |
+          engine/wasm/build.sh
+          engine/wasm-query/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-engines
+          path: |
+            engine/wasm/js/viz_engine.wasm
+            engine/wasm-query/js/viz_query.wasm
+          if-no-files-found: error
+          retention-days: 30
+
   run:
     name: ${{ matrix.name }}
-
+    needs: wasm
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "control mutants D111", "install": "control", "wasm": false, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; cd control; echo '== unmutated'; npx vitest run --maxWorkers=4 test/streams.test.ts > /tmp/u.log 2>&1 || { tail -40 /tmp/u.log; exit 1; }; tail -8 /tmp/u.log; echo '== unmutated passed'; rc=0; MUTANT_TESTS='test/streams.test.ts' MUTANT_TIMEOUT_S=180 node scripts/mutants.mjs 'streams (D111)' || rc=1; exit $rc", "minutes": 40, "artifact": "control-mutants-D111"}, {"name": "control suite", "install": "control", "wasm": false, "run": "cd control; npx tsc --noEmit; npx vitest run --maxWorkers=3 > /tmp/s.log 2>&1; rc=$?; grep -E 'FAIL|\u00d7|Test Files|Tests ' /tmp/s.log | head -40; exit $rc", "minutes": 30, "artifact": "control-suite"}]
+        include: [{"name": "ops9 deploy suite", "install": "deploy deploy/gateway stack control query ruler mcp publisher edge shard app design-system", "wasm": true, "run": "git fetch -q --depth=1 origin 749f3cbf6eb08251dfbaa3fb73e6e6cd68a43525 && git checkout -q FETCH_HEAD -- .github/workflows; rm -f .github/workflows/job.yml; cd deploy && npm test && cd ../e2e && npm test", "minutes": 45, "artifact": "ops9-deploy-suite"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }

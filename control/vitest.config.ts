@@ -10,15 +10,13 @@ import { experimental_readRawConfig } from 'wrangler'
  * limiters there with production limits and placeholder namespace ids, and the plugin would bind them
  * in every test file (it merges bindings by name, so they cannot be unset below). The tests want them
  * absent unless a test puts its own in place (test/ratelimit*.test.ts, with the small RL_TEST_*
- * limits below), as a deployment without the bindings runs. Nor its `services` (D111): viz-ingest is
- * not here; a test of the streams puts a stand-in in the tenant's object (test/streams.test.ts), and
- * the real entrypoint is asked in stack/test/gateway/. Everything else is read from the file as
+ * limits below), as a deployment without the bindings runs. Everything else is read from the file as
  * it is. Written to `.wrangler/test/wrangler.json` (git-ignored), which no release reads.
  */
 function testWranglerConfig(): string {
   const here = dirname(fileURLToPath(import.meta.url))
   const { rawConfig } = experimental_readRawConfig({ config: join(here, 'wrangler.jsonc') })
-  const { ratelimits: _ratelimits, services: _services, ...rest } = rawConfig as Record<string, unknown>
+  const { ratelimits: _ratelimits, ...rest } = rawConfig as Record<string, unknown>
   // In this checkout's .wrangler/ (git-ignored), not node_modules, which a scratch copy may share by link.
   const out = join(here, '.wrangler', 'test', 'wrangler.json')
   mkdirSync(dirname(out), { recursive: true })

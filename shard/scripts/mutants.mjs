@@ -14,7 +14,6 @@
 // a git checkout. Copy the repository without `.git` elsewhere, with a link to `shard/node_modules`.
 // Of the others, the tests need `contracts/`, `ledger/src/`, `ledger/bench/`, `edge/src/`,
 // `engine/wasm/js/` (with the built engine, which git does not hold) and `engine/wasm/test/`.
-// Without one of them no test starts: the script looks for them first (NEEDS).
 import { execSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,12 +24,6 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const check = process.argv[2] === '--check'
 if (!check && existsSync(`${ROOT}.git`)) {
   console.error(`mutants: ${ROOT} is a git checkout. Run this on a copy in a scratch directory (AGENTS.md, Evidence).`)
-  process.exit(2)
-}
-const NEEDS = ['contracts', 'edge/src', 'engine/wasm/js', 'engine/wasm/test', 'ledger/src', 'ledger/bench/prereg']
-const absent = NEEDS.filter((d) => !existsSync(ROOT + d))
-if (!check && absent.length) {
-  console.error(`mutants: this copy lacks ${absent.join(', ')}, which the tests import from: none would start, and every mutant would look killed.`)
   process.exit(2)
 }
 
@@ -109,51 +102,15 @@ const mutants = [
   //    and janitor/ as well: shard/README.md, "Mutation checks" (run over a copy of the tree). ──
   ['D61: acknowledge before logged (a committed registration is taken as logged)', F, '        logged = answer.logged === true', '        logged = true', T.registration],
   ['D61: acknowledge before logged (a new stream is accepted unregistered)', F, "    return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", '    return true', T.registration],
-  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal(req.tenant)', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal(req.tenant) }', T.registration],
-  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: Math.max(", T.registration],
-  ['D111: a first refusal says to come back before a registration can be done', F, 'Math.max(ms, usually, asked)', 'Math.max(ms, asked)', T.registration],
-  ['D111: every refusal says to wait for a whole registration', F, 'const usually = usual - Math.max(0, now - (r?.since ?? now))', 'const usually = usual', T.registration],
-  ['D111: a refusal does not say when the ledger is asked again', F, 'Math.max(ms, usually, asked)', 'Math.max(ms, usually)', T.registration],
+  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal()', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal() }', T.registration],
+  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: ms + Math.floor(Math.random() * ms) }", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: ms + Math.floor(Math.random() * ms) }", T.registration],
   ['D61: a read naming a lost stream does not start and register a fresh one', F, '        const fresh = this.createStream(tenant, 0, incarnation)', "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)", T.registration],
   ['D61: an answer without `logged` (an older ledger) is taken as logged', F, '        logged = answer.logged === true', '        logged = answer.logged !== false', T.registration],
   ['D61: no single-flight', F, '    if (r.inFlight) return r.inFlight\n', '', T.registration],
-  ['D61: no cap on registration calls in flight (m-5)', F, '    while (this.regSlots.all < slots) {', '    while (true) {', T.registration],
+  ['D61: no cap on registration calls in flight (m-5)', F, '    if (this.regSlots < Math.max(1, this.cfg.maxRegistrations)) {', '    if (true) {', T.registration],
   ['D61: S5 is not healed (m-7)', F, '    if (!s || s.registered || s.incarnation !== r.incarnation || s.nextSeq !== 1) return', '    return', T.registration],
-  ['D61: the alarm does not retry registrations', F, '    for (const tenant of ask) void this.register(tenant)\n', '', T.registration],
-  ['D111: a call in flight past its deadline leaves it there', F, '      if (r.inFlight === null) ask.push(tenant)\n', '      if (r.inFlight !== null) continue\n      ask.push(tenant)\n', T.registration],
-  ['D111: the alarm waits for the calls it starts', F, '    for (const tenant of ask) void this.register(tenant)\n', '    await Promise.allSettled(ask.map((tenant) => this.register(tenant)))\n', T.registration],
-  ['D111: the alarm asks about each registration at its own time, never about those due a moment later', F, '      if (r.at > now + ALARM_SLACK_MS) continue\n', '      if (r.at > now) continue\n', T.registration],
-  ['D111: a call starts without an alarm for the case that it is lost', F, '    await this.armBy(r.at).catch(() => undefined)\n', '', T.registration],
-  ['D111: after a call no alarm is set for the next question', F, '    if (left) await this.armBy(left.at).catch(() => undefined)\n    else if', '    if', T.registration],
-  ['D111: the alarm stays when the last stream is registered', F, '    else if (this.regs.size === 0) await this.arm().catch(() => undefined)\n', '', T.registration],
-  ['D111: a call in flight has no deadline of its own', F, '    r.at = this.lostBy(Date.now())\n', '', T.registration],
-  ['D111: a call that failed keeps its slot', F, '    } finally {\n      this.releaseRegSlot(turn)\n    }\n', '    } finally {\n      if (!failed) this.releaseRegSlot(turn)\n    }\n', T.registration],
-  ['D111: a registered stream stays on the schedule', F, '    if (this.regs.get(tenant)?.incarnation === incarnation) this.regs.delete(tenant)\n', '', T.registration],
-  ['D111: "not logged yet" waits by the number of questions', F, '(now - (r.asked ?? r.since)) / 4', 'this.cfg.registerBackoffMs * 2 ** (r.attempts - 1)', T.registration],
-  ['D111: after errors it waits by the number of questions', F, ': now - r.failingSince\n', ': this.cfg.registerBackoffMs * 2 ** (r.attempts - 1)\n', T.registration],
-  // ── whose turn it is (D111) ──
-  ['D111 turns: new streams always go first', F, 'this.regWaiters[this.regTurn].length > 0 ? this.regTurn : other', 'this.regWaiters[NEW].length > 0 ? NEW : ANSWERED', T.registration],
-  ['D111 turns: those whose ledger has answered always go first', F, 'this.regWaiters[this.regTurn].length > 0 ? this.regTurn : other', 'this.regWaiters[ANSWERED].length > 0 ? ANSWERED : NEW', T.registration],
-  ['D111 turns: a ledger that failed goes before the new ones, in its three quarters', F, '      let go = this.regWaiters[turn].shift()\n', '      let go = this.regSlots.failing < forFailing && this.regWaiters[FAILING].length > 0 ? undefined : this.regWaiters[turn].shift()\n', T.registration],
-  ['D111 turns: with one slot, a ledger that failed is never asked again', F, 'Math.max(1, slots - Math.ceil(slots / 4))', '(slots - Math.ceil(slots / 4))', T.registration],
-  ['D111 turns: ledgers that failed may take every slot', F, 'this.regSlots.failing < forFailing', 'this.regSlots.failing < slots', T.registration],
-  ['D111 turns: ledgers that failed leave one slot', F, 'slots - Math.ceil(slots / 4)', 'slots - 1', T.registration],
-  ['D111: four registration calls at once, as before S34', F, '  maxRegistrations: 64,', '  maxRegistrations: 4,', T.registration],
-  ['D111 turns: a ledger that failed waits among the new ones', F, 'r.failingSince !== null ? FAILING : r.attempts > 0', 'r.failingSince !== null ? NEW : r.attempts > 0', T.registration],
-  ['D111 turns: a failing ledger does not give back its place', F, '    if (turn === FAILING) this.regSlots.failing--\n', '', T.registration],
-  ['D111 turns: the first call waits as long as any', F, 'r.attempts === 0 ? Math.min(this.cfg.registerFirstTimeoutMs, this.cfg.registerTimeoutMs) : this.cfg.registerTimeoutMs', 'this.cfg.registerTimeoutMs', T.registration],
-  ['D111 turns: by default the first call waits a minute', F, '  registerFirstTimeoutMs: 2_000,', '  registerFirstTimeoutMs: 60_000,', T.registration],
-  ['D111 turns: a refusal is looked at only when it is the first answer to the first call', F, '        if (!(e instanceof Silence)) await this.lowerThanLedger', '        if (!(e instanceof Silence) && r.attempts === 1) await this.lowerThanLedger', T.registration],
-  ['D111 turns: a ledger that said nothing is asked a second thing', F, '        if (!(e instanceof Silence)) await this.lowerThanLedger', '        await this.lowerThanLedger', T.registration],
-  ['D111 turns: the pause counts the wait for the first slot', F, '(now - (r.asked ?? r.since)) / 4', '(now - r.since) / 4', T.registration],
-  ['D111: nobody asks until a clock that stepped back has caught up', F, 'return left > this.cfg.registerBackoffMaxMs ? 0 : Math.max(0, left)', 'return Math.max(0, left)', T.registration],
+  ['D61: the alarm does not retry registrations', F, '    const due = [...this.regs].filter(([, r]) => r.inFlight === null && r.at <= now)', '    const due = [...this.regs].filter(() => false)', T.registration],
   ["D61: a new stream's registration is not rebuilt from storage", F, '        if (!s.registered && s.nextSeq === 1 && !this.regs.has(tenant)) this.regs.set(tenant, this.newRegistration(s.incarnation, at))', '', T.registration],
-  // ── streams registered ahead of their senders (D111) ──
-  ['D111: an append looks into every stream that holds nothing', F, '    for (const [tenant, s] of this.streams) {\n      if (holdsNothing(s)) continue\n      const unsent', '    for (const [tenant, s] of this.streams) {\n      const unsent', T.registration],
-  ['D111: the look for pending segments goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', '      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', T.registration],
-  ["D111: the cron's question goes into every stream that holds nothing", F, '      if (holdsNothing(s)) continue\n      const r = sql.exec(`SELECT COUNT(*)', '      const r = sql.exec(`SELECT COUNT(*)', T.registration],
-  ['D111: the alarm goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      // 1. Seal streams', '      // 1. Seal streams', T.registration],
-  ['D111: a stream with one batch is taken for one that holds nothing', F, 'const holdsNothing = (s: Stream): boolean => s.nextSeq === 1', 'const holdsNothing = (s: Stream): boolean => s.nextSeq <= 2', T.registration],
   // ── time bounds of span and log batches (D72; review m-3 of design/reviews/signals-end-to-end.md) ──
   ['D72: hull lower edge off by one (a batch whose last start is exactly minTs is skipped)', TT, SKIP, SKIP.replace('t.max_ts < ?', 't.max_ts <= ?'), T.bounds],
   ['D72: hull upper edge off by one (a batch whose first start is exactly maxTs is skipped)', TT, SKIP, SKIP.replace('t.min_ts > ?', 't.min_ts >= ?'), T.bounds],

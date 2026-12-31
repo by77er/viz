@@ -22,10 +22,10 @@ somebody who deploys meanwhile; the scripts are in `e2e/ops/`, each says at its 
 | Id | What a user can do | Result | Evidence |
 |---|---|---|---|
 | **See it from outside** | | | |
-| OPS-01 | See without a key whether a viz is up, and which part is not | works, with a caveat | Test. A part that answers but can do nothing looks healthy: OPS-F6 |
+| OPS-01 | See without a key whether a viz is up, and which part is not | works, with a caveat | Test. A part that lacks a binding is named; one that throws on its work looks healthy |
 | OPS-02 | See which release serves | works, with a caveat | Test. It is the gateway's release |
-| OPS-03 | See that a deploy stopped half way | not implemented | `todo` test, OPS-F6. With the account: `deploy/release.mjs status` |
-| OPS-04 | See that the publisher is down | not implemented | `todo` test, OPS-F6 |
+| OPS-03 | See that a deploy stopped half way | works | Test, since the repair of OPS-F6. With the account: `deploy/release.mjs status` |
+| OPS-04 | See that the publisher is down | works, with a caveat | Test, since the repair of OPS-F6: that it answers, not that it publishes |
 | OPS-05 | Be sure that nobody else can make a tenant | works | Test: without the operator's one-time secret the route is the ordinary 404 |
 | OPS-06 | Be sure that only the gateway is public | works | Test: no other Worker answers on workers.dev |
 | OPS-07 | Read a sample, a log line and a trace back within a minute | works | Test: 1.1 to 1.5 s for all three |
@@ -109,6 +109,11 @@ somebody who deploys meanwhile; the scripts are in `e2e/ops/`, each says at its 
   log: minutes, and the owner's to do. (2) Write and read a log line and a trace, call `whoami` and one MCP tool, look at
   the age of the watchdog's last evaluation: small, `e2e/suites/ops.e2e.mjs` has each. (3) Let `plan` list what a Worker
   loses: small. (4) Wait for one flush to reach R2: medium, it needs something to ask.
+- **Largely done (D120), and open until production has the key.** With `SMOKE_KEY` the smoke test now writes and reads all three signals, waits
+  for log lines to come back from a file in R2, and asks control, one MCP tool and the rules; the start page is opened in a browser when it is built;
+  `plan` refuses a release that takes a binding, cron or consumer away. Every fault of the table but two is caught, by the smoke test
+  or by `plan`: tried against a small viz broken in that way, not on Cloudflare yet. The two that still pass are the publisher that publishes nothing and another OAuth key. Without the key a deploy
+  still passes, and its summary now warns of what nobody checked.
 
 ### OPS-F2 (major): nothing tells an operator that something is wrong, and no page says what to do
 
@@ -136,6 +141,8 @@ somebody who deploys meanwhile; the scripts are in `e2e/ops/`, each says at its 
   already know, where a check can ask for it: age of the oldest unflushed segment, how full the fullest buffer is, dead
   letters, how late the ruler and the publisher are. Medium; STO-F5 asks for the same. (3) Until then
   `node e2e/ops/operator-view.mjs --stage <s>` gathers what Cloudflare knows.
+- **The page is there (D120): `deploy/RUNNING.md`**, an entry for each trouble of the table, with what of it was tried. Points (2) and an alert are not
+  done: somebody has to look.
 
 ### OPS-F3 (major): when flushing stops, logs are refused after a minute and metrics after three
 
@@ -181,6 +188,9 @@ somebody who deploys meanwhile; the scripts are in `e2e/ops/`, each says at its 
   days as an artifact of that run, and `rollback_to` uses it. The automatic rollback does not.
 - **Fix, small.** When the Workers that serve are not all of one release, say so before anything is uploaded, and roll
   back to the record of the last whole release. Add the row to the table.
+- **Repaired (D120):** a deploy that passes its smoke test records its versions in the deployment's bucket, and one that fails goes back to
+  those, every Worker, whatever served when it began (`deploy/lib/good.mjs`; `deploy/test/good.test.mjs` stops a deploy at each point). Measured
+  against a played account, not on Cloudflare.
 
 ### OPS-F5 (major): at a small company's rate, logs and traces can be looked at for seconds, not hours
 
@@ -218,6 +228,8 @@ second, from ten services) and 200 spans a second.
   neighbouring answer (100146); this one has none.
 - **Fix, small.** Retry `wrangler deploy` on 10007 within the same budget, and print "run it again" where that is the
   remedy.
+- **Repaired (D120):** `wrangler deploy` of a Worker that did not exist when the run began is tried again on 10007, within 60 s; past that the deploy
+  says to run the same command again. Tested with a wrangler that gives this answer, not on Cloudflare.
 
 ### OPS-F7 (major): making a second tenant right after a first can fail with 401, and works a minute later
 
@@ -254,6 +266,8 @@ second, from ten services) and 200 spans a second.
   reader to a running one. It is major because the page, followed to the letter, aims at the owner's domain.
 - **Fix.** One page, "Your own viz": what is needed, one command, what to change for a domain. Half a day. Let `deploy.sh
   --stage` acknowledge the migrations of a stage that does not exist yet: small.
+- **Repaired (D120):** `deploy/RUNNING.md`, "Your own viz", linked from the front page: what is needed, the commands for one on `workers.dev`, what to change
+  for a domain. A stage's first deployment no longer asks for its migrations. The way with a domain was read from the scripts and not tried.
 
 ### OPS-F6 (minor): `/healthz` says "healthy" of a viz that stores nothing, answers nothing, or is half upgraded
 
@@ -266,6 +280,8 @@ second, from ten services) and 200 spans a second.
   (`deploy/gateway/src/index.ts:276`).
 - **Fix, small.** Every backend answers with its release and the bindings it finds; ask the publisher too. Two `todo`
   tests wait for it: OPS-03 and OPS-04.
+- **Repaired (D120):** each Worker answers with its release and the bindings it found, the publisher is asked too, and a mix of releases is named in `notes`
+  (`contracts/health.ts`). What a binding cannot show, a queue without its consumer or a handler that throws, `/healthz` still does not say.
 
 ### OPS-F9 (minor): after an interrupted bootstrap the same command refuses to run, over a file it left empty
 
@@ -277,6 +293,7 @@ second, from ten services) and 200 spans a second.
   that only one may run. Both can be run again.
 - **Repaired in #37:** a file to which no key was written is removed at the end, also after Ctrl-C, and the message about a 401 or
   404 that lasts names another run as a cause.
+- **And since D120** a bootstrap that finds another's one-time secret waits for its turn, and a key file that is empty is said to be empty.
 
 ### OPS-F19 (minor), repaired in #37: a stopped bootstrap left its one-time secret set
 
@@ -291,17 +308,6 @@ Held back until the repair was on `main` (`c3e1f734`, 2026-12-24).
   held in every case. The README says so now.
 - **Repair.** The script listens for the three signals, lets a request under way finish, deletes the secret and says what exists.
 
-### OPS-F20 (minor), repaired in #47: one tenant's merges could end the maintenance run that others share
-
-Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC). It is the other half of OPS-F18.
-
-- **What happened.** A sample whose value never changes takes 0.4 to 0.9 bytes in a merged file, and merges were priced by size. 33 million such samples (150,000 series over
-  55 minutes, within the default limits), sent in a minute and a half, led to two runs ended at 32.0 and 30.0 s of CPU, beside runs of 18.7, 29.8 and 30.4 s.
-- **Whom else it reached.** One run takes up to 20 messages, of any tenants, one after the other. When it was ended, the tenants after the heavy one got nothing done until
-  their messages came again, and each delivery spent one of five retries. Read in `consumeMaintBatch`, not tried with two tenants. Merges and expiry were late; nothing was lost.
-- **Repair.** Merges are priced by what is in the files. Every tenant's expiry and deletion come before anybody's merges. A batch that comes back does one smaller merge and sends what is due
-  for the others on as messages of their own (D113 points 5 to 7). Not run again with this load.
-
 ### OPS-F10 (minor): when Cloudflare refuses the token, the deploy stops at a number, and no page says what to do
 
 - **Reproduce.** `CLOUDFLARE_API_TOKEN=<not a token> node deploy/resources.mjs ensure --stage <s>`: `resources: Cloudflare
@@ -310,6 +316,8 @@ Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC)
 - **What should happen.** The variable and the remedy in the message; a row in "When a deploy fails"; how long the token
   lives and how to replace it in "One-time setup".
 - **Fix, small.**
+- **Repaired (D120):** the message names the variable, the secret and the page; `deploy/RUNNING.md`, "The Cloudflare token does not work any more", says how to
+  replace it. Nothing warns before a token expires.
 
 ### OPS-F12 (minor): log streams without a `job` or `instance` label all go to one shard
 
@@ -379,6 +387,7 @@ Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC)
   for my 2,375, the product of three hours. They are deleted one call at a time (`deploy/resources.mjs:368`), and
   nothing says so or shows progress; spike S19 was cut off by its shell's limit this way. Delete in batches of 1,000, or
   say how far it is.
+  **Half done (D120):** it says how many are left and for about how long, and goes on when it is run again.
 - **OPS-F17 (nit).** The list of monitors and the rules API may say that a rule was last evaluated minutes ago when it runs
   every minute: 163 s for a rule whose newest sample was 43 s old, and up to 176 s for the watchdog. After a restart the
   ruler knows only what it wrote down in the last five minutes (`contracts/rules.ts:718-727` says so; no page a user or an
