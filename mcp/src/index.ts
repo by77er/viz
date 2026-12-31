@@ -1,3 +1,4 @@
+import { readCapped } from './body'
 import { AuthError, type Caller, type Identity, hasScopes, identify, identifyOAuth, presentedOAuth } from './auth'
 import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient } from './clients'
 import { readCapped } from '../../contracts/body'
@@ -9,6 +10,7 @@ import { REST_PREFIX, problem, serveRest } from './rest'
 import { type BudgetHook, type Limits, type Session, limitsFrom, namesLoader, newUsage, returnedCounters } from './session'
 
 export { clearAuthCache } from '../../edge/src/auth'
+export { readCapped } from './body'
 export { clearNamesCache } from './session'
 
 /**

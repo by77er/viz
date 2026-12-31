@@ -211,6 +211,8 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
   tell it. `mcp/README.md:1149` knows that no notification is ever sent, but not what that does to a client that waits.
 - **Fix:** declare `listChanged: false` for tools, resources and prompts: one line, tried. The lists change only with a
   release.
+- **Repaired in #43** (D135): `listChanged` is `false` for all three lists, and a subscription is acknowledged and ends.
+
 
 ### MCP-F4 (major): a quantile over `sum(…)` without `by (le)` passes the check, and `query` then says the series are not there
 
