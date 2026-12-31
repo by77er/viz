@@ -360,12 +360,12 @@ test('STO-15 only an admin key changes retention, and a stale version is refused
   assert.equal(stale.json.code, 'stale-version')
 })
 
-test('STO-17 a retention for rollups is not accepted while no rollups are made', { todo: 'STO-F2: metric_5m_days and metric_1h_days are documented and accepted, and nothing keeps what they promise' }, async () => {
+test('STO-17 a retention for rollups is not accepted while no rollups are made', async () => {
   const res = await tryOut({ value: { metric_samples_days: 30, metric_5m_days: 90, metric_1h_days: 365 }, confirmShorter: true })
   assert.equal(res.status, 422, 'refused, or built')
 })
 
-test('STO-18 the effective retention names every signal, logs and traces too', { todo: 'STO-F7: a policy that names metrics alone is shown without the 30 days that logs and traces get' }, async () => {
+test('STO-18 the effective retention names every signal, logs and traces too', async () => {
   const { effective } = ok(await tryOut({ value: { metric_samples_days: 40 }, confirmShorter: true }), 200).json
   assert.deepEqual([effective.metric_samples_days, effective.log_days, effective.trace_days], [40, 30, 30])
 })

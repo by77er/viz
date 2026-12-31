@@ -1,28 +1,29 @@
 import { DurableObject } from 'cloudflare:workers'
+import { readDryRun } from '../../contracts/dry-run'
 import { parseLimitCeilings } from '../../contracts/limits.mjs'
 import { TENANT_ID } from '../../contracts/ledger'
 import { openSchema, refusalOf, type SchemaState, type SchemaTooNew, SchemaTooNewError } from '../../contracts/schema'
 import { type Caps, capsFrom } from './caps'
-import { Problem, schemaProblem } from './errors'
+import { Problem, invalid, schemaProblem } from './errors'
 import type { Actor, Identity } from './identity'
-import { auditOps } from './ops-audit'
+import { type TargetType, auditOps } from './ops-audit'
 import { dashboardOps } from './ops-dashboards'
 import { expireProposals, proposalOps } from './ops-proposals'
 import { issueServiceKey, keyOps, newKey, purgeStaleSecrets } from './ops-keys'
 import { closedDue } from './kept'
-import { mayApply, purgeDashboards } from './ops-dashboards'
+import { applyScopeProblem, mayApply, purgeDashboards } from './ops-dashboards'
 import { notificationTarget, settingsOps } from './ops-settings'
 import { SERVICE_INSTANCE, SERVICE_KEYS, type NotificationTargetResult, type ServiceKeyResult, type TenantServiceRpc } from '../../contracts/control'
 import { type IntrospectionResult, type RevokeResult, type TenantOAuthRpc, type TokenRequest, type TokenResult, parseCredential } from '../../contracts/oauth'
 import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
-import { type OpInput, type OpName, type OpResult, routeOf } from './routes'
+import { type OpInput, type OpName, type OpResult, type Route, parametersOf, routeOf, takesParameter } from './routes'
 import { type KvState, Outbox } from './outbox'
 import { TENANT_SCHEMA } from './schema'
 import { askForStreams, oweStreams, retryStreams, streamsDue } from './streams'
 import type { TenantPool, TenantStreamsRpc } from '../../contracts/ingest'
 import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_APPLY_DELAY_S } from '../../contracts/maintenance'
-import { randomId } from './util'
+import { isRecord, randomId } from './util'
 
 export interface TenantEnv extends OAuthEnv {
   CONFIG: KVNamespace
@@ -74,6 +75,9 @@ class Rollback extends Error {
 /** A mutation that turned out to change nothing: no revision, no audit row. */
 export class NoChange extends Rollback {}
 
+/** Said with `"kv": "pending"`: the change is made, and yet the next requests may be answered as if it were not. */
+const PENDING_NOTE =
+  'KV has not taken this change yet. The change is made, and viz goes on writing it to KV: nothing needs to be sent again. Until then the services that take data and answer queries go by what KV had before, so they may refuse a new key now and then.'
 
 const OPS: Record<OpName, Op> = {
   // mayApply: whether this caller's direct dashboard writes take effect (rather than being refused or
@@ -94,6 +98,29 @@ const OPS: Record<OpName, Op> = {
  */
 const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unknown>>> = {
   'oauth.approve': (t, input) => prepareApprove(t, input.body),
+}
+
+/**
+ * What a request asks for besides its operation's own fields, settled here for every route at once:
+ * whether it is a dry run, by the rule all of viz's APIs share (contracts/dry-run.ts), and that it
+ * has no query parameter the route does not take. Both are refused rather than ignored, because the
+ * answer would look right: the change made, or a list without the filter that was asked for.
+ */
+function askedOf(route: Route, input: OpInput): { dryRun: boolean } {
+  let dryRun = false
+  if (route.mutation) {
+    const body = input.body === undefined ? {} : input.body
+    if (!isRecord(body)) throw invalid('The request body must be a JSON object.', 'Send a JSON object, or no body at all.')
+    const asked = readDryRun(Object.entries(input.query).flatMap(([name, values]) => values.map((v) => [name, v] as const)), body)
+    if (!asked.ok) throw invalid(asked.problems[0]!.message, asked.problems[0]!.fix, { field: asked.problems[0]!.path })
+    dryRun = asked.dryRun
+  }
+  const unknown = Object.keys(input.query).find((name) => !takesParameter(route, name))
+  if (unknown !== undefined) {
+    const known = parametersOf(route).map((p) => p.replace('*', '<name>'))
+    throw new Problem(400, 'unknown-parameter', `Unknown query parameter "${unknown}".`, known.length ? `This request takes: ${known.join(', ')}.` : 'This request takes no query parameters; leave it out.', { field: unknown })
+  }
+  return { dryRun }
 }
 
 /**
@@ -224,7 +251,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
 
   // ---- audit and outbox: only ever called inside a mutation's transaction ----
 
-  audit(actor: Actor, now: number, action: string, targetType: string, targetId: string, before: unknown, after: unknown): string {
+  audit(actor: Actor, now: number, action: string, targetType: TargetType, targetId: string, before: unknown, after: unknown): string {
     const id = `a_${randomId(22)}`
     this.run(
       'INSERT INTO audit (tenant, id, at, subject, kind, name, action, target_type, target_id, before, after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -259,8 +286,10 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       return { result, committed: true }
     } catch (e) {
       if (e instanceof Rollback) {
-        const body = e.result.body
-        return { result: { ...e.result, body: typeof body === 'object' && body !== null ? { ...body, dryRun: c.dryRun } : body }, committed: false }
+        // `dryRun` first, and no ETag of something a dry run only tried: nothing in the answer to a dry run can be used.
+        const { status, body, headers } = e.result
+        const shown = typeof body === 'object' && body !== null ? { dryRun: c.dryRun, ...body } : body
+        return { result: { status, body: shown, ...(headers && e instanceof NoChange ? { headers } : {}) }, committed: false }
       }
       throw e
     }
@@ -546,6 +575,9 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     const identity: Identity = { ...id, ...live }
     const { scopes } = routeOf(op)
     if (!scopes.some((s) => identity.scopes.includes(s))) {
+      // Whoever may propose is told what to do instead.
+      const instead = identity.scopes.includes('dashboards:write') ? applyScopeProblem(op) : null
+      if (instead) throw instead
       throw new Problem(403, 'missing-scope', `This needs one of the scopes: ${scopes.join(', ')}.`, `Use a key that has one of: ${scopes.join(', ')}. This key has: ${identity.scopes.join(', ') || 'none'}.`, { required: scopes })
     }
     return identity
@@ -559,8 +591,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       const now = Date.now()
       const identity = await this.admit(id, op)
       const route = routeOf(op)
-      const body = input.body as { dryRun?: unknown } | undefined | null
-      const dryRun = route.mutation && (body?.dryRun === true || input.query.dryRun?.[0] === 'true')
+      const { dryRun } = askedOf(route, input)
       const c: Ctx = { id: identity, actor: { subject: identity.subject, kind: identity.kind, name: identity.name ?? null }, input, now, dryRun }
       const prepare = PREPARE[op]
       if (prepare) c.prepared = await prepare(this, input)
@@ -574,7 +605,8 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
 
       const { result, committed } = this.mutate(c, OPS[op])
       const kv = committed ? await this.settle() : null
-      return kv === null || typeof result.body !== 'object' || result.body === null ? result : { ...result, body: { ...result.body, kv } }
+      if (kv === null || typeof result.body !== 'object' || result.body === null) return result
+      return { ...result, body: { ...result.body, kv, ...(kv === 'pending' ? { note: PENDING_NOTE } : {}) } }
     } catch (e) {
       if (e instanceof Problem) return { status: e.status, body: e.body(), headers: { ...e.headers, 'Content-Type': 'application/problem+json' } }
       throw e

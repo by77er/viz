@@ -144,6 +144,7 @@ describe('proposals that create a dashboard', () => {
     const taken = await post(agent.key, '/proposals', { spec: SPEC('taken'), message: 'm' })
     expect([taken.status, taken.body.code]).toEqual([409, 'dashboard-exists'])
     expect(taken.body.fix).toContain('/dashboards/taken/proposals')
+    expect(taken.body.fix).not.toContain('Decline') // none was made
     const gone = await post(agent.key, '/proposals', { spec: SPEC('gone'), message: 'm' })
     expect([gone.status, gone.body.code]).toEqual([409, 'dashboard-deleted'])
 
@@ -174,7 +175,7 @@ describe('proposals that create a dashboard', () => {
     expect((await auditOf(t.admin, `&targetId=${id}`)).map((a) => a.action)).toEqual(['proposal.edit', 'proposal.edit', 'proposal.create'])
     // decline (the proposer may withdraw its own), and it is closed for good
     expect((await post(agent.key, `/proposals/${id}/decline`, { reason: 'not needed after all' })).body.proposal.status).toBe('declined')
-    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ code: 'proposal-closed', status: 'declined' })
+    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ status: 409, code: 'proposal-closed', proposalStatus: 'declined' })
     expect((await get(t.admin, '/dashboards/nodes_new')).status).toBe(404)
   })
 
@@ -183,7 +184,7 @@ describe('proposals that create a dashboard', () => {
     const id = (await post(agent.key, '/proposals', { spec: SPEC(), message: 'm' })).body.proposal.id
     const stub = stubOf(t.tenant)
     await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec('UPDATE proposals SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1000, t.tenant, id))
-    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ code: 'proposal-closed', status: 'expired' })
+    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ status: 409, code: 'proposal-closed', proposalStatus: 'expired' })
     await runDurableObjectAlarm(stub)
     expect((await get(dana.key, `/proposals/${id}`)).body.proposal.status).toBe('expired')
     expect((await get(t.admin, '/dashboards/nodes_new')).status).toBe(404)
@@ -219,9 +220,9 @@ describe('idempotency', () => {
     const [a, b] = await Promise.all([post(dana.key, `/proposals/${id}/apply`), post(t.admin, `/proposals/${id}/apply`)])
     expect([a.status, b.status].sort()).toEqual([200, 409])
     const loser = a.status === 409 ? a : b
-    expect(loser.body).toMatchObject({ code: 'proposal-closed', status: 'applied', appliedNumber: 1 })
+    expect(loser.body).toMatchObject({ status: 409, code: 'proposal-closed', proposalStatus: 'applied', appliedNumber: 1 })
     const retry = await post(dana.key, `/proposals/${id}/apply`)
-    expect(retry.body).toMatchObject({ code: 'proposal-closed', status: 'applied', appliedNumber: 1 })
+    expect(retry.body).toMatchObject({ status: 409, code: 'proposal-closed', proposalStatus: 'applied', appliedNumber: 1 })
     expect((await get(t.admin, '/dashboards')).body.items.map((d: any) => d.id)).toEqual(['nodes_new'])
     expect((await get(t.admin, '/dashboards/nodes_new/revisions')).body.items).toHaveLength(1)
     expect((await auditOf(t.admin, '&action=proposal.apply')).length).toBe(1)

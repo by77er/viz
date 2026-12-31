@@ -17,7 +17,7 @@ Each service checks its own scopes, exactly as written; a key holds any of them.
 | `write` | Sending metrics, traces and logs |
 | `read` | Querying them (Prometheus, Tempo and Loki APIs), and the MCP tools that query |
 | `dashboards:read` | Reading dashboards, revisions and proposals |
-| `dashboards:write` | Proposing dashboard changes and dry runs |
+| `dashboards:write` | Proposing changes to dashboards and new dashboards, and trying either with a dry run. Reverting, deleting and restoring a dashboard, setting its owner and applying a proposal need `dashboards:apply`, for a dry run too |
 | `dashboards:apply` | Changing dashboards directly, and applying proposals |
 | `monitors:read` | Reading monitors, rules, alerts, silences, the notifier; backtests |
 | `monitors:write` | Creating, changing and deleting monitors and rule groups; the notifier |

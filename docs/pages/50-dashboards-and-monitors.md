@@ -29,7 +29,7 @@ curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/service_red \
   -d '{"baseRevision": "0123456789abcdef0123456789abcdef", "ops": [{"op": "replace", "path": "/panels/p_latency/title", "value": "Latency p99"}], "dryRun": true}'
 ```
 
-Every write takes `"dryRun": true`: it runs every check and reports exactly what would happen, and changes nothing.
+Every write takes `"dryRun": true`, or `?dryRun=true`: it runs every check and reports exactly what would happen, and changes nothing. The answer begins with `"dryRun": true`, and what it would have made has no id and no secret there. Only `true` and `false` are taken; any other value or spelling is refused with 422, and nothing changes.
 
 ### Proposals {#proposals}
 

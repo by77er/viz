@@ -136,7 +136,7 @@ test('CTL-07 what is wrong with a new key is said by field, with the fix, and no
   assert.equal(ok(await control('POST', '/keys', { json: { name, scopes: ['read'], expiresAt: soon, dryRun: true } }), 201).json.key.expiresAt, soon)
 })
 
-test('CTL-08 `expiresAt` takes RFC 3339 and nothing else', { todo: 'CTL-F13: anything the JavaScript date parser takes is accepted: "2028", "Jan 5 2028", a date, a time with no zone' }, async () => {
+test('CTL-08 `expiresAt` takes RFC 3339 and nothing else', async () => {
   for (const expiresAt of ['2028', 'Jan 5 2028', '2028-01-05', '2028-01-05T00:00:00']) {
     const res = await control('POST', '/keys', { json: { name: `when ${runId}`, scopes: ['read'], expiresAt, dryRun: true } })
     assert.equal(res.status, 422, `${expiresAt} was read as ${res.json.key?.expiresAt}`)
@@ -264,7 +264,7 @@ test('CTL-17 `"dryRun": true` or `?dryRun=true` on every change to a key answers
   assert.deepEqual([await ours(), (await auditOf(key.id)).length], before)
 })
 
-test('CTL-18 a `dryRun` that is not exactly `true` is refused or taken as a dry run, never carried out', { todo: 'CTL-F1: "true", 1, ?dryRun=1 and ?dryRun=True are ignored, and the change is made' }, async () => {
+test('CTL-18 a `dryRun` that is not exactly `true` is refused or taken as a dry run, never carried out', async () => {
   const { key } = await makeKey('meant as a dry run')
   const disable = (opts) => control('POST', `/keys/${key.id}/disable`, opts)
   const forms = { 'the string "true"': { json: { dryRun: 'true' } }, 'the number 1': { json: { dryRun: 1 } }, '?dryRun=1': { query: { dryRun: 1 } }, '?dryRun=True': { query: { dryRun: 'True' } }, '?dryRun': { query: { dryRun: '' } } }
@@ -366,7 +366,7 @@ test('CTL-22 whoami tells any key its tenant, kind, name, scopes, and whether it
   assert.equal(await who('agent', 'dashboards:apply'), false, 'an agent, while agentsMayApply is off')
 })
 
-test('CTL-23 `dashboards:write` allows a dry run of every dashboard change', { todo: 'CTL-F8: setting an owner, deleting, reverting and applying answer 403 to a dry run with dashboards:write' }, async () => {
+test('CTL-23 a dry run needs the scope of the change it tries: with `dashboards:write` the ones that need `dashboards:apply` are refused, and the documentation says so', async () => {
   const { id, revision } = await aDashboard()
   const { key } = await keyOf('key', 'dashboards:write')
   const { proposal } = await propose(key, id, titled('Dry'))
@@ -377,10 +377,11 @@ test('CTL-23 `dashboards:write` allows a dry run of every dashboard change', { t
     apply: ['POST', `/proposals/${proposal.id}/apply`, {}],
   }
   const got = await Promise.all(Object.entries(asked).map(async ([what, [method, path, json]]) => [what, (await control(method, path, { key, json: { ...json, dryRun: true } })).status]))
-  assert.deepEqual(Object.fromEntries(got), { owner: 200, delete: 200, revert: 200, apply: 200 })
+  assert.deepEqual(Object.fromEntries(got), { owner: 403, delete: 403, revert: 403, apply: 403 })
+  assert.match(ok(await http('GET', '/docs/keys-and-scopes.md'), 200).text, /`dashboards:write` \|.*need `dashboards:apply`, for a dry run too/)
 })
 
-test('CTL-24 a caller who may only propose, and tries to create a dashboard, is told the request that works', { todo: 'CTL-F8: the fix says to propose a patch to an existing dashboard; POST /proposals takes a new one' }, async () => {
+test('CTL-24 a caller who may only propose, and tries to create a dashboard, is told the request that works', async () => {
   const p = refused(await control('POST', '/dashboards', { key: (await keyOf('key', 'dashboards:write')).key, json: { spec: small(`no_${runId}`) } }), 403, 'missing-scope')
   assert.match(p.fix, /\/api\/v1\/control\/proposals\b/)
 })
@@ -773,7 +774,7 @@ test('CTL-57 declining needs a reason and the right to apply; a proposer may wit
   assert.equal((await current(id)).revision, revision)
 })
 
-test('CTL-58 every error has the HTTP status as its `status`, a closed proposal’s too', { todo: 'CTL-F6: 409 proposal-closed answers "status": "declined" in the place of 409' }, async () => {
+test('CTL-58 every error has the HTTP status as its `status`, a closed proposal’s too', async () => {
   const { agent, reviewer } = await cast()
   const { id } = await aDashboard()
   const { proposal } = await propose(agent.key, id, titled('Closed'))
@@ -875,10 +876,10 @@ test('CTL-72 each field takes the values the documentation allows; a value outsi
     ['pool', { shards: 4 }, /shards/],
   ]
   for (const [section, value, says] of bad) assert.match(refused(await put(section, value), 422, 'invalid', `${section} ${JSON.stringify(value)}`).detail, says)
-  for (const value of [null, [], 'x']) refused(await put('general', value), 422, 'invalid', JSON.stringify(value))
+  for (const value of [5, [], 'x']) refused(await put('general', value), 422, 'invalid', JSON.stringify(value))
 })
 
-test('CTL-73 a coarser rollup is not kept for less time than a finer one, and a shorter retention must be confirmed', async () => {
+test('CTL-73 retention of rollups, which there are none of, is refused, and a shorter retention must be confirmed', async () => {
   const { effective } = ok(await control('GET', '/settings/retention'), 200).json
   const days = effective.metric_samples_days
   refused(await put('retention', { metric_samples_days: days, metric_5m_days: days + 60, metric_1h_days: days + 30 }), 422, 'invalid')
@@ -889,12 +890,12 @@ test('CTL-73 a coarser rollup is not kept for less time than a finer one, and a 
   assert.equal(ok(await control('GET', '/settings/retention'), 200).json.effective.metric_samples_days, days)
 })
 
-test('CTL-74 a limit that nothing reads is not shown as in effect', { todo: 'CTL-F4: the documentation says nothing reads these fields yet, and the API answers them under `effective`, "what applies"' }, async () => {
+test('CTL-74 a limit that nothing reads is not shown as in effect', async () => {
   const { effective } = ok(await put('limits', { samples_per_second: 1, query_max_series: 1, query_max_samples: 1, query_timeout_seconds: 1, query_max_range_days: 1, query_concurrency: 1 }), 200).json
   for (const field of ['samples_per_second', 'query_max_series', 'query_max_samples', 'query_timeout_seconds', 'query_max_range_days', 'query_concurrency']) assert.equal(effective[field], undefined, field)
 })
 
-test('CTL-75 `effective` says what applies to every field, set or not', { todo: 'CTL-F9: a default that applies is left out: active_series, log_days and trace_days when they are not set' }, async () => {
+test('CTL-75 `effective` says what applies to every field, set or not', async () => {
   assert.equal(ok(await put('limits', { trace_query_max_spans: 1000 }), 200).json.effective.active_series, 1_000_000)
   const { effective } = ok(await put('retention', { metric_samples_days: 3_000 }), 200).json
   assert.deepEqual([effective.log_days, effective.trace_days], [30, 30])
@@ -945,7 +946,7 @@ test('CTL-81 a proposal’s whole life is in the audit log, with the agent as an
   assert.deepEqual((await auditOf(other.id)).map((e) => e.action), ['proposal.decline', 'proposal.create'])
 })
 
-test('CTL-82 the audit log of a dashboard has the changes that came as proposals, too', { todo: 'CTL-F11: an applied proposal is an entry of the proposal only, so the entries of the dashboard leave the change out' }, async () => {
+test('CTL-82 the audit log of a dashboard has the changes that came as proposals, too', async () => {
   const { agent, reviewer } = await cast()
   const { id } = await makeDashboard('audited_target')
   const { proposal } = await propose(agent.key, id, titled('Through a proposal'))
@@ -978,10 +979,13 @@ test('CTL-83 the audit log is newest first, is filtered by action, target, perso
 
 // ───────────────────────── requests that are not as they should be ─────────────────────────
 
-test('CTL-84 the agent JSON API’s errors are `application/problem+json`, as the control plane’s are', { todo: 'CTL-F15: its 401 and 415 are sent as application/json; errors-and-limits gives both APIs the same type' }, async () => {
+test('CTL-84 the agent JSON API’s errors are `application/problem+json`, as the control plane’s are', async () => {
   const res = await apis['agent JSON']({})
   assert.equal(res.status, 401)
   assert.match(res.headers.get('content-type'), /^application\/problem\+json/)
+  const text = await http('POST', '/api/v1/agent/tools/query', { key: (await keyOf('agent', 'read')).key, body: 'expr=up', headers: { 'Content-Type': 'text/plain' } })
+  assert.equal(text.status, 415)
+  assert.match(text.headers.get('content-type'), /^application\/problem\+json/)
 })
 
 test('CTL-85 a method a path does not have is 405 with `Allow`; a path that is not there is 404 and says where the routes are', async () => {
@@ -1005,7 +1009,7 @@ test('CTL-86 a body must be JSON, said to be JSON, and an object; a tenant is ne
   refused(await control('GET', '/keys', { query: { tenant: 'other' } }), 400, 'tenant-not-accepted')
 })
 
-test('CTL-87 a query parameter that does not exist, or a value it cannot have, is refused, as a wrong field of a body is', { todo: 'CTL-F12: ?by= gives the whole audit log, ?deleted=1 the live dashboards, ?kind=robot an empty list' }, async () => {
+test('CTL-87 a query parameter that does not exist, or a value it cannot have, is refused, as a wrong field of a body is', async () => {
   const got = await Promise.all([['/audit', { by: 'nobody' }], ['/audit', { kind: 'robot' }], ['/dashboards', { deleted: '1' }], ['/dashboards', { Tag: 'red' }]].map(async ([path, query]) => [`${path}?${new URLSearchParams(query)}`, (await control('GET', path, { query: { limit: 1, ...query } })).status]))
   assert.deepEqual(got.filter(([, status]) => status !== 400), [])
 })

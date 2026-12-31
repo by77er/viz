@@ -2825,7 +2825,7 @@ the query sends a time range). `INGEST_SIGNALS`
 must stay off in any deployment with a publisher until the publisher reads these tables (it
 stops a tenant at the first change naming one). (Since 2026-11-19 the publisher reads them and
 `removedFiles` is typed `LedgerTable`: D64, which also gives the rule for turning the flag on.)
-Control holds its own copy of the readers' defaults (`KEPT_WHEN_ABSENT` in
+Control holds its own copy of the readers' defaults (`DEFAULTS.retention` in
 `control/src/ops-settings.ts`), not the janitor's constant: importing the janitor's source would
 bring compaction and flush into control's Worker, and `contracts/` has no type for the record yet
 (control README, "Contract issues"). A control test runs random PUT sequences, with days on both
@@ -7450,3 +7450,44 @@ protocol to change to on the same connection (RFC 9110 §15.5.22), which is not 
 
 **Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
 sender turns out to retry a 403 without end.
+
+## D139. The control API does what a request asks for or refuses it, and an answer says what applies
+
+**Decision.** (a) *One way to ask for a dry run* (`contracts/dry-run.ts`), for control and the monitors API: `dryRun`, `true` or `false`,
+in the body or the query of every write. Another value, another spelling of the name, `true` in one place and `false` in the other, or a body that cannot hold the field
+is a 422 and changes nothing. It is read once, for every route, before the operation runs.
+
+(b) *Nothing in a query is ignored.* The route table (`control/src/routes.ts`) names the parameters of each route. Any other is a 400
+(`unknown-parameter`), as is a value outside a parameter's list (`bad-parameter`). A time is RFC 3339 with a zone.
+
+(c) *The answer to a dry run cannot be taken for the change.* `"dryRun": true` is its first field, the rest is what the change would answer, and what would have been made has
+no id, prefix, secret or `ETag`. The exception is `POST /oauth/approve`: the approval page shows a person its dry run.
+
+(d) *A settings section says what applies.* `effective` is the value with the default of every field left out and without the fields that nothing
+applies; `notApplied` names those. `{}` is a value: every field at its default. The document may be sent back as it was read with `value` changed. What viz sets beside `value`
+must then be as it is now, or be left out. `webhookSecretSetAt`, which is inside `value`, is never taken from the request, and `ignored` in the answer says so when it differs.
+
+(e) *Days for rollups are refused*, since viz makes none. A tenant that stored some may send them back unchanged, and they go when they are left out.
+The record `retention:<tenant>` always has `metric_samples_days`, because the janitor expires nothing by a record without it.
+
+(f) *An extra field of an error never replaces one of the six that every error has.* The state of a closed proposal is `proposalStatus`.
+Whoever may propose and tries to apply is told the request that proposes the same, or that there is none.
+
+(g) *The audit log of a dashboard has its proposals.* `targetId` with its id also finds the entries of the proposals for it, which name it in `after`. No column was
+added: a filter by target already reads the log from its end, since none of the filters has an index.
+
+(h) *Every error of the agent JSON API is problem details*, a tool's refusal too, with the tool's own fields beside the six.
+
+**Why.** A script that quotes `true`, or a filter with a typing error, got an answer that looked right: the key was deleted, the whole log was returned.
+Whoever set a limit that nothing reads was told that it applied. A refusal costs one more request; an answer that misleads costs what it was asked to protect.
+
+**Alternatives.** (a) *Take `"true"` and `1` as a dry run*: the next spelling is carried out again. *Take every other value as a dry run*: a change somebody
+wants is then not made, and `"false"` would be one. (b) *Ignore and warn in the answer*: a program does not read warnings. (c) *An outcome of its own* (`would-apply`): every client that reads the outcome would need to know two
+words for each. (d) *Refuse the six limits that nothing applies*: values that tenants have stored could no longer be sent back, and
+a limit set today is meant to apply once a reader exists. For rollups that is different: a person who shortens raw days because hourly ones are kept for a year loses the year. *Refuse the document when `webhookSecretSetAt` differs*: it
+differs whenever somebody set the secret in between, and nothing is lost by the rest. (f) *Allow dry runs with `dashboards:write` for every change*: the
+answer to a dry run of applying or deleting is what a person with that right would see; scopes stay exact, and the documentation says which changes need `dashboards:apply`.
+
+**Compatibility.** No storage or record version changes. Requests that worked by being ignored are now refused: an unknown parameter, `?dryRun=1`, a date without a time. `status` of `proposal-closed` was a word and is 409.
+
+**Would change if.** Something applies one of the limits (then its name leaves `NOT_APPLIED`), or rollups are built.

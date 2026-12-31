@@ -33,6 +33,9 @@
  * sequence again) follow one fixed sequence, so that images of the same state show the same keys.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { readDryRun } from '../../contracts/dry-run'
+import { timeOf } from '../../control/src/util'
+import { unknownParameter } from './dashboards'
 import type { MockResponse } from './handler'
 
 export const KEYS_PATH = '/api/v1/control/keys'
@@ -266,9 +269,9 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     if (kind !== 'key' && kind !== 'agent') throw new Refusal(invalid('"kind" must be "key" or "agent".', 'Use "agent" for a key an agent will act with, so its changes are shown as made by an agent.', { field: 'kind' }))
     let expiresAt: number | null = null
     if (b.expiresAt !== undefined && b.expiresAt !== null) {
-      expiresAt = typeof b.expiresAt === 'string' ? Date.parse(b.expiresAt) : NaN
-      if (!Number.isFinite(expiresAt) || expiresAt < now() + MIN_EXPIRY_MS) {
-        throw new Refusal(invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' }))
+      expiresAt = timeOf(b.expiresAt)
+      if (expiresAt === null || expiresAt < now() + MIN_EXPIRY_MS) {
+        throw new Refusal(invalid('"expiresAt" must be an RFC 3339 time with a zone, at least 5 minutes from now.', 'Send e.g. "2028-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' }))
       }
     }
     if ([...keys.values()].some((k) => k.name === name)) throw new Refusal(problem(409, 'name-taken', 'Conflict', `A key named "${name}" already exists.`, 'Choose another name, or delete the existing key first.'))
@@ -278,14 +281,16 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     const k: MockKey = { id: `k_${randomId(22, `${name}/id`)}`, name, kind, scopes, keyId, secrets: [{ keyId, token, validUntil: null }], createdAt: now(), createdBy: actor, expiresAt, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null }
     const dryRun = b.dryRun === true
     if (!dryRun) keys.set(k.id, k)
-    return ok(201, { key: view(k), secret: dryRun ? null : token, shownOnce: true, ...(dryRun ? { dryRun: true } : { kv: kvState() }) })
+    // A dry run made nothing, so nothing in its answer can be looked up or used.
+    if (dryRun) return ok(201, { dryRun: true, key: { ...view(k), id: null, prefix: null }, secret: null, shownOnce: false })
+    return ok(201, { key: view(k), secret: token, shownOnce: true, kv: kvState() })
   }
 
   function setDisabled(id: string, body: unknown, disabled: boolean): MockResponse {
     const b = fields(body, ['dryRun'])
     const k = load(id)
     if (disabled) guardLastAdmin(k, 'disable')
-    if (b.dryRun === true) return ok(200, { key: { ...view(k), disabled }, dryRun: true })
+    if (b.dryRun === true) return ok(200, { dryRun: true, key: { ...view(k), disabled } })
     k.disabled = disabled
     k.secrets = k.secrets.filter((s) => s.validUntil === null || s.validUntil > now())
     return ok(200, { key: view(k), kv: kvState() })
@@ -313,7 +318,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     const t = now()
     const keyId = randomId(16, `${k.name}/key`)
     const token = `viz_${keyId}_${randomId(40, `${k.name}/secret`)}`
-    if (b.dryRun === true) return ok(200, { key: view(k), secret: null, shownOnce: true, overlapSeconds: overlap, dryRun: true })
+    if (b.dryRun === true) return ok(200, { dryRun: true, key: { ...view(k), prefix: null }, secret: null, shownOnce: false, overlapSeconds: overlap })
     const kept = k.secrets.filter((s) => s.validUntil === null || s.validUntil > t)
     k.secrets = overlap === 0 ? [] : kept.map((s) => (s.validUntil === null ? { ...s, validUntil: t + overlap * 1000 } : s))
     k.secrets.push({ keyId, token, validUntil: null })
@@ -331,7 +336,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     }
     guardLastAdmin(k, 'delete')
     guardGrant(k, 'deleted')
-    if (b.dryRun === true) return ok(200, { deleted: k.id, dryRun: true })
+    if (b.dryRun === true) return ok(200, { dryRun: true, deleted: k.id })
     keys.delete(k.id)
     return ok(200, { deleted: k.id, kv: 'published' })
   }
@@ -378,6 +383,16 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     if (!caller.scopes.includes('admin')) {
       return answer(problem(403, 'missing-scope', 'Not allowed', 'This needs one of the scopes: admin.', `Use a key that has one of: admin. This key has: ${caller.scopes.join(', ') || 'none'}.`, { required: ['admin'] }))
     }
+    // What every route settles first (control/src/tenant.ts `askedOf`): whether it is a dry run, and that the query has nothing the route does not take.
+    if (write) {
+      if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return answer(invalid('The request body must be a JSON object.', 'Send a JSON object, or no body at all.'))
+      const fieldsSent = (body ?? {}) as Record<string, unknown>
+      const asked = readDryRun(u.searchParams, fieldsSent)
+      if (!asked.ok) return answer(invalid(asked.problems[0]!.message, asked.problems[0]!.fix, { field: asked.problems[0]!.path }))
+      body = { ...fieldsSent, dryRun: asked.dryRun }
+    }
+    const unknown = unknownParameter(u.searchParams, write ? [...(method === 'DELETE' ? ['confirmName'] : []), 'dryRun'] : id ? [] : ['limit', 'cursor'])
+    if (unknown) return answer(unknown)
     const actor: Actor = { subject: `key:${caller.id}`, kind: caller.kind, name: caller.name }
     // `lost`: whatever control did, the page hears only the gateway's 502.
     if (lost) {

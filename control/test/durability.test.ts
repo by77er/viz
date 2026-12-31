@@ -108,7 +108,8 @@ describe('durability', () => {
     await breakKv(t.tenant)
     const res = await post(t.admin, '/keys', { name: 'made while kv was down', scopes: ['write'] })
     expect(res.status, res.text).toBe(201)
-    expect(res.body.kv).toBe('pending') // the caller is told the data path does not know yet
+    // The caller is told that the data path does not know yet, and what that means.
+    expect(res.body).toMatchObject({ kv: 'pending', note: expect.stringContaining('may refuse a new key now and then') })
     const full: string = res.body.secret
     const keyId = /^viz_([^_]+)_/.exec(full)![1]!
     expect(await kvGet(`key:${keyId}`)).toBeNull()

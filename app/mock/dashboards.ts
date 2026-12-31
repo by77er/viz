@@ -297,6 +297,18 @@ export const problem = (status: number, code: string, title: string, detail: str
   headers: { 'Content-Type': 'application/problem+json', ...headers },
 })
 
+/** 400 for a query parameter the route does not take (`takes`; `var.*` is every name that starts so), as control's `askedOf` (control/src/tenant.ts) answers it. */
+export function unknownParameter(q: URLSearchParams, takes: readonly string[]): MockResponse | null {
+  const name = [...q.keys()].find((k) => !takes.some((t) => (t.endsWith('*') ? k.startsWith(t.slice(0, -1)) && k.length > t.length - 1 : t === k)))
+  if (name === undefined) return null
+  const fix = takes.length ? `This request takes: ${takes.map((t) => t.replace('*', '<name>')).join(', ')}.` : 'This request takes no query parameters; leave it out.'
+  return problem(400, 'unknown-parameter', 'Bad request', `Unknown query parameter "${name}".`, fix, {}, { field: name })
+}
+
+/** 400 for a value that is not in a parameter's list, as control's `oneOf` (control/src/util.ts). */
+const notOneOf = (name: string, raw: string, allowed: readonly string[]): MockResponse =>
+  problem(400, 'bad-parameter', 'Bad request', `"${name}" cannot be "${raw.slice(0, 80)}".`, `Use one of: ${allowed.join(', ')}, or leave it out.`, {}, { field: name })
+
 const encodeCursor = (id: string) => Buffer.from(JSON.stringify([id])).toString('base64url')
 function decodeCursor(raw: string | null): string | null | undefined {
   if (raw === null) return null
@@ -324,6 +336,9 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
     return problem(403, 'missing-scope', 'Not allowed', `This needs one of the scopes: ${need}.`, `Use a key that has one of: ${need}. This key has: ${scopes.join(', ') || 'none'}.`, {}, { required: [...DASHBOARD_READ_SCOPES] })
   }
   const q = url.searchParams
+  const takes = one ? ['view', 'revision', 'var.*'] : ['q', 'tag', 'owner', 'deleted', 'limit', 'cursor']
+  const unknown = unknownParameter(q, takes)
+  if (unknown) return unknown
   const sorted = [...dashboards].sort((a, b) => (a.spec.metadata.id < b.spec.metadata.id ? -1 : 1))
 
   if (!one) {
@@ -334,12 +349,15 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
     }
     const after = decodeCursor(q.get('cursor'))
     if (after === undefined) return problem(400, 'bad-cursor', 'Bad request', 'The cursor is not one this API issued.', 'Use the "next" value of the previous page unchanged, or leave it out to start again.')
-    let items = q.get('deleted') === 'true' ? [] : sorted.map(view)
-    const search = q.get('q')?.trim().toLowerCase().slice(0, 200)
-    // As control searches: a substring of the name, the id, the intent, the owner or the tags (as stored: a JSON list).
-    if (search) items = items.filter((d) => [d.name, d.id, d.intent, d.owner ?? '', JSON.stringify(d.tags)].some((f) => String(f).toLowerCase().includes(search)))
-    const tag = q.get('tag')
-    if (tag) items = items.filter((d) => JSON.stringify(d.tags).toLowerCase().includes(JSON.stringify(tag).toLowerCase()))
+    const deleted = q.get('deleted')
+    if (deleted !== null && deleted !== 'true' && deleted !== 'false') return notOneOf('deleted', deleted, ['true', 'false'])
+    let items = deleted === 'true' ? [] : sorted.map(view)
+    // As control searches: a part of the name, the id, the intent, the owner or a tag, without regard to case in any script; a tag is matched whole.
+    const same = (v: unknown) => String(v ?? '').normalize('NFC').toLowerCase()
+    const search = same(q.get('q')?.trim().slice(0, 200))
+    if (search) items = items.filter((d) => [d.name, d.id, d.intent, d.owner, ...(d.tags as string[])].some((f) => same(f).includes(search)))
+    const tag = same(q.get('tag'))
+    if (tag) items = items.filter((d) => (d.tags as string[]).some((x) => same(x) === tag))
     const owner = q.get('owner')
     if (owner) items = items.filter((d) => d.owner === owner)
     const total = items.length

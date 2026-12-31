@@ -5,8 +5,9 @@ import type { Actor } from './identity'
 import { type Removed, makeRoom, requireRoomForDashboard, trimDeleted } from './kept'
 import { createProposal } from './ops-proposals'
 import { general } from './ops-settings'
+import type { OpName } from './routes'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, isRecord, iso, nameStr, pageLimit, str, utf8Length } from './util'
+import { decodeCursor, encodeCursor, fields, isRecord, iso, nameStr, oneOf, pageLimit, str, utf8Length } from './util'
 
 /**
  * Dashboards: `viz.dashboard/v1` specs with their whole history.
@@ -135,12 +136,27 @@ export function mayApply(t: Tenant, c: Ctx): boolean {
   return c.id.kind !== 'agent' || general(t).agentsMayApply
 }
 
-function requireApply(t: Tenant, c: Ctx, what: string): void {
+/** The changes that need the right to apply: what each is called, and how to propose it, where that can be done. */
+const DIRECT = {
+  'dashboards.create': ['create a dashboard', 'POST /api/v1/control/proposals with the whole "spec"'],
+  'revisions.revert': ['revert a dashboard', 'POST /api/v1/control/dashboards/{dashboard}/proposals with the change'],
+  'dashboards.delete': ['delete a dashboard', null],
+  'dashboards.restore': ['restore a dashboard', null],
+  'dashboards.setOwner': ['change a dashboard\'s owner', null],
+} satisfies Partial<Record<OpName, [what: string, proposing: string | null]>>
+
+/** The refusal for a key that may propose and not apply, with what it can do instead; null for an operation that is none of these. */
+export function applyScopeProblem(op: OpName): Problem | null {
+  if (!Object.hasOwn(DIRECT, op)) return null
+  const [what, proposing] = DIRECT[op as keyof typeof DIRECT]
+  return new Problem(403, 'missing-scope', `To ${what} needs the dashboards:apply scope.`, `Use a key with dashboards:apply, or ${proposing ? `propose it (${proposing}) for someone with that scope to apply` : 'ask someone who has that scope: this cannot be proposed'}.`, { required: ['admin', 'dashboards:apply'] })
+}
+
+function requireApply(t: Tenant, c: Ctx, op: keyof typeof DIRECT): void {
   if (mayApply(t, c)) return
-  if (c.id.kind !== 'agent' || !(c.id.scopes.includes('dashboards:apply') || c.id.scopes.includes('admin'))) {
-    throw new Problem(403, 'missing-scope', `To ${what} needs the dashboards:apply scope.`, 'Use a key with dashboards:apply, or propose a patch to an existing dashboard for someone else to apply.', { required: ['admin', 'dashboards:apply'] })
-  }
-  throw new Problem(403, 'agents-may-not-apply', `An agent may not ${what} directly in this tenant.`, `Propose it instead (${what === 'create a dashboard' ? 'POST /api/v1/control/proposals with the spec' : 'POST /api/v1/control/dashboards/{dashboard}/proposals'}) and let a person apply it, or have an admin set the general setting "agentsMayApply" to true.`)
+  if (c.id.kind !== 'agent' || !(c.id.scopes.includes('dashboards:apply') || c.id.scopes.includes('admin'))) throw applyScopeProblem(op)!
+  const [what, proposing] = DIRECT[op]
+  throw new Problem(403, 'agents-may-not-apply', `An agent may not ${what} directly in this tenant.`, `${proposing ? `Propose it instead (${proposing}) and let a person apply it` : 'Ask a person with dashboards:apply to do it (this cannot be proposed)'}, or have an admin set the general setting "agentsMayApply" to true.`)
 }
 
 /** The revision the caller says it is working from: `baseRevision` in the body, or `If-Match`. */
@@ -257,24 +273,24 @@ const list: Op = (t, c) => {
   const q = c.input.query
   const limit = pageLimit(q.limit?.[0])
   const after = decodeCursor(q.cursor?.[0], ['string'])
-  const where = ['tenant = ?', q.deleted?.[0] === 'true' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL']
+  const where = ['tenant = ?', oneOf(q.deleted?.[0], 'deleted', ['true', 'false']) === 'true' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL']
   const bind: (string | number)[] = [t.tenant]
-  const search = q.q?.[0]?.trim()
-  if (search) {
-    // Substring match with instr() rather than LIKE: Cloudflare's SQLite rejects a LIKE pattern past
-    // a short length ("LIKE or GLOB pattern too complex"), so a long search answered 500. instr()
-    // has no such limit and needs no escaping; lower() keeps LIKE's ASCII case-insensitivity.
-    where.push('(instr(lower(title), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0 OR instr(lower(intent), lower(?)) > 0 OR instr(lower(owner), lower(?)) > 0 OR instr(lower(tags), lower(?)) > 0)')
-    const needle = search.slice(0, 200)
-    bind.push(needle, needle, needle, needle, needle)
-  }
-  if (q.tag?.[0]) {
-    where.push('instr(lower(tags), lower(?)) > 0')
-    bind.push(JSON.stringify(q.tag[0]))
-  }
   if (q.owner?.[0]) {
     where.push('owner = ?')
     bind.push(q.owner[0])
+  }
+  const same = (s: string): string => s.normalize('NFC').toLowerCase()
+  const words = same(q.q?.[0]?.trim().slice(0, 200) ?? '')
+  const tag = same(q.tag?.[0] ?? '')
+  if (words || tag) {
+    // Compared here and not in SQL, whose lower() knows the letters of ASCII only. It reads the rows that
+    // counting them reads anyway, and a tenant has at most 2,000.
+    const found = t.all<Pick<DashRow, 'id' | 'title' | 'intent' | 'tags' | 'owner'>>(`SELECT id, title, intent, tags, owner FROM dashboards WHERE ${where.join(' AND ')}`, ...bind).filter((d) => {
+      const tags = (JSON.parse(d.tags) as string[]).map(same)
+      return (!tag || tags.includes(tag)) && [same(d.title), same(d.id), same(d.intent), same(d.owner ?? ''), ...tags].some((s) => s.includes(words))
+    })
+    where.push('id IN (SELECT value FROM json_each(?))')
+    bind.push(JSON.stringify(found.map((d) => d.id)))
   }
   const total = t.one<{ n: number }>(`SELECT COUNT(*) AS n FROM dashboards WHERE ${where.join(' AND ')}`, ...bind)!.n
   const rows = t.all<DashRow>(`SELECT ${DASH_COLUMNS} FROM dashboards WHERE ${where.join(' AND ')} AND id > ? ORDER BY id LIMIT ?`, ...bind, (after?.[0] as string) ?? '', limit + 1)
@@ -286,7 +302,7 @@ const create: Op = (t, c) => {
   const b = fields(c.input.body, ['spec', 'owner', 'message', 'dryRun'], 'request body')
   // Anyone who may write may dry-run a new spec to have it validated; only the real write needs the right to apply.
   const permitted = mayApply(t, c)
-  if (!c.dryRun) requireApply(t, c, 'create a dashboard')
+  if (!c.dryRun) requireApply(t, c, 'dashboards.create')
   const spec = mustValidate(b.spec)
   const owner = nameStr(b.owner, 'owner', { max: 80, optional: true }) ?? null
   const message = str(b.message, 'message', { min: 0, max: 500, optional: true }) ?? 'Created'
@@ -302,11 +318,13 @@ export function idHolder(t: Tenant, id: string): 'live' | 'deleted' | null {
   return !row ? null : row.deleted_at === null ? 'live' : 'deleted'
 }
 
-/** 409 when the id is taken. `proposal`: the caller is proposing or applying a creation, and the fix says what to do then. */
-export function requireFreeId(t: Tenant, id: string, proposal = false): void {
+/** 409 when the id is taken. `how`: for a direct creation, for a new proposal of one, or for one that has been made; the fix says what to do then. */
+export function requireFreeId(t: Tenant, id: string, how: 'create' | 'propose' | 'proposed'): void {
   const holder = idHolder(t, id)
   if (holder === 'live') {
-    throw new Problem(409, 'dashboard-exists', `A dashboard with id "${id}" already exists.`, proposal ? `Decline this proposal and propose the difference as a change to the existing dashboard (POST /api/v1/control/dashboards/${id}/proposals), or propose under another /metadata/id.` : 'Patch the existing dashboard, or choose another /metadata/id.')
+    const difference = `the difference as a change to the existing dashboard (POST /api/v1/control/dashboards/${id}/proposals)`
+    const fix = { create: 'Patch the existing dashboard, or choose another /metadata/id.', propose: `Propose ${difference}, or a dashboard with another /metadata/id.`, proposed: `Decline this proposal and propose ${difference}, or propose under another /metadata/id.` }[how]
+    throw new Problem(409, 'dashboard-exists', `A dashboard with id "${id}" already exists.`, fix)
   }
   if (holder === 'deleted') {
     throw new Problem(409, 'dashboard-deleted', `A deleted dashboard still holds the id "${id}".`, `Restore it (POST /api/v1/control/dashboards/${id}/restore), or choose another /metadata/id.`)
@@ -328,7 +346,7 @@ export function insertDashboard(
   meta: { owner: string | null; message: string; kind: 'create' | 'apply'; proposal?: string; proposedBy?: Actor },
 ): ReturnType<typeof commitRevision> & { summary: string[] } {
   const id = spec.metadata.id
-  requireFreeId(t, id, meta.proposal !== undefined)
+  requireFreeId(t, id, meta.proposal === undefined ? 'create' : 'proposed')
   requireRoomForDashboard(t)
   const by = JSON.stringify(actor)
   t.run(
@@ -386,7 +404,7 @@ const patch: Op = (t, c) => {
 
 const revert: Op = (t, c) => {
   const b = fields(c.input.body, ['baseRevision', 'message', 'dryRun'], 'request body')
-  requireApply(t, c, 'revert a dashboard')
+  requireApply(t, c, 'revisions.revert')
   const dash = loadDashboard(t, c.input.params.dashboard!)
   const number = Number(c.input.params.number)
   const target = Number.isInteger(number) && number >= 1 ? revisionRow(t, dash.id, number) : undefined
@@ -408,7 +426,7 @@ const revert: Op = (t, c) => {
 
 const remove: Op = (t, c) => {
   const b = fields(c.input.body, ['baseRevision', 'dryRun'], 'request body')
-  requireApply(t, c, 'delete a dashboard')
+  requireApply(t, c, 'dashboards.delete')
   const dash = loadDashboard(t, c.input.params.dashboard!)
   const base = baseOf(c, b, false)
   if (base !== undefined && base !== dash.revision) throw staleProblem(t, dash, base)
@@ -421,7 +439,7 @@ const remove: Op = (t, c) => {
 
 const restore: Op = (t, c) => {
   fields(c.input.body, ['dryRun'], 'request body')
-  requireApply(t, c, 'restore a dashboard')
+  requireApply(t, c, 'dashboards.restore')
   const dash = loadDashboard(t, c.input.params.dashboard!, 'deleted')
   requireRoomForDashboard(t)
   t.run('UPDATE dashboards SET deleted_at = NULL, deleted_by = NULL, purge_at = NULL WHERE tenant = ? AND id = ?', t.tenant, dash.id)
@@ -432,7 +450,7 @@ const restore: Op = (t, c) => {
 
 const setOwner: Op = (t, c) => {
   const b = fields(c.input.body, ['owner', 'dryRun'], 'request body')
-  requireApply(t, c, 'change a dashboard\'s owner')
+  requireApply(t, c, 'dashboards.setOwner')
   const dash = loadDashboard(t, c.input.params.dashboard!)
   const owner = b.owner === null ? null : nameStr(b.owner, 'owner', { max: 80 })!
   if (owner === dash.owner) throw new NoChange({ status: 200, body: { outcome: 'unchanged', dashboard: dashboardView(dash) } })

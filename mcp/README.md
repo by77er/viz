@@ -499,7 +499,7 @@ document or registration names without one (D100), and opens a page that says ho
 admin key of the tenant approves it (control/README.md, "OAuth for agents"). OAuth tokens are for `/mcp` only. JSON: `GET /api/v1/agent` (index: tools
 with input schemas, resources, prompts), `POST /api/v1/agent/tools/{name}` (arguments as a
 JSON object; the answer is the structured result plus `text`; a tool error carries its HTTP
-status: 400 bad arguments, 403 scope or refusal, 404 unknown, 409/422 from the control plane,
+status and is problem details, `application/problem+json`, with `error` and `text` beside the six fields (D139): 400 bad arguments, 403 scope or refusal, 404 unknown, 409/422 from the control plane,
 429 budget, 501 not available yet), `GET /api/v1/agent/resources[/read?uri=]`,
 `GET /api/v1/agent/prompts`, `POST /api/v1/agent/prompts/{name}`.
 

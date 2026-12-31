@@ -268,6 +268,11 @@ describe('keys', () => {
     await runInDurableObject(stubOf(t.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1, t.tenant, k.id))
     expect((await get(k.key, '/whoami')).status).toBe(401)
     expect((await get(t.admin, `/keys/${k.id}`)).body.key.expired).toBe(true)
+    // An overlap that would go on for longer than its key ends with the key.
+    const end = Date.now() + 10 * 60_000
+    const short = await makeKey(t.admin, ['read'], { name: 'ten minutes', expiresAt: new Date(end).toISOString() })
+    const rotated = await post(t.admin, `/keys/${short.id}/rotate`, { overlapSeconds: 3600 })
+    for (const id of [short.keyId, /^viz_([^_]+)_/.exec(rotated.body.secret)![1]!]) expect((await env.CONFIG.list({ prefix: `key:${id}` })).keys[0]!.expiration, id).toBe(Math.ceil(end / 1000))
   })
 
   it('validation, scopes and the last-admin guard', async () => {

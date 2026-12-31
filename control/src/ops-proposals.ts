@@ -287,7 +287,7 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
   if (existing && id !== existing.dashboard) {
     throw invalid('A proposal cannot change the id of the dashboard it creates.', `Keep /metadata/id "${existing.dashboard}", or decline this proposal and propose the dashboard under the new id.`, { path: '/metadata/id' })
   }
-  requireFreeId(t, id, true)
+  requireFreeId(t, id, existing ? 'proposed' : 'propose')
   const text = JSON.stringify(spec)
   const specBytes = utf8Length(text)
   if (specBytes > t.caps.maxSpecBytes) {
@@ -318,7 +318,7 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
     t.audit(c.actor, c.now, 'proposal.create', 'proposal', pid, null, entry(load(t, pid), c.now, { revision, summary: createdSummary(spec) }))
   }
   const row = load(t, pid) as PropRow & { spec: string }
-  return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: view(row, c.now, true), review: reviewCreation(t, row) } }
+  return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: asAnswered(c, view(row, c.now, true), !existing), review: reviewCreation(t, row) } }
 }
 
 /** POST /proposals: propose a new dashboard for a person to review and apply. */
@@ -352,6 +352,9 @@ function applyCreation(t: Tenant, c: Ctx, row: PropRow & { spec: string }, b: Re
     headers: { ETag: `"${rev.revision}"` },
   }
 }
+
+/** A proposal as the answer to its proposer has it: one that a dry run only tried has no id. */
+const asAnswered = (c: Ctx, shown: Record<string, unknown>, made: boolean): Record<string, unknown> => (c.dryRun && made ? { ...shown, id: null } : shown)
 
 /** Validate changes against the current revision and store them as a proposal. Shared by PATCH and POST …/proposals. */
 export function createProposal(t: Tenant, c: Ctx, dash: DashRow, base: string, message: string, changes: Change[], existing?: PropRow): OpResult {
@@ -398,7 +401,7 @@ export function createProposal(t: Tenant, c: Ctx, dash: DashRow, base: string, m
     status: existing ? 200 : 202,
     body: {
       outcome: existing ? 'edited' : 'proposed',
-      proposal: view(row, c.now, true),
+      proposal: asAnswered(c, view(row, c.now, true), !existing),
       review: review(dash, ev),
     },
   }
@@ -461,7 +464,7 @@ const get: Op = (t, c) => {
 function mustBeOpen(row: PropRow, now: number): void {
   const status = statusOf(row, now)
   // A retry of an apply whose answer was lost finds the proposal applied, and which revision that made.
-  if (status !== 'open') throw new Problem(409, 'proposal-closed', `This proposal is ${status}; it can no longer be changed or applied.`, 'Create a new proposal against the current revision.', { status, appliedNumber: row.applied_number })
+  if (status !== 'open') throw new Problem(409, 'proposal-closed', `This proposal is ${status}; it can no longer be changed or applied.`, 'Create a new proposal against the current revision.', { proposalStatus: status, appliedNumber: row.applied_number })
 }
 
 const edit: Op = (t, c) => {
@@ -547,15 +550,15 @@ const decline: Op = (t, c) => {
   const reason = str(b.reason, 'reason', { max: 500 })!
   t.run("UPDATE proposals SET status = 'declined', resolved_at = ?, resolved_by = ?, reason = ? WHERE tenant = ? AND id = ? AND status = 'open'", c.now, JSON.stringify(c.actor), reason, t.tenant, row.id)
   trimClosed(t, c.now)
-  t.audit(c.actor, c.now, 'proposal.decline', 'proposal', row.id, { status: 'open' }, { status: 'declined', reason })
+  t.audit(c.actor, c.now, 'proposal.decline', 'proposal', row.id, { status: 'open' }, { dashboard: row.dashboard, status: 'declined', reason })
   return { status: 200, body: { outcome: 'declined', proposal: view(load(t, row.id), c.now, false) } }
 }
 
 /** Close open proposals whose date has passed, and remove the ones closed long ago. Idempotent: a second run finds none. */
 export function expireProposals(t: Tenant, actor: Actor, now: number): void {
-  for (const { id } of t.all<{ id: string }>("SELECT id FROM proposals WHERE tenant = ? AND status = 'open' AND expires_at <= ?", t.tenant, now)) {
+  for (const { id, dashboard } of t.all<{ id: string; dashboard: string }>("SELECT id, dashboard FROM proposals WHERE tenant = ? AND status = 'open' AND expires_at <= ?", t.tenant, now)) {
     t.run("UPDATE proposals SET status = 'expired', resolved_at = ? WHERE tenant = ? AND id = ? AND status = 'open'", now, t.tenant, id)
-    t.audit(actor, now, 'proposal.expire', 'proposal', id, { status: 'open' }, { status: 'expired' })
+    t.audit(actor, now, 'proposal.expire', 'proposal', id, { status: 'open' }, { dashboard, status: 'expired' })
   }
   trimClosed(t, now)
 }

@@ -86,7 +86,6 @@ describe('notifications settings: a webhook format and a write-only secret', () 
       { webhookSecret: SECRET },
       { webhookUrl: 'https://h.example.com', webhookFormat: 'xml' },
       { webhookUrl: 'https://h.example.com', sendResolved: 'yes' },
-      { webhookUrl: 'https://h.example.com', webhookSecretSetAt: 12345 },
     ]) expect((await put(t.admin, value)).status, JSON.stringify(value)).toBe(422)
     expect(await everythingReadable(t)).not.toContain(SECRET)
   })

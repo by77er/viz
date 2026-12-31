@@ -84,12 +84,12 @@ const OAUTH_RATE_LIMITS = {
 }
 const TENANT_LIMITS = {
   active_series: 'Active series. Read by ingest: past it, new series are refused (Remote Write 400, OTLP partial_success) and the series the tenant has keep being written',
-  samples_per_second: 'Samples a second. Stored; nothing reads it yet',
-  query_max_series: 'Series one query may touch. Stored; nothing reads it yet',
-  query_max_samples: 'Samples one query may read. Stored; nothing reads it yet',
-  query_timeout_seconds: 'Time one query may run. Stored; nothing reads it yet',
-  query_max_range_days: 'Range one query may cover. Stored; nothing reads it yet',
-  query_concurrency: 'Queries at once. Stored; nothing reads it yet',
+  samples_per_second: 'Samples a second',
+  query_max_series: 'Series one query may touch',
+  query_max_samples: 'Samples one query may read',
+  query_timeout_seconds: 'Time one query may run',
+  query_max_range_days: 'Range one query may cover',
+  query_concurrency: 'Queries at once',
   trace_ingest_bytes_per_second: 'Trace bytes a second. Read by ingest; absent means not limited',
   log_ingest_bytes_per_second: 'Log bytes a second. Read by ingest; absent means not limited',
   trace_query_max_spans: 'Spans one trace query may read (lowers the deployment\'s limit)',
@@ -99,8 +99,6 @@ const TENANT_LIMITS = {
 }
 const RETENTION = {
   metric_samples_days: 'Raw metric samples',
-  metric_5m_days: '5-minute rollups',
-  metric_1h_days: '1-hour rollups',
   log_days: 'Log records',
   trace_days: 'Spans',
 }
@@ -212,11 +210,11 @@ export function blocks(f, live, examples) {
     'tenant-limits': () => {
       described('tenant limits', f.settings.limitRanges, TENANT_LIMITS)
       if (f.limits.tenantFields.join() !== Object.keys(f.settings.limitRanges).join()) throw new Error('contracts/limits.mjs LIMIT_FIELDS and control/src/ops-settings.ts LIMIT_KEYS differ')
-      return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, w]))
+      return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, f.settings.limitsNotApplied.includes(k) ? `${w}. **Stored, and not applied yet**` : w]))
     },
     'retention': () => {
       described('retention', f.settings.retentionWhenAbsent, RETENTION)
-      return table(['Field', 'What it keeps', 'Kept when unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, f.settings.retentionWhenAbsent[k] === null ? 'as long as the next finer tier' : `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
+      return table(['Field', 'What it keeps', 'When unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
     },
     'errors-control': () => errorTable(f.errors.control),
     'errors-mcp': () => errorTable(f.errors.mcp),

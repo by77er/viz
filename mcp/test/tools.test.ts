@@ -411,6 +411,24 @@ describe('the REST surface', () => {
     expect(txt.status).toBe(415)
   })
 
+  it('every error of the JSON API is problem details, whoever refuses: the credential, the route, the body, the tool', async () => {
+    const at = (path: string, init: RequestInit = {}, key: string | null = agent.key): Promise<Response> =>
+      h.fetch(new Request(`${BASE}/api/v1/agent${path}`, { ...init, headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), 'Content-Type': 'application/json', ...init.headers } }))
+    const got = {
+      credential: [401, 'unauthenticated', await at('/tools', {}, null)],
+      route: [404, 'not-found', await at('/nope')],
+      type: [415, 'not-json', await at('/tools/query', { method: 'POST', body: 'expr=up', headers: { 'Content-Type': 'text/plain' } })],
+      json: [400, 'bad-json', await at('/tools/query', { method: 'POST', body: '{' })],
+      tool: [404, 'unknown-tool', await at('/tools/no_such_tool', { method: 'POST', body: '{}' })],
+      prompt: [400, 'invalid-arguments', await at('/prompts/nope', { method: 'POST', body: '[]' })],
+    } as const
+    for (const [what, [status, code, res]] of Object.entries(got)) {
+      const body = (await res.json()) as any
+      expect([res.status, res.headers.get('Content-Type'), body.status, body.code, body.type, body.title, typeof body.detail, typeof body.fix], what)
+        .toEqual([status, 'application/problem+json', status, code, `https://viz.bitcru.sh/problems/${code}`, code, 'string', 'string'])
+    }
+  })
+
   it('a body that never ends is refused at 1 MiB, and no more of it is read', async () => {
     const e = endless()
     const res = await h.fetch(new Request(`${BASE}/api/v1/agent/tools/query`, { method: 'POST', headers: { Authorization: `Bearer ${agent.key}`, 'Content-Type': 'application/json' }, body: e.body }))
