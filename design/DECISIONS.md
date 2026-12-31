@@ -6835,8 +6835,8 @@ ordinary way showed no latency at all.
    series is refused for the active-series limit, the whole point is left out, the rows of its series
    that are already active included (`contracts/BATCH.md`, "Points of several series"). Requests now
    hold many more series, so a request that meets the limit in several batches must be answered as
-   well: `edge` asks a shard about all of them in one round and goes on until each is settled, instead
-   of one batch a round and three rounds (`contracts/BATCH.md`, "Active series").
+   well: `edge` settles one batch with a shard before it sends the next, in at most five sends, instead
+   of sending all of them again for at most three rounds (`contracts/BATCH.md`, "Active series").
 5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
    `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
    are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
@@ -6852,16 +6852,29 @@ ordinary way showed no latency at all.
 10. **A request holds its gauges and sums first.** They are decoded before the histograms and summaries,
     which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
     16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
-    smaller requests. Gauges and sums past those limits are 413 as before.
+    smaller requests. Gauges and sums past those limits are 413 as before. For the same reason nothing in a
+    histogram, a summary or a scope that cannot be read costs the request: bytes that are not UTF-8 become
+    U+FFFD, a value nested too deep or a JSON field of the wrong type refuses the points it belongs to.
 11. **A histogram's or summary's series carry the instrumentation scope they were recorded under**, as the
     mapping specification has it: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
     `otel_scope_<attribute>`, each if the scope has one. A scope attribute called `name`, `version` or
     `schema_url` is dropped, as the specification says. Of a label that a point, its scope and its resource
-    all give, the point's is stored, then the scope's.
-12. **Gauges and sums carry no scope, as before, but one scope no longer overwrites another.** If two scopes
-    of one request send the same series, the first keeps it; the other's points are refused and counted, and
-    the answer names the metric and says to add an attribute that tells the two apart. The same holds for a
-    histogram that no label tells from another scope's.
+    all give, the point's is stored, then the scope's. Attributes whose names become one label are joined in
+    the order of their keys, as the specification says; on gauges and sums they are joined as they arrive,
+    as those that are stored have been.
+12. **Gauges and sums are stored as before, and the sender is told where two metrics share a series.** They
+    carry no scope. If two scopes of one request send the same series, the points of both are stored, and of
+    two at one time readers take the last. The answer is a `partial_success` that rejects nothing (a count of
+    0 with a text, which OTLP has for warnings), names the metric and says to add an attribute that tells the
+    two apart. A histogram or summary that no label tells from another metric's of the request is refused.
+13. **What one request may take is bounded by what it makes, not only by its size** (`contracts/BATCH.md`,
+    "Decode limits"). At most six of its batches are in memory at once, one for each shard being written to;
+    the points of one series go next to each other, so that its labels are in as few batches as can be; all
+    its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
+    at most 128 MiB (`maxLabelBytes`, OTLP metrics), and what is compared in vain to find its series again at
+    most 131,072 entries or bytes (metrics). Past one of them the request is a 413 that says to send smaller
+    or separate requests, and nothing of it is stored; only histograms and summaries past `maxLabelBytes` are
+    refused one by one, as in (10).
 
 **Why these.**
 
@@ -6901,10 +6914,27 @@ ordinary way showed no latency at all.
   have are two; either way they would be one series there.
 - *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
   each of their series would become another one: a chart over the change shows both, `rate` has a gap,
-  the active series double for an hour. A refusal costs only points that until now were written over
-  another scope's or mixed with them, and it says so. It works where the two are in one request, which is
-  how an SDK sends them; in two requests the edge cannot see it, and they are still one series, as in a
-  Prometheus by default.
+  the active series double for an hour. Nor are their points refused: existing senders would see another
+  value from one day to the next (an SDK's program with two meters that both have an `active` counter shows
+  the last one's 11 today and would show the first one's 3), and a batch that holds a service's points from
+  before and after the update of a library would lose the newer ones. The note works where the two are in
+  one request, which is how an SDK sends them; in two requests the edge cannot see it, and they are still
+  one series, as in a Prometheus by default.
+- *The size of the bounds (13)*. **Six batches**: a request can have six connections open, so more would only
+  wait. A request of at most six batches keeps them all; of a larger one each is made for its fingerprint and
+  made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
+  ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
+  64 MiB of one tenant, so a request that needed more could never be stored whole. **128 MiB**: four exports of
+  2,048 default histograms read about 59 MiB (modelled); at the limit it is about half a second of CPU
+  (modelled from the decode throughput in `edge/README.md`). **131,072**: of 100,000 series about five pairs
+  share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
+- *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
+  request would be 141 MiB of batches, and 21 MiB so (modelled).
+- *Five sends (4)*. The first two with the shard's share of the limit, because other requests may take room
+  between them. Then with the count the shard gave as its limit: there is no room, so it names every new
+  series and what is left needs none. Not 0, because a shard sizes its filter of active series by the limit.
+  One more for a window that turns over in between. What a request costs a shard is then a few times its
+  batches.
 
 **What a user loses, and what they are told.**
 
@@ -6957,7 +6987,7 @@ ordinary way showed no latency at all.
   shard takes in flight.
 - *A histogram as one row with its buckets in one value*: the native format again.
 - *The scope on gauges and sums too.* For everyone: see (12). By a tenant's choice, as Prometheus offers it:
-  sound, and the way to go when someone needs it; until then the attribute that the refusal asks for does the
+  sound, and the way to go when someone needs it; until then the attribute that the note asks for does the
   same, for the one metric that needs it.
 - *The scope's labels only where two scopes collide.* A series' identity would depend on what else was in
   the request, so one counter would be written to two series by turns.
@@ -6965,7 +6995,15 @@ ordinary way showed no latency at all.
   the rest would be one series again, and the form would be neither the specification's nor Prometheus'.
 - *Refusing the second scope's histograms as well, instead of labels.* It would refuse a library's latency
   for good in the ordinary case above, and still mix the two when they arrive in two requests.
-- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did.
+- *Refusing a gauge or sum of a second scope*, the first form of (12). It changes what existing senders see
+  and loses points, as above, and "the first" is not the same one twice: the Go SDK sends the scopes of an
+  export in random order.
+- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did. The sender
+  is the only one who can tell the two apart, and an answer with a warning costs nothing.
+- *Only one 413 bound, on the decoded size.* It counts a series once, however many batches repeat its labels
+  and however many points have them read. Counting every copy against 16 MiB would refuse ordinary requests.
+- *A batch built while it is decoded and sent as soon as it is full.* Least memory, but then a part is stored
+  before the rest is known to be valid and to have room (D77).
 
 **Would change if.** Native histograms are built (exponential histograms then go there, and explicit
 ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
@@ -6974,9 +7012,10 @@ a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` 
 (then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
 senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
 first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
-for the trace and span ids, kept per series and time, and a place in the chart to show them; points are
-refused for their scope in practice, or Prometheus turns `promote_scope_metadata` on by default (then a
-tenant can choose the scope's labels for gauges and sums as well).
+for the trace and span ids, kept per series and time, and a place in the chart to show them; senders are
+seen to get the note of (12) often, or Prometheus turns `promote_scope_metadata` on by default (then a
+tenant can choose the scope's labels for gauges and sums as well); an ordinary sender meets a bound of (13).
+
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
 **Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.

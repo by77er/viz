@@ -227,9 +227,11 @@ until then. No key is ever accepted by two shards.
    a point that does not fit the request's limits after the gauges and sums, or that has a series
    over the active-series limit, is left out and counted. These series carry the library that
    recorded them (`otel_scope_name`, `otel_scope_version` and so on); gauges and sums do not, and
-   when two libraries send the same one in a request, the second is refused and counted instead of
-   written over the first. Exponential histograms and delta temporality are refused, and the answer
-   says what the sender should change (D108).
+   when two libraries send the same one in a request, both are stored in one series and the answer
+   says so. Exponential histograms and delta temporality are refused, and the answer
+   says what the sender should change (D108). What a request makes is bounded too: at most six of its
+   batches are in memory at once, and the bytes of all its batches and the labels read for its points
+   have limits of their own, past which it is refused whole with 413.
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender

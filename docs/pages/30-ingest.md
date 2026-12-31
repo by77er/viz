@@ -42,7 +42,7 @@ The answer is 204 with `X-Prometheus-Remote-Write-Samples-Written`. If some samp
 
 ```yaml title=OpenTelemetry_Collector
 exporters:
-  otlphttp/viz:
+  otlp_http/viz:
     endpoint: https://viz.bitcru.sh
     headers:
       Authorization: "Bearer ${env:VIZ_KEY}"
@@ -51,14 +51,16 @@ service:
   pipelines:
     metrics:
       receivers: [otlp]
-      exporters: [otlphttp/viz]
+      exporters: [otlp_http/viz]
     traces:
       receivers: [otlp]
-      exporters: [otlphttp/viz]
+      exporters: [otlp_http/viz]
     logs:
       receivers: [otlp]
-      exporters: [otlphttp/viz]
+      exporters: [otlp_http/viz]
 ```
+
+An older Collector knows this exporter only as `otlphttp`.
 
 ```alloy title=Grafana_Alloy
 otelcol.exporter.otlphttp "viz" {
@@ -104,10 +106,10 @@ An instrumentation that still follows the older naming (Python's, unless `OTEL_S
 - **Bounds are written as Prometheus writes them for a scraped target**: `le="0.5"`, `le="1.0"`, `le="+Inf"`. Prometheus' own OTLP receiver writes `le="1"`, so a query moved from there that names a bound has to change.
 - **A histogram is stored whole or not at all.** With an SDK's default buckets it is 17 or 18 active series for each combination of attributes. If there is no room for all of them, that data point is refused.
 - **The library that recorded a histogram or a summary is in its labels**: `otel_scope_name`, `otel_scope_version` and, where they are set, `otel_scope_schema_url` and `otel_scope_<attribute>`. So two libraries that report the same metric stay apart, and `sum by (le)` adds them up. Prometheus writes the same labels when `promote_scope_metadata` is on.
-- **Keep requests small.** One request holds at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels. If a Collector batches your metrics, cap a batch at 500 data points: `sending_queue: { batch: { min_size: 500, max_size: 500 } }` on the exporter, or `send_batch_size` and `send_batch_max_size` of the `batch` processor. Gauges and sums are stored first, and the histograms that no longer fit are refused.
+- **Keep requests small.** One request holds at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels. If a Collector batches your metrics, cap a batch at 500 data points: `sending_queue: { batch: { min_size: 500, max_size: 500 } }` on the exporter, or `send_batch_size` and `send_batch_max_size` of the `batch` processor. Gauges and sums are stored first, and the histograms that no longer fit are refused. A request that is refused as too large (413) stores nothing, and its answer says which limit it met.
 - **Exemplars, a histogram's minimum and maximum, and start times are not stored.**
 
-Gauges and sums do not have the library in their labels. If two libraries of a service send the same one with the same attributes, the first in the request is stored and the other is refused, with the metric's name in the answer. An attribute that tells the two apart keeps both. The Collector can add it, with a processor that the metrics pipeline names:
+Gauges and sums do not have the library in their labels. If two libraries of a service send the same one with the same attributes, both are stored in one series, where of two values at the same time the last counts, and the answer says so with the metric's name. An attribute that tells the two apart makes them two series. The Collector can add it, with a processor that the metrics pipeline names:
 
 ```yaml title=Collector_processor_for_one_metric
 processors:
