@@ -152,7 +152,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 
 The gateway is transparent: the incoming `Request` is handed to the backend as it arrived
 (method, URL with query string, headers, body stream) and the backend's `Response` comes back
-with its status, status text and every header, body streamed, plus `x-viz-route:
+with its status, status text and every header, body streamed, plus `X-Content-Type-Options: nosniff` and `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
 
@@ -3360,9 +3360,9 @@ production").
     below build X" check (review of D74, n-7; D74, "would change if": an app release that fixes
     a security defect).
   - **Assets carry no content security policy** (review, n-5): the policy is on the documents;
-    `/favicon.svg` opened as a page would run a script if it held one, and the gateway's JSON
-    and forwarded API answers carry no `nosniff`. Those are `app/serve.json`'s and the backends'
-    to decide, and nothing here edits either.
+    `/favicon.svg` opened as a page would run a script if it held one. That is `app/serve.json`'s
+    to decide, and nothing here edits it. (The API's answers carry `nosniff` since the platform review,
+    SEC-F5: the gateway sets it.)
   - **No measurement of the gateway's time** to answer a document, here or on Cloudflare (it is a
     set lookup and a response from memory); local workerd answered documents and assets in 5 to
     20 ms end to end, which says nothing of Cloudflare.
