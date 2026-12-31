@@ -26,7 +26,7 @@ import { type RouteEnv, defaultMap, mapOf } from './route'
  * reader (`mapOf`), the same slots (`tenantSlots`), the same derived pools (`signalPool`).
  */
 
-/** Calls in flight at once: the outbound connections one request may have (AGENTS.md, Durable Objects). A tenant of the shared pool has six streams. */
+/** Calls in flight at once: all of a tenant of the shared pool, which has six streams. One with a pool of its own may have 192, and they need not all start at the same moment. */
 const IN_FLIGHT = 6
 /**
  * Pauses between rounds, ms; the last one repeats. The ledger logs a registration on its alarm,

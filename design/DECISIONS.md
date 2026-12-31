@@ -2394,9 +2394,9 @@ accepting while it is confirmed. The ledger DERIVES `logged`, and each stream's
 `loggedIncarnation`, at call time from its outbox (a committed registration is logged exactly
 when no pending `register_stream` change names it), never from a stored flag (B-1). An append
 to an unconfirmed new stream is refused at once, `backpressure` scope `registering` with
-`Retry-After` 0.5–1 s, nothing stored or held; the registration runs in the background, one
-call per stream at a time, at most four per shard, retried with backoff from the shard's one
-alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
+`Retry-After` 0.5–1 s (D111: 1.5–2 s at first), nothing stored or held; the registration runs in
+the background, one call per stream at a time, at most 64 per shard (four until D111), retried with
+backoff from the shard's one alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
 change is its owner's, `shard/README.md` "Needed changes elsewhere"). A tail read naming an
 incarnation the shard lost starts a fresh, newer stream, registers it and names it, so a query
 can finish (F6 liveness). The janitor asks a stream's shard (`ensureStream`) when its flush
@@ -6866,11 +6866,14 @@ production deploy, not only by hand).
    Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
    owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
    What the shard does while a ledger is slow or silent used to concern lost streams only and now concerns
-   every new one, so three things changed there. Its alarm starts the calls and does not wait for them:
+   every new one, so five things changed there. Its alarm starts the calls and does not wait for them:
    it also seals, notifies and discards for every other tenant. A call that outlasts its deadline moves
-   that deadline on. And "not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
-   the first second, then after a quarter of the time it has taken so far, and doubles the pause only while
-   the ledger fails.
+   that deadline on. "Not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
+   the first second, then after a quarter of the time since it first asked, and doubles the pause only while
+   the ledger fails. It has up to 64 such calls in flight, not four: calls between objects take none of its
+   six connections (measured, `spikes/s34-object-calls/`). And a ledger that does not answer holds up nobody
+   else: the first call for a stream waits two seconds at most, streams whose ledger has answered go first,
+   and ledgers that failed the last time leave a quarter of the calls to the others.
 3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
    release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
    edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
@@ -6879,7 +6882,9 @@ production deploy, not only by hand).
 **What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
 after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
 a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
-down or an older release. A stream that holds rows is never refused, whatever state its registration is in. A
+down or an older release. That holds for many tenants at once: after a shard of 1,000 tenants lost its storage,
+each was refused once and all were let in within three seconds (measured here, with ledgers that take 0.1 s to
+answer and 0.5 s to log). A stream that holds rows is never refused, whatever state its registration is in. A
 recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
 longer than the tick's retries (two to three seconds), that tick's sample is missing.
 
@@ -6888,6 +6893,12 @@ longer than the tick's retries (two to three seconds), that tick's sample is mis
 - *Ask a ledger that has not logged a stream yet at a constant pace.* A sender would be let in a few seconds
   sooner after a wait of half a minute; a tenant whose ledger cannot log for a day would cost four alarms a
   second all day. A quarter of the time already taken makes nobody wait more than a quarter longer.
+- *Four questions at a time, as D61 had it.* The four kept two of a shard's six connections free for its queue
+  send and its KV write, in case calls to other objects take them. They do not. With four, the last of those
+  1,000 tenants was let in after 43 s, and one beside 40 new tenants whose ledgers did not answer not within
+  140 s.
+- *64 at a time, whoever asked first.* Enough until hundreds of ledgers fail at once, as in a region whose R2 is
+  down; then the well ones would wait behind them again. The order costs a few lines.
 - *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
   for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
   that cannot log behind slow writes. The refusal is what senders already repeat.

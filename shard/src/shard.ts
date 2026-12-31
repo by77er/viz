@@ -130,7 +130,13 @@ export interface ShardConfig {
   registerBackoffMaxMs: number
   /** One registration call waits at most this long for the ledger (whose start alone may hold it 2 s). */
   registerTimeoutMs: number
-  /** Registration calls in flight at once, per shard, over all tenants (review m-5: a shard has six outbound connections). */
+  /** The first call for a stream waits at most this long: nothing is known of its ledger yet, and other new streams may wait for the slot. */
+  registerFirstTimeoutMs: number
+  /**
+   * Registration calls in flight at once, per shard, over all tenants. A call to another object takes none of
+   * a shard's six outbound connections (measured, spikes/s34-object-calls/), so a queue send or a KV write
+   * never waits for one: this bounds what a shard with thousands of new streams starts at the same moment.
+   */
   maxRegistrations: number
   /** A stream that has waited this long for its registration to be logged is reported (error log, `stats`; review m-1). */
   registerAlertMs: number
@@ -175,7 +181,8 @@ export const DEFAULT_CONFIG: ShardConfig = {
   registerBackoffMs: 250,
   registerBackoffMaxMs: 30_000,
   registerTimeoutMs: 5_000,
-  maxRegistrations: 4,
+  registerFirstTimeoutMs: 2_000,
+  maxRegistrations: 64,
   registerAlertMs: 60_000,
   reservationTtlMs: 5_000,
   rateWindowMs: 10_000,
@@ -222,6 +229,7 @@ const CONFIG_RULES: { [K in keyof ShardConfig]: 'positive' | 'nonNegative' | 're
   registerBackoffMs: 'nonNegative',
   registerBackoffMaxMs: 'nonNegative',
   registerTimeoutMs: 'positive',
+  registerFirstTimeoutMs: 'positive',
   maxRegistrations: 'positive',
   registerAlertMs: 'nonNegative',
   reservationTtlMs: 'nonNegative',
@@ -688,6 +696,8 @@ interface Registration {
   /** When this instance began waiting for it (the alert's clock: an eviction restarts it). */
   since: number
   attempts: number
+  /** When its ledger was first asked; before that it waited for a slot. */
+  asked: number | null
   /** The next call is not made before this (`askAgain`). While a call is in flight: when the alarm tries again if that call is lost with the instance. */
   at: number
   /** The first of the errors in a row up to now; null after an answer. */
@@ -697,11 +707,20 @@ interface Registration {
   reported: boolean
 }
 
-/** `p`, or a rejection after `ms`; the timer never outlives the call. */
+/** In whose turn a registration call gets a slot (`acquire`): the ledger has answered before, has not been asked yet, or failed the last time. */
+const ANSWERED = 0
+const NEW = 1
+const FAILING = 2
+type Turn = typeof ANSWERED | typeof NEW | typeof FAILING
+
+/** No answer in time, as opposed to one that says no. */
+class Silence extends Error {}
+
+/** `p`, or a rejection (`Silence`) after `ms`; the timer never outlives the call. */
 async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms} ms`)), ms) })])
+    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Silence(`${what} did not answer within ${ms} ms`)), ms) })])
   } finally {
     clearTimeout(timer)
   }
@@ -775,9 +794,10 @@ export class Shard extends DurableObject<ShardEnv> {
   private clock: () => number = () => Date.now()
   /** Registrations not yet answered as logged, by tenant (a schedule, rebuilt in `load`). */
   private regs = new Map<string, Registration>()
-  /** Registration calls in flight, and calls waiting for one of the `maxRegistrations` slots. */
-  private regSlots = 0
-  private regWaiters: (() => void)[] = []
+  /** Registration calls in flight, and how many of them are to ledgers that failed the last time (`acquire`). */
+  private regSlots = { all: 0, failing: 0 }
+  /** Calls waiting for one of the `maxRegistrations` slots, by `Turn`. */
+  private regWaiters: [(() => void)[], (() => void)[], (() => void)[]] = [[], [], []]
 
   constructor(ctx: DurableObjectState, env: ShardEnv) {
     super(ctx, env ?? {})
@@ -945,7 +965,8 @@ export class Shard extends DurableObject<ShardEnv> {
     const now = Date.now()
     const r = this.regs.get(tenant)
     const usually = usual - Math.max(0, now - (r?.since ?? now))
-    const asked = r && r.inFlight === null ? r.at - now : 0
+    // Two readings of a clock that may have stepped back in between: never longer than the longest pause.
+    const asked = r && r.inFlight === null ? Math.min(r.at - now, this.cfg.registerBackoffMaxMs) : 0
     return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(ms, usually, asked) + Math.floor(Math.random() * ms) }
   }
 
@@ -1911,7 +1932,7 @@ export class Shard extends DurableObject<ShardEnv> {
   // ───────────────────────────── registration (D61) ─────────────────────────────
 
   private newRegistration(incarnation: number, now: number): Registration {
-    return { incarnation, since: now, attempts: 0, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
+    return { incarnation, since: now, attempts: 0, asked: null, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
   }
 
   /** The registration schedule of this stream's incarnation. */
@@ -1957,23 +1978,27 @@ export class Shard extends DurableObject<ShardEnv> {
     await this.armBy(r.at).catch(() => undefined)
     let logged = false
     let failed = false
-    await this.acquire()
+    const turn: Turn = r.failingSince !== null ? FAILING : r.attempts > 0 ? ANSWERED : NEW
+    await this.acquire(turn)
     try {
+      r.asked ??= Date.now()
+      const patience = r.attempts === 0 ? Math.min(this.cfg.registerFirstTimeoutMs, this.cfg.registerTimeoutMs) : this.cfg.registerTimeoutMs
       r.attempts++
       this.counters.registerCalls++
       const ledger = ns.get(ns.idFromName(tenant))
       try {
-        const answer = await within(ledger.registerStream({ shard: name, incarnation: r.incarnation }), this.cfg.registerTimeoutMs, `the ledger of ${tenant}`)
+        const answer = await within(ledger.registerStream({ shard: name, incarnation: r.incarnation }), patience, `the ledger of ${tenant}`)
         // A ledger of a release before D61 sends no `logged`: not logged (contracts/ledger.ts).
         logged = answer.logged === true
         r.lastError = logged ? null : 'registered, not yet logged'
       } catch (e) {
         failed = true
         r.lastError = (e instanceof Error ? e.message : String(e)).slice(0, 300)
-        await this.lowerThanLedger(tenant, r, ledger)
+        // Only a ledger that said no may have a higher incarnation; one that said nothing is not asked a second thing.
+        if (!(e instanceof Silence)) await this.lowerThanLedger(tenant, r, ledger)
       }
     } finally {
-      this.releaseRegSlot()
+      this.releaseRegSlot(turn)
     }
     if (logged) this.confirm(tenant, r.incarnation)
     else this.askAgain(tenant, r, failed)
@@ -2003,14 +2028,14 @@ export class Shard extends DurableObject<ShardEnv> {
 
   /**
    * When to ask this registration's ledger again. "Not logged yet" is no failure: a quarter of the time it
-   * has taken so far, so the shard learns of it at most that much late and a ledger that cannot log for
-   * long is asked less and less. After errors, as long as they have gone on, which doubles the wait. Both
+   * has taken so far (the wait for the first slot not counted), so the shard learns of it at most that much
+   * late and a ledger that cannot log for long is asked less and less. After errors, as long as they have gone on, which doubles the wait. Both
    * go by the time and not by the number of calls, since control and readers ask too (`ensureStream`).
    */
   private askAgain(tenant: string, r: Registration, failed: boolean): void {
     const now = Date.now()
     r.failingSince = failed ? (r.failingSince ?? now) : null
-    const wait = r.failingSince === null ? (now - r.since) / 4 : now - r.failingSince
+    const wait = r.failingSince === null ? (now - (r.asked ?? r.since)) / 4 : now - r.failingSince
     r.at = now + Math.min(this.cfg.registerBackoffMaxMs, Math.max(this.cfg.registerBackoffMs, Math.round(wait)))
     if (!r.reported && now - r.since >= this.cfg.registerAlertMs && this.regs.get(tenant) === r) {
       r.reported = true
@@ -2050,19 +2075,37 @@ export class Shard extends DurableObject<ShardEnv> {
     this.regs.set(tenant, this.newRegistration(fresh, Date.now()))
   }
 
-  /** A slot among `maxRegistrations` registration calls in flight (review m-5). */
-  private acquire(): Promise<void> {
-    if (this.regSlots < Math.max(1, this.cfg.maxRegistrations)) {
-      this.regSlots++
-      return Promise.resolve()
-    }
-    return new Promise<void>((resolve) => this.regWaiters.push(resolve))
+  /**
+   * A slot among `maxRegistrations` registration calls in flight (review m-5). Streams whose ledger has
+   * answered before are asked about first: one more call usually opens them. Then new ones. A ledger that
+   * failed the last time comes last, and such calls leave a quarter of the slots free: tenants whose
+   * ledgers do not answer hold up each other and nobody else.
+   */
+  private acquire(turn: Turn): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.regWaiters[turn].push(resolve)
+      this.nextRegistrations()
+    })
   }
 
-  private releaseRegSlot(): void {
-    const next = this.regWaiters.shift()
-    if (next) next() // the slot passes to the next call
-    else this.regSlots--
+  private releaseRegSlot(turn: Turn): void {
+    this.regSlots.all--
+    if (turn === FAILING) this.regSlots.failing--
+    this.nextRegistrations()
+  }
+
+  private nextRegistrations(): void {
+    const slots = Math.max(1, this.cfg.maxRegistrations)
+    const forFailing = Math.max(1, slots - Math.ceil(slots / 4))
+    while (this.regSlots.all < slots) {
+      const next = this.regWaiters[ANSWERED].shift() ?? this.regWaiters[NEW].shift()
+      const again = next || this.regSlots.failing >= forFailing ? undefined : this.regWaiters[FAILING].shift()
+      if (again) this.regSlots.failing++
+      const go = next ?? again
+      if (!go) return
+      this.regSlots.all++
+      go()
+    }
   }
 
   /** Per-stream state, for the ledger, for tests and for operators. */
@@ -2217,8 +2260,8 @@ export class Shard extends DurableObject<ShardEnv> {
       if (r.inFlight === null) ask.push(tenant)
       r.at = this.lostBy(now)
     }
-    // The next alarm is set before any of these calls starts, and none is waited for: a silent ledger
-    // holds back its own tenant only, never the next seal, notice or discard of the others.
+    // The next alarm is set before any of these calls starts, and none is waited for: a silent ledger never
+    // holds back a seal, a notice or a discard, nor for long the first write of another tenant (`acquire`).
     await this.arm()
     for (const tenant of ask) void this.register(tenant)
   }
