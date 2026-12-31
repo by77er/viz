@@ -7496,7 +7496,7 @@ is a 422 and changes nothing. It is read once, for every route, before the opera
 
 (b) *Nothing in a query is ignored.* The route table (`control/src/routes.ts`) names the parameters of each route. Any other is a 400
 (`unknown-parameter`), as is a value outside a parameter's list, or a name that is sent twice and has one value
-(`bad-parameter`). Only a variable (`var.<name>`) has several values so, and `dryRun` keeps the rule of (a): every value must be the same. A time is RFC 3339 with a zone.
+(`bad-parameter`). Only a variable (`var.<name>`) has several values so, and `dryRun` keeps the rule of (a): every value must be the same. A time is RFC 3339 with a zone (`contracts/time.ts`, with which the app's mock reads one too).
 
 (c) *The answer to a dry run cannot be taken for the change.* `"dryRun": true` is its first field, the rest is what the change would answer. A key or a proposal that would have been made has
 no id, prefix or secret there, and the answer no `ETag`. A dashboard has the `revision` and the `number` that the change would give it: a revision follows from the content, so the change itself, made from the same
