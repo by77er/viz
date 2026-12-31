@@ -7646,12 +7646,18 @@ byte for byte as before, but for the second case below. The contract is `contrac
 Two things follow for a sender. A point or a record that breaks two rules is refused with the one that is met first, which can now be the number of its labels. And a
 resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
 
+What a resource and a scope give to every one of their log records is made once: named, checked and measured when they are read, put in order and written when the first record that is stored needs it.
+A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can.
+
 **Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
 was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.
 
 **Alternatives.** (a) A lower limit for the whole body: it refuses large ordinary requests and leaves the relation of one value to its limit as it was. (b) A budget of bytes built for each
 request: one number for everything, but which record is refused then depends on what stood before it in the same request. (c) Measure each value first and build it afterwards: two readings of every
 ordinary value to save work on the rare one. (d) Truncate instead of refuse: a sender would not learn that its data changed.
+
+For the metadata of log records: (e) A most for the bytes of metadata read in one request, as the series table has one for labels: a number that large ordinary requests can meet, for work that need not be done.
+(f) Encode the resource's metadata once in the batch and let the reader put the lists together: smaller batches, but another batch format for every reader and for the shard, and the row key of a record is over the whole metadata.
 
 **Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
 pay for the pieces (measured here: no difference beyond the noise).
