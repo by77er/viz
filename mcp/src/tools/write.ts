@@ -206,8 +206,9 @@ async function runChange(name: string, mode: Mode, s: Session, args: Record<stri
     if (!before) candidate = args.spec as Dashboard
     else {
       let doc: unknown = before
+      const copies = { used: 0 } // counted over all changes, as control does
       for (const ch of changes) {
-        const r = applyOps(doc, ch.ops)
+        const r = applyOps(doc, ch.ops, copies)
         if (!r.ok) {
           patchFailure = { change: ch.name, index: r.error.index, message: r.error.message }
           break

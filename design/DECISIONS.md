@@ -567,8 +567,9 @@ a person in the control plane. `write_dashboard` mode `apply` is refused for an 
 with an offer to propose) rather than silently turned into a proposal; whether a caller may
 apply comes from the control plane's `whoami` (`mayApply`). The agent surface has no apply,
 approve, revert or delete tool, and it does not honour `admin`: agent keys get explicit
-scopes. A tenant can let agents apply (`agentsMayApply`); applying a proposal that creates a
-dashboard then follows the same rule as a direct create.
+scopes. A tenant can let agents apply (`agentsMayApply`). Applying a proposal, of whatever kind and whoever wrote it,
+follows the same rule as a direct write (since 2026-12-24 for a change too, so that "a person applies" holds with several
+agents).
 
 **Alternatives.** (a) The control plane turns an agent's apply into a proposal and says so
 (its behaviour for `PATCH`), with the agent surface passing that through. (b) New dashboards
@@ -1332,6 +1333,12 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   afterwards: suspended while it is disabled, ended once it is deleted. The answer carries the
   redirect with the code, `state` and `iss`, which the person opens. The server never redirects
   by itself.
+- **A wider dashboards scope includes the narrower ones, and the person is told** (2026-12-24). `OAUTH_SCOPE_INCLUDES` in
+  `contracts/oauth.ts` says what control's routes and the agent surface decide: the page names it beside the scope, the answer warns of what
+  is included without having been granted by name, and `withheld` holds only what the application cannot do. *Alternatives:* scopes that
+  stand each for itself (a key with `dashboards:write` could then not read what it changes, and every key in use would lose
+  something); refusing an approval that leaves a narrower one out (an error for what can be said in a sentence). *Would change if* a scope
+  is added that can be used without the one below it.
 - **A grant is backed by an agent key.** Approval creates an ordinary key `oauth:<grantId>`
   (kind `agent`, the grant's scopes, expiring with the grant). The resource calls the query
   service, the control plane and the ruler with that key, never with the client's token. The
@@ -6934,3 +6941,39 @@ whole table and not to its files, which would deserve a pause by kind and an ale
 gets another reason to keep facts about files that readers do not see; or merges move to an invocation
 of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
 engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
+
+## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
+
+**Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
+expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. Readers know the field from this
+release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
+50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
+
+(b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
+of at most 100 levels, and its copies add at most 1 MiB of JSON together, counted over all changes of a proposal
+(`MAX_PATCH_DEPTH`, `MAX_PATCH_COPIED`, `CopyBudget` in `dashboard/src/patch.ts`, so mcp's preview says the same as control). A dashboard has about ten levels and at most 256 KiB.
+
+(c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
+blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
+
+**Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
+
+Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+
+Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+
+**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
+reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
+(modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
+document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
+(D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same.
+
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+
+**Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
+case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
+the name they need without a joiner.
