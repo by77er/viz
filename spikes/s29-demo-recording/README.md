@@ -1,8 +1,7 @@
 # S29: the stage the public demo is recorded from
 
-**Status (2026-12-31): the stage is gone, and no recording was made from it.** The work was paused on 24 December before
-the instant that was planned, so the public demo still needs a stage of its own, and some hours, before it can be
-recorded. What this one was good for is under "Result".
+**Status (2026-12-31): done.** The public demo's recording was made from the second stage, on 31 December at 21:31 UTC ("The second stage", below), and @@DEL2@@.
+The first stage, of 24 December, was paused before its instant, and no recording was made from it; what it was good for is under "Result".
 
 What follows was written before anything was deployed (01:10 UTC).
 
@@ -76,7 +75,7 @@ stage did the same work with the same amounts and cost about US$0.014 an hour, m
 - The ruler writes the time of a monitor's last evaluation down every five minutes and keeps it in memory in
   between. When nobody reads the list for a while, it says "evaluated four minutes ago" of a monitor that is
   evaluated every minute: the rehearsal of 04:50 recorded four of five monitors so. The recorder now reads the list every
-  four seconds before the instant; whether that is enough has not been seen yet.
+  four seconds before the instant. That was enough: on 31 December the five times were 16 to 52 seconds old.
 - A minute of the feeder can be read about 45 to 60 seconds after it has ended; the recorder waits 90.
 - The two parts that stop by themselves held the cost of a forgotten stage to a few tenths of a cent a day. They do not
   delete it: this one stood six days longer than its 24 hours.
@@ -96,3 +95,15 @@ What is deployed is what the list above names. The stage's rate limits for signi
 recording is made and checked.
 
 **Worst case: US$1.10** for eight hours at the rates of the table above (US$3 for 22.5 hours). Expected: about US$0.10, from the US$0.26 that the first one cost for 22 hours of feeding.
+
+| UTC, 31 December | What happened |
+|---|---|
+| 17:07 to 17:08 | `deploy/deploy.sh --stage demo` from 705bb104, in 94 s |
+| 17:11 to 17:13 | the feeder and the receiver; the tenant `demo`, its keys, five dashboards, five monitors; the hours before the stage |
+| 17:11 to 17:14 | four minutes sent by a script on this side until the feeder's cron began. After that it only looked: no minute was missing until 21:33 |
+| 17:24 | a rehearsal of the recording |
+| 21:27 | a script acknowledged the alert about slow payments with the key of the shop's made-up person on call |
+| 21:31:00 | the recording: ten answers asked within 0.55 s of the instant, the other 54 and 13 metric reads until 21:32:34. Three monitors fire, one is pending, one is fine, as the schedule says |
+| 21:33 | the feeder's minutes end with the instant's; @@DEL2B@@ |
+
+**What it cost**, from Cloudflare's analytics at list prices with no included allowance: @@COST2@@

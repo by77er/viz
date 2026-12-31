@@ -10,21 +10,20 @@ detector says why no threshold line is drawn, and writes its threshold as text, 
 dashboards and notes were reworked (`demo/src/catalog.ts`), so that the landing page says what is happening and
 leads on.
 
-**Not finished (2026-12-24): the images are not here yet.** They are taken from the final recording, which is not made. `tools/all-images.sh`
-takes them all.
-
 **Not reviewed yet.** An independent design review of these images is still to be done; nothing here is a
 verdict.
 
 ## How the images were taken
 
-All on one machine, a GitHub runner (Ubuntu 24.04, Chromium of Playwright 1.63), with
-`design-system/tools/shots.mjs`, from the recording that the demo serves.
+On 31 December 2026, 21:39 to 21:49 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
+`design-system/tools/shots.mjs`, from the recording that the demo serves (its instant is 31 December 2026, 21:31 UTC).
+`tools/all-images.sh` takes them all.
 
 - *After*, *states* and *dashboards*: the frozen Worker of `demo/frozen/` on `wrangler dev`.
-- *Before*: main's app (c98a86f1) over the same Worker's answers, signed in with a key that may read and
+- *Before*: main's app (5abba9e8) over the same Worker's answers, signed in with a key that may read and
   acknowledge, its clock at the recording's instant. So both sides ask for the same data.
 - `states/limited`: a copy of the Worker that answers four metric queries a minute to one address (the demo: 120).
+  Light and dark were taken one after the other within a minute, so fewer panels are answered in the dark half.
   `states/ended`: a copy whose `EXPIRES_AT` is one minute after the instant.
 
 Every image is there in both themes, at 1440 and at 400 px; at 400 px with a coarse pointer. They are reduced to 256
@@ -58,5 +57,6 @@ colours without dithering: text reads the same, but judge a colour on the live p
 
 ## Checks
 
-To fill in with the final recording: `design-system/tools/check.mjs`, the tour (`demo/frozen/e2e/tour.mjs`). That a page without
-the `meta` element is main's page, and as fast: `app/README.md`, "Verification (recording)".
+- `node design-system/tools/check.mjs`: no literal values, contrast and structure hold (890 of 890 checks).
+- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 880 of 880 checks.
+- A page without the `meta` element is main's page, and as fast: `app/README.md`, "Verification (recording)".
