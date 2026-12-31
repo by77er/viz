@@ -560,7 +560,7 @@ for (const rm of reloadOnly ? [] : [{ w: 1500 }, { w: 400, coarse: true }]) { //
       for (const [kind, msg] of await page.evaluate(stillness)) results.push({ page: p, config: `${rm.w}${rm.coarse ? ' coarse' : ''} reduced motion`, kind, msg: `${theme}: ${msg}` }) } }
   await ctx.close() }
 // Reload while scrolled to a chart, and a jump to a chart after load (v9; the v8 review's B1). Every system page with a chart, at both
-// layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last). For each: the
+// layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last, but with --reload-only every one). For each: the
 // page loads at its top; the chart is jumped to (scrolled to the top of the window, as a link or a search on the page does), and the layout
 // shift and how far the chart moves after the jump are read 500 ms later; then the page is reloaded, the browser restores the position,
 // and 2 s after the load (as the review read it) the reload's layout shift and where the chart landed are read. Fails at a layout shift of 0.05 or more (the
@@ -597,7 +597,7 @@ for (const L of reloadPass ? [{ w: 1500 }, { w: 400, coarse: true }] : []) {
     { const bare = await noJs.newPage(); try { await bare.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); if (L.coarse && !(await isCoarse(bare))) results.push({ page: p, config: lay, kind: 'pointer', msg: `the page without script: ${notCoarse}` }); const served = await bare.evaluate(() => [...document.querySelectorAll('.vz-chart')].map((c) => parseFloat(getComputedStyle(c).minHeight) || 0))
         drawn.forEach((d, k) => { if (d && served.length === drawn.length && Math.abs(served[k] - d[0]) > 1) results.push({ page: p, config: lay, kind: 'reserve', msg: `the chart "${d[1]}" reserves ${Math.round(served[k] * 10) / 10} px in the page as served, before any script, and draws ${Math.round(d[0] * 10) / 10} px: a load's first frame is the wrong height, and a reload can land elsewhere` }) })
       } catch (e) { results.push({ page: p, config: lay, kind: 'load', msg: `reload pass, the page without script: ${e.message.split('\n')[0]}` }) } await bare.close() }
-    for (const i of quick ? [...new Set([Math.floor(n / 2), n - 1])] : [...Array(n).keys()]) {
+    for (const i of quick && !reloadOnly ? [...new Set([Math.floor(n / 2), n - 1])] : [...Array(n).keys()]) {
       try {
         await page.close(); page = await ctx.newPage() // a page of its own for each chart: a second load of the same address in one page is taken as a reload, scroll restored
         await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await settle(p, 200)
