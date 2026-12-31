@@ -2639,6 +2639,7 @@ behind the gateway.
 - **The app's build needs `dashboard/src`** next to `app/` and `design-system/` (it is
   imported by relative path, with no build step of its own). `deploy/`'s builder had already
   added it to `deploy/workers.json` (`app.needs`) in their working tree when this was written.
+  Since D139 it needs two files of `contracts/` as well (`dry-run.ts`, `time.ts`): the mock reads a request with them.
 - The policy is unchanged: the dashboards views add no inline script and load nothing from
   another origin; they do set style attributes (a reserved table's row count), which the
   policy's existing allowance for inline styles covers.

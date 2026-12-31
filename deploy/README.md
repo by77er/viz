@@ -626,10 +626,11 @@ address, the app is not served: its documents are a 308 to viz ("The app on vis.
      `dashboard/src` (`workers.json` `app.needs`; the last since 2026-11-27, when the app's
      dashboards views began to import the `viz.dashboard/v1` model by relative path: the export
      did not hold it, and the build failed there while it passed in the checkout, which is what
-     an export is for), less what `workers.json` says no build reads (`not_built_from`: review
+     an export is for) and, since D139, two files of `contracts/` with which the app's mock reads a
+     request (the build's `tsc` covers the mock), less what `workers.json` says no build reads (`not_built_from`: review
      images, screenshots, the end-to-end tests and their measurements, design fixtures and
      flows); hashes paths and contents. A link is never a source. `test/app.test.mjs` fails when
-     `app/src` imports from a directory that is not listed. For production with a release that is a commit, git must
+     something that the build compiles imports from a place that is not listed. For production with a release that is a commit, git must
      be able to read the checkout, at that commit, with those sources unchanged: where it cannot
      (no work tree, a checkout owned by another user) nothing is built, rather than whatever the
      directory holds;
