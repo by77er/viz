@@ -2096,8 +2096,9 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
-- **Deploying is safe to repeat (D120, 2026-12-31).** Measured on GitHub's runners, with `main` up to #48; **nothing of it has run on Cloudflare**, where
-  `spikes/s32-operations/README.md` says what is to be tried. The repairs of its review were measured on the shared machine (below). Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,
+- **Deploying is safe to repeat (D120, 2026-12-31).** *On Cloudflare*, on a stage (`spikes/s32-operations/README.md`): a first deploy, the same release again with a key, a deploy killed over a broken release and run again (it put the last good
+  release back, all seven Workers), eighteen faults one at a time against the plan and the smoke test, and commands of `RUNNING.md`.
+  *On GitHub's runners*, with `main` up to #48 (the repairs of its review on the shared machine, below). Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,
   `stack/` 81 with 1 skipped, and at the merge before that `ruler/` 451, `mcp/` 267, `edge/` 179, `publisher/` 152; `tsc` clean in each (`query/` without its benchmark). The app's suite
   in Chromium: 160 of 160.
   What the tests play: Cloudflare's API and wrangler (`test/fake-account.mjs`, `test/fake-wrangler.mjs`), and for the checks with a key a small
@@ -2120,7 +2121,7 @@ All measured here unless it says Cloudflare.
   490 of 490 (scripts), `control/` 510, `ruler/` 633, `e2e/`'s own tests 16; `tsc` clean in the three components. Mutants, on a copy: what a deploy goes back to, says and does,
   with one or more for each repair (`mutants-release.mjs`, "OPS-" and the first row above) 45 of 45; the checks with a key, before and after the deploy
   (`mutants-smoke.mjs` without "drawn:") 50 of 50; `deploy.sh`'s call after a rollback 2 of 2. The three that had survived the review's own mutants are killed. Not repeated since: the app's, `query/`'s and
-  `stack/`'s suites, bootstrap's and the start page's mutants. Not tried: a deploy over a real backlog, and the smoke test of a real viz before and after one deploy.
+  `stack/`'s suites, bootstrap's and the start page's mutants. Not tried: a deploy over a real backlog.
 - **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
   359 of 359, `tsc` clean.
   New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
