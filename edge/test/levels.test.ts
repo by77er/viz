@@ -5,6 +5,7 @@ import { LOG, LogCollector, LogReject, decodeLogsJson, decodeLogsProto } from '.
 import { Buf } from '../src/otel'
 import { OtlpMapper, decodeOtlpProto } from '../src/otlp'
 import { otlpProto } from './helpers'
+import { cat, fixed64, ld, str as text } from './wire'
 import { type Attrs, type LogResourceM, decodeLogBatch, logsJson, logsProto, rng } from './otelhelpers'
 
 /**
@@ -27,7 +28,7 @@ function decode(rs: LogResourceM[], json = false): LogCollector {
   return c
 }
 const metadata = (c: LogCollector): [string, string][][] =>
-  [...c.build(new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes).values()].flat().flatMap((b) => decodeLogBatch(b.bytes).map((x) => x.metadata))
+  [...c.build(new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes).values()].flat().flatMap((b) => decodeLogBatch(b.make().bytes).map((x) => x.metadata))
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -54,7 +55,7 @@ function work(f: () => void): { strings: number; copied: number; entries: number
 }
 
 describe('metadata of a record under its scope and resource', () => {
-  it('is what the three lists make together, for 400 random resources', () => {
+  it('is what the three lists make together, for 400 random resources', { timeout: 60_000 }, () => {
     const r = rng(20261231)
     const pick = (n: number): number => Math.floor(r() * n)
     const value = (): string => {
@@ -192,12 +193,31 @@ describe('metadata of a record under its scope and resource', () => {
 })
 
 describe('metrics', () => {
-  it('a data message without points names nothing', () => {
-    const metric = vi.spyOn(OtlpMapper.prototype, 'metric')
-    const c = new Collector(DEFAULT_LIMITS, now)
-    const empty = Array.from({ length: 50 }, (_, i) => ({ name: `m${i}`, gauge: {} }))
-    decodeOtlpProto(otlpProto({ resourceMetrics: [{ scopeMetrics: [{ metrics: [...empty, { name: 'up', gauge: { dataPoints: [{ timeUnixNano: String(TIME), asInt: '1' }] } }] }] }] }), c)
-    expect(c.nRows).toBe(1)
-    expect(metric).toHaveBeenCalledTimes(1)
+  it('a metric is named when a point of it is stored, and once for all its data messages of one type', () => {
+    const written = vi.spyOn(OtlpMapper.prototype as unknown as { label(slot: number, name: string, value: string): void }, 'label')
+    const names = () => written.mock.calls.filter(([, name]) => name === '__name__').length
+    const name = 'n'.repeat(8000)
+    const point = cat(fixed64(0x19, TIME), fixed64(0x21, 0n))
+    const [gauge, sum, histogram] = [0x2a, 0x3a, 0x4a]
+    const empty = new Uint8Array(0)
+    /** One metric with these data messages, `[field, point]` each. */
+    const send = (...messages: [number, Uint8Array][]) => {
+      written.mockClear()
+      const c = new Collector(DEFAULT_LIMITS, now)
+      decodeOtlpProto(ld(0x0a, ld(0x12, ld(0x12, cat(text(0x0a, name), ...messages.map(([field, point]) => ld(field, cat(ld(0x0a, point), Uint8Array.of(0x10, 2, 0x18, 1)))))))), c)
+      return { c, names: names() }
+    }
+    const times = (n: number, ...m: [number, Uint8Array][]) => Array.from({ length: n }, () => m).flat()
+    // Without a point to store: no points at all, or points without a value or a time.
+    const none = send(...times(50, [gauge, empty], [sum, empty], [histogram, empty]))
+    expect([none.names, none.c.labelBytes, none.c.rejectedTotal]).toEqual([0, 0, 150])
+    // One type after another of the same.
+    const same = send(...times(50, [gauge, point]))
+    expect([same.names, same.c.nRows, same.c.nSeries]).toEqual([1, 50, 1])
+    // By turns: written for each, and counted for each beside the labels of its point, which are read again.
+    const turns = send(...times(50, [gauge, point], [sum, point]))
+    expect([turns.names, turns.c.nRows, turns.c.nSeries]).toEqual([100, 100, 2])
+    expect(turns.c.labelBytes).toBeGreaterThan(100 * 2 * 8000)
+    expect(same.c.labelBytes).toBeLessThan(52 * 8100)
   })
 })

@@ -280,6 +280,8 @@ const mutants = [
   ["points (D108): W10 the limit is not lowered when others take the room", "src/route.ts", "        if (sends >= 2) limit = Math.min(seriesLimit, r.current)\n", ""],
   ["points (D108): W11 a batch refused for the series limit is dropped whole", "src/route.ts", "        left = rest.batch\n        if (left", "        left = null as PlannedBatch | null\n        if (left"],
   ["points (D108): W12 only the last refusal is reported", "src/route.ts", "        refused.points += rest.points\n", "        refused.points = rest.points\n"],
+  ["points (D108): W13 what the attempt before a newer map was refused is reported", "src/route.ts", "    map = fresh\n    ;({ results, batches, plan, refused } = await attempt(", "    map = fresh\n    ;({ results, batches, plan } = await attempt("],
+  ["points (D108): W14 the count of the last shard reported, not of the fullest", "src/route.ts", "refused.current = Math.max(refused.current, r.current)", "refused.current = r.current"],
   // … and the scope they were recorded under
   ["points (D108): C1 the scope not on the series of a histogram (protobuf)", "src/otlp.ts", "  m.scope(scope, labelled, labelled && meter.over ?", "  m.scope(scope, false, labelled && meter.over ?"],
   ['points (D108): C2 the scope on gauges and sums as well', 'src/otlp.ts', '    if (labelled) {\n', '    if (true) {\n'],
@@ -313,6 +315,7 @@ const mutants = [
   ["points (D108): U3 a value nested too deep is stored", "src/otlp.ts", "    meter.exceed()\n", ""],
   ["points (D108): U4 a JSON field of the wrong type is not reported", "src/otlp.ts", "    if (fault !== 0) m.rejectPoint(fault)\n", ""],
   ["points (D108): U5 a JSON scope that cannot be read refuses the request", "src/otlp.ts", "    if (e instanceof HttpError && e.status === 400) return e.message\n", ""],
+  ["points (D108): U6 the flags of a JSON point that are not a number ignored", "src/otlp.ts", "  if (p.flags !== undefined && p.flags !== null) d.flags = jsonUint64(p.flags, 'flags').lo\n", "  if (typeof p.flags === 'number') d.flags = p.flags\n"],
   ["points (D108): J1 attributes of a histogram joined as they arrive", "src/otlp.ts", "this.layout(attrs.sort(byKey))", "this.layout(attrs)"],
   ["points (D108): J2 attributes of a scope joined as they arrive", "src/otlp.ts", "of scope.attrs.sort(byKey))", "of scope.attrs)"],
   ["points (D108): J3 attributes of a gauge's resource joined in the order of their names", "src/otlp.ts", "    if (labelled) attrs.sort(byKey)\n", "    attrs.sort(byKey)\n"],
@@ -328,7 +331,7 @@ const mutants = [
   ["cost (D108): K9 the points of a series where they arrived", "src/batch.ts", "  if (sorted) return null\n", "  if (sorted || !sorted) return null\n"],
   ["cost (D108): K10 the labels of a point outside the accept window read", "src/otlp.ts", "    if (outside !== 0) return this.c.reject(outside, 1)\n    const series", "    const series"],
   ["cost (D108): K11 the labels of the point before read again", "src/otlp.ts", "if (last !== null && last.length", "if (false && last !== null && last.length"],
-  ["cost (D108): K12 a point with another attribute value taken for the one before", "src/otlp.ts", " && v === attrs[i]![1])) return", " )) return"],
+  ["cost (D108): K12 a point with another attribute value taken for the one before", "src/otlp.ts", " && sameValue(v, attrs[i]![1])))", "))"],
   ["cost (D108): K13 a point of another metric taken for the one before", "src/otlp.ts", "    this.last = null\n    const several", "    const several"],
   ["cost (D108): K14 label bytes of gauges not limited", "src/otlp.ts", "    if (this.spent) throw", "    if (false) throw"],
   ["cost (D108): K15 label bytes of histograms not limited between points", "src/otlp.ts", "    if (reason === 0 && this.spent) reason = Reject.RequestFull\n", ""],
@@ -338,6 +341,12 @@ const mutants = [
   ["cost (D108): K19 the same places in the series table for every request", "src/batch.ts", "crypto.getRandomValues(new Int32Array(2))", "new Int32Array(2)"],
   ["cost (D108): K20 the series table grows by an entry at the limit", "src/batch.ts", "L.maxDecodedBytes + L.maxBatchBytes), need)", "L.maxDecodedBytes), need)"],
   ["cost (D108): K21 the room of the series table not given back", "src/batch.ts", "    if (this.arena.length - this.arenaLen > 2 << 20)", "    if (false)"],
+  ["cost (D108): K22 a metric's name not counted", "src/otlp.ts", "    this.c.labelBytes += this.metricEnd - this.sharedEnd\n", ""],
+  ["cost (D108): K23 a metric's name written for each of its data messages", "src/otlp.ts", "    if (this.laid === is) return\n", ""],
+  ["cost (D108): K24 a metric named before a point of it is stored", "src/otlp.ts", "    this.is = is\n", "    this.is = is\n    this.layName()\n"],
+  ["cost (D108): K25 the name of a metric left where the last resource had it", "src/otlp.ts", "    this.resourceEnd = this.sharedEnd = this.p\n    this.laid = null\n", "    this.resourceEnd = this.sharedEnd = this.p\n"],
+  ["cost (D108): K26 the name of a metric left where the last scope had it", "src/otlp.ts", "    this.nShared = n\n    this.sharedEnd = this.p\n    this.laid = null\n", "    this.nShared = n\n    this.sharedEnd = this.p\n"],
+  ["cost (D108): K27 the comparisons that put labels in order not counted", "src/batch.ts", "        this.labelBytes += same + 1\n", ""],
   // the status decides whether the data survives (D116; README "What senders do with each status")
   ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
   ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],
@@ -347,12 +356,12 @@ const mutants = [
   ['status (D116): an unforeseen error on /v1/metrics answered in plain text, not as a Status', 'src/index.ts', "    return failure(e, fail)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs", "    return failure(e, text)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs"],
   // names and values built up to their limits (README, "Names and values up to their limits"): -- test/names.test.ts test/text.test.ts test/logs.test.ts test/decode.test.ts
   ["text: a joined label written at every attribute", 'src/otlp.ts', "        values[k] = join(values[k], v)\n", "        this.write((values[k] = join(values[k], v)))\n"],
-  ["text: a value replacing a resource's not restored", 'src/otlp.ts', "        saved.push(rs, this.offs[o + 2]!, this.offs[o + 3]!)\n", ""],
+  ["text: a value replacing a resource's not restored", 'src/otlp.ts', "    replaced.push(o, this.offs[o + 2]!, this.offs[o + 3]!)\n", ""],
   ["text: a point's attributes read to the end", 'src/otlp.ts', " && ++used > this.c.limits.maxLabelsPerSeries) break", " && ++used > this.c.limits.maxLabelsPerSeries) used = 0"],
   ["text: a joined label counted twice", 'src/otlp.ts', "        if (values[k] !== '') used--\n", ""],
   ["text: a point stops before the labels a series may have", 'src/otlp.ts', "++used > this.c.limits.maxLabelsPerSeries) break", "++used >= this.c.limits.maxLabelsPerSeries - 1) break"],
   ["text: a label's value written whole", 'src/otlp.ts', "    this.write(cut(value, CONTRACT.maxLabelValueBytes))\n    this.offs[o + 3]", "    this.write(value)\n    this.offs[o + 3]"],
-  ["text: a value over a resource's written whole", 'src/otlp.ts', "this.write(cut(v, CONTRACT.maxLabelValueBytes))", "this.write(v)"],
+  ["text: a value over a resource's written whole", 'src/otlp.ts', "    this.offs[o + 2] = this.p\n    this.write(cut(value, CONTRACT.maxLabelValueBytes))\n", "    this.offs[o + 2] = this.p\n    this.write(value)\n"],
   ["text: cut at the limit, not one over", 'src/text.ts', "s.length > max + 1 ? s.slice(0, max + 1) : s", "s.length > max ? s.slice(0, max) : s"],
   ["text: a long key remembered", 'src/otlp.ts', "if (key.length <= MAX_KEY) {", "if (true) {"],
   ["text: metric label names built whole", 'src/otlp.ts', "i < s.length && out.length <= max; ) {", "i < s.length; ) {"],
@@ -382,9 +391,9 @@ const mutants = [
   ["text: a string of three bytes a character measured by its characters", 'src/otel.ts', "s.length > max || (3 * s.length > max && utf8(s).length > max)", "s.length > max"],
   ["text: a resource stops at half a batch", 'src/otlp.ts', "if (size > this.c.limits.maxBatchBytes) {", "if (size > this.c.limits.maxBatchBytes / 2) {"],
   ["text: a label without a value counted", 'src/otlp.ts', "if (values[k ?? names.length - 1] !== '' && ++used > this.c.limits.maxLabelsPerSeries) break", "if (++used > this.c.limits.maxLabelsPerSeries) break"],
-  ["text: a metric's name kept for one of another unit", 'src/otlp.ts', "last.name !== name || last.unit !== unit || last.counter !== counter", "last.name !== name || last.counter !== counter"],
-  ["text: a metric's name kept for one of another kind", 'src/otlp.ts', "last.name !== name || last.unit !== unit || last.counter !== counter", "last.name !== name || last.unit !== unit"],
-  ["text: a metric's name kept for one of another name", 'src/otlp.ts', "last.name !== name || last.unit !== unit || last.counter !== counter", "last.unit !== unit || last.counter !== counter"],
+  ["text: a metric's name kept for one of another unit", 'src/otlp.ts', " || this.named.unit !== unit) this.named", ") this.named"],
+  ["text: a metric's name kept for one of another kind", 'src/otlp.ts', "monotonic ? `${kind}, monotonic` : kind", "kind"],
+  ["text: a metric's name kept for one of another name", 'src/otlp.ts', " || this.named.name !== name ||", " ||"],
   ["text: remembered keys without a most", 'src/otlp.ts', "      if (labelNames.size >= MAX_KEYS) labelNames.clear()\n", ""],
   ["text: bytes cut before the limit of a value", 'src/otlp.ts', "Math.min(e, r.pos + CONTRACT.maxLabelValueBytes)", "Math.min(e, r.pos + CONTRACT.maxLabelNameBytes)"],
   ["text: an event's attributes built up to the limit of one value", 'src/spans.ts', "checkedList(e.attrs, maxVar)", "checkedList(e.attrs, 65_536)"],
@@ -411,7 +420,7 @@ const mutants = [
   ["levels: a scope without attributes writes the resource's again", 'src/logs.ts', "  if (m.size === 0) return under\n", ""],
   ["levels: a name that breaks the rule is kept", 'src/logs.ts', "    if (!isName(n)) return LogReject.mdName\n", ""],
   ["levels: a scope's attributes in the order they came", 'src/logs.ts', "own.sort((a, b) => cmpUtf8(a[0], b[0]))", "own"],
-  ["levels: a data message without points names its metric", 'src/otlp.ts', "  if (points === 0) return\n", ""],
+  ["levels: a metric without points is named", 'src/otlp.ts', "    if (points === 0) return false\n", "    if (points === 0) this.layName()\n"],
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
@@ -456,8 +465,15 @@ for (const [name, file, from, to] of chosen) {
     writeFileSync(file, original)
   }
   const failed = [...(out ?? '').matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1])
-  // A run that died, or whose failed tests only ran out of time, says nothing about the mutant: run it again.
-  const verdict = out === null ? 'SURVIVED ' : failed.length > (out.match(/^TestTimeoutError: /gm) ?? []).length ? 'KILLED   ' : 'NO RESULT'
+  // A run that died, or in which tests failed only by running out of time, or in a file after one that did,
+  // says nothing about the mutant: run it again.
+  const slow = new Set()
+  const caught = (out ?? '').split(/^ FAIL  /m).slice(1).some((s) => {
+    const file = s.split(' > ')[0]
+    if (/^(TestTimeoutError|Error: Test timed out)/m.test(s)) slow.add(file)
+    return !slow.has(file)
+  })
+  const verdict = out === null ? 'SURVIVED ' : caught ? 'KILLED   ' : 'NO RESULT'
   if (verdict !== 'KILLED   ') survived++
   const detail = failed.slice(0, 3).join(' | ') || (out?.match(/Error: .*/)?.[0] ?? '')
   console.log(`${verdict} ${name}${detail ? `  ← ${detail}` : ''}`)

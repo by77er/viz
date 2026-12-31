@@ -169,11 +169,18 @@ function hashes(strings: readonly string[], [a, b]: Hashes = [0x811c9dc5, 0x9747
   return [a, b]
 }
 
+/** A metric as one of its types: its name as it is stored, its number (`metricOf`), and whether its points are several series. */
+interface Named {
+  name: string
+  number: number
+  several: boolean
+}
+
 /**
  * Label bytes are laid out in one scratch buffer, so that a point costs only its own
  * attributes:   [ resource labels … ][ scope labels … ][ __name__ = metric ][ this point's attributes … ]
- * The first part is written once per resource, the second once per scope, the third once per
- * metric. Only histograms and summaries have the second; they have three names, and after the
+ * The first part is written once per resource, the second once per scope, the third when a point
+ * needs it and another one stands there. Only histograms and summaries have the second; they have three names, and after the
  * attributes one more label, `le` or `quantile`, written again for each series.
  */
 export class OtlpMapper {
@@ -200,21 +207,21 @@ export class OtlpMapper {
    * by chance; a number, so that a request of very many needs no more memory than eight bytes a series.
    */
   private scopeIs: Hashes = [0, 0]
-  private current = 1
   private metricOf = new Float64Array(256)
   /** Set by a decoder when the request has metrics whose points are several series: it goes through the request again for them. */
   several = false
   /** The labels of the current resource alone take more than a batch: nothing under it can be stored. */
   private resourceFull = false
-  /** The last metric, its name as it is stored and its `current`: a metric may have many data messages. */
-  private named: { name: string; unit: string; kind: Kind; monotonic: boolean; scope: Hashes; as: string; is: number } | null = null
+  /** The last metric, and what it is called by its type: a metric may have many data messages, of several types. */
+  private named = { name: '', unit: '', scope: this.scopeIs, as: new Map<string, Named>() }
+  /** What the current metric is called, and what stands behind the shared labels in `buf`. */
+  private is: Named = { name: '', number: 1, several: false }
+  private laid: Named | null = null
   // Scratch for one point.
   private ownNames: string[] = []
   private ownValues: string[] = []
   private ownIndex = new Map<string, number>()
   private readonly replaced: number[] = []
-  /** The metric's name as stored, for the refusals that are about the metric. */
-  private name = ''
   /** The attributes of the metric's last gauge or sum point, and the series they gave (or why not). */
   private last: Attr[] | null = null
   private lastSeries = 0
@@ -309,7 +316,8 @@ export class OtlpMapper {
       this.label(n++, k, v)
     }
     this.nResource = this.nShared = n
-    this.resourceEnd = this.sharedEnd = this.metricEnd = this.p
+    this.resourceEnd = this.sharedEnd = this.p
+    this.laid = null
   }
 
   /** Start the metrics of a scope. `refusal`: why none of their points can be stored, or 0. */
@@ -354,6 +362,7 @@ export class OtlpMapper {
     }
     this.nShared = n
     this.sharedEnd = this.p
+    this.laid = null
   }
 
   /** Give the label in `slot` another value; `restore` gives it its own back. */
@@ -381,36 +390,45 @@ export class OtlpMapper {
     if (points === 0) return false
     this.last = null
     const several = kind === 'histogram' || kind === 'summary'
-    let is = this.named
-    if (is === null || is.scope !== this.scopeIs || is.kind !== kind || is.monotonic !== monotonic || is.name !== name || is.unit !== unit) {
+    if (this.named.scope !== this.scopeIs || this.named.name !== name || this.named.unit !== unit) this.named = { name, unit, scope: this.scopeIs, as: new Map() }
+    const type = monotonic ? `${kind}, monotonic` : kind
+    let is = this.named.as.get(type)
+    if (is === undefined) {
       const [a, b] = hashes([name, unit, kind], this.scopeIs)
       const as = metricName(name, unit, kind === 'sum' && monotonic, kind === 'gauge' || (kind === 'sum' && !monotonic))
-      this.named = is = { name, unit, kind, monotonic, scope: this.scopeIs, as, is: (a >>> 0) * 2 ** 21 + (b >>> 11) + 1 }
+      this.named.as.set(type, (is = { name: as, number: (a >>> 0) * 2 ** 21 + (b >>> 11) + 1, several }))
     }
-    this.name = is.as
+    this.is = is
     let reason: Refusal = this.refusal
     if (kind === 'exponential histogram') reason = REFUSED.exponential
     else if ((kind === 'sum' || kind === 'histogram') && temporality !== CUMULATIVE) reason = temporality === DELTA ? REFUSED.delta : REFUSED.noTemporality
     // (A gauge or sum without a name has none in its series, unless its unit or type gives it one.)
     else if (several && name === '') reason = Reject.MissingName
     if (reason !== 0) {
-      this.c.reject(reason, points, reason === Reject.SeriesTooLarge ? '' : this.name)
+      this.c.reject(reason, points, reason === Reject.SeriesTooLarge ? '' : is.name)
       return false
     }
-    this.current = is.is
+    if (several) this.partLabel = kind === 'histogram' ? 'le' : 'quantile'
+    return true
+  }
+
+  /** Put the current metric's name behind the shared labels, unless it stands there. It counts as label bytes read, each time it is written. */
+  private layName(): void {
+    const { is } = this
+    if (this.laid === is) return
     this.p = this.sharedEnd
-    if (several) {
-      this.partLabel = kind === 'histogram' ? 'le' : 'quantile'
+    if (is.several) {
       this.label(this.nShared, '__name__', '')
-      const suffixes = [kind === 'histogram' ? '_bucket' : '', '_sum', '_count']
+      const suffixes = [this.partLabel === 'le' ? '_bucket' : '', '_sum', '_count']
       suffixes.forEach((suffix, i) => {
         this.partNames[2 * i] = this.p
-        this.write(cut(this.name, CONTRACT.maxLabelValueBytes) + suffix)
+        this.write(cut(is.name, CONTRACT.maxLabelValueBytes) + suffix)
         this.partNames[2 * i + 1] = this.p
       })
-    } else this.label(this.nShared, '__name__', this.name)
+    } else this.label(this.nShared, '__name__', is.name)
     this.metricEnd = this.p
-    return true
+    this.c.labelBytes += this.metricEnd - this.sharedEnd
+    this.laid = is
   }
 
   rejectPoints(reason: Refusal, n: number): void {
@@ -419,7 +437,7 @@ export class OtlpMapper {
 
   /** Refuse a point of the current metric. */
   rejectPoint(reason: Refusal): void {
-    this.c.reject(reason, 1, this.name)
+    this.c.reject(reason, 1, this.is.name)
   }
 
   /** `value` is a number, or 8 IEEE bytes at `src[off..]`, or absent. */
@@ -433,7 +451,7 @@ export class OtlpMapper {
     if (stale) this.c.addStale(series, tsMs)
     else if (src !== undefined) this.c.addSampleBytes(series, tsMs, src, off!)
     else this.c.addSampleNumber(series, tsMs, value!)
-    if (this.ofAnotherMetric(series)) this.c.note(NOTED, this.name)
+    if (this.ofAnotherMetric(series)) this.c.note(NOTED, this.is.name)
     else this.take(series)
   }
 
@@ -457,7 +475,7 @@ export class OtlpMapper {
   /** Whether the request already has rows in this series from another metric: two sources of one series. */
   private ofAnotherMetric(series: number): boolean {
     const metric = this.metricOf[series] ?? 0
-    return metric !== 0 && metric !== this.current
+    return metric !== 0 && metric !== this.is.number
   }
 
   /** The current metric has rows in this series. */
@@ -467,7 +485,7 @@ export class OtlpMapper {
       grown.set(this.metricOf)
       this.metricOf = grown
     }
-    this.metricOf[series] = this.current
+    this.metricOf[series] = this.is.number
   }
 
   /**
@@ -541,6 +559,7 @@ export class OtlpMapper {
 
   /** Lay the labels of a point out after the metric's. Returns how many labels there are; `restore` must follow. */
   private layout(attrs: Attr[]): number {
+    this.layName()
     this.p = this.metricEnd
     const names = this.ownNames
     const values = this.ownValues

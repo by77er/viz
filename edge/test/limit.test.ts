@@ -5,7 +5,7 @@ import type { AppendRequest, Shard } from '../../shard/src/shard'
 import { Collector, buildBatches } from '../src/batch'
 import { clearCaches } from '../src/index'
 import { DEFAULT_LIMITS, type Limits } from '../src/limits'
-import { type BuildBatches, DEFAULT_ACTIVE_SERIES, activeSeriesLimit, appendAll, shardShare } from '../src/route'
+import { type BuildBatches, DEFAULT_ACTIVE_SERIES, activeSeriesLimit, appendAll, poolMap, shardShare } from '../src/route'
 import { decodeRemoteWrite } from '../src/prw'
 import { type PrwSeries, bitsOf, canon, decodeVZB1, makeKey, newTenant, otlpProto, postOtlp, postWrite, refSeriesId, setPool, shardStub, tail, tailOfSlot, writeRequest } from './helpers'
 import { Rnd } from './histogram-model'
@@ -367,5 +367,46 @@ describe('at the limit one batch is settled before the next (contracts/BATCH.md,
     const after = never(1)
     expect(await appendAll(after.env, t.tenant, two.c, 'metrics', two.build)).toMatchObject({ status: 'unavailable', reason: 'active series changed while the request was appended', retryAfterMs: 1000 })
     expect(after.sent).toEqual([2, 9, 8, 7, 6, 5])
+  })
+
+  it('reports only what the attempt that counts was refused, when the shard map is a newer one', async () => {
+    // Two shards, room for two series on each. The first knows a newer map, in which its series have more room.
+    const t = await tenantWith(4, 2)
+    const jobs = [0, 1].map((slot) => {
+      for (let i = 0; ; i++) if (slotFor(t.map, t.tenant, `job=job-${i}\u0000instance=`) === slot) return `job-${i}`
+    })
+    const { c } = request([...Array.from({ length: 3 }, (_, id) => ({ width: 1, id, job: jobs[0]! })), { width: 1, id: 9, job: jobs[1]! }])
+    const m = meters()
+    const SHARD = m.env.SHARD as unknown as { get(name: string): { append(b: AppendRequest): Promise<unknown>; reserve(): Promise<unknown> } }
+    const seen: string[] = []
+    const get = (name: string) => {
+      const real = SHARD.get(name)
+      return { ...real, append: async (b: AppendRequest) => {
+        const r = b.epoch === 1 && name === shardName(t.map, 1) ? { status: 'stale_epoch', epoch: 2 } : await real.append(b)
+        seen.push(`${b.epoch} ${(r as { status: string }).status}`)
+        return r
+      } }
+    }
+    await poolMap(env, t.tenant) // and keeps it
+    await setPool(t.tenant, { ...t.map, epoch: 2, pool: `${t.map.pool}/2`, slots: 1, spread: 1 })
+    const out = await appendAll({ ...m.env, SHARD: { ...m.env.SHARD, get } } as unknown as typeof m.env, t.tenant, c)
+    expect(seen).toContain('1 series_limit')
+    expect(seen).toContain('1 stale_epoch')
+    expect(seen.at(-1)).toBe('2 ok')
+    expect(out).toMatchObject({ status: 'ok', rows: 4 })
+    expect(out).not.toHaveProperty('limited')
+  })
+
+  it('names the count of the fullest shard, whichever answered last', async () => {
+    const t = await tenantWith(20, 2)
+    const jobs = [0, 1].map((slot) => {
+      for (let i = 0; ; i++) if (slotFor(t.map, t.tenant, `job=job-${i}\u0000instance=`) === slot) return `job-${i}`
+    })
+    for (const fullest of [0, 1]) {
+      const { c } = request([0, 1].flatMap((slot) => Array.from({ length: 11 }, (_, id) => ({ width: 1, id: 100 * slot + id, job: jobs[slot]! }))))
+      const m = meters()
+      for (const slot of [0, 1]) for (let i = 0; i < (slot === fullest ? 9 : 4); i++) m.at(shardName(t.map, slot)).window.add(BigInt(-1 - i))
+      expect(await appendAll(m.env, t.tenant, c), `slot ${fullest}`).toMatchObject({ status: 'ok', limited: { limit: 20, share: 10, current: 9, points: 10 + 5 } })
+    }
   })
 })

@@ -449,6 +449,18 @@ describe('what cannot be read of a histogram, a summary or a scope costs the poi
     const whole = (sm: J, resource: J = {}) => status(() => decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ resource, scopeMetrics: [sm] }] })), true))
     for (const m of [{ name: 'h', histogram: 3 }, { name: 'h', histogram: { dataPoints: {} } }, { ...h, name: 5 }, gauge('g', 'x' as unknown as number), { name: 'g', gauge: { dataPoints: [3] } }]) expect(whole({ metrics: [m] }), JSON.stringify(m)).toBe(400)
     expect(whole({ metrics: [h] }, { attributes: {} })).toBe(400)
+    // Without a list of points there is nothing to count: the request, whatever stands beside it.
+    for (const bad of [{ histogram: 5 }, { summary: { dataPoints: 'x' } }, { exponentialHistogram: [] }, { exponentialHistogram: { dataPoints: {} } }]) expect(whole({ metrics: [gauge('g', 1), { name: 'h', ...bad }] }), JSON.stringify(bad)).toBe(400)
+  })
+
+  it('the flags of a JSON point may be a decimal string', () => {
+    const point = { timeUnixNano: at(now), count: '1', bucketCounts: ['1'] }
+    const send = (flags: unknown) => out(decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ scopeMetrics: [{ metrics: [gauge('g', 1), { name: 'h', histogram: { aggregationTemporality: 2, dataPoints: [{ ...point, flags }] } }] }] }] })), true))
+    for (const flags of ['0', 2, '2', null, undefined]) expect(send(flags)).toEqual({ rows: ['g 1', 'h_bucket{le="+Inf"} 1', 'h_count 1'], refused: {} })
+    const stale = send(1)
+    expect(stale).toEqual({ rows: ['g 1', 'h_bucket{le="+Inf"} stale', 'h_sum stale', 'h_count stale'], refused: {} })
+    expect(send('1')).toEqual(stale)
+    for (const flags of ['x', '-1', 1.5, {}]) expect(send(flags), String(flags)).toEqual({ rows: ['g 1'], refused: { 'malformed OTLP JSON: flags is not an unsigned integer': 1 } })
   })
 })
 

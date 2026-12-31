@@ -614,19 +614,16 @@ export function buildBatches(c: Collector, slotOfSeries: ArrayLike<number>, maxB
     let tableBytes = 0
     // Where the last point began: the batch ends there if that point does not fit.
     let point = from
-    let pointSeries = 0
     let pointBytes = 0
     for (let to = from; to < rows.length; to++) {
       if (c.rowPart[rows[to]!] === 0) {
         point = to
-        pointSeries = series.length
         pointBytes = tableBytes
       }
       const s = c.rowSeries[rows[to]!]!
       const isNew = stamp[s] !== gen
       const table = tableBytes + (isNew ? c.entryLen[s]! : 0)
       if (point > from && batchBytes(table, to - from + 1) > maxBatchBytes) {
-        series.length = pointSeries
         return { to: point, series, tableBytes: pointBytes }
       }
       if (isNew) {

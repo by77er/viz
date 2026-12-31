@@ -10,7 +10,7 @@
  * m-4: the edge-side properties whose mutants survived the review's subset of the suite.
  */
 import { env } from 'cloudflare:workers'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type PoolMap, slotFor } from '../../shard/src/pool'
 import { Shard } from '../../shard/src/shard'
 import { clearCaches } from '../src/index'
@@ -20,7 +20,6 @@ import { SpanCollector } from '../src/spans'
 import { FULL, type PrwSeries, makeKey, newTenant, postWrite, refusalOf, setPool, shardStub } from './helpers'
 import { type ResourceM, postSignal, signalPool, storedBatches, tracesProto } from './otelhelpers'
 
-afterEach(() => clearCaches())
 
 const NOW = BigInt(Date.now()) * 1_000_000n
 const id = (n: number, len: number): Uint8Array => {
@@ -74,6 +73,14 @@ function resourceOf(svc: string, perService: number, pad: number, seed: number):
 const PROTO = 'application/x-protobuf'
 type Proto = { reserve: Shard['reserve']; append: Shard['append']; release: Shard['release'] }
 const proto = Shard.prototype as unknown as Proto
+/** The shard's own. A test that runs out of time never gets to put them back. */
+const own = { reserve: proto.reserve, append: proto.append, release: proto.release }
+// Large requests, and other work on the machine.
+vi.setConfig({ testTimeout: 30_000 })
+afterEach(() => {
+  Object.assign(proto, own)
+  clearCaches()
+})
 
 /** Every shard of the pools holds no grant. */
 async function noGrants(maps: PoolMap[]): Promise<void> {

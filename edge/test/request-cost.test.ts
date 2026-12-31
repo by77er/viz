@@ -162,8 +162,10 @@ describe('the batches of a request take at most maxAppendBytes', () => {
 
 describe('the labels of a request are read up to maxLabelBytes', () => {
   const labels = wide(80_000)
-  /** What one point under `labels` reads. */
+  /** What one point under `labels` reads, and `count` of them one after another: the name of their metric is written once for all. */
+  const NAME = '__name__g'.length
   const once = decode([resource([gauge([n(0)])], labels)]).labelBytes
+  const reads = (count: number): number => count * (once - NAME) + NAME
 
   it('not for a point that has no value or no time to be stored at', () => {
     expect(once).toBeGreaterThan(80_000)
@@ -177,7 +179,7 @@ describe('the labels of a request are read up to maxLabelBytes', () => {
     const one = decode([resource([gauge(Array.from({ length: 100 }, () => n(0)))], labels)])
     expect([one.labelBytes, one.nRows, one.nSeries]).toEqual([once, 100, 1])
     const turns = decode([resource([gauge(Array.from({ length: 100 }, (_, i) => n(i % 2)))], labels)])
-    expect([turns.labelBytes, turns.nRows, turns.nSeries]).toEqual([100 * once, 100, 2])
+    expect([turns.labelBytes, turns.nRows, turns.nSeries]).toEqual([reads(100), 100, 2])
     // Another metric is another series, and attributes that differ anywhere are.
     const other = decode([resource([gauge([n(0)]), gauge([n(0)], 'i'), gauge([{ attributes: [str('n', '0'), str('m', '0')] }, { attributes: [str('n', '0'), str('m', '1')] }, { attributes: [str('n', '0')] }])])])
     expect([other.nSeries, other.nRows]).toEqual([4, 5])
@@ -188,16 +190,27 @@ describe('the labels of a request are read up to maxLabelBytes', () => {
     expect(decode([resource([gauge([n(0), n(1), n(0)])], empty)]).labelBytes).toBeGreaterThan(3 * 5000)
   })
 
+  it('counts what it takes to put labels in order', () => {
+    // A thousand characters that two names share are read once more to tell which comes first.
+    const same = 'k'.repeat(900)
+    const read = (...keys: string[]) => decode([resource([gauge([{ attributes: keys.map((k) => str(k, 'v')) }])])]).labelBytes
+    const apart = read(`a${same}`, `b${same}`)
+    expect(read(`${same}a`, `${same}b`)).toBeGreaterThan(apart + 890)
+    // Out of order: each one is compared with all that are there.
+    const keys = Array.from({ length: 30 }, (_, i) => `${same}${String(i).padStart(2, '0')}`)
+    expect(read(...keys.reverse()) - read(...keys.reverse())).toBeGreaterThan((29 * 28 / 2) * 900)
+  })
+
   it('gauges and sums past it: 413 that says what to do, nothing stored', async () => {
     const t = await tenant()
     const body = otlpProto({ resourceMetrics: [resource([gauge(Array.from({ length: 10 }, (_, i) => n(i % 2)))], labels)] })
     const limits = (maxLabelBytes: number) => ({ env: { INGEST_LIMITS: JSON.stringify({ maxLabelBytes }) } })
-    // Asked before each point: the tenth begins below nine and a bit.
-    const over = await postOtlp(t.key, body, 'application/x-protobuf', limits(9 * once))
+    // Asked before each point: the tenth needs a byte more than nine have read.
+    const over = await postOtlp(t.key, body, 'application/x-protobuf', limits(reads(9)))
     expect(over.status).toBe(413)
-    expect(await over.text()).toContain(`request has more than ${9 * once} bytes of labels, those of a resource counted for each of its points; send smaller requests`)
+    expect(await over.text()).toContain(`request has more than ${reads(9)} bytes of labels, those of a resource counted for each of its points; send smaller requests`)
     expect(await tail(t.map, t.tenant)).toEqual([])
-    expect((await postOtlp(t.key, body, 'application/x-protobuf', limits(9 * once + 1))).status).toBe(200)
+    expect((await postOtlp(t.key, body, 'application/x-protobuf', limits(reads(9) + 1))).status).toBe(200)
     expect((await tail(t.map, t.tenant)).length).toBe(10)
   })
 

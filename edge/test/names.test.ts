@@ -267,6 +267,29 @@ describe('metrics: names and values on their way into a series', () => {
     expect(stored(c).map((l) => l.__name__)).toEqual(['work_seconds', 'work_bytes', 'work_bytes_total', 'work_total', 'work', 'rest'])
   })
 
+  it('the name of a metric is behind the labels of its own scope and resource', () => {
+    const c = collector()
+    const m = new OtlpMapper(c)
+    const send = () => {
+      m.metric('work', '', 'gauge', 1)
+      m.point([['p', '1']], now, 0, 1)
+    }
+    m.resourceAttrs([['service.name', 'a']], true)
+    m.scope(NO_SCOPE(), true, 0)
+    send()
+    // The same scope again, of a resource with one label more, and then with two of its own.
+    m.resourceAttrs([['service.name', 'a'], ['zone', 'z']], true)
+    m.scope(NO_SCOPE(), true, 0)
+    send()
+    m.scope({ ...NO_SCOPE(), name: 'lib', version: '2' }, true, 0)
+    send()
+    m.scope(NO_SCOPE(), true, 0)
+    send()
+    const own = { __name__: 'work', job: 'a', p: '1' }
+    expect(c.nRows).toBe(4)
+    expect(stored(c)).toEqual([own, { ...own, zone: 'z' }, { ...own, zone: 'z', otel_scope_name: 'lib', otel_scope_version: '2' }])
+  })
+
   it('bytes become base64, whole up to the limit of a value', () => {
     const c = collector()
     const send = (n: number) => {
