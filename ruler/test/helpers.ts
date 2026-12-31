@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers'
 import { expect } from 'vitest'
 import type { PromVector } from '../../contracts/engine'
 import type { RulerConfig, RulerLimits } from '../contracts-proposal/rules'
+import type { SloRt } from '../src/slo'
 import { tenantWorld, world, T0, type TestNotifier, type TestRuler } from './harness'
 
 export const MIN = 60_000
@@ -86,4 +87,24 @@ export function expectWindows(calls: [string, number, number, number][], query: 
   expect(ws.at(-1)![1]).toBe(to)
   for (let i = 1; i < ws.length; i++) expect(ws[i]![0], `window ${i} starts one step after window ${i - 1} ends`).toBe(ws[i - 1]![1] + step)
   return ws.map((w) => [w[0], w[1]])
+}
+
+/** An SLO rule's state as plain data: the counters, and per series its last outcome and the buckets each ring holds. */
+export function decode(rt: SloRt) {
+  const ring = (r: { size: number; get(s: number): [number, number] }, last: number | null) => {
+    if (last === null) return []
+    const out: (number | null)[] = []
+    for (let s = last - r.size + 1; s <= last; s++) {
+      const [b, t] = r.get(s)
+      out.push(b === b ? b : null, t === t ? t : null)
+    }
+    return out
+  }
+  return {
+    origin: rt.origin,
+    lastSlot: rt.lastSlot,
+    lastCoarse: rt.lastCoarse,
+    lastTs: rt.lastTs,
+    series: [...rt.series.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, s]) => ({ k, labels: s.labels, last: s.last, seenAt: s.seenAt, fine: ring(s.fine, rt.lastSlot), coarse: ring(s.coarse, rt.lastCoarse) })),
+  }
 }

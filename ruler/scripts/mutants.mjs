@@ -2,7 +2,7 @@
 //
 // Each mutant breaks one property in the source, on purpose. The script copies the component
 // (and the sibling sources it imports: contracts/, edge/src/, anomaly/src/, control/src/,
-// dashboard/src/, shard/src/) to a fresh scratch
+// dashboard/src/, shard/src/, and the built query engine) to a fresh scratch
 // directory, applies the mutant to the COPY, runs the named test files there, requires at least
 // one test to fail, and deletes the copy at the end. The shared tree is only read: others commit
 // and snapshot it while this runs (AGENTS.md, Evidence), and the script checks at the end that
@@ -582,7 +582,7 @@ export const MUTANTS = [
   },
   {
     name: 'SLO thresholds: min_coverage ignored (a window counts whatever share of its buckets has data)',
-    edits: one('src/slo.ts', '      if (coverage >= spec.minCoverage) agg.set(ms', '      if (true) agg.set(ms'),
+    edits: one('src/slo.ts', '      if (x.present >= bucketsNeeded(spec.minCoverage, w)) agg.set(ms', '      if (true) agg.set(ms'),
     tests: ['test/slo.test.ts'],
   },
   {
@@ -1143,7 +1143,7 @@ export const MUTANTS = [
   },
   {
     name: 'D95 (review M3): the heartbeat is not forced after a distrusted load (every restart until the regular heartbeat deletes what this release wrote)',
-    edits: one('src/ruler.ts', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth)) return', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs)) return'),
+    edits: one('src/ruler.ts', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth && this.cursorCountsSlos)) return', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs)) return'),
     tests: ['test/health.test.ts'],
   },
   {
@@ -1259,7 +1259,7 @@ export const MUTANTS = [
   },
   {
     name: 'D95 (review M1): the heartbeat writes the cursor without the flag (every load deletes the rows)',
-    edits: one('src/ruler.ts', 'groups: {}, ruleHealth: 1 }', 'groups: {} }'),
+    edits: one('src/ruler.ts', 'groups: {}, ruleHealth: 1, sloCounted: 1 }', 'groups: {} }'),
     tests: ['test/health.test.ts'],
   },
   // ───────────── review of D95, round 2 (R2-1 to R2-3) ─────────────
@@ -1926,7 +1926,7 @@ export const MUTANTS = [
   },
   {
     name: "sizes: series of an SLO rule that are gone do not make room",
-    edits: one("src/slo.ts", "  if (held > MAX_SLO_LABELS_BYTES) {", "  if (held > Infinity) {"),
+    edits: one("src/slo.ts", "  if (held <= MAX_SLO_LABELS_BYTES) return\n", "  return\n"),
     tests: ['test/sizes.test.ts'],
   },
   // ───────────── destinations that move, redirect, fail or never answer ─────────────
@@ -2060,6 +2060,92 @@ export const MUTANTS = [
     edits: one('src/notifier.ts', 'if (lost || n + 1 === delivery.maxAttempts) failed.push', 'if (lost) failed.push'),
     tests: ['test/delivery.test.ts'],
   },
+  // ───────────── SLO buckets that hold every event once (README part 21) ─────────────
+  {
+    name: 'SLO buckets: the cells are not shifted to the evaluation time (a bucket ends up to 15 s before it says)',
+    edits: one('src/sli.ts', 'offsetText(call.offsetMs - phaseMs)', 'offsetText(call.offsetMs)'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: "SLO buckets: a counter's last sample is looked for no further back than a bucket is wide (samples 90 s apart are lost again)",
+    edits: one('src/sli.ts', 'Math.max(LOOKBACK_MS, 3 * bucketMs)', 'bucketMs'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO buckets: a bucket is one cell (a restart in it loses what was counted before)',
+    edits: one('src/sli.ts', 'const MAX_CELL_MS = 15_000', 'const MAX_CELL_MS = 3_600_000'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: no bucket is read again (a late sample is never counted, a skipped evaluation leaves a hole)',
+    edits: one('src/slo.ts', '  return back < 1 ? ask : {', '  return back < 1e9 ? ask : {'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: samples that come later than two minutes are not looked for further back',
+    edits: one('src/slo.ts', '    rt.reread = late ?', '    rt.reread = late && !late ?'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO ticks: a read the engine refused as too large is asked again as it was',
+    edits: one('src/slo.ts', 'if (/exceeded limit/.test(error)) rt.narrow++', 'if (/exceeded limit/.test(error)) rt.narrow += 0'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO buckets: a bucket corrected by a late sample is not corrected in the budget',
+    edits: one('src/slo.ts', 'if (had) s.coarse.change(k, b.bad - bad, b.tot - tot)', 'if (had) void bad'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO rows: an earlier block with a corrected bucket is not written (the correction is lost at the next eviction)',
+    edits: one('src/slo.ts', '[...new Set([...changed, current])]', '[current]'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: a rule whose SLI returns no series reads "ok"',
+    edits: one('src/slo.ts', "  if (rt.series.size === 0) {\n    status.status = 'no_data'", "  if (rt.series.size === 0) {\n    status.status = 'ok'"),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: a source that went silent reads "ok"',
+    edits: one('src/slo.ts', '    if (silence) {\n', '    if (silence && silence.length < 0) {\n'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO status: a pause no longer than those it always makes is taken for silence',
+    edits: one('src/slo.ts', 'quiet <= 2 * pause) return null', 'quiet <= 0) return null'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO coverage: the buckets a window needs are rounded up (one missing minute of five blinds it)',
+    edits: one('src/slo.ts', 'Math.max(1, Math.floor(minCoverage * w + 1e-9))', 'Math.max(1, Math.ceil(minCoverage * w - 1e-9))'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO upgrade: buckets of a release that did not count are kept as they are',
+    edits: one('src/ruler.ts', '    if (!this.cursorCountsSlos) this.recountSlos()\n', ''),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO upgrade: a rule is not evaluated while its buckets are read from history again',
+    edits: one('src/ruler.ts', 'const wait = () => void (keeps || waiting.add(rule.key))', 'const wait = () => void waiting.add(rule.key)'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO upgrade: a group that arrives from such a release is not read again',
+    edits: one('src/ruler.ts', "r.kind === 'slo' && bundle.sloCounted !== 1 &&", "r.kind === 'slo' && bundle.sloCounted === (0 as never) &&"),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO warm-up: a read the engine refuses for its step points is not cut into smaller ones',
+    edits: one('src/history.ts', '  return m ? Math.max(2,', '  return m && m.length === 0 ? Math.max(2,'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'evaluator: a request for a range is sent as an instant query (no bucket but the last is ever read)',
+    edits: one('src/engine.ts', '            range\n              ? call(q, cred,', '            range && r.id === undefined\n              ? call(q, cred,'),
+    tests: ['test/wiring.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 
@@ -2075,7 +2161,8 @@ function makeCopy() {
   const dir = mkdtempSync(join(base, 'ruler-mutants-'))
   // control/src and dashboard/src: the tests bind control's real Tenant object (test/harness.ts), which imports the dashboard
   // package and shard/src (its ops settings import `DERIVED_SIGNALS` from shard/src/pool.ts).
-  for (const d of ['contracts', 'edge/src', 'anomaly/src', 'control/src', 'control/openapi.json', 'dashboard/src', 'shard/src']) cpSync(join(repo, d), join(dir, d), { recursive: true })
+  // engine/: the module and the block writer behind `test/metrics.ts`.
+  for (const d of ['contracts', 'edge/src', 'anomaly/src', 'control/src', 'control/openapi.json', 'dashboard/src', 'shard/src', 'engine/wasm-query/js', 'engine/wasm/test/vzb1.ts']) cpSync(join(repo, d), join(dir, d), { recursive: true })
   const skip = new Set(['node_modules', '.capture', '.wrangler'].map((d) => join(source, d)))
   cpSync(source, join(dir, 'ruler'), { recursive: true, filter: (p) => ![...skip].some((s) => p === s || p.startsWith(`${s}/`)) })
   symlinkSync(join(source, 'node_modules'), join(dir, 'ruler', 'node_modules'), 'dir')
