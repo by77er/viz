@@ -264,7 +264,7 @@ const mutants = [
   ["text: a run of other characters over the end of a piece kept twice", 'src/otlp.ts', "piece.startsWith('_') && out.endsWith('_') ? piece.slice(1) : piece", "piece"],
   ["text: a metric name built up to the limit of a value, without room for what it loses", 'src/otlp.ts', "const MAX_METRIC = CONTRACT.maxLabelValueBytes + 16", "const MAX_METRIC = CONTRACT.maxLabelValueBytes - 2000"],
   ["text: a resource read to its end", 'src/otlp.ts', "if (size > this.c.limits.maxBatchBytes) {", "if (false) {"],
-  ["text: a resource's joined values counted each time", 'src/otlp.ts', "        size -= had ? Math.min(had.length, CONTRACT.maxLabelValueBytes + 1) : -name.length\n", "        size += had ? 0 : name.length\n"],
+  ["text: a resource's joined values counted each time", 'src/otlp.ts', " - Math.min((had ?? '').length, CONTRACT.maxLabelValueBytes + 1)\n", "\n"],
   ["text: a nested value's JSON written whole (metrics)", 'src/otlp.ts', "jsonText(v, CONTRACT.maxLabelValueBytes)", "jsonText(v, 1 / 0)"],
   ["text: a unit's annotations searched from every opening brace", 'src/otlp.ts', "const end = unit.lastIndexOf('}') + 1", "const end = unit.length"],
   ["text: JSON of a long string without its limit", 'src/text.ts', "for (let i = 0; i < x.length && !this.over; ) {", "for (let i = 0; i < x.length; ) {"],

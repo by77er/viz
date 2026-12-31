@@ -191,8 +191,9 @@ export class OtlpMapper {
         const joined = join(had, v)
         m.set(name, joined)
         if (joined === '') continue
-        size += Math.min(joined.length, CONTRACT.maxLabelValueBytes + 1)
-        size -= had ? Math.min(had.length, CONTRACT.maxLabelValueBytes + 1) : -name.length
+        // Its name once, and its value as it is now in the place of what it was.
+        if (!had) size += name.length
+        size += Math.min(joined.length, CONTRACT.maxLabelValueBytes + 1) - Math.min((had ?? '').length, CONTRACT.maxLabelValueBytes + 1)
         if (size > this.c.limits.maxBatchBytes) {
           // More than a series may take in a batch: its points are refused, and no label is needed.
           this.resourceOver = true
