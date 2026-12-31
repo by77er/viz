@@ -1,3 +1,4 @@
+import { readCapped } from '../../contracts/body'
 import { callTool } from './dispatch'
 import { DASHBOARD_TEMPLATE, PROMPTS, RESOURCES, readResource, renderPrompt, toolsFor } from './registry'
 import type { BudgetHook, Session } from './session'
@@ -28,13 +29,13 @@ export function problem(status: number, code: string, detail: string, fix: strin
 const MAX_BODY = 1 << 20
 
 async function body(req: Request): Promise<unknown> {
-  const text = await req.text()
-  if (text.length > MAX_BODY) throw new ToolError('body-too-large', `The body may be at most ${MAX_BODY} bytes.`, 'Send less.', { status: 413 })
-  if (!text) return {}
+  const bytes = await readCapped(req, MAX_BODY)
+  if (!bytes) throw new ToolError('body-too-large', `The body may be at most ${MAX_BODY} bytes.`, 'Send less.', { status: 413 })
+  if (bytes.length === 0) return {}
   const type = (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
   if (type !== 'application/json') throw new ToolError('not-json', 'The body must be JSON.', 'Send "Content-Type: application/json".', { status: 415 })
   try {
-    return JSON.parse(text) as unknown
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown
   } catch {
     throw new ToolError('bad-json', 'The body is not valid JSON.', 'Send a JSON object of arguments.', { status: 400 })
   }

@@ -134,6 +134,9 @@ and the first frames of its stack. The line has the error's message only when th
 error as its own (a lost connection, an object that was reset or is overloaded) or the text is a
 constant of `src/http.ts`; any other message may quote a rule or a label, and is left out.
 
+A body is read from the stream up to 4 MiB (`readCapped`, `contracts/body.ts`); a longer one is
+refused there with 413 and the rest is not read.
+
 **Prometheus-compatible, read-only.** `GET /api/v1/rules` (with `type`, `rule_name[]`,
 `rule_group[]`, `file[]`, `exclude_alerts`, `group_limit`, `group_next_token`) and
 `GET /api/v1/alerts`, in Prometheus' envelope `{status, data}` and error form
@@ -1501,6 +1504,10 @@ data names the tenant.
   through a probe Worker standing in for the ruler. Not deployed in this change.
 
 ## Verification
+
+Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
+tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`
+comparing only at the end, `nosniff` on success only) are killed.
 
 ```
 npm test                # 609 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 1a09d992, in two halves side by side

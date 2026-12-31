@@ -7101,3 +7101,23 @@ contract would promise for good a field that no client of Tempo reads. Nothing i
 calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
 
 **Would change if.** Tempo's instant answer changes, or gains a time beside the value.
+
+
+## D137. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
+
+**Decision.** Over plain http, on any host but a loopback one, the gateway answers 403 (`https_required`, with the https address)
+to a path of the API, to a method other than GET and HEAD, and to any request with `Authorization`; a page gets a 308 to https. Every
+https answer of the canonical host carries `Strict-Transport-Security: max-age=86400`, without `includeSubDomains` or
+`preload`; an alias host and workers.dev names do not carry it (`deploy/README.md`, "Schemes").
+
+**Why.** A program set up with an `http://` address and redirected goes on working, and nobody learns that its key is sent
+unencrypted; a refusal is seen in its log the first time. A page holds no key and people type addresses without a scheme. A
+cookie does not count: viz sets none, one it sets will be `Secure`, so one that comes over http is another site's. The
+short `max-age` limits what a mistake costs: a browser that has seen the header cannot be told otherwise before it ends.
+
+**Alternatives.** (a) Redirect everything: see above, and many senders do not follow a redirect on POST. (b) 426: it must name a
+protocol to change to on the same connection (RFC 9110 §15.5.22), which is not what is meant. (c) A `max-age` of a year at once.
+(d) The zone's settings alone: they are not in this repository, hold for sites that are not viz's, and do not reach a stage.
+
+**Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
+sender turns out to retry a 403 without end.
