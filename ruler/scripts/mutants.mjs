@@ -1457,17 +1457,17 @@ export const MUTANTS = [
   // ───────────── dryRun, read in one place (README part 2) ─────────────
   {
     name: 'dryRun: a value that is neither true nor false is taken for false',
-    edits: one('src/http.ts', "else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })", "else if (typeof value !== 'boolean') given.add(false)"),
+    edits: one('../contracts/dry-run.ts', "else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })", "else if (typeof value !== 'boolean') given.add(false)"),
     tests: ['test/http.test.ts'],
   },
   {
     name: 'dryRun: another spelling of the name is ignored',
-    edits: one('src/http.ts', "if (name.replace(/[^a-z]/gi, '').toLowerCase() !== 'dryrun') continue", "if (name !== 'dryRun') continue"),
+    edits: one('../contracts/dry-run.ts', "if (name.replace(/[^a-z]/gi, '').toLowerCase() !== 'dryrun') continue", "if (name !== 'dryRun') continue"),
     tests: ['test/http.test.ts'],
   },
   {
     name: 'dryRun: true in one place and false in the other makes the change',
-    edits: one('src/http.ts', "  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })\n", '  if (given.size === 2) given.delete(true)\n'),
+    edits: one('../contracts/dry-run.ts', "  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })\n", '  if (given.size === 2) given.delete(true)\n'),
     tests: ['test/http.test.ts'],
   },
   {

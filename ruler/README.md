@@ -190,7 +190,7 @@ never makes one that runs a script, and shows the text among the annotations.
 
 **`dryRun` on every write** (query parameter or body field, a DELETE's too): the answer says what
 would happen (`dryRun: true`) and nothing changes. One function reads it, before any handler runs
-(`dryRunOf`), and which routes are writes follows from their method and scope, so a new one has it
+(`readDryRun` in `contracts/dry-run.ts`, the control API's too: D139), and which routes are writes follows from their method and scope, so a new one has it
 without anybody remembering. It takes `true` and `false` and guesses at nothing: another value, the
 name spelled another way (`dryrun`, `dry_run`), or `true` in one place and `false` in the other is a
 422. A write's JSON body is an object or empty; a rule file sent as YAML takes `dryRun` in the query.
