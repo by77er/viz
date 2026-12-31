@@ -288,7 +288,7 @@ interface Health {
 /** What this isolate found last, and since when a request of it has been asking (null: none is). By `env`, which is one object per version. */
 const healthKept = new WeakMap<Env, { found: { at: number; health: Health } | null; asking: number | null }>()
 
-/** The public health: anyone may ask and each check asks five backends, so an isolate keeps what it found for a few seconds and asks once however many callers wait. */
+/** The public health. An isolate keeps what it found of the backends for a few seconds, and asks once however many callers wait. */
 async function health(req: Request, env: Env): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'health', { Allow: 'GET, HEAD' })
   let kept = healthKept.get(env)

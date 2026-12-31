@@ -6789,6 +6789,7 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
 **Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
@@ -6832,7 +6833,6 @@ until it is mended); Playwright publishes hashes of its builds (check them), or 
 protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
-
 
 ## D131. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
 
