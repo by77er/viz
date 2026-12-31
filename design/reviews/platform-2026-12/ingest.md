@@ -129,6 +129,8 @@ happen. DOC-F8 is the same finding from the documentation's side.
   specification says that senders MUST retry a 5xx and MAY retry a 429. Nothing changes for OTLP and Loki, whose
   clients retry a 429. Or add the `queue_config` line to the page, which helps only those who read it. ING-99 passes
   with either.
+- **Repaired in #44** (D116): a full buffer is answered 503 on every ingest path, and the printed file sets `retry_on_http_429` as well.
+
 
 ### ING-F3 (major): a log record with one attribute over 8 KiB is refused whole, where the page allows 64 KiB
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { type PoolMap, slotFor } from '../../shard/src/pool'
 import type { AppendRequest, AppendResult } from '../../shard/src/shard'
 import { clearCaches } from '../src/index'
-import { type PrwSeries, bitsOf, canon, makeKey, newTenant, otlpProto, postOtlp, postWrite, setPool, shardStub, snappyCompress, tailOfSlot, writeRequest } from './helpers'
+import { FULL, type PrwSeries, bitsOf, canon, makeKey, newTenant, otlpProto, postOtlp, postWrite, refusalOf, setPool, shardStub, snappyCompress, tailOfSlot, writeRequest } from './helpers'
 
 /** A two-slot pool of the tenant's own, and one series routed to each slot. */
 async function twoSlots() {
@@ -25,22 +25,23 @@ async function twoSlots() {
 const sent = (s: PrwSeries) => canon(s.samples.map((x) => ({ labels: Object.fromEntries(s.labels), ts: x.ts, bits: bitsOf(x.value as number) })))
 
 describe('backpressure', () => {
-  it('429 with Retry-After for the whole request when one slot refuses, nothing of it stored (D77); a full retry stores nothing twice', async () => {
+  it('503 with Retry-After for the whole request when one slot is full, nothing of it stored (D77, D116); a full retry stores nothing twice', async () => {
     const { tenant, key, map, series } = await twoSlots()
     // Slot 1 cannot take even one batch; slot 0 is healthy.
     await shardStub(map, 1).configure({ tenantMaxBytes: 16 })
     const body = snappyCompress(writeRequest(series))
 
     const first = await postWrite(key, body)
-    expect(first.status).toBe(429)
+    // 503 and not 429: Prometheus drops what is answered 429 unless it is told to send it again.
+    expect(await refusalOf(first)).toBe(FULL)
     expect(first.headers.get('Retry-After')).toBe('1') // the shard said 1000 ms
-    // A 429 stores nothing (D77): the healthy slot granted room but appended nothing, and the
+    // It stores nothing (D77): the healthy slot granted room but appended nothing, and the
     // refused slot holds nothing. (Before D77 the healthy slot kept its batch.)
     expect((await tailOfSlot(map, 0, tenant)).batches.length).toBe(0)
     expect((await tailOfSlot(map, 1, tenant)).batches.length).toBe(0)
 
     // Still refused while the shard is full: same answer, still nothing stored.
-    expect((await postWrite(key, body)).status).toBe(429)
+    expect(await refusalOf(postWrite(key, body))).toBe(FULL)
     expect((await tailOfSlot(map, 0, tenant)).batches.length).toBe(0)
 
     // The shard drains (here: the cap is lifted) and the sender retries the whole request.
@@ -60,7 +61,7 @@ describe('backpressure', () => {
     expect((await shardStub(map, 0).describe(tenant))!.nextSeq).toBe(2)
   })
 
-  it('OTLP gets 429 + Retry-After too, never a 200 with dropped points', async () => {
+  it('OTLP gets 503 + Retry-After too, never a 200 with dropped points', async () => {
     const tenant = newTenant()
     const key = await makeKey(tenant)
     const map: PoolMap = { pool: `flow/${tenant}`, slots: 1, spread: 1, epoch: 1 }
@@ -69,7 +70,7 @@ describe('backpressure', () => {
     const req = { resourceMetrics: [{ scopeMetrics: [{ metrics: [{ name: 'm', gauge: { dataPoints: [{ timeUnixNano: String(BigInt(Date.now()) * 1_000_000n), asDouble: 1 }] } }] }] }] }
     for (const json of [true, false]) {
       const res = await postOtlp(key, json ? JSON.stringify(req) : otlpProto(req), json ? 'application/json' : 'application/x-protobuf')
-      expect(res.status).toBe(429)
+      expect(await refusalOf(res)).toBe(FULL)
       expect(res.headers.get('Retry-After')).toBe('1')
     }
     expect((await tailOfSlot(map, 0, tenant)).samples).toEqual([])
