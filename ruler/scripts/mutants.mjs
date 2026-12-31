@@ -1963,7 +1963,7 @@ export const MUTANTS = [
   {
     name: "memory: the alarm goes on with it",
     edits: one("src/notifier.ts", "      if (!this.loaded) this.load()\n      await this.refreshControl(now)\n", "      await this.refreshControl(now)\n"),
-    tests: ['test/exactly-once.test.ts'],
+    tests: ['test/exactly-once.test.ts', 'test/delivery.test.ts'],
   },
   {
     name: "sent back: of several secrets the first is taken",

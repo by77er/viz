@@ -1027,7 +1027,10 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       const decisions = this.decide(g, tick, open, inhibited, (row) => row.status === 'pending' && this.dueAt(row) <= now)
       if (decisions.length > 0) plans.push({ g, tick, decisions })
     }
-    if (plans.length > 0) this.change(() => this.carryOut(plans, now))
+    if (plans.length > 0) this.change(() => {
+      this.carryOut(plans, now)
+      this.fault('flush-commit')
+    })
   }
 
   /** Inside a transaction: decisions become outbox rows, the groups' logs and the monitors' history. */
@@ -1090,7 +1093,6 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       this.putGroup(g)
     }
     for (const [monitor, entries] of history) this.appendLog(monitor, entries)
-    this.fault('flush-commit')
   }
 
   // ───────────────────────── forgetting ─────────────────────────
