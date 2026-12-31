@@ -312,7 +312,8 @@ export class TestNotifier extends Notifier {
   }
   protected override fetcher(): (url: string, init: RequestInit) => Promise<Response> {
     const w = tenantWorld(this.tenant)
-    const send = async (url: string, init: RequestInit): Promise<Response> => {
+    const send = async (url: string, init: RequestInit, hops = 0): Promise<Response> => {
+      if (hops > 20) throw new TypeError('Too many redirects.')
       const headers = new Headers(init.headers)
       const req: Received = { url, key: headers.get('Idempotency-Key'), body: JSON.parse(init.body as string), at: world.now, signature: headers.get('X-Viz-Signature'), raw: init.body as string }
       const n = w.received.length
@@ -320,10 +321,10 @@ export class TestNotifier extends Notifier {
       const r = await w.respond(req, n)
       if (r === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
       if (r === 'network') throw new TypeError(`Network connection lost while sending to ${url} (url=${url})`)
-      if (typeof r === 'object') return init.redirect === 'manual' ? new Response(null, { status: r.status, headers: { location: r.location } }) : send(r.location, init)
+      if (typeof r === 'object') return init.redirect === 'manual' ? new Response(null, { status: r.status, headers: { location: r.location } }) : send(r.location, init, hops + 1)
       return new Response(r === 200 ? 'ok' : 'no', { status: r })
     }
-    return send
+    return (url, init) => send(url, init)
   }
   protected override fault(point: string): void {
     const w = tenantWorld(this.tenant)

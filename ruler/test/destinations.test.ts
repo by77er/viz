@@ -219,19 +219,22 @@ describe('a notification still waiting when the configuration changes', () => {
   })
 
   it('while a request is out: what that request brings does not undo the change, and the rows behind it are not sent to the old address', async () => {
-    const s = await waiting(config([{ url: hook('a') }, { url: hook('b') }]))
     const other = { route: { receiver: 'other' }, receivers: [{ name: 'other' }] }
-    // The first retry is out (to a) when both destinations go; it then fails.
     let saved = 0
-    s.w.respond = async () => {
-      await saveMeanwhile(s.tenant, other)
-      saved++
-      return 503
+    // The first retry is out (to a) when both destinations go; it then fails, or is refused.
+    for (const status of [503, 404]) {
+      const s = await waiting(config([{ url: hook('a') }, { url: hook('b') }]))
+      s.w.respond = async () => {
+        await saveMeanwhile(s.tenant, other)
+        saved++
+        return status
+      }
+      saved = 0
+      await s.until(world.now + 10 * MIN)
+      expect([saved, s.sent().length]).toEqual([1, 1])
+      expect(await s.outbox()).toEqual([])
+      expect((await s.history()).map((e) => e.failed)).toEqual([REMOVED, REMOVED])
     }
-    await s.until(T0 + 10 * MIN)
-    expect([saved, s.sent().length]).toEqual([1, 1])
-    expect(await s.outbox()).toEqual([])
-    expect((await s.history()).map((e) => e.failed)).toEqual([REMOVED, REMOVED])
     // Accepted by the receiver after all: that is what the history says.
     const u = await waiting(config([{ url: hook('a') }]))
     u.w.respond = async () => {
@@ -243,6 +246,24 @@ describe('a notification still waiting when the configuration changes', () => {
     expect([saved, u.sent().length]).toEqual([2, 1])
     expect(await u.outbox()).toEqual([])
     expect(await u.history()).toEqual([{ integration: 'webhook[0]', delivered: true, failed: null }])
+  })
+
+  it('while a request is out: what waits behind it for the same address is not sent there any more', async () => {
+    const s = await waiting(config([{ url: hook('a') }]))
+    ok(await s.stub.ingest(s.tenant, `${s.tenant}/0`, [down(world.now, 'm_2', { alertname: 'DownToo' })]))
+    await s.until(world.now + SEC)
+    expect(await s.outbox()).toHaveLength(2)
+    const before = s.sent().length
+    s.w.respond = async () => {
+      await saveMeanwhile(s.tenant, { route: { receiver: 'other' }, receivers: [{ name: 'other' }] })
+      return 200
+    }
+    // Both are due by now, so one pass has them.
+    world.now += 10 * MIN
+    await runDurableObjectAlarm(s.stub)
+    expect(s.sent().length - before).toBe(1)
+    expect(await s.outbox()).toEqual([])
+    expect([...(await s.history('m_1')), ...(await s.history('m_2'))].map((e) => e.failed).sort()).toEqual([REMOVED, null])
   })
 
   it('a failure of the old address does not count against the new one', async () => {

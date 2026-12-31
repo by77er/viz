@@ -1296,12 +1296,18 @@ export const MUTANTS = [
   },
   {
     name: 'destinations: a hand-off that brings another destination from control but no news of its own does not set the alarm',
-    edits: one('src/notifier.ts', 'if (await this.refreshControl(this.now())) await this.rearm(this.now())', 'await this.refreshControl(this.now())'),
+    edits: [
+      ...one('src/notifier.ts', 'if (await this.refreshControl(this.now())) await this.rearm(this.now())', 'await this.refreshControl(this.now())'),
+      ...one('src/notifier.ts', "      await this.rearm(now)\n      return { status: 'ok', applied: 0 }", "      return { status: 'ok', applied: 0 }"),
+    ],
     tests: ['test/wiring.test.ts'],
   },
   {
-    name: 'destinations: a waiting notification is sent to the address stored with it, not to the current one',
-    edits: one('src/notifier.ts', 'await this.fetcher()(to.url, {', 'await this.fetcher()(row.url, {'),
+    name: 'destinations: a pass sends what waited when it began, whatever the settings say meanwhile',
+    edits: [
+      ...one('src/notifier.ts', "  private async deliver(ids: number[]): Promise<void> {\n    for (const id of ids) {\n", "  private async deliver(ids: number[]): Promise<void> {\n    const rows = ids.map((id) => this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0])\n    const at = this.cfg\n    for (const row of rows) {\n"),
+      ...one('src/notifier.ts', "      const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]\n      const to = row ? byAddress(this.cfg?.receivers", "      const to = row ? byAddress(at?.receivers"),
+    ],
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -1321,7 +1327,7 @@ export const MUTANTS = [
   },
   {
     name: 'destinations: a failure is recorded whatever became of the row meanwhile',
-    edits: one('src/notifier.ts', "WHERE tenant = ? AND id = ? AND status = 'pending' AND url = ?`,", "WHERE tenant = ? AND id = ? AND ? <> ''`,"),
+    edits: one('src/notifier.ts', "AND status = 'pending' AND url = ?`, t, sent.id, url)[0]", "AND status = 'pending' AND url = ?`, t, sent.id, url)[0] ?? sent"),
     tests: ['test/destinations.test.ts'],
   },
   {
