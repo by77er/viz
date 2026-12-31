@@ -1,5 +1,5 @@
 import { McpServer, ResourceTemplate, createMcpHandler, fromJsonSchema, type McpHttpHandler } from '@modelcontextprotocol/server'
-import { readCapped } from './body'
+import { readCapped } from '../../contracts/body'
 import { callTool } from './dispatch'
 import { DASHBOARD_TEMPLATE, PROMPTS, RESOURCES, readResource, renderPrompt, toolsFor } from './registry'
 import type { BudgetHook, Session } from './session'

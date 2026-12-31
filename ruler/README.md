@@ -126,6 +126,10 @@ against edge's key store `CONFIG`; scopes `monitors:read`, `monitors:write`,
 parameter, header or body field is read for it, and every object call passes it on, so a
 Durable Object reached for another tenant answers `wrong_tenant`.
 
+Every answer of the Worker, errors and `/healthz` included, carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. A body is read from the stream up to 4 MiB (`readCapped`,
+`contracts/body.ts`); a longer one is refused there with 413 and the rest is not read.
+
 **Prometheus-compatible, read-only.** `GET /api/v1/rules` (with `type`, `rule_name[]`,
 `rule_group[]`, `file[]`, `exclude_alerts`, `group_limit`, `group_next_token`) and
 `GET /api/v1/alerts`, in Prometheus' envelope `{status, data}` and error form
@@ -1270,6 +1274,10 @@ data names the tenant.
   through a probe Worker standing in for the ruler. Not deployed in this change.
 
 ## Verification
+
+Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
+tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`
+comparing only at the end, `nosniff` on success only) are killed.
 
 ```
 npm test                # 449 tests in 26 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-10, after round 2 of the review of D95 (part 16)
