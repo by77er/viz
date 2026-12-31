@@ -30,7 +30,7 @@ if (!check && existsSync(`${ROOT}.git`)) {
 const NEEDS = ['contracts', 'edge/src', 'engine/wasm/js', 'engine/wasm/test', 'ledger/src', 'ledger/bench/prereg']
 const absent = NEEDS.filter((d) => !existsSync(ROOT + d))
 if (!check && absent.length) {
-  console.error(`mutants: this copy lacks ${absent.join(', ')}, which the tests import from: none would start, and every mutant would look killed.`)
+  console.error(`the unmutated tests cannot start: this copy lacks ${absent.join(', ')}, which they import from, and every mutant would look killed.`)
   process.exit(2)
 }
 
