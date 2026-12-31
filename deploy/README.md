@@ -2115,8 +2115,8 @@ All measured here unless it says Cloudflare.
   signal, and a Worker whose triggers fail and that is put back only if Cloudflare can then be asked what serves. In the app, a panel that keeps the height it was held at fails the suite's new check.
   *After the review's repairs* (`design/reviews/d120-operations.md`), measured on the shared machine with `main` at `9dfb8185` merged: `deploy/` 431 of 431 (gateway) and
   490 of 490 (scripts), `control/` 510, `ruler/` 633, `e2e/`'s own tests 16; `tsc` clean in the three components. Mutants, on a copy: what a deploy goes back to, says and does,
-  with one or more for each repair (`mutants-release.mjs`, "OPS-" and the first row above) 44 of 44; the checks with a key, before and after the deploy
-  (`mutants-smoke.mjs` without "drawn:") @SMOKE@; `deploy.sh`'s call after a rollback 2 of 2. The three that had survived the review's own mutants are killed. Not repeated since: the app's, `query/`'s and
+  with one or more for each repair (`mutants-release.mjs`, "OPS-" and the first row above) 45 of 45; the checks with a key, before and after the deploy
+  (`mutants-smoke.mjs` without "drawn:") 50 of 50; `deploy.sh`'s call after a rollback 2 of 2. The three that had survived the review's own mutants are killed. Not repeated since: the app's, `query/`'s and
   `stack/`'s suites, bootstrap's and the start page's mutants. Not tried: a deploy over a real backlog, and the smoke test of a real viz before and after one deploy.
 - **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
   359 of 359, `tsc` clean.
