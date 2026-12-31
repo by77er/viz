@@ -23,7 +23,7 @@ data path never calls it.
 | `src/openapi.ts`, `openapi.json` | OpenAPI 3.1, written next to the handlers, generated to JSON, held equal to the route table by a test |
 | `src/oauth.ts` | OAuth building blocks: issuer and resource, credentials (with their tag) and their hashes, sealing, signed registrations, PKCE, scopes, redirect URIs, the authorization request handle |
 | `src/ops-oauth.ts` | OAuth grants in the Tenant object: approve (the consent step), list, get, revoke; the token endpoint's code exchange and refresh; RFC 7009 revocation; introspection for the agent surface; the alarm's sweep |
-| `src/oauth-http.ts` | The authorization server's public endpoints: RFC 8414 metadata, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`; `readCapped`, a body read with a cap |
+| `src/oauth-http.ts` | The authorization server's public endpoints: RFC 8414 metadata, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` |
 | `src/introspection.ts` | `OAuthIntrospection`, the named entrypoint the agent surface binds (`contracts/oauth.ts`): token introspection for one caller, the tenant from the token, nothing else |
 | `src/ratelimit.ts` | Rate limits in front of OAuth (D70, as rewritten after its two reviews): the Rate Limiting binding checks (keys, order, a wider key only after every narrower one was checked, an even share of the request's budget per check, failing open, logged once per isolate, `/healthz`'s status), the client networks a request comes from, the exact per-grant refresh limit's window |
 | `src/deadlist.ts` | The list of OAuth credentials found dead (D70 after its second review, R2-M2): recorded when the tenant's object says a token is dead, in the isolate and in `CONFIG` under `oauth-dead:` until the credential expires; refused before any limit or object; bounded reads and writes; failing open |
@@ -560,7 +560,7 @@ holds, revocable, and good only at `/mcp`. mcp/README.md describes the resource 
 | `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource this deployment no longer serves (one from before the address moved to viz.bitcru.sh, D75, or for an alias since removed, D102) is `invalid_grant` and nothing is spent, so its client authorizes again; the token is issued for the grant's own resource |
 | `POST /oauth/revoke` | RFC 7009 with `token` and `client_id`. An access token ends alone; a refresh token ends its grant. Unknown tokens and tokens of another client: 200, nothing changes; one without the tag reaches no object |
 
-Every body here (and the control API's own) is read from the stream with a cap: one sent without
+Every body here (and the control API's own) is read from the stream with a cap (`readCapped`, `contracts/body.ts`): one sent without
 `Content-Length` is never buffered past the limit (16 KiB for the form endpoints, 8 KiB for
 registration, 1 MiB for the API; review of D44, m-2).
 

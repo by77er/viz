@@ -1,3 +1,4 @@
+import { readCapped } from '../../contracts/body'
 import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential, redirectUriMatches } from '../../contracts/oauth'
 import { clientDocument, clientIdUrlProblem, signDocument, staleCopySentences } from './cimd'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
@@ -110,37 +111,6 @@ export function metadata(cfg: OAuthConfig): Record<string, unknown> {
 
 const MAX_FORM_BYTES = 16 * 1024
 
-/**
- * The body, or null when it is larger than `max` bytes. Read from the stream with a cap: a body
- * without Content-Length (chunked) is never buffered past `max` (review of D44, m-2).
- */
-export async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
-  if (Number(req.headers.get('Content-Length') ?? '0') > max) return null
-  if (!req.body) return new Uint8Array()
-  const reader = req.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > max) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    parts.push(value)
-  }
-  const out = new Uint8Array(size)
-  let at = 0
-  for (const p of parts) {
-    out.set(p, at)
-    at += p.byteLength
-  }
-  return out
-}
-
-const readBytes = readCapped
-
 const mediaType = (req: Request): string => (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
 
 /** The parameters the token and revocation endpoints know (RFC 6749, 7009, 7523, 7636, 8707): only these are named in an answer. */
@@ -149,7 +119,7 @@ const FORM_PARAMS = new Set(['grant_type', 'code', 'redirect_uri', 'client_id', 
 /** An `application/x-www-form-urlencoded` body. A parameter sent twice is an error (OAuth 2.1 §3.1, §3.2). */
 async function readForm(req: Request): Promise<Record<string, string> | Response> {
   if (mediaType(req) !== 'application/x-www-form-urlencoded') return oauthError(400, 'invalid_request', 'The body must be application/x-www-form-urlencoded.')
-  const bytes = await readBytes(req, MAX_FORM_BYTES)
+  const bytes = await readCapped(req, MAX_FORM_BYTES)
   if (!bytes) return oauthError(400, 'invalid_request', `The body may be at most ${MAX_FORM_BYTES} bytes.`)
   const params = new URLSearchParams(new TextDecoder().decode(bytes))
   const out: Record<string, string> = {}
@@ -166,7 +136,7 @@ async function register(req: Request, cfg: OAuthConfig): Promise<Response> {
   if (req.method !== 'POST') return json(405, { error: 'invalid_request', error_description: 'Register with POST.' }, { Allow: 'POST, OPTIONS' })
   if (!cfg.clientKey) return oauthError(503, 'temporarily_unavailable', 'Client registration is not configured on this deployment.')
   if (mediaType(req) !== 'application/json') return oauthError(400, 'invalid_client_metadata', 'The body must be application/json.')
-  const bytes = await readBytes(req, OAUTH_LIMITS.registrationBytes)
+  const bytes = await readCapped(req, OAUTH_LIMITS.registrationBytes)
   if (!bytes) return oauthError(400, 'invalid_client_metadata', `The registration may be at most ${OAUTH_LIMITS.registrationBytes} bytes.`)
   let m: Record<string, unknown>
   try {

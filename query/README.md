@@ -169,6 +169,10 @@ it gets that origin echoed, with `Vary: Origin`; any other origin gets no CORS h
 `Access-Control-Allow-Credentials` is never sent: the API is authenticated by a bearer
 key, not by cookies. A preflight (`OPTIONS`) is answered from the list without a key.
 
+**Every answer** (errors, preflights and `/healthz` too, on the Prometheus, Loki and Tempo routes) carries
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. A form body is read from the stream up to 1 MiB
+(`readCapped`, `contracts/body.ts`); a longer one is refused there with 400 and the rest is not read.
+
 ### Planning
 
 1. The engine's `plan` gives the fetch ranges (matchers and inclusive millisecond ranges:
@@ -1579,6 +1583,11 @@ answered 200, and an unusable value answered 503.
 All measured here, locally (Linux x86-64, 4 cores shared with other builds, Node 22.23,
 workerd through `@cloudflare/vitest-plugin` 1.8), on 2026-11-18 and 19. Nothing in this
 section ran on Cloudflare (the Worker itself did, in two staged trials: `deploy/README.md`).
+
+**Bodies up to their limit, and the two headers (2026-12-24, again 2026-12-31 after merging `main`):** the suite, 222 of 222 in 24
+files. New: a form body that does not end is refused at the limit and let go (`params.test.ts`), and every route, its errors, a
+preflight and `/healthz` say `no-store` and `nosniff` (`http.test.ts`); three of these tests fail on the source before. Mutants, on a copy:
+`readCapped` comparing only at the end, and the headers left out: both killed. Not run on Cloudflare.
 
 **The review of spans and logs end to end, M-1, M-2, m-3, m-4 (2026-11-19, 13:19 to 13:21 UTC,
 load average 2.7 to 6.0):** `npx vitest run --maxWorkers=2`: **163 tests, all passing** in 19
