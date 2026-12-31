@@ -327,6 +327,8 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
 - **Also in `/openapi.json`:** `oauth2` has no scopes and names registration only; `/mcp` leaves out 400, 404, 406, 413,
   415 and 429; `/oauth/*` is missing from what calls itself "OpenAPI 3.1 for every HTTP API".
 - **Fix:** small.
+- **Repaired** with the publication of the [security review](security.md) (SEC-F7): the JSON API lists API keys only, on the page
+  too; the scopes, the statuses of `/mcp` and the authorization server's endpoints are described, and the drift test holds them.
 
 ### MCP-F14 (minor): two refreshes at the same moment sign the user out
 

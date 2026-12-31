@@ -6,11 +6,11 @@ order: 60
 group: Auth and scopes
 ---
 
-An API key is `viz_<keyId>_<secret>`: a 16-character id and a 40-character secret of letters and digits. It is sent as `Authorization: Bearer <key>`; ingest, query and the monitors' API also take it as the password of Basic auth. The key alone decides the tenant. viz stores only a hash of the secret, so a key is shown once, when it is made or rotated.
+An API key is `viz_<keyId>_<secret>`: a 16-character id and a 40-character secret of letters and digits. It is sent as `Authorization: Bearer <key>`; ingest, query, the monitors' API, the control plane and `/api/v1/agent` also take it as the password of Basic auth. The key alone decides the tenant. viz stores only a hash of the secret, so a key is shown once, when it is made or rotated.
 
 ## Scopes {#scopes}
 
-Each service checks its own scopes, exactly as written; a key holds any of them.
+Each service checks its own scopes, as the table has them; a key holds any of them. Only the dashboards scopes include one another: `dashboards:write` also reads, and `dashboards:apply` also writes and reads.
 
 | Scope | Allows |
 |---|---|

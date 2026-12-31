@@ -138,8 +138,9 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
   const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
   for (const [p, v] of Object.entries(f.ruler.openapi.paths)) assert.deepEqual(openapi.paths[p], rename(v), p)
   const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
-  const gatewayPaths = [...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
+  const gatewayPaths = [...f.gateway.controlOauthPaths, ...f.mcp.prmPaths, ...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
   for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
+  assert.deepEqual(Object.keys(openapi.components.securitySchemes.oauth2.flows.authorizationCode.scopes), f.oauth.scopes)
   // and nothing the gateway does not route
   for (const p of Object.keys(openapi.paths)) assert.ok(f.gateway.routeOf(concrete(p)) !== null, `/openapi.json describes ${p}, which is not routed`)
 })

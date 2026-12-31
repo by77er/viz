@@ -7544,3 +7544,23 @@ answer to a dry run of applying or deleting is what a person with that right wou
 **Known limit.** A JSON body that has the field `dryRun` twice counts as its last one says: the parser of the runtime keeps no other, so nobody can see that they differ.
 
 **Would change if.** Something applies one of the limits (then its name leaves `NOT_APPLIED`), or rollups are built.
+
+## D140. A name or a value is built up to its limit, and refused with the first reason that is met
+
+**Decision.** Ingest builds a label name, a label value, a metadata name or value, a log line and the JSON of a nested value up to its own limit and at most a
+piece of 1,024 characters more. A point's labels are read up to one more than a series may have, the metadata of a log level up to one more than a record may have,
+a resource's labels up to the size of a batch. What comes after that is not read. No limit changes, and what was stored before is stored
+byte for byte as before, but for the second case below. The contract is `contracts/BATCH.md`, "Decode limits".
+
+Two things follow for a sender. A point or a record that breaks two rules is refused with the one that is met first, which can now be the number of its labels. And a
+resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
+
+**Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
+was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.
+
+**Alternatives.** (a) A lower limit for the whole body: it refuses large ordinary requests and leaves the relation of one value to its limit as it was. (b) A budget of bytes built for each
+request: one number for everything, but which record is refused then depends on what stood before it in the same request. (c) Measure each value first and build it afterwards: two readings of every
+ordinary value to save work on the rare one. (d) Truncate instead of refuse: a sender would not learn that its data changed.
+
+**Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
+pay for the pieces (measured here: no difference beyond the noise).

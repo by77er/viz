@@ -237,11 +237,14 @@ const TENANT_ID = /^[A-Za-z0-9_-]{1,64}$/ // contracts/ledger.ts TENANT_ID
 function json(status: number, body: unknown, route: string, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'x-viz-route': route, ...extra },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'x-viz-route': route, ...extra },
   })
 }
 
-/** Hand the request to a backend and return its answer as it came, plus `x-viz-route`. */
+/**
+ * Hand the request to a backend and return its answer as it came, plus `x-viz-route`, and `nosniff`:
+ * whatever a service answers is of the type it names, and no service has to remember to say so.
+ */
 async function forward(req: Request, env: Env, backend: Backend): Promise<Response> {
   let res: Response
   try {
@@ -256,6 +259,7 @@ async function forward(req: Request, env: Env, backend: Backend): Promise<Respon
   // hence the new object.
   const out = new Response(res.body, res)
   out.headers.set('x-viz-route', backend)
+  out.headers.set('X-Content-Type-Options', 'nosniff')
   return out
 }
 

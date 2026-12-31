@@ -152,7 +152,7 @@ test('MCP-04 the published tool catalog is the server’s own tools/list, field 
   }
 })
 
-test('MCP-05 OpenAPI says which credentials the agent API takes', { todo: 'MCP-F13: it lists oauth2 for /api/v1/agent, which refuses every OAuth token (wrong-audience)' }, async () => {
+test('MCP-05 OpenAPI says which credentials the agent API takes', async () => {
   const doc = ok(await http('GET', '/openapi.json'), 200).json
   for (const [path, ops] of Object.entries(doc.paths).filter(([p]) => p.startsWith('/api/v1/agent'))) {
     for (const op of Object.values(ops)) assert.ok(!op.security.some((s) => 'oauth2' in s), `${path} takes API keys only`)
