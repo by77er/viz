@@ -9,8 +9,8 @@
  *   review M-1                             refused at once, holding nothing; one tenant's slow
  *                                          ledger blocks no other tenant of the pooled shard; at
  *                                          most one call per stream at a time whatever senders do
- *   review M-2 (the shard's side)          the refusal is a retryable scope of its own, never one
- *                                          edge answers 429
+ *   review M-2 (the shard's side)          the refusal is a retryable scope of its own, never that
+ *                                          of a full buffer
  *   spec test 3 (LIVE_R2, shard half)      a tail read naming a lost stream starts and registers a
  *                                          fresh one and names it
  *   review m-1, m-5, m-7                   the alert, the cap on calls in flight, S5 healing
@@ -212,7 +212,7 @@ describe('review M-1: the registration is off the append path', () => {
 })
 
 describe('review M-2 (the shard\'s side): the refusal is its own retryable scope', () => {
-  it('`backpressure` with scope `registering` and a Retry-After between registerRetryAfterMs and twice it; never `tenant` or `shard` (which edge answers 429)', async () => {
+  it('`backpressure` with scope `registering` and a Retry-After between registerRetryAfterMs and twice it; never `tenant` or `shard` (a full buffer)', async () => {
     const { s, tenant } = await setup({ registerRetryAfterMs: 500 })
     for (let i = 0; i < 20; i++) {
       const r = await put(s, tenant, `r${i}`)

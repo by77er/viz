@@ -567,8 +567,9 @@ a person in the control plane. `write_dashboard` mode `apply` is refused for an 
 with an offer to propose) rather than silently turned into a proposal; whether a caller may
 apply comes from the control plane's `whoami` (`mayApply`). The agent surface has no apply,
 approve, revert or delete tool, and it does not honour `admin`: agent keys get explicit
-scopes. A tenant can let agents apply (`agentsMayApply`); applying a proposal that creates a
-dashboard then follows the same rule as a direct create.
+scopes. A tenant can let agents apply (`agentsMayApply`). Applying a proposal, of whatever kind and whoever wrote it,
+follows the same rule as a direct write (since 2026-12-24 for a change too, so that "a person applies" holds with several
+agents).
 
 **Alternatives.** (a) The control plane turns an agent's apply into a proposal and says so
 (its behaviour for `PATCH`), with the agent surface passing that through. (b) New dashboards
@@ -807,7 +808,8 @@ fit to page.
 ## D34. The publisher is nudged by the maintenance run and driven by its own alarm; no cron, no queue
 
 **Decision.** Every maintenance run (`stack/src/maintain.ts`, the consumer of `viz-maint`)
-ends by nudging its cell's publisher with `nudge(PUBLISHER, cell, [tenant])`
+nudges its cell's publisher (since D113 before its merges, and again if they changed the ledger) with
+`nudge(PUBLISHER, cell, [tenant])`
 (`publisher/src/nudge.ts`): one RPC to `Publisher.notify`, which writes the tenant to
 `pending` and a `publish` deadline (`publishIntervalMs`, 2 min, after the first nudge, so
 nudges coalesce into one commit per table). The nudge is best effort and bounded (2 s); if it
@@ -820,7 +822,7 @@ two has left the window, so one expiry drops them all). The alarm is set at the 
 deadline and deleted when there is none. Nothing on the ingest or flush path, and nothing in
 the cron, calls the publisher. As built in `publisher/`, and **wired since 2026-11-19**:
 `stack/wrangler.jsonc` binds `PUBLISHER` (class `Publisher` of viz-publisher, which deploys
-first), `maintainTenant` (`stack/src/maintain.ts`) ends with the nudge only when that binding
+first), a run (`stack/src/maintain.ts`) nudges only when that binding
 exists, and the janitor's purge also waits for the publisher's `safeToDelete`
 (`stack/README.md`, "The publisher wired in"; on Cloudflare, `deploy/README.md`, Trial 3).
 A tenant whose only waiting tombstones are held back by the publisher is looked at again after
@@ -970,8 +972,9 @@ transaction at the end of the current event (or at 4 MB); each caller is answere
 after that transaction, with its own sequence number; a failed transaction answers every
 member with the error and stores nothing. `edge` answers an overload refusal with **503**
 and the shard's `Retry-After`, and refuses a tenant's next request before decoding it while
-every shard it may write to is inside that wait. A full buffer (tenant or shard cap) stays
-429.
+every shard it may write to is inside that wait. A full buffer (tenant or shard cap) is **503**
+too since D116, which replaces "a full buffer stays 429" here: that is the one refusal a sender
+meets when flush has stopped, the hour in which it must keep its data.
 
 **Alternatives.** (a) As built: one transaction per append, and the runtime's own overload
 errors at saturation. (b) Early refusal answered 429. (c) A group window of a few
@@ -979,9 +982,10 @@ milliseconds instead of the end of the event. (d) Larger in-flight limits (256) 
 
 **Why.** (a) saturated at 230–340 requests per second per shard with the 99th percentile
 near 1 s under overload, and its 503s came from the runtime after the request had queued.
-(b) Remote Write senders must retry 5xx and may retry 429; Prometheus does not retry 429
-by default, so an overload answered 429 can be dropped by the sender (training knowledge,
-the Remote Write 1.0 specification; not checked here). (c) and (d) were tried only in local
+(b) Remote Write senders must retry 5xx and may retry 429, and the commonest one does not:
+measured 2026-12-24 with the released programs (`edge/README.md`, "What senders do with each
+status"), Prometheus 3.17.0 with its default `queue_config` drops a batch answered 429 at the first
+answer, and every sender tried sends one answered 503 again. (c) and (d) were tried only in local
 workerd, where the clients and the shard share one thread (`shard/bench/results/tuning.log`):
 at 64 clients a 2 ms window raised throughput by a quarter and the 99th percentile from 243
 to 409 ms; at 160 clients a limit of 256 refused nothing and gave the most throughput (821/s,
@@ -1331,6 +1335,12 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   afterwards: suspended while it is disabled, ended once it is deleted. The answer carries the
   redirect with the code, `state` and `iss`, which the person opens. The server never redirects
   by itself.
+- **A wider dashboards scope includes the narrower ones, and the person is told** (2026-12-24). `OAUTH_SCOPE_INCLUDES` in
+  `contracts/oauth.ts` says what control's routes and the agent surface decide: the page names it beside the scope, the answer warns of what
+  is included without having been granted by name, and `withheld` holds only what the application cannot do. *Alternatives:* scopes that
+  stand each for itself (a key with `dashboards:write` could then not read what it changes, and every key in use would lose
+  something); refusing an approval that leaves a narrower one out (an error for what can be said in a sentence). *Would change if* a scope
+  is added that can be used without the one below it.
 - **A grant is backed by an agent key.** Approval creates an ordinary key `oauth:<grantId>`
   (kind `agent`, the grant's scopes, expiring with the grant). The resource calls the query
   service, the control plane and the ruler with that key, never with the client's token. The
@@ -3668,13 +3678,20 @@ person's admin key and was already bounded exactly (20 a tenant an hour).
 
   | Binding | Key | Proposed limit per 60 s, per Cloudflare location | Where | What it bounds |
   |---|---|---|---|---|
-  | `OAUTH_RL_SOURCE` | client network: IPv4 address or IPv6 /64, from `CF-Connecting-IP` | 120 | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD) before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag) | one network's Worker CPU: 2 a second |
-  | `OAUTH_RL_SOURCE_48` | IPv6 /48 | 1,200 | the same, after the /64 | one host's routed /48 (65,536 /64s): ten networks' worth |
+  | `OAUTH_RL_SOURCE` | client network: IPv4 address or IPv6 /64, from `CF-Connecting-IP` | 120 | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD) before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Since 2026-12-24 each of the three has a count of its own (below) | one network's Worker CPU: 2 a second for each use, 6 in all |
+  | `OAUTH_RL_SOURCE_48` | IPv6 /48 | 1,200 | the same, after the /64, for each use | one host's routed /48 (65,536 /64s): ten networks' worth |
   | `OAUTH_RL_CREDENTIAL` | the presented code, refresh token or access token (SHA-256 prefix), tagged, not expired, not listed dead | 5 | `/oauth/token` and `/oauth/revoke` | one credential's object requests: a code or token is presented once, plus retries |
   | `OAUTH_RL_TENANT` | its tenant | 6,000 | the same, after the credential | a fuse: OAuth token traffic on one object, 100 a second |
   | `OAUTH_RL_BEARER` | the access token (SHA-256 prefix), tagged, not expired, not listed dead | 1,200 | introspection (`OAuthIntrospection`) | one agent's `/mcp` requests: 20 a second |
   | `OAUTH_RL_BEARER_TENANT` | its tenant | 30,000 | introspection, after the token | a fuse: introspection on one object, 500 a second |
 
+  - **A network's requests are counted for each use** (added 2026-12-24): registrations, the authorization page, and what
+    `/oauth/token` and `/oauth/revoke` refuse by themselves, so that one cannot spend another's. And what a page of another site asks of
+    `/oauth/authorize` other than as a window that a person sees (`Sec-Fetch-Site`, `-Mode`, `-Dest`) is answered with 403 before it is counted.
+    *Alternatives:* one count for all three, as before; a count for each kind of sender too, which was in the first version of
+    this change and which its review turned down, because only a browser is bound to what these headers say and a program could choose
+    among as many limits as there are senders; that and a total beside it, which needs one more binding with a larger limit, for
+    something the 403 already does. *Would change if* the authorization page came to ask for what it shows by itself, which would be a use of its own.
   - **The narrower key is asked first**, and a refused call does not count. So one credential
     spends its own allowance and at most that much of its tenant's fuse a minute, in each location.
     A request refused by a fuse has still been counted against its credential.
@@ -4731,6 +4748,12 @@ is decided there).
 
 ## D77. A 429 stores nothing: a request of more than one batch reserves room on every shard it routes to before it appends; a body refused with 429 is refused before it is decoded while its shards would still refuse it
 
+**Changed by D116** (2026-12-24). A full buffer is answered 503, not 429; only a tenant's own rate is
+a 429. What this decision promises holds for the words and not for the status: an answer that says
+`nothing was stored` stored nothing, and a refusal after a stored part does not say so. Where the
+text below says 429 for a full buffer, read that. Refusing a known body before decoding it (point 3)
+is unchanged.
+
 **Decision.** (Added 2026-11-28, from S10's two findings: `spikes/s10-signals-trial/README.md`,
 "A request refused at the end can be partly stored" and "A 429 costs edge a full decode", measured
 on Cloudflare.)
@@ -5690,8 +5713,8 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
    arithmetic the cache uses when it stores them; a check reads the level without changing it. So
    the cached and the rebuilt level are equal for the same rows (second re-check B-1: the rebuild
    replayed rows sent without a rate, and a tenant given its first rate after 2 MB of traffic was
-   refused for 32 minutes). The alarm keeps a row `fingerprintTtlMs` (15 minutes) after its payload
-   is given up, so a debt older than that (one request larger than 15 minutes of the rate) is
+   refused for 32 minutes). The alarm keeps a row for at least `fingerprintTtlMs` (15 minutes) whatever
+   becomes of its payload, so a debt older than that (one request larger than 15 minutes of the rate) is
    forgotten after an eviction, and rows written before version 4 are not counted: the rebuild is
    low, never high. Housekeeping is unchanged. A rate edge cannot use (not a positive integer) refuses
    that signal's writes with 503, never "no limit". (contracts/BATCH.md "Ingest byte rate".)
@@ -6954,3 +6977,307 @@ first); exemplars get a store and the query API's `/api/v1/query_exemplars`, whi
 for the trace and span ids, kept per series and time, and a place in the chart to show them; points are
 refused for their scope in practice, or Prometheus turns `promote_scope_metadata` on by default (then a
 tenant can choose the scope's labels for gauges and sums as well).
+## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
+
+**Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
+- **On a pull request**, `ci.yml` starts the jobs whose paths the pull request changes, in parallel: six for the
+  app against its mock API, one for the design system's rendered checks, one for the app against viz run locally.
+  Not on a push to `claude/**`, whose pull request runs them, and not again before a deploy.
+- **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
+  took are printed there and not judged: a shared runner's speed is not the reference machine's.
+- **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
+  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a pull
+  request that changes Playwright's version, since that brings new builds of all three browsers.
+- **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
+  browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
+- **A suite passes when it exits with 0, says FAIL nowhere and made at least the number of checks its entry names.**
+  A suite that stopped half-way or was emptied by a change exits with 0 too.
+- **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
+  to do ran and passed (`deploy/ci/passed.mjs`).
+- **The suites of `e2e/` run by hand only**, from `main` only, with the secrets of the `production` environment
+  (`e2e.yml`; `deployment: false`, so no deployment to production is recorded for a test stage): they need
+  a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
+  run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
+  not make.
+
+**Why.** Nothing ran these suites but the person who last changed them, and they had rotted: nine of the 88 checks of
+`app/e2e/monitors.cjs` failed at 00:33 UTC for no reason but the hour, and one check each in `app.cjs` and `prod.cjs`
+at any hour, since D98 gave Help and `index.html` their links to the documentation. What a pull request waits for should
+be only what its change can break, and a failure should come from the change and not from the hour or the runner.
+
+**Alternatives.** (a) Every suite on every push: eight more jobs beside about twenty, against a limit on how many run
+at once, to test what did not change. (b) A workflow with a `paths` filter: a required check whose workflow does not start stays
+pending for ever, so none of it could be required. (c) Playwright's container image pinned by digest, which would pin
+the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
+WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
+end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
+second spends money and holds them when nobody looks. (f) An environment of their own for the end-to-end suites: a rule
+set on `production` (a reviewer, a waiting time) would then not hold back the job that deletes the stage; but the owner
+would have to copy two secrets into it and keep them in step.
+
+**Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
+until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
+protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
+to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
+production deploy, not only by hand).
+
+## D113. The work nobody waits for goes on when a part of it fails
+
+Compaction, retention, deletion and publication have no caller who would notice that they stopped. This
+entry records what keeps them going when a part of them fails.
+
+**Decision.**
+
+1. **A merge that fails costs only itself.** A merge that ends in an error, or throws anywhere between
+   reading its inputs and the ledger's answer, ends the run's work on its kind of table (the two metric
+   tables together, `spans`, `trace_index` or `logs`). The other kinds go on with what is left of the
+   run's CPU budget, and so does the rest of the maintenance run. A swap that the ledger refuses twice
+   in one run for the same files counts as a failure too: planning again changes nothing.
+2. **Its files rest.** The merge is noted with the names of its files, and they are left out of every
+   other merge for ten minutes, after a second failure for an hour, then six hours, then a day each
+   time. They are then tried among themselves, half as many at a time as the merge that failed had, so
+   a file that no merge can take is soon alone and what it was merged with goes on without it. (While
+   its day is open the fewest are two: one file alone is a merge only once the day has closed.)
+   Whatever else is due goes first, in every table. Files that rest are still live: no merge may jump
+   over them (D22), so some of their neighbours can wait with them until a day closes.
+
+   A file that failed alone is **set aside**: of all such files of a kind one is tried a day, in turn, and
+   if it merges the next is due at once. While any file of a kind is known to fail, the kind is merged from
+   its newest day and newest files backwards, not from its oldest. So old files that no merge can take, however
+   many, do not hold up new ones: with 32, 128, 320 and 960 of a closed day, files that arrive every ten minutes
+   are merged as if there were none (counted in a pretend lake over six days). Each run also pays
+   for one merge that fails until all are set aside, about two in all for each such file. Point 3 has the one delay.
+3. **A kind of which nothing can be merged pauses.** Eight merges of a kind that fail one after another,
+   none succeeding in between, begin a pause of six hours. If the last of them was of new files of the newest
+   day, the kind itself seems at fault (an engine that is broken for it, or a store that did not answer) and nothing
+   of it is merged, whatever is flushed and whatever is due again. If it was of older files or a retry, that says nothing
+   of new ones: those of the newest day go on, and the rest waits. After the pause one merge
+   is tried, the newest first. If it fails the kind pauses again; if it succeeds the row is forgotten and the kind goes on in
+   the same run. So a tenant pays for eight merges and then for about four a day, however many files it has (eight a day at
+   most, if merges of older files and of the newest day fail in turn),
+   and a kind that works again is merged within six hours. The price is one delay: if a kind has nothing to merge
+   but eight merges' worth of files that fail, or such files are of the newest day itself, its new files wait for that
+   pause: the first was merged after 7.2 hours in the pretend lake. The pause comes back for as long as so many of the
+   new files fail that nearly every merge of the newest day holds one: with one bad file for every two good ones nothing
+   of the kind was merged from the second day on, at four failing merges a day, and merging went on the day after the bad ones
+   stopped; with one for every three it never stopped. A failure during the pause does not make the
+   files of that merge wait longer: it says nothing new of them. Those of its last failures before the
+   pause wait their time, a day at most. Of each kind a hundred failed merges are
+   remembered one by one; past that, the files of the one that had the fewest are set aside (point 2). At most 5,000 files
+   of a kind are set aside, 40 KB. Past that the one that has waited the longest is forgotten and tried again
+   like any other file, after all that is newer: a run then pays for one such merge again, and new files still go first.
+4. **The notes live in KV**, in a key of their own, `maint-failed:<tenant>` (format `kv.maint-failed`
+   version 1): the content hashes of the files, how many the merge had, how often and when it failed,
+   and a reason from a closed list; and of each kind how many merges failed in a row, when the last did and whether it was of new files of the newest day, and the files set aside, eight characters each. It has at most 160 KB of those. The key is deleted with its last note and expires by itself a day
+   after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
+   is tried once more; no answer depends on it. A release that does not know the key does not read it,
+   so it holds back no rollback.
+5. **The merges come last.** A maintenance run first expires, deletes what may be deleted, sweeps and
+   nudges the publisher, for every tenant of its batch, and only then merges, tenant by tenant. If the
+   first half fails, the merges run all the same and the message comes back for the rest; but if it was
+   refused (an old copy of the retention record, D89, or a marker of a later version), nothing is merged. If the merges
+   changed the ledger, the publisher is nudged again.
+6. **A merge's price is what its files hold.** D82 priced a merge by the rows and the size that the ledger
+   knows of its files. Neither says how much work is in them: a day of constant series was priced at
+   0.12 of what it costs, log lines with many metadata entries at 0.17. After the policy has picked files
+   their Parquet footers are read (the last 128 KiB of each, by range), which say how many values and how
+   many bytes before compression every column has. The price is a factor for each, by table, fitted to
+   merges measured on Cloudflare (S28) so that none that the policy can pick costs more. If it does not
+   fit, the policy picks again. Until a footer is read the price is a guess from rows and size, which
+   decides only which footers are read first. A tenant can have very many files that look as if they could be
+   merged and, by what they hold, cannot. So prices are kept in the isolate's memory from run to run (files
+   never change; 10,000 of them), and one invocation reads at most 2,000 footers (up to 4,000 requests, since a footer above 128 KiB takes two; an
+   invocation may make 10,000), shared equally by the
+   tenants of its batch, 512 for one tenant, a quarter of that for each kind of table. Half of a kind's
+   part is read in the policy's order and, if that is not enough, the other half from a random place on, so
+   every file has its turn even if no run remembers a price. A run that passed files over is followed by
+   another at once if it merged something, otherwise within six hours.
+7. **What is delivered again does less.** A message that comes back may follow an invocation that a merge
+   ended; nobody can tell. The whole batch then does one merge, for the tenant whose message came back
+   most often if it has one to do, of half the files and half the price for each time it was delivered
+   before. Everything else that is due goes to a message of its own.
+8. **A merge that may take long is noted before it starts**: one priced at 4 s or more (half of the most), and every merge of a
+   batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
+   removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
+   its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
+   `cut_off`. Two KV writes (US$0.00001) for each such merge.
+9. **A merge that failed or was cut off is said**, in one line at error level: tenant, kind, reason, the part of
+   the merge and the class of the exception, how many files, how often they have failed, how many merges
+   of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
+   viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
+   change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
+
+**Alternatives.**
+
+- *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
+  the next run chooses the same merge, and pays for it, after every flush.
+- *The consumer's memory.* Lost with the isolate, and two isolates know different things.
+- *The maintenance marker.* Its metadata holds 1,024 bytes, too few for eight merges of eight files. Its
+  value has room, but every flush rewrites the marker from the copy it can read, which may be a minute
+  old, and would undo what a run had just noted.
+- *The ledger.* It would never be stale. It costs a migration and new content in the change log of the
+  one object that everything depends on, to keep a hint.
+- *An object in R2.* No expiry of its own, and one more kind of object for the orphan sweep to know.
+- *Set a file aside for good after some failures.* Nobody would look at it again, and a failure can end
+  by itself: a release with a corrected engine, a merge with other neighbours. One attempt a day costs
+  next to nothing.
+- *Delete in a `finally` after the merges.* That covers a merge that throws. An invocation stopped at its
+  CPU limit runs no `finally`.
+- *The merges in a message of their own.* It gives what the order gives, for a send and a delivery more
+  on every run (three queue operations, US$1.2 per million runs) and a second state to keep between the
+  two. It would also give every tenant's merges an invocation of their own, which nothing needs yet.
+- *One tenant a batch.* Tenants would no longer wait for each other's merges, but each tenant's own
+  deletion and publication still would.
+- *A bound on the merges that rest* (eight of a kind; point 3 until its review). Whichever way it counts, it
+  fails: if only those still waiting count, one comes due every few minutes and a merge of other files
+  takes its place, about one a run for ever; if all count, eight files that no merge can take end the
+  merging of their kind for good.
+- *Forget a failed merge when there are too many* (point 3 until the second round of its review). Its files are then as new
+  as any and fail again: with more than a hundred such files of an old day nothing newer of the kind was merged.
+- *The newest day first always.* Without failures the order makes no difference to what is merged, and oldest first
+  finishes a day before it starts the next.
+- *Try all files that were set aside once a day.* That is a merge a day for each, for as long as they live.
+- *A pause that grows.* It saves two merges a day and makes a kind that works again wait longer.
+- *A price kept in the ledger or in KV*, so that no run ever reads a footer twice. A second store to keep true,
+  for US$0.36 per million reads that the bound already limits.
+- *A place in the note where the next run goes on reading.* The policy does not ask for files in one order, so
+  a file that it asks for late would be passed over each time. A random place needs no memory.
+- *A worst-case price for each row and byte.* A row of spans has from 57 to more than 500 values: priced for
+  the most, ordinary data would be merged two files at a time.
+- *The number of values in the ledger's entries.* It would save the reads. It is a change of the ledger's
+  format for a number that the file itself holds, existing files would not have it, and the footers of a
+  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads. (A run
+  can also read footers and merge nothing: point 6 bounds that.)
+- *A higher CPU limit for the Worker.* It holds for every invocation of viz-ingest, and so also for a request
+  or an object that runs away. A batch needs a price in any case, to know when to stop.
+- *Stopping a merge midway.* It would need a clock that runs while code does.
+- *The queue one message at a time (`max_batch_size: 1`).* Then a kill costs one tenant a delivery, but every
+  tenant's run pays an invocation, and the merge that kills is still tried again as it was.
+
+**Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
+succeed must not be paid for again and again. Naming the files by content, instead of counting
+failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
+stays true, and a merge of other files is another merge. The order costs nothing: what a merge removes
+may be deleted an hour later at the earliest, so the run that merged never deleted it.
+
+A price that is far too low for some data ends invocations, one that is far too high leaves files unmerged,
+and rows and bytes gave both. The count of deliveries is the one trace that a stopped invocation always
+leaves, and a note written beforehand the only one that names the merge.
+
+**Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
+million, hours apart once a merge keeps failing); or the ledger
+gets another reason to keep facts about files that readers do not see; or merges move to an invocation
+of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
+engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
+
+## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
+
+**Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
+expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. Readers know the field from this
+release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
+50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
+
+(b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
+of at most 100 levels, and its copies add at most 1 MiB of JSON together, counted over all changes of a proposal
+(`MAX_PATCH_DEPTH`, `MAX_PATCH_COPIED`, `CopyBudget` in `dashboard/src/patch.ts`, so mcp's preview says the same as control). A dashboard has about ten levels and at most 256 KiB.
+
+(c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
+blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
+
+**Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
+
+Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+
+Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+
+**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
+reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
+(modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
+document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
+(D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same.
+
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+
+**Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
+case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
+the name they need without a joiner.
+
+## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
+
+**Decision.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the request now: a full buffer (it was
+429, D37 and D77), too much in flight, a stream being registered, a shard or the key-value store out of reach, a setting or record that
+cannot be used, and an error nobody foresaw (it was 500). **429** is left for the tenant's own ingest rate (D85). The gateway answers 503
+too when its host aliases are not usable (it was 500). The Prometheus file on the page "Send data" sets `retry_on_http_429` as well, for a
+proxy on the way that answers so.
+
+**Why.** An end-to-end review with released senders found data dropped without a word to the person who sent it (ING-F5, DOC-F8). What
+decides is what senders do with an answer, so that was measured, on 2026-12-24 with the released programs at their defaults
+(`edge/README.md`, "What senders do with each status"): Prometheus 3.17.0 drops a batch answered 429 at once; the OpenTelemetry Collector
+0.167.0, Alloy's OTLP exporter and the Python and Node SDKs drop one answered 500; all of them, Promtail and Alloy's other writers
+send one answered 502, 503 or 504 again. A full buffer is what a sender meets when flush has stopped, so a 429 there threw away the data of
+exactly the hours in which somebody would want it.
+
+**Alternatives.** (a) Keep 429 and tell people to set `retry_on_http_429`: it protects those who read that line, not those who already
+send. (b) 503 on Remote Write only, 429 elsewhere: the other senders retry both, so a second rule buys nothing. (c) 503 for the rate as well:
+the one refusal that is the tenant's doing would look like an outage of viz in every sender's log, and Prometheus, the sender that drops
+it, sends no spans or logs, the only signals with a rate. (d) 500 for a defect, so that a request that always fails is dropped at once:
+it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
+
+**Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
+
+## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+
+**Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
+400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
+with nothing honoured and ends. (3) The answer of any request ends at the latest 10 s after the longest a tool may take.
+
+**Why.** Only MCP 2025-03-26 has batches; later revisions removed them, and neither official SDK's client sends any
+(1.32.2 and 2.4.0, read in their sources), so 10 is room for a client nobody here has seen. The lists
+change only with a release or with the credential, and a stateless server has no connection to say so on, so it does not promise
+to. An answer ends whether or not every request in it was answered: a client may cancel one in the same batch.
+
+**Alternatives.** (a) Refuse batches altogether: simpler, but 2025-03-26 is a revision this server says it speaks. (b) The SDK's own
+bound, 100: more than any client needs. (c) Hand the subscriber's stream on as it is: a connection on which nothing would be said.
+
+**Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
+something to announce.
+
+## D136. An instant TraceQL metrics answer is Tempo's: one `value` a series, and no `samples`
+
+**Decision.** `GET /api/metrics/query` answers `{"series":[{"labels":[…],"value":0.2}]}`, as Tempo 3.1.2 was seen to do, and leaves
+out a series that has no number. `GET /api/metrics/query_range` is as it was. A value of 0 is written, which Tempo leaves
+out: a JSON reader takes an absent field for "nothing", and Grafana shows the written 0 as 0. `nestedSetParent` is answered
+where a query only asks whether a span is a root; compared with another number it stays refused, because the numbers are Tempo's own.
+
+**Why.** Before, both routes answered `samples`. Grafana reads `value` alone, found none and showed 0 for every series, without an
+error; an alert "more than 0 spans a second" could not fire (QRY-F1). The route is offered for Tempo's clients, so their reading is the contract.
+
+**Alternatives.** (a) *Both forms at once*, `value` beside a `samples` of one: nothing breaks for a reader of the old form, but the
+contract would promise for good a field that no client of Tempo reads. Nothing in viz read it. (b) *A new route for the new form*: Grafana
+calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
+
+**Would change if.** Tempo's instant answer changes, or gains a time beside the value.
+
+
+## D137. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
+
+**Decision.** Over plain http, on any host but a loopback one, the gateway answers 403 (`https_required`, with the https address)
+to a path of the API, to a method other than GET and HEAD, and to any request with `Authorization`; a page gets a 308 to https. Every
+https answer of the canonical host carries `Strict-Transport-Security: max-age=86400`, without `includeSubDomains` or
+`preload`; an alias host and workers.dev names do not carry it (`deploy/README.md`, "Schemes").
+
+**Why.** A program set up with an `http://` address and redirected goes on working, and nobody learns that its key is sent
+unencrypted; a refusal is seen in its log the first time. A page holds no key and people type addresses without a scheme. A
+cookie does not count: viz sets none, one it sets will be `Secure`, so one that comes over http is another site's. The
+short `max-age` limits what a mistake costs: a browser that has seen the header cannot be told otherwise before it ends.
+
+**Alternatives.** (a) Redirect everything: see above, and many senders do not follow a redirect on POST. (b) 426: it must name a
+protocol to change to on the same connection (RFC 9110 §15.5.22), which is not what is meant. (c) A `max-age` of a year at once.
+(d) The zone's settings alone: they are not in this repository, hold for sites that are not viz's, and do not reach a stage.
+
+**Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
+sender turns out to retry a 403 without end.

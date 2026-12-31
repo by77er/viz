@@ -14,7 +14,7 @@ Settings and the audit log need a key with `admin`. The control plane's own Open
 
 ### General {#general}
 
-`agentsMayApply` (default false): whether an agent's key may change dashboards and apply its own proposals, rather than propose them for a person. `proposalTtlDays`: how long an open proposal lives.
+`agentsMayApply` (default false): whether an agent's key may change dashboards and apply proposals, rather than propose them for a person. `proposalTtlDays`: how long an open proposal lives.
 
 ### Retention {#retention}
 

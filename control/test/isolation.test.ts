@@ -291,7 +291,9 @@ describe('tenant isolation', () => {
           }
         },
       ),
-      { numRuns: 400 },
+      // Three calls in ten name one of A's ids (21 of 34 routes take an id, and half of the ids are A's): 400 calls gave fewer than
+      // 101 of them about once in 175 runs, 600 never.
+      { numRuns: 600 },
     )
     expect(aIdCalls).toBeGreaterThan(100)
     expect(await snapshotA()).toEqual(before)

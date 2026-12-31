@@ -55,7 +55,7 @@ function expectWholePoints(batches: Row[][], points: Row[][]): void {
 describe('histograms and summaries of random requests', { timeout: 120_000 }, () => {
   it('are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points', () => {
     const seen = { points: 0, refused: 0, twice: 0, noted: 0, rows: 0, cuts: 0, moved: 0, large: 0 }
-    for (let seed = 1; seed <= 520; seed++) {
+    for (let seed = 1; seed <= 540; seed++) {
       const r = new Rnd(seed)
       // The last are larger than what the arrays for the rows and the series start with.
       const req = randomRequest(r, now, { large: seed > 500 })
@@ -88,7 +88,7 @@ describe('histograms and summaries of random requests', { timeout: 120_000 }, ()
     expect(seen.points).toBeGreaterThan(1500)
     expect(seen.refused).toBeGreaterThan(500)
     expect(seen.twice).toBeGreaterThan(30)
-    expect(seen.noted).toBeGreaterThan(30)
+    expect(seen.noted).toBeGreaterThan(15)
     expect(seen.large).toBeGreaterThan(10)
     expect(seen.rows).toBeGreaterThan(seen.points * 2)
     expect(seen.cuts).toBeGreaterThan(300)

@@ -20,6 +20,8 @@ const INGEST_LIMITS = {
   maxBodyBytes: ['One request body, as sent (compressed)', bytes],
   maxDecompressedBytes: ['One body after decompression', bytes],
   maxDecodedBytes: ['What one body decodes to in memory', bytes],
+  maxLabelBytes: ['Labels read for the points of one OTLP metrics request, those of a resource again for each of its points', bytes],
+  maxAppendBytes: ['What one request is stored as, all of its batches together', bytes],
   maxJsonTokens: ['Tokens in one JSON body (OTLP/JSON, Loki JSON)', fmt],
   maxSeries: ['Distinct series in one request', fmt],
   maxSamples: ['Samples in one request', fmt],

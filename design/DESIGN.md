@@ -233,23 +233,27 @@ until then. No key is ever accepted by two shards.
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
-   gets a retryable status for the whole request (429 or 503) and retries all of it. A 429
-   stores nothing of the request (D77): a request of more than one batch first reserves room
-   on every shard it routes to, all at once, and appends only when every shard granted it (a
-   grant holds the bytes against the tenant's and the shard's room until they are appended under
-   its token, released, refused, or 5 s pass since its last use, and counts against the in-flight
-   limits as one append of its largest batch; memory only); a refusal after any batch of the
-   request was stored is a 503.
+   gets a retryable status for the whole request and retries all of it: **503** whenever viz cannot
+   take it now, whatever the reason, and **429** only when the tenant's own ingest rate is used up
+   (D85). The split follows what senders do with each status (D116, measured with the released
+   programs): Prometheus drops what is answered 429 unless its configuration says otherwise, and
+   OpenTelemetry's exporters drop what is answered 500, so no ingest path answers 500 either.
+   A refusal met before anything was appended stores nothing (D77): a request of more than one
+   batch first reserves room on every shard it routes to, all at once, and appends only when every
+   shard granted it (a grant holds the bytes against the tenant's and the shard's room until they
+   are appended under its token, released, refused, or 5 s pass since its last use, and counts
+   against the in-flight limits as one append of its largest batch; memory only). The answer says
+   "nothing was stored" only when that is so.
    `partial_success` is used only for what a retry would not fix: rows rejected by validation and
    new series over the active-series limit. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
 4. At its bounds the shard refuses with `Retry-After` and never acknowledges and drops: a
-   full buffer (the tenant's or the shard's) is 429; too much in flight is refused before
-   anything is read or written and answered 503, which every sender retries, and `edge`
-   then refuses that tenant's requests before decoding them until the wait has passed
-   (D37). A body `edge` refused with 429 is remembered by its hash in that isolate; sent again,
+   full buffer (the tenant's or the shard's) is answered 503 (D116); too much in flight is
+   refused before anything is read or written, 503 too, and `edge` then refuses that tenant's
+   requests before decoding them until the wait has passed (D37). A body `edge` refused for a full
+   buffer or a rate is remembered by its hash in that isolate; sent again,
    it is refused before it is decoded while its `Retry-After` lasts, and after that if the
    shards, asked without holding anything, would still refuse exactly its batches (D77). A new stream whose registration is not yet logged (§4.3) is refused the same
    way, at once and holding nothing, and answered 503 (D61).
@@ -442,32 +446,40 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   (D22).
 - **Spans, `trace_index` and logs** (D68) are compacted by the same step and policy, each table
   on its own, after the metric tables: spans per hour and never across one (a closed day's spans
-  go to level 2 per hour, keyed under the hour; since D82's rows price mostly one level-1 file
-  lifted per step, so an hour keeps several level-2 files), `trace_index` and logs per day. Spans and log
+  go to level 2 per hour, keyed under the hour, as many files at once as their price allows, so an
+  hour of much data keeps several level-2 files), `trace_index` and logs per day. Spans and log
   rows keep the later input's version of a row key; a trace's `trace_index` rows merge into one.
   Every logs output carries its token filter (D65). Those merges stream their inputs and cut row
   groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
   memory (measured locally).
-- **CPU (D82).** A Worker cannot read its own CPU, so every merge is priced before it starts
-  from its table and the larger of its input bytes and, for spans and `trace_index`, its input
-  rows (a model; since the review of D82 the rows term prices spans at 65 ms per thousand rows,
-  above the 61 measured), its inputs are chosen to fit 8 s, and one maintenance invocation's
-  merges, over all its tenants, never start past 15 s of that price, charged as each merge
-  starts, whether it then succeeds, conflicts or throws; what is left goes to a follow-up message.
-  Measured on Cloudflare (S18, two stage runs, 2026-11-28 and 2026-12-05, both with the bytes
-  price only): no run killed, at most 15.7 s and 14.3 s of CPU (S10: 28.4 s, and one killed at the
-  30 s limit); the bytes price was exceeded by up to 1.22 times on open-day spans merges, which is
-  what the rows term covers; a closed day's level-2 merges of spans and `trace_index` used at most
-  7.4 s, 0.68 of it. The rows price itself has not run on Cloudflare: measured single merges come to
-  0.43–0.93 of it. Logs are priced by bytes only (700 ms/MiB; S10's worst logs merge was at least 640)
-  and no logs merge, open or closed day, has run on Cloudflare since D82: unmeasured.
+- **CPU (D82, D113).** A Worker cannot read its own CPU, and an invocation that passes its limit is
+  stopped where it stands, so every merge is priced before it starts: so much for each value and each
+  MiB before compression that its files hold, which their Parquet footers say. Its inputs are chosen to
+  fit 8 s of that, and one maintenance invocation's merges, over all its tenants, never start past 15 s,
+  charged as each merge starts, whether it then succeeds, conflicts or throws; what is left goes to a
+  follow-up message. The prices are measured on Cloudflare (S28, 2026-12-24, 126 merges of ordinary
+  data and of the extremes that the ingest limits allow): no merge that the policy can pick cost more than
+  its price, half a second aside for small ones, and ordinary data costs 40 to 80 % of it. Prices are kept in
+  the isolate's memory, and an invocation reads at most 2,000 footers (4,000 requests, if all are long), shared by its tenants. A batch of messages that was delivered before, perhaps
+  because a merge ended its invocation, does one merge, of half the files and half the price for each
+  time; and a merge priced at 4 s or more is noted in KV before it starts, so that one that is cut off is
+  known to the runs after it.
+- **A merge that fails costs only itself (D113).** It ends the run's work on its kind of table; the
+  others go on. Its files are noted in KV and left out of every merge for ten minutes, then an hour,
+  six hours, a day, and are then tried among themselves, half as many at a time, after whatever else is
+  due; a file that failed alone is set aside, and one of those is tried a day. While files of a kind are known to
+  fail its newest are merged first. After eight failures of a kind in a row it pauses for six hours, but for new files if
+  it was older ones that failed, and then one merge is tried, until one succeeds: about four a day if nothing can be merged. The note is a hint: losing it costs one more
+  attempt. Every failure is one line at error level, without anything a tenant wrote.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the
   hourly cron, for tenants whose KV marker says time alone has made work (an hour
   gone quiet, a day closed, the oldest day of a signal reaching that signal's retention (each by
   its own days since D89), a grace ending, an orphan
-  sweep still needed after objects were written). The compaction Workflow is built but not
+  sweep still needed after objects were written). It merges last, after the retention, deletion, sweep
+  and nudge (§5.3) of every tenant in its batch: a merge is what can end an invocation at its CPU limit,
+  and then nothing after it runs (D113). The compaction Workflow is built but not
   started.
 - **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
   fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
@@ -512,8 +524,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
 
 The publisher applies ledger changes to the cell's Iceberg tables every few minutes, only
 when something changed. As built and wired (D34): viz-ingest binds the cell's publisher
-(viz-publisher, deployed first) and every maintenance run ends with a nudge to it, at most 2 s
-and never on an ingest or flush acknowledgement path; a nudge that may not have been recorded
+(viz-publisher, deployed first) and every maintenance run nudges it, at most 2 s
+and never on an ingest or flush acknowledgement path (before the run's merges, and again if they changed
+the ledger); a nudge that may not have been recorded
 makes the tenant due again within the hour. The publisher publishes from its own alarm a
 couple of minutes later; an idle cell has no alarm and nothing calls it. The nudge is only
 that: changes are applied strictly in ledger

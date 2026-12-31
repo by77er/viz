@@ -265,7 +265,7 @@ describe('the instrumentation scope', () => {
     const c = (v: string, n: number) => `h_count{otel_scope_name="${v}"} ${n}`
     // The sixth has the labels of the second and is of another scope, so it is refused.
     expect(counts(scoped([[{}, h(1)], [{ name: 'a' }, h(2, named('of the point')), h(3)], [{ name: 'b' }, h(4)], [{ version: '1' }, h(5)], [{}, h(6, named('of the point')), h(7, [], now - 1)]], resource))).toEqual([
-      c('of the resource', 1), c('of the point', 2), c('a', 3), c('b', 4), 'h_count{otel_scope_name="of the resource",otel_scope_version="1"} 5', c('of the resource', 7),
+      c('of the resource', 1), c('of the resource', 7), c('of the point', 2), c('a', 3), c('b', 4), 'h_count{otel_scope_name="of the resource",otel_scope_version="1"} 5',
     ])
     expect(store(scoped([[{ name: 'a' }, gauge('g', 1)]], resource)).rows).toEqual(['g{otel_scope_name="of the resource"} 1'])
     // The same without a label of the resource; and one that a point replaces twice, with two attributes that become one label.

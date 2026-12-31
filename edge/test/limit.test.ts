@@ -312,9 +312,11 @@ describe('at the limit one batch is settled before the next (contracts/BATCH.md,
         if (s.limits.length > list.length) twice++
       }
       if (new Set(sent.filter((_, p) => stored[p] === 0).map((p) => p.id)).size < stored.filter((n) => n === 0).length) apart++
-      // A point is left out only if it did not fit when its batch was sent.
-      ids.forEach((series, p) => {
-        if (stored[p] === 0) expect(shardOf[p]!.window.size, `seed ${seed}, point ${p}`).toBeGreaterThan(share - series.length)
+      // Points are left out only of a shard that has no room for all that it was sent.
+      const wanted = new Map(shardOf.map((s) => [s, new Set(s.window)]))
+      ids.forEach((series, p) => series.forEach((id) => wanted.get(shardOf[p]!)!.add(id)))
+      stored.forEach((n, p) => {
+        if (n === 0) expect(wanted.get(shardOf[p]!)!.size, `seed ${seed}, point ${p}`).toBeGreaterThan(share)
       })
     }
     expect(many).toBeGreaterThan(50)
@@ -358,11 +360,11 @@ describe('at the limit one batch is settled before the next (contracts/BATCH.md,
     const one = batched([narrow(9)])
     const alone = never()
     alone.refuse()
-    // Nothing of the request is stored: 429.
+    // Nothing of the request is stored, and the sender is told so.
     expect(await appendAll(alone.env, t.tenant, one.c, 'metrics', one.build)).toMatchObject({ status: 'backpressure', retryAfterMs: 1000 })
     expect(alone.sent).toEqual([9, 8, 7, 6, 5])
 
-    // A batch before it is: 503.
+    // A batch before it is.
     const two = batched([narrow(2), narrow(9, 2)])
     const after = never()
     const build: BuildBatches = (slots, max) => {

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { dataKeys, ledgerStub, liveKeys } from '../../flush/test/helpers'
 import { listDeadLetters } from '../../flush/src/index'
 import { PENDING_MARKER_PREFIX, pendingMarkerKey } from '../../shard/src/shard'
-import worker, { FLUSH_QUEUE_NAME, MAINT_MARKER_PREFIX, MAINT_QUEUE_NAME, type StackEnv, consumeMaintBatch, engine, enqueueDue, handleQueue, handleScheduled, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
+import worker, { FLUSH_QUEUE_NAME, MAINT_MARKER_PREFIX, MAINT_QUEUE_NAME, type StackEnv, consumeMaintBatch, engine, enqueueDue, finishTenant, handleQueue, handleScheduled, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
 import { DAY_MS, type Sim, type SimTenant, checkTenant, createSim, deliver, ingest, ledger, rng, shard, take } from './sim'
 
 let sim: Sim
@@ -54,11 +54,25 @@ function counting(base: StackEnv) {
   return { calls, env: { ...base, SHARD: ns(base.SHARD, 'shard'), LEDGER: ns(base.LEDGER, 'ledger'), PUBLISHER: publisher, FLUSH_QUEUE: queue('flushMessages'), MAINT_QUEUE: queue('maintMessages') } as StackEnv }
 }
 
+/**
+ * A run that sweeps whenever a sweep is needed, and merges nothing: a merge writes objects after the sweep looked, so another sweep is
+ * needed (order.test.ts), and whether files of today are merged depends on the minute of the hour.
+ */
+const SWEEP_ONLY = { orphanEveryMs: 0, orphanGraceMs: 0, maxCompactSteps: 0 }
+
+/** A ledger that answers everything but `plan`. */
+const failingPlans = (stub: DurableObjectStub<never>) =>
+  new Proxy(stub, { get: (s, p) => (p === 'then' ? undefined : p === 'plan' ? async () => { throw new Error('injected: no plan') } : (...a: unknown[]) => (s as unknown as Record<string | symbol, (...x: unknown[]) => unknown>)[p]!(...a)) })
+
 describe('what happens without anyone calling it', () => {
   it('a seal leads to a flush, a flush to a maintenance run, and the run leaves a marker that says when to look again', async () => {
     const [a] = sim.tenants
+    // The samples end in the last minute of the hour before this one. Files of an open day are merged by the hour of their newest
+    // sample, and a merge may not jump over a file of another hour: with samples up to now, the files sent in the first minutes of an
+    // hour lie on both sides of it, now and then in an order that leaves nothing to merge.
+    const sentAt = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 60_000
     for (let i = 0; i < 5; i++) {
-      expect(await ingest(sim, a!, r, 6, 3, 0)).toBe(204)
+      expect(await ingest(sim, a!, r, 6, 3, 0, sentAt)).toBe(204)
       for (const s of sim.shards) await shard(s).seal(a!.name)
     }
     // The seals put messages on the flush queue; the stack's queue handler consumes them.
@@ -80,8 +94,9 @@ describe('what happens without anyone calling it', () => {
     expect(d.acked).toBe(batch.length)
     const report = d.outcomes[0]!.report!
     expect(report.compaction.merged).toBeGreaterThanOrEqual(1)
-    expect(report.purged).toMatchObject({ deleted: [] })
-    expect(report.purged.waiting).toBeGreaterThan(0) // the merged inputs wait for their grace
+    // Deletion came before the merges: there was nothing to delete, and the merged inputs wait for
+    // their grace, for which the marker is due.
+    expect(report.purged).toMatchObject({ deleted: [], waiting: 0 })
     const after = await checkTenant(sim, a!, 3_600_000, 'after maintenance')
     expect(after.canon).toEqual(before.canon)
     expect(after.live.length).toBeLessThan(before.live.length)
@@ -101,7 +116,7 @@ describe('what happens without anyone calling it', () => {
     const batch = createMessageBatch(MAINT_QUEUE_NAME, messages.map((body, i) => ({ id: `x${i}`, timestamp: Date.now(), attempts: i + 1, body })))
     const ctx = createExecutionContext()
     const dead: string[] = []
-    const out = await consumeMaintBatch(batch, sim.env, engine, { run: async () => { throw new Error('ledger unreachable') }, deadLetter: async (_m, reason) => void dead.push(reason) })
+    const out = await consumeMaintBatch(batch, sim.env, engine, { finish: async () => { throw new Error('ledger unreachable') }, deadLetter: async (_m, reason) => void dead.push(reason) })
     const result = await getQueueResult(batch, ctx)
     expect(out).toEqual([{ tenant: b!.name, action: 'again', why: 'ledger unreachable' }])
     expect(result.retryMessages.map((m) => m.msgId)).toEqual(['x0'])
@@ -110,7 +125,7 @@ describe('what happens without anyone calling it', () => {
 
     sim.maintQueue.length = 0
     const more = await consumeMaintBatch(createMessageBatch(MAINT_QUEUE_NAME, [{ id: 'y', timestamp: Date.now(), attempts: 1, body: { tenant: b!.name } }]), sim.env, engine, {
-      run: async (e, eng, tenant, o) => ({ ...(await maintainTenant(e, eng, tenant, o)), more: true }),
+      finish: async (...run) => ({ ...(await finishTenant(...run)), more: true }),
     })
     expect(more[0]!.action).toBe('done')
     expect(sim.maintQueue.map((m) => m.body)).toEqual([{ v: 1, tenant: b!.name }])
@@ -235,7 +250,7 @@ describe('an idle deployment', () => {
 
   it('the orphan sweep runs only while objects may have been written since the last one that found nothing to wait for', async () => {
     const [, b] = sim.tenants
-    const opts = { orphanEveryMs: 0, orphanGraceMs: 0 }
+    const opts = SWEEP_ONLY
     // A flush wrote objects: its message says so, and the run sweeps.
     expect(await ingest(sim, b!, r, 4, 2, 0)).toBe(204)
     for (const s of sim.shards) await shard(s).seal(b!.name)
@@ -249,9 +264,19 @@ describe('an idle deployment', () => {
     // Nothing written since: the next run does not list the prefix.
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
 
-    // A merge that crashed may have left objects: the failed run marks the sweep as needed.
+    // A run that fails may have left objects of its merges: it marks the sweep as needed, whether it cannot plan the next merge or fails after the last.
+    const LEDGER = new Proxy(sim.env.LEDGER, { get: (n, p) => (p === 'get' ? (id: DurableObjectId) => failingPlans(n.get(id) as never) : (Reflect.get(n, p) as (...a: unknown[]) => unknown).bind(n)) })
+    for (const maxCompactSteps of [1, 0]) {
+      await expect(maintainTenant({ ...sim.env, LEDGER } as StackEnv, engine, b!.name, { ...opts, maxCompactSteps })).rejects.toThrow('injected: no plan')
+      expect((await markerOf(b!))!.sweep, `${maxCompactSteps}`).toBe(true)
+      expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).not.toBeNull()
+      expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
+    }
+
+    // So does a merge that failed.
     const crashing = { ...engine, mergeFiles: () => { throw new Error('injected: merge crashed') } }
-    await expect(maintainTenant(sim.env, crashing, b!.name, { ...opts, now: Date.now() + 2 * DAY_MS })).rejects.toThrow('merge crashed')
+    const crashed = await maintainTenant(sim.env, crashing, b!.name, { orphanEveryMs: DAY_MS, now: Date.now() + 2 * DAY_MS })
+    expect(crashed.compaction.steps[0]).toMatchObject({ status: 'error', reason: 'exception' })
     expect((await markerOf(b!))!.sweep).toBe(true)
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).not.toBeNull()
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
@@ -273,7 +298,7 @@ describe('an idle deployment', () => {
 
   it('noteFlushed still asks for a run when the marker cannot be written, and that run still sweeps', async () => {
     const [a] = sim.tenants
-    const opts = { orphanEveryMs: 0, orphanGraceMs: 0 }
+    const opts = SWEEP_ONLY
     // A run with nothing written since the last sweep: the marker says no sweep is needed.
     await maintainTenant(sim.env, engine, a!.name, opts)
     expect((await maintainTenant(sim.env, engine, a!.name, opts)).orphans).toBeNull()

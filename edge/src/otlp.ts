@@ -395,7 +395,8 @@ export class OtlpMapper {
     const { last, c } = this
     if (last !== null && last.length === attrs.length && last.every(([k, v], i) => k === attrs[i]![0] && v === attrs[i]![1])) return this.lastSeries
     if (this.spent) throw tooLarge(`request has more than ${c.limits.maxLabelBytes} bytes of labels, those of a resource counted for each of its points; send smaller requests`)
-    this.lastSeries = c.addSeries(this.buf, this.offs, this.layout(attrs))
+    const n = this.layout(attrs) // before the two are looked at: it may put larger ones in their place
+    this.lastSeries = c.addSeries(this.buf, this.offs, n)
     this.restore(this.replaced)
     this.last = attrs
     return this.lastSeries
