@@ -585,7 +585,7 @@ async function exportFile(c: Call): Promise<Response> {
 }
 
 async function backtest(c: Call): Promise<Response> {
-  const body = (await c.body()) as { monitor?: unknown; rule?: unknown; fromMs?: unknown; toMs?: unknown; step?: unknown; interval?: unknown }
+  const body = (await c.object()) as { monitor?: unknown; rule?: unknown; fromMs?: unknown; toMs?: unknown; step?: unknown; interval?: unknown }
   let rule = body.rule
   let interval = typeof body.interval === 'string' ? body.interval : undefined
   if (body.monitor !== undefined) {
@@ -617,7 +617,7 @@ function backtestAnswer(r: Exclude<Awaited<ReturnType<RulerStub['backtest']>>, {
  */
 async function backtestMonitor(c: Call): Promise<Response> {
   const f = await findMonitor(c)
-  const body = (await c.body()) as { fromMs?: unknown; toMs?: unknown; step?: unknown }
+  const body = (await c.object()) as { fromMs?: unknown; toMs?: unknown; step?: unknown }
   const stepMs = typeof body.step === 'string' ? parseDuration(body.step) : body.step === undefined ? f.group.intervalMs : null
   if (stepMs === null) throw invalid([{ path: 'step', message: 'step must be a duration', fix: 'Leave it out for the monitor\'s interval, or give e.g. "5m" (alerting monitors only).' }])
   const entry = f.rule.kind === 'slo' ? sloEntry(f.rule) : (ruleFileDocument([{ name: f.group.name, intervalMs: f.group.intervalMs, queryOffsetMs: 0, limit: 0, rules: f.rule.kind === 'alert' ? [f.rule] : [], anomalyRules: f.rule.kind === 'anomaly' ? [f.rule] : undefined }], { extensions: true }).file.groups[0]!.rules as Record<string, unknown>[])[0]!

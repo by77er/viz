@@ -180,6 +180,17 @@ describe('request bodies', () => {
       expect(e.cancelled(), path).toBe(true)
     }
   })
+
+  // The writes read their body for `dryRun` first, and "dryRun on every write" sends them the same.
+  it('a backtest with a body that is no object is refused, and says why', async () => {
+    const a = await populate('noobject')
+    for (const path of ['/api/v1/monitors/backtest', `/api/v1/monitors/${a.id}/backtest`]) {
+      for (const body of ['null', '[]', '"x"', '3', 'true']) {
+        const res = await call(a.key.auth, 'POST', path, body, { 'content-type': 'application/json' })
+        expect([res.status, res.json.problems], `${path} with ${body}: ${res.text.slice(0, 200)}`).toEqual([422, [{ path: '', message: 'the request body must be a JSON object', fix: expect.any(String) }]])
+      }
+    }
+  })
 })
 
 describe('Prometheus-compatible, read-only: /api/v1/rules and /api/v1/alerts', () => {

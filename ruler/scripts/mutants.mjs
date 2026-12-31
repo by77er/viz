@@ -2175,6 +2175,16 @@ export const MUTANTS = [
     edits: one('src/notifier.ts', '.lists.resolved.some((fp) => firing.has(fp))', '.lists.resolved.every((fp) => firing.has(fp))'),
     tests: ['test/destinations.test.ts'],
   },
+  {
+    name: 'http: a backtest takes any JSON for a body',
+    edits: one('src/http.ts', "const body = (await c.object()) as { monitor?: unknown;", "const body = (await c.body()) as { monitor?: unknown;"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'http: the backtest of a saved monitor takes any JSON for a body',
+    edits: one('src/http.ts', "const body = (await c.object()) as { fromMs?: unknown;", "const body = (await c.body()) as { fromMs?: unknown;"),
+    tests: ['test/http.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 
