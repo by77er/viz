@@ -363,7 +363,7 @@ Measured here on 2026-12-31: `npx tsc --noEmit` clean; `src/connect` 66 of 66 un
 
 `VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs`, on a copy whose unmutated checks passed first, 2026-12-31: **60 of 60 killed**, 59 in the full run and the last (`framed`) once its test was repaired. They break, one at a time: where the key may
 be, which address is opened and when anything is sent, which press counts, what the page shows and says, what is approved and ended, and how it is served.
-`--check` (CI runs it) finds an edit whose text has moved. That one takes the headers against framing away, and survived: the test's page came from an invented host, and Chromium keeps
+`--check` (CI runs it) finds an edit whose text has moved. `framed` takes the headers against framing away, and survived: the test's page came from an invented host, and Chromium keeps
 such a page from framing this machine by itself. The page around the frame is now served from this machine, beside one that may be framed.
 
 ### Speed (the approval page)
