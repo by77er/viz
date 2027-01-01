@@ -14,42 +14,13 @@ const path = require('node:path')
 const http = require('node:http')
 const zlib = require('node:zlib')
 const lib = require('./lib.cjs')
-const { T0, T1, Q_RATE, Q_MANY, makeChecker } = lib
+const { T0, T1, Q_RATE, Q_MANY, makeChecker, serveBuild: serve } = lib
 const { check, failed, results } = makeChecker()
 
 const DIST = path.join(lib.ROOT, 'dist')
 const SERVE = JSON.parse(fs.readFileSync(path.join(lib.ROOT, 'serve.json'), 'utf8'))
 const PORT = Number(process.env.VIZ_PROD_PORT || 18940)
 const KEY = 'viz_e2eReadKey0000000_goodSecret'
-
-/** The gateway's part, as serve.json states it. `csp` overrides the policy (the negative control). */
-function serve(port, apiPort, csp) {
-  const notFound = (res) => { const body = JSON.stringify({ status: 'error', errorType: 'not_found', error: 'not found' }); res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body) }
-  const send = (req, res, file, headers) => {
-    let body
-    try { body = fs.readFileSync(file) } catch { return notFound(res) }
-    const type = SERVE.contentTypes[path.extname(file)] ?? headers['Content-Type']
-    const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && !/\.woff2$/.test(file)
-    const out = gzip ? zlib.gzipSync(body) : body
-    res.writeHead(200, { ...headers, ...(type ? { 'Content-Type': type } : {}), ...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}), 'Content-Length': out.length })
-    res.end(req.method === 'HEAD' ? undefined : out)
-  }
-  const server = http.createServer((req, res) => {
-    const u = new URL(req.url, 'http://x')
-    // The API comes first, as in the gateway: its paths are never the app's.
-    if (u.pathname.startsWith('/api/')) {
-      const proxied = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${apiPort}` } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
-      proxied.on('error', () => { res.writeHead(502); res.end() })
-      return void req.pipe(proxied)
-    }
-    if (req.method !== 'GET' && req.method !== 'HEAD') return notFound(res)
-    if (SERVE.documents.includes(u.pathname)) return send(req, res, path.join(DIST, 'index.html'), { ...SERVE.headers.document, ...(csp ? { 'Content-Security-Policy': csp } : {}) })
-    if (u.pathname.startsWith(SERVE.assetsPrefix) && !u.pathname.includes('..')) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.asset)
-    if (SERVE.files.includes(u.pathname)) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.file)
-    notFound(res)
-  })
-  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(() => server.close())))
-}
 
 const get = (url, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
   const req = http.request(url, { method, headers }, (res) => { const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })) })
@@ -156,6 +127,7 @@ async function main() {
       const r = await get(origin + p)
       const h = r.headers
       check(`GET ${p} is the document: 200, HTML, revalidated on every load, with the policy and the other headers`, r.status === 200 && h['content-type'] === 'text/html; charset=utf-8' && h['cache-control'] === 'no-cache' && h['content-security-policy'] === SERVE.headers.document['Content-Security-Policy'] && h['x-content-type-options'] === 'nosniff' && h['x-frame-options'] === 'DENY' && h['referrer-policy'] === 'no-referrer' && r.body.toString().includes('<div id="root">'), JSON.stringify([r.status, h['cache-control']]))
+      check(`GET ${p}: ${SERVE.keepsOpener.includes(p) ? 'no Cross-Origin-Opener-Policy, so the page that opened it keeps hold of it (D107)' : 'Cross-Origin-Opener-Policy: same-origin'}`, (h['cross-origin-opener-policy'] ?? null) === (SERVE.keepsOpener.includes(p) ? null : 'same-origin'), String(h['cross-origin-opener-policy']))
     }
     const head = await get(origin + '/explore', {}, 'HEAD')
     check('HEAD of a document answers 200 with no body', head.status === 200 && head.body.length === 0)

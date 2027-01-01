@@ -1,6 +1,7 @@
 // node --test deploy/test/: smoke.mjs's D75 host checks, against a stub fetch (nothing is reached).
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -225,14 +226,18 @@ test('smoke() on production: the host checks ask the alias for the web app\'s do
 
 // Step 5 (D98): the docs and the agents' way in. The stub answers with docs/site.json's own bodies, as the gateway serves them
 // (deploy/gateway/test/site.test.ts holds the gateway to that); each case below breaks one answer, and the check must say so.
-const SITE = JSON.parse((await import('node:fs')).readFileSync(new URL('../../docs/site.json', import.meta.url), 'utf8'))
+const SITE = JSON.parse(readFileSync(new URL('../../docs/site.json', import.meta.url), 'utf8'))
 const LINK = '</llms.txt>; rel="describedby"; type="text/markdown", </docs/mcp>; rel="service-doc"; type="text/html", </openapi.json>; rel="service-desc"; type="application/json", </.well-known/api-catalog>; rel="api-catalog"'
 const CHALLENGE = `Bearer realm="viz", resource_metadata="${VIZ}/.well-known/oauth-protected-resource/mcp", scope="read dashboards:read monitors:read"`
+// The page viz-control gives a browser at /oauth/authorize (control/src/oauth-http.ts `door`; its own test holds it to this).
+const doorPage = (script = "document.documentElement.hidden=true;location.replace('/connect'+location.search)", allowed = script) =>
+  new Response(`<!doctype html><head><script>${script}</script></head>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${createHash('sha256').update(allowed).digest('base64')}'` } })
 const docsSite = (over = {}) => async (url, init = {}) => {
   assert.equal(init.redirect, 'manual')
   const path = new URL(url).pathname
   const key = `${init.method ?? 'GET'} ${path}`
   if (over[key]) return over[key](init)
+  if (key === 'GET /oauth/authorize' && init.headers?.Accept === 'text/html') return doorPage()
   if (key === 'POST /mcp') return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'Content-Type': 'application/json', 'WWW-Authenticate': CHALLENGE } })
   const md = path === '/' && /text\/markdown/.test(init.headers?.Accept ?? '')
   const f = SITE.files[md ? '/index.md' : path]
@@ -243,11 +248,17 @@ const docsSite = (over = {}) => async (url, init = {}) => {
   return new Response(f.text, { headers })
 }
 
+test('the approval page the smoke test looks for is the contract\'s, and a document of the app', async () => {
+  const { APPROVAL_PAGE } = await import('../smoke.mjs')
+  assert.match(readFileSync(new URL('../../contracts/oauth.ts', import.meta.url), 'utf8'), new RegExp(`OAUTH_APPROVAL_PATH = '${APPROVAL_PAGE}'`))
+  assert.ok(JSON.parse(readFileSync(new URL('../../app/serve.json', import.meta.url), 'utf8')).documents.includes(APPROVAL_PAGE))
+})
+
 test('checkDocs passes on the docs as built, and names each thing that is broken', async () => {
   const { checkDocs } = await import('../smoke.mjs')
   const good = await checkDocs(VIZ, { fetchImpl: docsSite() })
   assert.deepEqual(good.problems, [])
-  assert.equal(good.checked, 6)
+  assert.equal(good.checked, 7)
   const md = (text, extra = {}) => () => new Response(text, { headers: { 'Content-Type': 'text/markdown; charset=utf-8', ...extra } })
   const cases = [
     ['GET /docs', () => new Response('nope', { status: 404 }), /GET \/docs: 404, not 200/],
@@ -264,6 +275,9 @@ test('checkDocs passes on the docs as built, and names each thing that is broken
     ['POST /mcp', () => new Response('{}', { status: 200 }), /POST \/mcp without a credential: 200, not 401/],
     ['POST /mcp', () => new Response('{}', { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="viz"' } }), /does not name the resource metadata/],
     ['POST /mcp', () => new Response('{}', { status: 401, headers: { 'WWW-Authenticate': `Bearer resource_metadata="${VIZ}/.well-known/oauth-protected-resource/mcp"` } }), /and the scopes/],
+    ['GET /oauth/authorize', () => new Response('viz: an application asks to act on your tenant', { headers: { 'Content-Type': 'text/plain' } }), /GET \/oauth\/authorize .*: Content-Type "text\/plain"/],
+    ['GET /oauth/authorize', () => doorPage("location.replace('/elsewhere'+location.search)"), /no script that opens \/connect/],
+    ['GET /oauth/authorize', () => doorPage("location.replace('/connect'+location.search);/* added on the way */", "location.replace('/connect'+location.search)"), /its policy does not allow its script/],
   ]
   for (const [key, answer, pattern] of cases) {
     const r = await checkDocs(VIZ, { fetchImpl: docsSite({ [key]: answer }) })

@@ -46,7 +46,7 @@ OTLP names become Prometheus names: the unit `Cel` adds the suffix `_celsius`, a
 
 ## 4. Connect an agent {#connect-an-agent}
 
-Add the MCP server to your client. With OAuth (the default in most clients), the client opens a page that tells you how to approve the connection; you approve it with an admin key, as [Sign-in](/docs/mcp#sign-in) explains. With an API key instead, give the agent a key of its own, made with kind `agent` and only the scopes it needs.
+Add the MCP server to your client. With OAuth (the default in most clients), the client opens a page where you approve the connection with an admin key; [Approving a connection](/docs/mcp#approve) says what to check on it. With an API key instead, give the agent a key of its own, made with kind `agent` and only the scopes it needs.
 
 ```sh title=Claude_Code
 claude mcp add --transport http viz https://viz.bitcru.sh/mcp

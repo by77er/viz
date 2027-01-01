@@ -151,6 +151,8 @@ index.
 | `reviews/d140-names-and-values.md` | D140: names and values built up to their limits (`c5722b0e`) | Approve: 69 shapes of requests hold a few MiB at most, 10,800 random requests are stored byte for byte as before; 7 of the reviewer's 11 mutants survived the tests | SL-1 repaired with a test and a mutant for each; SL-2: the first case is in the contract now, the second stays; SL-3 followed |
 | `reviews/d140-log-metadata.md` | D140: the metadata of a resource and a scope is checked, measured and written once for all their log records (`01821183`) | Approve: 24,000 random log requests and 5,409 of the other signals are stored byte for byte as before; 4 of the reviewer's 5 mutants caught, the fifth changes nothing | LG-1, a note: left as it is |
 | `reviews/platform-2026-12/security.md` | The platform review's security part (2026-12-24, on a stage of `c98a86f1`), as somebody with valid keys of one tenant: keys, scopes, tenants, OAuth, webhooks, what tenants' texts can do, headers | No way into another tenant, no unauthenticated write, no way round a scope; 1 major (SEC-F1), 11 minor | Repaired in #41, #43, #45, #48, #50 and the pull request that published it; open: the number of requests a tenant may send (SEC-F10) |
+| `reviews/d107-approval-page.md` | D107: the page a person approves an MCP client on, `/connect`, and the forms of `/oauth/authorize` (`f3ca54e9`), with a stage of it | Approve with changes: no blocker, 2 majors (P-1 words of a stranger in viz's own sentence, CON-11 an unticked permission given all the same), 10 minors, 7 nits; 13 of the reviewer's 25 mutants survived | All repaired: those that concerned `main` in #38, #39 and #45, before the page |
+| `reviews/d107-approval-page-2.md` | D107 again, the repairs and `main` up to #58 (`70dc2f4d`) | Approve with changes: every earlier finding closed; 3 minors (m-1 "Nothing was allowed" while an approval is on its way that then succeeds), 3 nits | All repaired |
 
 Design reviews of the interface are kept under `design-system/reviews/`. Design system v4, v5 and v6 were
 rejected and revised up to v9; v9 was rejected by its reviewer on one blocker (at 400 px with a
@@ -879,7 +881,8 @@ as the security review's round 2; the dispositions, the reading-order and presen
 new before and after images (against both `091c543` and `origin/main`) are in
 `design-system/reviews/mcp-consent-a7/README.md`. In short: C1 to C6, C9 and C10 fixed (C3 by a
 contract change in its own commit, `9b9b140`); C7 (the 400 px label column) and C8 (no touch path)
-recorded as known risks, as the reviewer advised.
+recorded as known risks, as the reviewer advised. (2026-12-24: the page of D107, `/connect`, answers C7, C8 and
+R2-6: `design-system/reviews/mcp-approval-page/`. The text form still loses its columns at 400 px.)
 
 The same reviewer reviewed the re-imaged change at `343f1f5`: **approve with changes**, no blocker,
 two majors (R2-1 the approval answer omits the stale-copy sentence; R2-2 the stale state is not

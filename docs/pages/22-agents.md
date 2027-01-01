@@ -33,6 +33,10 @@ curl -s https://viz.bitcru.sh/ -H "Accept: text/markdown"
 
 The machine-readable files are served with `Access-Control-Allow-Origin: *`, so a page in a browser can read them too. A path that is not one of viz's answers 404 with a JSON list of the entry points.
 
+## Signing in {#sign-in}
+
+An MCP client that connects with OAuth opens `/oauth/authorize` in the person's browser, and a person approves there ([Approving a connection](/docs/mcp#approve)). A client that fetches that address itself, and does not name `text/html` in its `Accept` header, gets the same facts as plain text: who is asking, where the answer goes, what for, and how a person approves from a terminal. An agent cannot approve: only a person's key can.
+
 ## Headers {#headers}
 
 Every page of the app and of these docs carries a `Link` header:

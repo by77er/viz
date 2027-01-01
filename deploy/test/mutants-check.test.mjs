@@ -19,6 +19,7 @@ import { REPO_ROOT } from '../lib/common.mjs'
 const HARNESSES = [
   'anomaly/scripts/mutants.mjs',
   'app/e2e/mutants.cjs',
+  'app/e2e/mutants-connect.cjs',
   'app/e2e/mutants-dashboards.cjs',
   'app/e2e/mutants-keys.cjs',
   'app/e2e/mutants-layers.cjs',

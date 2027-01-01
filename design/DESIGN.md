@@ -955,7 +955,8 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   object, so a credential spends only its own allowance; the tenant's fuse is asked only when the
   credential's own limit was, so a limiter fault never leaves the fuse alone to count a dead
   credential; it counts a client's network only at registration and the authorization page, and for
-  requests without a genuine credential, never a genuine one, expired included (every client on
+  requests without a genuine credential, each by itself and by who sent it (the approval page, a page of another site,
+  a program; D107), never a genuine one, expired included (every client on
   Cloudflare Workers shares one address, which is not counted); the object itself bounds refreshes
   per grant exactly, and the grant view shows how many a grant made in its last day; a refusal is
   429 `too_many_requests` with `Retry-After` and spends nothing; a limiter or the list that fails
@@ -965,8 +966,15 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   no Smart Placement for control and mcp, which the deploy refuses on both. The deploy also refuses
   a production control without the six bindings (each deployment gets namespace ids of its own,
   never one another script of the account binds), and will not put control's OAuth key on a version
-  without them (D70's gate). Until a sign-in
-  exists the consent step is a call to the control API, and only an API key may approve.
+  without them (D70's gate). The person approves on a page of the app, `/connect` (D107):
+  control's `/oauth/authorize` opens it for a browser, answers its request for the facts (who is
+  asking, where the answer goes, for what), and answers every other client with the same facts as
+  plain text. The page takes a person's admin key, or uses the tab's, shows the tenant and the key
+  before anything can be approved, and sends the approval to the control API in a header, as a
+  terminal does. A request is approved once: approved again before its code is used, the first
+  grant ends; after that it is refused. An application that signs in again gets a new grant, and the
+  earlier ones that the same key approved end with it if the person says so. Until people sign in,
+  only an API key may approve.
   Fourteen tools: search telemetry, describe a metric, validate a query (with the query
   service's own plan: files, bytes, scan bound, refusal), run a query,
   search / get / read dashboards, the dashboard schema, write a dashboard, list revisions,
@@ -1052,7 +1060,8 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   anything KV throws is retried (D88). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control
-  plane as authorization server and grants that a person with an admin key approves (D44);
+  plane as authorization server and grants that a person with an admin key approves (D44), on a
+  page of the app (D107);
   sign-in for people, roles and policies are not built. Until sign-in exists, the control
   plane accepts only API-key identities, and a grant whose approver is not a key ends. The
   authorization server has one issuer, the public origin (`https://viz.bitcru.sh`), and issues

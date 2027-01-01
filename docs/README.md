@@ -223,8 +223,8 @@ that four of its mutants survived (S2); both are fixed above.
 - **The live introspection runs mcp's source in Node**, through `lib/hooks.mjs` (type stripping, and only
   `@modelcontextprotocol/server` as a bare import). A change in mcp/ that needs another package, or a Workers-only API at module
   load, stops the docs build until `hooks.mjs` allows it.
-- Consent for OAuth is API-only (an admin key approves a request handle); the docs say so. Email notifications are stored but
-  not sent; the docs say so. Both are facts of today, and the drift tests cannot see prose that becomes untrue.
+- An OAuth client is approved on a page of the app or, from a terminal, through the API (D107); the docs say both. Email notifications are
+  stored but not sent; the docs say so. Both are facts of today, and the drift tests cannot see prose that becomes untrue.
 
 ## Licensing
 

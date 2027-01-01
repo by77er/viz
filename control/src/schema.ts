@@ -156,6 +156,15 @@ CREATE INDEX IF NOT EXISTS proposals_open_by ON proposals (tenant, proposer, byt
 CREATE INDEX IF NOT EXISTS proposals_closed ON proposals (tenant, resolved_at, id, bytes) WHERE status <> 'open';
 `
 
+/**
+ * Version 6: each OAuth grant records the wording of the scopes a person approved it under (contracts/oauth.ts
+ * `OAUTH_WORDS_VERSION`, decision D107). Every grant from before was approved under wording 1.
+ *
+ * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release never reads the column, and the
+ * grants it makes get the default, which is the wording it shows.
+ */
+const V6 = 'ALTER TABLE oauth_grants ADD COLUMN words_version INTEGER NOT NULL DEFAULT 1'
+
 export const TENANT_SCHEMA: SchemaSpec = {
   component: 'control.Tenant',
   migrations: [
@@ -171,6 +180,14 @@ export const TENANT_SCHEMA: SchemaSpec = {
     { version: 3, name: 'oauth: clients, grants, codes and tokens for agents', readableFrom: 1, up: (sql) => void sql.exec(V3) },
     { version: 4, name: 'outbox: a next try for every name; an index for every deadline', readableFrom: 1, up: (sql) => void sql.exec(V4) },
     { version: 5, name: 'dashboards and proposals: their sizes, kept as they change', readableFrom: 1, up: (sql) => void sql.exec(V5) },
+    {
+      version: 6,
+      name: 'oauth_grants.words_version: the wording a grant was approved under',
+      readableFrom: 1,
+      up: (sql) => {
+        if (!columnsOf(sql, 'oauth_grants').has('words_version')) sql.exec(V6)
+      },
+    },
   ],
 }
 
@@ -203,9 +220,10 @@ export const FORMATS = {
   /** A client id from registration: `vzk1.<base64url JSON registration>.<base64url HMAC-SHA-256>` (contracts/oauth.ts). */
   'id.oauth-client': 1,
   /**
-   * The authorization request handle a person approves: base64url of `{ v: 1, client_id, redirect_uri, scope, code_challenge, state, resource, client_doc? }`.
+   * The authorization request handle a person approves: base64url of `{ v: 1, client_id, redirect_uri, scope, code_challenge, state, resource, client_doc?, words? }`.
    * `client_doc` (D99) is optional and additive: a release from before it ignores the field, and then
-   * refuses a client id URL as an unknown client rather than approving it unread.
+   * refuses a client id URL as an unknown client rather than approving it unread. `words` (D107), the wording the
+   * person was shown, is optional and additive too: absent, it is 1, and a release from before it records none.
    */
   'oauth.request': 1,
   /** The snapshot of a client metadata document the authorization page read (D99): `vzd1.<base64url JSON ClientDocument>.<base64url HMAC-SHA-256>` (contracts/oauth.ts). */
