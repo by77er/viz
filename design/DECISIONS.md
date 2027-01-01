@@ -8043,8 +8043,8 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
 
 - **One structured metadata value may take nearly all of its row's 64 KiB**, and not 8,192 bytes, which is a stream label's limit: a log
   record lost its line for one long stack trace (ING-F3). It takes two releases, because an engine from before refuses a whole batch that
-  holds such a value: this one reads them, and edge stores them once `INGEST_LOG_VALUE_BYTES` says so, which the release tool allows only
-  over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
+  holds such a value: the first (#69) reads them, and the second sets `INGEST_LOG_VALUE_BYTES`, so that edge stores them, which the release
+  tool allows only over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
   To raise a label's limit too would have put such values into every batch, index fragment and answer that names the stream.
 - **How many attributes an event or a link left out is one of its attributes**, `otel.dropped_attributes_count`, the name OpenTelemetry
   gives it for formats without a field of their own. A field would be a column in three formats and two releases, for a number that is
