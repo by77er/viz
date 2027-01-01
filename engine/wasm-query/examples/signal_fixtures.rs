@@ -589,14 +589,14 @@ fn main() {
     for (i, q) in LOG_QUERIES.iter().enumerate() {
         for (dir, d) in [("forward", viz_logql::Direction::Forward), ("backward", viz_logql::Direction::Backward)] {
             let limit = if i % 2 == 0 { 5000 } else { 7 };
-            let opts = viz_logql::Options { limit, direction: d, max_steps: 11_000, max_series: 20_000, now_ns: None, max_bytes: u64::MAX };
+            let opts = viz_logql::Options { limit, direction: d, max_steps: 11_000, max_series: 20_000, ties_by_line: true, ..viz_logql::Options::default() };
             let r = viz_logql::query_range(&lmem, q, ls, le, lstep, &opts).unwrap();
             let params = vec![("query", q.to_string()), ("start", ls.to_string()), ("end", le.to_string()), ("limit", limit.to_string()), ("direction", dir.to_string())];
             cases.push(case(format!("loki/{i}/{dir}"), "/loki/api/v1/query_range", params, 200, r.data_json().into(), "text-data"));
         }
     }
     for (i, q) in LOG_METRICS.iter().enumerate() {
-        let opts = viz_logql::Options { limit: 100, direction: viz_logql::Direction::Backward, max_steps: 11_000, max_series: 20_000, now_ns: None, max_bytes: u64::MAX };
+        let opts = viz_logql::Options { limit: 100, direction: viz_logql::Direction::Backward, max_steps: 11_000, max_series: 20_000, ties_by_line: true, ..viz_logql::Options::default() };
         let r = viz_logql::query_range(&lmem, q, ls, le, lstep, &opts).unwrap();
         let params = vec![("query", q.to_string()), ("start", ls.to_string()), ("end", le.to_string()), ("step", "60".to_string())];
         cases.push(case(format!("loki-metric/{i}"), "/loki/api/v1/query_range", params, 200, r.data_json().into(), "text-data"));

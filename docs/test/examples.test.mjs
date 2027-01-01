@@ -69,6 +69,48 @@ test('every curl example calls a path viz answers, with a body that parses', () 
   }
 })
 
+/** The scopes of which a request needs one: the route's own, as the service that answers it has them. */
+function scopesOf({ method, path }) {
+  const like = (template) => new RegExp(`^${template.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(path)
+  const control = facts.control.routes.find((r) => r.method === method && like(r.path))
+  if (control) return control.scopes
+  const monitors = facts.ruler.routes.find((r) => r.method === method && like(r.path))
+  if (monitors) return [monitors.scope]
+  if (path.startsWith(`${facts.gateway.agentRoot}/tools/`)) return facts.mcp.tools.find((t) => path.endsWith(`/${t.name}`)).scopes
+  const backend = facts.gateway.routeOf(path)
+  const scope = { ingest: facts.gateway.ingestScope, query: facts.gateway.queryScope }[backend]
+  if (!scope) throw new Error(`no scope is known for ${method} ${path} (${backend})`)
+  return [scope]
+}
+
+test('a command that the key of Getting started may not run says above it which scope it needs', () => {
+  const guide = pages.find((p) => p.file.startsWith('10-')).body
+  const held = facts.control.scopes.filter((s) => s !== 'admin' && guide.slice(guide.indexOf('{#get-a-key}'), guide.indexOf('```')).includes(`\`${s}\``))
+  assert.deepEqual(held.sort(), ['read', 'write'], 'the scopes the guide has the reader give the key')
+  let others = 0
+  for (const p of pages) {
+    for (const [block, cmd] of p.body.matchAll(/^```sh [^\n]*check=curl\n([\s\S]*?)^```$/gm)) {
+      if (!cmd.includes('$VIZ_KEY')) continue
+      const need = scopesOf(parseCurl(cmd))
+      if (need.some((s) => held.includes(s))) continue
+      others++
+      const above = p.body.slice(0, p.body.indexOf(block)).split(/^#{2,4} /m).pop()
+      assert.ok(need.some((s) => s !== 'admin' && above.includes(`\`${s}\``)), `${p.file}: nothing above "${block.split('\n')[0]}" names one of ${need.join(', ')}`)
+      // Whether the first key of a tenant will do: somebody who has it would make another for nothing.
+      assert.match(above, need.includes('admin') ? / or `admin`/ : /`admin` is not enough/, `${p.file}: above "${block.split('\n')[0]}"`)
+    }
+  }
+  assert.ok(others >= 3, `only ${others}`)
+})
+
+test('the line that reads the key is one line, so that what is pasted after it is not taken for the key', () => {
+  const guide = pages.find((p) => p.file.startsWith('10-')).body
+  const [, first] = /^```sh [^\n]*\n([\s\S]*?)^```$/m.exec(guide)
+  assert.match(first, /\bread -rs VIZ_KEY; export VIZ_KEY\b/)
+  assert.equal(first.trimEnd().split('\n').length, 1)
+  assert.ok(!first.includes('#'), 'zsh takes # for a word unless it was told otherwise')
+})
+
 const { compileConfig, effectiveConfig, matchRoutes } = await import(join(ROOT, 'ruler/src/amconfig.ts'))
 const notifierConfig = (body) => {
   const compiled = compileConfig(body, null)
@@ -146,6 +188,24 @@ test('bodies go through the code that would receive them', () => {
     for (const f of r.form) if (f.startsWith('query=') && !/loki/.test(r.path)) parsePromQL(f.slice(6))
   }
   assert.ok(checked >= 6, `only ${checked} bodies checked`)
+})
+
+test('the configuration files on Send data are whole: Prometheus sends again after a 429, and each part a pipeline of the Collector names is there', () => {
+  const files = parse(pages.find((p) => p.file === '30-ingest.md').body).filter((b) => b.type === 'code' && b.lang === 'yaml').map((b) => b.text)
+  const one = (what) => {
+    const found = files.filter((t) => what.test(t))
+    assert.equal(found.length, 1, String(what))
+    return found[0]
+  }
+  // Without it Prometheus drops what is answered 429 (edge/README.md, "What senders do with each status").
+  assert.match(one(/^remote_write:/m), /^ {4}queue_config:\n {6}retry_on_http_429: true$/m)
+  const collector = one(/^receivers:/m)
+  const named = [...collector.matchAll(/^ {6}(receivers|processors|exporters): \[(.+)\]$/gm)].flatMap(([, kind, list]) => list.split(', ').map((name) => [kind, name]))
+  assert.ok(named.length >= 6, `${named.length} parts in the pipelines`)
+  for (const [kind, name] of named) {
+    const defined = new RegExp(`^${kind}:\\n((?: .*\\n|\\n)*)`, 'm').exec(collector)?.[1] ?? ''
+    assert.match(defined, new RegExp(`^ {2}${name}:`, 'm'), `a pipeline names ${name}, which is not under ${kind}`)
+  }
 })
 
 test('every example names a tool the server has, and is valid for its input schema', () => {

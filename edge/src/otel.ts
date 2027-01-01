@@ -75,8 +75,9 @@ export function canonKVs(kvs: readonly KV[]): KV[] {
  *
  * Every key-value entry and array element is counted against the item's meter before it is
  * built (src/meter.ts). Once the meter is over, nothing more is built: the rest is read only
- * to check the wire (lengths, wire types, nesting depth), exactly as when it is built, so a
- * body that does not decode is 400 either way.
+ * to check the wire (lengths, wire types), exactly as when it is built, so a body that does not
+ * decode is 400 either way. A value nested deeper than `maxDepth` puts the meter over and is
+ * skipped by its length: following it would let a body choose how deep the decoder recurses.
  */
 
 /** An AnyValue with no value set; also what is returned for a value that is not built. */
@@ -104,9 +105,13 @@ export function pbKeyValue(r: PbReader, m: Meter = FREE): KV | null {
 }
 
 export function pbAnyValue(r: PbReader, depth: number, m: Meter = FREE): AnyV {
-  if (depth > LIMITS.maxDepth) throw badRequest('malformed OTLP: attribute value nested too deeply')
   const end = r.len()
   let value: AnyV = NONE
+  if (depth > LIMITS.maxDepth) {
+    m.exceed()
+    r.pos = end
+    return value
+  }
   while (r.pos < end) {
     const tag = r.uint32()
     const keep = !m.over
@@ -270,6 +275,12 @@ export function jsonU32(v: unknown, what: string): number {
   return bad(`${what} is not an unsigned 32-bit integer`)
 }
 
+/** A count of what a sender left out. It costs nothing that is stored: of the wrong type, it is as if it were not there. */
+export function droppedCount(v: unknown): number {
+  const n = typeof v === 'string' && /^\d{1,10}$/.test(v) ? Number(v) : v
+  return typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 0xffffffff ? n : 0
+}
+
 function jsonDouble(v: unknown, what: string): number {
   if (typeof v === 'number') return v
   if (v === 'NaN') return NaN
@@ -303,10 +314,13 @@ export function jsonId(v: unknown, what: string): Uint8Array {
 /**
  * An OTLP/JSON AnyValue, counted as the protobuf decoder counts (one per key-value entry and
  * array element): an item refused for its meter in one encoding is refused in the other.
- * Once the meter is over nothing more is built, but every value is still checked.
+ * Once the meter is over nothing more is built, but every value down to `maxDepth` is still checked.
  */
 export function jsonAny(raw: unknown, depth: number, m: Meter = FREE): AnyV {
-  if (depth > LIMITS.maxDepth) bad('attribute value nested too deeply')
+  if (depth > LIMITS.maxDepth) {
+    m.exceed()
+    return NONE
+  }
   if (raw === undefined || raw === null) return NONE
   const v = object(raw, 'attribute value')
   const keep = !m.over

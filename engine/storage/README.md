@@ -464,6 +464,42 @@ of the batch bytes. The WASM speed of these encoders was not measured (no bindin
 them yet). A single cold 20,000-span segment took 10.9 s per million spans; the table is the
 steady state over 50 segments.
 
+### Longer metadata values (D116, 2026-12-24; run again 2027-01-01)
+
+One structured metadata value may be 65,535 bytes long, where a stream label's limit of 8,192 bytes held before
+(`contracts/BATCH.md`, "Longer metadata values"). The Parquet writer looks at a page's size only between the pieces it is
+handed, so the metadata's values go to it in pieces of whole rows, at most 64 KiB or one row: a data page is at most 256 KiB
+and one piece. Handed a row group at once, a page had reached 996,366 bytes in the first form of the test
+`a_metadata_value_may_take_its_rows_whole_64_kib` (`tests/otel.rs`), which measures every page.
+
+`cargo test`: everything passes here and in `engine/wasm-query` (41) and `engine/wasm` (7). **Memory**, measured here in
+Node with the engine of `main` (c98a86f1) and with this one, on batches that `edge`'s own encoder made; the last column is
+the largest merge that compaction starts (8 files or 16 MiB). `main` could already hold a row's 64 KiB in eight values, so that
+is what the long ones are compared with: they need no more.
+
+| Rows | Engine | Flush of 4 MiB, peak MiB | Merge of 8 flushed files: MiB in, out, peak | The largest merge compaction starts: files, MiB in, out, peak |
+|---|---|---|---|---|
+| usual rows | main | 15.8 | 7.4, 13.1, **59.3** | 4: 13.1, 13.1, **51.1** |
+| usual rows | new | 15.8 | 7.4, 13.1, **58.4** | 4: 13.1, 13.1, **53.3** |
+| a trace of 64,000 bytes in 8 values | main | 15.3 | 7.9, 7.9, **67.3** | 8: 15.9, 15.9, **70.0** |
+| a trace of 64,000 bytes in 8 values | new | 15.3 | 7.9, 8.0, **63.4** | 7: 14.0, 13.9, **58.7** |
+| random text of 64,000 bytes in 8 values | main | 20.2 | 30.3, 30.5, **106.7** | 4: 15.1, 15.3, **58.8** |
+| random text of 64,000 bytes in 8 values | new | 19.1 | 30.3, 30.5, **106.0** | 4: 15.1, 15.3, **59.6** |
+| the same 50 values of 8,000 bytes | main | 9.5 | 0.8, 0.4, **12.2** | 8: 3.3, 1.7, **15.1** |
+| the same 50 values of 8,000 bytes | new | 9.5 | 0.8, 0.4, **12.2** | 8: 3.3, 1.7, **15.0** |
+| one value of 65,000 bytes, a trace | new | 15.4 | 8.1, 8.1, **66.1** | 8: 8.1, 8.1, **66.1** |
+| one value of 65,000 bytes, random | new | 19.3 | 30.7, 30.8, **105.9** | 4: 15.4, 15.4, **57.8** |
+
+**What a release from before does with such values** (the engines of `main` at #62 as WASM, over three corpora with them, here): of 309 log batches,
+6 hold a value of more than 8,192 bytes, and its flush and its query refuse exactly those, whole, and say why; the other 303 they answer alike. It reads
+all 48 files that the new flush writes of them alike, and merges them to files with the same answers. So batches need the floor in `deploy/workers.json`
+and files do not. The corpus draws such values for independent readers too: 3,949 spans and 11,576 log entries of two seeds, read back by
+`readback` (79,888 checks) and by PyArrow 27.0.0 and DuckDB 2.0.1 (549,225), without a difference.
+
+**Mutants** (`python3 tools/mutants.py '<name>'`, on a copy whose tests had passed): 4 of 4 killed. A metadata value refused past 8,192 bytes, metadata values handed to
+the writer a whole row group at a time, and a piece of them that may end inside a row are caught by `a_metadata_value_may_take_its_rows_whole_64_kib`; a label value
+accepted up to 65,535 bytes by `log_decoder_refuses_each_rule`.
+
 ## Compaction of spans and logs (2026-11-19)
 
 Contracts: `contracts/TRACES.md` and `LOGS.md`, "Compaction", and LOGS.md §6 (the token filter,

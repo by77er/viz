@@ -152,7 +152,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 |---|---|---|
 | `POST /api/v1/write` | viz-ingest | Remote Write 1.0 |
 | `POST /v1/metrics` | viz-ingest | OTLP/HTTP metrics |
-| `POST /api/v1/push` | viz-ingest | routed as asked; edge does not serve it yet (404 from edge) |
+| `POST /api/v1/push` | viz-ingest | the same as `/api/v1/write`, at the path that senders to Mimir and Cortex have in their configuration (grafana.com/docs/mimir/latest/references/http-api/, "Remote write"; served since 2027-01-01, D116) |
 | `/api/v1/query`, `/query_range`, `/labels`, `/series`, `/metadata`, `/api/v1/label/*`, `/api/v1/status/*` | viz-query | |
 | `/api/v1/plan` (exactly) | viz-query | what a query would read, without running it (added 2026-11-19; the ruler and mcp reach it through their own `QUERY` bindings) |
 | `POST /v1/traces`, `POST /v1/logs` (exactly) | viz-ingest | OTLP/HTTP traces and logs, the OTLP default paths (opentelemetry.io/docs/specs/otlp/, "OTLP/HTTP Request", read 2026-11-19). edge serves them only while `INGEST_SIGNALS` names the signal, else 404 (added 2026-11-19, stage 3 of traces and logs) |
@@ -1411,6 +1411,21 @@ and D64 and D67 are on the same branch now. If they reach a deployment in one re
 at exactly 4 ever serves there, the oldest publisher a rollback can reach once the switch is on is
 the first with D67, and the D67 → D64 rollback that `publisher/test/signals.test.ts` shows does not
 exist there; nothing is lost by that. To have it, deploy a commit with D64 and without D67 first.
+
+**The rule `log-metadata-values`** (D116, 2026-12-24; its switch is not set in production yet).
+`INGEST_LOG_VALUE_BYTES` on viz-ingest is the longest structured metadata value of a log record that
+edge stores. Unset it is 8,192 bytes, what every release reads; over that, edge writes batches that a
+decoder from before D116 refuses whole (`contracts/BATCH.md`, "Longer metadata values"):
+
+| Worker | Floor | Judged by | What an older one does with the data |
+|---|---|---|---|
+| viz-query | D116 | `VIZ_FLOORS` stamp, given by configure only when `query/src/shards.ts` exports `LOG_METADATA_VALUE_BYTES` | fails every log query that reads the tail of a shard holding such a batch, until the shard has been flushed |
+| viz-ingest | D116 | `VIZ_FLOORS` stamp, when `flush/src/formats.ts` exports `LOG_METADATA_VALUE_BYTES` | cannot encode the segment: it and everything of that tenant's shard after it wait (stuck, not lost) |
+
+Judged as `signal-data` is. So it takes two releases: the one that brings the rule stamps both Workers,
+and the next may set the var (`"INGEST_LOG_VALUE_BYTES": "65535"` in `stack/wrangler.jsonc`). A release
+that does both at once is refused, because the Workers it replaces are not stamped, and they are what
+a failed promotion would put back. **Never rename the rule.**
 
 **The second rule, `oauth-public`** (D69, point 6; second review of D70, m-3; added 2026-11-26).
 Once OAuth is public, rolling viz-control back to `3cbabb8` or earlier (PR #8, what production first
@@ -3526,8 +3541,8 @@ None of these were made here; 3 was made since in query/, and 4 in control/ and 
    not answer; retry"** with `Retry-After: 1`. The binding's refusal is right; the
    classification is not: a client is told to retry something that cannot succeed. Wanted:
    engine initialisation errors as `internal` (500).
-9. **`edge/`: `/api/v1/push` is not served.** The gateway routes it to viz-ingest as asked;
-   edge answers 404 until it exists.
+9. **`edge/`: `/api/v1/push` was not served**: the gateway routed it to viz-ingest, whose edge
+   answered 404. Done 2027-01-01 (D116): it is Remote Write, as `/api/v1/write` is.
 10. Nothing else. Under load, across four cutovers, no component refused a request, failed a
     query or lost an acknowledged sample (the trial, above).
 

@@ -12,6 +12,8 @@ Both APIs are described in full, with every schema, in [/openapi.json](/openapi.
 
 A dashboard is a `viz.dashboard/v1` JSON document: metadata, variables, panels (a map by panel id), layout. Its schema is the MCP tool `get_schema`, or the resource `viz://schema/dashboard/v1`. Every change makes a new numbered revision. A dashboard keeps 500 of them: past that, old ones are removed, evenly over its history, and never the current one or what it was at the end of each of the last seven days and of the last five weeks (UTC). The same happens when a tenant's dashboards pass 64 MiB together. A deleted dashboard can be restored for 30 days (`restorableUntil`), or for a shorter time in a tenant with more than 2,000 or 64 MiB of deleted ones: those that had existed for the shortest time go first.
 
+This needs a key with `dashboards:read` or `admin`. The key from Getting started has neither: [make one](/docs/keys-and-scopes#create).
+
 ```sh title=List_dashboards check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/dashboards -H "Authorization: Bearer $VIZ_KEY"
 ```
@@ -21,6 +23,8 @@ curl -sS https://viz.bitcru.sh/api/v1/control/dashboards -H "Authorization: Bear
 `PATCH /api/v1/control/dashboards/{dashboard}` takes RFC 6902 operations against `baseRevision` (or an `If-Match` header with the revision; a dashboard's `ETag` is its revision). If the dashboard has moved on since, the answer is 409 `stale-revision` with the current revision and what changed underneath, and nothing is written.
 
 Who may change a dashboard directly: a key with `dashboards:apply` or `admin`. A key with only `dashboards:write`, or an agent's key while the tenant's `agentsMayApply` is off (the default), proposes instead: the same request becomes a proposal, and nothing changes until a person applies it.
+
+This needs a key with `dashboards:write`, `dashboards:apply` or `admin`. Put one of your own dashboards, its revision and one of its panels in place of `service_red`, `0123…` and `p_latency`; the list above gives the first two.
 
 ```sh title=Rename_a_panel_(dry_run) check=curl
 curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/service_red \
@@ -51,6 +55,8 @@ A monitor is one alerting rule with how it is shown and who is told. It is one o
 - an SLO: `slo.objective`, the share of requests that must succeed, and two queries in `slo.sli` that count the failed ones and all of them, such as `{"bad": "sum(increase(http_server_requests_total{status=~\"5..\"}[$window]))", "total": "sum(increase(http_server_requests_total[$window]))"}`. viz puts the window in place of `$window` and fires when failures use up the error budget too fast. Requests are counted exactly, however seldom samples arrive, as long as they are less than five minutes apart and arrive within two minutes; an SLO without data says `no_data`, not `ok`. `{"good": …, "total": …}` counts as exactly and fires one evaluation later, because the good requests can arrive after the total. Avoid `{"errorRatio": …}` where samples come about once a minute or traffic is low: a minute without requests has no ratio, and with more than one such minute in ten the alert stays silent.
 
 Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field, also of a `DELETE`): `true` reports what would happen and changes nothing. Anything but `true` or `false` is refused, and so is another spelling of the name.
+
+This needs a key with `monitors:write`; `admin` is not enough. [Make one](/docs/keys-and-scopes#create).
 
 ```sh title=Create_a_threshold_monitor_(dry_run) check=curl
 curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
@@ -89,7 +95,9 @@ Alerts with the same name and the same labels are one alert, also when they come
 
 ### Send alerts to several receivers {#receivers}
 
-`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are. A route goes by the labels of an alert, and the usual one is `severity`:
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are, and needs a key with `monitors:write`; `admin` is not enough ([make one](/docs/keys-and-scopes#create)).
+
+A route goes by the labels of an alert, and the usual one is `severity`:
 
 - An SLO monitor sets it itself: `page` when the error budget burns fast, `ticket` when it burns slowly.
 - An anomaly monitor has `page`, `ticket` or `info`; you choose it in `anomaly.severity`.

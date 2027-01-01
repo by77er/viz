@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Collector } from '../src/batch'
-import { DEFAULT_LIMITS } from '../src/limits'
+import { DEFAULT_LIMITS, METADATA_VALUE_BYTES } from '../src/limits'
 import { LOG, LogCollector, LogReject, decodeLogsJson, decodeLogsProto } from '../src/logs'
 import { Buf } from '../src/otel'
 import { OtlpMapper, decodeOtlpProto } from '../src/otlp'
@@ -21,14 +21,17 @@ const strings = (o: Record<string, string>): Attrs => Object.entries(o).map(([k,
 /** `n` attributes `<p>0`, `<p>1`, ... with a value of `len` characters. */
 const many = (p: string, n: number, len = 1): Attrs => Array.from({ length: n }, (_, i) => [`${p}${i}`, { s: 'v'.repeat(len) }])
 
-function decode(rs: LogResourceM[], json = false): LogCollector {
-  const c = new LogCollector(DEFAULT_LIMITS, now)
+function decode(rs: LogResourceM[], json = false, max?: number): LogCollector {
+  const c = new LogCollector(DEFAULT_LIMITS, now, max)
   if (json) decodeLogsJson(te.encode(logsJson(rs)), c)
   else decodeLogsProto(logsProto(rs), c)
   return c
 }
 const metadata = (c: LogCollector): [string, string][][] =>
   [...c.build(new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes).values()].flat().flatMap((b) => decodeLogBatch(b.make().bytes).map((x) => x.metadata))
+
+/** What stands beside the attributes, in the order that it is added in (contracts/LOGS.md §1). */
+const BESIDE = ['scope_name', 'scope_version', 'event_name', 'dropped_attributes_count', 'scope_dropped_attributes_count']
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -55,17 +58,17 @@ function work(f: () => void): { strings: number; copied: number; entries: number
 }
 
 describe('metadata of a record under its scope and resource', () => {
-  it('is what the three lists make together, for 400 random resources', { timeout: 60_000 }, () => {
+  it.each([['', METADATA_VALUE_BYTES.min], [', with values of up to 65,535 bytes', METADATA_VALUE_BYTES.max]])('is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources%s', { timeout: 60_000 }, (_, max) => {
     const r = rng(20261231)
     const pick = (n: number): number => Math.floor(r() * n)
     const value = (): string => {
-      const k = pick(24)
+      const k = pick(max === METADATA_VALUE_BYTES.min ? 24 : 120) // one value of the longest fills a record
       if (k === 0) return ''
-      if (k === 1) return 'x'.repeat(LOG.maxValueBytes + 1)
-      if (k === 2) return '日'.repeat(LOG.maxValueBytes / 4)
+      if (k === 1) return 'x'.repeat(max + 1)
+      if (k === 2) return '日'.repeat(Math.floor(max / 4))
       if (k === 3) return 'a\u0000b'
-      if (k < 7) return 'v'.repeat(LOG.maxValueBytes)
-      if (k < 9) return 'é'.repeat(LOG.maxValueBytes / 2)
+      if (k < 7) return 'v'.repeat(max)
+      if (k < 9) return 'é'.repeat(Math.floor(max / 2))
       return 'v'.repeat(1 + pick(6))
     }
     // Few names, so that the lists meet; now and then so many that a record may not have them.
@@ -75,36 +78,50 @@ describe('metadata of a record under its scope and resource', () => {
       const m = new Map<string, string>()
       for (let i = 0; i < n; i++) m.set(`${'mnA_z'[pick(5)]}${pick(names)}`, value())
       if (pick(60) === 0) m.set('n'.repeat(LOG.maxNameBytes + 1), 'v')
+      if (pick(12) === 0) m.set(BESIDE[pick(5)]!, value())
       return [...m]
     }
-    const model = (levels: [string, string][][]): [string, string][] | null => {
-      const m = new Map<string, string>()
-      for (const l of levels) for (const [n, v] of l) if (v !== '') m.set(n, v)
-      const all = [...m].sort((a, b) => (a[0] < b[0] ? -1 : 1))
-      if (all.length > LOG.maxMetadata || all.some(([n, v]) => n.length > LOG.maxNameBytes || bytes(v) > LOG.maxValueBytes || v.includes('\u0000'))) return null
-      return all.reduce((sum, [n, v]) => sum + bytes(n) + bytes(v), 0) > LOG.maxMetadataBytes ? null : all
+    const fits = (m: Map<string, string>): boolean => {
+      const all = [...m]
+      if (all.length > LOG.maxMetadata || all.some(([n, v]) => n.length > LOG.maxNameBytes || bytes(v) > max || v.includes('\u0000'))) return false
+      return all.reduce((sum, [n, v]) => sum + bytes(n) + bytes(v), 0) <= LOG.maxMetadataBytes
     }
-    let [stored, refused, replaced] = [0, 0, 0]
+    let [stored, refused, replaced, left] = [0, 0, 0, 0]
+    /** `beside`: the values of `BESIDE`, each added if no attribute has its name and the record can still be stored with it. */
+    const model = (levels: [string, string][][], beside: string[] = []): [string, string][] | null => {
+      let m = new Map<string, string>()
+      for (const l of levels) for (const [n, v] of l) if (v !== '') m.set(n, v)
+      if (!fits(m)) return null
+      const own = m
+      for (const [i, v] of beside.entries()) {
+        if (v === '' || v === '0' || own.has(BESIDE[i]!)) continue
+        const more = new Map(m).set(BESIDE[i]!, v)
+        if (fits(more)) m = more
+        else left++
+      }
+      return [...m].sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    }
     for (let i = 0; i < 400; i++) {
       const resource = list(12)
-      const scopes = Array.from({ length: 1 + pick(3) }, () => ({ attrs: list(4), logs: Array.from({ length: 1 + pick(5) }, () => list(8)) }))
+      const scopes = Array.from({ length: 1 + pick(3) }, () => ({ name: pick(3) ? value() : '', version: pick(3) ? '' : value(), dropped: pick(3), attrs: list(4), logs: Array.from({ length: 1 + pick(5) }, () => ({ attrs: list(8), eventName: pick(3) ? '' : value(), dropped: pick(4) ? 0 : 12 })) }))
       const input: LogResourceM[] = [{
         attrs: [...SVC, ...strings(Object.fromEntries(resource))],
-        scopes: scopes.map((s) => ({ attrs: strings(Object.fromEntries(s.attrs)), logs: s.logs.map((l) => ({ time: TIME, body: { s: 'x' }, attrs: strings(Object.fromEntries(l)) })) })),
+        scopes: scopes.map((s) => ({ ...s, attrs: strings(Object.fromEntries(s.attrs)), logs: s.logs.map((l) => ({ ...l, time: TIME, body: { s: 'x' }, attrs: strings(Object.fromEntries(l.attrs)) })) })),
       }]
-      const want = scopes.flatMap((s) => s.logs.map((l) => model([resource, s.attrs, l])))
+      const want = scopes.flatMap((s) => s.logs.map((l) => model([resource, s.attrs, l.attrs], [s.name, s.version, l.eventName, String(l.dropped), String(s.dropped)])))
       const kept = want.filter((x) => x !== null)
       for (const json of [false, true]) {
-        const c = decode(input, json)
+        const c = decode(input, json, max)
         expect(metadata(c)).toEqual(kept)
         expect(c.rejectedTotal).toBe(want.length - kept.length)
       }
       stored += kept.length
       refused += want.length - kept.length
       // Records stored although their resource and scope have a value, or a size, that no record may have.
-      replaced += scopes.flatMap((s) => s.logs.map((l) => model([resource, s.attrs]) === null && model([resource, s.attrs, l]) !== null)).filter(Boolean).length
+      replaced += scopes.flatMap((s) => s.logs.map((l) => model([resource, s.attrs]) === null && model([resource, s.attrs, l.attrs]) !== null)).filter(Boolean).length
     }
-    // All three happen often enough to mean something.
+    // All of it happens often enough to mean something.
+    expect(left).toBeGreaterThan(max === METADATA_VALUE_BYTES.min ? 100 : 50)
     expect(stored).toBeGreaterThan(500)
     expect(refused).toBeGreaterThan(500)
     expect(replaced).toBeGreaterThan(20)
@@ -142,13 +159,40 @@ describe('metadata of a record under its scope and resource', () => {
   it('is written once for all records, and copied into each', () => {
     const logs = Array.from({ length: 500 }, (_, i) => ({ time: TIME, body: { s: 'line' }, attrs: strings({ own: String(i) }) }))
     let c: LogCollector | undefined
-    const body: LogResourceM[] = [{ attrs: [...SVC, ...many('r', 100)], scopes: [{ attrs: many('s', 10), logs }] }]
+    const body: LogResourceM[] = [{ attrs: [...SVC, ...many('r', 100)], scopes: [{ name: 'lib', version: '1', attrs: many('s', 10), logs }] }]
     const w = work(() => (c = decode(body)))
     expect(c!.nRows).toBe(500)
     // The line, the severity text and the record's own name and value; 110 names and values once in their level, and those of the resource in the scope's place.
     expect(w.strings).toBeLessThan(4 * 500 + 2 * 110 + 50)
     expect(w.entries).toBeLessThan(2 * 500 + 500)
-    expect(metadata(c!)[499]).toHaveLength(111)
+    expect(metadata(c!)[499]).toHaveLength(113)
+  })
+
+  it('a level with more than a record may have is not written out for what is left of it', () => {
+    const big = strings(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`r${String(i).padStart(2, '0')}`, 'v'.repeat(60_000)])))
+    const small = many('r', 20).map(([, v], i) => [`r${String(i).padStart(2, '0')}`, v] as Attrs[number])
+    const scopes = Array.from({ length: 100 }, (_, i) => ({ name: `s${i}`, attrs: strings({ sc: 'x' }), logs: [{ time: TIME, body: { s: 'x' }, attrs: small.slice(1) }, { time: TIME, body: { s: 'x' }, attrs: small }] }))
+    let c: LogCollector | undefined
+    const w = work(() => (c = decode([{ attrs: [...SVC, ...big], scopes }], false, METADATA_VALUE_BYTES.max)))
+    expect(c!.nRows).toBe(200)
+    // The resource is 1.2 MB; what its first value takes is stored in every other record, and no more than that is copied.
+    expect(w.copied).toBeLessThan(1_000_000)
+    const [some, all] = metadata(c!)
+    expect(all).toEqual([...small.map(([n]) => [n, 'v']), ['sc', 'x'], ['scope_name', 's0']])
+    expect(some!.map(([n, v]) => [n, v.length])).toEqual(all!.map(([n, v], i) => [n, i === 0 ? 60_000 : v.length]))
+  })
+
+  it('a level with more than a record may have is written out once many records replace values of it', () => {
+    const replaced = many('r', 9).map(([n, v]) => [n, v] as Attrs[number])
+    const body: LogResourceM[] = [{ attrs: [...SVC, ...many('r', 9, 8000), ...many('s', 100)], scopes: [{ logs: Array.from({ length: 500 }, () => ({ time: TIME, body: { s: 'x' }, attrs: replaced })) }] }]
+    let c: LogCollector | undefined
+    const w = work(() => (c = decode(body)))
+    expect(c!.nRows).toBe(500)
+    // The line, the severity text and the record's nine names and values. The first record is put together by itself, and the level is written for the second.
+    expect(w.strings).toBeLessThan(500 * (2 + 18) + 3 * 2 * 109)
+    const all = metadata(c!)
+    const want = [...replaced, ...many('s', 100)].map(([n]) => [n, 'v']).sort((a, b) => (a[0]! < b[0]! ? -1 : 1))
+    expect([all[0], all[1], all[499]]).toEqual([want, want, want])
   })
 
   it('costs a refused record only what it brings itself', () => {

@@ -15,34 +15,63 @@ const bytes = (n) => (n % 1048576 === 0 ? `${fmt(n / 1048576)} MiB` : n % 1024 =
 const duration = (ms) => (ms % 3600000 === 0 ? `${fmt(ms / 3600000)} h` : ms % 60000 === 0 ? `${fmt(ms / 60000)} min` : ms % 1000 === 0 ? `${fmt(ms / 1000)} s` : `${fmt(ms)} ms`)
 const seconds = (s) => duration(s * 1000)
 
-/** Each limit's meaning, by field. A field missing here, or one here the code lacks, fails the build. */
+/**
+ * Each limit's meaning, by field, in three groups by what is refused past it: the request, one series, or what is too
+ * old or too new. A field missing here, or one here that the code lacks, fails the build.
+ */
 const INGEST_LIMITS = {
-  maxBodyBytes: ['One request body, as sent (compressed)', bytes],
-  maxDecompressedBytes: ['One body after decompression', bytes],
-  maxDecodedBytes: ['One request decoded: the labels of its series, its spans or its log records', bytes],
-  maxLabelBytes: ["Labels in one OTLP metrics request, a resource's counted again for each series", bytes],
-  maxAppendBytes: ['One request as it is stored, all its batches together', bytes],
-  maxJsonTokens: ['Tokens in one JSON body (OTLP/JSON, Loki JSON)', fmt],
-  maxSeries: ['Distinct series in one request', fmt],
-  maxSamples: ['Samples in one request', fmt],
-  maxLabelsPerSeries: ['Labels on one series', fmt],
-  maxLabelNameBytes: ['One label name', bytes],
-  maxLabelValueBytes: ['One label value', bytes],
-  acceptBackMs: ['How old a sample may be', duration],
-  acceptAheadMs: ['How far in the future a sample may be', duration],
-  maxBatchBytes: ['One stored batch (a request is split into batches of at most this)', bytes],
-  maxSpans: ['Spans in one request', fmt],
-  maxLogRecords: ['Log records in one request', fmt],
-  spanAcceptBackMs: ['How old a span may be', duration],
-  spanAcceptAheadMs: ['How far in the future a span may start', duration],
-  logAcceptBackMs: ['How old a log record may be', duration],
-  logAcceptAheadMs: ['How far in the future a log record may be', duration],
+  request: {
+    maxBodyBytes: ['One request body, as sent (compressed)', bytes],
+    maxDecompressedBytes: ['One body after decompression', bytes],
+    maxDecodedBytes: ['One request decoded: the labels of its series, its spans or its log records', bytes],
+    maxLabelBytes: ["Labels in one OTLP metrics request, a resource's counted again for each series", bytes],
+    maxAppendBytes: ['One request as it is stored, all its batches together', bytes],
+    maxJsonTokens: ['Tokens in one JSON body (OTLP/JSON, Loki JSON)', fmt],
+    maxSeries: ['Distinct series in one request', fmt],
+    maxSamples: ['Samples in one request', fmt],
+    maxSpans: ['Spans in one request', fmt],
+    maxLogRecords: ['Log records in one request', fmt],
+  },
+  series: {
+    maxLabelsPerSeries: ['Labels on one series', fmt],
+    maxLabelNameBytes: ['One label name', bytes],
+    maxLabelValueBytes: ['One label value', bytes],
+  },
+  age: {
+    acceptBackMs: ['How old a sample may be', duration],
+    acceptAheadMs: ['How far in the future a sample may be', duration],
+    spanAcceptBackMs: ['How old a span may be', duration],
+    spanAcceptAheadMs: ['How far in the future a span may start', duration],
+    logAcceptBackMs: ['How old a log record may be', duration],
+    logAcceptAheadMs: ['How far in the future a log record may be', duration],
+  },
+  // No sender can break it: a sentence on the page has it.
+  own: {
+    maxBatchBytes: ['One stored batch', bytes],
+  },
 }
 const OTEL_LIMITS = {
   maxAttrs: ['Attributes on one resource, scope, span, event, link or record', fmt],
   maxKeyBytes: ['One attribute key', bytes],
-  maxValueBytes: ['One attribute value', bytes],
+  maxValueBytes: ['One attribute value, except of a log record (above)', bytes],
   maxDepth: ['Nesting of array and map values', fmt],
+  maxValues: ['Values in all attributes of one span, record, resource or scope, array elements counted', fmt],
+}
+const SPAN_LIMITS = {
+  maxRowBytes: ['One span with its events, links and attributes', bytes],
+  maxEntryBytes: ['Its resource and scope', bytes],
+  maxString: ['Its name, its status message, or the name of an event', bytes],
+  maxEvents: ['Its events', fmt],
+  maxLinks: ['Its links', fmt],
+}
+const LOG_LIMITS = {
+  maxLine: ['One log line (the body of an OTLP record)', bytes],
+  maxLabels: ['Labels on one Loki stream, which needs at least one', fmt],
+  maxNameBytes: ['The name of a label, or of a metadata entry', bytes],
+  maxValueBytes: ['The value of a label, or of a metadata entry', bytes],
+  maxMetadata: ['Structured metadata entries on one record. For OTLP these are its attributes, and those of its resource and scope that are not labels', fmt],
+  maxMetadataBytes: ['All of that metadata, names and values', bytes],
+  maxSeverityText: ['The severity text of an OTLP record', bytes],
 }
 const MCP_LIMITS = {
   maxSeries: ['Series one query may return to a tool', fmt],
@@ -127,9 +156,28 @@ function described(name, values, words) {
   if (missing.length || extra.length) throw new Error(`docs/lib/generate.mjs ${name}: ${missing.length ? `no words for ${missing.join(', ')}` : ''}${missing.length && extra.length ? '; ' : ''}${extra.length ? `words for ${extra.join(', ')}, which the code does not have` : ''}`)
 }
 
+/** One part of a table of words that is printed in parts; together they have words for every limit. */
+function limitPart(name, values, parts, part) {
+  described(name, values, Object.assign({}, ...Object.values(parts)))
+  return limitTable(`${name} ${part}`, Object.fromEntries(Object.keys(parts[part]).map((k) => [k, values[k]])), parts[part])
+}
+
+/** One row for the value of a label and of a metadata entry while they have one limit, two when they do not. */
+function logLimits({ maxMetadataValue, ...values }) {
+  if (maxMetadataValue === values.maxValueBytes) return itemLimits('log', values, LOG_LIMITS)
+  const words = Object.entries(LOG_LIMITS).flatMap(([k, w]) => (k === 'maxValueBytes' ? [[k, ['The value of a label', bytes]], ['maxMetadataValue', ['The value of a metadata entry', bytes]]] : [[k, w]]))
+  return itemLimits('log', { ...values, maxMetadataValue }, Object.fromEntries(words))
+}
+
 function limitTable(name, values, words) {
   described(name, values, words)
   return table(['Limit', 'Value', 'Field'], Object.entries(words).map(([k, [what, f]]) => [what, f(values[k]), code(k)]))
+}
+
+/** The same without the fields' names: for limits that no setting has and no answer names. */
+function itemLimits(name, values, words) {
+  described(name, values, words)
+  return table(['Limit', 'Value'], Object.entries(words).map(([k, [what, f]]) => [what, f(values[k])]))
 }
 
 const schemaType = (s) => {
@@ -183,8 +231,167 @@ function routeTable(routes, scopeOf) {
   return table(['Method', 'Path', 'Scope (any one is enough)'], routes.map((r) => [r.method, code(r.path), scopeOf(r)]))
 }
 
-function errorTable(list) {
-  return table(['Code', 'HTTP status'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP']))
+/**
+ * What to do about each code of the control plane and of the agents' tools, in a line: the address that an error gives as its
+ * `type` leads to the code's row (contracts/site.json `problems`). The error's own `fix` says it for the case at hand. `{message}` is
+ * what the error says went wrong, by the name it has where the table stands. A code without words here fails the build, and so do
+ * words for a code that is gone.
+ */
+const PROBLEM_CODES = {
+  'agents-may-not-apply': 'Propose the change, for a person to apply. An admin can allow agents to apply with the general setting `agentsMayApply`',
+  'already-approved': 'Go back to the application. If it is not connected, connect again from there: nothing more was granted',
+  'apply-refused': 'Propose the change, for a person to apply. Nothing was written',
+  'approver-not-a-key': "Approve with a person's key that has the scope `admin`",
+  'approver-not-a-person': "Approve with a person's key that has the scope `admin`: an agent's key may not",
+  'backtest-failed': 'Change the query, shorten the range, or try again later: the message gives the reason',
+  'bad-cursor': 'Start again without a cursor, and then send only the one that the last page gave',
+  'bad-if-match': 'Send `If-Match` with one revision in quotes: the `ETag` of your last read',
+  'bad-json': 'Send a JSON object: the body is not valid JSON',
+  'bad-limit': 'Send a `limit` from 1 to 200, and follow `next` for more',
+  'bad-parameter': 'Send the parameter once, with a value that `fix` names',
+  'bad-status': 'Send a `status` that `fix` names, or leave it out',
+  'bad-time': 'Send the time in RFC 3339 with a zone: `2026-11-18T00:00:00Z`. In a query, write a `+` as `%2B`',
+  'bad-view': 'Send `view` as `spec`, `outline` or `resolved`',
+  'base-mismatch': 'Send the revision once, as `baseRevision` or as `If-Match`',
+  'base-required': 'Send the revision of your last read: as `baseRevision` or `If-Match`, or to a tool as `base_revision`',
+  'body-too-large': 'Send less at once: {message} says how much a body may have',
+  'budget-exhausted': 'Wait as long as the message says, or stop and report what you have',
+  'client-unknown': "Connect again from the application: viz does not know its registration, or the copy in the request is damaged",
+  'confirmation-required': 'Read in `detail` which periods get shorter: one that you left out returns to its default. Send `"confirmShorter": true` only if the older data may be deleted for good',
+  'dashboard-deleted': 'Restore the dashboard. To create one (409), you can also choose another id',
+  'dashboard-exists': 'Choose another id, or change the dashboard that has this one',
+  'grant-key': "Revoke the application's grant, or disable the key: it belongs to an application",
+  'internal': 'Send it once more. If it fails again, report the time of the request',
+  'invalid': 'Change what `detail` names, as `fix` says',
+  'invalid-arguments': "Correct each argument that the message names, by the tool's input schema",
+  'invalid-dashboard': 'Correct each entry of `errors`: it has the place, and often a suggestion. A dry run checks without writing',
+  'invalid-monitor': 'Correct each field that the message names. Nothing was run',
+  'invalid-token': 'Refresh the access token, or connect the application again',
+  'key-expired': 'Make a new key and delete this one',
+  'last-admin-key': 'First make another key with the scope `admin` and without an end, or do as `fix` says: nobody could manage the tenant without one',
+  'limit-ceilings-unusable': "Tell the operator: the deployment's `LIMIT_CEILINGS` cannot be read",
+  'method-not-allowed': 'Use a method that the header `Allow` or {message} names',
+  'missing-scope': 'Use a key with the scopes that {message} says are needed',
+  'name-taken': 'Choose another name, or delete the key that has this one',
+  'needs-rebase': 'Edit the proposal so that its changes fit the revision that the dashboard has now, or decline it',
+  'no-change': 'Nothing to do: the dashboard is as you want it already',
+  'no-scopes': 'Use a key that has at least one of the scopes that `fix` lists',
+  'not-available-yet': 'Do what `fix` says: this deployment does not have it',
+  'not-deleted': 'Nothing to restore: the dashboard is not deleted',
+  'not-found': 'Check the path, and take the id from a list: an id of another tenant is never found',
+  'not-json': 'Send the header `Content-Type: application/json`',
+  'not-yours': 'Make a proposal of your own, or ask somebody who has the scope `dashboards:apply`',
+  'nothing-to-apply': 'Decline the proposal: the dashboard has its changes already',
+  'nothing-to-grant': 'Approve with a key that has the scopes that the application asks for',
+  'oauth-unavailable': 'Use an API key, or ask the operator to set up OAuth',
+  'origin-not-allowed': 'Call from a server, or ask the operator to add the origin of the page',
+  'over-budget': 'Shorten the range, lengthen the step or narrow the expression',
+  'pool-change-unsupported': 'Raise `spread` only, and send `pool` and `slots` as they are',
+  'proposal-closed': 'Make a new proposal on the revision that the dashboard has now',
+  'proposal-too-large': 'Split it into several proposals',
+  'query-failed': 'Correct the query, or try again if the service did not answer: the message gives the reason',
+  'rate-limited': 'Send it again after `Retry-After`',
+  'registration-expired': 'Connect again from the application',
+  'ruler-failed': 'Try again in a moment. If it fails again, report the time of the call',
+  'ruler-refused': 'Use a key that is enabled and has the scope `monitors:read`',
+  'ruler-timeout': 'Shorten the range, lengthen the step or narrow the query',
+  'ruler-unavailable': 'Try again in a moment. Nothing was run',
+  'schema-too-new': 'Send it again after `Retry-After`: viz is being updated, and nothing was changed',
+  'selection-invalid': 'Choose also the changes that the chosen ones depend on, or edit the proposal',
+  'self-apply': 'Ask a person to apply it: an agent may not apply what it wrote',
+  'spec-too-large': 'Split the dashboard, or move repeated panels into a fragment',
+  'stale-revision': 'Read the dashboard again, and make your change on that: it has changed since',
+  'stale-version': 'Read the settings again, and send their `version`: they have changed since',
+  'tenant-not-accepted': 'Leave the tenant out: it is always the one of your key',
+  'tenant-storage-full': 'Delete a dashboard that is no longer needed, or ask the operator for more room',
+  'too-large': 'Shorten the range or narrow the query: the answer is larger than a tool may read',
+  'too-many-approvals': 'Approve it again after `Retry-After`',
+  'too-many-clients': 'Revoke the grants of an application that is no longer used',
+  'too-many-dashboards': 'Delete a dashboard that is no longer needed',
+  'too-many-grants': 'Revoke a grant that is no longer used',
+  'too-many-keys': 'Delete a key that is no longer used',
+  'too-many-proposals': 'Apply or decline some of the open proposals',
+  'unauthenticated': 'Check the key: it is missing, wrong, disabled or expired. Send it as `Authorization: Bearer <key>`',
+  'unavailable': 'Try again in a moment',
+  'unknown-metric': 'Look for the name with the tool `search_telemetry`',
+  'unknown-panel': "Take the panel's id from the tool `get_dashboard`",
+  'unknown-parameter': 'Leave the parameter out: `fix` names those that the request takes',
+  'unknown-tool': "Take the tool's name from the list of tools",
+  'wrong-audience': 'Send an API key to this API: an access token works at `/mcp` only',
+}
+/** The words of each code, for the codes that are there: both a code without words and words without a code stop the build. */
+function wordsFor(what, codes, words) {
+  const without = codes.filter((c) => !Object.hasOwn(words, c))
+  const gone = Object.keys(words).filter((c) => !codes.includes(c))
+  if (without.length || gone.length) throw new Error(`docs/lib/generate.mjs, ${what}: ${[...without.map((c) => `no words for ${c}`), ...gone.map((c) => `no error has the code ${c}`)].join(', ')}`)
+}
+function errorTable(list, message) {
+  return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP', PROBLEM_CODES[e.code].replace('{message}', message)]))
+}
+
+/** What to do about each code of the monitors API (ruler/src/http.ts), whose answers have no `fix` as the control plane's do. */
+const MONITOR_CODES = {
+  bad_request: 'Change what the message names',
+  evaluation_failed: "The backtest's query failed: the message says why",
+  forbidden: 'Use a key with the scope that the message names',
+  internal: 'Send it once more. If it fails again, report the time of the call',
+  invalid: 'Nothing was saved. Change what `problems` names: each says how',
+  method_not_allowed: 'The path has other methods: see [its routes](/docs/dashboards-and-monitors#monitor-routes)',
+  not_a_monitor: 'The rule was saved as part of a group. Change the group, at `/api/v1/monitors/groups/{name}`',
+  not_found: 'Check the id, the name or the path',
+  over_budget: 'Shorten the range of the backtest, lengthen its step, or narrow the expression',
+  reserved: "The group is viz's own and cannot be deleted",
+  schema_too_new: 'Send it again after `Retry-After`: viz is being updated, and nothing was changed',
+  too_large: 'Send less at once: the message says how much a body may have',
+  unauthorized: 'Check the key: it is missing, wrong, disabled or expired. Send it as `Authorization: Bearer <key>`',
+  undo_expired: 'The time to undo is over. End the silence instead, with `DELETE /api/v1/monitors/silences/{silenceId}`',
+}
+function monitorTable(list) {
+  wordsFor('MONITOR_CODES', list.map((e) => e.code), MONITOR_CODES)
+  return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.map(code).join(', '), MONITOR_CODES[e.code]]))
+}
+
+/**
+ * What the control plane may refuse of a dashboard or a proposal: the codes that reach an agent through a tool (mcp/src/tools/common.ts,
+ * controlError), and those that no tool can meet, with why. A code of these files that stands in neither list fails the build.
+ */
+const DASHBOARD_FILES = ['ops-dashboards.ts', 'ops-proposals.ts', 'kept.ts', 'errors.ts'].map((f) => `control/src/${f}`)
+const PASSED_ON = ['agents-may-not-apply', 'dashboard-deleted', 'dashboard-exists', 'invalid', 'proposal-too-large', 'schema-too-new', 'spec-too-large', 'stale-revision', 'tenant-storage-full', 'too-many-dashboards', 'too-many-proposals']
+const NO_TOOL_MEETS = {
+  'bad-status': 'no tool lists proposals',
+  'bad-view': 'a tool asks for a view there is',
+  'base-mismatch': 'a tool names the revision once',
+  'needs-rebase': 'a person applies proposals',
+  'not-deleted': 'no tool restores',
+  'not-yours': 'no tool declines',
+  'nothing-to-apply': 'a person applies proposals',
+  'proposal-closed': 'a person applies proposals',
+  'selection-invalid': 'a person applies proposals',
+  'self-apply': 'a person applies proposals',
+}
+/** The codes a tool passes on, without those the tools' own table has already. */
+export function passedOn(control, own) {
+  const met = control.filter((e) => e.files.some((f) => DASHBOARD_FILES.includes(f)) && !own.some((o) => o.code === e.code))
+  const undecided = met.filter((e) => !PASSED_ON.includes(e.code) && !(e.code in NO_TOOL_MEETS)).map((e) => e.code)
+  const gone = [...PASSED_ON, ...Object.keys(NO_TOOL_MEETS)].filter((c) => !met.some((e) => e.code === c))
+  if (undecided.length || gone.length) throw new Error(`docs/lib/generate.mjs, what a tool passes on: ${undecided.length ? `no word on ${undecided.join(', ')}` : ''}${undecided.length && gone.length ? '; ' : ''}${gone.length ? `the control plane has no ${gone.join(', ')}` : ''}`)
+  return met.filter((e) => PASSED_ON.includes(e.code))
+}
+
+/** What each ingest path takes, and which signal. A path the gateway routes without words here fails the build, and so do words for a path it does not have. */
+const INGEST_PATHS = {
+  '/api/v1/write': ['Prometheus Remote Write 1.0', 'metrics'],
+  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],
+  '/v1/metrics': ['OTLP/HTTP', 'metrics'],
+  '/v1/traces': ['OTLP/HTTP', 'traces'],
+  '/v1/logs': ['OTLP/HTTP', 'logs'],
+  '/loki/api/v1/push': ['Loki push', 'logs'],
+}
+/** The ingest paths in the order of the words above. `routes`: with each one's scope and condition, as the Reference lists every route; Send data says both in its text. */
+function ingestPaths(f, routes) {
+  described('ingest paths', Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, true])), INGEST_PATHS)
+  const optional = (p) => (routes && f.gateway.signalIngestPaths.includes(p) ? ' (when the deployment enables them)' : '')
+  return table(['Path', 'What it takes', 'Signal', ...(routes ? ['Scope'] : [])], Object.entries(INGEST_PATHS).map(([p, [what, signal]]) => [code(p), what, signal + optional(p), ...(routes ? [code(f.gateway.ingestScope)] : [])]))
 }
 
 /** What each path of MCP's sign-in is. A path the code routes without words here fails the build; words for a path it no longer has are left out. */
@@ -206,6 +413,7 @@ function authRoutes(f) {
 
 /** Every block a page may name, built on demand. */
 export function blocks(f, live, examples) {
+  wordsFor('PROBLEM_CODES', [...new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))], PROBLEM_CODES)
   return {
     'tool-catalog': () => toolCatalog(f, live, examples),
     'tool-index': () => table(['Tool', 'What it does', 'Needs'], live.tools.map((t) => [`[${t.name}](/docs/mcp/tools#${t.name})`, t.title, f.mcp.tools.find((x) => x.name === t.name).scopes.map(code).join(', ') || 'any'])),
@@ -215,8 +423,12 @@ export function blocks(f, live, examples) {
     'agent-routes': () => table(['Method', 'Path', 'What it does'], f.mcp.restRoutes.map((r) => [r.method, code(r.path), r.what])),
     'control-routes': () => routeTable(f.control.routes, (r) => r.scopes.length === f.control.scopes.length ? 'any' : r.scopes.map(code).join(', ')),
     'ruler-routes': () => routeTable(f.ruler.routes, (r) => code(r.scope)),
-    'ingest-limits': () => limitTable('ingest', f.limits.ingest, INGEST_LIMITS),
+    'request-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'request'),
+    'series-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'series'),
+    'age-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'age'),
     'otel-limits': () => limitTable('otel', f.limits.otel, OTEL_LIMITS),
+    'span-limits': () => itemLimits('span', f.limits.span, SPAN_LIMITS),
+    'log-limits': () => logLimits(f.limits.log),
     'mcp-limits': () => limitTable('mcp', f.mcp.limits, MCP_LIMITS),
     'oauth-lifetimes': () => limitTable('oauth lifetimes', f.oauth.lifetimes, OAUTH_LIFETIMES),
     'oauth-limits': () => limitTable('oauth limits', f.oauth.limits, OAUTH_LIMITS),
@@ -238,8 +450,10 @@ export function blocks(f, live, examples) {
       described('retention', f.settings.retentionWhenAbsent, RETENTION)
       return table(['Field', 'What it keeps', 'When unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
     },
-    'errors-control': () => errorTable(f.errors.control),
-    'errors-mcp': () => errorTable(f.errors.mcp),
+    'errors-control': () => errorTable(f.errors.control, '`detail`'),
+    'errors-mcp': () => errorTable(f.errors.mcp, 'the message'),
+    'errors-mcp-passed-on': () => errorTable(passedOn(f.errors.control, f.errors.mcp), 'the message'),
+    'errors-monitors': () => monitorTable(f.errors.monitors),
     'errors-query': () => table(['errorType', 'HTTP status'], f.errors.query.map((e) => [code(e.errorType), e.status])),
     'install-links': () => {
       const url = `${f.mcp.defaultPublicUrl.replace(/\/$/, '')}${f.mcp.path}`
@@ -247,7 +461,8 @@ export function blocks(f, live, examples) {
       const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=viz&config=${Buffer.from(JSON.stringify({ url })).toString('base64')}`
       return [`[Install in VS Code](https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}) opens VS Code on a review screen; nothing is installed until you confirm.`, `The Cursor install link (paste it in the browser's address bar):`, '```text title=Cursor_install_link\n' + cursor + '\n```'].join('\n\n')
     },
-    'ingest-paths': () => table(['Path', 'Signal', 'Scope'], f.gateway.ingestPaths.map((p) => [code(p), f.gateway.signalIngestPaths.includes(p) ? 'traces or logs (when the deployment enables them)' : 'metrics', code(f.gateway.ingestScope)])),
+    'ingest-paths': () => ingestPaths(f, false),
+    'ingest-routes': () => ingestPaths(f, true),
     'query-paths': () => table(['Path', 'Signal', 'Scope'], [
       ...f.gateway.queryPaths.map((p) => [code(p), 'metrics (PromQL)', code(f.gateway.queryScope)]),
       ...f.gateway.signalQueryPaths.map((p) => [code(p), p.startsWith('/loki/') ? 'logs (when the deployment enables them)' : 'traces (when the deployment enables them)', code(f.gateway.queryScope)]),

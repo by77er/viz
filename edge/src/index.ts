@@ -4,7 +4,7 @@ import { bodyKey, clearEarly, noteOutcome, refuseKnown } from './early'
 import { Collector } from './batch'
 import { HttpError, badRequest, tooLarge } from './errors'
 import { BINDINGS } from './bindings'
-import { type Limits, limitsFrom } from './limits'
+import { type Limits, limitsFrom, metadataValueBytes } from './limits'
 import { LogCollector, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from './logs'
 import { exportResponse as signalResponse } from './otel'
 import { decodeOtlpJson, decodeOtlpProto, exportResponse, statusBody } from './otlp'
@@ -24,6 +24,8 @@ export { TenantStreams } from './streams'
 export interface Env extends RouteEnv {
   /** JSON overriding any of `Limits` (src/limits.ts). */
   INGEST_LIMITS?: string
+  /** The longest structured metadata value of a log record to store, in bytes (src/limits.ts, `metadataValueBytes`). Unset: 8,192. */
+  INGEST_LOG_VALUE_BYTES?: string
   /**
    * Comma-separated signals besides metrics that this deployment accepts: `traces` enables
    * `/v1/traces`, `logs` enables `/v1/logs` and `/loki/api/v1/push`. Unset: neither (404).
@@ -253,7 +255,7 @@ async function otlpSignal(req: Request, env: Env, signal: 'traces' | 'logs'): Pr
     else if (body.byteLength > limits.maxDecompressedBytes) throw tooLarge(`body exceeds the limit of ${limits.maxDecompressedBytes} bytes`)
 
     const now = Date.now()
-    const c = signal === 'traces' ? new SpanCollector(limits, now) : new LogCollector(limits, now)
+    const c = signal === 'traces' ? new SpanCollector(limits, now) : new LogCollector(limits, now, metadataValueBytes(env.INGEST_LOG_VALUE_BYTES))
     if (c instanceof SpanCollector) (json ? decodeTracesJson : decodeTracesProto)(body, c)
     else (json ? decodeLogsJson : decodeLogsProto)(body, c)
     body = EMPTY
@@ -295,7 +297,7 @@ async function lokiPush(req: Request, env: Env, limits: Limits): Promise<Respons
   else if (encoding === 'gzip') body = await gunzip(body, limits.maxDecompressedBytes)
   else if (body.byteLength > limits.maxDecompressedBytes) throw tooLarge(`body exceeds the limit of ${limits.maxDecompressedBytes} bytes`)
 
-  const c = new LogCollector(limits, Date.now())
+  const c = new LogCollector(limits, Date.now(), metadataValueBytes(env.INGEST_LOG_VALUE_BYTES))
   if (json) decodeLokiJson(body, c)
   else decodeLokiProto(body, c)
   body = EMPTY
@@ -307,6 +309,9 @@ async function lokiPush(req: Request, env: Env, limits: Limits): Promise<Respons
   if (c.rejectedTotal > 0) return text(400, `rejected ${c.rejectedTotal} of ${c.received} entries (${c.rejectionSummary()}); ${outcome.rows} written`)
   return new Response(null, { status: 204 })
 }
+
+/** Where Remote Write is taken: Prometheus's path, and the one a sender to Mimir or Cortex has in its configuration. One endpoint: nothing differs but the address. */
+const REMOTE_WRITE_PATHS: ReadonlySet<string> = new Set(['/api/v1/write', '/api/v1/push'])
 
 /** An answer in the form the path's senders read: plain text, or a `Status` for OTLP. */
 type Render = (status: number, message: string, headers: Record<string, string>) => Response
@@ -344,7 +349,7 @@ export default {
     const path = new URL(req.url).pathname
     try {
       if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
-      if (path === '/api/v1/write' || path === '/v1/metrics') {
+      if (path === '/v1/metrics' || REMOTE_WRITE_PATHS.has(path)) {
         if (req.method !== 'POST') return text(405, 'method not allowed', { Allow: 'POST' })
         return await (path === '/v1/metrics' ? otlpMetrics(req, env) : remoteWrite(req, env, limitsFrom(env.INGEST_LIMITS)))
       }

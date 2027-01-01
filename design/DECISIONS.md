@@ -4090,7 +4090,7 @@ attribute names were matched with `indexOf` (quadratic: 0.5 s for 229 KiB).
   log scope, a log record, a Loki entry or label set, a metric resource, a data point. At 65,536
   the item is refused on its own (OTLP `partial_success`, Loki 400; a metric point as "label set
   too large to fit one batch"), its remainder is read only to check the wire (lengths, wire
-  types, nesting, UTF-8 for metrics), and the rest of the request is decoded as before. Events and
+  types; until D116 nesting and UTF-8 for metrics too), and the rest of the request is decoded as before. Events and
   links past the 128th are read and not built. Remote Write needs no count: its labels are read
   into a fixed scratch as byte ranges. Contract: `contracts/BATCH.md`, "Decode limits".
 - **Per request: 413, nothing appended**, when the decoded series table (metrics) or entries and
@@ -6591,6 +6591,10 @@ is in `docs/README.md`.
 | **Two exact site paths sit inside the API's roots** (`/mcp/server-card`, `/.well-known/api-catalog`): allowed only while `routeOf` routes them nowhere, which `deploy/gateway/test/site.test.ts` holds; the app may not claim any site path (`parseApp`, `deploy/lib/app.mjs`) | Put the card under `/docs/` | Clients look for the card beside the endpoint and for the catalog at its well-known path | A backend needs one of those paths |
 | **The app links to the docs from Help** (a Documentation section of plain links, served by the gateway, not the router) and its document carries the discovery links; the docs pages are a component of the design system (Docs: contents beside the page, a closed "Contents" disclosure below 640 px, code that scrolls and never wraps, Copy buttons only with script) | A link in the top bar; docs inside the single-page app | The top bar holds the four sections and, below 640 px, is two fixed rows (D92); Help is where a person looks for how-to. Docs inside the app would need script and a key to read | People cannot find the docs from the app (then: a top-bar link, through the design review) |
 | **The deploy's smoke test checks the docs** (step 5: `/docs` with its `Link` and CSP, `/docs.md`, `/` as Markdown with `Vary: Accept`, `/llms.txt` naming `/mcp`, `/openapi.json` as 3.1, and an unauthenticated `POST /mcp` answered 401 with `resource_metadata` and `scope`); rollbacks pass `--no-docs` | Not checking the deployed docs | A docs regression is a deploy problem: the gateway serves them. A rollback may restore a release from before D98 | — |
+| **The guide's key has `write` and `read` only** (2027-01-01). A command elsewhere that needs more says so in the line above it: which scopes will do, whether `admin` is one, and where to make such a key. A test takes each command's route and method and holds that line against the scopes the services ask for | Give the guide's key every scope the documentation uses; say nothing and leave it to the 403 | The key is the first one somebody makes, and it is pasted into a shell: it should be able to do no more than the guide does. The 403 comes after the failure, and three commands of one page gave it to everyone who followed the guide (DOC-F1, DOC-F2) | The guide itself needs more, or a key can be made for one command |
+| **Getting started says that there is no sign-up**, whom to ask, and links to the public demo for somebody who has no key (2027-01-01) | Leave it out, as before; name an address to write to | A newcomer otherwise stops at step 1 and does not learn why. Which address to name is the owner's to decide, and there is none yet | viz gets a sign-up, an address, or a demo that ends (D97: this one on 31 March 2027) |
+| **The monitors API's codes are read from its source, and what to do about each is written by hand**; the build stops at a code without words (2027-01-01) | Take the words from the service's messages; code and status alone, as in the older tables | Whoever looks a code up has the code and the status already. The messages are made for one request ("the group … is managed by viz") and do not stand alone in a table | The API's errors get a `fix`, as the control plane's have |
+| **The address that an error gives as its `type` leads to the row of its code** (2027-01-01): `/problems/<code>` is a redirect to `/docs/errors-and-limits#code-<code>`, kept for five minutes; the row says what to do, and is marked as the one the address names. Until then each of those addresses was a 404. The prefix and the page are in `contracts/site.json`; the build stops at a code without a row or without words, and words for a code that is gone stop it too | A page for each code; the address of the row in `type` itself; `about:blank`, which RFC 9457 has for an error without an address; no table, and the service's own `fix` alone | 80 pages of two lines each, in the contents and in the sitemap, help nobody to find the one. Clients may compare `type`, so it must not change when the page does: it stays as it was, and only what it leads to moves. The `fix` is for the request at hand, and somebody who reads a log has only the code | A code needs more than a line (then: a section of its own, and the redirect leads there), or clients follow the address by themselves and want JSON |
 
 Reviewed 2026-12-10 by two reviewers who had not seen the reasoning: security, merge after fixes
 (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"); design, reject on two blockers and five majors
@@ -7967,6 +7971,32 @@ the name they need without a joiner. (d) KV gets a conditional write, or a
 tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
 or the audit log gets a limit of its own.
 
+## D115. A chart of log lines has a series a group, not one a line
+
+**Decision.** Where the aggregation directly above a LogQL range aggregation is unchanged by it, the range aggregation makes its series for that
+aggregation: `sum` over `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `sum_over_time`, and the pairs `min` over `min_over_time`, `max` over
+`max_over_time`. Only the labels that the outer one keeps make a series. A count or a size holds two numbers a point once its samples would take more room.
+Every other aggregation makes its series first, and the refusal (`max_series`, `max_decoded_bytes`) names the way out for that query: `sum by`, the range's own `by`, or `| keep`.
+A group's unwrapped values are added one after the other, as Loki adds them, and no longer as finished series with compensation: the last digits of such a sum
+can differ from before, and where large values cancel more than those (1e16, 1 and -1e16 are 0, as in Loki). The compensated sum would be the better number and not Loki's.
+The order of a `sort` holds through what stands around it, as in Loki; any other instant answer is in the order of its labels.
+
+With it, where viz and Loki 3.7.11 differed (run as a separate program, `engine/logql/CLEANROOM.md`): lines that did not parse are counted by a `sum` that names
+`__error__`; a bad regular expression in a line filter is a parse error with its place; a row that lies in no window (a step longer than the range) is no part of the query.
+Two differences stay. A `sum` without labels that does not name `__error__` refuses lines that did not parse; Loki counts them (with labels it refuses too).
+An `unwrap` of such lines is refused even by `__error__`, where Loki has a number for each error.
+
+A LogQL or TraceQL text has the limit that a PromQL text has (`max_query_bytes`, `contracts/engine.ts`).
+
+**Why.** It is the first chart anybody draws of logs, and OpenTelemetry puts a trace id beside every line. A series of every line, each with room for every step, was
+refused at about 670,000 lines × steps (measured on a stage: 20,000 lines in an hour at a step of a minute).
+
+**Alternatives.** (a) Advise `| keep`: Grafana's own panels do not write it. (b) Hold points only where a series has samples: a series a line still holds its
+label set. (c) Push the aggregation into the vector evaluator for every function: an average, a deviation or a quantile of series is not that of their
+lines. (d) Count unparsed lines without being asked, as Loki does: a count that means something else than the query says, without a word.
+
+**Would change if.** People compare counts with Loki over lines that do not parse and want its number, or charts by `avg` or `topk` over lines with values of their own are common.
+
 ## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
 
 **Decision.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the request now: a full buffer (it was
@@ -7989,6 +8019,49 @@ it, sends no spans or logs, the only signals with a rate. (d) 500 for a defect, 
 it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
 
 **Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
+
+**The other findings of the same review**, each with what it was chosen over:
+
+- **`/api/v1/push` is Remote Write**, as `/api/v1/write` is. It is the path Mimir and Cortex document, so it is in the files of people who
+  come from there; it answered 404, which Prometheus drops. To take it off viz's own lists instead would have left them that.
+- **What viz cannot read costs the item it is in.** Bytes that are not UTF-8 in an OTLP request are stored as U+FFFD, in metrics as in
+  traces and logs; a value nested more than 16 deep refuses its own point, span or record. A sender drops a request answered 400, all of it,
+  so one bad byte cost a whole batch, and U+FFFD is what the OTLP specification recommends. To refuse the item with bad bytes: traces and
+  logs already mend them, and the rest of the item is what somebody wants. Two values that
+  differ only in such bytes are one value then, and in a metric one series, which keeps one of two points with the same time though both are answered as stored.
+- **A Loki push is mended or refused, and not acknowledged and lost.** Names of structured metadata are made legal and joined as OTLP
+  attributes are; a push without a stream is 400, and a JSON stream without `values` is refused on its own. Loki refuses the first and
+  acknowledges the second. A stream *label* that breaks the rule is still refused: it names the stream.
+- **What a log record has beside its attributes is structured metadata**: the event name, the scope's name and version, the counts of
+  dropped attributes, which viz dropped. The names are those Loki gives them, so that queries written for Loki find them, and not
+  `otel_scope_name`, which is right for Prometheus. An attribute of the same name wins, which Loki does the other way: a sender that sets
+  `scope_name` today would see its value change. What has no room in the row, or is of the wrong type, is left out and costs no record.
+- **A pushed stream with neither `job` nor `instance`** is routed by its `stream_id`. All of a tenant's such streams went to one of its
+  shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
+  sender's streams in one batch, and each further shard that a push touches is billed again.
+
+- **One structured metadata value may take nearly all of its row's 64 KiB**, and not 8,192 bytes, which is a stream label's limit: a log
+  record lost its line for one long stack trace (ING-F3). It takes two releases, because an engine from before refuses a whole batch that
+  holds such a value: this one reads them, and edge stores them once `INGEST_LOG_VALUE_BYTES` says so, which the release tool allows only
+  over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
+  To raise a label's limit too would have put such values into every batch, index fragment and answer that names the stream.
+- **How many attributes an event or a link left out is one of its attributes**, `otel.dropped_attributes_count`, the name OpenTelemetry
+  gives it for formats without a field of their own. A field would be a column in three formats and two releases, for a number that is
+  nearly always 0. It refuses no span, but it can take a request that is nearly full over its limit (below). A link's `flags` have no such
+  name and are still not stored.
+- **A unit that begins with `1/` is written without the 1**: `1/s` is `_per_second`, as Prometheus 3.17.0 writes it, and not `_1_per_second`,
+  `1/min` is `_per_minute`, and `1/{request}` adds nothing to the name. A metric with such a unit gets another name with the release. Two other units differ from Prometheus and are left: `/min` is `_per_minute` here and `_per_min` there, and `/By`
+  is `_per_bytes` here and `_per_By` there; to change them would rename series for a name that reads worse.
+
+What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
+count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
+whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in
+the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. The counts of events and links
+do the same to a request of spans: each takes about 65 bytes more in the row than in the request, and 13,200 spans with four such events each,
+7.9 MiB, were 13.0 MiB decoded without the counts and are refused with them, where 12,500 are stored (measured here, in the review). To leave the entries out of a
+nearly full request would make what is stored depend on the order in it. Metadata is part of a row's key, so a log request answered by the release before and sent again to
+this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
+push with several jobs always was: with two shards, two reservations and two appends where there was one append.
 
 ## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
 
@@ -8413,7 +8486,8 @@ Two things follow for a sender. A point or a record that breaks two rules is ref
 resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
 
 What a resource and a scope give to every one of their log records is made once: named, checked and measured when they are read, put in order and written when the first record that is stored needs it.
-A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can.
+A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can. A metric without points has nothing to name or
+to refuse, so nothing of it is worked out.
 
 **Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
 was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.

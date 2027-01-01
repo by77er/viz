@@ -243,12 +243,19 @@ been built. They are `edge`'s; nothing downstream checks them.
   a metric scope only the histograms and summaries, whose series carry it. A metric data point over it,
   and those under such a resource or scope, are refused as `label set too large to fit one batch`: no
   series can hold that many labels.
-- **What cannot be read of a histogram, a summary or a metric scope** (added 2026-12-24, D108) costs the
+- **Nesting.** An attribute value or a log body nested more than **16** deep counts as over the values
+  limit, however few values it holds: its item is refused on its own, and what lies deeper is skipped and
+  not read. (Since 2027-01-01, D116, in every signal; before, it refused the whole request with 400,
+  but for histograms, summaries and metric scopes.)
+- **Bytes that are not UTF-8** in an OTLP request become U+FFFD, as the OTLP specification recommends
+  ("UTF-8 String Handling"), in every signal. (Since 2027-01-01, D116, for all of a metrics request;
+  before, one such byte in a resource, a gauge, a sum or a metric's name or unit refused the request with
+  400.) A Remote Write series with such a label is refused on its own, as before.
+- **What cannot be read of a JSON histogram, summary or metric scope** (added 2026-12-24, D108) costs the
   points it belongs to and not the request, whose gauges and sums were stored before viz read these
-  parts at all. Bytes that are not UTF-8 become U+FFFD; a value nested more than 16 deep counts as over
-  the values limit; a JSON field of the wrong type refuses the point, or the points of the metric or of
+  parts at all: a JSON field of the wrong type refuses the point, or the points of the metric or of
   the scope that it stands in, and is named (a `uint32` may be a number or a decimal string). A body that
-  is not protobuf or not JSON is 400 as before, and so is any of these faults in a gauge, a sum, a
+  is not protobuf or not JSON is 400 as before, and so is a field of the wrong type in a gauge, a sum, a
   resource, or a metric's name or unit. So is a JSON `histogram`, `summary` or `exponentialHistogram`
   that is not an object, or whose `dataPoints` is not a list: there is no point to count.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
@@ -433,9 +440,17 @@ whose entry would be over 256 KiB is refused; so is a span, and every span of a 
 scope, over the decode limits ("Decode limits"). A span whose end is before its start is
 stored with `end = start` and the span attribute `viz.clamped_end = true` (bool).
 
+An event or a link whose `dropped_attributes_count` is not 0 is stored with the attribute
+`otel.dropped_attributes_count` (int), the name that OpenTelemetry gives it for formats without a
+field of their own (since 2027-01-01, D116; before, the count was lost). It never refuses a span: it
+is left out of an event or link that has an attribute of that name or 128 attributes already, and of
+all of them when the span is over 256 KiB with them. In JSON, a count of the wrong type is as if it
+were not there. It does count, as all of a row does, towards what one request may decode into (16 MiB,
+"Decode limits"): a request just below it is refused whole with 413 for the counts of its events and
+links. A count of 1 takes about 65 bytes more in the row than in the request.
+
 Not carried (not in `contracts/TRACES.md`'s tables): `schema_url`, the span's
-`type` (OTLP 1.12, development), event and link `dropped_attributes_count`, link `flags`,
-`entity_refs`, the resource's `dropped_attributes_count`.
+`type` (OTLP 1.12, development), link `flags` (they have no name as an attribute), `entity_refs`, the resource's `dropped_attributes_count`.
 
 **Row key and duplicates.** A span is identified by `(trace_id, span_id)`. If one tenant's
 data holds two rows with the same key, the **later row wins**, everywhere: within a batch the
@@ -471,9 +486,26 @@ Labels are sorted by name in UTF-8 byte order, names unique, values non-empty; n
 | 7 | `severity_number` | u8[n] | 1 to 24; 0 when absent |
 | 8 | `line` | variable | UTF-8, at most 262,144 bytes (256 KiB); may be empty |
 | 9 | `severity_text` | variable | UTF-8, at most 1,024 bytes; empty when absent |
-| 10 | `metadata` | variable | per row: `n u16` (at most 128), then `name_len u16, name, value_len u16, value` per entry, sorted by name in UTF-8 byte order, names unique and following the label-name rule, values non-empty, at most 8,192 bytes and without NUL, names and values together at most 65,536 bytes |
+| 10 | `metadata` | variable | per row: `n u16` (at most 128), then `name_len u16, name, value_len u16, value` per entry, sorted by name in UTF-8 byte order, names unique and following the label-name rule, values non-empty, at most 65,535 bytes and without NUL, names and values together at most 65,536 bytes ("Longer metadata values" below) |
 
 With these limits a row and its stream entry always fit one batch.
+
+**Longer metadata values** (added 2026-12-24, D116). A metadata value's limit was a stream label's,
+8,192 bytes, and `edge` refused the whole record for one attribute over it: a stack trace, a query
+or a request body, and with it the line that said what had happened. The limit is now what the
+`u16` length can say, 65,535 bytes, so one value may take nearly all of the 65,536 a row's metadata
+has together. A stream label's stays at 8,192: it is repeated in every batch, in every index
+fragment that names the stream and in every query answer.
+
+The layout does not change, so nothing in the header says that a batch holds such a value, and a
+decoder of a release from before refuses the **whole batch** for it. In `flush` the segment would be
+tried again, then go to the dead letters, and hold back its stream; in `viz-query` every query that
+reads the shard's tail would fail. So the readers come first (`COMPATIBILITY.md` §3.3): this release
+reads such values and does not write them. `edge` stores a value of more than 8,192 bytes only when
+`INGEST_LOG_VALUE_BYTES` on viz-ingest says so (a whole number, 8,192 to 65,535; unset, 8,192), and
+the release tool refuses a release that sets it, or a rollback once one has, unless viz-query and
+viz-ingest read them (`log-metadata-values` in `deploy/workers.json`, D69). Files need no such step:
+no release's reader of `logs` files checks how long a value is.
 
 **Row key and duplicates** (`contracts/LOGS.md` §4): `(stream_id, ts, line, metadata)`.
 Rows equal on all four are one row; the later row wins for the other columns.
@@ -577,8 +609,16 @@ As for metrics, by sender: the routing key is `job=<job>\u0000instance=<instance
   are, any other value as its plain JSON text. For the string values every sender uses, this
   is the key the OTLP metrics path builds, so one sender's metrics, spans and logs take the
   same slot number in their pools.
-- **Loki push**: per stream, from its `job` and `instance` labels (missing = empty), as for
-  Remote Write.
+- **Loki push**: per stream, from its `job` and `instance` labels (one of them missing = empty), as for
+  Remote Write. A stream with **neither** label is routed by itself: its key is
+  `stream=<stream_id in decimal>` (since 2027-01-01, D116; before, every such stream of a tenant had
+  the same key, so all of them went to one of its shards and the others' room was never used).
+
+Nothing downstream may rely on where a stream is. Its slot changes when the pool map does, and the
+slots of pushed streams with neither label changed with the release that began to route them by
+themselves. Neither needs a step of its own: readers ask every shard the tenant may write to, rows are
+ordered by their columns and not by arrival, and a retry stored on both sides of such a change is one
+row by its row key.
 
 `edge` groups rows by slot and splits each slot's rows into batches of at most
 `MAX_BATCH_BYTES`, in arrival order.

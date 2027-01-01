@@ -137,6 +137,8 @@ Each command is run by a shell exactly as printed; only the hostname and the key
   docs' own test decodes the bodies of these commands and does not know which key they are for.
 - **Fix, small.** One sentence above each command ("needs `dashboards:read`"), or have the guide make a key with the
   scopes the pages use; and let `docs/test/examples.test.mjs` compare each command's scope with its key's.
+- **Repaired**: above each of the three stands which scopes will do, whether `admin` does, and where to make such a key; above "Rename a panel" also
+  what to put in place of the example's names. `docs/test/examples.test.mjs` compares the scope of every command that uses `$VIZ_KEY` with those of the guide's key.
 
 ### DOC-F2 (major): the first command of the guide ends in an error on a Mac, and elsewhere can run the key as a command
 
@@ -156,6 +158,9 @@ Each command is run by a shell exactly as printed; only the hostname and the key
 
 The page asks for this so that the key is not on a command line others can see. Its own commands then put it there:
 `curl -H "Authorization: Bearer $VIZ_KEY"` shows the key in the process list. Say "on a machine you share", or cut it.
+
+**Repaired**: the line above is the first command of the guide, and a test holds it to one line without a comment. The page says that `curl` shows
+the key to others on the same machine while a command runs.
 
 ### DOC-F3 (major): "Keep logs for 14 days" keeps nothing for 14 days, and is answered "applied"
 
@@ -202,6 +207,9 @@ The page asks for this so that the key is not on a command line others can see. 
   `no-change`. The list is collected from literals in `mcp/src` (`docs/lib/sources.mjs:260`).
 - **Reproduce.** DOC-47 for the last; MCP-60, MCP-22 and MCP-05 for the others.
 - **Fix, small.** Text below ("Rewrites", 11), and the codes that tools pass on added to the list.
+- **Repaired**: both pages say what a key and what an OAuth token sees, and that a tool a key may not call is answered as one that does not exist.
+  The codes that a tool passes on from the control plane stand in a table of their own. The build stops at a code of the dashboards' or the proposals' that is
+  neither in it nor in the list of those that no tool can meet.
 
 ### DOC-F6 (major): a receiver cannot find out how to check that a webhook call comes from viz
 
@@ -229,8 +237,8 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Reproduce.** DOC-33 and DOC-38. STO-F11 is the first half, with metrics.
 - **Fix, small.** Rewrites 6 to 8 below, and rows for the limits, generated from `edge/src/{logs,spans}.ts` like the
   others.
-- **Half of it is done** (#44, D116): the page says that a 400 can leave the rest stored, and DOC-38 passes on a stage. The limits are still
-  missing (DOC-33).
+- **Repaired** (D116): the page says that a 400 can leave the rest stored, and lists the limits of a span and of a log record, generated from
+  `edge/src/{logs,spans}.ts`.
 
 ### DOC-F8 (major): with the printed Prometheus file, what viz answers with 429 is lost
 
@@ -263,6 +271,7 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Logs.** "Promtail or Alloy Loki client" is Promtail's format; Alloy does not read it. Grafana ended Promtail's
   support on 2 March 2026 and points to Alloy, for which this page has metrics and OTLP and no `loki.write`.
 - **Reproduce.** DOC-17. **Fix, small.** The four lines; a `loki.write` block for Alloy; Promtail last or not at all.
+- **Repaired** (D116): the receivers are in the file, and Alloy's `loki.write` comes before Promtail.
 
 ### DOC-F10 (minor): the page of "every error" lacks the monitors API, and the address in each error is a dead link
 
@@ -272,6 +281,7 @@ The page asks for this so that the key is not on a command line others can see. 
   these is 404, on production too.
 - **Reproduce.** DOC-44, DOC-45. **Fix, small.** Redirect `/problems/<code>` to the code's row (the rows need ids), and
   add the eighth form.
+- **Repaired** on 2027-01-01: the page has the form of the monitors API, and its codes with what to do about each (DOC-44); the address in each error leads to the row of its code, which says what to do (DOC-45, D98).
 
 ### DOC-F11 (minor): statements that are out of date or say too much
 
@@ -299,12 +309,14 @@ the empty value: it is what the page promises and what `general` and `notificati
 `00-index.md:40`. `?tenant=x` is 400 `tenant-not-accepted` on the control plane and the agent API; ingest, query and
 monitors ignore it. No tenant is crossed (SEC-10 to SEC-14): the sentence is wrong, not the isolation.
 **Reproduce.** DOC-35. **Fix, one sentence.** Rewrite 2 below.
+**Repaired**: the page says that the key alone decides whose data a request reads or writes, and that viz ignores a tenant header.
 
 ### DOC-F14 (minor): not every answer says what it read
 
 "Every answer, errors included, carries headers named `X-Viz-…`" (`40-query.md:52`): a 401 or 403 does not. "Browsers
 can read them": only a page of an origin that the operator lists, and here none is. **Reproduce.** DOC-36.
 **Fix, one sentence.**
+**Repaired**: the page names the answers that have the headers, and whose pages can read them.
 
 ### DOC-F15 (minor): neither the Reference nor the OpenAPI document has every route
 

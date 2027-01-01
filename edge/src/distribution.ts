@@ -12,7 +12,8 @@ import { Reject } from './batch'
 
 export const CUMULATIVE = 2
 export const DELTA = 1
-const FLAG_NO_RECORDED_VALUE = 1
+/** The flag of a point that says its series has ended (OTLP `DataPointFlags`). */
+export const FLAG_NO_RECORDED_VALUE = 1
 
 /** Why the points of a metric, or one point, are refused, and what the sender can change. */
 export const REFUSED = {

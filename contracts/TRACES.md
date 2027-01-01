@@ -105,7 +105,7 @@ row groups' sorting columns.
 | `resource_attrs_other` | BYTE_ARRAY (UTF8) | optional | dictionary | canonical OTLP JSON key-value list of the residual "other" attributes (arrays, key-value lists, bytes, empty values); null when none |
 | `span_attrs_str`, `_int`, `_dbl`, `_bool`, `_other` | as for resource | optional | span maps: dictionary keys, plain values | residual span attributes |
 | `scope_attrs` | BYTE_ARRAY (UTF8) | optional | dictionary | canonical OTLP JSON of the instrumentation scope's attributes (rare); null when none |
-| `events` | LIST<STRUCT<`time_unix_nano` INT64, `name` UTF8, `attrs` UTF8>> | optional | | all struct fields required; `attrs` is canonical OTLP JSON (`[]` when none); events in OTLP order; null when the span has none |
+| `events` | LIST<STRUCT<`time_unix_nano` INT64, `name` UTF8, `attrs` UTF8>> | optional | | all struct fields required; `attrs` is canonical OTLP JSON (`[]` when none); events in OTLP order; null when the span has none. What an event or a link left out is in its `attrs` too, as `otel.dropped_attributes_count` ([`BATCH.md`](BATCH.md), signal 2) |
 | `links` | LIST<STRUCT<`trace_id` FLBA(16), `span_id` FLBA(8), `trace_state` UTF8, `attrs` UTF8>> | optional | | all struct fields required (`trace_state` may be `""`); links in OTLP order; null when none |
 | `dropped_attributes_count`, `dropped_events_count`, `dropped_links_count` | INT32 | optional | | null when zero |
 | `nested_left`, `nested_right`, `parent_local_id` | INT32 | optional | | **proposed, phase 2**: nested-set numbers written only by compaction of a sealed hour, see below. Flush files do not have these columns |

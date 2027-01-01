@@ -21,7 +21,7 @@ MUTS=[
  ("__name__ kept after rate and other range functions", 'src/eval.rs',
   'let keep_name = name == "last_over_time" || name == "first_over_time";', 'let keep_name = true;'),
  ("`without` keeps the listed labels (only drops the name)", 'src/eval.rs',
-  'labels.iter().filter(|(k, _)| k != NAME_LABEL && !grouping.iter().any(|g| g == k)).cloned().collect(),',
+  'labels.iter().filter(|(k, _)| k != NAME_LABEL && grouping.binary_search(k).is_err()).cloned().collect(),',
   'labels.iter().filter(|(k, _)| k != NAME_LABEL).cloned().collect(),'),
  ("counter resets not compensated in rate", 'src/functions.rs',
   '            if v < prev {\n                result += prev;\n            }', '            if v < prev {\n                result += 0.0;\n            }'),
@@ -71,6 +71,8 @@ MUTS=[
  ("of several calls the first one blamed", 'src/place.rs', '(Some((_, at, args)), None) =>', '(Some((_, at, args)), _) =>'),
  ("a keyword accepted as a function's name", 'src/place.rs', 'if self.is_p("(") && !is(KEYWORDS, w) && !is(FILLS, w) {', 'if self.is_p("(") {'),
  ("what is wrong inside `by (…)` not found", 'src/place.rs', '                _ => return Err(self.unexpected(PLACE, "label")),\n', '                _ => self.i += 1,\n'),
+ ("equal values of a sort in the order their series were made", 'src/eval.rs',
+  'cmp_nan_last(x, y, desc).then_with(|| a.labels.cmp(&b.labels))', 'cmp_nan_last(x, y, desc)'),
 ]
 if '--check' in sys.argv:  # deploy/test/mutants-check.test.mjs runs it
     stale=0
