@@ -19,7 +19,7 @@ the last repairs, and are not reviewed yet**: nothing here is a verdict.
 
 ## How the images were taken
 
-On 31 December 2026, 23:02 to 23:14 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
+On 1 January 2027, until 02:47 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
 `design-system/tools/shots.mjs`, from the recording that the demo serves (its instant is 31 December 2026, 21:31 UTC).
 `tools/all-images.sh` takes them all.
 
@@ -67,5 +67,5 @@ colours without dithering: text reads the same, but judge a colour on the live p
 ## Checks
 
 - `node design-system/tools/check.mjs`: no literal values, contrast and structure hold (890 of 890 checks).
-- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 1093 of 1093 checks.
+- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 1113 of 1113 checks.
 - A page without the `meta` element is main's page, and as fast: `app/README.md`, "Verification (recording)".

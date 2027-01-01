@@ -49,7 +49,7 @@ All ten findings are repaired, M3 with a small remainder (N4). The new waiting s
 ### Minors
 
 - **N3. On a phone, the second line of a link's explanation floats** (Detail). `review-2-images/note-links-400.png`: "the provider." stands 32 px below its own first line and 32 px above the next link, so it reads as an item of its own. Set the explanation in its own block at the normal line height, or shorten the two long ones to one line.
-  **Disposition:** Fixed in the system (`design-system/src/components.css`, the Controls page and its preview): the explanation is one block beside its link, its lines 20 px apart; the link keeps its 44 px. Images: `compare/overview-400-*`.
+  **Disposition:** Fixed in the system (`design-system/src/components.css`, the Controls page and its preview): the explanation is one block beside its link, its lines 20 px apart; the name stays on one line, and the link keeps its 44 px. The tour checks both. Images: `compare/overview-400-*`.
 - **N4. Some figures still use the long window at 24 h** (Consistency). On "Service drilldown" with 24 h pressed, the error ratio is 18.1%, against 33% at its default hour. "Baskets that become orders" ends at 3.5% over a day and 3.1% over an hour, beside an "Orders a minute" that says it uses 5 minutes. The default views of the main path agree, so this is minor now.
   **Disposition:** Fixed. Every rate, share and percentile of the five dashboards is over 5 minutes at any range, unless its title says "last hour"; a test holds them to it. The error ratio of payments is 33% at the end of an hour and of a day.
 - **N5. "The chart as text" opens to nothing while the query waits** (Text form). The dashboard's text form says that it waits; this one can too.
