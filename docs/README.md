@@ -53,6 +53,8 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
 - the code they describe (`lib/sources.mjs`): control's and the ruler's route tables, scopes and OpenAPI documents, mcp's
   registry, OAuth constants, rate limits and REST mirror, the gateway's `routeOf` and path tables, the limits in
   `contracts/limits.mjs` and control's settings ranges, and the error codes each service raises (scanned from its source);
+- the limits of a request, a span, a log record and their attributes in `edge/src/{limits,spans,logs,otel}.ts`, and the number of shards that a
+  tenant's limits are divided over, which is the deployment's to choose, in `stack/wrangler.jsonc`;
 - **the MCP server itself**: `liveMcp()` runs `serveMcp` from `mcp/src` in this process with a credential that holds every
   scope the MCP surface honours, and asks it `initialize` (each protocol revision it accepts, including `server/discover` for
   2026-07-28), `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list`. The tool catalog, its titles,
@@ -80,6 +82,8 @@ Every example on the pages is run through the code that would receive it (`test/
   a method that route accepts and a scope that exists, and sends the body through the receiving code: OTLP JSON through
   edge's decoder and collector, Loki pushes through the log decoder, Remote Write is not in a curl example; control request
   bodies are parsed as JSON and checked against the route's fields; monitors go through `backtest_monitor`'s input schema;
+- the files for senders on Send data are held to two things that went wrong with them: Prometheus is told to send again after a 429, and every part
+  that a pipeline of the Collector names is in the file. That the released programs take the files is tried by hand (`design-system/reviews/send-data/README.md`);
 - every PromQL expression (in `query=` parameters, request bodies, tool examples and `promql` blocks) goes through viz's
   own PromQL parser (`mcp/src/promql.ts`); `json` blocks must parse;
 - `examples/tools.json` holds one example per tool, each validated against the live input schema; an example for a tool the

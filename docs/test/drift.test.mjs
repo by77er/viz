@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadFacts, liveMcp } from '../lib/sources.mjs'
+import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
 const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
@@ -149,6 +149,11 @@ test('the numbers on the pages are the code\'s: limits, lifetimes and rate limit
   assert.ok(md['/docs/control.md'].includes(f.settings.defaultActiveSeries.toLocaleString('en-US')))
   assert.ok(mcpPage.includes(f.oauth.defaultScopes.join(' ')), 'the default scopes')
   for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
+})
+
+test('Send data says over how many shards the product\'s own configuration divides a tenant\'s limits', () => {
+  const spread = Number(/^ *"DEFAULT_POOL": ".*\\"spread\\":(\d+)/m.exec(readFileSync(join(ROOT, 'stack/wrangler.jsonc'), 'utf8'))[1])
+  assert.ok(md['/docs/ingest.md'].includes(`evenly over the tenant's ${spread} shards`), `${spread}`)
 })
 
 test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {

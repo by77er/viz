@@ -181,7 +181,7 @@ test('DOC-16 the printed file for Prometheus has it send again all that the page
   if (full?.[0] === '429') assert.match(await sample('/docs/ingest', 'prometheus.yml'), /retry_on_http_429: true/)
 })
 
-test('DOC-17 the printed file for the Collector is whole', { todo: 'DOC-F9: the Collector says "no receiver configuration specified in config" and stops' }, async () => {
+test('DOC-17 the printed file for the Collector is whole', async () => {
   assert.match(await sample('/docs/ingest', 'OpenTelemetry Collector'), /^receivers:$/m)
 })
 
@@ -263,7 +263,7 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
   for (const c of config) assert.equal((c.mcpServers ?? c.servers).viz.url, `${HERE}/mcp`)
   // A sample that only adds a processor or a batch size to a Collector's file has no address in it.
   const senders = samples(await markdown('/docs/ingest')).filter((s) => (s.lang === 'yaml' || s.lang === 'alloy') && /(?:url|endpoint)\s*[:=]/.test(s.code)).map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
-  assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push'])
+  assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push', '/loki/api/v1/push'])
 })
 
 test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
@@ -363,7 +363,7 @@ test('DOC-32 the limits of one item printed on Send data hold: stored at the val
   assert.deepEqual(wrong.filter(Boolean), [])
 })
 
-test('DOC-33 a limit that a refusal names is on the page of the limits', { todo: 'DOC-F7: five limits a log or trace sender meets are on no page' }, async () => {
+test('DOC-33 a limit that a refusal names is on the page of the limits', async () => {
   const rows = table(await markdown('/docs/ingest'), 'limits').map(([what, value]) => `${what}: ${value}`)
   const at = ns(Date.now())
   const push = (stream, line) => lokiPush(guide, [{ stream, values: [[at, line]] }])

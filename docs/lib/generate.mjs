@@ -41,8 +41,24 @@ const INGEST_LIMITS = {
 const OTEL_LIMITS = {
   maxAttrs: ['Attributes on one resource, scope, span, event, link or record', fmt],
   maxKeyBytes: ['One attribute key', bytes],
-  maxValueBytes: ['One attribute value', bytes],
+  maxValueBytes: ['One attribute value, except of a log record (above)', bytes],
   maxDepth: ['Nesting of array and map values', fmt],
+}
+const SPAN_LIMITS = {
+  maxRowBytes: ['One span with its events, links and attributes', bytes],
+  maxEntryBytes: ['Its resource and scope', bytes],
+  maxString: ['Its name, its status message, or the name of an event', bytes],
+  maxEvents: ['Its events', fmt],
+  maxLinks: ['Its links', fmt],
+}
+const LOG_LIMITS = {
+  maxLine: ['One log line (the body of an OTLP record)', bytes],
+  maxLabels: ['Labels on one Loki stream, which needs at least one', fmt],
+  maxNameBytes: ['The name of a label, or of a metadata entry', bytes],
+  maxValueBytes: ['The value of a label, or of a metadata entry', bytes],
+  maxMetadata: ['Structured metadata entries on one record. For OTLP these are its attributes, and those of its resource and scope that are not labels', fmt],
+  maxMetadataBytes: ['All of that metadata, names and values', bytes],
+  maxSeverityText: ['The severity text of an OTLP record', bytes],
 }
 const MCP_LIMITS = {
   maxSeries: ['Series one query may return to a tool', fmt],
@@ -132,6 +148,12 @@ function limitTable(name, values, words) {
   return table(['Limit', 'Value', 'Field'], Object.entries(words).map(([k, [what, f]]) => [what, f(values[k]), code(k)]))
 }
 
+/** The same without the fields' names: for limits that no setting has and no answer names. */
+function itemLimits(name, values, words) {
+  described(name, values, words)
+  return table(['Limit', 'Value'], Object.entries(words).map(([k, [what, f]]) => [what, f(values[k])]))
+}
+
 const schemaType = (s) => {
   if (!s) return 'any'
   if (s.enum) return s.enum.map((x) => code(JSON.stringify(x))).join(', ') // values a reader copies, in mono (review 2, N13)
@@ -187,6 +209,22 @@ function errorTable(list) {
   return table(['Code', 'HTTP status'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP']))
 }
 
+/** What each ingest path takes, and which signal. A path the gateway routes without words here fails the build, and so do words for a path it does not have. */
+const INGEST_PATHS = {
+  '/api/v1/write': ['Prometheus Remote Write 1.0', 'metrics'],
+  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],
+  '/v1/metrics': ['OTLP/HTTP', 'metrics'],
+  '/v1/traces': ['OTLP/HTTP', 'traces'],
+  '/v1/logs': ['OTLP/HTTP', 'logs'],
+  '/loki/api/v1/push': ['Loki push', 'logs'],
+}
+/** The ingest paths in the order of the words above; traces and logs only while the deployment enables them. */
+function ingestPaths(f) {
+  described('ingest paths', Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, true])), INGEST_PATHS)
+  const optional = (p) => (f.gateway.signalIngestPaths.includes(p) ? ' (when the deployment enables them)' : '')
+  return table(['Path', 'What it takes', 'Signal', 'Scope'], Object.entries(INGEST_PATHS).map(([p, [what, signal]]) => [code(p), what, signal + optional(p), code(f.gateway.ingestScope)]))
+}
+
 /** What each path of MCP's sign-in is. A path the code routes without words here fails the build; words for a path it no longer has are left out. */
 const AUTH_PATHS = {
   '/.well-known/oauth-protected-resource/mcp': ['GET', 'RFC 9728 metadata of the MCP endpoint'],
@@ -217,6 +255,8 @@ export function blocks(f, live, examples) {
     'ruler-routes': () => routeTable(f.ruler.routes, (r) => code(r.scope)),
     'ingest-limits': () => limitTable('ingest', f.limits.ingest, INGEST_LIMITS),
     'otel-limits': () => limitTable('otel', f.limits.otel, OTEL_LIMITS),
+    'span-limits': () => itemLimits('span', f.limits.span, SPAN_LIMITS),
+    'log-limits': () => itemLimits('log', f.limits.log, LOG_LIMITS),
     'mcp-limits': () => limitTable('mcp', f.mcp.limits, MCP_LIMITS),
     'oauth-lifetimes': () => limitTable('oauth lifetimes', f.oauth.lifetimes, OAUTH_LIFETIMES),
     'oauth-limits': () => limitTable('oauth limits', f.oauth.limits, OAUTH_LIMITS),
@@ -247,7 +287,7 @@ export function blocks(f, live, examples) {
       const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=viz&config=${Buffer.from(JSON.stringify({ url })).toString('base64')}`
       return [`[Install in VS Code](https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}) opens VS Code on a review screen; nothing is installed until you confirm.`, `The Cursor install link (paste it in the browser's address bar):`, '```text title=Cursor_install_link\n' + cursor + '\n```'].join('\n\n')
     },
-    'ingest-paths': () => table(['Path', 'Signal', 'Scope'], f.gateway.ingestPaths.map((p) => [code(p), f.gateway.signalIngestPaths.includes(p) ? 'traces or logs (when the deployment enables them)' : 'metrics', code(f.gateway.ingestScope)])),
+    'ingest-paths': () => ingestPaths(f),
     'query-paths': () => table(['Path', 'Signal', 'Scope'], [
       ...f.gateway.queryPaths.map((p) => [code(p), 'metrics (PromQL)', code(f.gateway.queryScope)]),
       ...f.gateway.signalQueryPaths.map((p) => [code(p), p.startsWith('/loki/') ? 'logs (when the deployment enables them)' : 'traces (when the deployment enables them)', code(f.gateway.queryScope)]),

@@ -10,12 +10,10 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | Finding | In | What is wrong |
 |---|---|---|
 | ING-F7 | [ingest](ingest.md) | The dropped counts of a span's events and links, and a link's flags, are not stored (logs and metrics are done) |
-| ING-F11 | [ingest](ingest.md) | What the pages leave out for somebody who sends from a program |
-| ING-F12 | [ingest](ingest.md) | Small disagreements between the pages and what viz does |
+| ING-F12 | [ingest](ingest.md) | A unit of `1/s` becomes `_1_per_second`, where Prometheus writes `_per_second` |
 | QRY-F5 (major) | [query](query.md) | The documentation gives no number for any query limit |
 | QRY-F10 | [query](query.md) | What Grafana shows beside the query page's instructions |
 | STO-F4 (major) | [storage](storage.md) | No tool that can be called when storage needs a person (what can be done without one is in `deploy/RUNNING.md`) |
-| STO-F11 | [storage](storage.md) | The ingest page says that a refused request stores nothing |
 | STO-F12 | [storage](storage.md) | Texts that describe storage as it is not |
 | MCP-F17 | [mcp](mcp.md) | `validate_query` says that a metric older than a day does not exist: a stage refuses samples that old |
 | MCP-F19 | [mcp](mcp.md) | What the documents leave out or have wrong |
@@ -47,7 +45,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | OPS-F3 (major) | [ops](ops.md) | When flushing stops, logs are refused after a minute and metrics after three |
 | OPS-F5 (major) | [ops](ops.md) | At a small company's rate, logs and traces can be looked at for seconds, not hours |
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
-| ING-F6 | [ingest](ingest.md) | One service can use half of a tenant's log or trace rate, and nothing in the settings says so |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |
 | MON-F19 | [monitors](monitors.md) | With an inhibition rule, a resolved alert is reported again |
 | MON-F21 | [monitors](monitors.md) | Saving a large rule group is one request of up to two minutes |

@@ -227,6 +227,8 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - **Also.** A limit cannot be taken away again: `PUT` with `{"value": {}}` is 422 `At least one limit is required`, where
   the page says "a field left out returns to its default". The way out is to set another field to its default.
 - **Fix, small.** Two sentences on the page, and accept an empty value.
+- **Repaired** (D116): "Send data" says that each limit is divided over the shards, and what that means for one service. An empty value
+  is taken (DOC-34).
 
 ### ING-F11 (minor): what the pages leave out for someone who sends from a program
 
@@ -239,6 +241,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - **Limits that are enforced and not listed:** for logs, 128 structured metadata entries *including* the attributes of the
   resource and the scope, 64 KiB of them, a severity text of 1 KiB; besides those in DOC-F7.
 - **The Collector's `otlphttp`** is a deprecated alias of `otlp_http` in 0.167.0, which logs a warning.
+- **Repaired** (D116): the variables of an SDK, the limits of a span and of a log record, and `otlp_http`.
 
 ### ING-F12 (nit): small disagreements
 
@@ -248,6 +251,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - `1/s` becomes `_1_per_second`; Prometheus writes `_per_second`.
 - Numbers from 1e21 up and below 1e-6 come back written out in full (`0.0000001`, where Prometheus writes `1e-07`). It is
   the same number.
+- **Done but for one** (D116): the table of paths, the statuses in the OpenAPI file and `contracts/BATCH.md`. Left: `1/s`. The numbers stay as they are.
 
 ## Not tested
 

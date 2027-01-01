@@ -95,7 +95,7 @@ describe('keys', () => {
 
   test('ING-04 every path the Send data page lists takes what it says', async () => {
     const page = ok(await http('GET', '/docs/ingest.md'), 200).text
-    const listed = [...page.matchAll(/^\| `(\/[^`]+)` \| ([^|]+) \| `write` \|$/gm)].map((m) => m[1])
+    const listed = [...page.matchAll(/^\| `(\/[^`]+)` \|(?: [^|]+ \|)+ `write` \|$/gm)].map((m) => m[1])
     assert.ok(listed.length >= 5, 'the table of paths')
     const answers = {}
     for (const path of listed) {
@@ -417,7 +417,7 @@ describe('OTLP logs', () => {
     ]
     for (const [how, send] of Object.entries({ json: otlp, proto: otlpProto })) ok(await send(key, 'logs', logsOf([...resource, ...attrs({ how })], records, { name: 'lib', attributes: attrs({ sa: 'x' }) })), 200)
     const all = await read('e2e-logs')
-    const base = { service_name: 'e2e-logs', service_namespace: 'shop', deployment_environment_name: 'prod', service_instance_id: 'i-9', host_name: 'h1', run: runId, sa: 'x' }
+    const base = { service_name: 'e2e-logs', service_namespace: 'shop', deployment_environment_name: 'prod', service_instance_id: 'i-9', host_name: 'h1', run: runId, sa: 'x', scope_name: 'lib' }
     for (const how of ['json', 'proto']) {
       const got = all.filter((l) => l.labels.how === how).map((l) => ({ at: Number(BigInt(l.ns) - t), line: l.line, labels: l.labels }))
       assert.deepEqual(got, [
