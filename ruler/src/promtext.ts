@@ -1,7 +1,6 @@
 /**
  * Reading PromQL text without parsing it: past a string, a name, white space, a block of matchers. For code
- * that has to find a piece of an expression and leave the rest as it is written (`sli.ts`), or to
- * name what an expression reads (`carry.ts`). An expression that is not well formed is the engine's to report.
+ * that has to find a piece of an expression and leave the rest as it is written (`sli.ts`). An expression that is not well formed is the engine's to report.
  */
 
 export const SPACE = /\s/
