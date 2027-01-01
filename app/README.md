@@ -722,6 +722,95 @@ Its mutants, the other end-to-end suites and the unit tests are listed with thei
 **Known risks.** `spacing.cjs` checks the pages and states it visits, not a page added later. The
 Monitors filter's accessible name changed from "Which monitors" to "Show" (its visible label).
 
+## Reading again, and saying how old things are (D122)
+
+Who it is for: somebody on call, and a screen on a wall. What is read how often, and what it costs, is in `design/DECISIONS.md` D122.
+
+### What exists (reading again)
+
+- **When something is read again** is decided in one place, `src/lib/readAgain.ts` (`untilRead`, a pure function; `useReadAgain` calls it). A page
+  that shows one thing uses `src/shared/useRead.ts`, which also says how old the thing is and whether somebody waits for it. A dashboard's
+  panels are read by `DashboardStore.again` (`src/dashboards/store.ts`), which keeps each panel's last answer.
+- **Not while somebody scrolls.** `src/dashboards/later.ts` draws the panels' newer answers one at a time, when the page is idle, not within
+  150 ms of a scroll and not in a panel somebody reads (`Later`). The reading waits in the same way (`Rest`): a read that is due begins in a
+  pause, and its requests and answers have their turns. One that was sent waits 20 s at most. A monitor's chart is held back the same way (`src/shared/held.ts`).
+- **Whether viz can be reached** is known once for the page (`src/lib/connection.ts`; every request reports to it). The banner is the shell's.
+- **How old it is, and why it could not be read**: `src/shared/Freshness.tsx` ("Not updated for 2 min", the notice over a page whose subject is
+  gone or whose key no longer works) and `src/shared/Failure.tsx` (what failed, in a reader's words, then the API's).
+- **The clock.** `src/lib/deviceClock.ts` learns how far the device is from viz, and `now()` of `src/lib/clock.ts` includes it. Nothing else in
+  `src/` may ask `Date.now()` for a time that is shown or sent. The mock sends a `Date` only after `/__mock/clock?on=1`, because the suites move a
+  page's clock and not the mock's.
+- **A query typed and not run** is kept for a reload of its tab (`src/explore/draft.ts`), written when the page goes and not with each key.
+
+### Not implemented (reading again)
+
+- Explore's result is not read again by itself.
+- A dashboard's panels are all read, also those nobody has scrolled to (D122, alternative (d)).
+- Several values of a dashboard's variable are shown as chosen, and cannot be chosen.
+
+### Verification (reading again)
+
+All of this ran on GitHub's runners on 1 January 2027 against the mock, or the local stack where it says so, unless it says "here".
+
+| Suite | Result |
+|---|---|
+| Unit tests, `tsc`, tokens | 493 of 493; no type error; 781 of 781, no literal value |
+| `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 126, 154, 140 and 182, all pass |
+| `e2e/layers.cjs`; `errors.cjs`, `prod.cjs` and `spacing.cjs` | 212; 14, 32 and 479, all pass |
+| `e2e/connect.cjs` and `connect-flow.cjs` (the consent page) | 955 and 52, all pass |
+| The design system's checks and its quick audit | 895 and 180, all pass |
+| `e2e/contract.cjs` and `real.cjs`, on the local stack | 174 and 31, all pass |
+| `deploy/test/app.test.mjs`; `docs`, `deploy/test/mutants-check.test.mjs` and `e2e`'s `findings.test.mjs` (here) | 36; 41, 73 and 1, all pass |
+
+Firefox and WebKit were not run for this change; the run of every Monday has them.
+
+**The checks fail without the change.** The four suites were run over the `src/` of `main` (92ef60f9): 104 checks fail there (monitors 44,
+dashboards 28, app 19, keys 13). Thirteen parts of the suites ended early there, at something that `main` does not have, so the checks after that
+point were not seen to fail; those of APP-F9, APP-F14 and APP-F15 are among them, and have a mutant each. The check of a read that is due
+while somebody scrolls was written later and was not run there. Of the new checks these pass on
+`main` too: APP-F12 (repaired there before this change), axe's, and those that hold the change back (a range that has ended is not read again;
+on a device whose clock is right nothing is said).
+
+**Mutants**, each on a copy, run once after the last change to what it breaks:
+
+| List | Mutants | First run | Now |
+|---|---|---|---|
+| `mutants-monitors.cjs` | 25 | 23 killed | 25 killed |
+| `mutants-dashboards.cjs` (`SET=d122`) and one of its `reload` mutants | 18 | 16 killed | 18 killed |
+| `mutants-keys.cjs` | 7 | 7 killed | 7 killed |
+| `mutants.cjs`: the findings, and older ones whose text changed | 25 | 22 killed | 25 killed |
+| `scripts/recording-mutants.mjs`: the five of a recording's refusal, whose words changed | 5 | 5 killed | 5 killed |
+
+What survived its first run, and why:
+- **"you-unknown"** and **"below-as-above"**: none of the checks it was given to asked. `src/monitors/model.test.ts` and the section `key` do.
+- **"a query viz refuses as it is written is asked again for ever"**: the mutant changed nothing that could be seen; it was written anew.
+- **"a failed panel does not keep the place of its text form"**: it was checked in a section that has no failed panel.
+- **"a second press while the query runs sends it again"**: its section stopped before it got there, at a check that depended on a race.
+- **"what was asked before the clock was set is not asked again"** (APP-F21): the page had always learnt the time before its first query. The check
+  takes the time out of the other answers now.
+- **"a typed query outlives the sign-out"** (APP-F26): leaving Explore removed it before the sign-out did. The check puts one there.
+
+**While somebody scrolls** (`node e2e/measure-reading.cjs --compare <main's app>`): a dashboard of 20 panels that is read again every 10 s, scrolled for
+24 s, 5 runs each in turns, medians, on a GitHub runner and not the reference machine. The browser reported no task over 50 ms in any run.
+
+| Frames dropped (range) | `main`, which reads nothing again | First version | As it is |
+|---|---|---|---|
+| 1440 px, without a stop | 0 | 0 | 0 |
+| 1440 px, stops of 400 ms every 1.5 s | 0 | 0 | 0 |
+| 400 px, CPU four times slower, without a stop | 0 | 26 (22 to 33), a frame of 100 ms | 0 |
+| The same, with stops | 0 | 14 (13 to 20), a frame of 83 ms | 0 |
+
+The first version held back only the drawing. Its requests and answers, 66 in 24 s, fell between the frames. Now they wait for a pause: without a
+stop nothing was read in the 24 s, and with stops 44 queries were. One thing was tried and did not help: a limit of 20 s for the
+start of a read as well. It spent frames on answers that could not be drawn before the scroll ended.
+
+### Known risks (reading again)
+
+- A dashboard that scrolls itself without ever pausing is not read again while it does; its ages say so. A pause of 150 ms is enough.
+- The price of a wall is modelled from the price of one question on a small tenant (D122).
+- An answer from a cache in front of viz that hides its age (no `Age` header) would set the app's clock wrong. Nothing in front of viz keeps the
+  answers it learns from: they are POSTs or `no-store`.
+
 ## Keys in Settings
 
 Settings manages the tenant's API keys for a key with the `admin` scope, on control's key routes
@@ -1082,7 +1171,7 @@ Round 2 (2026-12-05): **27 of 27 killed**, each on the current code. Before the 
 | `brief-admin-counts` | An admin key ending within the hour does not count (D84) | **killed** by unit:src/keys/model.test.ts: unit src/keys/model.test.ts |
 | `last-admin-end-now` | No "end it now" for the last admin key or this tab's key (D84) | **killed** by unit:src/keys/model.test.ts, e2e:rotate,own: [last admin] rotating the last admin key: no "end it now", and the dialog says why |
 | `default-end-now` | A rotation defaults to a day of overlap (D84) | **killed** by unit:src/keys/model.test.ts, e2e:rotate: [rotate] Rotate opens on "For 24 h", never on "end it now" (design review M3) |
-| `used-never` | Last data use never says "Never" | **killed** by unit:src/keys/model.test.ts, e2e:list: [used] last data use: an age where reported, "Not reported" where not, never "Never" (design review B1) |
+| `used-never` | Last data use never says "Never" | **killed** by unit:src/keys/model.test.ts, e2e:list: [used] once it is recorded: an age where there is one, "Unknown" where not, never "Never" (design review B1) |
 | `focus-lost-after-toggle` | Focus moves to the outcome of Disable or Enable | **killed** by e2e:keyboard: [focus] Disable by keyboard: focus on the row's "Enable", in the note that says what is now true |
 | `focus-lost-after-delete` | Focus moves to a neighbouring row after a delete | **killed** by e2e:delete,keyboard: [focus] the row is gone, the page says so, and focus is on the row before it (it was the last) (design review B2) |
 

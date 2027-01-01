@@ -8307,6 +8307,10 @@ document, for US$0.07 to 0.10 a day, about US$2 to 3 a month; at the least inter
 view sends 2,880 requests a day, for US$0.002. The price of a question over much more data was not measured. What would settle it: the
 same twelve questions over a tenant of 100,000 series, by the method of the measurement above.
 
+**What it costs somebody who scrolls.** Measured on a GitHub runner, a dashboard of 20 panels read every 10 s and scrolled for 24 s, at
+1440 px and at 400 px with a CPU four times slower: no frame dropped, as before. With only the drawing held back it was 14 to 26 frames on
+the slow one (`app/README.md`).
+
 **Why.** An outage is the moment when this app is looked at, and the moment when its own reads fail. A page that is quietly old, or that
 goes blank because one read failed, misleads then. A device a minute ahead asked for a minute that has no samples yet, and its rates
 were too low without a word.
