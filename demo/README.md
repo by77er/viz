@@ -267,6 +267,8 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 - **The recorded answers are of one release of viz.** An app that reads something else from control or
   the ruler would find it missing here. The demo keeps the app it was built with, so this matters when it is
   built again: then `npm test`, `verify` and the tour say so.
+- **The documentation sends people here.** "Getting started" (`docs/pages/10-getting-started.md`) links to the demo for whoever has no key.
+  When it ends on 2027-03-31 they find an ended recording: record it again before then, or take the link out.
 - **The cost has no ceiling over many addresses** (above).
 - **Anyone can run queries on the engine in this Worker.** That is its purpose; its limits (series,
   samples, one second of CPU) hold here as they do in production, and there is nothing else to reach: no

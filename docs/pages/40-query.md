@@ -49,7 +49,7 @@ curl -sS https://viz.bitcru.sh/api/v1/plan \
 
 ### What a query cost {#cost}
 
-Every answer, errors included, carries headers named `X-Viz-…` that say what the query read: `X-Viz-Files-Read` and `X-Viz-Bytes-Read`, `X-Viz-Series-Loaded` and `X-Viz-Samples-Loaded`, `X-Viz-Engine-Ms`, `X-Viz-Execution` (`single` or `split`), and more. Browsers can read them. They are for understanding a query, not a contract: names may be added or changed.
+The answer to a query, also to one that was refused, says in headers named `X-Viz-…` what the query read: `X-Viz-Files-Read` and `X-Viz-Bytes-Read`, `X-Viz-Series-Loaded` and `X-Viz-Samples-Loaded`, `X-Viz-Engine-Ms`, `X-Viz-Execution` (`single` or `split`), and more. A 401 or a 403 has none: nothing was read. A web page of another origin can read them only if the operator of this viz has allowed that origin. They are for understanding a query, not a contract: names may be added or changed.
 
 ### Errors {#errors}
 

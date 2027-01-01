@@ -180,9 +180,9 @@ The read path therefore never evaluates "per shard"; it groups rows by key range
 every shard's contribution (§6.2).
 
 Spans and log records route by the same sender key (for OTLP, the resource's service name,
-namespace and instance id; for Loki push, the stream's `job` and `instance`), to shards of
-their own: the pools `{pool}/traces` and `{pool}/logs`, so a shard stream holds one signal
-(`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
+namespace and instance id; for Loki push, the stream's `job` and `instance`, or the stream by itself
+when it has neither), to shards of their own: the pools `{pool}/traces` and `{pool}/logs`, so a
+shard stream holds one signal (`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
 default, on in production from #21, D91; stage 2, 2026-11-19): edge appends there, those shards seal, register (D61) and are
 flushed and recorded like any other, and their files are listed by the ledger (§4.3, §5.1).
 A tail read names the signals it wants by the batches' header byte (`signals: [1]` for a
