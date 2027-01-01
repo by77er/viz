@@ -4719,20 +4719,22 @@ Would change if: vis's analytics show requests under `/assets/` (then (ii), or t
 this (it has no custom domain): `deploy/smoke.mjs` checks the documents and a missing asset on vis
 after every production deploy.
 
-## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with a value that is not finite for a gap
+## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with NaN for one
 
-**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; built in the design system's
-Chart, `project/components/Chart/preview.html`, and so in `dist/viz-chart.js`). `spec.series[k].values`
-is either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which a
-value that is not finite (NaN, ±Infinity) is a gap. The chart reads a series' window once on entry
-(`windowOf`): a typed series with no gap in the window is held as a view of the caller's array, with no
-copy; one with a gap becomes an array with `null` for each gap, the first form. Everything after that
-point reads one form, so the picture, the legend, the readout and the text form are the same for the
-same values in either form (checked over 600 random results: `design-system/reviews/chart-speed/
-model-equivalence.test.mjs`, and in the browser by `design-system/reviews/chart-speed/tools/identity.cjs`).
-The chart never writes to what it is given. The first form stays: the system's own preview and fixture
-and the app's dashboards use it. The app's Explore view passes its result's own Float64Arrays
-(`app/src/charts/spec.ts`, `toSpec(…, typed: true)`), copied only when the unit is scaled.
+**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; amended 2026-12-24 with D118b, when
+an infinite value stopped being a gap; built in `design-system/src/chart.js`). `spec.series[k].values` is
+either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which NaN is
+one. An infinite value is a value in both: it is not drawn, and the figures say it. A NaN that a query
+answered cannot be told from a gap in a `Float64Array`, so the last value, the one the legend shows, can be
+given beside it (`last: NaN`). The chart reads a series' window once on entry (`windowOf`): a typed series
+with nothing but numbers in the window is held as a view of the caller's array, with no copy; any other
+becomes an array with `null` for each step that is not drawn, the first form. Everything after that point
+reads one form, so the picture, the legend, the readout and the text form are the same for the same values
+in either form (`tools/test/chart-figures.test.mjs`; over 600 random results,
+`design-system/reviews/chart-speed/model-equivalence.test.mjs`; in the browser,
+`design-system/reviews/chart-speed/tools/identity.cjs`). The chart never writes to what it is given. The
+first form stays: the system's own preview and fixture use it. The app passes its results' own arrays from
+every view and copies none, because the chart takes the unit they came in (D118b).
 
 **Alternatives.** (a) Arrays only, as before: the app copied every value of a result into a new array
 before the chart copied its window again, 144,000 values twice at 200 series, after the last byte of
@@ -4948,10 +4950,10 @@ between real alternatives; the text is theirs, unchanged in substance.
    in the app from the rules' pure functions. Why: the rules (colour map, Other, D73, labels,
    readout, reserved height, text form) are 500 lines that the system tests as properties and
    audits as rendered; a second implementation is a second set of findings, and the first
-   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the fifteen
-   needs above, the slower first paint of a result among them ("Speed"). Would change if the chart must draw what the reference does not (stacked
-   charts, heatmaps), if a typed step's 11,000 points a series prove too slow in SVG, or if
-   the system ships a chart package with a zone and events.
+   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the slower first
+   paint of a result ("Speed"). The app loads it as a module with a zone, callbacks and an end of
+   its own (D118a). Would change if the chart must draw what the reference does not (stacked
+   charts, heatmaps), or if a typed step's 11,000 points a series prove too slow in SVG.
 2. **The key is kept in `sessionStorage`**, with the identity the API gave it. Alternatives:
    memory only (a reload signs out, and a reload is how a link is opened); `localStorage`
    (survives the tab; the app before did this). Why: a link and a reload are Explore's main
@@ -4963,9 +4965,9 @@ between real alternatives; the text is theirs, unchanged in substance.
    in a shadow root, where CodeMirror uses constructed stylesheets, plus a chart that sets
    widths through the CSSOM. Why: scripts are what the policy is for, and they are strict.
    Would change if either dependency stops writing inline styles.
-4. **Times are shown in the device's zone**, as before, by moving the chart's clock (need 1).
+4. **Times are shown in the device's zone**, which the chart is told (D118a).
    Alternative: UTC everywhere, stated. Would change if the lead prefers UTC for an
-   operations tool, or when the chart takes a zone.
+   operations tool.
 5. **A zoom on the chart stays inside the result**, as the Chart rules say, and a separate
    control asks the API for that range. Before, a drag asked the API at once. Would change if
    people expect the drag to refetch (the evidence: how often "Query the chart's range" is
@@ -4994,7 +4996,7 @@ monitors approved) and D-M4's fix, the views are listed (D78, rewritten).
 | A kind that is not drawn is shown as its digest and says so | Hide the panel; draw the nearest kind | A dashboard that silently lacks a panel, or shows a heatmap as lines, misleads | The kind is drawn |
 | Permission is the API's answer (403), not read from the stored identity | Hide "Dashboards" for keys without the scope | The identity in the tab can be older than the key's scopes; the refusal carries control's own reason | Scopes become part of a session the app can trust |
 | A busy answer is the panel's error, not retried | Retry as Explore does (three times) | Twelve panels retrying together is a load the API asked not to have; kept simple for this slice | The API says how a client should spread retries |
-| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
+| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | A dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
 
 **Monitors, the on-call slice.**
 
@@ -7836,6 +7838,110 @@ know it, and it is most people's.
 
 **Would change if.** The engine gets `anchored` (then the expression becomes that), or a sample's lateness is known to the
 query service (then a tick re-reads only what has changed).
+
+## D118. The chart is a module an application draws with, hears from and takes away
+
+**D118a. What an application needs of the chart is in the chart's interface. Nothing the chart wrote is
+corrected afterwards.**
+
+**Decision.** The chart's one source is an ES module, `design-system/src/chart.js`, with its types beside it
+(`src/chart.d.ts`). `tools/build.mjs` makes every other form from it: `dist/viz-chart.mjs` and its types for
+applications, and one script for pages that hold demonstration charts (`dist/viz-chart.js`, the Chart
+preview, the fixture). `vzChart(element, spec, options)` takes the zone its times are in, the view whose
+colours it uses, the names of its rows, where its text form goes and what to call when the crosshair, the
+range or the chosen series change; `setError` takes an element of the page's; `destroy()` ends it. A result
+says itself what was made of each step and why it may be incomplete. The app's `charts/fixups.ts`, its two
+MutationObservers and the offset it added to every time are gone.
+
+**Alternatives.** (a) The Chart preview as the source, copied into `dist/`, as through version 9: a page's
+script is no unit an application can import, type or test, and the types were written again in the app. (b) A
+React component: the system's own pages, the documentation and the compositions have no framework. (c)
+Events on the element in place of callbacks: they reach every ancestor, have no types, and a page that wants
+none still pays for them. (d) The source in TypeScript: the system has no compiler in its build, and what is
+reviewed would not be what runs. The types are held to the exports by a test and to their use by the app's
+`tsc`. (e) A zone by its IANA name: only `Intl` knows the offsets, one formatter call for each time read.
+The device's zone and a function cover what the app needs.
+
+**Why.** The app watched the chart draw and rewrote its words: nine corrections that found their place by
+the chart's class names and English, each undone in silence by a change to either, and all of them inside
+the 100 ms in which a result is painted. A chart also could not be taken away: each one left behind kept
+its result, its listeners and its observer until the tab was closed.
+
+**Would change if** a second kind of chart needs the same axes and legend (then the module is split along
+them), or the system gets a compiler for another reason (then (d)).
+
+
+**D118b. Two values that differ read differently: three significant digits, in the unit the typical value reads
+in, and one scale for charts that are read together.**
+
+**Decision.** The legend, the readout, the text form and every figure a page writes beside a chart have three
+significant digits, at most three decimals, and their decimal points in line. The display unit is the one in
+which the middle one of the series' last values is at least 1, and one step larger while the largest value
+would need five digits on the axis. The chart takes values in the unit they came in: it knows bytes, bytes a
+second, time and ratios, and keeps any other name. It writes ±Infinity and NaN as they are and draws neither.
+`scaleFacts` and `shareScales` choose the unit, and for charts compared by height the span of the value axis,
+for several results together; a chart takes that scale with its result or later (`setScale`). An axis has a
+tick on its threshold only for a step the threshold is a whole number of, and no words longer than its
+gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
+(`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
+In the readout under the plot a figure and its unit are whole or not there. What else the line would say gives way in a fixed
+order: of two series the second, the word "nearest:", a marker's words (whole or not there as well: cut, they read as the series'
+name), the name, then of the time its seconds, its date and the rest (`readoutOf`).
+
+**Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
+version 9: the largest series decided how much of the smallest was left. The readability review measured it:
+0.125 s and 0.062 s both read "0.1", and of 36 rates 15 read "< 1" though they differ by a factor of 33. (b)
+As many decimals as the smallest value needs, for every figure ("414.216" beside "0.014"): digits nobody
+compares, and wider columns. (c) A letter for large figures alone ("41.2k" beside "3.20"): two scales in one
+column. (d) A unit for each row ("62.4 ms", "1.2 s"): the column cannot be compared at a glance. (e) The unit
+of the largest value: after one spike to 30 s three services at 40 to 70 ms all read "< 1"; and the median of
+all samples in place of the last ones: the figures compared are the last ones. (f) The page
+scales, the chart formats, as before: the app copied 144,000 values to turn a ratio into per cent, two
+functions chose units, and the chart called 2 GB on an axis in GiB "2,147,483,648". (g) Figures padded with
+no-break spaces to line up: they are copied, read out and searched with the cell; the room is made by the
+style sheet instead (`data-pad`). For the readout: (h) let the line be cut at its end, as through version 9: with three digits
+and seconds in the time, that was the figure on every phone, and "11.0G" read "11.0" (the design review's blocker); (i) a line of its own under
+the buttons at phone width: 20 px more on every chart of a phone, empty while nobody reads, and not needed down to 320 px; (j) the
+seconds before the name: where there is no room for both, the legend's head has the seconds, but the ring and the legend's rows name the series too, and
+the time is what a reader passes on.
+
+**Why.** People come to a legend to compare. Figures that are equal although the values are not are wrong
+answers without a sign that something is missing.
+
+**Would change if** results whose series share nothing but a query become common (a rate beside a count), where
+one unit for the column is a fiction: then a unit for each row, (d), with the points in line.
+
+
+**D118c. A result of many series is painted inside the 100 ms, and nothing says that an answer is awaited once it
+is there. The exception for 37 to 200 series lapses.**
+
+**Decision.** (1) What stands between the last byte and the picture is less. While the rest of an answer downloads,
+the app already works out each series' key and name; a line's path is written as bytes, in whole tenths and relative to the
+point before, and handed to the browser in one piece; the lowest and highest value of a window are read in one loop; a figure
+of the legend is written only where it changed; the colours of a view are saved when the page is idle. The drawing stays
+SVG and stays the same picture, but for places rounded to a tenth of a pixel. (2) `vz-progress` goes in the frame that shows
+what was waited for. The rule that it stays at least 300 ms once shown is taken out of the system. (3) The exception that
+would have let a result of 37 to 200 series miss the budget (`design-system/reviews/chart-speed/second-review.md`) never took effect,
+since its conditions were never all met. It lapsed on 2026-12-31, as it was written to, and is not prolonged: with 200 series the
+chart stands still 54 to 68 ms after the last byte on a desktop (`main` 68 to 77, three sessions) and 40 and 43 ms on a phone (`main` 130 and 131, two sessions), at the 75th percentile of 20 runs.
+That was measured on a quicker machine than the one the exception was written on; there, in the same proportion, a desktop would be at the limit (95 to 106 ms, modelled).
+
+**Alternatives.** For (1): (a) a canvas for the lines: it is drawn on the main thread all the same, and loses the style
+sheet, forced colours and the marks a test or a person's own style can reach; (b) a worker that reads and draws: the matrix
+is read as it arrives already, and what is left is the browser's own work with the picture; (c) coarse lines first and the rest a frame later: the system allows it,
+and it was not needed. For (2): (d) keep the line its 300 ms and count only the result in the tool: the figure would be right
+and the page wrong, with "Waiting for the query." over a drawn chart and over its unit; (e) keep the line and change
+its words ("Answered in 0.6 s"): true, and a second change after the one the person waited for; (f) hold the answer back
+until the line has had its time: a wait made for the sake of its indicator. For (3): (g) another date.
+
+**Why.** On a phone with 200 series the chart was painted 41 ms after the last byte, and "Waiting for the query." left it 80 to 100 ms
+later: the budget counts until the panel is still, so two thirds of what looked like slow drawing was that line. The
+minimum was there so that the line never flashes. But a wait always ends in a change of the region, the answer, an error or "Stopped", and that
+change is what the eye follows.
+
+**Would change if** a session of the budget on the machine it is judged on reads over 100 ms again (`third-review.md`, the
+session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
+than 400 ms, not its end.
 
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 

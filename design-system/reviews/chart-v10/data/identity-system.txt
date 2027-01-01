@@ -1,0 +1,36 @@
+before, capture 1: light, 1440 px done (4 states so far)
+before, capture 1: dark, 1440 px done (8 states so far)
+before, capture 1: light, 400 px done (12 states so far)
+before, capture 1: dark, 400 px done (16 states so far)
+after, capture 1: light, 1440 px done (4 states so far)
+after, capture 1: dark, 1440 px done (8 states so far)
+after, capture 1: light, 400 px done (12 states so far)
+after, capture 1: dark, 400 px done (16 states so far)
+before, capture 2: light, 1440 px done (4 states so far)
+before, capture 2: dark, 1440 px done (8 states so far)
+before, capture 2: light, 400 px done (12 states so far)
+before, capture 2: dark, 400 px done (16 states so far)
+after, capture 2: light, 1440 px done (4 states so far)
+after, capture 2: dark, 1440 px done (8 states so far)
+after, capture 2: light, 400 px done (12 states so far)
+after, capture 2: dark, 400 px done (16 states so far)
+16 states per build, 2 builds; every light image differs from its dark one: true
+before: 2 captures; states whose captures were not all the same image: 0; states whose markup changed between captures: 0
+after: 2 captures; states whose captures were not all the same image: 0; states whose markup changed between captures: 0
+before vs after: 16 states differ
+  system preview/Chart.html, light, 1440 px, rest: rows
+  system preview/Chart.html, light, 1440 px, readout by keyboard on every chart: rows
+  system fixture/index.html, light, 1440 px, rest: rows
+  system fixture/index.html, light, 1440 px, readout by keyboard on every chart: rows
+  system preview/Chart.html, dark, 1440 px, rest: rows
+  system preview/Chart.html, dark, 1440 px, readout by keyboard on every chart: rows
+  system fixture/index.html, dark, 1440 px, rest: rows
+  system fixture/index.html, dark, 1440 px, readout by keyboard on every chart: rows
+  system preview/Chart.html, light, 400 px, rest: rows
+  system preview/Chart.html, light, 400 px, readout by keyboard on every chart: rows
+  system fixture/index.html, light, 400 px, rest: rows
+  system fixture/index.html, light, 400 px, readout by keyboard on every chart: rows
+  system preview/Chart.html, dark, 400 px, rest: rows
+  system preview/Chart.html, dark, 400 px, readout by keyboard on every chart: rows
+  system fixture/index.html, dark, 400 px, rest: rows
+  system fixture/index.html, dark, 400 px, readout by keyboard on every chart: rows
