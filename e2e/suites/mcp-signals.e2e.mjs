@@ -343,13 +343,16 @@ test('MCP-117 another tenant’s key finds none of it, with the ids in hand', { 
   const bad = spans.find((x) => x.name === 'pool.acquire' && x.failed)
   const got = await rpc(stranger.key, 'tools/call', { name: 'get_trace', arguments: { trace_id: bad.traceId, at: iso(Number(bad.startNs / 1_000_000n)) } })
   assert.match(got.result.content[0].text, /^Error not-found: /)
-  for (const args of [
-    { name: 'query', arguments: { lang: 'traceql', expr: `{ trace:id = "${bad.traceId}" }`, ...range } },
-    { name: 'query', arguments: { lang: 'logql', expr: `{service_name="${payments}"}`, ...range } },
-    { name: 'search_telemetry', arguments: { q: runId, signal: 'traces', ...range } },
-    { name: 'search_telemetry', arguments: { q: runId, signal: 'logs', ...range } },
+  const names = [web, checkout, payments, inventory, hostile.service]
+  for (const [name, args] of [
+    ['query', { lang: 'traceql', expr: `{ trace:id = "${bad.traceId}" }`, ...range }],
+    ['query', { lang: 'logql', expr: `{service_name="${payments}"}`, ...range }],
+    ['search_telemetry', { q: runId, signal: 'traces', ...range }],
+    ['search_telemetry', { q: runId, signal: 'logs', ...range }],
   ]) {
-    const { text } = await call(args.name, args.arguments, stranger.key)
-    assert.ok(!text.replaceAll(args.arguments.expr ?? runId, '').includes(runId), text)
+    const { text, s } = await call(name, args, stranger.key)
+    if (name === 'query') assert.equal(s.found ?? s.matched, 0, text)
+    // An answer may repeat the name it was asked for. Any other one would be the other tenant's.
+    assert.deepEqual(names.filter((n) => text.includes(n) && !args.expr?.includes(n)), [], text)
   }
 })
