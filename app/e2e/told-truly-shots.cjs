@@ -37,14 +37,14 @@ async function main() {
   const STATES = {
     'list-no-network': ['/monitors', (p) => p.waitForSelector('[data-testid=monitor-row]'), offline],
     'monitor-no-network': [monitor, drawn, offline],
-    'dashboard-no-network': ['/dashboards?id=services_overview', answered, async (p) => { await offline(p); await refresh(p) }],
+    'dashboard-no-network': ['/dashboards?id=services_overview', answered, async (p) => { await offline(p); await refresh(p) }, { show: '[data-panel=requests]' }],
     'panel-not-updated': ['/dashboards?id=services_overview', answered, async (p) => {
       await p.route('**/api/v1/query_range', (r) => (/^(sum\(rate\(http_requests_total\[|pod_cpu)/.test(new URLSearchParams(r.request().postData() || '').get('query')) ? busy(r) : r.continue()))
       await p.clock.fastForward(20_000)
       await refresh(p)
       await p.clock.fastForward(20_000)
       await sleep(800)
-    }],
+    }, { show: '[data-panel=requests]' }],
     'delivery-failed': [monitor, drawn, async () => {}, { before: () => hook(`monitors?delivery=${encodeURIComponent('HTTP 405')}`) }],
     'monitor-deleted': [monitor, drawn, async (p) => { await p.route(`**/api/v1/monitors/${firing}`, refused(404, 'not_found')); await refresh(p); await later(p) }],
     'key-refused': [monitor, drawn, async (p) => { await p.route('**/api/v1/**', refused(401, 'unauthorized')); await refresh(p); await later(p) }],
@@ -72,6 +72,8 @@ async function main() {
           await ready(page)
           await sleep(600)
           await then(page)
+          // On a phone the panels are under the fold: from the line over them on.
+          if (opts.show && width === 400) { await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), opts.show); await sleep(300) }
           await page.screenshot({ path: path.join(out, `${name}-${theme}-${width}.png`), fullPage: !!opts.full })
           console.log('ok   ', name, theme, width)
         } catch (e) {

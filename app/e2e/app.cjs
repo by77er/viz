@@ -1016,7 +1016,7 @@ async function main() {
       await sleep(200)
       check('APP-F8: a link whose range ends before it starts says so at the time fields and in the result\'s place; nothing is asked', empty.place === 'This time range is emptySet another range above to run the query.' && empty.field === 'To is not after From. Set From earlier, or To later.' && sent.length === 0, JSON.stringify({ ...empty, sent }))
       await page.click('[data-testid=preset-1h]')
-      check('… and a preset repairs it', await page.waitForSelector('[data-testid=chart] svg.vz-plot', { state: 'attached', timeout: 5000 }).then(() => true, () => false))
+      check('… and a preset repairs it', empty.place !== null && await page.waitForSelector('[data-testid=chart] svg.vz-plot', { state: 'attached', timeout: 5000 }).then(() => true, () => false))
 
       // F12: values that are no quantity.
       const cells = async (q) => {

@@ -595,7 +595,7 @@ async function main() {
       check('APP-F8: a dashboard\'s link whose range ends before it starts says so at the time fields and in the panels\' place; no query is sent, and no panel is counted', empty.place === 'This time range is emptySet another range above to see the panels.' && empty.field === 'To is not after From. Set From earlier, or To later.' && empty.panels === '' && queries(w.sent).length === 0, JSON.stringify(empty))
       await page.click('[data-testid=preset-1h]')
       await settled(page, 12)
-      check('… and a preset repairs it', (await panels(page)).every((p) => p.state === 'answered'))
+      check('… and a preset repairs it', empty.place !== null && (await panels(page)).every((p) => p.state === 'answered'))
 
       // F13: several values of a variable, from the dashboard and from a link.
       await spec('service_red', (s) => {
@@ -678,7 +678,7 @@ async function main() {
       const heldAge = await cpuEnd()
       check('[again] a panel somebody is reading (the focus is in its legend) keeps what it shows, and says how old it is; the others are new', held.focus && held.others === 0 && /3\d s ago/.test(heldAge), JSON.stringify({ mark, ...held, age: heldAge }))
       await page.evaluate(() => document.activeElement.blur())
-      check('[again] … and gets the newer answer once they are done', await until(async () => !/3\d s ago/.test(await cpuEnd())), await cpuEnd())
+      check('[again] … and gets the newer answer once they are done', /3\d s ago/.test(heldAge) && await until(async () => !/3\d s ago/.test(await cpuEnd())), await cpuEnd())
 
       // A hidden page.
       const n3 = sent()
@@ -750,7 +750,7 @@ async function main() {
       await ctx.setOffline(false) // the browser says so, and the page tries at once
       await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).catch(() => {})
       await page.waitForFunction(() => !document.querySelector('[data-testid=not-updated]'), null, { timeout: 8000 }).catch(() => {})
-      check('[offline] … and when it is back, the banner goes and the panels are read again without a press', !(await page.$('[data-testid=offline-banner]')) && !(await page.$('[data-testid=not-updated]')))
+      check('[offline] … and when it is back, the banner goes and the panels are read again without a press', cut.marks === 12 && !(await page.$('[data-testid=offline-banner]')) && !(await page.$('[data-testid=not-updated]')))
       // The network goes between the sign-in and the list: nothing to keep, so the page says that viz did not answer, and comes by itself when it does.
       // (Without any answer the sign-in form says so itself: e2e/keys.cjs.)
       await page.route('**/api/**', (r) => (/\/whoami$/.test(new URL(r.request().url()).pathname) ? r.continue() : r.abort('internetdisconnected')))
