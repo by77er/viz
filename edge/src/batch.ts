@@ -306,8 +306,8 @@ export class Collector {
 
     // FNV-1a 64 over `name 0 value 0`, while copying the entry. The hash is kept as four parts of 16
     // bits, h3 the highest, and multiplied by the prime 2^40 + 435. No number here needs more than 30 bits:
-    // keep it so. Workerd compresses pointers, and in code not yet optimised a larger number is an object on the heap. With several for each byte, 32 MiB of
-    // labels took 1.3 to 8.2 s of CPU on Cloudflare (edge/README.md, "The series of a point is found again").
+    // keep it so. Larger ones are heap objects in workerd's unoptimised code, which made this several times as slow there
+    // (edge/README.md, "The series of a point is found again by its own attributes").
     let h0 = 0x2325
     let h1 = 0x8422
     let h2 = 0x9ce4

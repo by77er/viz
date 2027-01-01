@@ -319,7 +319,8 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
   JSON. Routed per resource, as spans, to `{pool}/logs`. What a record has beside its attributes
   becomes metadata too since D116: `scope_name`, `scope_version`, `event_name`,
   `dropped_attributes_count`, `scope_dropped_attributes_count`, in that order, each only if no
-  attribute has its name and the row has room for it, so none of them can cost a record. What the
+  attribute has its name and the row has room for it, so none of them refuses a record. They count towards
+  `maxDecodedBytes` of the request, as all of a row does. What the
   scope has is written once with the metadata of the scope (`Under.full`), for the records that have room for all of it.
 - **Loki push.** Labels parsed from `{name="value", …}` (Go escapes, `\xHH`, `\u`, octal,
   trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
@@ -1066,7 +1067,7 @@ What the tests hold, each of which fails on the sources before the change:
   UTF-8 becomes U+FFFD wherever a string can stand.
 - *What a log record has beside its attributes* (`test/logs.test.ts`) is stored as metadata, an attribute of the same name wins, and with 128 entries, or
   64 KiB less a few bytes, what fits is added and nothing is refused. `test/levels.test.ts` compares 400 random resources with a model that is written without the lists made once.
-- *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values` refused alone, and streams with neither
+- *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values`, or with `null`, refused alone, exactly 128 names stored and 129 refused, and streams with neither
   `job` nor `instance` spread over the tenant's shards.
 
 **Against `main`** (`node bench/differential.mjs origin/main --seeds 1`, 10,254 requests): 9,045 the same, 204 the same but for a reason's words, 1,005 different. To see
@@ -1078,13 +1079,13 @@ with another reason, because the name is no longer one), and 489 damaged metrics
 48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
 8,200 entries.
 
-`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, after the merge with main (#62): 320 of 320; `tsc` clean. Real senders with the files of "Send data" as printed
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, after the merge with main (#62) and the review (`design/reviews/d116-ingest-rest.md`): 321 of 321; `tsc` clean. Real senders with the files of "Send data" as printed
 (Prometheus, the Collector, Alloy, Promtail; `e2e/suites/ingest-senders.e2e.mjs`) against a whole viz on this machine: 5 of 5.
 
 **Other readers.** `scripts/otel-corpus.mjs` now sends scopes, event names, counts of dropped attributes and metadata names to be mended. Seeds 1 and 2, scale 2 (3,949 spans, 11,576 log entries):
 flushed and read back by `engine/storage/readback`, and by PyArrow 27.0.0 and DuckDB 2.0.1 (549,225 checks), without a difference from what the generator expects.
 
-**Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): 45 of 45 of this change are killed, and so are the six of
+**Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): 47 of 47 of this change are killed, and so are the six of
 "A refusal keeps the data" again. Of the 20 named `levels:`, which the change touches, 19: "a metric without points is refused" lives, as below. Two older mutants lived
 at first, because the tests that caught them had shown something that is no longer refused: "a value past the limit not read" (they now have a value cut short) and
 "UTF-8 surrogates accepted" (the test of `validUtf8`, which Remote Write uses, now tries every first byte with every second). Both are killed.
@@ -1113,6 +1114,8 @@ at first, because the tests that caught them had shown something that is no long
 | push: protobuf without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
 | push: a stream without values is passed over in silence | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
 | push: a stream without values refuses the push | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream whose values are null is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: the 129th metadata name is left out and nobody told | Loki push: an entry may have 128 metadata names, and one more refuses it |
 | beside: the scope name is dropped | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
 | beside: the scope version is dropped | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
 | beside: the event name is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
@@ -1611,6 +1614,10 @@ median of 20 requests in workerd):
 
 So histograms take a fifth to two fifths less time, and gauges and sums about a tenth more. Slower too are points that are all new and have large labels of their
 own, which are hashed once more: 1,000 gauges with one value of 7,900 characters take 51 ms and took 36 (measured here, in the review).
+
+**On Cloudflare** (measured there 2027-01-01, on a stage with this change, five requests a kind, each in a minute of its own): bodies of 3.2 to 4.0 MB that are refused at the
+label limit (413) cost the ingest Worker 0.2 to 0.6 s of CPU (medians 0.21 to 0.50 s). Before the change the three worst kinds cost 3.3 to 3.7, 1.3 to 2.0 and 7.6 to 8.2 s. Part of that was the hash:
+numbers over 2^30 are heap objects in workerd's code that is not optimised yet, and no number in it needs more than 30 bits now.
 
 **Label bytes read**, MiB, before and now, with the resource of a Java service in Kubernetes (18 attributes, measured here): 8,192 gauge points in 8 exports of
 1,024 series 6.7, 4.8; 30,000 in 5 exports 24.6, 8.9; 8,192 histograms of their own series 25.6, 14.8; 512 histograms in 16 exports 139.5, 12.0; with 30 attributes more,

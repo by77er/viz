@@ -7782,22 +7782,26 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
 - **What viz cannot read costs the item it is in.** Bytes that are not UTF-8 in an OTLP request are stored as U+FFFD, in metrics as in
   traces and logs; a value nested more than 16 deep refuses its own point, span or record. A sender drops a request answered 400, all of it,
   so one bad byte cost a whole batch, and U+FFFD is what the OTLP specification recommends. To refuse the item with bad bytes: traces and
-  logs already mend them, and the rest of the item is what somebody wants.
+  logs already mend them, and the rest of the item is what somebody wants. Two values that
+  differ only in such bytes are one value then, and in a metric one series, which keeps one of two points with the same time though both are answered as stored.
 - **A Loki push is mended or refused, and not acknowledged and lost.** Names of structured metadata are made legal and joined as OTLP
   attributes are; a push without a stream is 400, and a JSON stream without `values` is refused on its own. Loki refuses the first and
   acknowledges the second. A stream *label* that breaks the rule is still refused: it names the stream.
 - **What a log record has beside its attributes is structured metadata**: the event name, the scope's name and version, the counts of
   dropped attributes, which viz dropped. The names are those Loki gives them, so that queries written for Loki find them, and not
   `otel_scope_name`, which is right for Prometheus. An attribute of the same name wins, which Loki does the other way: a sender that sets
-  `scope_name` today would see its value change. They never cost a record: what has no room, or is of the wrong type, is left out.
+  `scope_name` today would see its value change. What has no room in the row, or is of the wrong type, is left out and costs no record.
 - **A pushed stream with neither `job` nor `instance`** is routed by its `stream_id`. All of a tenant's such streams went to one of its
   shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
   sender's streams in one batch, and each further shard that a push touches is billed again.
 
 What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
-count towards the rate and the storage. Metadata is part of a row's key, so a log request answered by the release before and sent again to
+count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
+whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in
+the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. To leave the entries out of a
+nearly full request would make what is stored depend on the order in it. Metadata is part of a row's key, so a log request answered by the release before and sent again to
 this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
-push with several jobs always was.
+push with several jobs always was: with two shards, two reservations and two appends where there was one append.
 
 ## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
 
