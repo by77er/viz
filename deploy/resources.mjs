@@ -333,9 +333,10 @@ const FEW = 100
  * Deletes the objects of a bucket, 1,000 with each call of R2's S3 API (`lib/r2-batch.mjs`). What that leaves, and everything when it
  * is refused, goes one object a call through Cloudflare's own API. Cloudflare allows an account 1,200 of those in five
  * minutes, and a deploy that runs meanwhile needs some of them, so nothing here runs side by side. Says how many there are,
- * and every half minute how many are left and about how long they take. Stopped, it goes on where it was when it is run again.
+ * and every half minute how many are left and about how long they take. An object that is gone (404) is deleted: a call may have
+ * deleted it and its answer been lost. Stopped, it goes on where it was when it is run again.
  */
-export async function emptyBucket(bucket, all, { batch = () => batchRemover(bucket), remove = (key) => cf('DELETE', `/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`), now = Date.now, say = log } = {}) {
+export async function emptyBucket(bucket, all, { batch = () => batchRemover(bucket), remove = (key) => cf('DELETE', `/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`, undefined, { okStatuses: [404] }), now = Date.now, say = log } = {}) {
   let keys = all
   if (all.length > FEW) {
     say(`${bucket}: ${all.length} objects to delete, ${BATCH_KEYS} at a time`)

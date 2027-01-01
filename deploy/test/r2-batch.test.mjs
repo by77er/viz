@@ -10,12 +10,12 @@ const TOKEN = 'a-token-of-the-test'
 const ACCOUNT = 'acc0'
 const saved = { fetch: globalThis.fetch, token: process.env.CLOUDFLARE_API_TOKEN, account: process.env.CLOUDFLARE_ACCOUNT_ID }
 const sha256 = (s) => createHash('sha256').update(s).digest('hex')
-let bucket, calls, refuse, userToken, keep, fail
+let bucket, calls, refuse, userToken, keep, fail, lose, errors
 const answer = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })
 
 beforeEach(() => {
   Object.assign(process.env, { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCOUNT })
-  ;[bucket, calls, refuse, userToken, keep, fail] = [new Set(), [], null, false, new Set(), 0]
+  ;[bucket, calls, refuse, userToken, keep, fail, lose, errors] = [new Set(), [], null, false, new Set(), 0, false, null]
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url)
     calls.push(`${init.method ?? 'GET'} ${u.host}${u.pathname}`)
@@ -24,7 +24,7 @@ beforeEach(() => {
       return u.pathname.includes('/user/') !== userToken ? answer(401, { success: false, errors: [{ code: 1000, message: 'Invalid API Token' }] }) : answer(200, { success: true, result: { id: 'token-id', status: 'active' } })
     }
     if (init.method === 'DELETE') {
-      bucket.delete(decodeURIComponent(u.pathname.split('/objects/')[1]))
+      if (!bucket.delete(decodeURIComponent(u.pathname.split('/objects/')[1]))) return answer(404, { success: false, errors: [{ code: 10007, message: 'The specified key does not exist.' }] })
       return answer(200, { success: true, result: {} })
     }
     assert.equal(u.href, `https://${ACCOUNT}.r2.cloudflarestorage.com/viz-x-lake?delete=`)
@@ -41,6 +41,8 @@ beforeEach(() => {
     assert.ok(keys.length <= 1000)
     const not = keys.filter((k) => keep.has(k))
     for (const k of keys) if (!keep.has(k)) bucket.delete(k)
+    if (lose) return answer(400, '')
+    if (errors) return answer(200, `<DeleteResult>${errors}</DeleteResult>`)
     return answer(200, `<?xml version="1.0"?><DeleteResult>${not.map((k) => `<Error><Key>${k.replace(/&/g, '&#38;').replace(/</g, '&lt;')}</Key><Code>InternalError</Code></Error>`).join('')}</DeleteResult>`)
   }
 })
@@ -97,4 +99,21 @@ test('a call that R2 cannot take now is sent again; a few objects need none', as
   assert.deepEqual([[...bucket], posts()], [[], 2])
   await emptyBucket('viz-x-lake', filled(100), { say: () => assert.fail('nothing to say of a few') })
   assert.deepEqual([[...bucket], posts(), singles()], [[], 2, 100])
+})
+
+test('objects that were deleted though the call seems to have failed are gone, and that is what was asked', async () => {
+  lose = true
+  await emptyBucket('viz-x-lake', filled(150), { say: () => {} })
+  assert.deepEqual([[...bucket], posts(), singles()], [[], 1, 150])
+})
+
+test('an answer that does not name what it left fails the call, at once; a key is decoded once, whichever way it is written', async () => {
+  const many = await batchRemover('viz-x-lake')
+  for (const nameless of ['<Error><Code>InternalError</Code></Error>', '<Error><Key></Key><Code>InternalError</Code></Error>']) {
+    errors = nameless
+    await assert.rejects(many(filled(3)), /names no key/)
+  }
+  assert.equal(posts(), 2)
+  errors = ['a&#38;lt;b', 'a&#x26;amp;b', 'a&amp;#38;b', 'a&lt;&#98;&apos;'].map((k) => `<Error><Key>${k}</Key></Error>`).join('')
+  assert.deepEqual(await many(filled(3)), ['a&lt;b', 'a&amp;b', 'a&#38;b', "a<b'"])
 })

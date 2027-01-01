@@ -35,7 +35,15 @@ export function signed({ method, url, headers = {}, body = '', accessKeyId, secr
 
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }
 const xml = (s) => s.replace(/[&<>"']/g, (c) => ENTITIES[c])
-const unxml = (s) => s.replace(/&#(x[0-9a-f]+|\d+);/gi, (_, n) => String.fromCodePoint(Number(/^x/i.test(n) ? `0${n}` : n))).replace(/&(amp|lt|gt|quot|apos);/g, (e) => Object.keys(ENTITIES).find((c) => ENTITIES[c] === e))
+/** Both kinds of entity in one pass: what one of them gives is not read again. */
+const unxml = (s) => s.replace(/&(?:#(x[0-9a-f]+|\d+)|amp|lt|gt|quot|apos);/gi, (e, n) => (n ? String.fromCodePoint(Number(/^x/i.test(n) ? `0${n}` : n)) : (Object.keys(ENTITIES).find((c) => ENTITIES[c] === e) ?? e)))
+/** The key an `<Error>` of the answer names. Without one it is not known what is left, and the call has failed. */
+const keyOf = (error) => {
+  const key = /<Key>([\s\S]+?)<\/Key>/.exec(error)?.[1]
+  if (key === undefined) throw new NoKey('the answer names no key for what it did not delete')
+  return unxml(key)
+}
+class NoKey extends Error {}
 /** XML 1.0 has no way to write these characters, and a reader may change a line end or drop a space at an end. */
 const writable = (key) => key === key.trim() && !/[\u0000-\u001f\u007f-\u009f\ufffe\uffff]/.test(key) && key.isWellFormed()
 
@@ -73,10 +81,11 @@ export async function batchRemover(bucket) {
         const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) })
         const text = await res.text()
         // Quiet: it names only what it did not delete.
-        if (res.ok && /<DeleteResult[\s/>]/.test(text)) return [...left, ...[...text.matchAll(/<Error>[\s\S]*?<\/Error>/g)].map(([e]) => unxml(/<Key>([\s\S]*?)<\/Key>/.exec(e)?.[1] ?? ''))]
+        if (res.ok && /<DeleteResult[\s/>]/.test(text)) return [...left, ...[...text.matchAll(/<Error>[\s\S]*?<\/Error>/g)].map(([e]) => keyOf(e))]
         status = `${res.status} ${/<Code>([A-Za-z]+)<\/Code>/.exec(text)?.[1] ?? ''}`.trim()
         if (res.status < 500 && res.status !== 429) attempt = ATTEMPTS
       } catch (e) {
+        if (e instanceof NoKey) throw e
         if (attempt >= ATTEMPTS) throw new Error(`no answer (${e.name})`)
       }
       if (attempt >= ATTEMPTS) throw new Error(status)
