@@ -174,6 +174,20 @@ test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and
   }
 })
 
+test('/openapi.json describes the answer of /healthz as contracts/health.ts does: every field of the deployment and of a backend', () => {
+  const contract = readFileSync(join(HERE, '../contracts/health.ts'), 'utf8')
+  const fields = (name) => [...contract.split(`export interface ${name} {`)[1].split('\n}')[0].replace(/\/\*\*.*?\*\//gs, '').matchAll(/^  (\w+)(\??):/gm)].map(([, k, optional]) => [k, optional === ''])
+  const { responses } = openapi.paths['/healthz'].get
+  for (const status of ['200', '503']) {
+    const whole = responses[status].content['application/json'].schema, backend = whole.properties.backends.additionalProperties
+    for (const [name, schema] of [['DeploymentHealth', whole], ['BackendHealth', backend]]) {
+      assert.ok(fields(name).length > 5, `${name} is read from the contract`)
+      assert.deepEqual(Object.keys(schema.properties).sort(), fields(name).map(([k]) => k).sort(), name)
+      assert.deepEqual([...schema.required].sort(), fields(name).filter(([, always]) => always).map(([k]) => k).sort(), name)
+    }
+  }
+})
+
 test('the server card and the catalog name the endpoints as they are', () => {
   const card = JSON.parse(site.files['/mcp/server-card'].text)
   assert.equal(card.remotes[0].url, `${site.origin}${f.mcp.path}`)

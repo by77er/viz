@@ -112,7 +112,7 @@ export async function untilFresh(attempt, ready, { deadline = Date.now() + fresh
 
 /**
  * Reads `id` of `worker` until `ready(info)`, retrying within the budget; returns the last answer.
- * `opts` as untilFresh's: a deadline shared with what follows the read (release.mjs promoteVersion).
+ * `opts` as untilFresh's: a deadline shared with what follows the read (release.mjs deployFresh).
  */
 export function readFresh(api, worker, id, ready = (info) => Boolean(info), opts) {
   return untilFresh(() => api.versionInfo(worker, id), ready, opts)
