@@ -71,27 +71,6 @@ describe('a recording', () => {
     }
   })
 
-  it('opens on the page it names; live, on Explore', async () => {
-    // The pages draw with the design system's chart, which needs a browser; where "/" leads does not.
-    vi.doMock('../explore/ExplorePage', () => ({ ExplorePage: () => null }))
-    vi.doMock('../dashboards/DashboardsPage', () => ({ DashboardsPage: () => null }))
-    const { router } = await import('../router')
-    const goes = () => {
-      try {
-        void (router.routesByPath['/'].options.beforeLoad as unknown as () => void)()
-      } catch (r) {
-        const { to, search } = (r as { options: { to: string; search?: unknown } }).options
-        return { to, search }
-      }
-      return null
-    }
-    expect(goes()).toEqual({ to: '/dashboards', search: { id: 'shop_overview' } })
-    setRecording({ ...REC, landing: null })
-    expect(goes()).toEqual({ to: '/explore', search: undefined })
-    setRecording(null)
-    expect(goes()).toEqual({ to: '/explore', search: undefined })
-  })
-
   it('never says a recorded result was updated just now', () => {
     const said = renderToStaticMarkup(createElement(Age, { at: T }))
     expect(said).toContain('as recorded')

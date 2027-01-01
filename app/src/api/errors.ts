@@ -17,6 +17,7 @@
  *   404 not_recorded, 405 read_only, 410 recording_ended
  *                                             a recording (contracts/public.ts): not a fault
  */
+import { READ_ONLY, RECORDING_ENDED } from '../../../contracts/public'
 import { isRecordingRefusal, PromApiError } from './client'
 import { isFrozen, now, recordingStart } from '../lib/clock'
 import { momentText } from '../lib/timeInput'
@@ -185,8 +186,8 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
 /** A recording's refusal, in its terms: nothing failed. */
 export function recordingAdvice(error: unknown): string {
   const type = error instanceof PromApiError ? error.errorType : ''
-  if (type === 'recording_ended') return 'This demo was a recording, and it has ended: it no longer answers.'
-  if (type === 'read_only') return 'This demo is a recording: nothing in it can be changed.'
+  if (type === RECORDING_ENDED) return 'This demo was a recording, and it has ended: it no longer answers.'
+  if (type === READ_ONLY) return 'This demo is a recording: nothing in it can be changed.'
   const from = recordingStart()
   const since = from === null ? '' : ` from ${momentText(from / 1000, now())} on`
   return `This demo is a recording of one instant, and it holds no answer for this request. Nothing failed. It answers any metric query${since}, the dashboards, and the monitors as they stood.`
