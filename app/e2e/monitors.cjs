@@ -675,6 +675,10 @@ async function main() {
       await page.click('[data-testid=refresh]')
       const pressed = await until(() => ends().length > e2)
       check('[again] Refresh reads the chart as well', pressed, `${ends().length - e2}`)
+      // Its answers are here: the time to the next read runs from them, and the age on screen may still be that of the read before.
+      const open = () => [/query_range$/, new RegExp(`/api/v1/monitors/${FIRING.id}$`)].some((u) => w.sent.filter((r) => r.method !== 'OPTIONS' && u.test(r.url)).length > w.answers.filter((r) => u.test(r.url)).length)
+      await until(() => !open())
+      await sleep(300)
       // Somebody has the crosshair on the chart when the next answer comes.
       await until(async () => /just now| [0-5] s ago/.test(await age()))
       const plot = await page.locator('[data-testid=monitor-chart] svg.vz-plot').boundingBox()
