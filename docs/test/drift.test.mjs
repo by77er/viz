@@ -83,7 +83,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     'remote_write', // Prometheus's name for it
     ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
-    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval'],
+    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval', 'group_wait'],
     // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions, now and before.
     ...['delta_to_cumulative', 'otlp_http', 'sending_queue', 'min_size', 'max_size', 'send_batch_size', 'send_batch_max_size', 'http_server_request_duration_seconds', 'http_server_duration_milliseconds'],
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.

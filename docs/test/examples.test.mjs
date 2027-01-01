@@ -69,19 +69,38 @@ test('every curl example calls a path viz answers, with a body that parses', () 
   }
 })
 
-const { compileConfig, matchRoutes } = await import(join(ROOT, 'ruler/src/amconfig.ts'))
+const { compileConfig, effectiveConfig, matchRoutes } = await import(join(ROOT, 'ruler/src/amconfig.ts'))
 const notifierConfig = (body) => {
   const compiled = compileConfig(body, null)
   assert.ok(compiled.ok, JSON.stringify(compiled.errors))
   return compiled.config
 }
 
-test('the route on the page is one for the watchdog', () => {
+test('the settings on the page send the watchdog to its receiver, and the other alerts to the webhook', () => {
   const shown = marked('watchdog-route')
   assert.equal(shown.length, 1)
-  const route = JSON.parse(shown[0].text)
-  const { root } = notifierConfig({ route: { receiver: 'rest', routes: [route] }, receivers: ['rest', route.receiver].map((name) => ({ name, webhook_configs: [{ url: 'https://hooks.example.com/x' }] })) })
-  assert.deepEqual(matchRoutes(root, { alertname: 'DeadMansSwitch' }).map((r) => [r.receiver, r.watchdog]), [[route.receiver, true]])
+  const { root } = notifierConfig(JSON.parse(shown[0].text))
+  const to = (alertname) => matchRoutes(root, { alertname }).map((r) => [r.receiver, r.watchdog])
+  assert.deepEqual([to('DeadMansSwitch'), to('A')], [[['heartbeat', true]], [['viz:default', false]]])
+})
+
+const alerting = pages.find((p) => p.file === '50-dashboards-and-monitors.md').body
+
+test('the times on the page are those of a tenant that has set only its webhook', () => {
+  const { root } = effectiveConfig(null, { url: 'https://hooks.example.com/x', sendResolved: true, secret: null, format: 'json' })
+  for (const [field, words, ms] of [['group_wait', '30 seconds', root.groupWaitMs], ['group_interval', 'five minutes', root.groupIntervalMs], ['repeat_interval', 'four hours', root.repeatIntervalMs]]) {
+    const line = alerting.split('\n').find((l) => l.startsWith('- ') && l.includes(`(\`${field}\`)`))
+    assert.ok(line?.includes(words), `${field}: ${line}`)
+    assert.equal(ms, { '30 seconds': 30_000, 'five minutes': 300_000, 'four hours': 14_400_000 }[words], field)
+  }
+})
+
+test('the severities on the page are those that an SLO and an anomaly monitor can have', () => {
+  for (const [kind, file] of [['An SLO monitor', 'slo.ts'], ['An anomaly monitor', 'anomaly.ts']]) {
+    const [, known] = /^const SEVERITIES: \w+\[\] = \[(.*)\]$/m.exec(readFileSync(join(ROOT, 'ruler/src', file), 'utf8'))
+    const line = alerting.split('\n').find((l) => l.startsWith(`- ${kind} `))
+    assert.deepEqual([...line.matchAll(/`([a-z]+)`/g)].map((m) => m[1]), [...known.matchAll(/'([a-z]+)'/g)].map((m) => m[1]), kind)
+  }
 })
 
 test('bodies go through the code that would receive them', () => {
@@ -112,8 +131,8 @@ test('bodies go through the code that would receive them', () => {
       checked++
     } else if (r.path === '/api/v1/monitors/notifier') {
       const { root } = notifierConfig(JSON.parse(r.body))
-      // As the page says: the critical ones to the second receiver, the rest to the webhook.
-      assert.deepEqual(['critical', 'warning'].map((severity) => matchRoutes(root, { alertname: 'A', severity }).map((x) => x.receiver)), [['on-call'], ['viz:default']])
+      // As the page says: those that page to the second receiver, the rest to the webhook.
+      assert.deepEqual(['page', 'ticket'].map((severity) => matchRoutes(root, { alertname: 'A', severity }).map((x) => x.receiver)), [['on-call'], ['viz:default']])
       checked++
     } else if (r.path === '/api/v1/control/settings/retention') {
       const body = JSON.parse(r.body)

@@ -22,7 +22,7 @@ curl -sS https://viz.bitcru.sh/api/v1/control/dashboards -H "Authorization: Bear
 
 Who may change a dashboard directly: a key with `dashboards:apply` or `admin`. A key with only `dashboards:write`, or an agent's key while the tenant's `agentsMayApply` is off (the default), proposes instead: the same request becomes a proposal, and nothing changes until a person applies it.
 
-```sh title=Rename_a_panel_dry_run check=curl
+```sh title=Rename_a_panel_(dry_run) check=curl
 curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/service_red \
   -H "Authorization: Bearer $VIZ_KEY" \
   -H "Content-Type: application/json" \
@@ -52,7 +52,7 @@ A monitor is one alerting rule with how it is shown and who is told. It is one o
 
 Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field, also of a `DELETE`): `true` reports what would happen and changes nothing. Anything but `true` or `false` is refused, and so is another spelling of the name.
 
-```sh title=Create_a_threshold_monitor_dry_run check=curl
+```sh title=Create_a_threshold_monitor_(dry_run) check=curl
 curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
   -H "Authorization: Bearer $VIZ_KEY" \
   -H "Content-Type: application/json" \
@@ -67,9 +67,21 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 `POST /api/v1/monitors/{id}/acknowledge` records who acknowledged the monitor's firing alerts and stops repeat notifications until they resolve; nothing is hidden. `POST /api/v1/monitors/{id}/silence` silences them for a duration, and `POST /api/v1/monitors/silences/undo` takes a silence back while its undo window is open. Both need `monitors:ack`.
 
-### Notifications {#notifications}
+### Routes {#monitor-routes}
 
-With nothing set but the tenant's webhook, in [the notifications setting](/docs/control#notifications), every alert goes there, in one message for each `alertname`: the first after 30 seconds, changes at most every five minutes, a repeat every four hours. An incident in which alerts of 50 names fire is 50 messages; [settings of your own](#receivers) can group them otherwise. A webhook that you set while an alert fires is told of it within about a minute if the alert began in the last hour, and within about six otherwise.
+{{block:ruler-routes}}
+
+## Notifications {#notifications}
+
+[Several receivers](#receivers) · [When viz falls silent](#dead-mans-switch) · [When a receiver does not answer](#delivery) · [Receive notifications](#receive)
+
+To be told when something is wrong, set a webhook: an address that viz sends a message to. It is `webhookUrl` in [the notifications setting](/docs/control#notifications). Every alert of your monitors then goes there, in one message for each alert name (`alertname`):
+
+- The first message comes 30 seconds after an alert fires (`group_wait`).
+- Changes come at most every five minutes (`group_interval`).
+- While the alert goes on firing, a repeat comes every four hours (`repeat_interval`).
+
+[Settings of your own](#receivers) can change each of these, for all alerts or for one route, and can put alerts of several names into one message. Without that, an incident in which alerts of 50 names fire is 50 messages. If you set the webhook while an alert is firing, the first message takes up to about six minutes.
 
 A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name, a password or a fragment (`#`) in it.
 
@@ -77,9 +89,15 @@ Alerts with the same name and the same labels are one alert, also when they come
 
 ### Send alerts to several receivers {#receivers}
 
-`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are. `viz:default` is the tenant's webhook. Here the critical alerts go to a second receiver, and everything else to the webhook:
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are. A route goes by the labels of an alert, and the usual one is `severity`:
 
-```sh title=Critical_alerts_to_a_second_receiver_dry_run check=curl
+- An SLO monitor sets it itself: `page` when the error budget burns fast, `ticket` when it burns slowly.
+- An anomaly monitor has `page`, `ticket` or `info`; you choose it in `anomaly.severity`.
+- A threshold or an expression has it only if you give it one: `"labels": {"severity": "page"}`.
+
+Here the alerts that page go to a second receiver, and every other alert of your monitors to the tenant's webhook, `viz:default`:
+
+```sh title=Alerts_that_page_go_to_a_second_receiver_(dry_run) check=curl
 curl -sS -X PUT "https://viz.bitcru.sh/api/v1/monitors/notifier?dryRun=true" \
   -H "Authorization: Bearer $VIZ_KEY" \
   -H "Content-Type: application/json" \
@@ -89,7 +107,7 @@ curl -sS -X PUT "https://viz.bitcru.sh/api/v1/monitors/notifier?dryRun=true" \
     "group_by": ["alertname"],
     "routes": [{
       "receiver": "on-call",
-      "matchers": ["severity=\"critical\""]
+      "matchers": ["severity=\"page\""]
     }]
   },
   "receivers": [{
@@ -104,21 +122,35 @@ curl -sS -X PUT "https://viz.bitcru.sh/api/v1/monitors/notifier?dryRun=true" \
 
 With `?dryRun=true` the settings are checked and nothing is saved; without it they apply at once. `group_by` says which alerts share a message: without it, all that take the same route do. A receiver has at most 16 destinations, and a field viz does not use is refused.
 
-- **A monitor can choose.** It names its receiver itself in `notify`: one of the settings, or `viz:default`. `notifies` in a monitor says who hears of it: while it fires, the receivers of its alerts; before that, those that its own labels lead to, with `notifiesDependsOnSeries` if a route goes by a label that only the series have.
-- **What `GET` shows.** A webhook secret is write-only, and the path of an address is often a credential too, so `GET` shows neither: `has_secret`, and for an address where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`. The mark is the same wherever the same address stands. Sent back in that form, an address keeps its stored value and secret, so what `GET` answers can be changed and `PUT` again.
+- **A monitor can choose its receiver** in `notify`: one from the settings, or `viz:default`. To see who hears of a monitor, read its `notifies`. If that depends on a label that only its series have, `notifiesDependsOnSeries` is there too.
+- **`GET` hides secrets.** For a webhook secret it shows only `has_secret`. For an address it shows the host, and a mark in place of the path: `https://hooks.example.com/…#7f3a9c21…`. The same address has the same mark everywhere. Leave both as they are and `PUT` the answer back: viz keeps the stored address and secret.
 - **When the settings change,** every destination they name hears at once what fires, unless it has been told already. A destination is its address: it can move to another receiver without hearing everything again. Change `group_by` and routes while the receivers answer: one that is away during such a change may never hear that an alert it was told about is over.
-- **Removing.** If you remove a receiver that monitors name, the answer warns you (`warnings`), and their alerts go where the routes send them. `DELETE /api/v1/monitors/notifier` removes the settings, and everything goes to the tenant's webhook again.
+- **Removing.** If you remove a receiver that monitors name, the answer warns you (`warnings`), and their alerts go where the routes send them. `DELETE /api/v1/monitors/notifier` removes the settings, and all alerts of your monitors go to the tenant's webhook again.
 
 ### Be warned when viz falls silent {#dead-mans-switch}
 
-viz adds one alert of its own, `DeadMansSwitch`. It always fires, and it goes only to a receiver that you name for it, so that a service that expects a message every so often can warn you when none comes. Name it in a route, with a `repeat_interval` shorter than that service waits:
+viz adds one alert of its own, `DeadMansSwitch`. It always fires, so that a service that expects a message every so often can warn you when none comes. It goes only to a receiver that a route names for it. Until January 2027 it went wherever your other alerts went: if a service watches for it and has gone quiet, it needs this route.
 
-```json title=A_route_for_DeadMansSwitch check=watchdog-route
+These are whole settings, for a tenant that has none yet. If yours has some, read them with `GET /api/v1/monitors/notifier`, add the route to `route.routes` and the receiver to `receivers`, and `PUT` the whole. Make `repeat_interval` shorter than the service waits:
+
+```json title=Settings_with_a_route_for_DeadMansSwitch check=watchdog-route
 {
-  "receiver": "heartbeat",
-  "matchers": ["alertname=\"DeadMansSwitch\""],
-  "group_interval": "1m",
-  "repeat_interval": "5m"
+  "route": {
+    "receiver": "viz:default",
+    "group_by": ["alertname"],
+    "routes": [{
+      "receiver": "heartbeat",
+      "matchers": ["alertname=\"DeadMansSwitch\""],
+      "group_interval": "1m",
+      "repeat_interval": "5m"
+    }]
+  },
+  "receivers": [{
+    "name": "heartbeat",
+    "webhook_configs": [{
+      "url": "https://heartbeat.example.com/viz"
+    }]
+  }]
 }
 ```
 
@@ -126,11 +158,11 @@ The route must match by `alertname`. A pattern for the name, such as `DeadMans.*
 
 ### When a receiver does not answer {#delivery}
 
-A destination has been told once it answered 2xx. Until then viz tries again, after seconds at first and every few minutes at last, for as long as there is something to say. A receiver that was away hears one message with the state now, not one for each change, and nothing about alerts that came and went meanwhile. Each firing alert of a monitor, and the monitor itself, carries `lastNotifiedAt`, when somebody was last told, and `lastFailure`: which destination has not been told, why, and when it is tried next.
+To see whether a message arrived, read the monitor: `lastNotifiedAt` is when somebody was last told, and `lastFailure` says which destination was not, why, and when viz tries again. Each of its firing alerts has both, too.
 
-Redirects are not followed: a delivery that is answered with one has failed, the monitor's history says so, and because the message may have arrived it is sent there again only after `repeat_interval` (the end of an alert after four hours at the latest, for a day), or when the settings change.
+A destination has been told once it answered 2xx. Until then viz tries again, after seconds at first and every few minutes at last, for as long as there is something to say. So a receiver can get a message twice, for example when its answer was lost; every copy has the same key (see [Receive notifications](#receive)). A receiver that was away hears one message with the state now, not one for each change, and nothing about alerts that came and went meanwhile.
 
-A message is sent again when its answer is lost, comes too late or is an error, also if the receiver has acted on it. Every copy has the same `Idempotency-Key` header: a receiver compares that, so that it acts once.
+Redirects are not followed, so give the final address. A delivery that is answered with a redirect has failed. Because the message may have arrived, viz does not send it again at once but after `repeat_interval`, or when the settings change. The end of an alert is sent again within four hours, for a day.
 
 Very long labels and annotations are shortened, and a message holds at most 500 alerts and 1 MB. The message says so: the annotation `viz_truncated` names what was shortened, and `truncatedAlerts` counts the alerts that are left out. The monitor's history has both. Two alerts whose labels differ only in what was cut off stay two alerts but read the same, and a silence made from one silences both.
 
@@ -246,7 +278,3 @@ server.serve_forever()
 ```
 
 Answer as soon as you have the message: viz waits ten seconds for an answer, and what goes to the same address waits with it. Both programs listen for plain HTTP, and a webhook must be `https`, so put them behind whatever ends TLS for you.
-
-### Routes {#monitor-routes}
-
-{{block:ruler-routes}}

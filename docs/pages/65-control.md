@@ -26,7 +26,7 @@ Each value is a number of days. viz makes no rollups, so there is no setting for
 
 This only tries the change, and its answer begins with `"dryRun": true`. Leave `dryRun` out to make it.
 
-```sh title=Keep_logs_for_14_days_dry_run check=curl
+```sh title=Keep_logs_for_14_days_(dry_run) check=curl
 curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \

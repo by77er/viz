@@ -139,9 +139,10 @@ had a module cache of its own:
 
 - `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today). 25 of 25 since 2026-12-31: which statuses
   `/openapi.json` gives each ingest path (D116). 26 of 26 since 2027-01-01: the labels of a log stream (D108). 28 of 28 later that day: the
-  app's links into these pages, and what `/healthz` shows (D120). 32 of 32 the same day, with the notifications (D112): the two webhook
+  app's links into these pages, and what `/healthz` shows (D120). 34 of 34 the same day, with the notifications (D112): the two webhook
   receivers on the page of the monitors are run (this needs `python3`), the message shown there has the fields of one that viz sends, and the
-  notifier's settings on that page go through its own code, as does the route for `DeadMansSwitch`; and every example has a title, which the end-to-end
+  notifier's settings on that page go through its own code, as do those for `DeadMansSwitch`; the times and the severities the page names are the
+  code's; and every example has a title, which the end-to-end
   test that compares a page with its Markdown found missing on a stage.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
@@ -172,7 +173,7 @@ what catches them (D11 is the exception: it tests freshness).
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
   tools that write; D29 to D31 review 2's (a break inside a host name, a date that breaks at its hyphens, the 404's ways
   forward as a sentence). D32 to D36 are the webhook receivers, the message on the page and `webhooks` in `/openapi.json`, D40 and D41 the
-  settings on that page, D42 an example without a title: 8 of 8 killed (2027-01-01). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
+  settings on that page, D42 an example without a title, D51 to D53 a time, a severity and the route for `DeadMansSwitch`: 11 of 11 killed (2027-01-01). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
   other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
