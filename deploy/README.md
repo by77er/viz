@@ -1412,7 +1412,7 @@ at exactly 4 ever serves there, the oldest publisher a rollback can reach once t
 the first with D67, and the D67 → D64 rollback that `publisher/test/signals.test.ts` shows does not
 exist there; nothing is lost by that. To have it, deploy a commit with D64 and without D67 first.
 
-**The rule `log-metadata-values`** (D116, 2026-12-24; its switch is not set in production yet).
+**The rule `log-metadata-values`** (D116; the readers came with #69, and the release after it set the switch in production).
 `INGEST_LOG_VALUE_BYTES` on viz-ingest is the longest structured metadata value of a log record that
 edge stores. Unset it is 8,192 bytes, what every release reads; over that, edge writes batches that a
 decoder from before D116 refuses whole (`contracts/BATCH.md`, "Longer metadata values"):
@@ -1422,10 +1422,12 @@ decoder from before D116 refuses whole (`contracts/BATCH.md`, "Longer metadata v
 | viz-query | D116 | `VIZ_FLOORS` stamp, given by configure only when `query/src/shards.ts` exports `LOG_METADATA_VALUE_BYTES` | fails every log query that reads the tail of a shard holding such a batch, until the shard has been flushed |
 | viz-ingest | D116 | `VIZ_FLOORS` stamp, when `flush/src/formats.ts` exports `LOG_METADATA_VALUE_BYTES` | cannot encode the segment: it and everything of that tenant's shard after it wait (stuck, not lost) |
 
-Judged as `signal-data` is. So it takes two releases: the one that brings the rule stamps both Workers,
-and the next may set the var (`"INGEST_LOG_VALUE_BYTES": "65535"` in `stack/wrangler.jsonc`). A release
+Judged as `signal-data` is. So it took two releases: the one that brought the rule stamped both Workers,
+and the next set the var (`"INGEST_LOG_VALUE_BYTES": "65535"` in `stack/wrangler.jsonc`). A release
 that does both at once is refused, because the Workers it replaces are not stamped, and they are what
-a failed promotion would put back. **Never rename the rule.**
+a failed promotion would put back. A viz that goes from a release before #69 straight to this one meets
+that refusal: deploy #69 first. Once the var has been on, a rollback goes no further back than #69, also
+after the var is taken out, because a shard may still hold such a value. **Never rename the rule.**
 
 **The second rule, `oauth-public`** (D69, point 6; second review of D70, m-3; added 2026-11-26).
 Once OAuth is public, rolling viz-control back to `3cbabb8` or earlier (PR #8, what production first
@@ -2122,6 +2124,10 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **The longer metadata values of log records (D116, 2027-01-01).** The rule `log-metadata-values` came with #69: `scripts/mutants-release.mjs log-metadata-values`, on a copy of the tree, **7 of 7 killed**. #71 set the variable in
+  production, and with it the mutant "the release with the readers writes such values too" lost its aim. In its place are "production stores less than a row can hold" and "production no longer stores them":
+  **2 of 2 killed**, by `test/configure.test.mjs`. With the variable set four tests failed at first, because they build the release before every switch and did not know this one: `SWITCHES` in `test/fake-account.mjs` lists it now.
+  Gateway 439 of 439, scripts 505 of 505.
 - **The approval page's document, `/connect` (D107, 2026-12-24).** `app/serve.json` lists it in `documents` and in the new
   `keepsOpener`: the gateway serves it with every document's headers except `Cross-Origin-Opener-Policy`, so a client that is
   itself a web page keeps hold of the window it opened. The list travels in `VIZ_APP`, is covered by the entity tag, by the stage

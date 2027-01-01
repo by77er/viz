@@ -205,15 +205,14 @@ The SIMD build was not compared with a non-SIMD build here.
   bytes a token) → 85 (the filter written into the file in pieces) → 81 (2 MiB groups). The
   isolate also holds the inputs as fetched and the copied-out output on the JS side: about
   62 + 16 + 16 MB for spans and 81 + 16 + 22 MB for logs at the budget (modelled), against
-  70 + 16 + 16 for metrics.
+  70 + 16 + 16 for metrics. Compaction now passes at most 10 MiB (D113): `compact/README.md`, "Memory".
 - **Size**: 3,205,423 bytes raw, 927,821 bytes `gzip -9`, against 2,897,948 and 861,430 for ABI 3:
   the merges and the token filter add 307 KB raw, 66 KB gzip.
 
 ## Known risks
 
-- **The largest logs merge is close to the isolate's 128 MB** with the JS side counted (about
-  119 MB modelled at 16 MB of input whose lines carry unique ids, so the token filter adds a
-  quarter to the output). Streaming the output to JS during the merge (an import) would take the
+- **A merge shares an isolate with what else runs there.** Of ordinary data it takes up to 67 MiB with the JS side counted, at the 10 MiB
+  that compaction passes in (measured here, `compact/README.md`, "Memory"); wider data takes more. Streaming the output to JS during the merge (an import) would take the
   output out of the WASM peak; not built.
 - **Span and log segments in WASM memory.** `encodeSpans` holds the decoded segment and its
   output, like `encodeSegment`; measured in flush/README.md ("Spans and logs").

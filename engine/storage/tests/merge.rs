@@ -93,6 +93,70 @@ fn series_merge_unions_ranges_and_takes_later_labels() {
     assert!(matches!(merge_files(Table::MetricSeries, &[&a, &other_day]), Err(Error::MixedDays { .. })));
 }
 
+/// A file of `metric_series` with these rows (name, id, labels, min, max) in this order, whatever it is.
+fn raw_series(rows: &[(&str, i64, &str, i64, i64)]) -> Vec<u8> {
+    use parquet::column::writer::ColumnWriter;
+    use parquet::data_type::ByteArray;
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    let schema = "message schema { required binary metric_name (UTF8); required int64 series_id; required binary labels (UTF8); required int64 min_ts; required int64 max_ts; }";
+    let mut w = SerializedFileWriter::new(Vec::new(), std::sync::Arc::new(parse_message_type(schema).unwrap()), Default::default()).unwrap();
+    let mut rg = w.next_row_group().unwrap();
+    let mut col = 0;
+    while let Some(mut cw) = rg.next_column().unwrap() {
+        match cw.untyped() {
+            ColumnWriter::ByteArrayColumnWriter(c) => {
+                c.write_batch(&rows.iter().map(|r| ByteArray::from(if col == 0 { r.0 } else { r.2 })).collect::<Vec<_>>(), None, None).unwrap();
+            }
+            ColumnWriter::Int64ColumnWriter(c) => {
+                c.write_batch(&rows.iter().map(|r| [0, r.1, 0, r.3, r.4][col]).collect::<Vec<_>>(), None, None).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        cw.close().unwrap();
+        col += 1;
+    }
+    rg.close().unwrap();
+    w.finish().unwrap();
+    std::mem::take(w.inner_mut())
+}
+
+#[test]
+fn a_series_file_out_of_order_or_over_two_days_is_refused() {
+    let ok = raw_series(&[("a", 1, "{}", MID, MID), ("b", 1, "{}", MID, MID)]);
+    assert_eq!(merge_files(Table::MetricSeries, &[&ok]).unwrap().rows, 2);
+    for bad in [raw_series(&[("b", 1, "{}", MID, MID), ("a", 1, "{}", MID, MID)]), raw_series(&[("a", 2, "{}", MID, MID), ("a", 1, "{}", MID, MID)])] {
+        assert_eq!(merge_files(Table::MetricSeries, &[&ok, &bad]).unwrap_err(), Error::Unsorted { index: 1, row: 1 });
+    }
+    // The first of its two times lies in the day of the file, and the last in the day after.
+    let day = 86_400_000;
+    let two = raw_series(&[("a", 1, "{}", MID, MID + day)]);
+    assert!(matches!(merge_files(Table::MetricSeries, &[&two]), Err(Error::MixedDays { .. })));
+}
+
+#[test]
+fn of_two_rows_of_a_series_in_one_file_the_later_one_gives_the_labels() {
+    let f = raw_series(&[("a", 1, r#"{"v":"1"}"#, MID, MID + 1), ("a", 1, r#"{"v":"2"}"#, MID + 2, MID + 3)]);
+    let rows: Vec<_> = read_series(&merge_files(Table::MetricSeries, &[&f]).unwrap().bytes).into_iter().map(|r| (r.2, r.3 - MID, r.4 - MID)).collect();
+    assert_eq!(rows, vec![(r#"{"v":"2"}"#.to_string(), 0, 3)]);
+}
+
+#[test]
+fn a_series_takes_the_labels_of_the_later_input() {
+    // One id with two label sets: only a collision of ids gives that, and it shows whose labels are kept.
+    let f = |job: &str| {
+        let mut b = batch_of(&[(&[("__name__", "up")], MID, 1.0), (&[("__name__", "up"), ("job", job)], MID, 1.0)]);
+        b.series[1].series_id = b.series[0].series_id ^ 1;
+        encode_segment(&[&b.bytes()]).unwrap().remove(1).bytes
+    };
+    let (a, b) = (f("a"), f("b"));
+    for (inputs, job) in [([&a[..], &b[..]], "b"), ([&b[..], &a[..]], "a")] {
+        let labels: Vec<String> = read_series(&merge_files(Table::MetricSeries, &inputs).unwrap().bytes).into_iter().map(|r| r.2).collect();
+        assert_eq!(labels.len(), 2);
+        assert!(labels.contains(&format!("{{\"__name__\":\"up\",\"job\":\"{job}\"}}")), "{labels:?}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 

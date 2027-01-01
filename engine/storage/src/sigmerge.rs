@@ -22,8 +22,11 @@ use crate::otelread::{fragment_record, log_record, open, span_record, LOGS_LEAVE
 use crate::spans::{fragment_weight, merge_fragments, span_weight, EntryInfo, Fragment, IndexFileWriter, RowRef as SpanRef, SpansFileWriter, MAX_INDEX_SERVICES};
 use crate::tokens::MAX_FILTER_TOKENS;
 use bytes::Bytes;
-use parquet::file::reader::FileReader;
-use parquet::record::reader::RowIter;
+use parquet::basic::{Encoding, Type as PhysicalType};
+use parquet::column::reader::get_typed_column_reader;
+use parquet::data_type::{ByteArray, ByteArrayType};
+use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
+use parquet::record::reader::{ReaderIter, RowIter, TreeBuilder};
 use parquet::record::Row;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -43,9 +46,9 @@ pub struct SignalMergeOptions {
 /// A compaction output's row groups hold at most this much data (as the contracts count it),
 /// an eighth of what flush may write. A merge holds every input open (a decompressed page per
 /// column each), the output written so far, one output row group decoded (about six times its
-/// counted size for spans) and, for logs, the token filter being built; with 16 MiB groups a
-/// merge at the step budget (8 inputs, 16 MB) peaked at 193 MB of WASM memory, with 2 MiB at
-/// 62 (spans) and 81 (logs) (`engine/storage/README.md`, "Compaction of spans and logs"). The
+/// counted size for spans) and, for logs, the token filter being built; with groups of 16 MiB a
+/// merge of 8 inputs of 16 MB together took three times the WASM memory that it takes with
+/// 2 MiB (`engine/storage/README.md`, "Compaction of spans and logs"). The
 /// contracts' caps are maxima.
 pub const MERGE_ROW_GROUP_BYTES: usize = 2 << 20;
 
@@ -98,7 +101,7 @@ fn merge_parts(table: SignalTable, inputs: &[Bytes], opts: &SignalMergeOptions) 
 
 /// The rows of one input, in file order, converted by `conv`.
 struct Cursor<T> {
-    rows: RowIter<'static>,
+    rows: Rows,
     head: Option<T>,
     input: usize,
     ordinal: u64,
@@ -108,12 +111,67 @@ struct Cursor<T> {
 /// per column per open input (2.3 MB for a `spans` file); a k-way merge holds every input open.
 const READ_BATCH: usize = 64;
 
-fn rows_of(bytes: &Bytes, table: &str, leaves: usize) -> SResult<RowIter<'static>> {
-    Ok(RowIter::from_file_into(Box::new(open(bytes.clone(), table, leaves)?)).with_batch_size(READ_BATCH))
+/// The most bytes that one such batch of a column may make.
+const READ_BATCH_BYTES: usize = 256 << 10;
+
+/// The rows of a file in order, a row group at a time, each with a batch that suits its values.
+struct Rows {
+    reader: SerializedFileReader<Bytes>,
+    next_group: usize,
+    open: Option<ReaderIter>,
 }
 
-fn next_row(rows: &mut RowIter<'static>) -> SResult<Option<Row>> {
-    rows.next().transpose().map_err(perr)
+fn rows_of(bytes: &Bytes, table: &str, leaves: usize) -> SResult<Rows> {
+    Ok(Rows { reader: open(bytes.clone(), table, leaves)?, next_group: 0, open: None })
+}
+
+fn next_row(rows: &mut Rows) -> SResult<Option<Row>> {
+    loop {
+        if let Some(r) = rows.open.as_mut().and_then(|it| it.next()) {
+            return r.map(Some).map_err(perr);
+        }
+        rows.open = None;
+        if rows.next_group >= rows.reader.num_row_groups() {
+            return Ok(None);
+        }
+        let rg = rows.reader.get_row_group(rows.next_group).map_err(perr)?;
+        rows.next_group += 1;
+        let descr = rows.reader.metadata().file_metadata().schema_descr_ptr();
+        rows.open = Some(TreeBuilder::new().with_batch_size(read_batch(&*rg)?).as_iter(descr, &*rg).map_err(perr)?);
+    }
+}
+
+/// How many rows of a column may be decoded at a time in this row group.
+///
+/// Strings share the memory of their page, which is bounded, in every encoding but one: of
+/// `DELTA_BYTE_ARRAY`, which the writer turns to when a dictionary grows too large, each value is
+/// a copy, and its length is in neither the footer nor the page's size, which counts what two neighbours share once.
+/// So the columns with such pages are read once for the lengths of their values.
+fn read_batch(rg: &dyn RowGroupReader) -> SResult<usize> {
+    let mut batch = READ_BATCH;
+    for c in 0..rg.num_columns() {
+        let m = rg.metadata().column(c);
+        if m.column_type() != PhysicalType::BYTE_ARRAY || !m.encodings().any(|e| e == Encoding::DELTA_BYTE_ARRAY) {
+            continue;
+        }
+        let d = m.column_descr();
+        let mut r = get_typed_column_reader::<ByteArrayType>(rg.get_column_reader(c).map_err(perr)?);
+        let (mut vals, mut def, mut rep) = (Vec::new(), Vec::new(), Vec::new());
+        let mut n = 1;
+        while batch > 1 {
+            (vals.clear(), def.clear(), rep.clear());
+            let (rows, _, _) = r.read_records(n, (d.max_def_level() > 0).then_some(&mut def), (d.max_rep_level() > 0).then_some(&mut rep), &mut vals).map_err(perr)?;
+            if rows == 0 {
+                break;
+            }
+            let bytes: usize = vals.iter().map(ByteArray::len).sum();
+            if bytes > READ_BATCH_BYTES {
+                batch = (rows * READ_BATCH_BYTES / bytes).clamp(1, batch);
+            }
+            n = (2 * n).min(batch);
+        }
+    }
+    Ok(batch)
 }
 
 /// The cursor whose head is smallest by `cmp`, the earlier input first on a tie.
@@ -142,8 +200,9 @@ impl Cutter {
         Cutter { max_rows: o.max_row_group_rows.max(1), max_bytes: o.max_row_group_bytes, rows: 0, bytes: 0 }
     }
     /// Whether a row of weight `w` starts a new group; then counts it.
-    fn starts_group(&mut self, w: usize) -> bool {
-        let cut = self.rows > 0 && (self.rows >= self.max_rows || self.bytes + w > self.max_bytes);
+    /// `full`: or must, for what the group holds.
+    fn starts_group(&mut self, w: usize, full: bool) -> bool {
+        let cut = self.rows > 0 && (full || self.rows >= self.max_rows || self.bytes + w > self.max_bytes);
         if cut {
             self.rows = 0;
             self.bytes = 0;
@@ -169,24 +228,37 @@ struct SpanIn {
 struct Entries {
     by_fp: std::collections::HashMap<i64, Vec<Rc<SpanEntry<String>>>>,
     len: usize,
+    bytes: usize,
 }
 
 impl Entries {
-    /// At most this many entries are remembered; past it the table starts again (rows already
-    /// buffered keep theirs).
+    /// At most this many entries are remembered, and this much of them; past either the table starts
+    /// again (rows already buffered keep theirs).
     const MAX: usize = 4096;
+    const MAX_BYTES: usize = 4 << 20;
+
+    /// About what an entry takes: its strings, and for each attribute the two that hold it.
+    fn held(e: &SpanEntry<String>) -> usize {
+        let value = |v: &crate::otel::Value<String>| match v {
+            crate::otel::Value::Str(s) | crate::otel::Value::Other(s) => s.len(),
+            _ => 0,
+        };
+        256 + e.scope_name.len() + e.scope_version.len() + e.scope_attrs.len() + e.resource.iter().map(|a| 64 + a.key.len() + value(&a.value)).sum::<usize>()
+    }
 
     fn intern(&mut self, e: SpanEntry<String>) -> Rc<SpanEntry<String>> {
         if let Some(x) = self.by_fp.get(&e.resource_fp).and_then(|v| v.iter().find(|x| ***x == e)) {
             return x.clone();
         }
-        if self.len >= Self::MAX {
+        let bytes = Self::held(&e);
+        if self.len >= Self::MAX || self.bytes + bytes > Self::MAX_BYTES {
             self.by_fp.clear();
-            self.len = 0;
+            (self.len, self.bytes) = (0, 0);
         }
         let x = Rc::new(e);
         self.by_fp.entry(x.resource_fp).or_default().push(x.clone());
         self.len += 1;
+        self.bytes += bytes;
         x
     }
 }
@@ -311,9 +383,9 @@ fn merge_spans(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(SignalFi
     let total: usize = inputs.iter().map(|b| open(b.clone(), "spans", SPANS_LEAVES).map(|r| r.metadata().file_metadata().num_rows().max(0) as usize)).sum::<SResult<usize>>()?;
     let mut seen: Vec<([u8; 24], u32, u32)> = Vec::with_capacity(total);
     for (i, b) in inputs.iter().enumerate() {
-        let mut rows = rows_of(b, "spans", SPANS_LEAVES)?.project(Some(ids.clone())).map_err(perr)?.with_batch_size(READ_BATCH);
+        let mut rows = RowIter::from_file_into(Box::new(open(b.clone(), "spans", SPANS_LEAVES)?)).project(Some(ids.clone())).map_err(perr)?.with_batch_size(READ_BATCH);
         let mut k = 0u32;
-        while let Some(r) = next_row(&mut rows)? {
+        while let Some(r) = rows.next().transpose().map_err(perr)? {
             let mut key = [0u8; 24];
             for (name, f) in r.get_column_iter() {
                 let parquet::record::Field::Bytes(v) = f else { return merr("spans: an id is not bytes") };
@@ -366,7 +438,7 @@ fn merge_spans(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(SignalFi
             let infos = [EntryInfo::of(&e)];
             span_weight(&SpanRef { span: &s, info: 0, hour: h }, &infos)
         };
-        if cutter.starts_group(w) {
+        if cutter.starts_group(w, false) {
             write_span_group(writer.as_mut().unwrap(), &group, h)?;
             group.clear();
         }
@@ -472,7 +544,7 @@ fn merge_trace_index(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(Si
             Some(o) if o != d => return merr("trace_index inputs hold rows of more than one day"),
             _ => {}
         }
-        if cutter.starts_group(fragment_weight(&f)) {
+        if cutter.starts_group(fragment_weight(&f), false) {
             writer.as_mut().unwrap().group(&group)?;
             group.clear();
         }
@@ -490,8 +562,8 @@ struct LogIn {
     service: String,
     stream_id: i64,
     ts: i64,
-    labels_json: Rc<str>,
-    labels: Rc<Vec<(String, String)>>,
+    /// Shared by the rows of a stream that follow one another in an input.
+    labels_json: ByteArray,
     label_bytes: usize,
     line: String,
     metadata: Vec<(String, String)>,
@@ -501,6 +573,19 @@ struct LogIn {
     trace_id: [u8; 16],
     span_id: [u8; 8],
     flags: u32,
+}
+
+/// What a row group of `logs` may take in memory while it is filled and written, about.
+const MERGE_HELD_BYTES: usize = 16 << 20;
+const LARGE_LABELS: usize = 64 << 10;
+
+/// About what row `x` adds to that, behind `last`: itself and its view for the writer, a pair of metadata as two strings
+/// in each, and its labels as they are written, unless they are the last row's. Labels above `LARGE_LABELS` count
+/// for more: the writer's dictionary and pages end only behind a value, so they too hold each one whole.
+fn log_held(last: Option<&LogIn>, x: &LogIn) -> usize {
+    let text = x.line.len() + x.severity_text.len() + x.metadata.iter().map(|(n, v)| 72 + n.len() + v.len()).sum::<usize>();
+    let labels = if last.is_some_and(|l| l.stream_id == x.stream_id) { 0 } else { x.labels_json.len() };
+    256 + 2 * (text + labels) + if labels > LARGE_LABELS { 4 * labels } else { 0 }
 }
 
 /// The sort order of `logs` (`service_name`, `stream_id`, `ts`, `line`, `metadata`).
@@ -544,12 +629,12 @@ fn write_log_group(w: &mut LogsFileWriter, g: &[LogIn]) -> SResult<()> {
         }
         run_of.push(first_of_run.len() - 1);
     }
-    let streams: Vec<LogStream<&str>> =
-        first_of_run.iter().map(|&f| LogStream { stream_id: g[f].stream_id, labels: g[f].labels.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect() }).collect();
+    // The writer takes the labels as JSON, below.
+    let streams: Vec<LogStream<&str>> = first_of_run.iter().map(|&f| LogStream { stream_id: g[f].stream_id, labels: Vec::new() }).collect();
     let infos: Vec<StreamInfo<'_>> = first_of_run
         .iter()
         .zip(&streams)
-        .map(|(&f, s)| StreamInfo { stream: s, service: &g[f].service, labels: g[f].labels_json.to_string(), label_bytes: g[f].label_bytes })
+        .map(|(&f, s)| StreamInfo { stream: s, service: &g[f].service, labels: g[f].labels_json.clone(), label_bytes: g[f].label_bytes })
         .collect();
     let rows: Vec<LogRow<&str>> = g.iter().zip(&run_of).map(|(x, &k)| log_view(x, k as u32)).collect();
     let refs: Vec<LogRef<'_>> = rows.iter().zip(&run_of).map(|(r, &k)| LogRef { row: r, stream: k, day: 0 }).collect();
@@ -569,13 +654,13 @@ fn merge_logs(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(SignalFil
     let next = |c: &mut Cursor<LogIn>, prev: Option<&LogIn>| -> SResult<()> {
         let Some(r) = next_row(&mut c.rows)? else { return Ok(()) };
         // Parse a stream's labels once: the previous row's are reused when the cell is the same.
-        let cached = prev.map(|p| (p.labels_json.as_ref(), &[][..]));
+        let cached = prev.map(|p| p.labels_json.as_utf8().map(|l| (l, &[][..]))).transpose().map_err(perr)?;
         let x = log_record(&r, cached)?;
-        let (labels_json, labels, label_bytes) = match prev {
-            Some(p) if *p.labels_json == *x.labels_json => (p.labels_json.clone(), p.labels.clone(), p.label_bytes),
+        let (labels_json, label_bytes) = match prev {
+            Some(p) if p.labels_json.data() == x.labels_json.as_bytes() => (p.labels_json.clone(), p.label_bytes),
             _ => {
                 let lb = x.labels.iter().map(|(n, v)| n.len() + v.len()).sum();
-                (Rc::from(x.labels_json.as_str()), Rc::new(x.labels), lb)
+                (ByteArray::from(x.labels_json.into_bytes()), lb)
             }
         };
         let y = LogIn {
@@ -583,7 +668,6 @@ fn merge_logs(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(SignalFil
             stream_id: x.stream_id,
             ts: x.ts,
             labels_json,
-            labels,
             label_bytes,
             line: x.line,
             metadata: x.metadata,
@@ -615,6 +699,7 @@ fn merge_logs(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(SignalFil
     let mut writer = LogsFileWriter::with_capacity(&opts.write, opts.token_filter.then_some(opts.token_filter_max_tokens))?;
     let mut cutter = Cutter::new(&opts.write);
     let mut group: Vec<LogIn> = Vec::new();
+    let mut held = 0;
     // A row is kept unless the next row in the merged order has the same row key (the later
     // input's, or the later row of one input, then wins), exactly as flush keeps them.
     let mut pending: Option<LogIn> = None;
@@ -626,10 +711,13 @@ fn merge_logs(inputs: &[Bytes], opts: &SignalMergeOptions) -> SResult<(SignalFil
             _ => {}
         }
         let w = log_weight(&log_view(&x, 0), x.label_bytes);
-        if cutter.starts_group(w) {
+        let more = log_held(group.last(), &x);
+        if cutter.starts_group(w, held + more > MERGE_HELD_BYTES) {
             write_log_group(writer, group)?;
             group.clear();
+            held = 0;
         }
+        held += more;
         group.push(x);
         Ok(())
     };

@@ -11,7 +11,7 @@ import { encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { T0, flushSettled, ledgerStub, sha256Hex, shardStub } from '../../flush/test/helpers'
 import measured from '../../spikes/s28-merge-price/measured.json'
 import { type Held, footerBytes, held } from '../src/footer'
-import { DEFAULT_POLICY, FailedMerges, FooterReads, KeptPrices, LOOK_AGAIN_MS, PRICES, STEP_CPU_MS, type Unit, chooseJob, compactStep, compactTenant, engine, fileMs, jobMs, modelledCpuMs, readPrices } from '../src/index'
+import { DEFAULT_POLICY, FailedMerges, FooterReads, KeptPrices, LOOK_AGAIN_MS, MS_PER_SHARED_MIB, PRICES, STEP_CPU_MS, type Unit, chooseJob, compactStep, compactTenant, engine, fileMs, jobMs, modelledCpuMs, readPrices } from '../src/index'
 import { everyTable } from './files'
 import { pretendLake } from './lake'
 
@@ -60,6 +60,7 @@ describe('the price of a file', () => {
   it('is so much a value and so much a byte before compression, by its table', () => {
     for (const [table, p] of Object.entries(PRICES) as [LedgerTable, (typeof PRICES)[LedgerTable]][]) {
       expect(fileMs(table, { rows: 5, values: 1_000_000, rawBytes: 3 << 20 }), table).toBeCloseTo(p.nsPerValue + 3 * p.msPerRawMiB)
+      expect(fileMs(table, { rows: 5, values: 1_000_000, rawBytes: 3 << 20, sharedBytes: 7 << 20 }), table).toBeCloseTo(p.nsPerValue + 3 * p.msPerRawMiB + 7 * MS_PER_SHARED_MIB)
     }
   })
 
