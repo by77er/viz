@@ -281,6 +281,8 @@ The page asks for this so that the key is not on a command line others can see. 
 | "open Settings, then API keys" (`10-getting-started.md:13`) | The section is called "Keys". The app's own Help page says that a key is made "through the control API" (`app/src/shell/HelpPage.tsx:155`) |
 | "viz has no sign-in page yet" (`20-mcp.md:148`), "Histograms … are not stored yet" (`30-ingest.md:68`) | True today. Both are being built; DOC-71 fails on the day they ship and the pages do not change |
 
+**Repaired** (D107, D108): the pages say each of these as it is now, and DOC-70 compares the list "Being added" with what a deployment does. What the app's Help page says about making a key is APP-F24.
+
 ### DOC-F12 (minor): a limit once set cannot be taken away
 
 "A field left out returns to its default" (`65-control.md:13`). `PUT …/settings/limits` with `{"value": {}}` is 422 "At

@@ -53,7 +53,7 @@ Or in a project's `.mcp.json`, where `${VIZ_AGENT_KEY}` is read from the environ
 
 ### Claude (claude.ai and Claude Desktop) {#claude}
 
-Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude registers itself. Claude then opens viz's approval page; [Approving a connection](#approve) says what to check on it.
+Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude needs no client id from you. Claude then opens viz's approval page; [Approving a connection](#approve) says what to check on it.
 
 ### ChatGPT {#chatgpt}
 
@@ -149,12 +149,12 @@ Your client opens a page of viz in the browser. It says which application is ask
 
 1. Read who is asking and where the access goes: to a program on your own device, or to whoever runs the site that is named. **Approve only a connection you started yourself, in the application you mean to connect.** Anyone can make a link to this page and send it to you, and the application's name is only what it calls itself.
 2. Sign in with a person's API key that has the `admin` scope. In a tab that is signed in to viz the page uses that key. It then names the tenant the application would use, and whose key it is. A key you type goes only to viz, in a request header, and is not stored.
-3. Untick what the application does not need. *Change dashboards by itself* is never ticked for you: your colleagues see such a change at once, and it works only while your tenant lets agents apply changes. If your key approved this application before, the page says when, and offers to end that earlier connection: tick the box if this one replaces it, and leave it if another device still uses it.
+3. Untick what the application does not need. "Change dashboards by itself" is never ticked for you: your colleagues see such a change at once, and it works only while your tenant lets agents apply changes. If your key approved this application before, the page says when, and offers to end that earlier connection: tick the box if this one replaces it, and leave it if another device still uses it.
 4. Press Approve. The browser goes back to the application, which finishes the connection by itself.
 
-Decline allows nothing. A program on your device is told at once that you said no. A website is told only if you then press *Tell* with its name, because that opens the site. You can also close the page: nothing has been stored, and nobody is told.
+Decline allows nothing. A program on your device is told at once that you said no. A website is told only if you then press one more button, because that opens the site. You can also close the page: nothing has been stored, and nobody is told.
 
-If your tenant has no room for another connection, the page says so before you press, and *Approve* waits until there is room.
+If your tenant has no room for another connection, the page says so before you press, and Approve cannot be pressed until there is room.
 
 The grant holds the scopes the client asked for that the approving key itself holds. `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
 

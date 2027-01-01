@@ -26,7 +26,7 @@ The HTTP APIs are under `/api/v1/` and keep their meaning within `v1`: fields an
 - **December 2026.** Client ID Metadata Documents for MCP clients, beside dynamic registration: a client may name the `https` address where it publishes its description instead of registering itself.
 - **December 2026.** Public documentation at `/docs`, every page also as Markdown; `/llms.txt`, `/index.md` for `/`, `/openapi.json` for every API, the RFC 9727 API catalog, an experimental MCP server card, and `Link` headers on every page.
 - **December 2026.** Traces (OTLP, Tempo API) and logs (OTLP, Loki push and query API) in production. Retention changes take effect within minutes. Per-tenant byte rates for trace and log ingest.
-- **November 2026.** The product moved to `viz.bitcru.sh`; `vis.bitcru.sh` keeps answering data paths and redirects everything else.
+- **November 2026.** The product moved to `viz.bitcru.sh`; `vis.bitcru.sh` keeps answering data paths and the MCP endpoint, and redirects everything else.
 - **November 2026.** OAuth sign-in for MCP clients.
 
 ## Being added {#coming}
