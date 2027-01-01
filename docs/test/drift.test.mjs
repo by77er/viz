@@ -81,7 +81,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
     'remote_write', // Prometheus's name for it
-    ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
+    ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts', 'max_query_bytes'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval', 'group_wait'],
     // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions, now and before.
@@ -94,7 +94,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
     // The query languages' own functions, and those of Prometheus and Loki that the query page says viz does not have.
-    ...['count_over_time', 'bytes_over_time', 'bytes_rate'],
+    ...['count_over_time', 'bytes_over_time', 'bytes_rate', 'sum_over_time', 'min_over_time', 'max_over_time'],
     ...['limit_ratio', 'histogram_avg', 'histogram_count', 'histogram_sum', 'histogram_stddev', 'histogram_stdvar', 'histogram_fraction', 'histogram_quantiles', 'approx_topk', 'lookback_delta'],
   ])
   const unknown = new Set()

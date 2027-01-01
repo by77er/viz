@@ -7943,13 +7943,19 @@ or the audit log gets a limit of its own.
 ## D115. A chart of log lines has a series a group, not one a line
 
 **Decision.** Where the aggregation directly above a LogQL range aggregation is unchanged by it, the range aggregation makes its series for that
-aggregation: `sum` over `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `sum_over_time`, `min` over `min_over_time`, `max` over
+aggregation: `sum` over `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `sum_over_time`, and the pairs `min` over `min_over_time`, `max` over
 `max_over_time`. Only the labels that the outer one keeps make a series. A count or a size holds two numbers a point once its samples would take more room.
-Every other aggregation makes its series first, and the refusal (`max_series`, `max_decoded_bytes`) names the way out: `sum by`, or `| keep`.
+Every other aggregation makes its series first, and the refusal (`max_series`, `max_decoded_bytes`) names the way out for that query: `sum by`, the range's own `by`, or `| keep`.
+A group's unwrapped values are added one after the other, as Loki adds them, and no longer as finished series with compensation: the last digits of such a sum
+can differ from before, and where large values cancel more than those (1e16, 1 and -1e16 are 0, as in Loki). The compensated sum would be the better number and not Loki's.
+The order of a `sort` holds through what stands around it, as in Loki; any other instant answer is in the order of its labels.
 
 With it, where viz and Loki 3.7.11 differed (run as a separate program, `engine/logql/CLEANROOM.md`): lines that did not parse are counted by a `sum` that names
 `__error__`; a bad regular expression in a line filter is a parse error with its place; a row that lies in no window (a step longer than the range) is no part of the query.
-A `sum` that does not name `__error__` still refuses lines that did not parse; Loki counts them.
+Two differences stay. A `sum` without labels that does not name `__error__` refuses lines that did not parse; Loki counts them (with labels it refuses too).
+An `unwrap` of such lines is refused even by `__error__`, where Loki has a number for each error.
+
+A LogQL or TraceQL text has the limit that a PromQL text has (`max_query_bytes`, `contracts/engine.ts`).
 
 **Why.** It is the first chart anybody draws of logs, and OpenTelemetry puts a trace id beside every line. A series of every line, each with room for every step, was
 refused at about 670,000 lines × steps (measured on a stage: 20,000 lines in an hour at a step of a minute).

@@ -95,11 +95,11 @@ sum by (severity_text) (count_over_time({service_name="checkout"} |= "timed out"
 
 `severity_text` is the level of a record that came as OTLP ([what log records become](/docs/ingest#otlp-logs)). Lines pushed in Loki's format have the labels they were pushed with, often `level`.
 
-A chart that adds lines up (`sum`, by labels or of everything, directly around `count_over_time`, `rate`, `bytes_over_time` or `bytes_rate`) has one series for each group, whatever else the lines carry: a trace id beside each line, or a field that `| json` finds, makes none. Any other aggregation first makes a series of every distinct set of labels, and so of nearly every line that carries a value of its own. Put `| keep <labels>` before the range then, with the labels that the chart needs.
+A chart that adds lines up (`sum`, by labels or of everything, directly around `count_over_time`, `rate`, `bytes_over_time` or `bytes_rate`) has one series for each group, and so have `sum` around `sum_over_time`, `min` around `min_over_time` and `max` around `max_over_time`, whatever else the lines carry: a trace id beside each line, or a field that `| json` finds, makes none. Any other aggregation first makes a series of every distinct set of labels, and so of nearly every line that carries a value of its own. Put `| keep <labels>` before the range then, with the labels that the chart needs.
 
 A metric query over lines that a parser cannot read is refused, so that no count leaves them out without a word. Name `__error__` to count them: `sum by (__error__) (count_over_time({service_name="checkout"} | json | __error__!="" [5m]))`. To leave them out, add `| __error__=""`.
 
-Three small differences from Loki: a number divided by zero is `+Inf`, in Loki `NaN`; the points of a chart lie at `start` plus whole steps, where Loki moves them to multiples of the step; and a `sum` over lines that did not parse counts them only when it names `__error__`.
+Three small differences from Loki: a number divided by zero is `+Inf`, in Loki `NaN`; the points of a chart lie at `start` plus whole steps, where Loki moves them to multiples of the step; and lines that did not parse are counted only where the query names `__error__` (Loki counts them in a `sum` without labels as well), and never where a value is unwrapped, which Loki answers by `__error__`.
 
 ## Not supported {#unsupported}
 
