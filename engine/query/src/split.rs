@@ -85,14 +85,18 @@ pub struct SplitKey {
 }
 
 impl SplitKey {
+    fn leaves_out(&self, name: &str) -> bool {
+        self.without.binary_search_by(|w| w.as_str().cmp(name)).is_ok()
+    }
+
     /// The key of a series: FNV-1a over its labels without `without` (its `series_id`
     /// when it has none of them).
     pub fn key<N: AsRef<str>, V: AsRef<str>>(&self, labels: &[(N, V)]) -> u64 {
-        if self.without.is_empty() || !labels.iter().any(|(n, _)| self.without.iter().any(|w| w == n.as_ref())) {
+        if self.without.is_empty() || !labels.iter().any(|(n, _)| self.leaves_out(n.as_ref())) {
             return batch::series_id(labels) as u64;
         }
         let kept: Vec<(&str, &str)> =
-            labels.iter().filter(|(n, _)| !self.without.iter().any(|w| w == n.as_ref())).map(|(n, v)| (n.as_ref(), v.as_ref())).collect();
+            labels.iter().filter(|(n, _)| !self.leaves_out(n.as_ref())).map(|(n, v)| (n.as_ref(), v.as_ref())).collect();
         batch::series_id(&kept) as u64
     }
 
@@ -150,7 +154,7 @@ fn data_free_scalar(e: &Expr) -> bool {
 
 /// What a series-local expression does to labels.
 #[derive(Default)]
-struct Local {
+pub(crate) struct Local {
     /// Labels it may set or remove (`label_replace`/`label_join` targets).
     set: BTreeSet<String>,
     /// It drops the metric name (and `__type__`, `__unit__`) somewhere.
@@ -171,7 +175,7 @@ fn selector_local(vs: &VectorSelector) -> Result<Local, String> {
 }
 
 /// Is `e` an instant vector whose value for each series depends only on that series?
-fn series_local(e: &Expr) -> Result<Local, String> {
+pub(crate) fn series_local(e: &Expr) -> Result<Local, String> {
     match e {
         Expr::Paren(p) => series_local(&p.expr),
         Expr::VectorSelector(vs) => selector_local(vs),
@@ -459,6 +463,20 @@ pub struct Extract {
 /// sample files (the files written with them). Only the part's series are handed to
 /// `viz_storage::select`, so only their samples are kept in memory.
 pub fn extract(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, part: u32, parts: u32, ranges: &[FetchRange]) -> Result<Extract, QueryError> {
+    extract_within(series_files, sample_files, key, part, parts, ranges, u64::MAX)
+}
+
+/// What a label set is counted as where many are held: its text, and 40 bytes a label for the two
+/// strings and their place in a list (32-bit addresses).
+pub fn label_bytes(labels: &[(String, String)]) -> u64 {
+    labels.iter().map(|(n, v)| (n.len() + v.len()) as u64 + 40).sum()
+}
+
+/// [`extract`] of a part whose label sets take at most `most` ([`label_bytes`]). A part with more is
+/// refused ([`Limit::MaxLabelBytes`]) before anything is written: from the series that passes the
+/// bound on they are counted and not kept, so the error has the whole number, by which the caller
+/// can cut the query into more parts.
+pub fn extract_within(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, part: u32, parts: u32, ranges: &[FetchRange], most: u64) -> Result<Extract, QueryError> {
     let empty = Extract { batch: Vec::new(), rows: 0, series: 0, strays: 0, foreign: 0 };
     if ranges.is_empty() {
         return Ok(empty);
@@ -472,6 +490,7 @@ pub fn extract(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, p
     let mut mine: HashMap<i64, LabelSet> = HashMap::new();
     let mut seen: HashMap<i64, bool> = HashMap::new();
     let mut foreign = 0u64;
+    let mut held = 0u64;
     for (fi, f) in series_files.iter().enumerate() {
         catalog::for_each_series(f, fi, &want_range, &want, &mut |row| {
             if seen.contains_key(&row.series_id) {
@@ -486,10 +505,18 @@ pub fn extract(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, p
             let keep = own && selected;
             seen.insert(row.series_id, keep);
             if keep {
-                mine.insert(row.series_id, labels);
+                held = held.saturating_add(label_bytes(&labels));
+                if held > most {
+                    mine = HashMap::new();
+                } else {
+                    mine.insert(row.series_id, labels);
+                }
             }
             Ok(())
         })?;
+    }
+    if held > most {
+        return Err(QueryError::too_many_labels(most, held));
     }
     if mine.is_empty() {
         return Ok(Extract { foreign, ..empty });
@@ -508,13 +535,19 @@ pub fn extract(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, p
     };
     let mut ids: Vec<i64> = mine.keys().copied().collect();
     ids.sort_unstable();
-    let defs: Vec<SeriesDef> = ids.iter().map(|id| SeriesDef { series_id: *id, labels: mine[id].clone() }).collect();
-    let rows: Vec<Row> = (0..defs.len()).map(|i| Row::new(i as u32, nowhere, 0.0)).collect();
-    let carrier = batch::encode(&defs, &rows).map_err(|e| QueryError::internal(format!("split execution: carrier batch: {e}")))?;
+    // (Written one at a time: a second copy of the part's label sets would double what is held.)
+    let bad = |e: batch::BatchError| QueryError::internal(format!("split execution: carrier batch: {e}"));
+    let mut carrier = batch::Encoder::new();
+    for id in &ids {
+        carrier.series(*id, &mine[id]).map_err(bad)?;
+    }
+    let rows: Vec<Row> = (0..carrier.n_series()).map(|i| Row::new(i, nowhere, 0.0)).collect();
+    let carrier = carrier.finish(&rows).map_err(bad)?;
     let input = viz_storage::ScanInput { series_files: Vec::new(), sample_files: sample_files.to_vec(), tail_batches: vec![&carrier[..]] };
     let by_labels: HashMap<&LabelSet, i64> = mine.iter().map(|(id, l)| (l, *id)).collect();
 
-    let mut out_defs: Vec<SeriesDef> = Vec::new();
+    let bad = |e: batch::BatchError| QueryError::internal(format!("split execution: extract batch: {e}"));
+    let mut out = batch::Encoder::new();
     let mut slot: HashMap<i64, u32> = HashMap::new();
     let mut out_rows: Vec<Row> = Vec::new();
     for r in ranges {
@@ -522,10 +555,14 @@ pub fn extract(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, p
         let found = viz_storage::select(&input, &ms, r.min_ts, r.max_ts).map_err(QueryError::from_storage)?;
         for s in found {
             let Some(id) = by_labels.get(&s.labels).copied() else { continue };
-            let idx = *slot.entry(id).or_insert_with(|| {
-                out_defs.push(SeriesDef { series_id: id, labels: s.labels.clone() });
-                (out_defs.len() - 1) as u32
-            });
+            let idx = match slot.get(&id) {
+                Some(i) => *i,
+                None => {
+                    let i = out.series(id, &s.labels).map_err(bad)?;
+                    slot.insert(id, i);
+                    i
+                }
+            };
             for (t, v) in s.ts.iter().zip(&s.values) {
                 if *t != nowhere {
                     out_rows.push(Row { series_idx: idx, ts: *t, value_bits: v.to_bits() });
@@ -537,8 +574,8 @@ pub fn extract(series_files: &[&[u8]], sample_files: &[&[u8]], key: &SplitKey, p
         return Ok(Extract { strays, foreign, ..empty });
     }
     let rows = out_rows.len() as u64;
-    let series = out_defs.len() as u64;
-    let batch = batch::encode(&out_defs, &out_rows).map_err(|e| QueryError::internal(format!("split execution: extract batch: {e}")))?;
+    let series = u64::from(out.n_series());
+    let batch = out.finish(&out_rows).map_err(bad)?;
     Ok(Extract { batch, rows, series, strays, foreign })
 }
 
@@ -590,6 +627,8 @@ pub struct LeafBudget {
     pub samples: u64,
     pub series: u64,
     pub step_points: u64,
+    /// What the label sets of the series gathered may take ([`label_bytes`]).
+    pub label_bytes: u64,
 }
 
 struct GSeries {
@@ -610,6 +649,8 @@ pub struct Gathered {
     index: HashMap<i64, usize>,
     series: Vec<GSeries>,
     samples: u64,
+    /// What the label sets of the series in `index` take. Past the budget nothing is kept but the ids.
+    label_bytes: u64,
     budget: LeafBudget,
     /// Set once the leaf holds more than its budget: which limit, and how many it held.
     pub aborted: Option<(Limit, u64)>,
@@ -617,7 +658,16 @@ pub struct Gathered {
 
 impl Gathered {
     pub fn new(ranges: &[FetchRange], budget: LeafBudget) -> Result<Gathered, QueryError> {
-        Ok(Gathered { filter: RangeFilter::new(ranges)?, index: HashMap::new(), series: Vec::new(), samples: 0, budget, aborted: None })
+        Ok(Gathered { filter: RangeFilter::new(ranges)?, index: HashMap::new(), series: Vec::new(), samples: 0, label_bytes: 0, budget, aborted: None })
+    }
+
+    fn over_labels(&self) -> bool {
+        self.label_bytes > self.budget.label_bytes
+    }
+
+    /// The refusal of a part whose label sets, over every batch added, are more than the budget.
+    pub fn refusal(&self) -> Option<QueryError> {
+        self.over_labels().then(|| QueryError::too_many_labels(self.budget.label_bytes, self.label_bytes))
     }
 
     /// Distinct samples and series held.
@@ -644,13 +694,24 @@ impl Gathered {
             }
             let i = match self.index.get(&s.series_id) {
                 Some(i) => *i,
+                None if self.over_labels() || self.label_bytes.saturating_add(label_bytes(&labels)) > self.budget.label_bytes => {
+                    // Counted on, by id alone, so that the refusal has the whole number.
+                    self.label_bytes = self.label_bytes.saturating_add(label_bytes(&labels));
+                    self.index.insert(s.series_id, usize::MAX);
+                    self.series = Vec::new();
+                    continue;
+                }
                 None => {
+                    self.label_bytes += label_bytes(&labels);
                     self.series.push(GSeries { labels, ts: Vec::new(), vals: Vec::new(), rank: Vec::new() });
                     self.index.insert(s.series_id, self.series.len() - 1);
                     self.series.len() - 1
                 }
             };
             slots.push(Some((i, iv)));
+        }
+        if self.over_labels() {
+            return Ok(());
         }
         for r in 0..b.n_rows() {
             let Some((i, iv)) = &slots[b.series_idx(r) as usize] else { continue };
@@ -800,7 +861,7 @@ pub struct LeafOutput {
 }
 
 fn limit_from(name: &str) -> Option<Limit> {
-    [Limit::MaxSamples, Limit::MaxSeries, Limit::MaxStepPoints, Limit::MaxOutputPoints, Limit::MaxQueryBytes, Limit::MaxDepth].into_iter().find(|l| l.as_str() == name)
+    [Limit::MaxSamples, Limit::MaxSeries, Limit::MaxStepPoints, Limit::MaxOutputPoints, Limit::MaxQueryBytes, Limit::MaxDepth, Limit::MaxLabelBytes].into_iter().find(|l| l.as_str() == name)
 }
 
 fn error_code(t: ErrorType) -> u8 {
@@ -1077,7 +1138,7 @@ fn merge(query: &str, grid: Grid, opts: &Options, outputs: &[LeafOutput]) -> Res
             selects += 1;
             series = series.saturating_add(call.0);
             if series > opts.limits.max_series {
-                return Err(QueryError::limit(Limit::MaxSeries, opts.limits.max_series, series, "series loaded"));
+                return Err(QueryError::too_many_series(opts.limits.max_series, series));
             }
             samples = samples.saturating_add(call.1);
             if samples > opts.limits.max_samples {

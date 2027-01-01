@@ -1,0 +1,1791 @@
+{
+ "when": "2026-12-31T23:43:46.450Z",
+ "layout": "phone",
+ "setup": "Chromium, CPU 4x, Fast 4G, 400x800, coarse pointer, touch, device scale 2, fresh context per run; builds alternated run by run; DevTools keeps no copy of response bodies",
+ "cores": 4,
+ "calibrationMs": 239.212039,
+ "builds": [
+  {
+   "name": "before",
+   "root": "/tmp/claude-0/s/594043191501/scratchpad/lead/demo/main-app/app"
+  },
+  {
+   "name": "after",
+   "root": "/home/user/wt/chart/app"
+  }
+ ],
+ "cases": {
+  "36": {
+   "before": {
+    "summary": {
+     "runs": 20,
+     "judged": 20,
+     "load1": {
+      "median": 1.11,
+      "min": 0.95,
+      "max": 1.72
+     },
+     "responseFull": {
+      "p75": 36.69999999925494,
+      "median": 34.899999998509884,
+      "min": 32.399999998509884,
+      "max": 39.69999999925494,
+      "n": 20
+     },
+     "runToPaint": {
+      "p75": 582.8999999985099,
+      "median": 579.9000000022352,
+      "min": 565.3000000007451,
+      "max": 584.6000000014901,
+      "n": 20
+     },
+     "chartToTable": {
+      "p75": 58.399999998509884,
+      "median": 55.79999999701977,
+      "min": 49.80000000074506,
+      "max": 65.30000000074506,
+      "n": 20
+     },
+     "press": {
+      "p75": 20,
+      "median": 18.800000000745058,
+      "min": 10.100000001490116,
+      "max": 22.399999998509884,
+      "n": 20
+     },
+     "busy": {
+      "p75": 50,
+      "median": 48.19999999925494,
+      "min": 34,
+      "max": 51.80000000074506,
+      "n": 20
+     },
+     "clsLoad": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     },
+     "clsRunAll": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     }
+    },
+    "raw": [
+     {
+      "build": "before",
+      "at": "2026-12-31T23:43:49.417Z",
+      "load1": 1.72,
+      "clsLoad": 0,
+      "press": 20,
+      "busy": 50,
+      "runToPaint": 583.5,
+      "response": null,
+      "responseFull": 38.69999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.20000000298023,
+      "loadEnd": 1.58
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:44:03.578Z",
+      "load1": 1.41,
+      "clsLoad": 0,
+      "press": 18.800000000745058,
+      "busy": 48,
+      "runToPaint": 565.3000000007451,
+      "response": null,
+      "responseFull": 35.099999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.900000002235174,
+      "loadEnd": 1.3
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:44:08.308Z",
+      "load1": 1.3,
+      "clsLoad": 0,
+      "press": 21.199999999254942,
+      "busy": 49.79999999701977,
+      "runToPaint": 583.5,
+      "response": null,
+      "responseFull": 34.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 51.5,
+      "loadEnd": 1.36
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:44:22.427Z",
+      "load1": 1.3,
+      "clsLoad": 0,
+      "press": 19.100000001490116,
+      "busy": 48.19999999925494,
+      "runToPaint": 582,
+      "response": null,
+      "responseFull": 36.899999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 61.5,
+      "loadEnd": 1.2
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:44:27.185Z",
+      "load1": 1.2,
+      "clsLoad": 0,
+      "press": 19.600000001490116,
+      "busy": 49,
+      "runToPaint": 582.8999999985099,
+      "response": null,
+      "responseFull": 35.400000002235174,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.399999998509884,
+      "loadEnd": 1.1
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:44:41.352Z",
+      "load1": 1.16,
+      "clsLoad": 0,
+      "press": 12.399999998509884,
+      "busy": 37,
+      "runToPaint": 569.1999999992549,
+      "response": null,
+      "responseFull": 36.100000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 60.5,
+      "loadEnd": 1.15
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:44:46.081Z",
+      "load1": 1.15,
+      "clsLoad": 0,
+      "press": 18.300000000745058,
+      "busy": 48.19999999925494,
+      "runToPaint": 580.5,
+      "response": null,
+      "responseFull": 34.79999999701977,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55.19999999925494,
+      "loadEnd": 1.13
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:00.155Z",
+      "load1": 1.03,
+      "clsLoad": 0,
+      "press": 10.100000001490116,
+      "busy": 35.5,
+      "runToPaint": 568.3999999985099,
+      "response": null,
+      "responseFull": 33.899999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55.69999999925494,
+      "loadEnd": 1.03
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:04.867Z",
+      "load1": 1.03,
+      "clsLoad": 0,
+      "press": 14.399999998509884,
+      "busy": 34,
+      "runToPaint": 567.6000000014901,
+      "response": null,
+      "responseFull": 32.399999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 52.70000000298023,
+      "loadEnd": 1.03
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:18.933Z",
+      "load1": 0.95,
+      "clsLoad": 0,
+      "press": 11.5,
+      "busy": 34.599999997764826,
+      "runToPaint": 566.6999999992549,
+      "response": null,
+      "responseFull": 36.19999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 54.099999997764826,
+      "loadEnd": 0.96
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:23.652Z",
+      "load1": 0.96,
+      "clsLoad": 0,
+      "press": 20.100000001490116,
+      "busy": 51.20000000298023,
+      "runToPaint": 567.5,
+      "response": null,
+      "responseFull": 34.099999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 49.80000000074506,
+      "loadEnd": 0.96
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:37.690Z",
+      "load1": 1.12,
+      "clsLoad": 0,
+      "press": 11.399999998509884,
+      "busy": 36.099999997764826,
+      "runToPaint": 569.1999999992549,
+      "response": null,
+      "responseFull": 34.899999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 65.30000000074506,
+      "loadEnd": 1.11
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:42.413Z",
+      "load1": 1.11,
+      "clsLoad": 0,
+      "press": 22.399999998509884,
+      "busy": 50.400000002235174,
+      "runToPaint": 584.6000000014901,
+      "response": null,
+      "responseFull": 33.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 52.5,
+      "loadEnd": 1.18
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:45:56.478Z",
+      "load1": 1.08,
+      "clsLoad": 0,
+      "press": 14.900000002235174,
+      "busy": 34.69999999925494,
+      "runToPaint": 567,
+      "response": null,
+      "responseFull": 34.099999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 60,
+      "loadEnd": 1.07
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:01.213Z",
+      "load1": 1.07,
+      "clsLoad": 0,
+      "press": 20.300000000745058,
+      "busy": 51.69999999925494,
+      "runToPaint": 583.6999999992549,
+      "response": null,
+      "responseFull": 34.79999999701977,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 54.80000000074506,
+      "loadEnd": 1.07
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:15.367Z",
+      "load1": 0.98,
+      "clsLoad": 0,
+      "press": 19.5,
+      "busy": 50.899999998509884,
+      "runToPaint": 583.5999999977648,
+      "response": null,
+      "responseFull": 36.69999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55.79999999701977,
+      "loadEnd": 0.98
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:20.142Z",
+      "load1": 0.98,
+      "clsLoad": 0,
+      "press": 10.700000002980232,
+      "busy": 36,
+      "runToPaint": 567.1999999992549,
+      "response": null,
+      "responseFull": 34.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55,
+      "loadEnd": 0.99
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:34.320Z",
+      "load1": 1.15,
+      "clsLoad": 0,
+      "press": 19.100000001490116,
+      "busy": 49.899999998509884,
+      "runToPaint": 581,
+      "response": null,
+      "responseFull": 38.80000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.900000002235174,
+      "loadEnd": 1.14
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:39.073Z",
+      "load1": 1.14,
+      "clsLoad": 0,
+      "press": 17.5,
+      "busy": 51.80000000074506,
+      "runToPaint": 579.9000000022352,
+      "response": null,
+      "responseFull": 39.69999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.19999999925494,
+      "loadEnd": 1.12
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:53.269Z",
+      "load1": 1.1,
+      "clsLoad": 0,
+      "press": 20.199999999254942,
+      "busy": 49.19999999925494,
+      "runToPaint": 582.6999999992549,
+      "response": null,
+      "responseFull": 38.399999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 60.69999999925494,
+      "loadEnd": 1.1
+     }
+    ]
+   },
+   "after": {
+    "summary": {
+     "runs": 20,
+     "judged": 20,
+     "load1": {
+      "median": 1.1,
+      "min": 0.95,
+      "max": 1.58
+     },
+     "responseFull": {
+      "p75": 32,
+      "median": 30.699999999254942,
+      "min": 29.200000002980232,
+      "max": 38.69999999925494,
+      "n": 20
+     },
+     "runToPaint": {
+      "p75": 580.8000000007451,
+      "median": 567.1999999992549,
+      "min": 549,
+      "max": 584.5,
+      "n": 20
+     },
+     "chartToTable": {
+      "p75": 58.80000000074506,
+      "median": 55.899999998509884,
+      "min": 48.899999998509884,
+      "max": 67.30000000074506,
+      "n": 20
+     },
+     "press": {
+      "p75": 19.600000001490116,
+      "median": 17.800000000745058,
+      "min": 10.5,
+      "max": 20.700000002980232,
+      "n": 20
+     },
+     "busy": {
+      "p75": 48.69999999925494,
+      "median": 46.100000001490116,
+      "min": 32.899999998509884,
+      "max": 52,
+      "n": 20
+     },
+     "clsLoad": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     },
+     "clsRunAll": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     }
+    },
+    "raw": [
+     {
+      "build": "after",
+      "at": "2026-12-31T23:43:54.135Z",
+      "load1": 1.58,
+      "clsLoad": 0,
+      "press": 19.199999999254942,
+      "busy": 48.69999999925494,
+      "runToPaint": 566,
+      "response": null,
+      "responseFull": 31.100000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 52.80000000074506,
+      "loadEnd": 1.45
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:43:58.836Z",
+      "load1": 1.45,
+      "clsLoad": 0,
+      "press": 19,
+      "busy": 48.20000000298023,
+      "runToPaint": 581.9000000022352,
+      "response": null,
+      "responseFull": 32,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 53,
+      "loadEnd": 1.41
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:44:13.008Z",
+      "load1": 1.36,
+      "clsLoad": 0,
+      "press": 10.5,
+      "busy": 33.69999999925494,
+      "runToPaint": 567.0999999977648,
+      "response": null,
+      "responseFull": 33.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.80000000074506,
+      "loadEnd": 1.33
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:44:17.694Z",
+      "load1": 1.33,
+      "clsLoad": 0,
+      "press": 17.800000000745058,
+      "busy": 46.69999999925494,
+      "runToPaint": 563.1000000014901,
+      "response": null,
+      "responseFull": 29.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 62.100000001490116,
+      "loadEnd": 1.3
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:44:31.892Z",
+      "load1": 1.1,
+      "clsLoad": 0,
+      "press": 19.5,
+      "busy": 51.900000002235174,
+      "runToPaint": 583.3000000007451,
+      "response": null,
+      "responseFull": 30.699999999254942,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.80000000074506,
+      "loadEnd": 1.17
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:44:36.602Z",
+      "load1": 1.17,
+      "clsLoad": 0,
+      "press": 19.699999999254942,
+      "busy": 46.100000001490116,
+      "runToPaint": 579.3000000007451,
+      "response": null,
+      "responseFull": 34.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 60.600000001490116,
+      "loadEnd": 1.16
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:44:50.786Z",
+      "load1": 1.13,
+      "clsLoad": 0,
+      "press": 12.800000000745058,
+      "busy": 32.899999998509884,
+      "runToPaint": 549,
+      "response": null,
+      "responseFull": 30.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 53.400000002235174,
+      "loadEnd": 1.12
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:44:55.444Z",
+      "load1": 1.12,
+      "clsLoad": 0,
+      "press": 13.199999999254942,
+      "busy": 35.69999999925494,
+      "runToPaint": 567.1999999992549,
+      "response": null,
+      "responseFull": 30.099999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 48.899999998509884,
+      "loadEnd": 1.03
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:45:09.525Z",
+      "load1": 1.03,
+      "clsLoad": 0,
+      "press": 19,
+      "busy": 48.599999997764826,
+      "runToPaint": 580.8000000007451,
+      "response": null,
+      "responseFull": 29.800000000745058,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 67.30000000074506,
+      "loadEnd": 0.95
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:45:14.232Z",
+      "load1": 0.95,
+      "clsLoad": 0,
+      "press": 11.399999998509884,
+      "busy": 34.099999997764826,
+      "runToPaint": 568,
+      "response": null,
+      "responseFull": 30.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 53,
+      "loadEnd": 0.95
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:45:28.315Z",
+      "load1": 0.96,
+      "clsLoad": 0,
+      "press": 19.800000000745058,
+      "busy": 50.600000001490116,
+      "runToPaint": 567.1000000014901,
+      "response": null,
+      "responseFull": 29.699999999254942,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 51.400000002235174,
+      "loadEnd": 1.04
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:45:32.974Z",
+      "load1": 1.04,
+      "clsLoad": 0,
+      "press": 11.5,
+      "busy": 35.599999997764826,
+      "runToPaint": 552.6999999992549,
+      "response": null,
+      "responseFull": 32.899999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55.30000000074506,
+      "loadEnd": 1.12
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:45:47.094Z",
+      "load1": 1.18,
+      "clsLoad": 0,
+      "press": 19.600000001490116,
+      "busy": 50,
+      "runToPaint": 566.9000000022352,
+      "response": null,
+      "responseFull": 29.699999999254942,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 49.599999997764826,
+      "loadEnd": 1.09
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:45:51.766Z",
+      "load1": 1.09,
+      "clsLoad": 0,
+      "press": 10.5,
+      "busy": 35.29999999701977,
+      "runToPaint": 550.7999999970198,
+      "response": null,
+      "responseFull": 29.200000002980232,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 54.29999999701977,
+      "loadEnd": 1.08
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:46:05.936Z",
+      "load1": 1.07,
+      "clsLoad": 0,
+      "press": 20.700000002980232,
+      "busy": 52,
+      "runToPaint": 584.5,
+      "response": null,
+      "responseFull": 31.200000002980232,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.600000001490116,
+      "loadEnd": 0.98
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:46:10.648Z",
+      "load1": 0.98,
+      "clsLoad": 0,
+      "press": 10.5,
+      "busy": 34.29999999701977,
+      "runToPaint": 551.0999999977648,
+      "response": null,
+      "responseFull": 35,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 62.599999997764826,
+      "loadEnd": 0.98
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:46:24.875Z",
+      "load1": 0.99,
+      "clsLoad": 0,
+      "press": 10.599999997764826,
+      "busy": 33.899999998509884,
+      "runToPaint": 567.5,
+      "response": null,
+      "responseFull": 38.69999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.5,
+      "loadEnd": 0.99
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:46:29.592Z",
+      "load1": 0.99,
+      "clsLoad": 0,
+      "press": 11.600000001490116,
+      "busy": 35.400000002235174,
+      "runToPaint": 568.1999999992549,
+      "response": null,
+      "responseFull": 30,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55.899999998509884,
+      "loadEnd": 1.15
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:46:43.792Z",
+      "load1": 1.12,
+      "clsLoad": 0,
+      "press": 19.800000000745058,
+      "busy": 48.30000000074506,
+      "runToPaint": 581.6000000014901,
+      "response": null,
+      "responseFull": 30.699999999254942,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.5,
+      "loadEnd": 1.11
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:46:48.506Z",
+      "load1": 1.11,
+      "clsLoad": 0,
+      "press": 20.099999997764826,
+      "busy": 49.80000000074506,
+      "runToPaint": 583.8999999985099,
+      "response": null,
+      "responseFull": 30.799999997019768,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 64.30000000074506,
+      "loadEnd": 1.1
+     }
+    ]
+   }
+  },
+  "200": {
+   "before": {
+    "summary": {
+     "runs": 20,
+     "judged": 20,
+     "load1": {
+      "median": 1.2,
+      "min": 1.08,
+      "max": 1.81
+     },
+     "responseFull": {
+      "p75": 130.5,
+      "median": 127.60000000149012,
+      "min": 119.89999999850988,
+      "max": 133.30000000074506,
+      "n": 20
+     },
+     "runToPaint": {
+      "p75": 1015.5,
+      "median": 1004.3000000007451,
+      "min": 1000.2999999970198,
+      "max": 1024.8999999985099,
+      "n": 20
+     },
+     "chartToTable": {
+      "p75": 64.5,
+      "median": 61.099999997764826,
+      "min": 51.600000001490116,
+      "max": 75.20000000298023,
+      "n": 20
+     },
+     "press": {
+      "p75": 20.199999999254942,
+      "median": 16.699999999254942,
+      "min": 9.599999997764826,
+      "max": 24.199999999254942,
+      "n": 20
+     },
+     "busy": {
+      "p75": 49.69999999925494,
+      "median": 36.399999998509884,
+      "min": 26.5,
+      "max": 58.80000000074506,
+      "n": 20
+     },
+     "clsLoad": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     },
+     "clsRunAll": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     }
+    },
+    "raw": [
+     {
+      "build": "before",
+      "at": "2026-12-31T23:46:58.554Z",
+      "load1": 1.1,
+      "clsLoad": 0,
+      "press": 18.399999998509884,
+      "busy": 50.5,
+      "runToPaint": 1015.2999999970198,
+      "response": null,
+      "responseFull": 126,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 72.5,
+      "loadEnd": 1.17
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:47:15.537Z",
+      "load1": 1.2,
+      "clsLoad": 0,
+      "press": 20.399999998509884,
+      "busy": 49.69999999925494,
+      "runToPaint": 1015.8000000007451,
+      "response": null,
+      "responseFull": 129.30000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 75.20000000298023,
+      "loadEnd": 1.18
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:47:21.312Z",
+      "load1": 1.18,
+      "clsLoad": 0,
+      "press": 20.399999998509884,
+      "busy": 34.5,
+      "runToPaint": 1001.3000000007451,
+      "response": null,
+      "responseFull": 131.89999999850988,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 52.600000001490116,
+      "loadEnd": 1.33
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:47:38.238Z",
+      "load1": 1.28,
+      "clsLoad": 0,
+      "press": 18.199999999254942,
+      "busy": 47.100000001490116,
+      "runToPaint": 1013.3000000007451,
+      "response": null,
+      "responseFull": 123.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 64.5,
+      "loadEnd": 1.26
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:47:43.962Z",
+      "load1": 1.26,
+      "clsLoad": 0,
+      "press": 19.699999999254942,
+      "busy": 48.80000000074506,
+      "runToPaint": 1015.5,
+      "response": null,
+      "responseFull": 128.60000000149012,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 73.80000000074506,
+      "loadEnd": 1.23
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:48:01.054Z",
+      "load1": 1.18,
+      "clsLoad": 0,
+      "press": 10.799999997019768,
+      "busy": 33.30000000074506,
+      "runToPaint": 1001,
+      "response": null,
+      "responseFull": 119.89999999850988,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 64.30000000074506,
+      "loadEnd": 1.17
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:48:06.776Z",
+      "load1": 1.17,
+      "clsLoad": 0,
+      "press": 12.199999999254942,
+      "busy": 35.19999999925494,
+      "runToPaint": 1017.0999999977648,
+      "response": null,
+      "responseFull": 126.39999999850988,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 63.599999997764826,
+      "loadEnd": 1.23
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:48:23.698Z",
+      "load1": 1.2,
+      "clsLoad": 0,
+      "press": 12.100000001490116,
+      "busy": 34.80000000074506,
+      "runToPaint": 1002.5,
+      "response": null,
+      "responseFull": 130.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 61.100000001490116,
+      "loadEnd": 1.18
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:48:29.398Z",
+      "load1": 1.18,
+      "clsLoad": 0,
+      "press": 10.699999999254942,
+      "busy": 34.19999999925494,
+      "runToPaint": 1001.1000000014901,
+      "response": null,
+      "responseFull": 121.40000000223517,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 61.20000000298023,
+      "loadEnd": 1.17
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:48:46.233Z",
+      "load1": 1.13,
+      "clsLoad": 0,
+      "press": 11.099999997764826,
+      "busy": 35.79999999701977,
+      "runToPaint": 1003.1999999992549,
+      "response": null,
+      "responseFull": 133.30000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 60.80000000074506,
+      "loadEnd": 1.12
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:48:51.913Z",
+      "load1": 1.12,
+      "clsLoad": 0,
+      "press": 20.199999999254942,
+      "busy": 51.400000002235174,
+      "runToPaint": 1018.8000000007451,
+      "response": null,
+      "responseFull": 120.69999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.399999998509884,
+      "loadEnd": 1.11
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:49:08.735Z",
+      "load1": 1.09,
+      "clsLoad": 0,
+      "press": 11.699999999254942,
+      "busy": 26.5,
+      "runToPaint": 1002.6999999992549,
+      "response": null,
+      "responseFull": 132.10000000149012,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58.400000002235174,
+      "loadEnd": 1.08
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:49:14.429Z",
+      "load1": 1.08,
+      "clsLoad": 0,
+      "press": 20.300000000745058,
+      "busy": 51.400000002235174,
+      "runToPaint": 1015.5,
+      "response": null,
+      "responseFull": 129.69999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.900000002235174,
+      "loadEnd": 1.08
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:49:31.302Z",
+      "load1": 1.21,
+      "clsLoad": 0,
+      "press": 12.600000001490116,
+      "busy": 33.899999998509884,
+      "runToPaint": 1000.2999999970198,
+      "response": null,
+      "responseFull": 125.10000000149012,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 57.79999999701977,
+      "loadEnd": 1.2
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:49:37.000Z",
+      "load1": 1.2,
+      "clsLoad": 0,
+      "press": 18.899999998509884,
+      "busy": 53.19999999925494,
+      "runToPaint": 1016.3000000007451,
+      "response": null,
+      "responseFull": 130.10000000149012,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 55.900000002235174,
+      "loadEnd": 1.42
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:49:53.932Z",
+      "load1": 1.36,
+      "clsLoad": 0,
+      "press": 24.199999999254942,
+      "busy": 58.80000000074506,
+      "runToPaint": 1024.8999999985099,
+      "response": null,
+      "responseFull": 131,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 61.099999997764826,
+      "loadEnd": 1.81
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:49:59.735Z",
+      "load1": 1.81,
+      "clsLoad": 0,
+      "press": 9.599999997764826,
+      "busy": 37.80000000074506,
+      "runToPaint": 1004.3000000007451,
+      "response": null,
+      "responseFull": 132,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 68.39999999850988,
+      "loadEnd": 1.74
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:50:16.618Z",
+      "load1": 1.78,
+      "clsLoad": 0,
+      "press": 10.899999998509884,
+      "busy": 36.399999998509884,
+      "runToPaint": 1002.3000000007451,
+      "response": null,
+      "responseFull": 125.30000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 51.600000001490116,
+      "loadEnd": 1.72
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:50:22.279Z",
+      "load1": 1.72,
+      "clsLoad": 0,
+      "press": 16.699999999254942,
+      "busy": 46.80000000074506,
+      "runToPaint": 1013,
+      "response": null,
+      "responseFull": 127.60000000149012,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.69999999925494,
+      "loadEnd": 1.58
+     },
+     {
+      "build": "before",
+      "at": "2026-12-31T23:50:39.077Z",
+      "load1": 1.49,
+      "clsLoad": 0,
+      "press": 21.200000002980232,
+      "busy": 35.099999997764826,
+      "runToPaint": 1000.5999999977648,
+      "response": null,
+      "responseFull": 124,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 65.80000000074506,
+      "loadEnd": 1.45
+     }
+    ]
+   },
+   "after": {
+    "summary": {
+     "runs": 20,
+     "judged": 20,
+     "load1": {
+      "median": 1.23,
+      "min": 1.08,
+      "max": 1.85
+     },
+     "responseFull": {
+      "p75": 43.19999999925494,
+      "median": 40.899999998509884,
+      "min": 32.600000001490116,
+      "max": 48.600000001490116,
+      "n": 20
+     },
+     "runToPaint": {
+      "p75": 933.5,
+      "median": 932,
+      "min": 901,
+      "max": 950.0999999977648,
+      "n": 20
+     },
+     "chartToTable": {
+      "p75": 66.80000000074506,
+      "median": 63.899999998509884,
+      "min": 56.600000001490116,
+      "max": 86.39999999850988,
+      "n": 20
+     },
+     "press": {
+      "p75": 20.600000001490116,
+      "median": 19,
+      "min": 9.800000000745058,
+      "max": 22.900000002235174,
+      "n": 20
+     },
+     "busy": {
+      "p75": 50.399999998509884,
+      "median": 48.100000001490116,
+      "min": 33.899999998509884,
+      "max": 51.80000000074506,
+      "n": 20
+     },
+     "clsLoad": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     },
+     "clsRunAll": {
+      "p75": 0,
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "n": 20
+     }
+    },
+    "raw": [
+     {
+      "build": "after",
+      "at": "2026-12-31T23:47:04.296Z",
+      "load1": 1.17,
+      "clsLoad": 0,
+      "press": 21.100000001490116,
+      "busy": 51.19999999925494,
+      "runToPaint": 950.0999999977648,
+      "response": null,
+      "responseFull": 48.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 65.89999999850988,
+      "loadEnd": 1.24
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:47:09.912Z",
+      "load1": 1.24,
+      "clsLoad": 0,
+      "press": 15.199999999254942,
+      "busy": 35.5,
+      "runToPaint": 916.2999999970198,
+      "response": null,
+      "responseFull": 43.099999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 66.80000000074506,
+      "loadEnd": 1.2
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:47:26.982Z",
+      "load1": 1.33,
+      "clsLoad": 0,
+      "press": 19.100000001490116,
+      "busy": 48.600000001490116,
+      "runToPaint": 931,
+      "response": null,
+      "responseFull": 43.19999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 66,
+      "loadEnd": 1.3
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:47:32.581Z",
+      "load1": 1.3,
+      "clsLoad": 0,
+      "press": 19,
+      "busy": 49.5,
+      "runToPaint": 933.1000000014901,
+      "response": null,
+      "responseFull": 43.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 63.899999998509884,
+      "loadEnd": 1.28
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:47:49.672Z",
+      "load1": 1.23,
+      "clsLoad": 0,
+      "press": 20,
+      "busy": 49.80000000074506,
+      "runToPaint": 933.2000000029802,
+      "response": null,
+      "responseFull": 43.599999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 66.60000000149012,
+      "loadEnd": 1.22
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:47:55.324Z",
+      "load1": 1.22,
+      "clsLoad": 0,
+      "press": 19.100000001490116,
+      "busy": 45.899999998509884,
+      "runToPaint": 944.3999999985099,
+      "response": null,
+      "responseFull": 47.899999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 86.39999999850988,
+      "loadEnd": 1.18
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:48:12.461Z",
+      "load1": 1.23,
+      "clsLoad": 0,
+      "press": 20.800000000745058,
+      "busy": 50.80000000074506,
+      "runToPaint": 935.2000000029802,
+      "response": null,
+      "responseFull": 41.80000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 62.30000000074506,
+      "loadEnd": 1.22
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:48:18.058Z",
+      "load1": 1.22,
+      "clsLoad": 0,
+      "press": 17.900000002235174,
+      "busy": 47.400000002235174,
+      "runToPaint": 930.6000000014901,
+      "response": null,
+      "responseFull": 38.099999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 67.19999999925494,
+      "loadEnd": 1.2
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:48:35.036Z",
+      "load1": 1.17,
+      "clsLoad": 0,
+      "press": 21.100000001490116,
+      "busy": 49.69999999925494,
+      "runToPaint": 933.5,
+      "response": null,
+      "responseFull": 40.899999998509884,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 67.80000000074506,
+      "loadEnd": 1.14
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:48:40.633Z",
+      "load1": 1.14,
+      "clsLoad": 0,
+      "press": 13.899999998509884,
+      "busy": 34.5,
+      "runToPaint": 918.1999999992549,
+      "response": null,
+      "responseFull": 43.80000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 64.90000000223517,
+      "loadEnd": 1.13
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:48:57.581Z",
+      "load1": 1.11,
+      "clsLoad": 0,
+      "press": 20.300000000745058,
+      "busy": 50.399999998509884,
+      "runToPaint": 933.8000000007451,
+      "response": null,
+      "responseFull": 39.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 60.399999998509884,
+      "loadEnd": 1.1
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:49:03.147Z",
+      "load1": 1.1,
+      "clsLoad": 0,
+      "press": 10.900000002235174,
+      "busy": 34.19999999925494,
+      "runToPaint": 916.8999999985099,
+      "response": null,
+      "responseFull": 41.5,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 67,
+      "loadEnd": 1.09
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:49:20.117Z",
+      "load1": 1.08,
+      "clsLoad": 0,
+      "press": 18.5,
+      "busy": 51.30000000074506,
+      "runToPaint": 932.8000000007451,
+      "response": null,
+      "responseFull": 40.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 59.100000001490116,
+      "loadEnd": 1.23
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:49:25.686Z",
+      "load1": 1.23,
+      "clsLoad": 0,
+      "press": 20.600000001490116,
+      "busy": 50.69999999925494,
+      "runToPaint": 932,
+      "response": null,
+      "responseFull": 41.19999999925494,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 58,
+      "loadEnd": 1.21
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:49:42.647Z",
+      "load1": 1.42,
+      "clsLoad": 0,
+      "press": 21.099999997764826,
+      "busy": 51.80000000074506,
+      "runToPaint": 933.8000000007451,
+      "response": null,
+      "responseFull": 38.30000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 61.19999999925494,
+      "loadEnd": 1.39
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:49:48.196Z",
+      "load1": 1.39,
+      "clsLoad": 0,
+      "press": 9.800000000745058,
+      "busy": 34.5,
+      "runToPaint": 901,
+      "response": null,
+      "responseFull": 32.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 72.80000000074506,
+      "loadEnd": 1.36
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:50:05.461Z",
+      "load1": 1.74,
+      "clsLoad": 0,
+      "press": 10.800000000745058,
+      "busy": 33.899999998509884,
+      "runToPaint": 916.5,
+      "response": null,
+      "responseFull": 34.599999997764826,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 63.19999999925494,
+      "loadEnd": 1.85
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:50:11.034Z",
+      "load1": 1.85,
+      "clsLoad": 0,
+      "press": 12.700000002980232,
+      "busy": 35,
+      "runToPaint": 917.9000000022352,
+      "response": null,
+      "responseFull": 36.30000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 61.399999998509884,
+      "loadEnd": 1.78
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:50:27.920Z",
+      "load1": 1.58,
+      "clsLoad": 0,
+      "press": 12.200000002980232,
+      "busy": 35,
+      "runToPaint": 919,
+      "response": null,
+      "responseFull": 39.30000000074506,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 56.600000001490116,
+      "loadEnd": 1.53
+     },
+     {
+      "build": "after",
+      "at": "2026-12-31T23:50:33.475Z",
+      "load1": 1.53,
+      "clsLoad": 0,
+      "press": 22.900000002235174,
+      "busy": 48.100000001490116,
+      "runToPaint": 932.2000000029802,
+      "response": null,
+      "responseFull": 38.600000001490116,
+      "clsRun": 0,
+      "clsRunAll": 0,
+      "bodyCopies": {
+       "devtools": false,
+       "playwright": false
+      },
+      "chartToTable": 57.5,
+      "loadEnd": 1.49
+     }
+    ]
+   }
+  }
+ }
+}

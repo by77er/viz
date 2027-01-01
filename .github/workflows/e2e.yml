@@ -1,0 +1,235 @@
+# The end-to-end suites (e2e/): what a user of viz can rely on, tested through the public address of a deployment made for the run.
+# Started by hand only (Actions, "End to end", "Run workflow"), and it runs from main only.
+#
+#   check    there are suites to run, and nothing is deployed as `viz-e2e-…`; otherwise the run ends here
+#   build    no secret and no environment: both WASM engines and the web app, from this commit
+#   suites   deploys the stage `viz-e2e-…` on workers.dev, makes two tenants, starts the webhook receiver, runs the suites and
+#            keeps their results (junit.xml, results.json; the run's summary names what failed)
+#   destroy  deletes all of it: also when a suite failed, when the deploy did, and when the run was cancelled
+#
+# The steps are deploy/e2e.sh's, and `deploy/e2e.sh all --stage <name>` runs the same ones by hand. The stage's name must be free: a
+# stage somebody deployed as `e2e` is neither used nor deleted. `destroy` deletes only in a run whose `check` found the name free, and
+# not when `suites`, which looks again just before it deploys, found it taken meanwhile. If `destroy` itself failed (or the run was
+# force-cancelled), run this again with `only_destroy`; until then the stage's ruler and the receiver stop by themselves three hours
+# after the deploy.
+#
+# Cost: US$0.02 to 0.08 a run, modelled from what two runs used (spikes/s25-ci-stage/README.md). At worst US$2, modelled too: the time
+# limit spent sending as fast as one runner can, and the stage left for a day. Nothing on GitHub's side: standard runners, public repository.
+#
+# Where the secrets are: as in deploy.yml. The three jobs that hold the Cloudflare credentials refuse any ref but main as their first
+# step, get them only in the steps that call Cloudflare, and run no package's code beside them: the web app and the engines are
+# built in `build`, and installs run in a step without secrets and without install scripts. The suites get no secret, only the
+# keys of the two tenants made for them; one that needs a browser is skipped, since none is installed beside these credentials.
+# They take the credentials from the environment `production` without a deployment being recorded there (`deployment: false`): this
+# deploys a stage. A waiting time or a reviewer set on that environment would hold back these jobs too, `destroy` among them.
+# deploy/test/workflow.test.mjs holds this file to that.
+name: End to end
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'The suites to run, e.g. "ingest,query"; empty: all'
+        type: string
+        default: ''
+      only_destroy:
+        description: 'Run nothing. Delete the stage an earlier run left behind'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # One stage, one run: a second one waits.
+  group: e2e-stage
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Suites to run, and a free name
+    if: ${{ !inputs.only_destroy }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - name: Only main, with main's own deploy tooling
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::This workflow runs from main only, and this run is on ${GITHUB_REF}: it deploys with the account's credentials. For a branch, run the same steps by hand: deploy/e2e.sh all --stage <name> --out <dir>."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: There are suites, and nothing is deployed under the stage's name
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: deploy/e2e.sh check --stage e2e
+
+  build:
+    name: Build (no secrets)
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RUST_TOOLCHAIN: '1.97.0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # ci.yml's cache of the same build, kept by the last run on main.
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/wasm/target
+            engine/wasm-query/target
+          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: WASM engines
+        run: |
+          engine/wasm/build.sh
+          engine/wasm-query/build.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            design-system/package-lock.json
+      - name: The web app, from an export of this commit's sources (deploy/app.mjs handover)
+        run: node deploy/app.mjs handover --stage e2e --release "$GITHUB_SHA" --out "$RUNNER_TEMP/app-build"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-engines
+          path: |
+            engine/wasm/js/viz_engine.wasm
+            engine/wasm-query/js/viz_query.wasm
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-build-${{ github.sha }}
+          path: ${{ runner.temp }}/app-build
+          if-no-files-found: error
+          retention-days: 7
+
+  suites:
+    name: The stage and the suites
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    outputs:
+      not_ours: ${{ steps.up.outputs.not_ours }}
+    steps:
+      - name: Only main, with main's own deploy tooling
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::This workflow runs from main only, and this run is on ${GITHUB_REF}: it deploys with the account's credentials. For a branch, run the same steps by hand: deploy/e2e.sh all --stage <name> (deploy/README.md, End to end)."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            deploy/package-lock.json
+            stack/package-lock.json
+            control/package-lock.json
+            query/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-engines
+          path: engine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-build-${{ github.sha }}
+          # Outside the checkout: data that deploy.sh verifies, never run.
+          path: ${{ runner.temp }}/app-build
+      - name: npm ci (deploy tooling and the deployed components; no secrets, no install scripts)
+        run: deploy/deploy.sh --install-only
+      - name: Deploy the stage, two tenants, the webhook receiver
+        id: up
+        timeout-minutes: 25
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VIZ_RELEASE_SHA: ${{ github.sha }}
+          VIZ_WASM_PREBUILT: '1'
+          VIZ_SKIP_NPM_CI: '1'
+          VIZ_APP_BUILD: ${{ runner.temp }}/app-build
+          # As in deploy.yml: how long promotion asks again for a version Cloudflare does not find yet.
+          VIZ_FRESH_READ_MS: '60000'
+        run: deploy/e2e.sh up --stage e2e --state "$RUNNER_TEMP/e2e-state"
+      - name: The suites (no secret, only the two tenants' keys)
+        timeout-minutes: 60
+        env:
+          ONLY: ${{ inputs.only }}
+        run: deploy/e2e.sh suites --state "$RUNNER_TEMP/e2e-state" --out "$RUNNER_TEMP/e2e-results" --only "$ONLY"
+      - name: Results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-results
+          # Not e2e-state beside it: that holds the keys.
+          path: ${{ runner.temp }}/e2e-results
+          if-no-files-found: ignore
+          retention-days: 90
+
+  destroy:
+    name: Destroy the stage
+    needs: [check, suites]
+    # always(): also after a failure and after a cancel. Only when `check` found the name free: a run that could not look, or was
+    # cancelled before it had, deployed nothing, and what stands there is somebody's. Not when `suites` never started, nor when it
+    # found the name taken since. When it cannot be known what `suites` did, the stage is deleted.
+    if: ${{ always() && (inputs.only_destroy || (needs.check.result == 'success' && needs.suites.result != 'skipped' && needs.suites.outputs.not_ours != 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - name: Only main, with main's own deploy tooling
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::This workflow runs from main only, and this run is on ${GITHUB_REF}. Nothing was deployed by it, and nothing is deleted."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Delete the stage and the receiver, and check that nothing is left
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: deploy/e2e.sh down --stage e2e

@@ -5,8 +5,8 @@ import { budgetOf, type Item } from '../page'
 import { PromQLSyntaxError, parsePromQL } from '../promql'
 import type { Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, cleanLabels, MAX } from '../untrusted'
-import { cursorOf, exploreLink, pinRange, rangeOf, rangeText } from './common'
+import { cell, clean, cleanLabels, MAX, quoted } from '../untrusted'
+import { cursorOf, errorKind, exploreLink, pinRange, rangeOf, rangeText } from './common'
 import { EXPR_ARG, LANG_ARG, caretText, notAvailable } from './validate'
 
 export const FORMATS = ['digest', 'table', 'series'] as const
@@ -33,8 +33,8 @@ const notes = (s: SeriesDigest): string => {
 }
 
 function seriesName(labels: Record<string, string>): string {
-  const name = labels.__name__ ?? ''
-  const rest = Object.entries(labels).filter(([k]) => k !== '__name__').sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+  const name = cell(labels.__name__ ?? '', MAX.name)
+  const rest = Object.entries(labels).filter(([k]) => k !== '__name__').sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${cell(k, MAX.name)}=${quoted(v)}`)
   return `${name}{${rest.join(',')}}`
 }
 
@@ -96,7 +96,7 @@ export const query: ToolDef = {
         : res.errorType === 'timeout' ? 'Shorten the range, raise the step, or aggregate; nothing partial is returned for a timed-out query.'
         : res.status === 401 || res.status === 403 ? 'Use a key with the read scope.'
         : 'Retry; narrow the query if it keeps failing.'
-      throw new ToolError('query-failed', `The query service did not answer the query (${res.errorType}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
+      throw new ToolError('query-failed', `The query service did not answer the query (${errorKind(res.errorType)}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
     }
     const data: PromData = res.data
     const link = exploreLink(s.appUrl, expr, r, unit)

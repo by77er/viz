@@ -252,6 +252,13 @@ const engineCall = timed
 
 // ───────────────────────────────── logs ─────────────────────────────────
 
+/** The length of a query's text, before it is planned: the limit that PromQL has. */
+function checkLength(c: Context, query: string): void {
+  const max = c.limits.maxQueryBytes
+  const bytes = new TextEncoder().encode(query).length
+  if (bytes > max) throw new ApiError('execution', `query exceeded limit max_query_bytes: ${bytes} bytes of query text, the limit is ${max}`)
+}
+
 export interface LogQuery {
   query: string
   kind: 'range' | 'instant'
@@ -264,6 +271,7 @@ export interface LogQuery {
 
 /** Loki's `query_range` / `query`: the `data` object as the engine wrote it. */
 export async function logQuery(c: Context, q: LogQuery): Promise<string> {
+  checkLength(c, q.query)
   const plan = c.engine.lqPlan(q.kind, q.query, q.startNs, q.endNs, q.stepNs)
   if (plan.selectors.length === 0) return engineCall(c, () => c.engine.lqQuery([], [], q.query, { ...q, maxRows: c.limits.maxLogRows, maxSeries: c.limits.maxSeries, maxSteps: c.limits.maxSteps }, budget(c)).json)
   // The hull of the selectors' half-open ranges.
@@ -816,6 +824,7 @@ export interface TraceSearch {
 
 /** Tempo's `/api/search` body. */
 export async function traceSearch(c: Context, q: TraceSearch): Promise<string> {
+  checkLength(c, q.query)
   const plan = c.engine.tqPlan('search', q.query, q.startNs, q.endNs, 0n)
   const window = { lo: BigInt(plan.lo), hi: BigInt(plan.hi) }
   const bound = traceBound(c, window)
@@ -836,8 +845,9 @@ export interface TraceMetrics {
   stepNs: bigint
 }
 
-/** Tempo's `/api/metrics/query_range` and `/api/metrics/query` bodies. */
+/** Tempo's `/api/metrics/query_range` (samples) and `/api/metrics/query` (one value a series) bodies. */
 export async function traceMetrics(c: Context, q: TraceMetrics): Promise<string> {
+  checkLength(c, q.query)
   const plan = c.engine.tqPlan(q.instant ? 'instant' : 'range', q.query, q.startNs, q.endNs, q.stepNs)
   const req = { instant: q.instant, startNs: BigInt(plan.start!), endNs: BigInt(plan.end!), stepNs: BigInt(plan.step!), maxSpans: c.limits.maxSpans, maxSeries: c.limits.maxTraceSeries, maxPoints: c.limits.maxTracePoints }
   const run = (files: Uint8Array[], tails: Uint8Array[], b?: { lo: bigint; hi: bigint }, ranges?: { lo: bigint; hi: bigint }[]) => {
@@ -902,5 +912,6 @@ export async function traceTags(c: Context, version: 1 | 2, scope: string, start
 
 /** Tempo's tag values (`/api/search/tag/<tag>/values`, `/api/v2/search/tag/<tag>/values`). */
 export async function traceTagValues(c: Context, version: 1 | 2, tag: string, q: string, startNs: bigint, endNs: bigint, limit: number): Promise<string> {
+  checkLength(c, q)
   return spansIn(c, { lo: startNs, hi: endNs }, (files, tails) => engineCall(c, () => c.engine.tqTagValues(files, tails, version, tag, q, startNs, endNs, limit, c.limits.maxSpans, budget(c))))
 }

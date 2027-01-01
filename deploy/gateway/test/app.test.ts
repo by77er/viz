@@ -28,9 +28,11 @@ const withApp = (app: unknown, path: string, init?: RequestInit) => handle(new R
 const DOCUMENTS: string[] = SERVE.documents
 const DOCUMENT_HEADERS: Record<string, string> = SERVE.headers.document
 /** A header of a document as served: serve.json's, plus at `/` (which also answers Markdown, D98) Vary: Accept and the Markdown's Link. */
-// Every document carries serve.json's headers exactly (the smoke test compares them so); `/` adds only Vary.
-const documentHeader = (_path: string, name: string): string | undefined => DOCUMENT_HEADERS[name]
-const real = () => JSON.parse(env.VIZ_APP!) as { v: number; build: string; etag: string; documents: string[]; headers: Record<string, string>; document: string }
+// Every document carries serve.json's headers exactly (the smoke test compares them so); `/` adds only Vary, and a document of
+// `keepsOpener` (D107) goes without Cross-Origin-Opener-Policy and nothing else.
+const KEEPS_OPENER: string[] = SERVE.keepsOpener
+const documentHeader = (path: string, name: string): string | null => (name === 'Cross-Origin-Opener-Policy' && KEEPS_OPENER.includes(path) ? null : DOCUMENT_HEADERS[name]!)
+const real = () => JSON.parse(env.VIZ_APP!) as { v: number; build: string; etag: string; keepsOpener?: string[]; documents: string[]; headers: Record<string, string>; document: string }
 
 /** The gateway's 404, exactly: JSON, never stored, never a page. */
 async function expectJson404(res: Response, what: string) {
@@ -47,7 +49,7 @@ async function expectJson404(res: Response, what: string) {
 describe('app/serve.json is the specification', () => {
   it('holds only rules the gateway serves by (a new rule fails here instead of being ignored)', () => {
     // `links` is deploy/lib/app.mjs's rule (what index.html may name outside its build; D98), not one this Worker serves by.
-    expect(Object.keys(SERVE).sort()).toEqual(['assetsPrefix', 'comment', 'contentTypes', 'documents', 'files', 'headers', 'links'])
+    expect(Object.keys(SERVE).sort()).toEqual(['assetsPrefix', 'comment', 'contentTypes', 'documents', 'files', 'headers', 'keepsOpener', 'links'])
     expect(Object.keys(SERVE.headers).sort()).toEqual(['asset', 'document', 'file'])
   })
 
@@ -69,7 +71,8 @@ describe('app/serve.json is the specification', () => {
       expect(underApiRoot(p), p).toBe(true)
     }
     // A document inside the roots is refused even where no route exists today: a route added later could not be shadowed by a page.
-    const app = real()
+    // (Without `keepsOpener`, which may name only documents of the list: its own test is below.)
+    const { keepsOpener: _k, ...app } = real()
     for (const p of ['/api/not-a-route-today', '/api', '/v1', '/loki', '/mcp/x', '/healthz/x', '/oauth/anything', '/.well-known/x']) {
       expect(routeOf(p), p).toBeNull()
       expect(parseApp(JSON.stringify({ ...app, documents: ['/', p] })), p).toBeNull()
@@ -142,6 +145,48 @@ describe('documents', () => {
     const other = await call('/', { headers: { 'If-None-Match': '"0000000000000000000000000000dead"' } })
     expect(other.status).toBe(200)
     expect(await other.text()).toBe(DOCUMENT)
+  })
+})
+
+describe('a document another site may open in a window and wait for (keepsOpener, D107)', () => {
+  const COOP = 'cross-origin-opener-policy'
+
+  it('only the approval page is one, and it differs from every other document by that one header', async () => {
+    expect(KEEPS_OPENER).toEqual(['/connect'])
+    expect(DOCUMENT_HEADERS['Cross-Origin-Opener-Policy']).toBe('same-origin')
+    const seen = async (path: string) => {
+      const res = await call(path)
+      const headers = Object.fromEntries(res.headers)
+      const coop = headers[COOP] ?? null
+      delete headers[COOP]
+      return { coop, headers, body: await res.text() }
+    }
+    const [plain, page] = [await seen('/explore'), await seen('/connect')]
+    expect([plain.coop, page.coop]).toEqual(['same-origin', null])
+    expect(page.headers).toEqual(plain.headers)
+    expect(page.body).toBe(plain.body)
+    // Framing stays refused both ways, whatever opens the page.
+    expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'")
+    expect(page.headers['x-frame-options']).toBe('DENY')
+  })
+
+  it('HEAD and a 304 agree: the header is absent there too, and present on every other document', async () => {
+    const { etag } = real()
+    for (const path of DOCUMENTS) {
+      const want = KEEPS_OPENER.includes(path) ? null : 'same-origin'
+      const head = await call(path, { method: 'HEAD' })
+      const same = await call(path, { headers: { 'If-None-Match': etag } })
+      expect([head.status, head.headers.get(COOP)], path).toEqual([200, want])
+      expect([same.status, same.headers.get(COOP)], path).toEqual([304, want])
+    }
+  })
+
+  it('a VIZ_APP without the list keeps the policy everywhere, and one that names anything but a document is no app', async () => {
+    const { keepsOpener: _k, ...older } = real()
+    expect((await withApp(older, '/connect')).headers.get(COOP)).toBe('same-origin')
+    for (const bad of [['/nowhere'], ['/connect', '/api/v1/query'], '/connect', { 0: '/connect' }, [1]]) {
+      expect(parseApp(JSON.stringify({ ...real(), keepsOpener: bad })), JSON.stringify(bad)).toBeNull()
+    }
   })
 })
 
@@ -305,11 +350,11 @@ describe('the app on an alias host (D75 with D74): served on the canonical host 
     expect([res.status, res.headers.get('x-viz-route')]).toEqual([200, 'app'])
   })
 
-  it('aliases configured but unreadable: a document on a host that may be an alias is 500, never the page; on viz it is served', async () => {
+  it('aliases configured but unreadable: a document on a host that may be an alias is 503, never the page; on viz it is served', async () => {
     const bad = { ...(env as unknown as Env), VIZ_HOST_ALIASES: 'not json' }
     for (const path of DOCUMENTS) {
       const res = await handle(new Request(`${ALIAS}${path}`), bad)
-      expect(res.status, path).toBe(500)
+      expect(res.status, path).toBe(503)
       expect(await res.text(), path).not.toContain('<!doctype')
       expect((await handle(new Request(`${BASE}${path}`), bad)).status, path).toBe(200)
     }

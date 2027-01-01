@@ -1,28 +1,25 @@
 import { SERVICE_KEYS, SERVICE_KEY_PREFIX, type ServiceKeyResult, type ServiceName } from '../../contracts/control'
 import { GRANT_KEY_PREFIX } from '../../contracts/oauth'
+import { timeOf } from '../../contracts/time'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { DAY_MS } from './caps'
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { SCOPES } from './routes'
 import type { Ctx, Op, Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, int, iso, pageLimit, randomId, str } from './util'
+import { decodeCursor, encodeCursor, fields, int, iso, nameStr, pageLimit, randomId } from './util'
 
 /**
  * API keys. The Tenant object is the authority; KV is what edge reads.
  *
  * KV record, exactly edge's (edge/src/auth.ts `KeyRecord`):
- *   key:<keyId> → { tenant, secretSha256, scopes, disabled }
+ *   key:<keyId> → { tenant, secretSha256, scopes, disabled, expiresAt? }
  * Only the SHA-256 of the secret is stored, here and in KV. The full key leaves this
  * object once, in the response to create or rotate.
  *
- * Expiry and the overlap after a rotation are KV expirations on the record, so they need
- * no alarm here and edge needs no new field.
- *
- *   revocation:<tenant> → { generation, revokedBefore }
- * is bumped whenever a credential stops being valid (disable, delete, rotate without
- * overlap). A verifier that remembers when it last checked a key against KV can refuse
- * anything checked before `revokedBefore` (Unix ms) and look again.
+ * A secret that ends (its key expires, or the overlap after a rotation is over) carries the moment
+ * in `expiresAt`, and readers refuse it from then on. The record's KV expiration only clears it
+ * away afterwards, so neither needs an alarm here.
  */
 
 interface KeyRow {
@@ -39,6 +36,7 @@ interface KeyRow {
   last_used_at: number | null
 }
 
+const MIN_OVERLAP_S = 60
 const MAX_OVERLAP_S = 7 * 86_400
 const MIN_EXPIRY_MS = 5 * 60_000
 /** The latest KV `expiration` the binding takes (seconds; 2^31 - 1): measured in local workerd, not documented by Cloudflare (review d83-keys-r5, N5-3). */
@@ -59,9 +57,9 @@ export const maxExpiryMs = (now: number): number => Math.min(now + MAX_EXPIRY_DA
  */
 export function expiryOf(raw: unknown, now: number): number | null {
   if (raw === undefined || raw === null) return null
-  const expiresAt = typeof raw === 'string' ? Date.parse(raw) : NaN
-  if (!Number.isFinite(expiresAt) || expiresAt < now + MIN_EXPIRY_MS) {
-    throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
+  const expiresAt = timeOf(raw)
+  if (expiresAt === null || expiresAt < now + MIN_EXPIRY_MS) {
+    throw invalid('"expiresAt" must be an RFC 3339 time with a zone, at least 5 minutes from now.', 'Send e.g. "2028-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
   }
   if (expiresAt > maxExpiryMs(now)) {
     throw invalid(
@@ -118,19 +116,11 @@ function publishKey(t: Tenant, id: string, now: number): void {
       t.publish(`key:${s.key_id}`, null, now)
       continue
     }
-    const record = { tenant: t.tenant, secretSha256: s.secret_sha256, scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }
+    const record = { tenant: t.tenant, secretSha256: s.secret_sha256, scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1, ...(end === null ? {} : { expiresAt: end }) }
     // A key made before D88 may expire later than KV can say; its record then ends at KV's limit,
     // earlier than the key (fail closed), rather than not being published at all.
     t.publish(`key:${s.key_id}`, record, now, end === null ? null : Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S))
   }
-}
-
-function bumpRevocation(t: Tenant, now: number): void {
-  const prev = t.one<{ v: string }>("SELECT v FROM tenant_meta WHERE tenant = ? AND k = 'revocation'", t.tenant)
-  const generation = (prev ? (JSON.parse(prev.v) as { generation: number }).generation : 0) + 1
-  const value = { generation, revokedBefore: now }
-  t.run("INSERT INTO tenant_meta (tenant, k, v) VALUES (?, 'revocation', ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v", t.tenant, JSON.stringify(value))
-  t.publish(`revocation:${t.tenant}`, value, now)
 }
 
 export function purgeStaleSecrets(t: Tenant, now: number): void {
@@ -166,13 +156,12 @@ function guardGrantKey(row: KeyRow, verb: string): void {
   throw new Problem(409, 'grant-key', `This key belongs to the OAuth grant ${grant}; it cannot be ${verb} on its own.`, `Revoke the grant instead: POST /api/v1/control/oauth/grants/${grant}/revoke. To suspend it, disable the key.`, { grant })
 }
 
-/** Remove a key: its KV records, secrets, usage and row; bump the revocation generation. Inside the caller's transaction. */
+/** Remove a key: its KV records, secrets, usage and row. Inside the caller's transaction. */
 export function dropKey(t: Tenant, id: string, now: number): void {
   for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)) t.publish(`key:${s.key_id}`, null, now)
   t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)
   t.run('DELETE FROM key_usage WHERE tenant = ? AND key = ?', t.tenant, id)
   t.run('DELETE FROM keys WHERE tenant = ? AND id = ?', t.tenant, id)
-  bumpRevocation(t, now)
 }
 
 /**
@@ -268,17 +257,20 @@ const list: Op = (t, c) => {
     body: {
       items: page.map((row) => keyView(t, row, c.now)),
       next: rows.length > limit && last ? encodeCursor([last.created_at, last.id]) : null,
-      // Until the data path calls Tenant.recordUsage, lastUsedAt and samples24h are null for every key.
-      usage: { source: 'Tenant.recordUsage', resolution: '1h' },
+      // Null until something has reported use for a key of this tenant: nothing calls Tenant.recordUsage yet (CTL-F10).
+      usage: t.one('SELECT 1 AS x FROM keys WHERE tenant = ? AND last_used_at IS NOT NULL LIMIT 1', t.tenant) ? { source: 'Tenant.recordUsage', resolution: '1h' } : null,
     },
   }
 }
 
 const get: Op = (t, c) => ({ status: 200, body: { key: keyView(t, load(t, c.input.params.key!), c.now) } })
 
+/** Where the answer to a change has its new secret, the one time it is shown, a dry run has this. */
+const NO_SECRET = { secret: null, shownOnce: false }
+
 const create: Op = (t, c) => {
   const b = fields(c.input.body, ['name', 'scopes', 'kind', 'expiresAt', 'dryRun'], 'request body')
-  const name = str(b.name, 'name', { max: 80 })!
+  const name = nameStr(b.name, 'name', { max: 80 })!
   if (name.startsWith(SERVICE_KEY_PREFIX)) {
     // Service keys are issued by viz (contracts/control.ts): a person's key under such a name would be taken over by the service.
     throw invalid(`Key names starting with "${SERVICE_KEY_PREFIX}" are reserved for keys viz issues to its own services.`, 'Choose another name.', { field: 'name' })
@@ -302,8 +294,8 @@ const create: Op = (t, c) => {
   }
   const k = newKey(t, c.actor, c.now, { name, scopes, kind, expiresAt })
   t.audit(c.actor, c.now, 'key.create', 'key', k.view.id as string, null, k.view)
-  // A dry run mints nothing a caller could use: the secret it generated is rolled back with the rest.
-  return { status: 201, body: { key: k.view, secret: c.dryRun ? null : k.secret, shownOnce: true } }
+  // A dry run makes nothing a caller could use, and answers with nothing that looks like it: the key it made is rolled back.
+  return { status: 201, body: c.dryRun ? { key: { ...k.view, id: null, prefix: null }, ...NO_SECRET } : { key: k.view, secret: k.secret, shownOnce: true } }
 }
 
 const setDisabled =
@@ -316,7 +308,6 @@ const setDisabled =
     t.run('UPDATE keys SET disabled = ? WHERE tenant = ? AND id = ?', disabled ? 1 : 0, t.tenant, row.id)
     purgeStaleSecrets(t, c.now)
     publishKey(t, row.id, c.now)
-    if (disabled) bumpRevocation(t, c.now)
     const after = keyView(t, load(t, row.id), c.now)
     t.audit(c.actor, c.now, disabled ? 'key.disable' : 'key.enable', 'key', row.id, before, after)
     return { status: 200, body: { key: after } }
@@ -325,8 +316,8 @@ const setDisabled =
 const rotate: Op = (t, c) => {
   const b = fields(c.input.body, ['overlapSeconds', 'dryRun'], 'request body')
   const overlap = b.overlapSeconds === undefined ? 0 : int(b.overlapSeconds, 'overlapSeconds', 0, MAX_OVERLAP_S)
-  if (overlap > 0 && overlap < 60) {
-    throw invalid('"overlapSeconds" must be 0 or at least 60.', 'The overlap is a KV expiration, which cannot be shorter than 60 seconds. Use 0 to end the old secret now.', { field: 'overlapSeconds' })
+  if (overlap > 0 && overlap < MIN_OVERLAP_S) {
+    throw invalid(`"overlapSeconds" must be 0 or at least ${MIN_OVERLAP_S}.`, `Send at least ${MIN_OVERLAP_S}: every service needs about that long to hear of the new secret. Send 0 to end the old one now.`, { field: 'overlapSeconds' })
   }
   const row = load(t, c.input.params.key!)
   guardGrantKey(row, 'rotated')
@@ -341,7 +332,6 @@ const rotate: Op = (t, c) => {
     // Every earlier secret of this key ends now, including ones still inside an older overlap.
     for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)
     t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)
-    bumpRevocation(t, c.now)
   } else {
     t.run('UPDATE key_secrets SET valid_until = ? WHERE tenant = ? AND key = ? AND valid_until IS NULL', c.now + overlap * 1000, t.tenant, row.id)
   }
@@ -351,7 +341,7 @@ const rotate: Op = (t, c) => {
   publishKey(t, row.id, c.now)
   const after = keyView(t, load(t, row.id), c.now)
   t.audit(c.actor, c.now, 'key.rotate', 'key', row.id, before, { ...after, overlapSeconds: overlap })
-  return { status: 200, body: { key: after, secret: c.dryRun ? null : `viz_${keyId}_${secret}`, shownOnce: true, overlapSeconds: overlap } }
+  return { status: 200, body: { ...(c.dryRun ? { key: { ...after, prefix: null }, ...NO_SECRET } : { key: after, secret: `viz_${keyId}_${secret}`, shownOnce: true }), overlapSeconds: overlap } }
 }
 
 const remove: Op = (t, c) => {
@@ -392,7 +382,6 @@ export function issueServiceKey(t: Tenant, now: number, service: ServiceName, in
   const before = keyView(t, row, now)
   for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, now)
   t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)
-  bumpRevocation(t, now)
   const { keyId, secret } = mint()
   t.run('INSERT INTO key_secrets (tenant, key_id, key, secret_sha256, valid_until) VALUES (?, ?, ?, ?, NULL)', t.tenant, keyId, row.id, sha256Hex(secret))
   // The scopes are the contract's, whatever the row says.

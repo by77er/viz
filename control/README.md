@@ -12,16 +12,20 @@ data path never calls it.
 | `src/identity.ts` | `Identity` and `identify()`, the one function that makes one. Today: API keys, verified by edge's own `authenticate` |
 | `src/routes.ts` | The route table: method, path, operation, scopes. The Worker dispatches from it and the object authorises from it |
 | `src/schema.ts` | The `Tenant` storage schema as versioned migrations (`TENANT_SCHEMA`), and `FORMATS`: the version of everything this component writes for other releases |
-| `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the outbox drain, the alarm, `provision`, `resolveKey`, `recordUsage` |
+| `src/tenant.ts` | `Tenant`: opening (and migrating) storage, the mutation wrapper (one transaction: change + audit row + KV outbox), dry run, the alarm, `provision`, `resolveKey`, `recordUsage` |
+| `src/outbox.ts` | From storage to KV: the queue of records to write, one waiting record a name; what a request waits for, what the alarm takes, and when a refused name is tried again |
 | `src/ops-keys.ts` | Keys: create, list, disable/enable, rotate, delete; the KV records |
+| `src/kept.ts` | What is kept of dashboards and proposals, and what gives way when a cap is reached (D114 (e)) |
 | `src/ops-dashboards.ts` | Dashboards and revisions: create, get, list/search, patch, revert, delete/restore, owner, caps |
 | `src/ops-proposals.ts` | Proposed changes: create, list, review against the current revision, edit, apply (whole or part), decline, expire; proposals that create a dashboard |
+| `src/querycheck.ts` | Puts the PromQL that a write brings to viz-query (`QUERY`, `/api/v1/plan`) and adds what cannot be read to `lint`; without an answer it counts what was not checked (D139) |
 | `src/ops-settings.ts` | Settings: general, retention, limits, pool, notifications |
+| `src/streams.ts` | Has viz-ingest register a tenant's streams before its senders write: for a new tenant and for a changed pool map (D111) |
 | `src/ops-audit.ts` | The audit log's two read routes |
 | `src/openapi.ts`, `openapi.json` | OpenAPI 3.1, written next to the handlers, generated to JSON, held equal to the route table by a test |
 | `src/oauth.ts` | OAuth building blocks: issuer and resource, credentials (with their tag) and their hashes, sealing, signed registrations, PKCE, scopes, redirect URIs, the authorization request handle |
 | `src/ops-oauth.ts` | OAuth grants in the Tenant object: approve (the consent step), list, get, revoke; the token endpoint's code exchange and refresh; RFC 7009 revocation; introspection for the agent surface; the alarm's sweep |
-| `src/oauth-http.ts` | The authorization server's public endpoints: RFC 8414 metadata, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`; `readCapped`, a body read with a cap |
+| `src/oauth-http.ts` | The authorization server's public endpoints: RFC 8414 metadata, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` |
 | `src/introspection.ts` | `OAuthIntrospection`, the named entrypoint the agent surface binds (`contracts/oauth.ts`): token introspection for one caller, the tenant from the token, nothing else |
 | `src/ratelimit.ts` | Rate limits in front of OAuth (D70, as rewritten after its two reviews): the Rate Limiting binding checks (keys, order, a wider key only after every narrower one was checked, an even share of the request's budget per check, failing open, logged once per isolate, `/healthz`'s status), the client networks a request comes from, the exact per-grant refresh limit's window |
 | `src/deadlist.ts` | The list of OAuth credentials found dead (D70 after its second review, R2-M2): recorded when the tenant's object says a token is dead, in the isolate and in `CONFIG` under `oauth-dead:` until the credential expires; refused before any limit or object; bounded reads and writes; failing open |
@@ -70,10 +74,10 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 
 | Operation | Notes |
 |---|---|
-| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
+| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique; every character of it can be seen: what shows as nothing or turns the text around it (`contracts/text.ts`) and blank characters are a 422 that names the first, joiners inside emoji and scripts included; the sixteen variation selectors that signs are written with are let through; a name an earlier release stored stays as it is and usable), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
-| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
+| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long, and not a moment longer ("KV" below). An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
 | `DELETE /keys/{key}` | Needs `confirmName` equal to the key's name, in the body or the query |
 
 A tenant keeps an enabled admin key with no expiry (a *standing* admin key; D84, rewritten after
@@ -106,8 +110,8 @@ had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc -
 **A write that breaks KV's limits does not hold up the rest; anything KV throws is retried** (D88,
 from `design/reviews/d83-keys-r3.md` N3-1, rewritten after `design/reviews/d83-keys-r4.md`). KV
 takes a record's `expiration` as 32-bit seconds, so a key expiring after 2038-01-19T03:14:07Z made
-its record's `put` throw, and the in-order outbox stopped there for good: later deletes and disables
-answered `kv: "pending"` and never reached edge.
+its record's `put` throw, and the outbox, which wrote in order until D114, stopped there for good:
+later deletes and disables answered `kv: "pending"` and never reached edge.
 
 - **The cap.** `expiresAt` is refused (422) past `maxExpiryMs(now)`: the earlier of now + 3650 days
   and 2^31 − 1 s less 7 days (the longest overlap), so the cap never passes 2038 (N4-2: 3650 days
@@ -123,30 +127,28 @@ answered `kv: "pending"` and never reached edge.
   raises one for a lost connection too): the row stays, the call answers `kv: "pending"`, the alarm
   retries it. Round 4 set aside on a TypeError, and a transient failure on the only admin key's new
   secret then locked the tenant out when the overlap ended.
-- **A revocation generation KV cannot take is set aside too** (review d83-keys-r5, N5-1), audited
-  like any other; the next revocation bump publishes a newer one. Round 4 kept such a row at the
-  head (N4-3), where it would have blocked every later write, key deletions included.
-- **The drain is bounded.** A row is set aside at most once in a drain; met again, the drain ends
-  and the alarm retries. No edit to `setAside` can loop it.
+- **Whatever its name** (review d83-keys-r5, N5-1): a setting KV can never take goes the same way,
+  audited like any other, and the next change of it publishes a newer one.
+- **It ends.** A row is set aside at most once while its name is being written; met again, the name
+  is left to the alarm. No edit to `setAside` can loop it.
 
 No other field reaches KV's limits: every KV key is `key:` plus 16 characters or a section plus a
 tenant id of at most 64 characters, and every value is a small record or a setting.
 
 Tests, `test/keys.test.ts`: "an expiry beyond 3650 days is refused…" (2099 and 3651 days refused,
 3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`);
-"W2: …" (a refused key record and a refused setting at the head of the outbox; a later delete
-publishes, the leaked key gets 401 at edge, the refused key's record is gone, two `kv.refused`
-entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
+"W2: …" (a key record and a setting KV can never take, waiting since before a later delete; the
+delete publishes, the leaked key gets 401 at edge, the refused key's record is gone after the alarm,
+two `kv.refused` entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
 "refused"; whatever KV throws is retried, a TypeError included" (a fake KV that rejects after a 1 ms
 timer with a TypeError for a lost connection, a RangeError, and errors carrying 400, 503 and 429: each
 rotation answers "pending", nothing is audited, and after the alarm the new secret works at edge;
 then a create whose record is forced past 2^31 s answers "refused", its key gets 401, one audit
-entry); "a KV that keeps failing ends the drain at once…" (`{ timeout: 5000 }`, the fake KV rejecting
-after a 1 ms timer: a delete answers "pending" and lands on the alarm); "a revocation generation KV
-cannot take is set aside and audited, so the key deletion behind it lands; the next bump publishes a
-newer one…" (round 6, N5-1: an over-long key row, a revocation row expiring at 2^32 and a key's
-deletion queued in that order; after one alarm the outbox is empty, the key gets 401 at edge, two
-`kv.refused` entries, and a later disable publishes a newer generation); "kvLimitBroken at its
+entry); "a KV that keeps failing does not keep the call…" (`{ timeout: 5000 }`, the fake KV rejecting
+after a 1 ms timer: a delete answers "pending" and lands on the alarm); "records KV can never take are
+set aside and audited, whatever their name…" (round 6, N5-1: an over-long key row, a row of another
+name expiring at 2^32 and a key's deletion queued in that order; after one alarm the outbox is empty,
+the key gets 401 at edge, two `kv.refused` entries); "kvLimitBroken at its
 boundaries" (N5-4: 512 and 513 bytes of key, 25 MiB and one byte over, 2^31 − 1 and 2^31, a
 delete); "create refuses an expiry past the 2038 bound when "now" is 2030" (N5-2, through
 `expiryOf`, the pure check `create` calls); and "the expiry cap is 3650 days, and never past 2^31 s
@@ -224,26 +226,46 @@ The D88 and D89 mutants were **not rerun** on this head; all 22 of their replace
 still apply to it (D85 changed `ops-settings.ts` and `tenant.ts` outside the mutated lines).
 
 **KV.** Every change is written through in edge's record format, exactly:
-`key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
-are KV expirations on the record, so edge needs no new field. A rotation issues a new
+`key:<keyId>` → `{ tenant, secretSha256, scopes, disabled, expiresAt? }`. A rotation issues a new
 `keyId`, because edge's record holds one hash per `keyId`.
 
-**Revocation generation.** `revocation:<tenant>` → `{ generation, revokedBefore }` is
-bumped whenever a credential stops being valid (disable, delete, rotation without overlap).
-`revokedBefore` is Unix milliseconds: a verifier that remembers when it last checked a key
-against KV can refuse anything checked earlier and look again. Nothing reads it yet.
+A secret that ends says so in its record (D114): `expiresAt`, Unix milliseconds, is when the key
+expires or when the overlap after a rotation is over, whichever is first. Every service refuses the
+secret from that moment, also from a copy it has cached. The record's KV expiration only clears it
+away afterwards. KV takes no expiration nearer than 60 s, so a record that ends sooner than 90 s from
+the write is given one 90 s away (`kvExpiration`), and the shortest overlap the API takes, 60 s, is
+60 s long. A record written by an earlier release has no `expiresAt`: its secret ends when KV
+removes the record and the copies of it have gone, until the next change to the key writes it again.
+
+**From storage to KV** (D114 (d), `src/outbox.ts`). The records a change leads to are rows of `outbox`,
+committed with it, and KV is written from those rows only.
+
+- **One waiting record a name.** A newer record replaces the one that still waits, in the
+  transaction of its own change.
+- **In order for each name.** One write at a time for a name, and a row goes only when KV has taken it
+  or a newer one. After an eviction or a crash the rows are still there and are written again.
+- **Names are independent.** KV takes about one write a second for one name (Cloudflare's documented
+  limit) and answers 429 to more. A name it refuses, for this or any other reason, is tried again
+  after 1 s, then after 2, 4 and so on up to 60 s; the others go on.
+- **Who writes.** The request writes what it queued, five names at a time for the whole object, keys
+  before settings, and among waiting keys the newest and the oldest by turns. It answers
+  `kv: "published"` when KV has all of it, and `kv: "pending"` after 3 s when it has not. The alarm
+  takes what is left 5 s after it was queued, or when a refused name is due, up to 500 names at a time.
+
+`revocation:<tenant>` (`{ generation, revokedBefore }`), which releases before D114 wrote, is not
+written any more: nothing ever read it. The name is not to be used for anything else.
 
 **How long a revoked key keeps working.**
 
 | Where | Bound | Kind of number |
 |---|---|---|
 | This API | None: the `Tenant` object is asked on every request | Tested here |
-| Edge, in an isolate that has the key cached | Up to 60 s after KV shows the change (`HIT_TTL_MS` in `edge/src/auth.ts`) | Tested here with edge's clock parameter: accepted at 59 s, refused at 60.001 s |
-| KV propagation to other locations | Cloudflare documents "up to 60 seconds or more"; there is no hard upper bound | Training knowledge, not measured |
-| Total on the data path | Modelled: roughly 0 to 120 s, and longer if KV is slow | Modelled. `design/VERIFICATION.md` §4 style experiment: disable a key on a deployed viz-* stack and time the first 401 from several regions |
+| Edge, in an isolate that has the key cached | Up to 20 s after KV shows the change (`HIT_TTL_MS` in `edge/src/auth.ts`) | Tested here with edge's clock parameter: accepted at 19 s, refused at 20.001 s |
+| KV's own cache in a location | Up to 30 s: edge asks for a copy no older than that (`cacheTtl`, the least KV allows) | Cloudflare's documentation; that edge asks for it is tested in `edge/test/auth.test.ts` |
+| Total on the data path | 50 s after KV has the change, longer if KV itself is slow to pass it on, for which it gives no bound | The sum. To measure: disable a key on a deployed viz-* stack and time the first 401 from several regions |
 
-A deleted key is the same: edge's cached hit lives 60 s. If KV itself is down when a key
-is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
+A deleted key is the same. If KV itself is down when a key
+is revoked, the response says `"kv": "pending"` and the write is tried again as above; the
 key keeps working at edge until it lands, whatever KV threw. A write that breaks one of KV's
 limits (checked before it is sent) is not retried: it is set aside (a key's record deleted
 instead), recorded as `kv.refused` in the audit log, and the response says `"kv": "refused"` (D88).
@@ -251,7 +273,7 @@ instead), recorded as `kv.refused` in the audit log, and the response says `"kv"
 **Usage.** `Tenant.recordUsage(tenant, [{ keyId, at, samples }, …])` is the interface, to be
 called with batches (one call per flush interval, not per request). It keeps hourly
 buckets, so "samples in the last 24 h" is to the hour. Until something calls it,
-`lastUsedAt` and `samples24h` are `null` for every key. Nothing calls it today.
+`lastUsedAt` and `samples24h` are `null` for every key, and so is `usage` in the list. Nothing calls it today.
 
 ### Dashboards (screens 1 and 7)
 
@@ -265,17 +287,38 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
 | `GET /dashboards` | `q` (name, id, intent, owner, tags), `tag`, `owner`, `deleted=true`; returns name, intent, tags, owner, panels, last changed at and by whom, `total`, and `state: null` |
 | `PATCH /dashboards/{id}` | RFC 6902 `ops` against `baseRevision` or `If-Match`. Stale: 409 `stale-revision` with `currentRevision`, `currentNumber`, `changedUnderneath` (a diff summary from the base to now) and `revisionsSince` (who, when, message) |
 | `POST …/revisions/{n}/revert` | A new revision with the old content |
-| `DELETE /dashboards/{id}`, `POST …/restore` | Soft: not listed, restorable for 30 days, then purged by the alarm with its revisions and proposals |
+| `DELETE /dashboards/{id}`, `POST …/restore` | Soft: not listed, restorable until `restorableUntil`, 30 days unless the tenant keeps very many (below), then purged by the alarm with its revisions and proposals |
 | `GET …/revisions`, `GET …/revisions/{n}` | Who, when, message, kind, diff summary, proposal and proposer if any |
 | `PUT …/owner` | The owner column of screen 1 is control-plane metadata, not part of the spec |
 
-- **Dry run.** Every write takes `dryRun: true` (or `?dryRun=true`). The same code runs
+- **Dry run** (D139). Every write takes `dryRun: true` in the body or `?dryRun=true` in the query, by the rule
+  all of viz's APIs share (`contracts/dry-run.ts`, read once for every route in `askedOf`, `src/tenant.ts`): any
+  other value or spelling, or `true` in one place and `false` in the other, is a 422 and changes nothing. The same code runs
   inside the same transaction, which is then rolled back, so the report (validation, lint,
-  diff summary, new revision id and number) is what the real call does. A dry-run key
-  creation returns `secret: null`.
-- **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`): 256 KiB per spec (413), 500
-  revisions per dashboard, 64 MiB of revisions and proposals per tenant, 2,000 dashboards,
-  200 keys, 50 open proposals per dashboard (all 409, each with a code and a fix).
+  diff summary, new revision id and number) is what the real call does. The answer begins with `dryRun: true`. It
+  has no `ETag`, a new key has no `id`, `prefix` or `secret`, a rotated one no `prefix`, a new proposal no `id`. A dashboard has the `revision` and `number`
+  that the change would give it. The exception is `POST /oauth/approve`, whose dry run the approval page is built from.
+- **Queries** (D139). After the object has answered a write of a dashboard or a proposal, a dry run too, the Worker puts each new or changed PromQL query to viz-query with the
+  caller's own key: at most 30, three at a time, three seconds in all (bounds chosen). It asks for a plan at the beginning of 1970: whether an expression can be read is the same
+  then, and viz-query finds no files to read. Measured on Cloudflare (`spikes/s35-notify-stage/README.md`), over a metric of 123,000 series: a dashboard of ten queries is answered in 0.6 to 1.0 s and one of thirty in 1.4 to 1.9 s, each query checked; planned for now it was 3.4 to 5.5 s and 4.3 to 5.9 s, most of them not checked. One that cannot be read is a
+  warning in `lint`; `queriesNotChecked` counts those it could not ask about. Nothing is refused. Neither checked nor counted: LogQL and TraceQL, a query that the defaults of its variables do not fill in (`lint` has `bare-variable`), and
+  the uses of a fragment after its first. A query that names its own time (`@`) is planned for that time, and may have files read.
+- **Search** compares names, ids, intents, owners and tags in NFC and without regard to case, in every script (`list`,
+  `src/ops-dashboards.ts`), and `tag` with a whole tag.
+- **Caps** (`src/caps.ts`, overridable with `CONTROL_CAPS`), and what is kept (`src/kept.ts`, D114 (e)):
+  - *Refused*: a spec over 256 KiB (413); more than 2,000 dashboards in use, 200 keys, or open proposals past 50 a
+    dashboard, 100 or 4 MiB a proposer, 1,000 or 16 MiB a tenant (409 `too-many-proposals`, with `per` saying which). Whoever is
+    refused can make room at once: a deleted dashboard and a closed proposal no longer count.
+  - *Gives way*: a dashboard keeps 500 revisions, and the dashboards in use 64 MiB of them. Past either, old ones are
+    removed, so that those left are spread over the whole history. The current one, what an open proposal is based on and what
+    the dashboard was at the end of each of the last seven days and of the last five weeks (UTC, a week ending with its Sunday) always stay: at most twelve and
+    the bases. The newest 50 go last. A change is refused (409
+    `tenant-storage-full`) only when nothing that may go is left. The audit entry of the change names what went
+    (`revisionsRemoved`). Numbers are never used again, so they have gaps; a removed revision is a 404 that says it may be gone.
+  - *Deleted dashboards* are kept for 30 days, up to 2,000 and 64 MiB of them. Past that, those that had existed for the shortest time
+    go first; the answer to the deletion says until when (`restorableUntil`), a later deletion can make it sooner, and the purge has an audit entry of its own.
+  - *Closed proposals* are kept for 30 days, up to 1,000 and 16 MiB of the whole tenant; past that, those closed first go sooner. Their removal is not audited. The audit entries
+    of a proposal say who proposed what and why, its size and its outline, and not its content, which is in the revision it became.
 - **The `state` hook.** `state` is computed from data, which this component never holds.
   `createWorker({ dashboardStates })` takes a function `(tenant, ids) → states`; the list
   then fills each item's `state`. The default Worker has no hook and returns `null`.
@@ -307,8 +350,9 @@ revision, plus a message.
 - **Decline** needs a reason. A proposer may withdraw their own.
 - **Expiry**: 30 days by default (`general.proposalTtlDays`, 1 to 90). An overdue proposal
   counts as expired at once; the alarm then closes it and writes the audit entry.
-- **Agents.** An agent may not apply a proposal it wrote or edited, whatever scopes its key
-  has, unless `general.agentsMayApply` is true (default false). For the same reason an
+- **Agents.** An agent applies no proposal, whatever scopes its key has, unless
+  `general.agentsMayApply` is true (default false): 403 `self-apply` for one it wrote or edited,
+  403 `agents-may-not-apply` for any other. It may decline one. For the same reason an
   agent's direct patch becomes a proposal, and its create, revert, delete and restore are
   refused with 403 `agents-may-not-apply`.
 
@@ -329,8 +373,7 @@ a person for review instead of describing it in text.
 - **Apply** is whole (no `changes`, no `baseRevision`; 422 otherwise) and needs the right
   to create dashboards directly: `dashboards:apply` (or `admin`) and, for an agent,
   `agentsMayApply`. So an agent key is refused with 403 `agents-may-not-apply` whatever its
-  scopes, its own proposal or another agent's, unlike a change, which an agent with the
-  apply scope may apply for another. The spec is validated again; the dashboard is created by
+  scopes, its own proposal or another agent's, as for a change. The spec is validated again; the dashboard is created by
   the same code as `POST /dashboards`, its revision 1 of kind `apply` with the proposal and
   proposer recorded, and the person who applied it as creator. One audit entry,
   `proposal.apply`, with `created: true`.
@@ -352,23 +395,29 @@ a person for review instead of describing it in text.
 `{ value, version?, confirmShorter?, dryRun? }`. Each section has a version, counted from 1;
 `version` in the request makes the write conditional (409 `stale-version`).
 
+**What a section says (D139).** `value` is what was set, null when nothing was. `effective` is what applies: the value, the
+default of each field it leaves out, and, for `limits`, the ingest rates as the ceilings cap them. A field that is stored and that nothing
+applies is not in `effective`, and `notApplied` names it (`NOT_APPLIED`, `src/ops-settings.ts`). `{}` is a value: every field at its default.
+A PUT may send back the whole document as it was read with `value` changed; a field beside `value` that differs from
+what it is now is a 422. `webhookSecretSetAt`, inside `value`, and always viz's to set, does not refuse the rest: the answer's `ignored` names it.
+
 | Section | Value | Published to KV |
 |---|---|---|
 | `general` | `{ agentsMayApply, proposalTtlDays }` | no |
-| `retention` | `{ metric_samples_days, metric_5m_days?, metric_1h_days?, log_days?, trace_days? }`, 1 to 3650 days, coarser tiers not shorter than finer ones. The value replaces the stored one, so a field left out returns to its default. Any change that shortens what is kept needs `confirmShorter: true`, a field left out included (below) | `retention:<tenant>`, the value as is |
+| `retention` | `{ metric_samples_days?, log_days?, trace_days? }`, 1 to 3650 days, 30 when left out. `metric_5m_days` and `metric_1h_days` are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and goes when it is left out. The value replaces the stored one, so a field left out returns to its default. Any change that shortens what is kept needs `confirmShorter: true`, a field left out included (below) | `retention:<tenant>`, the value, always with `metric_samples_days` |
 | `limits` | `{ active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes }`, any subset (the last six since D85: "Trace and log limits" below). `LIMIT_CEILINGS` (JSON, operator) caps them, and fills a left-out ingest rate | `limits:<tenant>`, the value as is |
 | `pool` | `{ pool, slots, spread }`. The pool must be the tenant's dedicated pool, `dedicatedPool(tenant)`: `tenant/<id>` with `_` written `-`, or the shared pool of `DEFAULT_POOL`, and one edge accepts (`validBasePool`: `POOL_NAME`, and no `/traces` or `/logs` suffix; D66, below) | `pool:<tenant>` → `{ pool, slots, spread, epoch }` |
-| `notifications` | `{ email[], webhookUrl, webhookFormat, sendResolved, webhookSecret }`. `webhookFormat` is `alertmanager` (default) or `json` (`viz.notification/v1`); `webhookSecret` (16–512 characters) is **write-only**: kept in `tenant_meta`, never in the value, so no read, list or audit entry holds it; the value shows `webhookSecretSetAt` instead. Left out, the secret is kept while `webhookUrl` is unchanged and dropped when it changes; `null` removes it. The ruler's notifier sends to this webhook as its receiver `viz:default` (below). `email` is stored, not acted on | no: read over the binding (`notificationTarget`), so the secret is not in KV |
+| `notifications` | `{ email[], webhookUrl, webhookFormat, sendResolved, webhookSecret }`. `webhookUrl` is held to `contracts/webhook.ts` when it is saved (https, a public host name, no user name or password; D112); one stored before that goes on as it is until the section is next saved. `webhookFormat` is `alertmanager` (default) or `json` (`viz.notification/v1`); `webhookSecret` (16–512 characters) is **write-only**: kept in `tenant_meta`, never in the value, so no read, list or audit entry holds it; the value shows `webhookSecretSetAt` instead. Left out, the secret is kept while `webhookUrl` is unchanged and dropped when it changes; `null` removes it. The ruler's notifier sends to this webhook as its receiver `viz:default` (below). `email` is stored, not acted on | no: read over the binding (`notificationTarget`), so the secret is not in KV |
 
 **Retention.** A PUT replaces the stored value, as in every section, so a field it leaves out
 returns to its reader's default: 30 days for `trace_days` and `log_days` (the janitor's
-`DEFAULT_SIGNAL_DAYS`), and nothing known for a rollup tier, which has no reader yet. Whether a PUT
+`DEFAULT_SIGNAL_DAYS`) and for `metric_samples_days`. Whether a PUT
 shortens retention is judged on what is kept before and after, field by field, with those
-defaults (`KEPT_WHEN_ABSENT` in `src/ops-settings.ts`; D63, revised after review B-1 of
+defaults (`DEFAULTS.retention` in `src/ops-settings.ts`; D63, revised after review B-1 of
 `design/reviews/signals-end-to-end.md`). So `{"metric_samples_days": 60}` over `{30, trace_days:
 365, log_days: 400}` is refused with 422 `confirmation-required`, `shortened` and `leftOut` both
 `["log_days", "trace_days"]`, and a `fix` that says to send them too. A signal set for the first
-time below 30 days is a shortening as well, and so is a rollup tier that was set and is left out.
+time below 30 days is a shortening as well.
 Until this change only the fields the new value named were compared: that PUT was accepted, and
 the janitor then kept traces and logs 30 days.
 
@@ -376,16 +425,16 @@ the janitor then kept traces and logs 30 days.
 `revision`, the section's new version. Once the outbox has written a changed record to KV, the
 same transaction that removes the row records a maintenance request as owed (`tenant_meta`
 `maint.owed`: the highest revision published).
-- **The send.** After the drain, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
+- **The send.** After the write to KV, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
   the maintenance queue (`MAINT_QUEUE`, bound to `viz-maint`; `contracts/maintenance.ts`) with
   `delaySeconds` 120 (`RETENTION_APPLY_DELAY_S`). viz-ingest then runs the tenant's maintenance.
 - **On a stale copy.** If the run reads a record older than `retentionRevision`, it expires nothing
   with it and retries; after 5 deliveries (about 6 minutes after the change) it stops waiting, still
   expires nothing, logs that, and looks again within the hour (`stack/README.md`; re-check r2-M1).
 - **What the request is independent of.** It is apart from the outbox: a queue that is down holds
-  back only the request, which the one alarm retries every 30 s. A key's disable, a revocation or
-  any other KV publication behind it is not held back (review of D89, M-1; before that fix the
-  request sat in the in-order drain). `kv` in a response says only whether KV was written.
+  back only the request, which the one alarm retries every 30 s. A key's disable or any other KV
+  publication is not held back (review of D89, M-1). `kv` in a response says only whether KV was
+  written.
 - **What sends.** A dry run, a refusal, an unchanged value and any other section send nothing. A
   longer retention sends too (the run then finds nothing to expire). Without the binding, nothing
   is sent (as before).
@@ -409,6 +458,25 @@ tenant's dedicated pool is `dedicatedPool(tenant)`: `tenant/<id>` with `_` writt
 own map, streams and epoch (D38). Tenants `traces` and `logs` can be created (tenant ids are
 unchanged) and use the shared pool, but cannot have the dedicated pool `tenant/<id>`. A shared pool
 (`DEFAULT_POOL`) that breaks the rule is refused for every tenant, with a fix for the operator.
+
+**A tenant's streams are registered before its senders write (D111).** In production a shard refuses
+the first write of a stream until the tenant's ledger has logged it (D61), and the sender gets one
+503. So control has viz-ingest register them ahead, through its entrypoint `TenantStreams`
+(`contracts/ingest.ts`; the binding `STREAMS`, no Durable Object class of another Worker):
+- **A new tenant.** `provision` asks before it makes the first key, for the shared pool. The bootstrap
+  route waits for it: 1.4 s on Cloudflare (`spikes/s27-registration/`), and up to five while the tenant's
+  ledger cannot write its log.
+- **A changed pool map.** `PUT /settings/pool` asks before the change is made and published, for the
+  map the change would store, and takes as much longer. That map comes from a trial of the change itself,
+  rolled back. The key is checked again after the wait, because it may have been disabled meanwhile. A dry
+  run, a refusal and a map that changes nothing ask nothing.
+- **It never fails what it is done for.** A viz-ingest that is down, slow, or a release without the
+  entrypoint: the tenant is created and the map published all the same, and a note is kept
+  (`tenant_meta` `streams.owed`). The object's one alarm asks again after 2 s, then twice as long each
+  time up to 15 minutes, 20 calls in all (about three hours), then logs one error and stops. A stream
+  nobody registered ahead registers itself when it is first written to, at the cost of that one 503.
+- **What asks nothing.** Changes of limits, retention and the other sections: they change no shard.
+  Spans and logs have no switch per tenant; all three signals' streams are registered at once.
 
 ### Trace and log limits (D85, 2026-12-05; revised after its review and its re-check the same day)
 
@@ -440,10 +508,9 @@ ingest ceiling at least 1,024 (the floor rates have). Anything else makes a PUT 
 `limit-ceilings-unusable` naming the variable; before, a parse error here read as "no ceilings" while
 edge refused every tenant's writes. Configure refuses a release with such a value.
 
-*What applies (re-check m-10).* A GET of `limits` (and the answer to a PUT) shows `value`, as
-stored, and `effective`: each ingest rate capped by its ceiling, or the ceiling where the value sets
-none, as edge enforces them. When the ceilings cannot be read, `effective` is the stored value and
-`limitCeilingsError` says why.
+*What applies (re-check m-10).* In `effective`, each ingest rate is capped by its ceiling, or is the ceiling where the value sets
+none, as edge enforces them. When the ceilings cannot be read, `effective` has the stored rates and
+`limitCeilingsError` says why. A stored limit above a ceiling that was set later may be sent back unchanged; any other value above it is refused.
 
 *The lowest ingest rate is 1,024 bytes a second (review m-4; `MIN_INGEST_RATE` in
 `contracts/limits.mjs`).* A few bytes a second, a typo for kilobytes, would hold a tenant to one small
@@ -502,7 +569,7 @@ when a newer release holds the storage, and carry `v: 1` (formats `rpc.notificat
 - **`serviceKey(tenant, service, instance)`** → a key `viz_<keyId>_<secret>` named
   `service:<service>/<instance>` with the scopes the contract fixes (`viz-ruler`: `read`,
   `write`). Created on the first call, rotated on every later one (the previous secret ends at
-  once, revocation generation bumped), one audit entry `key.service` by `system:viz-ruler`. It
+  once), one audit entry `key.service` by `system:viz-ruler`. It
   is an ordinary key: listed, and a person can disable it (then the call answers `disabled` and
   issues nothing until it is enabled) or delete it (the next call issues a new one). Names
   starting with `service:` are refused for keys a person creates (422), so a person's key can
@@ -525,12 +592,12 @@ holds, revocable, and good only at `/mcp`. mcp/README.md describes the resource 
 | Endpoint | What it does |
 |---|---|
 | `GET /.well-known/oauth-authorization-server` | RFC 8414: issuer `PUBLIC_URL`, the endpoints below, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, the five grantable scopes, `authorization_response_iss_parameter_supported: true` (RFC 9207). `registration_endpoint` and `client_id_metadata_document_supported: true` only when the signing key is set (D99) |
-| `POST /oauth/register` | RFC 7591, public clients only. **Stores nothing**: the client id is the registration (name, redirect URIs, issue time), signed with HMAC-SHA-256 under the Worker secret `OAUTH_CLIENT_KEY` (format `id.oauth-client`). Redirect URIs: 1 to 5, https or http on `localhost`/`127.0.0.1`/`[::1]`, no fragment, no user info, no spaces or backslashes, **ASCII only** (a bidirectional or invisible character could make the URI read as another on the consent page; percent-encode, and write an IDN host as punycode: review of D44, m-3), at most 512 characters. Confidential auth methods, other grant or response types and unknown scopes are refused. 503 without the key |
-| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers a **plain-text page** (no markup, `no-store`, CSP `default-src 'none'; frame-ancestors 'none'`): what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
+| `POST /oauth/register` | RFC 7591, public clients only. **Stores nothing**: the client id is the registration (name, redirect URIs, issue time), signed with HMAC-SHA-256 under the Worker secret `OAUTH_CLIENT_KEY` (format `id.oauth-client`). Redirect URIs: 1 to 5, https or http on `localhost`/`127.0.0.1`/`[::1]`, no fragment, no user info, no spaces or backslashes, **ASCII only** (a bidirectional or invisible character could make the URI read as another on the consent page; percent-encode, and write an IDN host as punycode: review of D44, m-3), at most 512 characters. The name is shown without the characters that show as nothing (`displayName`; the set is `contracts/text.ts`, which mcp uses too), cut at 100; one of which nothing shows is "unnamed application". Confidential auth methods, other grant or response types and unknown scopes are refused. 503 without the key |
+| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers in one of **three forms by `Accept`** (D107, "The page to approve on" below): plain text, a page that opens the app's approval page for a browser, and the facts for that page. All are `no-store`, `Vary: Accept`, `no-referrer`, and may not be framed. The text (no markup, CSP `default-src 'none'; frame-ancestors 'none'`) says what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
 | `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource this deployment no longer serves (one from before the address moved to viz.bitcru.sh, D75, or for an alias since removed, D102) is `invalid_grant` and nothing is spent, so its client authorizes again; the token is issued for the grant's own resource |
 | `POST /oauth/revoke` | RFC 7009 with `token` and `client_id`. An access token ends alone; a refresh token ends its grant. Unknown tokens and tokens of another client: 200, nothing changes; one without the tag reaches no object |
 
-Every body here (and the control API's own) is read from the stream with a cap: one sent without
+Every body here (and the control API's own) is read from the stream with a cap (`readCapped`, `contracts/body.ts`): one sent without
 `Content-Length` is never buffered past the limit (16 KiB for the form endpoints, 8 KiB for
 registration, 1 MiB for the API; review of D44, m-2).
 
@@ -544,20 +611,60 @@ prefixes; the resource metadata sent to control) were run in a scratch copy on 2
 (`node gateway/scripts/mutants.mjs "OAuth:"`): 3 of 3 killed. `deploy/README.md`'s route table
 does not list these paths yet (another engineer's file).
 
+**The page to approve on** (D107) is the app's document `/connect` (`app/README.md`, "The approval page"). What control
+does for it, in `src/oauth-http.ts`:
+
+| `Accept` | Form |
+|---|---|
+| names `text/html`, not below `text/plain` | HTML, always 200: one script opens `/connect` with the same query, and the words are for a browser that runs none (what this is, the rule, a link to the text form by `viz_text=1`), in the design system's colours and sizes. It checks, fetches and counts nothing, so it says the same about every request; the policy allows that one script and the page's style, each by its hash |
+| names `application/vnd.viz.oauth-request+json` | the facts (`OAuthRequestView`), or a problem document whose `code` says what is wrong and whose `tell` holds the link that tells the application, when there is one (`OAuthRequestProblem`) |
+| names `text/html`, and the query has `viz_text` | the plain text, unchanged, in an HTML page that breaks its lines to the window: for a person whose browser runs no scripts |
+| anything else, or nothing: a wildcard, `application/json`, `text/plain` | plain text. Its words are for people and change; the last line is `request: ` and the request to approve, for a program that reads it |
+
+The text and the facts are made from one checked request (`checkRequest`), so they cannot say different things. The link that
+declines (`access_denied`, the state, `iss`) is made here and opened by the page, on a press.
+
+**One approval per request** (D107). A request is known by its application and its PKCE challenge, which a client makes for one request.
+Approved again while the first code is unused (a lost answer, a second tab), the first grant ends (`replaced`) and the new one
+takes its place, in one audit entry that names both; once the code was used, the answer is 409 `already-approved`, also when
+the grant has ended since. A dry run says the same and changes nothing. The record is the code's row, which stays until the code would
+have expired, ten minutes after the approval (without what it sealed, once the grant has ended): the request could then be approved
+again, and that grant ends by itself too unless its code is used.
+
+**The wording a grant was approved under** (D107). What a scope is said to allow (`OAUTH_SCOPE_WORDS`) can change, and a later release
+must not make an earlier approval reach further than the person read. So the words have a version (`OAUTH_WORDS_VERSION`, 1 today). The
+request says in which it was shown, the grant records it (`words_version`; the current one at most, and 1 for a request that says none),
+introspection tells the agent surface with every token (`wordsVersion`), and renewing a token does not change it. A new approval of the same
+application makes a grant under the words shown then (`test/words-version.test.ts`, where a later release answers).
+
+**An application's earlier connections** (D107). An application that signs in again gets a new grant; the one it had goes on until
+somebody ends it or it expires. The answer to an approval, and to its dry run, lists the same application's other live grants that the
+same key approved and whose code was taken (`earlier`, newest first: when each was approved, and when it last got a token).
+`"ends": [...]` in the body names the ones to end: in the approval's transaction, before the bounds are counted, so a tenant with no room can approve by ending
+one, and in the approval's audit entry (`endedGrants`). An id that is not in that list is 422 and nothing is approved, unless it is a grant of
+this application that has ended since, which is passed over: some applications end their own first. The application is its client id: one
+that registers itself anew at every sign-in has a new id each time, and its earlier grants are not listed.
+
 **The consent step: `POST /api/v1/control/oauth/approve`** (route table, scope `admin`, audited,
-`dryRun`). There is no sign-in and no web UI yet, so the person approves through the API with
-their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
+`dryRun`). The page sends it with the person's key; a person without a browser sends it by hand:
+`{ "request": "<handle>", "scopes"?: [...], "ends"?: [...] }`.
 - Only a **person**: kind `key` (later `user`) with `admin`. An agent key is refused with 403
   `approver-not-a-person`, whatever its scopes. Until a person signed in can be followed the way a
   key is, **only an API key approves**: an approver whose subject is not `key:<id>` is refused
   (403 `approver-not-a-key`; review of D44, M-1), and `Tenant.invoke` accepts no identity without
   an API key in the first place.
-- The grant holds the requested scopes (or the subset in `scopes`; a scope not asked for is 422)
-  **that the approving key itself holds**; `admin` counts for the dashboards scopes it stands for
+- The grant holds the requested scopes, or those in `scopes` (some of them, or a narrower one that a
+  requested one includes; any other is 422), **that the approving key itself holds**; `admin` counts for the dashboards scopes it stands for
   in this API, never for `read` or `monitors:read`, and is never granted itself. The rest are
-  `withheld` and named. Nothing in common: 403 `nothing-to-grant`.
+  `withheld` and named, but for one that a granted scope includes (`dashboards:write` reads, `dashboards:apply`
+  does both: `OAUTH_SCOPE_INCLUDES`), which is said to come with it. Nothing in common: 403 `nothing-to-grant`.
 - The handle is checked again in full (it is not trusted from the page): signature, age of an
   unbound registration (24 h), exact redirect URI, resource, scopes.
+- A wider dashboards scope includes the narrower ones (`OAUTH_SCOPE_INCLUDES` in `contracts/oauth.ts`, held to the routes here and to mcp's
+  checks by a test in each): `dashboards:write` also reads, `dashboards:apply` also reads and proposes. The page says so beside the scope, a warning
+  names what is included without having been granted by name, and `withheld` never lists it: leaving `dashboards:read` out while `dashboards:write` is granted withholds nothing.
+- The answer, and a refusal at a limit, says whether the tenant lets agents apply changes by themselves now (`agentsMayApply`): the page says
+  it beside `dashboards:apply`. A refusal for the hour's approvals says how long it lasts (`retryAfterS`, and `Retry-After`), to the second.
 - `dryRun: true` is the consent preview: the grant exactly as it would be, `redirect: null`,
   nothing stored.
 - Approval stores the client in the tenant (first time), the grant, the grant's key
@@ -567,13 +674,18 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   the browser that started the connection (within 10 minutes), plus `returnsTo` (host and URI)
   `publishedOn` (host and URL of a client's metadata document and when it was read, `readAt`, or
   null) and `warnings`, in the
-  page's order: approve only a connection you started yourself, since anyone can make an
-  authorization link and send it (said for every redirect, review of D44, m-5); the client's name
-  is the one it gives itself, unchecked; where the description was read and what that shows; for a
+  page's order, and without the client's name, which is its own words: approve only if you started this yourself,
+  just now, since anyone can make an authorization link and send it (said for every redirect, review of D44, m-5);
+  the client's name is the one it gives itself, unchecked; where the description was read and who could
+  have written it, or, of a registered client, that nobody is known to have made it; for a
   copy past its freshness, the page's two stale sentences (design review round 2, R2-1); where
   the approval code goes (for a loopback callback, a program on the computer that opens the link,
-  which any program listening on that port can be); what was withheld (`contracts/oauth.ts`
+  which any program listening on that port can be); what a granted scope includes; what was withheld (`contracts/oauth.ts`
   `OAuthApproveAnswer`; the design review of the page, C3). The authorize page says the same.
+- An application's name is shown as one line (`displayName`): the characters that show as nothing or change direction (`contracts/text.ts`) and
+  runs of white space become one space, a letter has at most three marks, it is cut between letters at 100 characters, and a name of which nothing
+  shows is "unnamed application". It is cleaned when it is signed or stored and again when it is read, so names from earlier releases are too. Letters of
+  different scripts that look alike are not told apart.
 - Bounds per tenant: 20 approvals in any hour (429 with `Retry-After`), 50 clients, 50 live
   grants, and each grant's key counts against the 200-key cap. At 50 clients, a client with no live
   grant is deleted in the approving transaction and named in its audit entry
@@ -583,7 +695,8 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   all 50 hold a live grant (D101, revised after review A4 and again after its round 2, B4). A
   registered client that keeps its id and is evicted, or forgotten by the alarm, cannot be approved
   again (422 `registration-expired`, which says to remove viz from the application and add it
-  again).
+  again). A refusal at a bound lists the application's earlier connections by the approving key (`earlier`) and what the
+  key does not hold (`withheld`), as an approval would: ending one with `ends` makes room, except in the hourly bound.
 
 **Client ID Metadata Documents (D99; draft-ietf-oauth-client-id-metadata-document-03).** A client
 whose id is an `https` URL is described by the JSON document at that URL (`src/cimd.ts`; Claude,
@@ -598,7 +711,8 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   media type only. 429, 5xx, network failure and timeout: 503 with `Retry-After`; anything else:
   400. Neither is cached, and neither redirects to the client. The page says only "could not be read
   just now" (503) or "does not serve a usable client metadata document" (400); the reason goes to the
-  operator's log without the URL (review A2). A refusal of the URL itself is said in full.
+  operator's log without the URL (review A2). A refusal of the URL itself says which rule it breaks, and not the URL:
+  no refusal repeats text of the request (D107, `OAuthRequestProblem`).
 - The document must name the URL as its `client_id`, a `client_name` (1 to 400 characters), 1 to 10
   acceptable `redirect_uris`, no secret and no shared-secret method, `none` among its methods
   (ChatGPT's names `private_key_jwt` and `none`, and is accepted as a public client), and
@@ -638,7 +752,7 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   (`registered_at`); content fetched earlier and approved later changes nothing about it and is
   checked against its current URIs (review A3; round 2, B3, which found the signing time let a
   cached copy signed later roll a client back). The page shows the document's URL under
-  "Published on: <host>", the one verified fact about such a client, with what it is worth: it
+  "Described at", the one verified fact about such a client, with what it is worth: it
   shows only where the description is published, and anyone who can put files on that host could
   have written it; when the redirect URI's host differs from the client id's host, the page says
   where the approval code goes instead (review A7; design review C1, C2). The dry-run approval
@@ -653,20 +767,14 @@ JSON client document naming its own URL, nothing of a failed fetch returned to t
 private network behind Cloudflare's egress for viz to reach. Recorded in D99, with what would
 change it.
 
-**What the UI must later show** (and what this step stands in for until then):
-1. A consent page for a signed-in person, after `/oauth/authorize` validated the request: the
-   client's name **marked as its own unverified claim**; the redirect URI's **host**, prominently
-   (MCP "Localhost Redirect URI Risks": MUST), with the loopback warning; each scope in plain words,
-   which of them the person's own access lacks (withheld) and a way to untick any; the resource;
-   the lifetimes (1 h tokens, renewed for at most 90 days, revocable); which tenant is granted.
-2. Approve and Deny. Deny sends `error=access_denied` with `state` and `iss`; approval sends the
-   code. Once a signed-in person has decided, the page may redirect to the validated callback.
-3. Protection for the form: CSRF token bound to the session, `frame-ancestors 'none'`, and a
-   fresh sign-in for approval.
-4. A grants screen (settings): client, scopes, approved by, created, last used, expires, status
-   (`live`, `suspended`, `revoked`, `expired`) and why it ended; revoke; suspend and resume (the
-   grant's key disabled and enabled). Grant-related audit entries alongside.
-The interface goes through design review (AGENTS.md, "Design changes"); none is built here.
+**What the UI shows, and what it must still.** What a consent page has to show was listed here before there was one: the
+client's name marked as its own claim; the redirect URI's host with the loopback warning (MCP "Localhost Redirect URI Risks":
+MUST); each scope in plain words, which of them the person's access lacks, and a way to untick any; the resource; the
+lifetimes; the tenant; approve and decline. `/connect` shows all of it (D107). Approval takes a key in a header and no cookie, so
+there is no form to protect with a token; the framing and the fresh-press rules are in D107's threat model. Still to build:
+a grants screen (settings): client, scopes, approved by, created, last used, expires, status
+(`live`, `suspended`, `revoked`, `expired`) and why it ended; revoke; suspend and resume (the
+grant's key disabled and enabled); grant-related audit entries alongside. Until then grants are listed and revoked through the API.
 
 **Grants, tokens and their lifecycle.**
 - Codes: single use, 10 minutes, bound to the client, the exact redirect URI, the PKCE challenge
@@ -680,7 +788,7 @@ The interface goes through design review (AGENTS.md, "Design changes"); none is 
   (`exchange-failed`: wrong verifier, client, redirect URI or resource; nothing was issued, so it
   could never issue), on reuse (`code-reuse`, `refresh-reuse`, `wrong-client`), by the client (RFC 7009, `client`) or by a person
   (`POST /oauth/grants/{id}/revoke`, `person`). Ending a grant deletes its tokens and code and
-  its key (from KV too, revocation generation bumped), in one transaction, one audit entry. Ended
+  its key (from KV too), in one transaction, one audit entry. Ended
   grants stay listed 90 days (`GET /oauth/grants?status=all`); a client with no live grant is
   deleted after 30 days (`oauth.client.expire`).
 - The grant's key may be **disabled** like any key (the grant is `suspended`: the resource refuses
@@ -736,7 +844,9 @@ The interface goes through design review (AGENTS.md, "Design changes"); none is 
 - **Storage: schema version 3** adds four tables (`oauth_clients`, `oauth_grants`, `oauth_codes`,
   `oauth_tokens`), `readableFrom: 1`: additive; the previous release opens it unchanged and
   ignores them (tested). Rolled back to it, OAuth stops (no token endpoint, no introspection),
-  and each grant's key stays an ordinary agent key that expires with its grant.
+  and each grant's key stays an ordinary agent key that expires with its grant. **Version 4** (D107) adds one
+  column, `oauth_grants.words_version`, 1 for every grant from before it, `readableFrom: 1` too: an older release does
+  not read it, and the grants it makes are recorded as 1, the wording it shows.
 - The alarm also wakes for: a grant's end, an unexchanged code's expiry, a grant going idle, a
   client to forget, an ended grant to delete, and an approver key's expiry. Expired and rotated
   tokens are deleted on the next refresh of their grant and by any alarm.
@@ -857,7 +967,7 @@ configuration, which the deploy does not create yet ("Needed changes elsewhere")
 
 | Binding | Counted per | Where, and when | Proposed limit / 60 s | In the tests |
 |---|---|---|---|---|
-| `OAUTH_RL_SOURCE` | client network: IPv4 address, IPv6 /64 (an IPv4-mapped address as IPv4), from `CF-Connecting-IP`; without one, one shared key; Cloudflare's Workers address (`2a06:98c0:3600::103`) not at all | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD), first thing, before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag) | 120 | 5 |
+| `OAUTH_RL_SOURCE` | client network: IPv4 address, IPv6 /64 (an IPv4-mapped address as IPv4), from `CF-Connecting-IP`; without one, one shared key; Cloudflare's Workers address (`2a06:98c0:3600::103`) not at all | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD), first thing, before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Each of the three uses has a count of its own | 120 | 5 |
 | `OAUTH_RL_SOURCE_48` | the IPv6 /48 | the same, after the /64 | 1,200 | 8 |
 | `OAUTH_RL_CREDENTIAL` | the presented code, refresh token or access token (SHA-256 prefix), tagged, not expired, not listed dead | `/oauth/token` and `/oauth/revoke`, before the object | 5 | 3 |
 | `OAUTH_RL_TENANT` | its tenant: a fuse | the same, after the credential | 6,000 | 12 |
@@ -882,10 +992,15 @@ configuration, which the deploy does not create yet ("Needed changes elsewhere")
   which the request chooses (R1). A verified one would be no better, since client ids are public and
   any dead credential sent with one spends it (R1b).
 - **A genuine credential is never counted by its network** (M-1), expired or listed dead included
-  (round 2, m-2). Registration and the authorization page count every request's network. The token
+  (round 2, m-2). Registration and the authorization page count every request's network, but not one
+  that is refused before (next). The token
   endpoint and revocation count only the requests they refuse by themselves without a genuine
   credential, after reading them: a missing or malformed parameter, a code at revocation, or a
   credential without the tag. Such a request costs one HMAC (0.28–0.33 ms here).
+- **One use cannot spend another's.** Registrations, authorization requests (the text and the facts that the approval page asks for, D107) and refused
+  token requests each have a count of their own, and nothing that a request says of its sender gives it another: a program can write any header.
+  What a page of another site asks of `/oauth/authorize` other than in a window of its own (a request, a picture, a frame) is answered 403
+  before anything is counted or read. People behind one address share its counts.
 - **Cloudflare's Workers address is not counted at all.** Every cross-zone subrequest from a Worker
   arrives as `2a06:98c0:3600::103` (Cloudflare's headers page, read 2026-11-19), so counting it would
   let anyone with a Workers account refuse every Worker-hosted client. What it can reach without a
@@ -931,7 +1046,8 @@ exchange's included.
 key).
 - `Retry-After` is 60 for a binding, which does not say where in its window it is. For the per-grant
   limit it is the moment its oldest refresh leaves the window.
-- The authorization page answers a plain-text page with the same code and header.
+- The authorization page answers in the form it was asked for (text, or the approval page's problem document) with the same code
+  and header. The HTML form is not counted: the page it opens asks for the facts, which are.
 - No credential is spent and nothing in the object changes: a refused code, refresh token or
   revocation can be sent again. The narrower keys asked before the one that refused have counted the
   request (m-3). A request the token endpoint or revocation refused by itself has had its body read.
@@ -964,10 +1080,10 @@ through.
   request. An absent one is logged whether or not a request comes to ask it (a wider one is not
   asked while a narrower one is absent). The list logs the same way (`control: the OAuth
   dead-credential list …`).
-- **`/healthz`** lists, after `ok`, `OAUTH_CLIENT_KEY: set|absent` (never its value), each
+- **`/healthz`** lists under `says` `OAUTH_CLIENT_KEY: set|absent` (never its value), each
   limiter as `bound`, `absent`, or `skipped` (failed in this isolate in the last 10 s), and
-  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503; the gateway reads only the
-  status.
+  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503. The gateway does not pass
+  these lines on in its own public `/healthz`.
 
 | Endpoint | Limiter fault | Why |
 |---|---|---|
@@ -1005,7 +1121,8 @@ without them, as such a deployment does.
 ### Audit log
 
 `GET /audit` (filters: `action`, `targetType`, `targetId`, `subject`, `kind`, `since`,
-`until`) and `GET /audit/{id}`. Each entry: who (subject, kind, name), when, action, target,
+`until`) and `GET /audit/{id}`. `targetId` with the id of a dashboard also finds the entries of the
+proposals for it (by `dashboard` in what the entry says; the entries of a proposal declined or expired before D139 do not have it). Each entry: who (subject, kind, name), when, action, target,
 before and after. It is written only inside the transaction of the mutation it describes;
 the mutation wrapper throws unless the handler wrote exactly one row. No route writes to
 it, no code updates or deletes it, and two SQLite triggers abort any `UPDATE` or `DELETE`
@@ -1015,22 +1132,29 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ### HTTP
 
 - JSON under `/api/v1/control/…`; `GET /api/v1/control/openapi.json` needs no credential.
+- `HEAD` is answered wherever `GET` is, without the body. `OPTIONS` names the methods of the path in `Allow`.
+- A query parameter that the route does not take (`query` in `src/routes.ts`) is a 400 `unknown-parameter`; a value outside a parameter's list, or a name sent twice, a 400
+  `bad-parameter`. Only `var.<name>` has several values so (`mayRepeat`), and `dryRun` may be repeated with the same value. Times are RFC 3339 with a zone (`timeOf`, `contracts/time.ts`): 422 in a body, 400 `bad-time` in a query (D139).
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
-  (the gateway never forwards `/healthz`, so it is not public). 200 `ok` when the Worker runs
-  with its `TENANT` and `CONFIG` bindings; 503 naming a missing one; 405 for other methods. It
+  (the gateway never forwards `/healthz`, so it is not public). It answers with the Worker's release
+  and the bindings it found and lacks (`contracts/health.ts`, `src/bindings.ts`): 200 when the Worker runs
+  with its `TENANT` and `CONFIG` bindings, 503 when one is missing, 405 for other methods; without
+  `MAINT_QUEUE` it is 200 and names it as absent. It
   calls no Tenant object and no KV: without a credential there is no tenant to ask, and a
   probe object would be storage of its own to migrate on every release.
-- Errors are problem details (`application/problem+json`) with `code` and `fix`.
+- Errors are problem details (`application/problem+json`) with `code` and `fix`. What a refusal adds never replaces one of the six fields that every error has.
+- `"kv": "pending"` comes with a `note` that says what it means for the next requests.
 - Lists return `items` and `next`, an opaque cursor.
 - `ETag` on dashboard reads and writes; `If-Match: "<revision>"` instead of `baseRevision`.
 - CORS: `CORS_ALLOW_ORIGINS`, a comma-separated allow-list; other origins get no CORS headers.
-- Bodies up to 1 MiB, `application/json`. Unknown body fields are refused, not ignored.
+- Bodies up to 1 MiB and at most 100 arrays and objects inside one another, `application/json`. Unknown body fields are refused, not ignored.
+- A patch leaves a dashboard of at most 100 levels, and what its copies add, over all changes of a proposal, is at most 1 MiB (D114 (b); 422 `invalid-dashboard`).
 
 ### Durable Object rules
 
 - **All state is SQLite.** In memory there is the configuration, the bound tenant (read
-  back in the constructor) and a promise that serialises outbox drains. No caches.
+  back in the constructor) and which KV writes are under way. No caches.
 - **An object nobody provisioned writes nothing.** A brand-new object (no tables) is not
   migrated on construction; `provision` opens its storage. Until then every entry point answers
   "not provisioned" without touching SQLite. Added with OAuth: an OAuth credential names its
@@ -1045,14 +1169,18 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Every statement names the tenant** (a test reads the source and checks; the one
   exception reads which tenant the object is bound to).
 - **Mutation, audit row and outbox rows commit in one transaction.** KV is written only
-  afterwards, from the outbox, in order, by one drain at a time. A row that breaks one of KV's
-  limits is set aside with its `kv.refused` audit row in one transaction, so the rows behind it go
-  on; a `revocation:` row never is (D88). (The Worker, outside any object,
+  afterwards, from the outbox, the records of one name in order ("From storage to KV" above). A row
+  that breaks one of KV's limits is set aside with its `kv.refused` audit row in one transaction
+  (D88). (The Worker, outside any object,
   writes one other kind of record: the list of dead OAuth credentials, `oauth-dead:`, which holds no
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
-  time, and, as a third deadline the task did not list, 30 s after a KV publication failed
-  (and the OAuth deadlines above). It is deleted when none applies. The handler is idempotent.
+  time, the next try of a record KV has not taken, 30 s after a maintenance request could not be sent,
+  the next call for streams still to be registered (D111), and the OAuth deadlines above. It is deleted
+  when none applies. The handler is idempotent.
+- **What a change reads does not grow with what waits.** Every deadline is the first entry of an
+  index, and no query on the way of a change counts or scans the queue or the audit log
+  (`test/outbox.test.ts` counts the rows read for one key change with 5 and with 500 records waiting).
 - **Tenant identity only from the credential, also over the binding.** `invoke` accepts an
   identity only with an API key id, and replaces what the caller says about the key (subject,
   kind, name, scopes) with the object's own record of it: a holder of the binding cannot make an
@@ -1069,7 +1197,18 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   **Version 2** adds one nullable column, `proposals.spec`, for proposals that create a
   dashboard (`readableFrom: 1`, additive: the previous release stays a valid rollback
   target). **Version 3** adds the four OAuth tables (`readableFrom: 1`, "OAuth for agents"
-  above); `schemaRelease` is `{ latest: 3, compat: 1 }`. A creation is a row with
+  above). **Version 4** adds two columns to `outbox` (`tries`, `retry_at`) and three indexes
+  (`readableFrom: 1`): the previous release writes the same rows in order of `seq`, and this one takes
+  the rows that release queued, several of one name included. **Version 5** adds the size of a dashboard's
+  revisions (`dashboards.bytes`, kept by two triggers), a proposal's proposer (a generated column) and three indexes
+  (`readableFrom: 1`): the triggers hold whichever release writes. After a rollback the previous release works with
+  what is there, under its own limits: 64 MiB for dashboards in use, deleted ones and all proposals together. Once they pass
+  that, it answers every change to a dashboard, and every new proposal, with 409 `tenant-storage-full`; it counts deleted dashboards towards the 2,000, and
+  refuses a change to a dashboard whose number is 500 or higher.
+  **Version 6** adds a column to `oauth_grants` (`words_version`, D107; `readableFrom: 1`): the previous release never reads it, and the grants it
+  makes get the default, which is the wording it shows.
+  `schemaRelease` is `{ latest: 6, compat: 1 }`. Nothing has to be done for the upgrade; how long it
+  takes is under "Verification". A creation is a row with
   `base_number` 0 and `spec` set; both conditions, because a release that does not know the
   column may rewrite the row. What release 1 does with such a row, read from its handlers
   (not run; see "Known risks"): lists it as a proposal with no changes; shows it with no
@@ -1087,7 +1226,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   status, `provision` throws `SchemaTooNewError`, and the alarm only re-arms itself. Nothing
   else is read or written. The OpenAPI document lists 503 on every operation.
 - **Formats** (`FORMATS` in `src/schema.ts`, each pinned by `test/golden/formats/`): the KV
-  records `key:`, `revocation:`, `retention:`/`limits:`, `pool:`; the API key's shape; list
+  records `key:`, `retention:`/`limits:`, `pool:`; the API key's shape; list
   cursors; dashboard revision ids. None of them carries a version field yet: their readers
   (edge, shard routing, janitor, query) would ignore one, so a `v` is useful only once they
   check it (`design/UPGRADES.md` §7). Until then these records may only gain optional fields.
@@ -1109,10 +1248,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   and returns 3 series" and "linked from 1 runbook"; the panel preview with today's data.
   The checks returned are validation, lint and the diff.
 - **A caller of `recordUsage`.** The shard does not know which key a batch came from.
-- **A reader of `revocation:<tenant>`**, and of every `limits` and `retention` field except
+- **A reader** of every `limits` and `retention` field except
   `active_series`, `metric_samples_days`, `trace_days` and `log_days` (the janitor reads the last
-  three). `metric_5m_days` and `metric_1h_days` are validated and stored, and nothing reads them: no
-  rollup tier is built (S20 checked on a stage; DESIGN §5.1).
+  three). The limits among them are shown under `notApplied`. No rollup tier is built (S20 checked on a stage; DESIGN §5.1), so its days are refused.
 - **A partial update of a settings section.** PUT replaces the section's value; a client sends
   every field it wants kept (a retention field left out is a shortening, confirmed or refused).
 - **Replacing a stored pool map that edge refuses** (one published by an earlier control: an id
@@ -1121,11 +1259,10 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Proposals to delete a dashboard**; accepting the rest of a proposal after a partial
   apply; extending a proposal's expiry; an owner on a proposal that creates a dashboard
   (set it after applying, `PUT …/owner`).
-- **Pruning old revisions.** A dashboard at its revision cap has to be copied to a new id.
 - **Idempotency keys.** A retry after a lost response is refused (name taken, dashboard
   exists, stale revision) rather than recognised as the same request. The exceptions are
   proposals that create a dashboard (the same caller and spec get the open proposal back)
-  and applying any proposal twice (409 `proposal-closed` says `applied` and `appliedNumber`).
+  and applying any proposal twice (409 `proposal-closed` has `proposalStatus: "applied"` and `appliedNumber`).
 - **Editing a key's name or scopes**; create a new key instead.
 - **Email notifications** are stored only (the webhook is used by the ruler's notifier, above).
   **Rule definitions**, which DESIGN §3.1 lists under `Tenant`, are not here.
@@ -1157,17 +1294,340 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   over the 2026-11-19 production"). Whether any client was approved there is not recorded in the
   repository. Before that, two staged trials, both destroyed ("Trial on Cloudflare (2026-11-18)" and
   "Trial 2", 2026-11-19).
-- **OAuth, not built:** a consent page and grants screen (above), OpenID Connect discovery, RFC
+- **OAuth, not built:** a grants screen (above), OpenID Connect discovery, RFC
   7662 introspection over HTTP (introspection is an RPC only), a grace period for a refresh retried
   after a lost response (it counts as reuse), DPoP, and client authentication of any kind
   (`private_key_jwt` from a metadata document's keys included: every client is public, D99).
   Client ID Metadata Documents (D99) and the any-port loopback rule (D100) are built since
   2026-12-10. A check of where a document's host name resolves cannot be built on Workers (D99,
   "What a Worker cannot enforce", above). A document's `logo_uri`, `client_uri`, `policy_uri` and
-  `tos_uri` are not shown: the page is plain text and shows only the URL and the name. (Rate
+  `tos_uri` are not shown, in the text or on the page: they are the application's own claims and add nothing a person can check. (Rate
   limits on the OAuth endpoints: D70, above.)
 
 ## Verification
+
+2026-12-31, what a request asks for is done or refused, and an answer says what applies (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite,
+556 of 556 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
+`test/helpers.ts` holds every answer that a test gets, and every request that was accepted, against `openapi.json`. On its first run that found a field, a status (500) and a type that the document did not have. One test is let off: it puts a dashboard
+without an intent into storage. viz-query itself behind `QUERY`: on the local stack (`app/README.md`) and on a stage (`spikes/s35-notify-stage/README.md`), where the suites `control`, `docs`, `storage`, `mcp` and `security` ran against this change. Mutants on a copy whose unmutated files passed first: 68 of 68 killed. The one about the id of an edited
+proposal survived a first run, and `proposals.test.ts` has a test for it since. Again, since their code changed: the 42 of `D114 kept`, one of `D114 queue`, five of `signals review B-1` and one of `D89 R5`, all killed; `--check` 395 of 395.
+Six of the 68, and three of the tests, came with the independent review (`design/reviews/d139-control-api.md`), which found three properties that no test held. Once a thousand revisions went, `makeRoom` looks at no further dashboard: leaving that
+stop out of the loop changes no answer, only what is read, and no test holds it.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D139 dry run: the query is not read | requests (19) |
+| D139 dry run: one asked for in a way that is refused is carried out | requests (19) |
+| D139 dry run: a body that is not an object counts as none | requests (19) |
+| D139 dry run: another value than true or false is ignored | requests (19) |
+| D139 dry run: another spelling of the name is ignored | requests (19) |
+| D139 dry run: true in one place and false in the other makes the change | requests (19) |
+| D139 query: a parameter the route does not take is ignored | requests (1) |
+| D139 query: a value outside the list of a parameter is ignored | requests (1) |
+| D139 times: any that JavaScript can read | requests (2) |
+| D139 times: a day its month does not have is one of the next month | requests (2) |
+| D139 times: the audit log reads since and until in its own way | requests (1) |
+| D139 settings: what viz sets beside the value is an unknown field | settings (4) |
+| D139 settings: a change to what viz sets beside the value is not noticed | settings (1) |
+| D139 settings: a document of another section is not noticed before its version | settings (1) |
+| D139 settings: a section nobody has set cannot be saved as it reads | settings (1) |
+| D139 settings: null is taken where there is a value | settings (1) |
+| D139 settings: what viz does not say now may be sent as anything | settings (1) |
+| D139 settings: a pool map cannot be sent with its epoch | settings (1) |
+| D139 settings: another epoch than the current one is not noticed | settings (1) |
+| D139 settings: another webhookSecretSetAt is dropped without a word | settings (1) |
+| D139 settings: webhookSecretSetAt is taken from what is sent | settings (1) |
+| D139 settings: a section with a value of its own says nothing of the defaults | settings, siglimits (5) |
+| D139 settings: a limit that nothing applies is shown as one that applies | settings (2) |
+| D139 settings: nobody is told that a stored field does nothing | settings (2) |
+| D139 settings: retention of rollups is taken | settings (1) |
+| D139 settings: retention of rollups is refused where it is stored, too | settings (1) |
+| D139 settings: a stored limit is refused when it is sent back under a lower ceiling | settings (1) |
+| D139 settings: a limit above the ceiling is taken from whoever has another one stored | settings (2) |
+| D139 settings: the janitor's record has no days for metrics when they are left out | settings (3) |
+| D139 usage: the list says where last use comes from while nothing reports it | keys (1) |
+| D139 openapi: a write answers a field that the document does not have | keys (6) |
+| D139 openapi: a limit has another range than the document says | openapi (1) |
+| D139 kept: one change takes away as many revisions as are too many | kept (1) |
+| D139 outbox: a transaction that is rolled back forgets what others queued | outbox (1) |
+| D139 queries: a query that cannot be read is not said | querycheck (2) |
+| D139 queries: a service that is away reads as if all were fine | querycheck (2) |
+| D139 queries: a dry run does not ask | querycheck (1) |
+| D139 queries: a change asks about the whole dashboard | querycheck (1) |
+| D139 queries: a service that hangs is waited for | querycheck (1) |
+| D139 queries: they are planned for now (each reads the files that describe its series) | querycheck (3) |
+| D139 audit: the entries of a dashboard leave out the proposals for it | proposals (1) |
+| D139 audit: a declined proposal does not say which dashboard it was for | proposals (1) |
+| D139 answers: a dry run says so last | requests (19) |
+| D139 answers: a dry run has the ETag of a revision that was not made | dashboards, requests (6) |
+| D139 answers: a dry run of a new key names a key | requests (1) |
+| D139 answers: a dry run of a rotation names the prefix of a secret | requests (1) |
+| D139 answers: a dry run says it shows a secret once | requests (2) |
+| D139 answers: a dry run of a proposal names one | proposals, requests (3) |
+| D139 answers: an edit tried by a dry run loses the id of its proposal | proposals (1) |
+| D139 answers: what an error adds takes the place of its status | requests (1) |
+| D139 answers: the word of a closed proposal is nowhere in its error | creation, proposals (4) |
+| D139 answers: a base that is not known is one the dashboard has changed since | dashboards (1) |
+| D139 answers: who proposes a taken id is told to decline a proposal | creation (1) |
+| D139 answers: a creation is refused without the way to propose it | dashboards (1) |
+| D139 answers: a deletion is refused with a way to propose it, which there is not | dashboards (1) |
+| D139 answers: a key that may propose is told only which scope is missing | dashboards (1) |
+| D139 http: HEAD is a method that no path has | http (1) |
+| D139 http: OPTIONS does not say which methods there are | http (1) |
+| D139 search: only the letters of ASCII are the same in both cases | dashboards (1) |
+| D139 search: an accent that is a character of its own is another text | dashboards (1) |
+| D139 search: a part of a tag is the tag | dashboards (1) |
+| D139 answers: "pending" without what that means | durability (1) |
+| D139 kept: a change is refused when the most that may go at once went in the last dashboard with history | kept (1) |
+| D139 query: of a parameter that is sent twice the first counts | requests (1) |
+| D139 query: a variable cannot have several values | requests (1) |
+| D139 queries: the answer to a proposal does not count what was not checked | querycheck (1) |
+| D139 queries: one that its variables do not fill in is asked about | querycheck (1) |
+| D139 answers: an unchanged answer has no ETag | dashboards (1) |
+
+2026-12-31, the default destination's address is held to `contracts/webhook.ts` when it is saved (D112): whole suite as below, 484 of 484 in 36 files (with `main` at 05659f62), `tsc` clean. New: the test in
+`service.test.ts` "holds the address to the rule …". Mutant `the default webhook may be any https URL`, on a copy whose unmutated `service.test.ts` passed first: killed.
+
+2026-12-31, review of what is kept, of the queue and of the end of a secret (somebody who did not write them; two majors, none in the queue or in the end of a secret). What became of it:
+
+| Finding | |
+|---|---|
+| What stays was reckoned back from each removal, so a state of three days ago could go and be missing when it was a week old | Changed: the ends of the last seven days and of the last five weeks stay, which are fixed in time (`moments` in `src/kept.ts`). A test edits a dashboard 219 times over more than 60 days with 13 revisions kept, and finds each of these states after every edit |
+| At 64 MiB, a change read the open proposals once for each dashboard | Changed: they are read once. 2,000 dashboards of four revisions that all have to stay, 1,000 open proposals, one change: 21,012 rows and 2,010 statements, before 2,020,012 and 4,009 (measured here). A test counts the rows with 300 of each |
+| No test for dashboards in use beside deleted ones (`trimDeleted`), nor for the most that one change removes | Tests added; both mutants are in the script and killed |
+| `restorableUntil` and the 30 days of a closed proposal can become shorter; the history of all dashboards has one limit for all keys; what the release before refuses after a rollback | Said in the documentation, above, and in D114 (e), with why it is accepted |
+| Five writes to KV that never end hold up all names | Said under "Known risks" |
+| Older rows of a name when its newest is set aside: held by a test that reads the source (`rules.test.ts`), by none of the behaviour | Not changed |
+| Second look: no test in which one dashboard's proposals hold its revisions while another dashboard is changed, or two proposals of one dashboard are based on different revisions | Test added; both mutants are in the script and killed |
+| Second look: the purge read all of the tenant's proposals for each dashboard it removed (older than this change) | Changed: an index has the dashboard of a proposal (`proposals_of`, in version 5). 2,000 deleted dashboards due at once beside 2,000 proposals for another one: 14,020 rows and 83 to 95 ms, before 4,014,020 and 527 ms (measured here). A test counts the rows with 300 of each |
+
+On the reviewed source three of the six new tests fail (what it was at the end of a day, the same over months, the rows read); the two for the missing cases pass there, as they should, and the sixth is about `moments` itself, which
+was not there. Of the two tests of the second look the one about the purge fails on the source before it; the other holds what the code did already. Mutants on a copy: all 42 of `D114 kept` killed (table below); `--check` 307 of 307.
+
+2026-12-31, the end of a secret in its record, a queue for each KV name, and what is kept (D114 (a), (d), (e)):
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite, 483 of 483 in 36 files; `tsc` clean. With it `edge/` 179 of 179, `mcp/` 267 of 267, `dashboard/` 322 of 322, `deploy/` 425 of 425 and 359 of 359.
+New: `test/outbox.test.ts` (KV replaced by one that refuses, is slow or loses writes), `test/kept.test.ts`, three cases in `keys.test.ts`, and storage at versions 1 to 4, with data, opened by this code in `compat.test.ts`.
+Against the source before each change, the three cases of `keys.test.ts` fail, and all of the first 15 of `kept.test.ts` (the review below added six).
+`outbox.test.ts` cannot be run against the source before it, because it calls a module that did not exist.
+One key change reads about 125 rows in a tenant with 21 keys, whether 5 or 500 records wait (`outbox.test.ts`); 88 of them are the tenant's secrets, read four times, so the number grows with the keys (200 at most).
+
+*How long the upgrade takes, measured here* (workerd on the shared machine, two runs, the first request to an object whose storage is at version 3, evicted before; the time includes the call itself).
+On Cloudflare it is not measured; a constructor has 30 s of CPU there.
+
+| Storage | Size | First request | Next |
+|---|---|---|---|
+| Empty | 0 MB | 6 to 7 ms | 2 to 5 ms |
+| 100,000 audit entries | 139 MB | 4 to 44 ms | 1 to 2 ms |
+| The same, 2,000 dashboards with 8,000 revisions (64 MB), 1,000 proposals | 206 MB | 104 to 199 ms | 2 to 3 ms |
+| The same audit log, 400 dashboards with 200,000 revisions (66 MB), 1,000 proposals | 239 MB | 345 to 460 ms | 3 to 5 ms |
+| The same audit log, 2,000 dashboards, 200,000 proposals | 248 MB | 304 to 537 ms | 2 to 3 ms |
+
+Versions 4 and 5 do not touch the audit log. The first alarm after the upgrade, which removes the closed proposals that are past their limits, took 0.9 to 1.1 s for 149,000 of them.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D114 end: the record does not say when its secret ends | keys (2) |
+| D114 end: a record with less than a minute to go is removed at once | keys (2) |
+| D114 end: a record with less than a minute to go is written with an expiration KV refuses | keys (2) |
+| D114 end: a record that does not say its end outlives it | keys (1) |
+| D114 end: the later of the overlap and the expiry | keys (1) |
+| D114 queue: an older record of the name goes on waiting | outbox (3) |
+| D114 queue: a record queued during a write goes with the one that was written | outbox (1) |
+| D114 queue: two writes of one name at once | outbox (1) |
+| D114 queue: the record is read before the wait for a lane | outbox (1) |
+| D114 queue: a row goes before KV has it | outbox (12) |
+| D114 queue: one write at a time for all names | outbox (2) |
+| D114 queue: as many writes at once as there are names | outbox (5) |
+| D114 queue: a lane goes to the oldest key | outbox (1) |
+| D114 queue: a lane goes to the newest key | outbox (1) |
+| D114 queue: settings go before keys | outbox (2) |
+| D114 queue: a new object writes at once over what may still be on its way | outbox (3) |
+| D114 queue: a refused name is tried again at once | outbox (3) |
+| D114 queue: the pause does not grow | outbox (3) |
+| D114 queue: the pause grows without end | outbox (1) |
+| D114 queue: a request leaves a refused record to the alarm at once | outbox (5) |
+| D114 queue: a request tries again after its own pause, though the alarm has just been refused | outbox (3) |
+| D114 queue: a request waits for KV however long it takes | outbox (4) |
+| D114 queue: a request asks over and over whether a slow write is done | outbox (1) |
+| D114 queue: the alarm is set for the time a row of an older release has, which is 0 | outbox (2) |
+| D114 queue: nothing arms the alarm for what waits | outbox (8) |
+| D114 queue: the alarm tries every name, due or not | outbox (1) |
+| D114 queue: one alarm takes on any number of names | outbox (1) |
+| D114 queue: an alarm waits for its writes however long they take | outbox (1) |
+| D114 queue: what a rolled-back change queued is left for the next request | outbox (2) |
+| D114 queue: the queue is counted for every change | outbox (1) |
+| D114 kept: the oldest revisions go first, however long they were current | kept (3) |
+| D114 kept: the revisions that were current for the shortest time go first, those in the place of others too | kept (1) |
+| D114 kept: the newest revisions go with the rest | kept (1) |
+| D114 kept: what an open proposal is based on may go | kept (2) |
+| D114 kept: what a dashboard was at the end of a day or a week may go | kept (6) |
+| D114 kept: the moments are counted back from now | kept (2) |
+| D114 kept: only the last five days stay | kept (2) |
+| D114 kept: only what it was four weeks back stays | kept (2) |
+| D114 kept: only what the changed dashboard's proposals are based on stays, for every dashboard | kept (1) |
+| D114 kept: of a dashboard with several open proposals one base stays | kept (1) |
+| D114 kept: the purge reads all the proposals for each dashboard | kept (1), compat (4) |
+| D114 kept: the open proposals are read again for every dashboard | kept (1) |
+| D114 kept: one change removes any number of revisions | kept (1) |
+| D114 kept: dashboards in use are given up with the deleted ones | kept (1) |
+| D114 kept: revisions past their number stay | kept (5) |
+| D114 kept: a full tenant refuses a change while there is history to remove | kept (3) |
+| D114 kept: history goes from the dashboard with the least first | kept (1) |
+| D114 kept: a tenant may hold any number of bytes | kept (4) |
+| D114 kept: the bytes of a deleted dashboard count until it is purged | kept (2) |
+| D114 kept: a deleted dashboard counts as one until it is purged | kept (1) |
+| D114 kept: a dashboard is restored past the number a tenant may have | kept (1) |
+| D114 kept: a dashboard is restored past the bytes a tenant may have | kept (1) |
+| D114 kept: any number of deleted dashboards is kept | kept (1) |
+| D114 kept: the ones deleted first are given up first | kept (1) |
+| D114 kept: deleted dashboards are counted, not weighed | kept (1) |
+| D114 kept: a deletion promises 30 days, whatever is given up | kept (1) |
+| D114 kept: the audit log does not say which revisions went | kept (2) |
+| D114 kept: one proposer may have any number of open proposals | kept (1) |
+| D114 kept: one proposer may have open proposals of any size | kept (1) |
+| D114 kept: a tenant may have any number of open proposals | kept (1) |
+| D114 kept: a tenant may have open proposals of any size | kept (1) |
+| D114 kept: an edit counts in full, not by what it adds | kept (2) |
+| D114 kept: what a reviewer adds counts against the proposer | kept (1) |
+| D114 kept: past a limit not even a smaller proposal is taken | kept (1) |
+| D114 kept: a closed proposal stays for ever | kept (1) |
+| D114 kept: nothing wakes the object for a closed proposal | kept (1) |
+| D114 kept: closed proposals have no limit but their time | kept (1) |
+| D114 kept: the proposals closed last go first | kept (1) |
+| D114 kept: only a decline makes room among the closed | kept (1) |
+| D114 kept: the audit log repeats all that a proposal holds | kept (1) |
+| D114 kept: the size of a dashboard does not follow what is removed | compat, kept (8) |
+| D114 kept: an upgrade starts every size at nothing | compat (2) |
+
+`what an open proposal is based on may go` survived the first run and is killed since a test of its own was added; so is `D114 queue: the record is read before the wait for a lane`. Mutants in the older tables below
+whose text is gone were taken out of the script: the revocation generation (its record is not written any more), and the revision and byte caps that refused.
+Again on this source: the 15 of D88 are killed, two of them by cases new in `outbox.test.ts`, which had survived without them; of the 7 of D89 R7 survives, as before, and is equivalent.
+
+2026-12-24, who may apply, what a body, a patch and a name may be, and edge's shorter caches (D29, D114): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite:
+421 of 421 in 33 files; `tsc` clean. `dashboard/` 322 in 9 files, `mcp/` 251 in 13, both `tsc` clean. New: `test/bodies.test.ts` (nesting, on every route that writes; copies and depth of a patch, written or proposed;
+the copies of all changes together), `test/names.test.ts` (keys and owners, 20 characters, names in several scripts, a name stored before), and the case of another agent in `proposals.test.ts`.
+Measured here (node): 50 changes of a proposal evaluated against a document of 270 KB take about 1.8 s of CPU, most of it validation; that is the largest a stored dashboard and the largest number of changes make.
+
+| Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
+|---|---|
+| D114 agents: one agent applies what another wrote | proposals (1) |
+| agent self-apply allowed (number 7 of the table below, its text changed) | proposals (1) |
+| D114 body: nested as deep as the sender likes | bodies (1) |
+| D114 body: each change of a proposal has a count of its own for what it copies | bodies (1) |
+| D114 body: copies are not counted (`dashboard/src/patch.ts`) | bodies (2) |
+| D114 body: a patch nests as deep as it likes (`dashboard/src/patch.ts`) | bodies (1) |
+| D114 names: any character is taken | names (1) |
+| D114 names: only control characters are refused | names (1) |
+| D114 names: a dashboard's owner may be any text | names (1) |
+
+2026-12-24, the name of an application and what a scope includes: whole suite as below, 425 of 425 in 32 files, `tsc` clean; `mcp/` 251 of 251 in 13 files, `tsc` clean. New:
+`test/client-names.test.ts` (the characters by number, scripts that must stay whole, the cut, names an earlier release signed or stored) and a case each in `oauth.test.ts`,
+`scopes.test.ts` and `mcp/test/oauth.test.ts`. Against the source before the change all eight tests of the new file and the case in `oauth.test.ts` fail; the
+two that hold `OAUTH_SCOPE_INCLUDES` to the services' own rules cannot fail there, because the rules did not change. Mutants, on a copy, `names:` and `includes:` in `scripts/mutants.mjs`: 6 of 6 killed,
+five of them at once; `names: one that an earlier release signed` survived the first run and is killed since the test asks `verifyClientId` itself. Not run: the end-to-end suite on a stage.
+
+2026-12-24, what the OAuth endpoints answer in and what a request is counted as: `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the
+whole suite: 416 of 416 in 31 files; `tsc` clean. New: `test/oauth-answers.test.ts` (a refusal is a sentence of viz's own and names nothing of the request but one scope that looks like one; each use of
+the endpoints has a count of its own, and no header a sender writes gives it another; what another site's page asks of `/oauth/authorize` other than in a window is a 403 before it is counted).
+Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
+character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
+
+2027-01-01, D107 with `main` at #60 merged: 631 of 631 in 43 files; `mcp/` 271 of 271 in 14 files; `tsc` clean in both. Since the second security review the signs that show as an empty cell are one list (`BLANK_SIGNS`,
+`contracts/text.ts`) for names of applications and names of keys. Mutants of those lines on a copy, against `names` and `client-names`: the four named "D114 names", one of them new (such a sign is taken in a key's name), and of D107 "a sign that shows as
+an empty cell is a letter" (new), "a name of blanks is a name" and "what shows as nothing stays in a name": **7 of 7 killed**. The others were not run again after the merges; all 461 patterns apply (`--check`).
+
+2026-12-31, D107 on the merged tree (what the approval page needs to say who gets access, that a tenant is full, and whether applications may change
+dashboards by themselves; the text form as a page): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 558 of 558 in 40 files; `tsc` clean. **Mutants**: all 66
+in `scripts/mutants.mjs` named "D107:", on a copy, against `authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `oauth`, `oauth-answers`, `oauth-review`, `cimd`,
+`words-version` and `ratelimit` (276 tests, first green unmutated): **66 of 66 killed**. Two of them only
+since their tests were changed: a name that an earlier release signed is now asked of `verifyClientId` itself (the page's facts clean it once more), and a test of half a character compares
+it escaped, because the character itself ended the test runner's report. `mcp/` against the same contracts: 269 of 269 in 14 files, `tsc` clean.
+
+2026-12-24, D107, second round (refusals in viz's own words, a count for each use, what a wider scope includes, limits that say what could make room, names, a
+used code that stays when its grant ends, the wording a grant was approved under): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 488 of 488 in 35
+files; `tsc` clean. New: `test/client-names.test.ts` and `test/words-version.test.ts`; the other cases are in the files of the behaviour they
+belong to.
+
+2026-12-24, D107, first round (the approval page's side of `/oauth/authorize`, one approval per request, and an application's earlier connections): `npx vitest run
+--maxWorkers=2` with a fresh `--fsModuleCachePath`: 463 of 463 in 33 files; `tsc` clean. New: `test/authorize-forms.test.ts`
+(which form answers which `Accept`; the HTML's one script, its policy and headers; that it fetches, counts and stores nothing; a
+hostile query; the facts of a registered and a published application, a stale copy, an address of another host; every refusal with
+its code and with who may be told; that the text and the facts carry the same handle), `test/approve-once.test.ts` (approved twice
+before and after the code was used, by dry run, in two tenants, and two requests of one application) and `test/earlier-connections.test.ts`
+(listed, and left when nothing is said; ended with the approval, in one audit entry; another application's, another key's, another tenant's and one still being made refused;
+one that ended meanwhile passed over; a full tenant). The golden formats did not change. The whole flow, this Worker with the gateway, the page and the official MCP client, is run by `app/e2e/connect-flow.cjs`.
+**Mutants** (on copies outside git, one at a time, each with its own module cache, each time against suites that were first green unmutated): the seventeen about
+the forms and the one approval against the seven OAuth suites (239 tests), **17 of 17 killed**; all twenty-five of D107 against `authorize-forms`, `approve-once`,
+`earlier-connections` and `oauth` (85 tests) once the earlier connections were there, **25 of 25 killed**.
+The mutants of earlier decisions whose text this change moved were run again; they are under the table.
+
+| Mutant (`scripts/mutants.mjs`, "D107:") | Killed by (tests failed) |
+|---|---|
+| the HTML's script opens an address the query names (an open redirect) | `authorize-forms` (1) |
+| its policy allows any inline script | `authorize-forms` (1) |
+| the query is written into it as it came | `authorize-forms` (2) |
+| it may be framed | `authorize-forms` (2) |
+| no referrer policy: the page's address is told to where it leads | `authorize-forms` (1) |
+| a page or its facts may be kept by a cache | `authorize-forms`, `oauth` (2) |
+| another site may read the facts (CORS) | `authorize-forms` (1) |
+| a client that names no HTML is given the HTML | `authorize-forms` (4) |
+| opening the HTML spends the network's allowance | `authorize-forms` (1) |
+| the facts are not counted against the network | `authorize-forms` (1) |
+| a refused address is offered as the way back | `authorize-forms`, `loopback`, `oauth` (4) |
+| a decline without the application's state | `authorize-forms` (1) |
+| an address of another host is not said to be one | `authorize-forms`, `cimd` (2) |
+| a request whose code was used is approved again | `approve-once` (2) |
+| approving again leaves the first grant live | `approve-once` (1) |
+| a grant that gave way keeps its key | `approve-once`, `oauth` (6) |
+| the grant that gave way is not in the audit entry | `approve-once` (1) |
+| earlier connections: any grant named in `ends` is ended | `earlier-connections` (3) |
+| earlier connections: another approver's are listed | `earlier-connections` (1) |
+| earlier connections: another application's are listed | `earlier-connections` (1) |
+| earlier connections: one still being made is listed | `earlier-connections` (1) |
+| earlier connections: one that ended since fails the approval | `earlier-connections` (1) |
+| earlier connections: ended only after the bounds are counted | `earlier-connections` (1) |
+| earlier connections: said to have ended, and live | `earlier-connections` (2) |
+| earlier connections: the ended ones are not in the audit entry | `earlier-connections` (1) |
+
+The eight older mutants whose text this change moved, each run again: **8 of 8 killed**. Of the OAuth ones: a redirect address
+matched as a prefix (7 tests: `authorize-forms`, `cimd`, `loopback`, `oauth`), an error redirected by itself (7: `alias`,
+`authorize-forms`, `moved`, `oauth`), a registration that never expires (1: `oauth`), the audience not checked (4: `alias`, `moved`,
+`oauth`), and the rule about approving only what one started said for loopback addresses only, on the page and in the approval's
+answer (1 each: `oauth-review`; with the seven OAuth suites alone these two survive, since the test that holds them is in an eighth).
+Of the keys: a disabled key published as enabled (5: `golden`, `keys`, `retention-apply`, `service`) and the last admin key deleted (3: `keys`), both against
+the whole suite but for `ratelimit` and `siglimits`, which read files of `mcp/` and `query/` that were not in that copy.
+
+2026-12-24, D111 (a tenant's streams registered before its senders write): `npx vitest run --maxWorkers=2
+--fsModuleCachePath <fresh dir>`: **435 passed (31 files)**; `npx tsc --noEmit` clean (CI, commit `8a5744c9`).
+New: `test/streams.test.ts` (26), against a stand-in for viz-ingest that answers, throws, hangs or is absent as
+each test says. The same calls against the real entrypoint, shards and ledger, from the bootstrap on, are in
+`stack/test/gateway/registration.e2e.test.ts`. The tests found one mistake of this change: 21 calls instead of
+20 for a viz-ingest that never answers. **Mutants** (`MUTANT_TESTS=test/streams.test.ts node scripts/mutants.mjs
+'streams (D111)'`, on a GitHub runner, in a full copy of the checkout without `.git` in which the unmutated file
+passed first, a fresh module cache each): **20 of 20 killed**, one of them only after a test was added. "The alarm
+asks before it writes to KV" survived, since a key's change publishes itself; what the order protects is a change
+that KV refused the first time. Again 2026-12-31 with D114 below it (`7bd3bbd4`, a GitHub runner): **509 passed (37 files)**, 20 of 20
+killed; the test of the alarm's order now makes the next try of the refused KV name due as well.
+
+| Mutant | Caught by (tests failed) |
+|---|---|
+| never asked for a new tenant | "its streams are registered once, in the shared pool, before its first key exists…" and others (13) |
+| a tenant is not made when its streams are not registered; or when viz-ingest refuses the call | "is created all the same, and its key works, when…" (12; 8) |
+| a call that never ends is waited for without end | "a call that never ends holds the creation back five seconds, and no longer" (1) |
+| a new tenant whose streams are not registered owes nothing | "is created all the same, and its key works, when…; the alarm asks again" (12) |
+| two creations at once both make a first key | "one that exists is refused without asking; of two made at once, one is made" (1) |
+| not asked before a changed map is published, only by the alarm after it | "its streams are registered before it is in KV: the first own map, and a raised spread…" and others (3) |
+| not asked again after a map change, before or after | the same, and "is published all the same when…; the alarm asks again, for the map as it is then" (10) |
+| the shared pool is asked for, not the map of the change; a dry run asks | "its streams are registered before it is in KV…" (1 each) |
+| a map is not published when its streams are not registered; or owes nothing then | "is published all the same when…" (11; 8) |
+| a map whose streams are registered is still owed | "a note of the tenant's creation goes once a new map's streams are registered" (2) |
+| a key disabled during the wait still makes the change | "a key disabled while the streams are being registered changes nothing" (1) |
+| the alarm is not set for what is owed; the alarm does not ask | "is created all the same…; the alarm asks again" (16; 17) |
+| the alarm asks before it writes to KV | "the alarm publishes a key change that KV refused before it asks viz-ingest, which may hang" (1) |
+| asked again before it is due; asked for ever | "asked less and less often while it fails, never while it is not due, and not for ever" (1 each) |
+| the answer for an older map settles a newer one | "a map changed while the alarm asks for the one before: its note is not taken for done" (1) |
+
+All 327 patterns of `scripts/mutants.mjs` apply to the present source (`--check`, 2026-12-31).
 
 2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
 with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and
@@ -1383,7 +1843,7 @@ than its expiry (R6 inverted); 4 MiB chunked bodies to `/oauth/token`, `/oauth/r
 `/oauth/register` are refused after at most 3 of 64 chunks, and to the API (413) after at most 6 of
 16 (R5 inverted); U+202E, U+200B, an IDN host and a non-ASCII path are refused at registration,
 punycode and percent-encoding accepted (R4 inverted); the page and the approval's warnings say
-"Approve only a connection you started yourself" for an https redirect. Without `OAUTH_CLIENT_KEY`,
+"Approve only if you started this yourself" for an https redirect too. Without `OAUTH_CLIENT_KEY`,
 approve answers `oauth-unavailable` and the token endpoint reaches no object.
 
 **What a made-up credential costs, measured here** (`test/forged-cost.test.ts`; local workerd,
@@ -1437,7 +1897,8 @@ What the tests establish:
   removed panel, an append to an array edited underneath: all `needsRebase` and refused;
   one on an untouched panel: clean, applied, both edits kept); rebase by editing; edit then
   apply; decline; expiry; an agent applying its own proposal, with and without the apply
-  scope, after editing someone else's, and with `agentsMayApply` on.
+  scope, after editing someone else's, and with `agentsMayApply` on; another agent applying it (refused, dry run
+  included) and declining it.
 - **Proposals that create a dashboard** (`creation.test.ts`, 11 tests). An agent proposes
   a new dashboard: 202, nothing created; listed without the spec, shown with it; the review
   gives revision 1 and the summary; a dry-run apply equals the real one and writes nothing; a
@@ -1549,8 +2010,9 @@ What the tests establish:
   `rpc.oauth`), each read back by its decoder; the house rules cover the three OAuth sources
   (every statement names the tenant, KV only through the outbox, one `idFromName`, on the
   credential's tenant, and one log line, without request data).
-- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 `ok`, `HEAD` 200,
-  `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing; only that path.
+- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 with the release and the
+  bindings found, `HEAD` 200, `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing;
+  200 naming `MAINT_QUEUE` when that one is; only that path.
 - **Settings and audit** (`settings.test.ts`, 12 tests). KV shapes for retention, limits and
   pool; the published pool map is accepted by `shard/src/pool`'s routing; the refused pool
   changes. Tenants `traces` and `logs` are provisioned, and their dedicated pools `tenant/traces`
@@ -1605,9 +2067,8 @@ What the tests establish:
   schemas' required fields are present in real responses. Full response validation against
   the schemas is not done.
 - **Versioned storage** (`compat.test.ts`, 11 tests). A fresh object records `control.Tenant`
-  version 3 with `compat` 1, and its schema equals `test/golden/schema/v3.json` (v2 plus the
-  four OAuth tables and their three indexes; nothing of v2 changed); applying migrations 1..N
-  to empty storage gives the golden schema of N, for N = 1, 2 and 3; version 1 equals the
+  version 6 with `compat` 1, and its schema equals `test/golden/schema/v6.json` (v5 plus one column of `oauth_grants`); applying migrations 1..N
+  to empty storage gives the golden schema of N, for N = 1 to 6; version 1 equals the
   `sqlite_master` of the
   pre-versioning code (`test/fixtures/storage-v0.json`, a dump with 3 keys, 2 dashboards and 3
   revisions, a proposal, 2 settings and 10 audit entries, made by that code). That dump,
@@ -1630,11 +2091,11 @@ What the tests establish:
 - **Golden formats** (`golden.test.ts`, 9 tests). Every format in `FORMATS` has a file for
   its current version under `test/golden/formats/`, produced through the API with fixed
   inputs (random parts replaced after their shape is checked): the `key:` record enabled and
-  disabled, `revocation:`, `retention:` and `limits:`, `pool:`, the API key's shape, a list
+  disabled, `retention:` and `limits:`, `pool:`, the API key's shape, a list
   cursor (and that it still decodes), the revision ids of the three example dashboards.
 - **House rules** (`rules.test.ts`, 2 tests), read from the source: every SQL statement
-  names the tenant; the audit table is only inserted into; KV is written only in the
-  outbox drain; the Worker has one `idFromName`, on `identity.tenant`.
+  names the tenant; the audit table is only inserted into; KV is written only in one function
+  of the outbox; the Worker has one `idFromName`, on `identity.tenant`.
 
 ### Rate limits in front of OAuth (D70)
 
@@ -1884,7 +2345,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
 
 `test/ratelimit.test.ts`, 19 tests:
 - **Source**:
-  - Register and authorize (GET and HEAD) share one budget per network. The sixth counted request
+  - Register and authorize (GET and HEAD) have a budget each per network. The sixth counted request of one
     is 429 with `Retry-After: 60`, JSON, `no-store`, CORS and `too_many_requests`, and a plain-text
     page at `/oauth/authorize` with no request handle. Another network is served.
   - Not counted: the metadata, an `OPTIONS` at each of the four endpoints, `GET /oauth/register` and
@@ -1936,7 +2397,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
     the failed bindings and the third pair takes under 100 ms. `/healthz` then says `skipped`.
 - **One budget per request**: with the credential and tenant limiters hanging, the first refresh
   calls only the first, and the second refresh tries the second.
-- **`/healthz`**: `ok`, `OAUTH_CLIENT_KEY: set` (never the value), each limiter `bound` or `absent`,
+- **`/healthz`** says `OAUTH_CLIENT_KEY: set` (never the value) and each limiter `bound` or `absent`,
   still 200; `absent` when the key is.
 - **Placement**: neither `control/wrangler.jsonc` nor `mcp/wrangler.jsonc` sets `placement`.
 - **Reset**: a real binding with a 10 s window refuses at its limit and serves again in the next
@@ -2414,6 +2875,7 @@ ratelimit (1).
 
 ## Known risks
 
+- **A JSON body with the field `dryRun` twice** counts as the last of them says (D139): the runtime's parser drops the others, so a difference cannot be seen.
 - **A refusal is an outage for that tenant's control plane**, until the newer release serves
   the object again: safe (nothing written), not available. It happens only after a rollback
   across a forward-only release (`contracts/COMPATIBILITY.md` §6).
@@ -2423,14 +2885,16 @@ ratelimit (1).
 - **Revocation on the data path is bounded by caches, not by this component** (table above),
   and the KV half of the bound is not a guarantee. "Revocable at the shard" (DESIGN §9)
   does not exist yet.
-- **KV write limits.** Cloudflare limits writes to one KV key to about one per second
-  (training knowledge). Rapid changes to one key or setting would then fail in the drain
-  and be retried by the alarm 30 s later, in order. Local KV does not enforce the limit, so
-  this path is tested only with a KV that fails entirely.
-- **Two agents can approve each other's changes.** The rule is that an agent may not apply
-  its own proposal; an agent with the apply scope may apply another's change. (Not a
-  proposal that creates a dashboard: that needs `agentsMayApply`, as a direct create does.)
-  Do not give agents `dashboards:apply` until that is wanted.
+- **KV write limits.** Cloudflare limits writes to one KV key to one per second (documented). Rapid
+  changes to one key or setting are then refused and written again a little later, only the newest of
+  them. Local KV does not enforce the limit: `test/outbox.test.ts` uses a stand-in that does.
+- **An older record can still land after a newer one in one case.** KV has no conditional write. When
+  the object is lost while a write is on its way, its successor writes nothing for the first second
+  (`QUIET_MS`) and then the newest record; a write that takes longer than that to arrive would land
+  after it, and stay until the next change of that key or setting. How long a write of a lost object
+  can take is not documented and not measured.
+- **A write to KV that never ends** holds its name, and one of the object's five places for writes,
+  until the runtime ends the request it belongs to; five of them hold up all names until then. The change itself is safe in storage.
 - **Release 1 against a proposal that creates a dashboard was not run.** That the previous
   release fails closed on such a row ("Versioned storage" above) rests on reading its
   handlers. What is tested: its runner opens version 2 storage unchanged, and this release
@@ -2447,8 +2911,7 @@ ratelimit (1).
 - **The rebase check is syntactic.** It is conservative for arrays (any edit in the same
   array is a conflict, so layout changes often need a rebase) and blind to meaning (a
   proposal that adds a panel on a query whose expression was changed underneath is clean).
-- **The audit log and the revisions of live dashboards are never pruned.** The tenant byte
-  cap bounds revisions; nothing bounds the audit log but the object's 10 GB.
+- **The audit log is never pruned.** Nothing bounds it but the object's 10 GB.
 - **Audit entries for dashboards hold revision ids and summaries, not specs.** After a
   purge the specs are gone and the entries point at nothing.
 - **Three round trips per request**: a KV read (cached by edge's code for 60 s per isolate)
@@ -2467,7 +2930,7 @@ ratelimit (1).
   Replacing it is a pool change, refused with 409 (and raising `spread` is refused too, since the
   stored pool is no longer one control accepts); it needs the drain-and-handover protocol (DESIGN
   §4.1) or an operator. None is known to exist: no viz-control has served in production.
-- **Control's copy of the janitor's retention defaults** (`KEPT_WHEN_ABSENT`, 30 days for spans
+- **Control's copy of the janitor's retention defaults** (`DEFAULTS.retention`, 30 days for spans
   and logs) is a second statement of `DEFAULT_SIGNAL_DAYS`. The settings property test fails if
   they disagree in this tree; it cannot see a janitor deployed at another release with another
   default.
@@ -2546,10 +3009,10 @@ ratelimit (1).
   read 2026-11-19: "Requests can exceed your configured limit before those updates arrive"; "Other
   Cloudflare locations maintain separate counts").
   - A client served from N locations gets N budgets, and a burst overshoots.
-  - A botnet gets 120 registrations and authorization pages a minute per network. A host with a
-    routed /48 gets 1,200 per /48, not 65,536 × 120 (m-6; training knowledge that tunnel brokers hand
+  - A botnet gets 120 registrations and as many authorization pages a minute per network, for each kind of
+    sender (D107). A host with a routed /48 gets 1,200 per /48 of each, not 65,536 × 120 (m-6; training knowledge that tunnel brokers hand
     them out).
-  - People behind one NAT or carrier-grade NAT share one network's budget at those two endpoints.
+  - People behind one NAT or carrier-grade NAT share one network's budgets at those two endpoints.
     That is why the page advises against IP keys; the source limit sits well above what a group
     connecting at once needs.
   - A broker that registers a client for each of its users from one egress address shares 120 a
@@ -2610,19 +3073,16 @@ ratelimit (1).
   strictness is documented above and RFC 9700 §4.14.2 permits it; the client learns at its next
   request (401). Open; a grace window would let a copied token through.
 - **OAuth: consent is not tied to the browser that started the flow** (review of D44, m-5).
-  Anyone can make an authorization link and ask an admin to run the `curl`; the warning to
-  approve only a connection one started is now shown for every redirect, but the real fix is a
-  sign-in (D44 "Would change if"). The `kind` of an approver key is a label: an agent given a
+  Anyone can make an authorization link and send it to an admin, who can now approve it with a press instead of a `curl`. A
+  server cannot tell who started a request in a public client. The page says to approve only a connection one started, and shows
+  who asks and where the answer goes before a press counts; for an https address, whoever runs that site gets the access
+  (D107, "What stays"). The `kind` of an approver key is a label: an agent given a
   person's admin key can approve itself. Open.
-- **OAuth: the consent page is `text/plain`, and at 400 px it loses its label column** (design
-  review of the page, C7: major for the page, predating the A7 change, recorded rather than fixed).
-  A phone browser wraps the aligned `Application:` / `Published on:` / `Returns to:` rows, so the
-  facts no longer line up under their labels, and there is no touch path to approve (C8: the
-  approval is a `curl`). Seen in Chromium at 400 px with a coarse pointer, in the images under
-  `design-system/reviews/mcp-consent-a7/compare/`; not tried on a real phone.
-  The fix is the sign-in page D44 names, in HTML built from the design system, with approve and
-  deny buttons of `control-touch` size (`design-system/project/README.md`, Words, "Plain-text
-  pages"). Open.
+- **OAuth: the text form's label column** holds at 80 columns. A browser that asks for it gets it as a page that breaks the lines to its
+  window, and at 400 px the second line of a long value starts at the left.
+- **OAuth: a request can be approved again about ten minutes after an approval whose code was never used** (D107): by then the
+  code's row, which is how a second approval is recognised, is gone. The grant made then ends by itself unless its code is used,
+  and only the application that made the request can use it.
 - **OAuth: `localhost` is accepted as a loopback redirect host** (RFC 8252 §8.3: NOT
   RECOMMENDED; review of D44, m-7), because MCP clients register `http://localhost:<port>/…`;
   and a signed registration does not name its issuer, so two deployments sharing
@@ -2644,10 +3104,9 @@ Things outside this directory that this component needs or exposes. Only the gat
    mandatory. The control plane needs to verify a key without naming a scope, and to ask for
    other scopes. It casts and retries per scope. Wanted: `scope: string`, or an exported
    `verify(req, kv) → Principal`.
-2. **`edge/src/auth.ts`**: `Principal` should carry `verifiedAt` (when the record was last
-   read from KV), and edge or the shard should compare it with
-   `revocation:<tenant>.revokedBefore`. That is what would make a revocation take effect
-   faster than the 60 s cache.
+2. **A revocation faster than the caches** needs a way to tell edge or the shard that does not go
+   through KV, or a record both read more often than a key's. (Releases before D114 wrote
+   `revocation:<tenant>` for this; nothing came to read it.)
 3. **Usage reporting**: something on the data path has to call
    `Tenant.recordUsage`. Today the key id stops at edge; the shard sees only the tenant.
 4. **`edge/README.md`** lists "any tooling to create keys" as not implemented; it now exists here.
@@ -2668,8 +3127,8 @@ Things outside this directory that this component needs or exposes. Only the gat
    is promoted, and never rotates it on its own; rotation is by hand, `deploy/README.md`. Not yet
    run on Cloudflare.) `PUBLIC_URL` (the issuer and the resource are built from it) is set for viz-control and
    viz-mcp from the deployment's one origin by `deploy/configure.mjs`, done: `https://viz.bitcru.sh`
-   in production since D75, and a stage's own workers.dev URL (finding S13-1). Still open, `app/`: the consent page and the grants screen ("What the UI must later show"), through
-   design review.
+   in production since D75, and a stage's own workers.dev URL (finding S13-1). The consent page is the app's `/connect` (D107). Still
+   open, `app/`: the grants screen ("What the UI shows, and what it must still"), through design review.
 
 ### Needed changes elsewhere (rate limits, D70)
 
@@ -2824,14 +3283,13 @@ date once this change lands; dispositions are in "Round 2" under "How it was ver
    makes the two changes that need no handover.
 2. **The KV records are not in `contracts/`.** `key:`, `pool:`, `limits:` and `retention:`
    are defined by their readers' source (`edge/src/auth.ts`, `shard/src/pool.ts`,
-   `edge/src/route.ts`, `janitor/src/janitor.ts`); `revocation:` is defined here. A
-   `contracts/config.ts` with the five shapes would let writer and readers share one type, and,
+   `edge/src/route.ts`, `janitor/src/janitor.ts`). A
+   `contracts/config.ts` with the four shapes would let writer and readers share one type, and,
    for `retention:`, the defaults of absent fields, which control now copies from the janitor
-   (`KEPT_WHEN_ABSENT`, tied by a test; D63). The pool map's validity rule is shared code since
+   (`DEFAULTS.retention`, tied by a test; D63). The pool map's validity rule is shared code since
    review M-5 (`validBasePool` in `shard/src/pool.ts`), not a contract text.
 3. **`limits:<tenant>` has one reader field, `retention:<tenant>` three** (`active_series`;
    `metric_samples_days`, `trace_days`, `log_days`, the last two read by the janitor since D63).
-   The other field names published here (`samples_per_second`, `query_*`, `metric_5m_days`,
-   `metric_1h_days`) are this component's proposal, not an agreed contract.
-4. **Key expiry is not in edge's record.** It is carried as a KV expiration, which cannot
-   be less than 60 s away; a key within 61 s of its end is removed from KV instead.
+   The other field names published here (`samples_per_second`, `query_*`) are this component's proposal, not an agreed contract.
+4. **Key expiry is in edge's record since D114** (`expiresAt`). Before, only the record's KV
+   expiration carried it, which cannot be less than 60 s away.

@@ -20,7 +20,7 @@ import { after, before, test } from 'node:test'
 // Before the deploy modules load: generated/ is this test's own.
 const tmp = mkdtempSync(join(tmpdir(), 'viz-app-serve-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
-const { APP_VAR, appSummary, assetsConfig, readServe, underApiRoot, underSiteRoot } = await import('../lib/app.mjs')
+const { APP_VAR, appSummary, assetsConfig, documentHeaders, readServe, underApiRoot, underSiteRoot } = await import('../lib/app.mjs')
 const { DEPLOY_DIR, REPO_ROOT } = await import('../lib/common.mjs')
 const { WRANGLER } = await import('../lib/wrangler.mjs')
 const { APP_FIXTURE, appBuilt } = await import('./fake-account.mjs')
@@ -87,11 +87,11 @@ after(async () => {
 const isJson404 = (r) => r.status === 404 && r.headers['content-type'] === 'application/json; charset=utf-8' && r.headers['cache-control'] === 'no-store' && r.headers['x-viz-route'] === 'gateway' && JSON.parse(r.body.toString()).errorType === 'not_found'
 const lower = (h) => Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]))
 
-test('smoke.mjs step 5 (D98) against this gateway: the docs, their Markdown, / as Markdown, llms.txt and openapi.json pass; /mcp has no backend here', async () => {
+test('smoke.mjs step 5 (D98) against this gateway: the docs, their Markdown, / as Markdown, llms.txt and openapi.json pass; /mcp and /oauth/authorize have no backend here', async () => {
   const docs = await checkDocs(`http://127.0.0.1:${PORT}`)
-  // No backend is bound, so /mcp is the gateway's own 502; everything else is the gateway's, and passes.
-  assert.deepEqual(docs.problems, ['POST /mcp without a credential: 502, not 401'])
-  assert.equal(docs.checked, 6)
+  // No backend is bound, so /mcp and /oauth/authorize are the gateway's own 502; everything else is the gateway's, and passes.
+  assert.deepEqual(docs.problems, ['POST /mcp without a credential: 502, not 401', 'GET /oauth/authorize (Accept: text/html): 502, not 200'])
+  assert.equal(docs.checked, 7)
 })
 
 test('the staged directory holds the build\'s files and _headers, and never index.html', () => {
@@ -131,7 +131,8 @@ test('every document: 200 from the Worker with the document\'s headers; never an
     const r = await raw(path, { headers: { 'Accept-Encoding': 'identity' } })
     assert.equal(r.status, 200, path)
     assert.equal(r.headers['x-viz-route'], 'app')
-    for (const [name, value] of Object.entries(lower(SERVE.headers.document))) assert.equal(r.headers[name], value, `${path} ${name}`)
+    for (const [name, value] of Object.entries(lower(documentHeaders(SERVE, path)))) assert.equal(r.headers[name], value, `${path} ${name}`)
+    assert.equal('cross-origin-opener-policy' in r.headers, !SERVE.keepsOpener.includes(path), `${path}: the opener policy (D107)`)
     assert.equal(r.body.toString(), DOCUMENT)
     assert.doesNotMatch(r.headers['cache-control'], /immutable|max-age/)
     const head = await raw(path, { method: 'HEAD' })
@@ -139,7 +140,7 @@ test('every document: 200 from the Worker with the document\'s headers; never an
   }
 })
 
-test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version holds is answered by the asset layer before the Worker runs, as on viz; a document and a missing asset reach the Worker and are a 308 to viz', async () => {
+test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version holds is answered by the asset layer before the Worker runs, as on viz; a document and a missing asset reach the Worker and are a 308 to viz (this local run speaks plain http: a POST is refused there, D137)', async () => {
   const vis = { Host: 'vis.bitcru.sh' }
   // Cloudflare's part runs first and knows no host: run_worker_first takes path patterns only. So the
   // build's files are served on the alias too (accepted: deploy/README.md, "The app on vis.bitcru.sh").
@@ -150,21 +151,23 @@ test('D75 with D74, on the alias host (Host: vis.bitcru.sh): a file the version 
     assert.deepEqual(r.body, readFileSync(join(APP_FIXTURE, f.path.slice(1))), f.path)
   }
   // The Worker's part: every document, a hashed asset this version does not hold, /index.html, a
-  // document with a trailing slash. D75's redirect, never the page, never kept.
+  // document with a trailing slash. D75's redirect, never the page, never kept. Over plain http, as here,
+  // a POST is 403 (D137); over https it is redirected as well: gateway/test/app.test.ts.
   for (const path of [...SERVE.documents, `${SERVE.assetsPrefix}index-00000000.js`, '/index.html', `${SERVE.documents.find((d) => d !== '/') ?? '/explore'}/`]) {
     for (const method of ['GET', 'HEAD', 'POST']) {
       const r = await raw(`${path}?q=up`, { method, headers: { ...vis, Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } })
-      assert.equal(r.status, 308, `${method} ${path}`)
-      assert.equal(r.headers.location, `https://viz.bitcru.sh${path}?q=up`, `${method} ${path}`)
+      assert.equal(r.status, method === 'POST' ? 403 : 308, `${method} ${path}`)
+      assert.equal(r.headers.location, method === 'POST' ? undefined : `https://viz.bitcru.sh${path}?q=up`, `${method} ${path}`)
       assert.equal(r.headers['cache-control'], 'no-store', `${method} ${path}`)
-      assert.equal(r.headers['x-viz-route'], 'redirect', `${method} ${path}`)
+      assert.equal(r.headers['x-viz-route'], method === 'POST' ? 'gateway' : 'redirect', `${method} ${path}`)
       assert.equal(r.headers['content-security-policy'], undefined)
       assert.doesNotMatch(r.body.toString(), /<!doctype/i)
     }
   }
-  // The canonical host itself serves the document.
+  // The canonical host over plain http sends a page to https; the document itself is served on this loopback host (above).
+  // Read from the body: `wrangler dev` rewrites a Location that names the host it was asked for to its own scheme.
   const viz = await raw('/', { headers: { Host: 'viz.bitcru.sh' } })
-  assert.deepEqual([viz.status, viz.headers['x-viz-route'], viz.body.toString()], [200, 'app', DOCUMENT])
+  assert.deepEqual([viz.status, JSON.parse(viz.body.toString()).location], [308, 'https://viz.bitcru.sh/'])
 })
 
 test('a hashed asset this version does not hold reaches the Worker: the JSON 404, never stored, never the asset headers, never the document', async () => {
@@ -330,7 +333,7 @@ test('smoke.mjs: a release that serves the web app is checked for it after /heal
     assert.equal(failed.r.ok, false, failed.log)
     assert.match(failed.log, /FAILED at the web app .*\n {2}- GET \/: Content-Security-Policy is null/)
     assert.match(failed.log, /viz-gateway alone can go back: release\.mjs rollback --record <previous\.json> --only viz-gateway/)
-    assert.match(failed.log, /the web app FAILED; the data path was not checked \(no SMOKE_KEY\)/)
+    assert.match(failed.log, /the web app FAILED; the data path was not checked \(see above\)/)
     // After a rollback (--no-app), and for a manifest without a build, the app is not asked.
     const skipped = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkWebApp: false, checkTheDocs: false }))
     assert.deepEqual([skipped.r.ok, skipped.r.web], [true, 'skipped'])

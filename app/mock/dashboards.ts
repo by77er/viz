@@ -243,12 +243,18 @@ interface Actor {
   kind: 'key' | 'agent'
   name: string | null
 }
-/** Who changed each dashboard last, in the mock. (In the real stack it is the key that seeded them.) */
+/** Who changed each dashboard last, in the mock. (In the real stack it is the key that seeded them: the owner's, or an agent's where `kind` says so.) */
 const CHANGED: Record<string, { at: string; by: Actor; created: string }> = {
   services_overview: { at: '2026-11-24T16:12:08.000Z', by: { subject: 'key:mockDana00000001', kind: 'key', name: 'Dana' }, created: '2026-09-02T09:30:00.000Z' },
   service_red: { at: '2026-11-18T13:20:41.000Z', by: { subject: 'key:mockAgent0000001', kind: 'agent', name: 'incident-agent' }, created: '2026-10-11T11:05:00.000Z' },
   pod_capacity: { at: '2026-11-02T08:01:00.000Z', by: { subject: 'key:mockLee000000001', kind: 'key', name: 'Lee' }, created: '2026-11-02T08:01:00.000Z' },
   checkout_path: { at: '2026-10-29T17:45:30.000Z', by: { subject: 'key:mockDana00000001', kind: 'key', name: 'Dana' }, created: '2026-10-29T17:45:30.000Z' },
+}
+
+/** The name of the agent that changed a dashboard last, null when a person did: real/seed.ts creates that dashboard with an agent's key. */
+export function agentOf(id: string): string | null {
+  const by = CHANGED[id]?.by
+  return by?.kind === 'agent' ? by.name : null
 }
 
 function view(d: SeedDashboard): Record<string, unknown> {
@@ -291,6 +297,21 @@ export const problem = (status: number, code: string, title: string, detail: str
   headers: { 'Content-Type': 'application/problem+json', ...headers },
 })
 
+/** 400 for a query parameter the route does not take (`takes`; `var.*` is every name that starts so), or one sent twice that has one value, as control's `askedOf` (control/src/tenant.ts) answers it. */
+export function refusedParameter(q: URLSearchParams, takes: readonly string[]): MockResponse | null {
+  const name = [...q.keys()].find((k) => !takes.some((t) => (t.endsWith('*') ? k.startsWith(t.slice(0, -1)) && k.length > t.length - 1 : t === k)))
+  if (name === undefined) {
+    const twice = [...q.keys()].find((k) => k !== 'dryRun' && takes.includes(k) && q.getAll(k).length > 1)
+    return twice === undefined ? null : problem(400, 'bad-parameter', 'Bad request', `"${twice}" is given ${q.getAll(twice).length} times.`, 'Send it once: it has one value.', {}, { field: twice })
+  }
+  const fix = takes.length ? `This request takes: ${takes.map((t) => t.replace('*', '<name>')).join(', ')}.` : 'This request takes no query parameters; leave it out.'
+  return problem(400, 'unknown-parameter', 'Bad request', `Unknown query parameter "${name}".`, fix, {}, { field: name })
+}
+
+/** 400 for a value that is not in a parameter's list, as control's `oneOf` (control/src/util.ts). */
+const notOneOf = (name: string, raw: string, allowed: readonly string[]): MockResponse =>
+  problem(400, 'bad-parameter', 'Bad request', `"${name}" cannot be "${raw.slice(0, 80)}".`, `Use one of: ${allowed.join(', ')}, or leave it out.`, {}, { field: name })
+
 const encodeCursor = (id: string) => Buffer.from(JSON.stringify([id])).toString('base64url')
 function decodeCursor(raw: string | null): string | null | undefined {
   if (raw === null) return null
@@ -318,6 +339,9 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
     return problem(403, 'missing-scope', 'Not allowed', `This needs one of the scopes: ${need}.`, `Use a key that has one of: ${need}. This key has: ${scopes.join(', ') || 'none'}.`, {}, { required: [...DASHBOARD_READ_SCOPES] })
   }
   const q = url.searchParams
+  const takes = one ? ['view', 'revision', 'var.*'] : ['q', 'tag', 'owner', 'deleted', 'limit', 'cursor']
+  const refused = refusedParameter(q, takes)
+  if (refused) return refused
   const sorted = [...dashboards].sort((a, b) => (a.spec.metadata.id < b.spec.metadata.id ? -1 : 1))
 
   if (!one) {
@@ -328,12 +352,15 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
     }
     const after = decodeCursor(q.get('cursor'))
     if (after === undefined) return problem(400, 'bad-cursor', 'Bad request', 'The cursor is not one this API issued.', 'Use the "next" value of the previous page unchanged, or leave it out to start again.')
-    let items = q.get('deleted') === 'true' ? [] : sorted.map(view)
-    const search = q.get('q')?.trim().toLowerCase().slice(0, 200)
-    // As control searches: a substring of the name, the id, the intent, the owner or the tags (as stored: a JSON list).
-    if (search) items = items.filter((d) => [d.name, d.id, d.intent, d.owner ?? '', JSON.stringify(d.tags)].some((f) => String(f).toLowerCase().includes(search)))
-    const tag = q.get('tag')
-    if (tag) items = items.filter((d) => JSON.stringify(d.tags).toLowerCase().includes(JSON.stringify(tag).toLowerCase()))
+    const deleted = q.get('deleted')
+    if (deleted !== null && deleted !== 'true' && deleted !== 'false') return notOneOf('deleted', deleted, ['true', 'false'])
+    let items = deleted === 'true' ? [] : sorted.map(view)
+    // As control searches: a part of the name, the id, the intent, the owner or a tag, without regard to case in any script; a tag is matched whole.
+    const same = (v: unknown) => String(v ?? '').normalize('NFC').toLowerCase()
+    const search = same(q.get('q')?.trim().slice(0, 200))
+    if (search) items = items.filter((d) => [d.name, d.id, d.intent, d.owner, ...(d.tags as string[])].some((f) => same(f).includes(search)))
+    const tag = same(q.get('tag'))
+    if (tag) items = items.filter((d) => (d.tags as string[]).some((x) => same(x) === tag))
     const owner = q.get('owner')
     if (owner) items = items.filter((d) => d.owner === owner)
     const total = items.length
@@ -348,13 +375,15 @@ export function dashboardsApi(method: string, url: URL, scopes: readonly string[
   } catch {
     return problem(404, 'not-found', 'Not found', 'No such resource.', 'See /api/v1/control/openapi.json for the routes.')
   }
-  const notFound = (what: string) => problem(404, 'not-found', 'Not found', `No such ${what}.`, `List the ${what}s you can see and use an id from that list. Ids from another tenant never resolve.`)
   const found = sorted.find((d) => d.spec.metadata.id === id)
-  if (!found) return notFound('dashboard')
+  if (!found) return problem(404, 'not-found', 'Not found', 'No such dashboard.', 'List the dashboards you can see and use an id from that list. Ids from another tenant never resolve.')
   const kind = q.get('view') ?? 'spec'
   if (kind !== 'spec' && kind !== 'outline' && kind !== 'resolved')
     return problem(400, 'bad-view', 'Bad request', '"view" must be spec, outline or resolved.', 'Use ?view=spec (the default), ?view=outline, or ?view=resolved with var.<name>=<value> for each variable.')
-  if (q.get('revision') !== null && q.get('revision') !== '1') return notFound('revision')
+  // Control says more here than for other things: old revisions go to make room (D114), so one that was there may be gone.
+  if (q.get('revision') !== null && q.get('revision') !== '1') {
+    return problem(404, 'not-found', 'Not found', 'No such revision, or it is no longer kept.', `List the ones there are with GET /api/v1/control/dashboards/${id}/revisions. When a dashboard has very many, some of the old ones are removed.`)
+  }
   const revision = revisionOf(found.spec)
   const body: Record<string, unknown> = { dashboard: view(found), number: 1, revision, current: true, view: kind }
   if (kind === 'spec') body.spec = found.spec

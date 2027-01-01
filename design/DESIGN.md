@@ -52,10 +52,10 @@ owner's decision, not on an approving design review: the round 3 re-review
 (`design-system/reviews/app-v9/rereview.md`) found everything a person sees in Explore, Help and
 Settings at approve level but rejected it on one speed row ("Show 50 more", 102 / 105 ms against
 100), rejected dashboards and monitors, and approved the waiting-line change. Blocker B1 (a result
-of many series painted late) has a waiver for 37 to 200 series whose conditions are not all met, so
-it has not taken effect (`design-system/reviews/chart-speed/second-review.md`, `third-review.md`);
-the phone's chart to table at 36 and 200 series is not met (101.1 and 103.1 ms pooled over three
-sessions, measured here); the waiver lapses on 2026-12-31 unless F1 is decided. The first release
+of many series painted late) had a waiver for 37 to 200 series that never took effect and lapsed on
+2026-12-31. It is not needed: since version 10 of the chart (D118c) a result of 36 or 200 series is
+painted, and turned into a table, inside the 100 ms on both layouts (measured here,
+`design-system/reviews/chart-v10/README.md`, "Speed"). The first release
 with the app needs a stage run of the same serving code (D74 point 6): stage S16 ran it before the
 merge (`spikes/s16-app-stage/`) with check 8 half made (the rollback to a version without the app
 was not run: the session's permission check refused the release without the app that it needed), so
@@ -180,9 +180,9 @@ The read path therefore never evaluates "per shard"; it groups rows by key range
 every shard's contribution (§6.2).
 
 Spans and log records route by the same sender key (for OTLP, the resource's service name,
-namespace and instance id; for Loki push, the stream's `job` and `instance`), to shards of
-their own: the pools `{pool}/traces` and `{pool}/logs`, so a shard stream holds one signal
-(`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
+namespace and instance id; for Loki push, the stream's `job` and `instance`, or the stream by itself
+when it has neither), to shards of their own: the pools `{pool}/traces` and `{pool}/logs`, so a
+shard stream holds one signal (`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
 default, on in production from #21, D91; stage 2, 2026-11-19): edge appends there, those shards seal, register (D61) and are
 flushed and recorded like any other, and their files are listed by the ledger (§4.3, §5.1).
 A tail read names the signals it wants by the batches' header byte (`signals: [1]` for a
@@ -221,30 +221,45 @@ until then. No key is ever accepted by two shards.
    array element is counted before it is built and an item of more than 65,536 is refused on its
    own; a request whose JSON structure or decoded size passes its limit, or whose body is over
    8 MiB decompressed, is refused whole with 413 before anything is appended
-   (`contracts/BATCH.md`, "Decode limits").
+   (`contracts/BATCH.md`, "Decode limits"). An OTLP histogram with explicit buckets, or a summary,
+   becomes the classic series Prometheus makes of it (`_bucket` with `le`, or `quantile`, with
+   `_sum` and `_count`), and its point is stored whole or not at all: its rows share one batch, and
+   a point that does not fit the request's limits after the gauges and sums, or that has a series
+   over the active-series limit, is left out and counted. These series carry the library that
+   recorded them (`otel_scope_name`, `otel_scope_version` and so on); gauges and sums do not, and
+   when two libraries send the same one in a request, both are stored in one series and the answer
+   says so. Exponential histograms and delta temporality are refused, and the answer
+   says what the sender should change (D108). What a request makes is bounded too: at most six of its
+   batches are in memory at once, and the bytes of all its batches and the labels read for its points
+   have limits of their own, past which it is refused whole with 413.
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
-   gets a retryable status for the whole request (429 or 503) and retries all of it. A 429
-   stores nothing of the request (D77): a request of more than one batch first reserves room
-   on every shard it routes to, all at once, and appends only when every shard granted it (a
-   grant holds the bytes against the tenant's and the shard's room until they are appended under
-   its token, released, refused, or 5 s pass since its last use, and counts against the in-flight
-   limits as one append of its largest batch; memory only); a refusal after any batch of the
-   request was stored is a 503.
-   `partial_success` is used only for rows rejected by validation, which a retry would not
-   fix. Retries are safe in two layers: a batch fingerprint stops a shard storing an
+   gets a retryable status for the whole request and retries all of it: **503** whenever viz cannot
+   take it now, whatever the reason, and **429** only when the tenant's own ingest rate is used up
+   (D85). The split follows what senders do with each status (D116, measured with the released
+   programs): Prometheus drops what is answered 429 unless its configuration says otherwise, and
+   OpenTelemetry's exporters drop what is answered 500, so no ingest path answers 500 either.
+   A refusal met before anything was appended stores nothing (D77): a request of more than one
+   batch first reserves room on every shard it routes to, all at once, and appends only when every
+   shard granted it (a grant holds the bytes against the tenant's and the shard's room until they
+   are appended under its token, released, refused, or 5 s pass since its last use, and counts
+   against the in-flight limits as one append of its largest batch; memory only). The answer says
+   "nothing was stored" only when that is so.
+   `partial_success` is used only for what a retry would not fix: rows rejected by validation and
+   new series over the active-series limit. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
 4. At its bounds the shard refuses with `Retry-After` and never acknowledges and drops: a
-   full buffer (the tenant's or the shard's) is 429; too much in flight is refused before
-   anything is read or written and answered 503, which every sender retries, and `edge`
-   then refuses that tenant's requests before decoding them until the wait has passed
-   (D37). A body `edge` refused with 429 is remembered by its hash in that isolate; sent again,
+   full buffer (the tenant's or the shard's) is answered 503 (D116); too much in flight is
+   refused before anything is read or written, 503 too, and `edge` then refuses that tenant's
+   requests before decoding them until the wait has passed (D37). A body `edge` refused for a full
+   buffer or a rate is remembered by its hash in that isolate; sent again,
    it is refused before it is decoded while its `Retry-After` lasts, and after that if the
    shards, asked without holding anything, would still refuse exactly its batches (D77). A new stream whose registration is not yet logged (§4.3) is refused the same
-   way, at once and holding nothing, and answered 503 (D61).
+   way, at once and holding nothing, and answered 503 (D61); a new tenant's are registered
+   before its senders write, so they do not meet it (D111).
 5. Timestamps outside the **accept window** (per signal, configurable; for example one hour
    back and five minutes ahead for metrics) are rejected with a reason.
 
@@ -327,9 +342,16 @@ because rows between the old watermark and a loss are gone and that must be visi
 alert is raised for it yet. While a tenant's ledger cannot log, its new streams take no
 writes (fails closed, retryable, reported after a minute). A ledger that forgets a logged
 registration is outside the protocol (a lost or replaced log: tenant re-creation, a restore);
-the shard does not re-register then. As built, production turns this on in the release after
-the one in which `edge` maps the refusal (`shard/README.md`, "Rollout"); until then appends
-register lazily, at the stream's first flush.
+the shard does not re-register then.
+
+**Registered ahead of senders** (D111). Production runs its shards that way, so somebody has to
+register a new tenant's streams before its senders write. `control` does: before it hands out a
+tenant's first key, and before it publishes a changed pool map, it asks viz-ingest's entrypoint
+`TenantStreams`, which has every shard the tenant routes to, for all three signals, register the
+stream and waits until each is logged, at most four seconds. A failure holds back neither the
+tenant nor the map; control's alarm asks again. What is left is one 503 with `Retry-After` on a
+stream nobody registered ahead: a slot a tenant from before D111 never used, a shard that lost
+its storage, a change of the deployment's default pool.
 
 **Ledger durability** (D36, `contracts/LEDGER-LOG.md`). The ledger commits each change to
 SQLite together with an outbox row and answers; it does not wait for R2. Its alarm writes
@@ -390,7 +412,7 @@ and time.
 |---|---|---|---|
 | `metric_series` | series per day | `metric_name, series_id` | promoted label columns + full label map |
 | `metric_samples` | sample | `metric_name, series_id, ts` | `series_id` is a plain 64-bit hash of all labels (`contracts/BATCH.md`). Putting hashes of `namespace` and `job` in its top 24 bits was measured on 200,000 series: a `{namespace=…}` query reads 1.3–2.6× fewer bytes by row group (6–17× only with page-level pruning, which the engine does in memory but does not fetch, D41), a full-metric scan is no better, and 40 bits are left to tell series apart, which is not enough (D19). Locality is to come from the sort key instead: a promoted-label column before `series_id` |
-| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control stores `metric_5m_days` and `metric_1h_days` and nothing reads them (S20, D89) |
+| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control refuses to set days for it (D139) |
 | `spans` | span | `service_name` (nulls first), `span_name`, `start_unix_nano` | hour partitions (keys `…/day=D/hour=HH/`); promoted attributes + typed residual maps; bloom filter on `trace_id` (`contracts/TRACES.md`; written by flush through `engine/wasm`, listed by the ledger: stage 2) |
 | `trace_index` | trace per flush unit (a fragment), files per day | `trace_id` | root, start, end, counts, and the **hour partitions** that hold its spans (logical references survive compaction); fragments merge at read and compaction |
 | `logs` | record | `service_name, stream_id, ts, line, metadata` | day partitions; `stream_id` hashes the stream labels as `series_id` does; labels as canonical JSON per row (dictionary-encoded), structured metadata, OTLP severity and trace ids; OTLP stream labels from a fixed list of resource attributes (D58); an advisory per-file token filter written at compaction, inside the Parquet object between the last row group and the footer (`contracts/LOGS.md` §6, D65; built, not yet read by query) |
@@ -412,7 +434,9 @@ rollback that overlaps a deploy turning the switch on is not caught; and only ma
 held to it, so production deploys only from main (an older commit's own tooling predates the
 check; older code goes out again as a new commit on main).
 
-Native histograms share the samples layout and are added after float samples work. Flat
+Histograms are classic series of floats (D108). Native histograms, OTLP's exponential ones among
+them, are to share the samples layout; they need a sample that is not a double, from the batch
+format to the PromQL engine, and nothing of that is built. Flat
 rows are chosen over chunk blobs for openness and simplicity, pending the read-slice spike.
 
 ### 5.2 Compaction, rollups, retention
@@ -432,35 +456,43 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   (D22).
 - **Spans, `trace_index` and logs** (D68) are compacted by the same step and policy, each table
   on its own, after the metric tables: spans per hour and never across one (a closed day's spans
-  go to level 2 per hour, keyed under the hour; since D82's rows price mostly one level-1 file
-  lifted per step, so an hour keeps several level-2 files), `trace_index` and logs per day. Spans and log
+  go to level 2 per hour, keyed under the hour, as many files at once as their price allows, so an
+  hour of much data keeps several level-2 files), `trace_index` and logs per day. Spans and log
   rows keep the later input's version of a row key; a trace's `trace_index` rows merge into one.
   Every logs output carries its token filter (D65). Those merges stream their inputs and cut row
   groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
   memory (measured locally).
-- **CPU (D82).** A Worker cannot read its own CPU, so every merge is priced before it starts
-  from its table and the larger of its input bytes and, for spans and `trace_index`, its input
-  rows (a model; since the review of D82 the rows term prices spans at 65 ms per thousand rows,
-  above the 61 measured), its inputs are chosen to fit 8 s, and one maintenance invocation's
-  merges, over all its tenants, never start past 15 s of that price, charged as each merge
-  starts, whether it then succeeds, conflicts or throws; what is left goes to a follow-up message.
-  Measured on Cloudflare (S18, two stage runs, 2026-11-28 and 2026-12-05, both with the bytes
-  price only): no run killed, at most 15.7 s and 14.3 s of CPU (S10: 28.4 s, and one killed at the
-  30 s limit); the bytes price was exceeded by up to 1.22 times on open-day spans merges, which is
-  what the rows term covers; a closed day's level-2 merges of spans and `trace_index` used at most
-  7.4 s, 0.68 of it. The rows price itself has not run on Cloudflare: measured single merges come to
-  0.43–0.93 of it. Logs are priced by bytes only (700 ms/MiB; S10's worst logs merge was at least 640)
-  and no logs merge, open or closed day, has run on Cloudflare since D82: unmeasured.
+- **CPU (D82, D113).** A Worker cannot read its own CPU, and an invocation that passes its limit is
+  stopped where it stands, so every merge is priced before it starts: so much for each value and each
+  MiB before compression that its files hold, which their Parquet footers say. Its inputs are chosen to
+  fit 8 s of that, and one maintenance invocation's merges, over all its tenants, never start past 15 s,
+  charged as each merge starts, whether it then succeeds, conflicts or throws; what is left goes to a
+  follow-up message. The prices are measured on Cloudflare (S28, 2026-12-24, 126 merges of ordinary
+  data and of the extremes that the ingest limits allow): no merge that the policy can pick cost more than
+  its price, half a second aside for small ones, and ordinary data costs 40 to 80 % of it. Prices are kept in
+  the isolate's memory, and an invocation reads at most 2,000 footers (4,000 requests, if all are long), shared by its tenants. A batch of messages that was delivered before, perhaps
+  because a merge ended its invocation, does one merge, of half the files and half the price for each
+  time; and a merge priced at 4 s or more is noted in KV before it starts, so that one that is cut off is
+  known to the runs after it.
+- **A merge that fails costs only itself (D113).** It ends the run's work on its kind of table; the
+  others go on. Its files are noted in KV and left out of every merge for ten minutes, then an hour,
+  six hours, a day, and are then tried among themselves, half as many at a time, after whatever else is
+  due; a file that failed alone is set aside, and one of those is tried a day. While files of a kind are known to
+  fail its newest are merged first. After eight failures of a kind in a row it pauses for six hours, but for new files if
+  it was older ones that failed, and then one merge is tried, until one succeeds: about four a day if nothing can be merged. The note is a hint: losing it costs one more
+  attempt. Every failure is one line at error level, without anything a tenant wrote.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the
   hourly cron, for tenants whose KV marker says time alone has made work (an hour
   gone quiet, a day closed, the oldest day of a signal reaching that signal's retention (each by
   its own days since D89), a grace ending, an orphan
-  sweep still needed after objects were written). The compaction Workflow is built but not
+  sweep still needed after objects were written). It merges last, after the retention, deletion, sweep
+  and nudge (§5.3) of every tenant in its batch: a merge is what can end an invocation at its CPU limit,
+  and then nothing after it runs (D113). The compaction Workflow is built but not
   started.
-- **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
-  fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
+- **Rollups** (not built: no rollup table is written or read; control refuses
+  days for the tiers, D139) are to be written when an hour closes, so the trailing day already has them. An hour
   closes when the accept window has passed *and* every stream's watermark is past the end
   of the hour, so no row for it is still in a tail. Nothing later can change it.
 - **Retention** is per tenant, per signal and per tier (raw, 5-minute, 1-hour). Expiry
@@ -486,9 +518,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   policy. The record carries its `revision` and the request names it: a run that reads an older
   copy expires nothing with it and is retried; after five deliveries (about six minutes after the
   change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
-  storage and sent apart from its in-order KV outbox, so a queue outage holds back no other
-  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
-  `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
+  storage and sent apart from its KV outbox, so a queue outage holds back no other
+  publication (review of D89). The tiers are not built: only the raw tables exist, and control
+  refuses to set `metric_5m_days` and `metric_1h_days` (D139). On Cloudflare (S20, 2026-12-05) this path ran
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
   leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
@@ -502,8 +534,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
 
 The publisher applies ledger changes to the cell's Iceberg tables every few minutes, only
 when something changed. As built and wired (D34): viz-ingest binds the cell's publisher
-(viz-publisher, deployed first) and every maintenance run ends with a nudge to it, at most 2 s
-and never on an ingest or flush acknowledgement path; a nudge that may not have been recorded
+(viz-publisher, deployed first) and every maintenance run nudges it, at most 2 s
+and never on an ingest or flush acknowledgement path (before the run's merges, and again if they changed
+the ledger); a nudge that may not have been recorded
 makes the tenant due again within the hour. The publisher publishes from its own alarm a
 couple of minutes later; an idle cell has no alarm and nothing calls it. The nudge is only
 that: changes are applied strictly in ledger
@@ -592,7 +625,9 @@ with label-based access rules. A caller cannot omit it.
   sums rounded once; `avg` as sum and count; `topk` per part then merged), so a split answer
   is byte-identical to one place. Partials travel in the engine's own binary form, not Arrow
   IPC. `L` covers both the samples (scan bound) and the series (estimated from the series
-  files) at three quarters of one isolate's limits. Queries that do not decompose run in one
+  files) at three quarters of one isolate's limits, and, where the series' matchers were resolved, their
+  label sets at half of what a leaf may hold of them (8 MiB, D138; a part that turns out to have more has the
+  query cut into more parts, and past the most parts it is refused). Queries that do not decompose run in one
   place. Approximate quantiles are not built.
 - A tail read is a filtered scan over a shard's unsealed and unflushed segments. Segments
   are bounded by seal size, so the shard needs no query engine and no second index. The
@@ -748,9 +783,12 @@ another signal refuses the query, never misread).
   plus a constant measured under 12 MiB (it reached 0.1 to 0.9 GB on a few hundred rows before);
   for fat rows in flush's 16 MiB row groups the constant is up to one row group's decoded pages
   (70.8 MiB measured where the bound says 53.8; the isolate still fits, with a thinner margin:
-  r3-m1). A LogQL query that makes a series per line is refused well under the row cap: `sum by
-  (level) (count_over_time({…} | logfmt [1m]))` over lines with a unique field at about 6,000 rows
-  in the window, and at 30,000 with `| keep level` (r3-m2).
+  r3-m1). A chart of log lines has a series a group: where the aggregation
+  directly above a LogQL range aggregation is unchanged by it (`sum` over counts, sizes, rates and
+  sums; `min` over `min_over_time`, `max` over `max_over_time`), only the labels it keeps make a
+  series, and a count or a size holds two numbers a point instead of its samples (D115). Any other
+  aggregation over lines with a value of their own makes a series a line and is refused well under
+  the row cap, unless the query says `| keep <labels>`.
   The row caps (`maxSpans` 18,000, `maxLogRows` 30,000) count rows held; before any fetch they are
   checked on the rows the fragments show are certain to be held (row groups wholly inside the
   range; logs: holding only streams a selector admits), and the engine counts the rest as it holds
@@ -778,8 +816,9 @@ another signal refuses the query, never misread).
 Bytes to scan and shards touched are known after planning. They are returned with every
 result, limited per tenant, and exposed to agents through `validate_query`. As built, the
 query Worker returns them as `X-Viz-*` headers on every answer, and `/api/v1/plan` returns
-what a query would read (files, bytes, scan bound, series estimate, split and leaves, the
-refusal it would get) from one ledger read, touching no shard, leaf or R2 object.
+what a query would read (files, bytes, scan bound, its series, split and leaves), the refusal it
+would get and the limits it may pass, from one ledger read and the series files of its range,
+which it fetches through leaves as a query does; no sample is read and no shard is asked.
 
 ## 7. Monitors
 
@@ -798,11 +837,18 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   cents, per thousand rules per month.
 - **Notifications** use a transactional outbox with deterministic ids. Grouping, inhibition
   and silences keep Alertmanager's semantics. A sweeper re-arms missed rulers, and a
-  dead-man's-switch alert is built in. A tenant's default destination is set in the control
+  dead-man's-switch alert is built in, which goes only to a receiver that a route names for it.
+  Rules with the same name and labels share one alert, which fires while one of them does (D112). A
+  tenant's default destination is set in the control
   plane (webhook URL, Alertmanager's JSON or viz's plain `viz.notification/v1`, a write-only
   signing secret); the notifier reads it over the `Tenant` binding and offers it as the
   receiver `viz:default` (D39). Bodies are built once, at the decision, and every attempt
-  sends the same bytes under the same `Idempotency-Key`.
+  sends the same bytes under the same `Idempotency-Key`. A destination has been told what it
+  accepted: until then every tick of the group decides again what it still has to hear, and it is
+  tried again with a growing pause for as long as that is true. A webhook points to a public host
+  over https, and a redirect is not followed. What comes from telemetry is bounded in bytes before
+  it is stored or sent: long labels are shortened, and the message and the monitor's history say so
+  (D112).
 - **As built, until query exports an RPC entrypoint** (D39), a tick sends its group's
   expressions to viz-query's Prometheus HTTP API one at a time (one engine call in flight per
   `Ruler` object: a service-bound callee shares its caller's six connections), authenticated
@@ -840,10 +886,14 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
 - **SLOs** are a rule kind too (`contracts/rules.ts`, version 4): an objective, a compliance
   window and an SLI (good or bad, and total events, or an error ratio). The ruler raises the SRE
   Workbook's multi-window, multi-burn-rate alerts (page 1 h / 5 m at 14.4× and 6 h / 30 m at 6×,
-  ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×) from **one query per rule per tick**, the last
-  interval's events, and keeps each series' buckets for the longest window and coarser ones for
-  the compliance window as state (D42), so every alert says which windows burned, how fast, and
-  how much budget is left. A new anomaly or SLO rule is **warmed from history** before its first
+  ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×) from **one query per rule per tick**, the events of
+  the last interval and again of those in the two minutes before it, and keeps each series' buckets
+  for the longest window and coarser ones for the compliance window as state (D42), so every alert
+  says which windows burned, how fast, and how much budget is left. A bucket is the difference of a
+  counter's values at its two ends, not PromQL's extrapolated `increase` inside it, so every event is in
+  exactly one, with samples less than five minutes apart that arrive within about two minutes. An alert of good
+  and total events must also hold without the newest bucket, since the good count can arrive after the total, and a bucket seen only once does not count. A
+  rule with no events to judge says so and is not `ok` (D117a). A new anomaly or SLO rule is **warmed from history** before its first
   evaluation: its look-back is read at its interval, its series counted first when the rule's
   bound would cut it into windows, every query it fetches planned first (viz-query's
   `/api/v1/plan`) and the run refused whole over a budget, never fetched in part, then fed through
@@ -910,7 +960,8 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   object, so a credential spends only its own allowance; the tenant's fuse is asked only when the
   credential's own limit was, so a limiter fault never leaves the fuse alone to count a dead
   credential; it counts a client's network only at registration and the authorization page, and for
-  requests without a genuine credential, never a genuine one, expired included (every client on
+  requests without a genuine credential, each by itself and by who sent it (the approval page, a page of another site,
+  a program; D107), never a genuine one, expired included (every client on
   Cloudflare Workers shares one address, which is not counted); the object itself bounds refreshes
   per grant exactly, and the grant view shows how many a grant made in its last day; a refusal is
   429 `too_many_requests` with `Retry-After` and spends nothing; a limiter or the list that fails
@@ -920,8 +971,15 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   no Smart Placement for control and mcp, which the deploy refuses on both. The deploy also refuses
   a production control without the six bindings (each deployment gets namespace ids of its own,
   never one another script of the account binds), and will not put control's OAuth key on a version
-  without them (D70's gate). Until a sign-in
-  exists the consent step is a call to the control API, and only an API key may approve.
+  without them (D70's gate). The person approves on a page of the app, `/connect` (D107):
+  control's `/oauth/authorize` opens it for a browser, answers its request for the facts (who is
+  asking, where the answer goes, for what), and answers every other client with the same facts as
+  plain text. The page takes a person's admin key, or uses the tab's, shows the tenant and the key
+  before anything can be approved, and sends the approval to the control API in a header, as a
+  terminal does. A request is approved once: approved again before its code is used, the first
+  grant ends; after that it is refused. An application that signs in again gets a new grant, and the
+  earlier ones that the same key approved end with it if the person says so. Until people sign in,
+  only an API key may approve.
   Fourteen tools: search telemetry, describe a metric, validate a query (with the query
   service's own plan: files, bytes, scan bound, refusal), run a query,
   search / get / read dashboards, the dashboard schema, write a dashboard, list revisions,
@@ -979,8 +1037,9 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   catalog from the MCP server's own `tools/list` answer, into one `docs/site.json` that the gateway
   bundles; tests fail when the pages and the code disagree or when an example does not pass the code
   that would receive it (`docs/README.md`). The site's paths are a contract (`contracts/site.json`): none
-  is routed to a backend, and the app may claim none. A mistyped `/docs/` address is a 404 page for a
-  browser and the JSON 404 for anything else; a gateway that is not on the canonical origin (a stage)
+  is routed to a backend, and the app may claim none. The address that an error gives as its `type`
+  (`/problems/<code>`) is a redirect to the row that says what to do about the code. A mistyped `/docs/`
+  address is a 404 page for a browser and the JSON 404 for anything else; a gateway that is not on the canonical origin (a stage)
   tells crawlers not to index it and keeps the canonical link on `viz.bitcru.sh`; answers chosen by
   `Accept` are `private`, so no shared cache may sit in front of the gateway (`deploy/README.md`).
 
@@ -999,13 +1058,16 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   disabled or deleted, nor rotated with an overlap under an hour, whatever expiring admin keys
   exist; a tenant without one keeps its last usable admin key unless another lasts the hour, and
   Settings warns it (D84). A key expires within 3650 days at most, and a week before 2038-01-19 (KV's
-  32-bit expirations); control publishes keys to KV in order. A write that breaks one of KV's
-  limits, checked before it is sent, is set aside and recorded in the audit log (`kv.refused`), a
-  key's record being removed instead, so that it never holds back the revocations behind it;
+  32-bit expirations), and its record says when it ends (D114). Control writes to KV from its
+  outbox: the newest record of each name, the records of one name in order, and each name on its own,
+  so one that KV refuses for a moment (it takes about one write a second for a name) is tried again
+  while the others go on (D114). A write that breaks one of KV's limits, checked before it is sent, is
+  set aside and recorded in the audit log (`kv.refused`), a key's record being removed instead;
   anything KV throws is retried (D88). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control
-  plane as authorization server and grants that a person with an admin key approves (D44);
+  plane as authorization server and grants that a person with an admin key approves (D44), on a
+  page of the app (D107);
   sign-in for people, roles and policies are not built. Until sign-in exists, the control
   plane accepts only API-key identities, and a grant whose approver is not a key ends. The
   authorization server has one issuer, the public origin (`https://viz.bitcru.sh`), and issues
@@ -1031,6 +1093,14 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   method of every object of the class; today the ruler and the gateway still hold control's.
 - **Isolation:** tenant id comes only from the credential; files are tenant-pure; the ledger
   is per tenant. Cross-tenant reads are an invariant with its own fuzz suite.
+- **The public demo is a recording, outside all of this (D97).** No deployment of viz answers for a
+  tenant without a credential. The demo at `demo.viz.bitcru.sh` (D94) is one Worker, `viz-demo-frozen`
+  (`demo/frozen/`), with no binding to a viz component, a store or a secret. It serves the web app and
+  answers as of one instant: metrics through the query engine over files bundled into it, everything
+  else as a stage answered at that instant. The document it serves says so in one `meta` element
+  (`contracts/public.ts`), which is all that makes the app behave as a recording's; every other
+  deployment gets the app without it. What it holds no answer for is 404 `not_recorded`, a write is
+  405 `read_only`, and after its end every path is 410.
 - **Quotas:** enforced in the shard, per tenant; rejection reasons are visible. Byte budgets
   are exact. The active-series limit is not (D21): each shard enforces an even share of the
   tenant's limit, counting exactly up to 4,096 series per half-hour bucket and with a
@@ -1129,6 +1199,12 @@ are never replaced except by a deploy told to (D53). A key seen on the serving v
 version newer than the serving one (left by a rollback) but missing from the upload stops the
 release rather than being made anew; wrangler runs that get a secret on
 stdin write no debug log and redact request bodies whatever the environment says.
+A deploy that fails goes back to the last release that passed its smoke test, whole, also when the deploy before it was
+stopped half-way and what serves is a mix of two releases: the versions that passed are kept as one object in the
+deployment's own bucket, where a workflow run, a laptop and a stage read the same record, and a deploy says before it
+uploads anything what it would go back to, or that nothing would be put back (D120). The gateway's public `/healthz` asks
+every Worker for its release and for the bindings it found (`contracts/health.ts`): it names a Worker that does not answer,
+lacks a binding or serves another release, and says nothing about whether data flows.
 
 **Where production stands (2026-11-28).** The release described next was deployed on 2026-11-28
 (375e9ba, pull request #9, Deploy run 46125868615), after spike S13 ran it on a stage and settled
@@ -1168,7 +1244,7 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | First-load query latency on flat rows | Read-slice spike before any PromQL breadth; chunk-blob rows are the fallback |
 | PromQL compliance is a long tail | Port from the reference with the upstream corpus; publish the supported subset |
 | ~~The ledger admits about one flush unit per second~~ (measured, `spikes/s4-ledger-scale/`) | **Fixed** (D36): it answers after the SQLite commit and logs in batched background segments; 234–422 units per second with eight writers, measured on Cloudflare 2026-11-19 |
-| A shard that lost its storage and gets no new writes is never registered in its new incarnation, so queries naming the old one are refused indefinitely (spec F6); a stream registered lazily can hide acknowledged rows from a query after a storage loss (F6(b)) | **Built** (D61): a read naming a lost incarnation registers a fresh one; registration logged before a new stream's first write, which production turns on in the release after edge maps the refusal to 503. Cost: about a second before a new stream's first acknowledgement; a tenant whose ledger cannot log takes no writes on new streams |
+| A shard that lost its storage and gets no new writes is never registered in its new incarnation, so queries naming the old one are refused indefinitely (spec F6); a stream registered lazily can hide acknowledged rows from a query after a storage loss (F6(b)) | **Closed** (D61, switched on by D111): a read naming a lost incarnation registers a fresh one; a new stream's registration is logged before its first write, and ahead of a new tenant's senders. Cost: one 503 and about a second on a stream nobody registered ahead; a tenant whose ledger cannot log takes no writes on new streams |
 | Plans grow with file count: 276 ms and 5.8 MB at 7,000 files | Not yet fixed. Index fragments inline only for small plans; consolidated partition indexes; paging |
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |

@@ -25,12 +25,14 @@
  * header, path segment, parameter or body field is read for it: a request cannot name a
  * tenant.
  */
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
 import { EngineLoadError, type Grid, QueryError, SessionLost, SessionsFull, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
 import wasm from '../../engine/wasm-query/js/viz_query.wasm'
 import { ConfigError, type Env, UnservableLimits, checkServable, signalEnabled, tenantLimits } from './config'
-import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, Lease, addStats, cardinality, gather, gatherSeries, hooks, liveSessions, newCost, timedOut } from './coordinator'
+import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type SplitSpec, Lease, addStats, cardinality, gather, gatherSeries, hooks, liveSessions, newCost, timedOut } from './coordinator'
+import { BINDINGS } from './bindings'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
 import { wantsProtobuf } from './otlpproto'
@@ -298,11 +300,13 @@ const range: Handler = async (c, params) => {
 }
 
 /**
- * `/api/v1/plan`: what a query would read and how it would run, from one ledger read and
- * nothing else (no shard, leaf or R2 is touched; the tail is not read, so its bytes are
- * not in the answer). The parameters of `query_range` (`start`, `end`, `step`) or of
- * `query` (`time`, default now). A query the limits would refuse before fetching is
- * answered with 200 and the refusal in `refusal`, so a client can show why.
+ * `/api/v1/plan`: what a query would read, how it would run and whether a limit refuses it
+ * (`QueryPlan`), from one ledger read and the series files of its range (which say how many
+ * series it loads). No samples and no shard are read, so what is not flushed yet is not in the
+ * numbers. The parameters of `query_range` (`start`, `end`, `step`) or of `query` (`time`,
+ * default now). A query a limit would refuse is answered with 200 and the refusal in `refusal`,
+ * so a client can show why; a query that does not parse, or uses what the engine does not
+ * implement, is refused as the query itself is.
  */
 const plan: Handler = async (c, params) => {
   const query = required(params, 'query')
@@ -315,7 +319,10 @@ const plan: Handler = async (c, params) => {
   const notEvaluated = (): string => {
     throw new ApiError('internal', 'a plan-only request reached evaluation')
   }
-  return gather(c, ranges, c.engine.selectors(query, start, end, step, c.limits), notEvaluated, split, (p: QueryPlan) => JSON.stringify(p))
+  return gather(c, ranges, c.engine.selectors(query, start, end, step, c.limits), notEvaluated, split, {
+    foresee: (known, limits) => c.engine.foresee(query, start, end, step, known, limits),
+    done: (p) => JSON.stringify(p),
+  })
 }
 
 /** Fetch ranges of a metadata call: one per `match[]` set, or one for every series. */
@@ -503,17 +510,26 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
   }
 }
 
+/**
+ * On every answer, whatever its route and status: it is one tenant's, so no cache keeps it, and
+ * it is of the type it names, so no browser guesses another. Set where answers leave, so that a
+ * new route has them too.
+ */
+function asPrivate(res: Response): Response {
+  res.headers.set('Cache-Control', 'no-store')
+  res.headers.set('X-Content-Type-Options', 'nosniff')
+  return res
+}
+
+async function answer(req: Request, env: Env): Promise<Response> {
+  const path = new URL(req.url).pathname
+  if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
+  const corsHeaders = cors(req, env)
+  // A preflight carries no credentials; it is answered from the allow-list alone.
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders })
+  return api(req, env, path, corsHeaders)
+}
+
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    const path = new URL(req.url).pathname
-    if (path === '/healthz') {
-      return req.method === 'GET' || req.method === 'HEAD'
-        ? new Response('ok\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
-        : new Response('method not allowed', { status: 405, headers: { Allow: 'GET' } })
-    }
-    const corsHeaders = cors(req, env)
-    // A preflight carries no credentials; it is answered from the allow-list alone.
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders })
-    return api(req, env, path, corsHeaders)
-  },
+  fetch: async (req: Request, env: Env): Promise<Response> => asPrivate(await answer(req, env)),
 } satisfies ExportedHandler<Env>

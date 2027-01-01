@@ -43,7 +43,7 @@ async function scenario() {
   const notifier = notifierStub(tenant)
   ok(await notifier.setConfig(tenant, {
     route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
-    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook', secret: SECRET }, { url: 'https://receiver.test/plain', secret: SECRET, format: 'json' }] }],
+    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook', secret: SECRET }, { url: 'https://receiver.example.com/plain', secret: SECRET, format: 'json' }] }],
     external_url: 'https://vis.bitcru.sh',
   }))
   const saved = ok(await stub.saveGroups(tenant, RULES))
@@ -89,7 +89,7 @@ describe('golden formats', () => {
     expect(await verifySignature(SECRET, first.signature ?? null, first.key!, first.raw!, first.at)).toBe(true)
     expectGolden(file('http.webhook'), { format: 'http.webhook', version: FORMATS['http.webhook'], body: first.raw, signature: first.signature })
     expectGolden(file('id.idempotency-key'), { format: 'id.idempotency-key', version: FORMATS['id.idempotency-key'], tenant, key: first.key })
-    const plain = w.received.find((r) => r.url === 'https://receiver.test/plain')!
+    const plain = w.received.find((r) => r.url === 'https://receiver.example.com/plain')!
     expect(plain, 'the plain JSON receiver was called').toBeDefined()
     expect(await verifySignature(SECRET, plain.signature ?? null, plain.key!, plain.raw!, plain.at)).toBe(true)
     expect(JSON.parse(plain.raw!).idempotencyKey).toBe(plain.key)
@@ -210,8 +210,8 @@ describe('golden formats', () => {
       }],
     }))
     // No history (an empty warm-up), then 100 requests a minute; the fourth minute fails entirely.
-    let i = 0
-    w.evaluate = () => vec([{ viz_slo_part: 'total' }, 100], [{ viz_slo_part: 'bad' }, i++ === 3 ? 100 : 1])
+    const from = ok(await stub.health(tenant)).alarmAtMs! - ok(await stub.listGroups(tenant)).groups[0]!.queryOffsetMs
+    w.evaluate = (_q, t) => (t < from ? vec() : vec([{ viz_slo_part: 'total' }, 100], [{ viz_slo_part: 'bad' }, t === from + 3 * MIN ? 100 : 1]))
     for (let t = 0; t < 5; t++) {
       world.now = Math.max(world.now, ok(await stub.health(tenant)).alarmAtMs!)
       expect(await runDurableObjectAlarm(stub)).toBe(true)
@@ -228,7 +228,8 @@ describe('golden formats', () => {
       stored: stored.spec,
       key: rule.key,
       bareId: bareRuleId('slos/1m', rule.key),
-      history: rule.slo,
+      // As it is stored; what the API shows is derived from the SLI again (`shownSloRule`).
+      history: JSON.parse(stored.spec).sloRules[0].slo.history,
       extended: exportRuleFile(ok(await stub.listGroups(tenant)).groups, { extensions: true }).yaml,
     })
     expectGolden(file('store.slo-state'), { format: 'store.slo-state', version: FORMATS['store.slo-state'], rows: stored.state })

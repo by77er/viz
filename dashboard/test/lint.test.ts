@@ -23,6 +23,10 @@ const cases: { name: string; base?: Dashboard; ops: PatchOp[]; expect: string[] 
   { name: 'thresholds in an order that hides warn', ops: [{ op: 'replace', path: '/panels/error_ratio/thresholds/0/above', value: 0.5 }], expect: ['threshold-order /panels/error_ratio/thresholds'] },
   { name: 'free-form variable outside a string', ops: [{ op: 'add', path: '/variables/limit', value: { kind: 'text', default: '10' } }, { op: 'replace', path: '/queries/req_rate/expr', value: 'topk($limit, sum by (route) (rate(http_server_requests_total{env="$env",service="$service",route=~"$route"}[$__rate])))' }], expect: ['bare-variable /queries/req_rate/expr'] },
   { name: 'fragment queries are linted too', ops: [{ op: 'replace', path: '/fragments/dependency_red/queries/calls/expr', value: 'sum(rate(http_client_requests_total{env="$env",service="$caller",peer_service="$peer"}[1m]))' }], expect: ['hardcoded-rate-window /fragments/dependency_red/queries/calls/expr'] },
+  { name: 'a time range that ends before it starts', ops: [{ op: 'add', path: '/time', value: { from: 'now-1h', to: 'now-1d' } }], expect: ['empty-time-range /time'] },
+  { name: 'a time range of no length', ops: [{ op: 'add', path: '/time', value: { from: '2026-12-01T00:00:00Z', to: '2026-12-01T01:00:00+01:00' } }], expect: ['empty-time-range /time'] },
+  { name: 'a time range that may run forward', ops: [{ op: 'add', path: '/time', value: { from: '2026-12-01T00:00:00Z', to: 'now' } }], expect: [] },
+  { name: 'a time range whose units differ', ops: [{ op: 'add', path: '/time', value: { from: 'now-1d', to: 'now-90m' } }], expect: [] },
   { name: 'empty layout', base: k8s, ops: [{ op: 'replace', path: '/layout/items', value: [] }], expect: ['empty-row /layout', ...Object.keys(k8s.panels).map((p) => `unplaced-panel /panels/${p}`)] },
 ]
 

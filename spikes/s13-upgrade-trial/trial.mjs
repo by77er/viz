@@ -52,7 +52,7 @@ async function authorize(clientId) {
   const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', state: b64url(randomBytes(8)), resource: RESOURCE, scope: 'read dashboards:read monitors:read' })
   const res = await fetch(`${base}/oauth/authorize?${q}`, { headers: UA })
   const text = await res.text()
-  const handle = /^request: (\S+)$/m.exec(text)?.[1]
+  const handle = /(?:^request: |"request":")([A-Za-z0-9_-]+)/m.exec(text)?.[1]
   return { status: res.status, handle, verifier }
 }
 

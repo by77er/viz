@@ -5,6 +5,7 @@ restore the file, and report which tests failed.
     python3 tools/mutants.py            # all mutants
     python3 tools/mutants.py 3 7        # only these
     VIZ_MUTANTS_DIR=<dir> python3 …     # where the scratch tree goes
+    python3 tools/mutants.py --check    # runs nothing: every mutant's text still occurs exactly once
 
 A mutant is KILLED if at least one test fails, SURVIVED if the suite passes, and a BUILD
 ERROR is reported separately (it proves nothing). The unmutated suite is run first.
@@ -54,6 +55,7 @@ SELECT = "let found = viz_storage::select(self.input, &ms, min_ts_ms, max_ts_ms)
 HANDOVER = "Ok(found.into_iter().map(|s| Series { labels: s.labels, ts: s.ts, values: s.values }).collect())"
 
 PRUNING = ["--test", "pruning"]
+MANY = ["--test", "many_series"]
 
 MUTANTS = [
     ("tail data dropped", "source.rs", SELECT,
@@ -98,22 +100,20 @@ MUTANTS = [
     ("plan: not clamped to storable timestamps", "plan.rs",
      "let (lo, hi) = (s.min_ts_ms.max(MIN_TS), s.max_ts_ms.min(MAX_TS));", "let (lo, hi) = (s.min_ts_ms, s.max_ts_ms);"),
     ("parse errors reported as execution errors", "error.rs",
-     'viz_promql::Error::Parse(m) => QueryError::bad_data(format!("parse error: {m}")),',
-     'viz_promql::Error::Parse(m) => QueryError::execution(format!("parse error: {m}")),'),
+     "viz_promql::Error::Parse(m) => QueryError::bad_data(m),", "viz_promql::Error::Parse(m) => QueryError::execution(m),"),
     ("unsupported reported as execution", "error.rs",
      "viz_promql::Error::Unsupported(m) => QueryError::unsupported(m),", "viz_promql::Error::Unsupported(m) => QueryError::execution(m),"),
     ("limit error loses its cause (plain source error instead of the recorded one)", "lib.rs",
      "    let matrix = viz_promql::query_range_expr(&src, &expr, start_ms, end_ms, step_ms, &opts.eval, Some(&agg::Canonical))\n        .map_err(|e| src.take_failure().unwrap_or_else(|| QueryError::from_promql(e)))?;",
      "    let matrix = viz_promql::query_range_expr(&src, &expr, start_ms, end_ms, step_ms, &opts.eval, Some(&agg::Canonical))\n        .map_err(QueryError::from_promql)?;"),
     ("label_values ignores the matchers", "meta.rs",
-     "    for l in load(matchers, min_ts, max_ts, &src)? {\n        values.extend(", "    for l in load(&[], min_ts, max_ts, &src)? {\n        values.extend("),
+     "filter(|(n, _)| n == name).collect();\n    let (listed, ids) = listed_as(input, &[matchers],", "filter(|(n, _)| n == name).collect();\n    let _ = matchers;\n    let (listed, ids) = listed_as(input, &[&[]],"),
     ("series() accepts a matcher set that matches everything", "meta.rs", "    if selective {\n        Ok(())", "    if selective || true {\n        Ok(())"),
     ("matcher operator mistranslated (!~ becomes =~)", "source.rs",
      "MatchOp::Nre => viz_storage::MatchOp::NotRe,", "MatchOp::Nre => viz_storage::MatchOp::Re,"),
     # ---- split execution (src/split.rs, src/agg.rs, src/exact.rs, src/cardinality.rs)
     ("split by file, not by series: a reader keeps every series of its files", "split.rs",
-     "let keep = key.part(&labels, parts) == part && !filter.intervals(&labels).is_empty();",
-     "let keep = !filter.intervals(&labels).is_empty();"),
+     "let keep = own && selected;", "let keep = selected;"),
     ("topk/bottomk merged with k one too small", "agg.rs",
      "rank(top, m, self.k.get(i).copied().unwrap_or(0));", "rank(top, m, self.k.get(i).copied().unwrap_or(0) - 1);"),
     ("avg merged as the mean of the parts' means", "agg.rs",
@@ -141,25 +141,57 @@ MUTANTS = [
     ("pruning: a part's plan keeps the other parts' series", "prune.rs",
      "=> SplitKey::part_of(row.series_id as u64, p.parts) == p.part,", "=> SplitKey::part_of(row.series_id as u64, p.parts) != p.part,", PRUNING),
     ("pruning: a series that carries a `without` label is placed by its id, not its key", "prune.rs",
-     "let carries = |json: &[u8]| needles.iter().any(|n| json.windows(n.len()).any(|w| w == &n[..]));",
-     "let carries = |json: &[u8]| needles.is_empty() && json.is_empty();", PRUNING),
-    ("pruning: a read without a name keeps a row group only if it may hold every wanted name", "prune.rs",
-     "g.overlaps(r.min_ts, r.max_ts) && w.iter().any(|(n, iv)| g.may_hold(n, iv))", "g.overlaps(r.min_ts, r.max_ts) && w.iter().all(|(n, iv)| g.may_hold(n, iv))", PRUNING),
+     "self.needles.iter().any(|n| json.windows(n.len()).any(|w| w == &n[..]))",
+     "self.needles.is_empty() && json.is_empty()", PRUNING),
+    ("pruning: a row group is kept for the last run of series only, not for any that it may hold", "prune.rs",
+     "            if !*m && g.may_hold(name, sids) {\n                *m = true;\n            }", "            *m = g.may_hold(name, sids);", MANY),
     ("pruning: part_sids' upper end runs into the next part", "prune.rs",
      "let hi = (first(part + 1) - 1) as u64;", "let hi = first(part + 1) as u64;", PRUNING),
     ("pruning: a part's id-range plan reads the next part's range", "prune.rs",
      "    let sids = part_sids(part, parts);", "    let sids = part_sids((part + 1) % parts, parts);", PRUNING),
     ("pruning: the carrier's rows sit inside a read's range", "prune.rs",
-     "let rows: Vec<Row> = (0..selected.len()).map(|i| Row::new(i as u32, nowhere, 0.0)).collect();",
-     "let rows: Vec<Row> = (0..selected.len()).map(|i| Row::new(i as u32, reads[0].min_ts.max(0), 0.0)).collect();", PRUNING),
+     "let rows: Vec<Row> = (0..e.n_series()).map(|i| Row::new(i, nowhere, 0.0)).collect();",
+     "let rows: Vec<Row> = (0..e.n_series()).map(|i| Row::new(i, reads[0].min_ts.max(0), 0.0)).collect();", PRUNING),
     ("series-only read: a file's row is in the window one millisecond late", "meta.rs",
-     "if row.min_ts > max_ts || row.max_ts < min_ts {", "if row.min_ts >= max_ts || row.max_ts < min_ts {", PRUNING),
+     "if row.min_ts > max_ts || row.max_ts < min_ts || !mine(row.series_id) {", "if row.min_ts >= max_ts || row.max_ts < min_ts || !mine(row.series_id) {", PRUNING),
     ("series-only read: a tail row at the window's start is not in it", "meta.rs",
      "            if t >= min_ts && t <= max_ts {\n                in_window", "            if t > min_ts && t <= max_ts {\n                in_window", PRUNING),
     ("series-only read: the tail is not read", "meta.rs",
      "    for (bi, bytes) in input.tail_batches.iter().enumerate() {", "    for (bi, bytes) in input.tail_batches.iter().enumerate().take(0) {", PRUNING),
     ("series-only read: max_series does not fire", "meta.rs",
      "            if count > limits.max_series {", "            if false && count > limits.max_series {", PRUNING),
+    # Many series of one metric (2026-12-24).
+    ("many series: a series file is read a whole row group at a time", "catalog.rs",
+     "const PIECE_ROWS: usize = 1024;", "const PIECE_ROWS: usize = usize::MAX;", MANY),
+    ("many series: a column does not pass over the rows it was not asked for", "catalog.rs",
+     "                labels.behind += k;\n            }\n            lo", "            }\n            lo", MANY),
+    ("many series: the times are not passed over with the names", "catalog.rs",
+     "                lo.behind += k;\n                hi.behind += k;\n", "", MANY),
+    ("many series: the carrier has no bound", "prune.rs",
+     "            if e.bytes() > CARRIER_MOST_BYTES {", "            if false && e.bytes() > CARRIER_MOST_BYTES {", MANY),
+    ("many series: a run of rows goes on when the metric's name changes", "prune.rs",
+     "if self.run_name != row.metric_name || self.run.len() >= RUN_ROWS {", "if self.run.is_empty() || self.run.len() >= RUN_ROWS {", MANY),
+    ("many series: the series a read does not select are not marked", "prune.rs",
+     "            for wanted in [true, false] {", "            for wanted in [true, true] {", MANY),
+    ("many series: a listing holds the memory of the label sets it dropped", "meta.rs",
+     "        kept.shrink_to_fit();\n", "", MANY),
+    ("many series: a series' refusal does not say what loads fewer", "error.rs",
+     "        e.message.push_str(FEWER_SERIES);\n", "", ["--test", "limits"]),
+    ("a plan refuses a range vector by its upper bound", "foresee.rs",
+     "Expr::MatrixSelector(_) if most > max => warnings.push(format!(\"the answer would have up to {most} points; the limit max_output_points is {max}\")),",
+     "Expr::MatrixSelector(_) if most > max => return refused(Limit::MaxOutputPoints, max, most, \"points in the result at the least\"),", ["--test", "staleness"]),
+    ("a part's label sets: the reader has no bound", "split.rs",
+     "    if held > most {\n        return Err(", "    if false && held > most {\n        return Err(", ["--test", "split"]),
+    ("a part's label sets: the reader holds them all before it refuses", "split.rs",
+     "                if held > most {\n                    mine", "                if false && held > most {\n                    mine", MANY),
+    ("a part's label sets: the refusal says what was reached when it stopped keeping", "split.rs",
+     "                held = held.saturating_add(label_bytes(&labels));", "                held = if held > most { held } else { held.saturating_add(label_bytes(&labels)) };", ["--test", "split"]),
+    ("a part's label sets: the leaf that gathers has no bound", "split.rs",
+     "        self.label_bytes > self.budget.label_bytes\n", "        false && self.label_bytes > self.budget.label_bytes\n", ["--test", "split"]),
+    ("a part's label sets: a series of two batches is counted twice past the bound", "split.rs",
+     "                    self.index.insert(s.series_id, usize::MAX);\n", "", ["--test", "split"]),
+    ("a plan's label bytes: every series read is counted, selected or not", "prune.rs",
+     "if let (true, Some(l)) = (takes.contains(&Takes::Yes), &labels)", "if let (true, Some(l)) = (true, &labels)", MANY),
 ]
 
 
@@ -187,7 +219,21 @@ def fingerprint():
     return h.hexdigest()[:16]
 
 
+def check():
+    """`--check`: every mutant still applies to the source. Reads only (deploy/test/mutants-check.test.mjs runs it)."""
+    stale = 0
+    for i, (name, file, old, new, *_) in enumerate(MUTANTS, 1):
+        n = open(shared_path(file)).read().count(old)
+        if n != 1 or old == new:
+            stale += 1
+            print(f"STALE  {i}. {name}: its text occurs {n} times in {file}")
+    print(f"{len(MUTANTS) - stale} of {len(MUTANTS)} mutants apply")
+    sys.exit(1 if stale else 0)
+
+
 def main():
+    if "--check" in sys.argv:
+        check()
     only = [int(a) for a in sys.argv[1:]]
     setup()
     print(f"scratch tree: {TOP} (copies of engine/query and engine/promql, a link to engine/storage)")

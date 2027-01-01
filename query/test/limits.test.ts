@@ -39,6 +39,26 @@ describe('limits', () => {
     })
   })
 
+  it('a LogQL or TraceQL text has the limit of a PromQL one, and never more than 16 KiB', async () => {
+    const window = { start: sec(S), end: sec(END) }
+    const calls: [string, string, (q: string) => Record<string, string>][] = [
+      ['/loki/api/v1/query_range', '{service_name="none"}', (query) => ({ query, ...window })],
+      ['/loki/api/v1/query', 'sum(count_over_time({service_name="none"}[1m]))', (query) => ({ query, time: sec(END) })],
+      ['/api/search', '{ .none = 1 }', (q) => ({ q, ...window })],
+      ['/api/metrics/query_range', '{ .none = 1 } | rate()', (q) => ({ q, ...window, step: '60' })],
+      ['/api/v2/search/tag/span.none/values', '{ .none = 1 }', (q) => ({ q, ...window })],
+    ]
+    for (const [max, held] of [[50, 50], [100_000, 16_384]] as const) {
+      await setLimits(w.a.name, { maxQueryBytes: max })
+      for (const [path, q, params] of calls) {
+        const ask = (n: number) => api(w.a.key, path, params(q + ' '.repeat(n - q.length)))
+        expect([path, (await ask(held)).status]).toEqual([path, 200])
+        const res = await ask(held + 1)
+        expect([path, res.status, await res.text()]).toEqual([path, 422, expect.stringContaining(`query exceeded limit max_query_bytes: ${held + 1} bytes of query text, the limit is ${held}`)])
+      }
+    }
+  })
+
   it('each engine limit: exactly at the limit answers, one below is a 422 naming the limit', async () => {
     // `http_requests_total` over 20 minutes at 30 s: 8 series, 41 steps, 328 points.
     const q = 'http_requests_total'
@@ -61,7 +81,7 @@ describe('limits', () => {
       const res = await range(q)
       const body = await res.json<{ status: string; errorType: string; error: string; data?: unknown }>()
       expect([name, res.status, body.errorType]).toEqual([name, 422, 'execution'])
-      expect(body.error).toMatch(new RegExp(`^query exceeded limit ${name}: ${at} .*, the limit is ${at - 1}$`))
+      expect(body.error).toMatch(new RegExp(`^query exceeded limit ${name}: ${at} .*, the limit is ${at - 1}${name === 'max_series' ? '\\. Select fewer .* recording rule' : ''}$`))
       expect(body.data).toBeUndefined() // nothing truncated
       // The other tenant has its own limits.
       expect((await api(w.b.key, '/api/v1/query_range', { query: q, start: sec(S), end: sec(END), step: '30' })).status).toBe(200)
@@ -70,12 +90,12 @@ describe('limits', () => {
     const deep = await range('((((up))))')
     expect([deep.status, (await deep.json<{ error: string }>()).error]).toEqual([422, expect.stringMatching(/^query exceeded limit max_depth: /)])
     expect((await range('(up)')).status).toBe(200)
-    // The step cap is bad_data (400), as in Prometheus.
-    await setLimits(w.a.name, { maxSteps: 41 })
-    expect((await range('up')).status).toBe(200)
+    // The step cap is bad_data (400), as in Prometheus: 41 points are 40 steps.
     await setLimits(w.a.name, { maxSteps: 40 })
+    expect((await range('up')).status).toBe(200)
+    await setLimits(w.a.name, { maxSteps: 39 })
     const steps = await range('up')
-    expect([steps.status, await steps.json()]).toEqual([400, { status: 'error', errorType: 'bad_data', error: 'exceeded maximum resolution of 40 points per timeseries. Try decreasing the query resolution (?step=XX)' }])
+    expect([steps.status, await steps.json()]).toEqual([400, { status: 'error', errorType: 'bad_data', error: 'exceeded maximum resolution of 39 points per timeseries. Try decreasing the query resolution (?step=XX)' }])
     // The label endpoints obey their own series limit (they read no samples).
     await setLimits(w.a.name, { maxMetadataSeries: 3 })
     for (const path of ['/api/v1/labels', '/api/v1/label/job/values', '/api/v1/series?match[]=up']) {

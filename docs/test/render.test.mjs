@@ -35,6 +35,8 @@ test('structure the renderer does not know is refused, not passed through', () =
   assert.throws(() => render('### Before any section\n'), /### before any ##/)
   assert.throws(() => inline('an `unclosed span'), /unclosed code span/)
   assert.throws(() => inline('an **unclosed strong'), /unclosed \*\*/)
+  for (const t of ['press *Tell*, then', '*x*', 'the **bold** and the *leaning one*']) assert.throws(() => inline(t), /is not rendered/, t)
+  assert.equal(inline('2 * 3 * 4, `*a*`, \\*b\\* and every *'), '2 * 3 * 4, <code>*a*</code>, *b* and every *')
   assert.throws(() => frontMatter('---\nNot A Key\n---\nbody'), /front matter/)
   assert.throws(() => render('# A second title\n'))
 })
@@ -70,6 +72,10 @@ test('a substitution that names nothing, and a generated block that is not descr
   const [first] = Object.keys(f.mcp.limits)
   const dropped = { ...f, mcp: { ...f.mcp, limits: Object.fromEntries(Object.entries(f.mcp.limits).filter(([k]) => k !== first)) } }
   assert.throws(() => blocks(dropped, live, examples)['mcp-limits'](), new RegExp(first))
+  // So does a code of the control plane or of the agents' tools without words on what to do, and words for a code that is gone.
+  const errors = (control) => ({ ...f, errors: { ...f.errors, control } })
+  assert.throws(() => blocks(errors([...f.errors.control, { code: 'a-new-refusal', statuses: [409] }]), live, examples), /no words for a-new-refusal/)
+  assert.throws(() => blocks(errors(f.errors.control.filter((e) => e.code !== 'stale-version')), live, examples), /no error has the code stale-version/)
   // A tool with no example yet is still in the catalog, from its schema, without an example (examples.test marks it as to do):
   // the catalog follows the server's tools, so a regeneration is enough when one is added.
   const [firstTool] = Object.keys(examples)
@@ -78,6 +84,13 @@ test('a substitution that names nothing, and a generated block that is not descr
   const entry = catalog.split('\n### ').find((x) => x.includes(`{#${firstTool}}`))
   assert.ok(entry, `${firstTool} is in the catalog`)
   assert.ok(!entry.includes('Example arguments') && entry.includes('fold=Show_the_input_schema'), `${firstTool} has its schema and no example`)
+})
+
+test('a row that explains a code can be led to: it has an id of its own, the first of them where two tables of the page have the code', () => {
+  const { html, ids } = render('## A\n\n| Code | What to do |\n|---|---|\n| `not-found` | Look |\n| `bad_data` | Mend `it` |\n| `a` or `b` | Choose |\n\n## B\n\n| Code | Status |\n|---|---|\n| `not-found` | `404` |\n| `internal` | `500` |\n\n| Name | Value |\n|---|---|\n| `limit` | 1 |\n')
+  assert.deepEqual([...html.matchAll(/<tr id="([^"]+)"><td data-key><code>([^<]+)<\/code>/g)].map((m) => [m[1], m[2]]), [['code-not-found', 'not-found'], ['code-bad_data', 'bad_data'], ['code-internal', 'internal']])
+  assert.equal(html.match(/<tr id=/g).length, 3, 'a row of two codes, and a table of something else, have none')
+  for (const id of ['code-not-found', 'code-bad_data', 'code-internal']) assert.ok(ids.has(id), `a link to #${id} is held to it`)
 })
 
 test('docs/site.json is what docs/build.mjs builds from the sources now (run npm run build in docs/ when this fails)', async () => {

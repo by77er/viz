@@ -73,8 +73,14 @@ export function authorizeUrl(clientId: string, challenge: string, o: AuthorizeOp
 /** The page and the handle a person would copy from it. */
 export async function authorize(clientId: string, challenge: string, o: AuthorizeOpts = {}): Promise<{ res: Res; handle: string | null }> {
   const res = await oauthFetch(authorizeUrl(clientId, challenge, o))
-  const m = /^request: (\S+)$/m.exec(res.text)
+  const m = /"request":"([A-Za-z0-9_-]+)"/.exec(res.text)
   return { res, handle: m ? m[1]! : null }
+}
+
+/** A new request, as a client makes one: with a challenge of its own. A request has one approval (D107), so each approval in a test needs one. */
+export async function newRequest(clientId: string, o: AuthorizeOpts = {}): Promise<{ verifier: string; res: Res; handle: string | null }> {
+  const { verifier, challenge } = await pkce()
+  return { verifier, ...(await authorize(clientId, challenge, o)) }
 }
 
 export const approve = (key: string, handle: string, extra: Record<string, unknown> = {}) => post(key, '/oauth/approve', { request: handle, ...extra })

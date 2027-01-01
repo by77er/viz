@@ -19,6 +19,7 @@ import {
   type DetectorGuide,
   type AlertNotifyState,
   type ConditionOp,
+  type DeliveryFailure,
   type DescribeResult,
   type GroupSnapshot,
   type MonitorAlertView,
@@ -87,11 +88,24 @@ export interface MonitorPlan {
   slo: boolean
 }
 
+const MAX_RUNBOOK = 2048
+
+/**
+ * The address of a runbook if it is a web address, else ''. Whatever shows it makes a link of it, so
+ * the one rule holds for a monitor's `runbookUrl`, for its `runbook_url` annotation and for what a read
+ * says. A template may be part of the address ("https://runbooks/{{ $labels.alertname }}") but not its
+ * beginning, which decides what kind of address it becomes. A rule file may hold any annotation, as in
+ * Prometheus: one that is no address is shown with the annotations, and is not a link.
+ */
+export function runbookLink(v: string): string {
+  return v.length <= MAX_RUNBOOK && /^https?:\/\/\S+$/i.test(v.replace(/\{\{.*?\}\}/gs, 'x')) ? v : ''
+}
+
 /**
  * Check a monitor document and turn it into the alerting rule that implements it.
  * Problems are addressed by the monitor's own field names.
  */
-export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string[] | null): { ok: true; plan: MonitorPlan } | { ok: false; errors: ValidationError[] } {
+export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string[]): { ok: true; plan: MonitorPlan } | { ok: false; errors: ValidationError[] } {
   const errors: ValidationError[] = []
   const err = (path: string, message: string, fix: string) => void errors.push({ path, message, fix })
   if (!isObject(input)) return { ok: false, errors: [{ path: '', message: 'a monitor is an object', fix: 'Send { "name": ..., "query": ..., "condition": { "op": ">", "threshold": 0.5 } }.' }] }
@@ -177,11 +191,13 @@ export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string
   if (typeof noData !== 'string' || !MODES.includes(noData as NoDataMode)) err('noData', `noData must be one of ${MODES.join(', ')}`, 'Use "ok" (resolve), "alerting" (fire after noDataFor) or "keep" (keep the last state).')
   const notify = str('notify', 256)
   if (notify !== undefined) {
-    if (receivers === null) err('notify', 'no notifier config is set, so there is nobody to notify', 'Save the notifier config (receivers and routes) first, or leave "notify" out.')
-    else if (!receivers.includes(notify)) err('notify', `receiver "${notify}" is not defined`, receivers.length > 0 ? `Use one of: ${receivers.join(', ')}.` : 'Add a receiver to the notifier config.')
+    if (!receivers.includes(notify)) err('notify', `receiver "${notify}" is not defined`, `Use one of: ${receivers.join(', ')}. Others are added in the notifier config.`)
   }
-  const runbookUrl = str('runbookUrl', 2048)
-  if (runbookUrl !== undefined && runbookUrl !== '' && !/^https?:\/\/\S+$/.test(runbookUrl)) err('runbookUrl', 'runbookUrl must be an http(s) URL', 'Give the full link to the runbook.')
+  const runbookUrl = str('runbookUrl', MAX_RUNBOOK)
+  const runbook = (path: string, v: unknown) => {
+    if (typeof v === 'string' && v !== '' && runbookLink(v) === '') err(path, `${path} must be an http(s) URL`, 'Give the full link to the runbook.')
+  }
+  runbook('runbookUrl', runbookUrl)
   if (m.startInvestigation !== undefined && typeof m.startInvestigation !== 'boolean') err('startInvestigation', 'startInvestigation must be true or false', 'Use a boolean.')
   const map = (k: 'labels' | 'annotations'): Record<string, string> => {
     const v = m[k]
@@ -194,6 +210,7 @@ export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string
   }
   const labels = { ...map('labels') }
   const annotations = { ...map('annotations') }
+  runbook('annotations.runbook_url', annotations.runbook_url)
   if (RECEIVER_LABEL in labels) err(`labels.${RECEIVER_LABEL}`, `${RECEIVER_LABEL} is set from "notify"`, 'Remove the label and use "notify".')
   const interval = str('interval', 32) ?? DEFAULT_MONITOR_INTERVAL
   const group = str('group', 256) ?? null
@@ -318,6 +335,8 @@ function monitorState(snap: RuleSnapshot, alerts: MonitorAlertView[]): MonitorSt
   if (snap.health === 'err') return 'error'
   if (alerts.length > 0) return 'pending'
   if (snap.health === 'unknown') return 'unknown'
+  // Nor is an SLO with nothing to judge: no alert can come of it (contracts/rules.ts `SloEvalStatus`).
+  if (snap.slo?.status === 'no_data') return 'no_data'
   // An anomaly monitor whose detector has scored nothing yet is not "ok": it is not watching yet.
   if (snap.anomaly?.status === 'warming' || snap.slo?.status === 'warming') return 'warming'
   return 'ok'
@@ -346,6 +365,7 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
         inhibited: n?.inhibited ?? false,
         lastNotifiedAt: n?.lastNotifiedAt ?? null,
         nextRepeatAt: n?.nextRepeatAt ?? null,
+        lastFailure: n?.lastFailure ?? null,
         handedOff: n?.known ?? false,
       }
     })
@@ -356,6 +376,8 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
   const silences = alerts.map((a) => a.silencedUntil)
   const allSilenced = alerts.length > 0 && silences.every((s) => s !== null)
   const min = (xs: number[]): number | null => (xs.length > 0 ? Math.min(...xs) : null)
+  const told = firing.map((a) => a.lastNotifiedAt).filter((at) => at !== null)
+  const failures = firing.map((a) => a.lastFailure).filter((f) => f != null)
   const c = rule.monitor?.condition ?? null
   return {
     id: monitorIdOf(group.name, rule),
@@ -375,10 +397,11 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     intervalMs: group.intervalMs,
     description: rule.annotations.description ?? '',
     message: rule.annotations.summary ?? '',
-    runbookUrl: rule.annotations.runbook_url ?? '',
+    runbookUrl: runbookLink(rule.annotations.runbook_url ?? ''),
     owner: rule.monitor?.owner ?? '',
     notify: rule.labels[RECEIVER_LABEL] ?? null,
     notifies: notify?.receivers ?? [],
+    notifiesDependsOnSeries: notify?.depends ?? false,
     noData: rule.noData?.mode ?? 'ok',
     noDataForMs: rule.noData?.forMs ?? 0,
     startInvestigation: rule.monitor?.startInvestigation ?? false,
@@ -390,6 +413,8 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     lastEvaluationMs: snap.lastEvaluationMs,
     acknowledged: allAcked ? (acks as Acknowledgement[]).reduce((a, b) => (a.at <= b.at ? a : b)) : null,
     silencedUntil: allSilenced ? Math.min(...(silences as number[])) : null,
+    lastNotifiedAt: told.length > 0 ? Math.max(...told) : null,
+    lastFailure: failures.reduce<DeliveryFailure | null>((a, b) => (a && a.at >= b.at ? a : b), null),
     alerts,
     historyRecorded: rule.monitor !== undefined,
     anomaly:

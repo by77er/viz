@@ -6,7 +6,9 @@ order: 0
 group: Start
 ---
 
-viz stores metrics, traces and logs for one tenant per credential, draws them in dashboards, and watches them with monitors. Everything a person does in the app, a program can do over HTTP, and an agent can do over the Model Context Protocol (MCP).
+viz keeps your metrics, logs and traces, and tells you when something is wrong. You send data with what you already run: an OpenTelemetry SDK or Collector, Prometheus or Grafana Alloy. You read all of it in Grafana or over HTTP. viz's own app, and an AI agent that you connect, work with the metrics: in dashboards, monitors and queries. New here? [Send your first metric](/docs/getting-started).
+
+Everything a person does in the app, a program can do over HTTP. Over the Model Context Protocol (MCP) an agent queries metrics, reads dashboards and monitors, and proposes changes to dashboards or, where the tenant allows it, makes them.
 
 ## Connect an agent {#connect-an-agent}
 
@@ -22,7 +24,7 @@ claude mcp add --transport http viz https://viz.bitcru.sh/mcp
 
 | You want to | Read | Endpoint |
 |---|---|---|
-| Send metrics, traces or logs | [Send data](/docs/ingest) | `POST /api/v1/write`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push` |
+| Send metrics, traces or logs | [Send data](/docs/ingest) | `POST /api/v1/write`, `/api/v1/push`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push` |
 | Query with PromQL, TraceQL or LogQL | [Query](/docs/query) | `/api/v1/query`, `/api/v1/query_range`, Tempo and Loki paths |
 | Manage dashboards and monitors | [Dashboards and monitors](/docs/dashboards-and-monitors) | `/api/v1/control/dashboards`, `/api/v1/monitors` |
 | Manage API keys and their scopes | [Keys and scopes](/docs/keys-and-scopes) | `/api/v1/control/keys` |
@@ -37,4 +39,4 @@ Every page here is also Markdown at the same address plus `.md` (this one is [/d
 
 ## The tenant {#the-tenant}
 
-A credential belongs to exactly one tenant, and every request acts on that tenant only. No header, path or body names a tenant: a request that tries is refused, and a header that merely looks like one (such as Loki's `X-Scope-OrgID`) is ignored.
+Everything you store lives in your **tenant**: a space of your organization's own, with its data, keys, dashboards and settings. A key belongs to one tenant, and the key alone decides whose data a request reads or writes. You never name the tenant. If a tool sends a tenant header, such as Loki's `X-Scope-OrgID`, viz ignores it.

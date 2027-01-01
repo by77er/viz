@@ -24,7 +24,8 @@ import { resetDeadList } from './deadlist'
  *      Worker refuses by itself without a credential of this deployment's (a malformed request, or
  *      no tag): a genuine credential, expired or listed dead included, is never counted by where it
  *      comes from (review M-1, and round 2 m-2: every client hosted on Cloudflare Workers arrives
- *      from one address, `WORKERS_EGRESS`, which is not counted at all);
+ *      from one address, `WORKERS_EGRESS`, which is not counted at all). Each of these uses is counted by
+ *      itself (`limitSource`); what a page of another site asks for unseen is refused before (`src/oauth-http.ts`, `unseen`, D107);
  *    - `OAUTH_RL_CREDENTIAL`, the presented code or token itself, at `/oauth/token` and
  *      `/oauth/revoke`, then `OAUTH_RL_TENANT`, its tenant; `OAUTH_RL_BEARER`, the access token,
  *      then `OAUTH_RL_BEARER_TENANT`, its tenant, at introspection (`OAuthIntrospection`). Only
@@ -63,7 +64,7 @@ import { resetDeadList } from './deadlist'
  */
 
 export interface RateLimitEnv {
-  /** Per client network (IPv4 address, IPv6 /64): register and authorize, and token or revoke requests the Worker refuses by itself. */
+  /** Per client network (IPv4 address, IPv6 /64) and use: register, authorize, and token or revoke requests the Worker refuses by itself. */
   OAUTH_RL_SOURCE?: RateLimit
   /** Per IPv6 /48, after the /64, in the same places: one host with a routed /48 holds 65,536 /64s (review m-6). */
   OAUTH_RL_SOURCE_48?: RateLimit
@@ -311,12 +312,19 @@ const refusal = (name: LimitName | null): Refusal | null => (name === null ? nul
 /** A credential the list of dead credentials holds: answered as its object answered, by the caller (src/deadlist.ts). */
 export const LISTED = 'listed' as const
 
+/** What a request that counts against its network is for. Each use has a count of its own, so that one cannot spend another's. */
+export type SourceUse = 'register' | 'authorize' | 'refused'
+
 /**
  * The client's network: first thing at `/oauth/register` and `/oauth/authorize`; at `/oauth/token`
  * and `/oauth/revoke`, only for a request the Worker refuses by itself without a genuine credential
- * (review M-1; round 2, m-2).
+ * (review M-1; round 2, m-2). Counted per use, and by nothing that the request says of itself: a program can write any header,
+ * so a count per sender would be as many limits as there are senders to claim. People who share an address share these counts.
  */
-export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refusal | null> => refusal((await firstRefusal(env, sourceKeys(req.headers.get('CF-Connecting-IP')))) as LimitName | null)
+export const limitSource = async (env: RateLimitEnv, req: Request, use: SourceUse): Promise<Refusal | null> => {
+  const keys = sourceKeys(req.headers.get('CF-Connecting-IP')).map(([name, key]): [LimitName, string] => [name, `${use}|${key}`])
+  return refusal((await firstRefusal(env, keys)) as LimitName | null)
+}
 
 /**
  * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per document URL: first per

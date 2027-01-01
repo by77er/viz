@@ -1,6 +1,7 @@
 import { badRequest } from './errors'
 import { BUILT, FREE, type Meter } from './meter'
 import type { PbReader } from './pb'
+import { Text } from './text'
 
 /**
  * What OTLP traces and logs share: AnyValue and KeyValue decoding (protobuf and JSON), the
@@ -74,8 +75,9 @@ export function canonKVs(kvs: readonly KV[]): KV[] {
  *
  * Every key-value entry and array element is counted against the item's meter before it is
  * built (src/meter.ts). Once the meter is over, nothing more is built: the rest is read only
- * to check the wire (lengths, wire types, nesting depth), exactly as when it is built, so a
- * body that does not decode is 400 either way.
+ * to check the wire (lengths, wire types), exactly as when it is built, so a body that does not
+ * decode is 400 either way. A value nested deeper than `maxDepth` puts the meter over and is
+ * skipped by its length: following it would let a body choose how deep the decoder recurses.
  */
 
 /** An AnyValue with no value set; also what is returned for a value that is not built. */
@@ -103,9 +105,13 @@ export function pbKeyValue(r: PbReader, m: Meter = FREE): KV | null {
 }
 
 export function pbAnyValue(r: PbReader, depth: number, m: Meter = FREE): AnyV {
-  if (depth > LIMITS.maxDepth) throw badRequest('malformed OTLP: attribute value nested too deeply')
   const end = r.len()
   let value: AnyV = NONE
+  if (depth > LIMITS.maxDepth) {
+    m.exceed()
+    r.pos = end
+    return value
+  }
   while (r.pos < end) {
     const tag = r.uint32()
     const keep = !m.over
@@ -302,10 +308,13 @@ export function jsonId(v: unknown, what: string): Uint8Array {
 /**
  * An OTLP/JSON AnyValue, counted as the protobuf decoder counts (one per key-value entry and
  * array element): an item refused for its meter in one encoding is refused in the other.
- * Once the meter is over nothing more is built, but every value is still checked.
+ * Once the meter is over nothing more is built, but every value down to `maxDepth` is still checked.
  */
 export function jsonAny(raw: unknown, depth: number, m: Meter = FREE): AnyV {
-  if (depth > LIMITS.maxDepth) bad('attribute value nested too deeply')
+  if (depth > LIMITS.maxDepth) {
+    m.exceed()
+    return NONE
+  }
   if (raw === undefined || raw === null) return NONE
   const v = object(raw, 'attribute value')
   const keep = !m.over
@@ -376,12 +385,6 @@ export function jsonAttrs(v: unknown, m: Meter = FREE): KV[] {
 
 // ─────────────────────── canonical OTLP JSON, plain JSON ───────────────────────
 
-function base64(b: Uint8Array): string {
-  let s = ''
-  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]!)
-  return btoa(s)
-}
-
 /** ECMAScript Number::toString for finite doubles; NaN and ±Infinity as JSON strings. */
 function jsonNumber(d: number): string {
   if (Number.isNaN(d)) return '"NaN"'
@@ -390,61 +393,119 @@ function jsonNumber(d: number): string {
   return String(d)
 }
 
-/** Canonical OTLP JSON of an AnyValue (contracts/BATCH.md). */
-export function canonAny(v: AnyV): string {
+/** Canonical OTLP JSON of an AnyValue (contracts/BATCH.md); past `max` characters it is not finished (src/text.ts). */
+export function canonAny(v: AnyV, max?: number): string {
+  const t = new Text(max)
+  writeCanon(t, v)
+  return t.s
+}
+
+function writeCanon(t: Text, v: AnyV): void {
+  if (t.over) return
   switch (v.k) {
     case 's':
-      return `{"stringValue":${JSON.stringify(v.v)}}`
+      t.add('{"stringValue":')
+      t.json(v.v)
+      return t.add('}')
     case 'b':
-      return `{"boolValue":${v.v}}`
+      return t.add(`{"boolValue":${v.v}}`)
     case 'i':
-      return `{"intValue":"${v.v.toString()}"}`
+      return t.add(`{"intValue":"${v.v.toString()}"}`)
     case 'd':
-      return `{"doubleValue":${jsonNumber(v.v)}}`
+      return t.add(`{"doubleValue":${jsonNumber(v.v)}}`)
     case 'a':
-      return v.v.length === 0 ? '{"arrayValue":{}}' : `{"arrayValue":{"values":[${v.v.map(canonAny).join(',')}]}}`
+      if (v.v.length === 0) return t.add('{"arrayValue":{}}')
+      t.add('{"arrayValue":{"values":[')
+      for (let i = 0; i < v.v.length && !t.over; i++) {
+        if (i > 0) t.add(',')
+        writeCanon(t, v.v[i]!)
+      }
+      return t.add(']}}')
     case 'l':
-      return v.v.length === 0 ? '{"kvlistValue":{}}' : `{"kvlistValue":{"values":${canonList(v.v)}}}`
+      if (v.v.length === 0) return t.add('{"kvlistValue":{}}')
+      t.add('{"kvlistValue":{"values":')
+      writeCanonList(t, v.v)
+      return t.add('}}')
     case 'y':
-      return `{"bytesValue":${JSON.stringify(base64(v.v))}}`
+      t.add('{"bytesValue":"')
+      t.base64(v.v)
+      return t.add('"}')
     case 'n':
-      return '{}'
+      return t.add('{}')
   }
 }
 
 /** Canonical OTLP JSON of a key-value list: `[{"key":K,"value":V},…]`, sorted, last duplicate kept. */
-export function canonList(kvs: readonly KV[]): string {
-  return `[${canonKVs(kvs)
-    .map(([k, v]) => `{"key":${JSON.stringify(k)},"value":${canonAny(v)}}`)
-    .join(',')}]`
+export function canonList(kvs: readonly KV[], max?: number): string {
+  const t = new Text(max)
+  writeCanonList(t, kvs)
+  return t.s
 }
 
-/** Plain JSON of an AnyValue. */
-export function plainJson(v: AnyV): string {
+function writeCanonList(t: Text, kvs: readonly KV[]): void {
+  t.add('[')
+  let first = true
+  for (const [k, v] of canonKVs(kvs)) {
+    if (t.over) return
+    t.add(first ? '{"key":' : ',{"key":')
+    first = false
+    t.json(k)
+    t.add(',"value":')
+    writeCanon(t, v)
+    t.add('}')
+  }
+  t.add(']')
+}
+
+/** Plain JSON of an AnyValue; past `max` characters it is not finished. */
+export function plainJson(v: AnyV, max?: number): string {
+  const t = new Text(max)
+  writePlain(t, v)
+  return t.s
+}
+
+function writePlain(t: Text, v: AnyV): void {
+  if (t.over) return
   switch (v.k) {
     case 's':
-      return JSON.stringify(v.v)
+      return t.json(v.v)
     case 'b':
-      return String(v.v)
+      return t.add(String(v.v))
     case 'i':
-      return v.v.toString()
+      return t.add(v.v.toString())
     case 'd':
-      return jsonNumber(v.v)
+      return t.add(jsonNumber(v.v))
     case 'a':
-      return `[${v.v.map(plainJson).join(',')}]`
-    case 'l':
-      return `{${canonKVs(v.v)
-        .map(([k, x]) => `${JSON.stringify(k)}:${plainJson(x)}`)
-        .join(',')}}`
+      t.add('[')
+      for (let i = 0; i < v.v.length && !t.over; i++) {
+        if (i > 0) t.add(',')
+        writePlain(t, v.v[i]!)
+      }
+      return t.add(']')
+    case 'l': {
+      t.add('{')
+      let first = true
+      for (const [k, x] of canonKVs(v.v)) {
+        if (t.over) return
+        if (!first) t.add(',')
+        first = false
+        t.json(k)
+        t.add(':')
+        writePlain(t, x)
+      }
+      return t.add('}')
+    }
     case 'y':
-      return JSON.stringify(base64(v.v))
+      t.add('"')
+      t.base64(v.v)
+      return t.add('"')
     case 'n':
-      return 'null'
+      return t.add('null')
   }
 }
 
 /** Plain JSON text: a string is itself, anything else its plain JSON. */
-export const plainText = (v: AnyV): string => (v.k === 's' ? v.v : plainJson(v))
+export const plainText = (v: AnyV, max?: number): string => (v.k === 's' ? v.v : plainJson(v, max))
 
 // ─────────────────────────────── bytes ───────────────────────────────
 
@@ -603,7 +664,7 @@ export function writeAttrs(kvs: readonly KV[], out: Buf, max = Number.POSITIVE_I
         break
       default: {
         out.u8(5)
-        const c = canonAny(v)
+        const c = canonAny(v, LIMITS.maxValueBytes)
         if (c.length > LIMITS.maxValueBytes || out.strU32(c) > LIMITS.maxValueBytes) return fail(ATTR_REASONS.valueTooLong)
       }
     }
@@ -619,20 +680,23 @@ export function encodeAttrs(kvs: readonly KV[], max = Number.POSITIVE_INFINITY):
   return why ?? out.done()
 }
 
-/** A canonical OTLP JSON list with the same limits as a typed list, or the reason it is refused. */
-export function checkedList(kvs: readonly KV[]): string {
+/** A canonical OTLP JSON list with the same limits as a typed list (built up to `max` characters), or the reason it is refused. */
+export function checkedList(kvs: readonly KV[], max?: number): string {
   const sorted = canonKVs(kvs)
   if (sorted.length > LIMITS.maxAttrs) return `!${ATTR_REASONS.tooMany}`
   for (const [k, v] of sorted) {
     if (k === '') return `!${ATTR_REASONS.emptyKey}`
-    if (utf8(k).length > LIMITS.maxKeyBytes) return `!${ATTR_REASONS.keyTooLong}`
-    if (utf8(v.k === 's' ? v.v : canonAny(v)).length > LIMITS.maxValueBytes) return `!${ATTR_REASONS.valueTooLong}`
+    if (longer(k, LIMITS.maxKeyBytes)) return `!${ATTR_REASONS.keyTooLong}`
+    if (longer(v.k === 's' ? v.v : canonAny(v, LIMITS.maxValueBytes), LIMITS.maxValueBytes)) return `!${ATTR_REASONS.valueTooLong}`
   }
-  return canonList(sorted)
+  return canonList(sorted, max)
 }
 
+/** Whether a string has more than `max` UTF-8 bytes; it has at least as many as UTF-16 units. */
+export const longer = (s: string, max: number): boolean => s.length > max || (3 * s.length > max && utf8(s).length > max)
+
 /** The routing value of a resource attribute: a string as it is, anything else its plain JSON. */
-export const routeValue = (v: AnyV | undefined): string => (v === undefined ? '' : plainText(v))
+export const routeValue = (v: AnyV | undefined): string => (v === undefined ? '' : plainText(v, LIMITS.maxValueBytes))
 
 /** The resource's routing key, `job=<job>\u0000instance=<instance>` (contracts/BATCH.md "Routing"). */
 export function resourceRoute(attrs: readonly KV[]): string {

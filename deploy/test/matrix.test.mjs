@@ -1,8 +1,8 @@
 // node --test deploy/test/: the CI matrix skips what a checkout lacks.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
 import { REPO_ROOT } from '../lib/common.mjs'
 import { RUST, TS, matrix } from '../ci/matrix.mjs'
@@ -50,8 +50,10 @@ test('a checkout without app/ and design-system/ skips them; query excludes only
   }
 })
 
-test('with app/ and design-system/ present, and the benchmark fixtures, nothing is excluded; app needs design-system', () => {
-  const root = fakeCheckout(TS.map((c) => c.dir))
+test('with app/ and what it needs present, and the benchmark fixtures, nothing is excluded; without any one of its needs app is skipped', () => {
+  // contracts/ is no component of its own: nothing is installed or tested there.
+  const all = [...TS.map((c) => c.dir), 'contracts']
+  const root = fakeCheckout(all)
   mkdirSync(join(root, 'app/src/api'), { recursive: true })
   writeFileSync(join(root, 'app/src/api/client.ts'), '')
   try {
@@ -65,11 +67,13 @@ test('with app/ and design-system/ present, and the benchmark fixtures, nothing 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-  const noDs = fakeCheckout(TS.map((c) => c.dir).filter((d) => d !== 'design-system'))
-  try {
-    assert.ok(!matrix(noDs).ts.some((t) => t.dir === 'app'))
-  } finally {
-    rmSync(noDs, { recursive: true, force: true })
+  for (const need of ['design-system', 'dashboard', 'contracts']) {
+    const without = fakeCheckout(all.filter((d) => d !== need))
+    try {
+      assert.ok(!matrix(without).ts.some((t) => t.dir === 'app'), need)
+    } finally {
+      rmSync(without, { recursive: true, force: true })
+    }
   }
 })
 
@@ -97,7 +101,7 @@ test('every directory a component installs from is imported by one of its tests 
   assert.match(readFileSync(join(REPO_ROOT, 'edge/scripts/otel-corpus.mjs'), 'utf8'), /from 'protobufjs'/)
 })
 
-test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (CI has none)', () => {
+test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (those are deploy/ci/browsers.mjs\'s)', () => {
   const root = fakeCheckout([...TS.map((c) => c.dir), 'contracts'])
   try {
     const m = matrix(root)
@@ -113,7 +117,11 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
     // The docs: no TypeScript of their own; their tests import mcp/'s packages (the server answers tools/list).
     const docs = m.ts.find((t) => t.dir === 'docs')
     assert.deepEqual([docs.npm, docs.tsc, docs.install], [true, false, 'mcp'])
-    for (const t of m.ts.filter((t) => t.dir !== 'design-system' && t.dir !== 'docs')) assert.equal(t.tsc, true, t.dir)
+    // The end-to-end harness: its own tests only. The suites need a deployed stage (e2e.yml), and this workflow holds no credentials.
+    const e2e = m.ts.find((t) => t.dir === 'e2e')
+    assert.deepEqual([e2e.npm, e2e.tsc, e2e.commands], [true, false, ''])
+    assert.equal(JSON.parse(readFileSync(join(REPO_ROOT, 'e2e/package.json'), 'utf8')).scripts.test, 'node --test "test/*.test.mjs"')
+    for (const t of m.ts.filter((t) => !['design-system', 'docs', 'e2e'].includes(t.dir))) assert.equal(t.tsc, true, t.dir)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -130,11 +138,29 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
   const dsScripts = JSON.parse(readFileSync(join(REPO_ROOT, 'design-system/package.json'), 'utf8')).scripts
   assert.match(dsScripts.test, /^node --test /)
   assert.match(readFileSync(join(REPO_ROOT, 'docs/lib/hooks.mjs'), 'utf8'), /@modelcontextprotocol\\\/server/)
-  // Nothing CI runs for these launches a browser: no package depends on one.
+  // Nothing these jobs run launches a browser: no package depends on one (Playwright is deploy/ci/browsers/'s alone).
   for (const d of ['app', 'design-system', 'docs']) {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, d, 'package.json'), 'utf8'))
     assert.ok(!Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((n) => /playwright|puppeteer/.test(n)), d)
   }
   const ci = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
   assert.match(ci, /- name: Typecheck\n\s+if: matrix\.tsc\n/)
+})
+
+test('demo/ names every directory its sources and tests read, and is checked by commands that exist', () => {
+  const demo = TS.find((c) => c.dir === 'demo')
+  const read = new Set()
+  for (const f of readdirSync(join(REPO_ROOT, 'demo'), { recursive: true })) {
+    // What is generated (the snapshot's list of files, builds) is not in a checkout.
+    if (!/\.(ts|mjs)$/.test(f) || /node_modules|\.build|\.wrangler|^frozen\/data\//.test(f)) continue
+    for (const [, path] of readFileSync(join(REPO_ROOT, 'demo', f), 'utf8').matchAll(/from '(\.[^']+)'/g)) read.add(relative(REPO_ROOT, join(REPO_ROOT, 'demo', dirname(f), path)).split('/')[0])
+  }
+  assert.ok(read.has('engine') && demo.wasm, 'its snapshot and its Worker run the engines')
+  for (const dir of read) assert.ok(['demo', 'engine'].includes(dir) || demo.needs.includes(dir), `demo/ reads ${dir}/`)
+  const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'demo/package.json'), 'utf8')).scripts
+  assert.deepEqual(demo.commands, ['npm run typecheck'])
+  assert.match(scripts.typecheck, /tsc --noEmit -p frozen/)
+  // The frozen Worker's suite and the recorder's are part of `npm test`, after the snapshot they need.
+  assert.match(scripts.test, /&& npm run test:frozen$/)
+  assert.match(scripts['test:frozen'], /frozen\.mjs snapshot --if-missing && vitest run --config frozen\/vitest\.config\.ts/)
 })

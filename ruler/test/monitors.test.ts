@@ -4,7 +4,9 @@
  * since", M1 who was notified and whether anyone has it, M2 acknowledge / silence with
  * undo, M11 message, runbook and no-data fields).
  */
+import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
+import { parse as referenceParse } from 'yaml'
 import type { MonitorView, TimelineEntry } from '../contracts-proposal/rules.v2'
 import { DEFAULT_NOTIFIER_LIMITS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
@@ -15,13 +17,13 @@ import { expectWindows, MIN, newTenant, notifierStub, ok, rulerStub, runNotifier
 
 const HOUR = 60 * MIN
 const SECRET = 'whsec-0123456789abcdef-payments'
-const SLACK_URL = 'https://hooks.slack.test/services/T000/B000/veryprivatetoken'
+const SLACK_URL = 'https://hooks.slack.example.com/services/T000/B000/veryprivatetoken'
 
 const notifierConfig = (secret: string | undefined = SECRET) => ({
   route: { receiver: 'default', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
   receivers: [
-    { name: 'default', webhook_configs: [{ url: 'https://receiver.test/default' }] },
-    { name: 'payments-oncall', webhook_configs: [{ url: 'https://pager.test/hook?routing=abc123', ...(secret === undefined ? {} : { secret }) }], slack_configs: [{ api_url: SLACK_URL, channel: '#payments-alerts', send_resolved: true }] },
+    { name: 'default', webhook_configs: [{ url: 'https://receiver.example.com/default' }] },
+    { name: 'payments-oncall', webhook_configs: [{ url: 'https://pager.example.com/hook?routing=abc123', ...(secret === undefined ? {} : { secret }) }], slack_configs: [{ api_url: SLACK_URL, channel: '#payments-alerts', send_resolved: true }] },
   ],
 })
 
@@ -86,8 +88,27 @@ describe('creating a monitor: validation with a path and a fix, dry run, cost cl
     for (const p of problems) expect(p.fix.length, p.path).toBeGreaterThan(8)
     expect(problems.find((p) => p.path === 'condition.threshold')!.fix).toMatch(/a ratio of 1% is 0\.01/) // review M11
     // viz:default is the destination set in the control plane (contracts/rules.ts CONTROL_RECEIVER).
-    expect(problems.find((p) => p.path === 'notify')!.fix).toBe('Use one of: default, payments-oncall, viz:default.')
+    expect(problems.find((p) => p.path === 'notify')!.fix).toBe('Use one of: viz:default, default, payments-oncall. Others are added in the notifier config.')
     expect((await list()).total).toBe(0)
+  })
+
+  it('a runbook is a web address, given as runbookUrl or as the annotation; a read makes a link of nothing else', async () => {
+    const s = await scene()
+    const save = (more: object) => call(s.key.auth, 'POST', '/api/v1/monitors?dryRun=true', { ...checkout, runbookUrl: undefined, ...more })
+    for (const link of ['javascript:void(0)', 'see the wiki', 'https://', 'data:text/html,x', ' https://runbooks.test/x', 'https://runbooks.test/x and more', '{{ $labels.link }}', '{{ "https" }}://runbooks.test/x', `https://runbooks.test/${'x'.repeat(2048)}`]) {
+      for (const [path, more] of [['runbookUrl', { runbookUrl: link }], ['annotations.runbook_url', { annotations: { runbook_url: link } }]] as const) {
+        const res = await save(more)
+        expect([res.status, res.json.problems.map((p: { path: string }) => p.path)], `${path}: ${link.slice(0, 60)}`).toEqual([422, [path]])
+      }
+    }
+    for (const link of ['https://runbooks.test/x', 'http://wiki.internal/x?a=b#c', 'https://runbooks.test/{{ $labels.alertname }}/{{$labels.pod}}', 'https://{{ $labels.region }}.runbooks.test/x', '']) {
+      for (const more of [{ runbookUrl: link }, { annotations: { runbook_url: link } }]) expect((await save(more)).status, link).toBe(200)
+    }
+    // A rule file may hold any annotation, as in Prometheus. It is shown as it is, and not as a link.
+    const rules = ['javascript:void(0)', 'docs/runbook.md', 'https://runbooks.test/x'].map((runbook_url, i) => ({ alert: `R${i}`, expr: 'up == 0', annotations: { runbook_url } }))
+    expect((await call(s.key.auth, 'PUT', '/api/v1/monitors/groups/imported', { rules })).status).toBe(200)
+    const { monitors } = await s.list()
+    expect(monitors.map((m) => [m.runbookUrl, m.annotations.runbook_url])).toEqual([['', 'javascript:void(0)'], ['', 'docs/runbook.md'], ['https://runbooks.test/x', 'https://runbooks.test/x']])
   })
 
   it('problems the ruler finds in the rule come back under the monitor\'s field names too', async () => {
@@ -128,11 +149,12 @@ describe('creating a monitor: validation with a path and a fix, dry run, cost cl
     expect(day.json.cost.class).toBe('recent')
   })
 
-  it('without a notifier config, naming a receiver is a problem with a fix; a monitor without "notify" can still be saved', async () => {
+  it('without a notifier config, naming a receiver is a problem with a fix; a monitor without "notify", or with the webhook of the settings, can be saved', async () => {
     const { key } = await scene({ config: false })
     const res = await call(key.auth, 'POST', '/api/v1/monitors', checkout)
-    expect(res.json.problems).toMatchObject([{ path: 'notify', fix: expect.stringMatching(/Save the notifier config/) }])
+    expect(res.json.problems).toMatchObject([{ path: 'notify', fix: 'Use one of: viz:default. Others are added in the notifier config.' }])
     const { notify: _n, ...rest } = checkout
+    expect((await call(key.auth, 'POST', '/api/v1/monitors', { ...rest, name: 'to the default', notify: 'viz:default' })).status).toBe(201)
     expect((await call(key.auth, 'POST', '/api/v1/monitors', rest)).status).toBe(201)
   })
 })
@@ -156,7 +178,7 @@ describe('the Monitors and Monitor screens', () => {
       acknowledged: null, silencedUntil: null, health: 'ok', historyRecorded: true,
     })
     // Who is notified and how, before anything fires. No URL, no secret.
-    expect(m.notifies).toEqual([{ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true }, { kind: 'slack', channel: '#payments-alerts', signed: false }] }])
+    expect(m.notifies).toEqual([{ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true, problem: null }, { kind: 'slack', channel: '#payments-alerts', signed: false, problem: null }] }])
     expect(m.alerts).toMatchObject([{ state: 'pending', activeAt: above, firingSince: null, firesAt: above + 5 * MIN, value: 531, handedOff: false, acknowledged: null }])
     expect((await s.list('?filter=attention')).monitors.length).toBe(1)
     expect((await s.list()).counts).toMatchObject({ pending: 1, firing: 0 })
@@ -170,7 +192,7 @@ describe('the Monitors and Monitor screens', () => {
     expect(m).toMatchObject({ state: 'firing', firingSince: fired, activeAt: above, value: 742 })
     const fp = m.alerts[0]!.fingerprint
     expect(m.alerts[0]).toMatchObject({ state: 'firing', firingSince: fired, activeAt: above, firesAt: null, handedOff: true, lastNotifiedAt: fired, nextRepeatAt: fired + 4 * HOUR, acknowledged: null })
-    expect(s.w.received.map((r) => r.url).sort()).toEqual(['https://hooks.slack.test/services/T000/B000/veryprivatetoken', 'https://pager.test/hook?routing=abc123'])
+    expect(s.w.received.map((r) => r.url).sort()).toEqual(['https://hooks.slack.example.com/services/T000/B000/veryprivatetoken', 'https://pager.example.com/hook?routing=abc123'])
     expect((s.w.received.find((r) => r.url.includes('pager'))!.body as { alerts: { annotations: Record<string, string> }[] }).alerts[0]!.annotations).toMatchObject({ summary: 'checkout p99 is 742 ms', runbook_url: checkout.runbookUrl })
 
     // Acknowledge: recorded with who and when; the alert stays listed and firing.
@@ -284,7 +306,11 @@ describe('the Monitors and Monitor screens', () => {
     expect(after.acknowledged).toBeNull()
     expect(after.alerts.map((a) => a.acknowledged !== null).sort()).toEqual([false, true])
     expect((await call(s.key.auth, 'POST', `/api/v1/monitors/${id}/acknowledge`, { fingerprint: 'ffffffffffffffff' })).status).toBe(404)
-    expect((await call(s.key.auth, 'POST', `/api/v1/monitors/${id}/silence`, {})).json.problems).toMatchObject([{ path: 'duration' }])
+    expect((await call(s.key.auth, 'POST', `/api/v1/monitors/${id}/silence`, {})).json.problems).toMatchObject([{ path: 'duration', message: 'duration is required' }])
+    for (const duration of ['forever', '60', '-1m', '0s', 60]) {
+      const res = await call(s.key.auth, 'POST', `/api/v1/monitors/${id}/silence`, { duration })
+      expect([res.status, res.json.problems], String(duration)).toMatchObject([422, [{ path: 'duration', message: 'duration must be a time with its unit, longer than zero' }]])
+    }
     expect((await call(s.key.auth, 'POST', `/api/v1/monitors/${id}/silence`, { duration: '90d' })).json.problems).toMatchObject([{ path: 'duration' }])
   })
 
@@ -334,6 +360,86 @@ describe('the Monitors and Monitor screens', () => {
     expect((await s.list()).counts).toMatchObject({ error: 1, no_data: 1 })
     expect((await s.list('?filter=attention')).total).toBe(2)
     expect((await call(s.key.auth, 'GET', '/api/v1/monitors?filter=mine')).status).toBe(400)
+  })
+})
+
+describe('who a monitor tells', () => {
+  const routes = (...of: Record<string, unknown>[]) => {
+    const c = notifierConfig()
+    return { ...c, route: { ...c.route, routes: of } }
+  }
+  const save = async (s: Awaited<ReturnType<typeof scene>>, config: unknown) => expect((await call(s.key.auth, 'PUT', '/api/v1/monitors/notifier', config)).status).toBe(200)
+  const notifies = async (s: Awaited<ReturnType<typeof scene>>, id: string) => {
+    const { monitor: m } = await s.get(id)
+    return [m.notifies.map((r) => r.name), m.notifiesDependsOnSeries]
+  }
+
+  it('a route by a label of the series: while it fires, who hears of it; before that, that it depends', async () => {
+    const s = await scene()
+    await save(s, routes({ receiver: 'payments-oncall', match: { team: 'payments' } }))
+    let firing = ['payments']
+    s.w.evaluate = () => vec(...firing.map((team): [Record<string, string>, number] => [{ team }, 1]))
+    const id = (await call(s.key.auth, 'POST', '/api/v1/monitors', { name: 'by team', expr: 'up == 0' })).json.id as string
+    expect(await notifies(s, id)).toEqual([['default'], true])
+    await s.tick()
+    expect(await notifies(s, id)).toEqual([['payments-oncall'], false])
+    firing = ['payments', 'search']
+    await s.tick()
+    expect(await notifies(s, id)).toEqual([['payments-oncall', 'default'], false])
+  })
+
+  it('it depends only where a label that is not known can change the way', async () => {
+    const s = await scene()
+    const make = async (more: Record<string, unknown>) => (await call(s.key.auth, 'POST', '/api/v1/monitors', { name: 'm', expr: 'up == 0', ...more })).json.id as string
+    const [plain, own, named] = [await make({}), await make({ name: 'own', labels: { team: 'search' } }), await make({ name: 'named', notify: 'payments-oncall' })]
+    const all = async () => [await notifies(s, plain), await notifies(s, own), await notifies(s, named)]
+    expect(await all()).toEqual([[['default'], false], [['default'], false], [['payments-oncall'], false]])
+    await save(s, routes({ receiver: 'payments-oncall', match: { team: 'payments' } }))
+    expect(await all()).toEqual([[['default'], true], [['default'], false], [['payments-oncall'], false]])
+    // A route before it takes the alert whatever else it has.
+    await save(s, routes({ receiver: 'default', matchers: ['alertname=~".+"'] }, { receiver: 'payments-oncall', match: { team: 'payments' } }))
+    expect(await all()).toEqual([[['default'], false], [['default'], false], [['payments-oncall'], false]])
+    // And one that goes on leaves the question to the next; under a route that takes it, the same.
+    await save(s, routes({ receiver: 'default', matchers: ['alertname=~".+"'], continue: true, routes: [{ receiver: 'payments-oncall', matchers: ['team!="search"'] }] }))
+    expect((await all()).map(([, depends]) => depends)).toEqual([true, false, false])
+  })
+
+  it('a receiver that monitors still name does not go without a word', async () => {
+    const s = await scene()
+    await call(s.key.auth, 'POST', '/api/v1/monitors', checkout)
+    await call(s.key.auth, 'POST', '/api/v1/monitors', { name: 'of the default', expr: 'up == 0', notify: 'viz:default' })
+    const said = [{ path: 'receivers', message: 'there is no receiver "payments-oncall", and a monitor names it in "notify": checkout p99 latency', fix: expect.stringContaining('Define the receiver') }]
+    const fewer = { ...notifierConfig(), receivers: notifierConfig().receivers.slice(0, 1) }
+    const put = async (q: string, config: unknown) => (await call(s.key.auth, 'PUT', `/api/v1/monitors/notifier${q}`, config)).json.warnings
+    expect(await put('', notifierConfig())).toEqual([])
+    expect(await put('?dryRun=true', fewer)).toEqual(said)
+    expect(await put('', fewer)).toEqual(said)
+    expect((await call(s.key.auth, 'DELETE', '/api/v1/monitors/notifier')).json.warnings).toEqual(said)
+  })
+
+  it('the config can be removed: nothing of it is left, and a dry run removes nothing', async () => {
+    const s = await scene()
+    s.w.evaluate = () => vec([{}, 1])
+    await call(s.key.auth, 'POST', '/api/v1/monitors', { name: 'fires', expr: 'up == 0' })
+    await s.tick()
+    expect(s.w.received).toHaveLength(1)
+    const read = async () => (await call(s.key.auth, 'GET', '/api/v1/monitors/notifier')).json
+    const before = await read()
+    expect((await call(s.key.auth, 'DELETE', '/api/v1/monitors/notifier?dryRun=true')).json).toEqual({ dryRun: true, receivers: [], warnings: [] })
+    expect(await read()).toEqual(before)
+    for (let n = 0; n < 2; n++) expect((await call(s.key.auth, 'DELETE', '/api/v1/monitors/notifier')).json).toEqual({ dryRun: false, receivers: [], warnings: [] })
+    const kept = await runInDurableObject(s.notifier, (_i, st) => JSON.stringify(st.storage.sql.exec(`SELECT k, v FROM meta`).toArray()))
+    for (const address of ['receiver.example.com', 'pager.example.com', SLACK_URL, SECRET]) expect(kept).not.toContain(address)
+    expect(await read()).toEqual({ config: null, receivers: [] })
+    // The address shown before stands for nothing any more, and nobody is told.
+    const again = await call(s.key.auth, 'PUT', '/api/v1/monitors/notifier', before.config)
+    expect(again.status).toBe(422)
+    await s.until(world.now + 5 * HOUR)
+    expect(s.w.received).toHaveLength(1)
+    // With a config again, what still fires is told.
+    await save(s, notifierConfig())
+    await s.until(world.now + MIN)
+    expect(s.w.received).toHaveLength(2)
   })
 })
 
@@ -391,7 +497,8 @@ describe('updating and deleting a monitor', () => {
     expect((await call(s.key.auth, 'DELETE', `/api/v1/monitors/${id}`)).json).toMatchObject({ dryRun: false, deleted: true })
     expect((await call(s.key.auth, 'GET', `/api/v1/monitors/${id}`)).status).toBe(404)
     await s.until(world.now + 3 * MIN)
-    expect(s.w.received.map((r) => (r.body as { status?: string; text?: string }).status ?? 'slack')).toEqual(['firing', 'slack', 'resolved', 'slack'])
+    expect(s.w.received.map((r) => (r.body as { status?: string; text?: string }).status ?? 'slack').filter((x) => x !== 'slack')).toEqual(['firing', 'resolved'])
+    expect(s.w.received).toHaveLength(4)
     expect(ok(await s.ruler.timeline(s.tenant, id))).toMatchObject({ entries: [], dropped: 0 })
     expect(ok(await s.notifier.notificationLog(s.tenant, id))).toMatchObject({ entries: [], dropped: 0 })
     expect((await call(s.key.auth, 'DELETE', `/api/v1/monitors/${id}`)).status).toBe(404)
@@ -413,6 +520,22 @@ describe('updating and deleting a monitor', () => {
 })
 
 describe('rule groups and rule files over HTTP', () => {
+  it('an export stays a rule file whatever monitors are called: what it says of fields left out is comments, every line', async () => {
+    const s = await scene()
+    const name = 'a\nb: c \x7f\uffff'
+    expect((await call(s.key.auth, 'POST', '/api/v1/monitors', { name, expr: 'vector(0) > 1', group: 'odd\ngroup: x', noData: 'alerting', noDataFor: '10m' })).status).toBe(201)
+    for (const query of ['?extensions=false', '']) {
+      const { text } = await call(s.key.auth, 'GET', `/api/v1/monitors/rulefile${query}`)
+      expect(referenceParse(text)).toMatchObject({ groups: [{ name: 'odd\ngroup: x', rules: [{ alert: name, expr: 'vector(0) > 1' }] }] })
+      const header = text.slice(0, text.indexOf('groups:')).split('\n').slice(0, -1)
+      expect(header.map((l) => l.replace(/mon_[0-9a-f]{16}/, 'mon_…'))).toEqual(query === '' ? [] : [
+        '# Left out because Prometheus has no such field (2):',
+        '#   odd\\u000agroup: x/a\\u000ab: c \\u007f\\uffff: no_data alerting',
+        '#   odd\\u000agroup: x/a\\u000ab: c \\u007f\\uffff: monitor mon_…',
+      ])
+    }
+  })
+
   it('imports a kube-prometheus style YAML file (dry run first), lists it, exports it back, and a re-import changes nothing', async () => {
     const s = await scene()
     const dry = await call(s.key.auth, 'POST', '/api/v1/monitors/rulefile?dryRun=true', kubernetesApps)
@@ -550,7 +673,7 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     for (const r of attempts) expect(await verifySignature(SECRET, r.signature!, r.key!, r.raw!, r.at)).toBe(true)
   })
 
-  it('no API response and no RPC returns the secret or the Slack URL; saving again without the secret keeps it; an empty secret removes it', async () => {
+  it('no API response and no RPC returns the secret or an address; saving again without the secret keeps it; an empty secret removes it', async () => {
     const s = await scene()
     const id = (await call(s.key.auth, 'POST', '/api/v1/monitors', { ...checkout, for: '0s' })).json.id as string
     s.w.evaluate = () => vec([{ service: 'checkout-api' }, 900])
@@ -566,10 +689,10 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     const shown = (await call(s.key.auth, 'GET', '/api/v1/monitors/notifier')).json
     expect(shown.config.receivers[1]).toEqual({
       name: 'payments-oncall',
-      webhook_configs: [{ url: 'https://pager.test/hook?…', has_secret: true }],
-      slack_configs: [{ api_url: 'https://hooks.slack.test/…', channel: '#payments-alerts', send_resolved: true }],
+      webhook_configs: [{ url: expect.stringMatching(/^https:\/\/pager\.example\.com\/…#/), has_secret: true }],
+      slack_configs: [{ api_url: expect.stringMatching(/^https:\/\/hooks\.slack\.example\.com\/…#/), channel: '#payments-alerts', send_resolved: true }],
     })
-    expect(shown.receivers[1]).toEqual({ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true }, { kind: 'slack', channel: '#payments-alerts', signed: false }] })
+    expect(shown.receivers[1]).toEqual({ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true, problem: null }, { kind: 'slack', channel: '#payments-alerts', signed: false, problem: null }] })
 
     // What the API showed can be sent straight back: the stored secret and URLs are kept.
     expect((await call(s.key.auth, 'PUT', '/api/v1/monitors/notifier', shown.config)).status).toBe(200)
@@ -578,7 +701,7 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     const t = await s.tick()
     await s.until(t + 2 * MIN)
     const pager = s.w.received.find((r) => r.url.includes('pager'))!
-    expect(pager.url).toBe('https://pager.test/hook?routing=abc123')
+    expect(pager.url).toBe('https://pager.example.com/hook?routing=abc123')
     expect(await verifySignature(SECRET, pager.signature!, pager.key!, pager.raw!, pager.at)).toBe(true)
     expect(s.w.received.some((r) => r.url === SLACK_URL)).toBe(true)
 

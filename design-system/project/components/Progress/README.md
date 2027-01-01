@@ -1,6 +1,6 @@
 Work that takes long enough to notice, reported as it actually is. `vz-progress`: a `stroke`-high track, a bar whose length is a measured fraction, and a line with what is being done, the elapsed time, and one action.
 
-- Show it only after 400 ms of waiting. Once shown, keep it for at least 300 ms so it never flashes. Never show it for an automatic refresh; update the panel's age instead.
+- Show it only after 400 ms of waiting, and take it away in the frame that shows what was waited for, however soon that is: the answer is the change a person sees, and a line that stays over it says that it is still awaited (until version 10 it was kept 300 ms). Never show it for an automatic refresh; update the panel's age instead.
 - The bar is drawn only when there is a real numerator and denominator (files, shards, bytes), and its length is exactly that fraction, including when work stops early. Script sets it (`transform: scaleX(fraction)`) from those two numbers; no markup writes a length. Without one, add `data-unmeasured`: there is no track at all, and the sentence and the running time are the indicator.
 - The sentence names the work in terms the person can act on: "Scanning 12 of 40 files", not "Loading". It is the live region (`role="status"`) and changes only when the stage changes; the elapsed time is `aria-hidden` so it is not announced every tick.
 - The action is Cancel from 2 s, and Retry when work ended incomplete.

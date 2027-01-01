@@ -21,11 +21,11 @@ import type { PromMatrix } from '../../contracts/engine'
 import type { SloDetail, SloRuleV2 } from '../contracts-proposal/rules.v2'
 import { parseRuleFile } from '../src/rules'
 import { DEFAULT_RULER_CONFIG } from '../src/ruler'
-import { coarseExpr, warmSlo } from '../src/history'
-import { evalSlo, newSloRt, readSloRows, roughDuration, sloGeometry, type SloRow, type SloRt } from '../src/slo'
+import { warmSlo } from '../src/history'
+import { coarseExprOf, evalSlo, newSloRt, readSloRows, roughDuration, sloGeometry, type SloRow, type SloRt } from '../src/slo'
 import { toSeries, type Series } from '../src/statemachine'
 import { Crash, FREE_PLAN, T0, tenantWorld, world } from './harness'
-import { MIN, notifierStub, ok, rulerStub, runNotifierUntil, setup, vec } from './helpers'
+import { decode, MIN, notifierStub, ok, rulerStub, runNotifierUntil, setup, vec } from './helpers'
 
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
@@ -224,19 +224,21 @@ async function rig(opts: { slo?: Record<string, unknown>; extra?: unknown[]; bad
   w.batch = opts.batch ?? false
   const total = opts.total ?? 1000
   const series = opts.labels ?? (() => [{}])
-  /** Query times of live ticks, in order: index i is the i-th evaluation. */
+  /** Query times of live ticks, in order: index i is the i-th evaluation. A tick asks for the buckets before its own too; what is before the first is history. */
   const times: number[] = []
+  let first = Infinity
   const live = (t: number) => {
-    if (!times.includes(t)) times.push(t)
-    return times.indexOf(t)
+    const i = Math.round((t - first) / MIN)
+    if (i >= 0 && !times.includes(t)) times.push(t)
+    return i
   }
   w.evaluate = (q, t) => {
     if (!q.includes('viz_slo_part')) return vec()
     const i = live(t)
     const out: [Record<string, string>, number][] = []
-    for (const l of series(i)) {
+    for (const l of series(Math.max(0, i))) {
       out.push([{ ...l, viz_slo_part: 'total' }, total])
-      out.push([{ ...l, viz_slo_part: 'bad' }, (opts.bad ?? (() => 0))(i)])
+      out.push([{ ...l, viz_slo_part: 'bad' }, i < 0 ? 0 : (opts.bad ?? (() => 0))(i)])
     }
     return vec(...out)
   }
@@ -252,6 +254,7 @@ async function rig(opts: { slo?: Record<string, unknown>; extra?: unknown[]; bad
     return { resultType: 'matrix', result: labels.flatMap((l) => [{ metric: { ...l, viz_slo_part: 'total' }, values: values(total * width) }, { metric: { ...l, viz_slo_part: 'bad' }, values: values(0) }]) }
   }
   const saved = ok(await stub.saveGroups(tenant, { groups: [{ name: 'slos/1m', interval: '1m', rules: [...(opts.extra ?? []), sloEntry(opts.slo)] }] }))
+  first = saved.groups[0]!.nextEvaluationMs
   return {
     tenant,
     stub,
@@ -277,7 +280,7 @@ async function rig(opts: { slo?: Record<string, unknown>; extra?: unknown[]; bad
       const status = ok(await stub.rules(tenant)).rules.find((x) => x.name === 'CheckoutSLO')!.slo!.warmup!
       const fine = { promql: rule.expr, ...status.reads.find((x) => x.stepMs === MIN)! }
       const c = status.reads.find((x) => x.stepMs !== MIN)
-      const coarse = c ? { promql: coarseExpr(rule, c.stepMs), ...c } : null
+      const coarse = c ? { promql: coarseExprOf(rule.slo.sli, c.stepMs), ...c } : null
       const io = { planner: { plan: async () => FREE_PLAN }, range: { range: async (q: string, s0: number, e: number, st: number) => w.range!(q, s0, e, st) as PromMatrix }, budget: { scanSamples: Infinity, bytesToRead: Infinity }, memoryBytes: 1 << 30, cpu: { budgetMs: Infinity } }
       const warm = await warmSlo(rule, MIN, fine, coarse, io)
       if (!warm.ok) throw new Error(JSON.stringify(warm))
@@ -293,33 +296,13 @@ async function rig(opts: { slo?: Record<string, unknown>; extra?: unknown[]; bad
   }
 }
 
-/** A rule's state as plain data: the counters, and per series its last outcome and the buckets each ring holds. */
-function decode(rt: SloRt) {
-  const ring = (r: { size: number; get(s: number): [number, number] }, last: number | null) => {
-    if (last === null) return []
-    const out: (number | null)[] = []
-    for (let s = last - r.size + 1; s <= last; s++) {
-      const [b, t] = r.get(s)
-      out.push(b === b ? b : null, t === t ? t : null)
-    }
-    return out
-  }
-  return {
-    origin: rt.origin,
-    lastSlot: rt.lastSlot,
-    lastCoarse: rt.lastCoarse,
-    lastTs: rt.lastTs,
-    series: [...rt.series.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, s]) => ({ k, labels: s.labels, last: s.last, seenAt: s.seenAt, fine: ring(s.fine, rt.lastSlot), coarse: ring(s.coarse, rt.lastCoarse) })),
-  }
-}
-
 describe('in the Ruler object', () => {
   it('one query per SLO rule per tick, in the group\'s one batch call; the page fires on the first bad minute and the ticket on the fifth, each routed by severity with the sentence', async () => {
     const r = await rig({ batch: true, extra: [{ alert: 'Up', expr: 'up == 0' }], bad: (i) => (i >= 2 && i < 7 ? 1000 : 0) })
     const notifier = notifierStub(r.tenant)
     ok(await notifier.setConfig(r.tenant, {
       route: { receiver: 'tickets', group_by: ['alertname', 'severity'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h', routes: [{ match: { severity: 'page' }, receiver: 'pager' }] },
-      receivers: [{ name: 'tickets', webhook_configs: [{ url: 'https://tickets.test/hook' }] }, { name: 'pager', webhook_configs: [{ url: 'https://pager.test/hook' }] }],
+      receivers: [{ name: 'tickets', webhook_configs: [{ url: 'https://tickets.example.com/hook' }] }, { name: 'pager', webhook_configs: [{ url: 'https://pager.example.com/hook' }] }],
     }))
     const states: { i: number; page: string | null; ticket: string | null }[] = []
     for (let i = 0; i < 40; i++) {
@@ -330,15 +313,18 @@ describe('in the Ruler object', () => {
     }
     // ONE batch call per tick, with the alerting rule's expression and the SLO's one expression.
     expect(r.w.batchCalls).toHaveLength(40)
-    for (const call of r.w.batchCalls) expect(call.map((q) => q.promql)).toEqual(['up == 0', 'label_replace(sum(increase(requests_total[1m])), "viz_slo_part", "total", "", "") or label_replace(sum(increase(errors_total[1m])), "viz_slo_part", "bad", "", "")'])
+    // The SLO's: the events of the tick's minute and the two before it, counted between the grid's 15 s readings.
+    const counted = (metric: string) => `sum\\(\\(sum_over_time\\(irate\\(last_over_time\\(${metric}\\[5m\\](?: offset -?[0-9ms]+)?\\)\\[30s:15s\\]\\)\\[1m:15s\\]\\) \\* 15\\)\\)`
+    const oneQuery = new RegExp(`^label_replace\\(${counted('requests_total')}, "viz_slo_part", "total", "", ""\\) or label_replace\\(${counted('errors_total')}, "viz_slo_part", "bad", "", ""\\)$`)
+    for (const call of r.w.batchCalls) expect(call).toMatchObject([{ promql: 'up == 0' }, { promql: expect.stringMatching(oneQuery), range: { startMs: call[1]!.timeMs - 2 * MIN, stepMs: MIN } }])
     // Five minutes of total outage from the third: page after 1 bucket (formula 51.8 s), ticket after 5
     // (4.32 min); the page holds while the 6 h / 30 m alert burns (5,000 bad events of 30,000 in its
     // short window) and resolves when the outage leaves that window, 30 minutes after it ended.
     expect(states.find((s) => s.page === 'firing')!.i).toBe(2)
     expect(states.find((s) => s.ticket === 'firing')!.i).toBe(6)
     expect(states.find((s) => s.i > 2 && s.page !== 'firing')!.i).toBe(36)
-    const pages = r.w.received.filter((x) => x.url.startsWith('https://pager.test'))
-    const tickets = r.w.received.filter((x) => x.url.startsWith('https://tickets.test'))
+    const pages = r.w.received.filter((x) => x.url.startsWith('https://pager.example.com'))
+    const tickets = r.w.received.filter((x) => x.url.startsWith('https://tickets.example.com'))
     type Body = { status: string; alerts: { status: string; labels: Record<string, string>; annotations: Record<string, string> }[] }
     const firstPage = (pages[0]!.body as Body).alerts[0]!
     expect(firstPage.labels).toMatchObject({ alertname: 'CheckoutSLO', severity: 'page' })

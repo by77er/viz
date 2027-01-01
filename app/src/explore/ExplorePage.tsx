@@ -2,31 +2,34 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { PromApiError } from '../api/client'
-import { answerLine, busyLine, errorAdvice, errorKind, retryDelayMs, shouldRetry } from '../api/errors'
+import { answerLine, busyLine, errorAdvice, errorKind, isLimited, retryDelayMs, shouldRetry } from '../api/errors'
 import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
-import { Chart, figureFormat, toSpec, type ShownRange } from '../charts'
+import { Chart, chartUnit, figuresOf, toSpec, type ShownRange } from '../charts'
 import { reservedStyle } from '../charts/Chart'
-import { chartRules } from '../charts/systemChart'
 import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
+import { HeldBody } from '../lib/HeldBody'
 import { nameSeries } from '../lib/naming'
 import { countRender } from '../lib/renders'
-import { alignSeries, seriesStats } from '../lib/series'
+import { alignSeries, latest } from '../lib/series'
 import { alignWindow, autoStep, bucketWidth, type QueryWindow } from '../lib/step'
 import { parseDuration, resolveTimeSpec, stepWords } from '../lib/time'
-import { dayPrefix, LOCAL, momentText, rangeWords, zoneShiftMs } from '../lib/timeInput'
+import { momentText, rangeWords } from '../lib/timeInput'
 import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { useBackendInfo } from '../shell/AppShell'
 import { MOD, useCommands } from '../shell/commands'
+import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
 import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
 import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
-import { PRESETS, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { beforeRecording, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
+import { recording } from '../lib/recording'
 
 const exploreRoute = getRouteApi('/explore')
 const PromqlEditor = lazy(() => import('../editor/PromqlEditor'))
@@ -116,15 +119,10 @@ interface PreparedTable {
 /** The table of a result: the latest value of each series, in the chart's unit and number format. */
 function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
   const naming = nameSeries(aligned.series.map((s) => s.labels))
-  const stats = aligned.series.map((s) => seriesStats(aligned.xs, s.values))
-  let lo = 0
-  let hi = 0
-  for (const s of stats) {
-    if (s.min != null && s.min < lo) lo = s.min
-    if (s.max != null && s.max > hi) hi = s.max
-  }
-  const format = figureFormat(chartRules(), chart.unit, lo, hi)
-  const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, last: stats[i]!.last, lastAt: stats[i]!.lastAt, text: format.value(stats[i]!.last) }))
+  const ends = aligned.series.map((s) => latest(aligned.xs, s))
+  const figures = figuresOf(chart)
+  const points = figures.column(ends.map((e) => e.last))
+  const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, ...ends[i]!, text: figures.value(ends[i]!.last), pad: points(ends[i]!.last) }))
   // The columns: the labels that differ, most distinguishing first. A single series shows every label.
   let columns = naming.distinguishing
   let common = naming.common
@@ -133,7 +131,7 @@ function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
     columns = keys.includes('__name__') ? ['__name__', ...keys.filter((k) => k !== '__name__')] : keys
     common = {}
   }
-  return { rows, unit: format.unit, columns, common }
+  return { rows, unit: figures.unit, columns, common }
 }
 
 /** Run `work` when the page has nothing to paint or answer (within a second at the latest). Returns its cancellation. */
@@ -186,7 +184,7 @@ export function ExplorePage() {
 
   const window_ = useMemo<QueryWindow | null>(() => {
     if (widthBucket === null) return null
-    const now = Date.now() / 1000
+    const now = clockNow() / 1000
     const start = resolveTimeSpec(search.from, now)
     const end = resolveTimeSpec(search.to, now)
     if (!(end > start)) return null
@@ -223,7 +221,7 @@ export function ExplorePage() {
       const t0 = performance.now()
       const res = await client.queryRangeMatrix(request.q, w.start, w.end, w.step, { signal })
       // The result takes its own description with it: the request, the window, the unit, the time.
-      return { ...identify(request, w, Date.now()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
+      return { ...identify(request, w, clockNow()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
     },
     // A result is new every time and never edited: comparing it with the last one, field by
     // field, is work for nothing.
@@ -301,20 +299,16 @@ export function ExplorePage() {
   const isEmpty = !!result && result.matrix.series.length === 0
 
   // ---- the chart: the design system's, given the result as it takes one (charts/spec.ts).
-  // Its clock is UTC; the result's times are moved by the local offset at the window's end, so
-  // it reads local time, the zone the time range fields state.
-  const shiftMs = useMemo(() => (result ? zoneShiftMs(LOCAL, result.window.end * 1000) : 0), [result])
+  // That the API sent a warning is said beside the result, in the chart's name and in its text form (design review M2).
+  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
   const chart = useMemo(
     () =>
       hasData && result && description
-        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: description.unit, query: result.request.q, shiftMs, typed: true })
+        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: chartUnit(description.unit), query: result.request.q, partial })
         : null,
-    [hasData, aligned, result, description, shiftMs],
+    [hasData, aligned, result, description, partial],
   )
   const [shownRange, setShownRange] = useState<ShownRange | null>(null)
-  // What the head says beside the range the chart writes: the day, and that the API sent a warning. The chart's name and its text form say both too (design review M2).
-  const day = result ? dayPrefix(result.window.start, result.window.end, Date.now()) : ''
-  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
 
   // ---- keyboard & commands
   // The form of the result is local: it changes in this render and the URL follows.
@@ -441,7 +435,7 @@ export function ExplorePage() {
       { id: 'v-text', group: 'View', title: 'Switch between the chart and the text form', shortcut: 'T', keywords: 'toggle digest accessible agent show', run: toggleView },
       { id: 'v-table', group: 'View', title: 'Show the result as a table', run: () => setView('table') },
       { id: 'v-json', group: 'View', title: 'Show the raw JSON', run: () => setView('json') },
-      ...PRESETS.map((p) => ({
+      ...presetsFor(clockNow(), isFrozen() ? recordingStart() : null).map((p) => ({
         id: `t-${p}`,
         group: 'Time range' as const,
         title: `Show the last ${presetWords(p)}`,
@@ -480,11 +474,18 @@ export function ExplorePage() {
     }
   }, [backendDown, backendUp])
   const widest = search.to === 'now' && search.from === 'now-24h'
+  // A recording's range wholly before its metrics: the empty result says where the recording starts.
+  const held = isFrozen() ? recordingStart() : null
+  const outside = result && held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, clockNow(), held) : null
   const alternative = window_ ? shorterRange(window_.end - window_.start) : null
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
   const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
   const shown = drawn ? description : null
-  const errorNode: ReactNode = error ? (
+  // Refused by a recording's limit: nothing is wrong with the query, and it goes again by itself.
+  const againAt = useAskAgain(error, () => void query.refetch())
+  const errorNode: ReactNode = isLimited(error) && againAt !== null ? (
+    <LimitedState error={error} retryAt={againAt} />
+  ) : error ? (
     <ErrorState
       error={error}
       tries={query.failureCount}
@@ -499,7 +500,7 @@ export function ExplorePage() {
     />
   ) : null
   const chartError = useMemo(() => (error && errorNode ? { title: error.message, node: errorNode } : null), [error, errorNode])
-  const now = Date.now()
+  const now = clockNow()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
   const progress =
@@ -601,14 +602,7 @@ export function ExplorePage() {
                 <span data-testid="result-range">
                   {shown.staleText ? '· ' : ''}
                   {/* The chart writes the range it shows here, and again when it is zoomed (Chart, draw). With no chart (no series matched) the page writes the range that was asked. */}
-                  {hasData ? (
-                    <>
-                      {day ? `${day}, ` : ''}
-                      <span data-range="" />
-                    </>
-                  ) : (
-                    rangeWords(result.window.start, result.window.end, now)
-                  )}
+                  {hasData ? <span data-range="" /> : rangeWords(result.window.start, result.window.end, now)}
                 </span>
                 <span data-testid="result-step">
                   · every <span className="vz-qty">{stepWords(result.window.step)}</span>
@@ -618,9 +612,20 @@ export function ExplorePage() {
             ) : (
               // The meta's place while no result is on screen, so the head is the same height when one lands.
               <span className="vz-panel-meta is-reserved" aria-hidden="true">
-                <span>18 Nov, 09:30 to 12:30</span>
-                <span>· every 15 s</span>
-                <span>· updated just now</span>
+                {isFrozen() && window_ ? (
+                  // A recording's are known before the answer, and shorter or longer by a year: on a phone that is a line.
+                  <>
+                    <span>{rangeWords(window_.start, window_.end, now)}</span>
+                    <span>· every {stepWords(window_.step)}</span>
+                    <span>· as recorded</span>
+                  </>
+                ) : (
+                  <>
+                    <span>18 Nov 09:30 to 12:30</span>
+                    <span>· every 15 s</span>
+                    <span>· updated just now</span>
+                  </>
+                )}
               </span>
             )}
             <div className="vz-segmented" role="group" aria-label="Show the result as">
@@ -644,34 +649,35 @@ export function ExplorePage() {
           )}
           {shown && partial && <Warnings words={partial} />}
 
-          <div className="vz-panel-body region" data-view={view}>
+          <HeldBody form={`${view} ${drawn} ${!result && !error}`} view={view}>
             {progress}
             {chart && result && (
               <Chart
-                spec={chart.spec}
-                shiftMs={shiftMs}
-                stepWords={stepWords(result.window.step)}
+                spec={chart}
                 view={CHART_VIEW}
                 textFormId={TEXT_FORM}
                 error={view === 'chart' ? chartError : null}
                 onShownRange={setShownRange}
                 parked={view !== 'chart' || !drawn}
-                day={day}
-                partial={partial}
               />
             )}
             {error && !(hasData && view === 'chart') ? (
-              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height.
-              <div className="vz-chart">{errorNode}</div>
+              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height. A query that goes again by
+              // itself holds the whole of the chart's, which comes by itself too.
+              <div className="vz-chart" style={againAt !== null ? reservedStyle(CHART_VIEW) : undefined}>
+                {errorNode}
+              </div>
             ) : isEmpty && shown && result ? (
               <div className="vz-chart">
                 <div className="vz-empty" data-testid="empty-state" role="status">
                   <p className="vz-empty-title">No series matched</p>
                   <p>
                     Nothing matched <span className="vz-qty">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
-                    <span className="vz-qty">{momentText(result.window.end, now)}</span>. Check the metric name and the label matchers, or widen the time range.
+                    <span className="vz-qty">{momentText(result.window.end, now)}</span>
+                    {/* A range wholly before a recording is empty because of where it is, not because of the query. */}
+                    {`. ${outside ?? 'Check the metric name and the label matchers, or widen the time range.'}`}
                   </p>
-                  {!widest && (
+                  {(!widest || outside) && (
                     <div className="vz-controls">
                       <button className="vz-button" data-size="sm" onClick={() => onRange('now-24h', 'now')} data-focus-after="[data-testid=time-from]">
                         Show the last 24 h
@@ -688,7 +694,7 @@ export function ExplorePage() {
             {/* The chart writes its text form into this element whenever it draws, so it is always here. */}
             <TextView id={TEXT_FORM} hidden={!(drawn && hasData && view === 'text')} />
             {drawn && hasData && result && view === 'json' && <JsonView data={result.matrix} elapsedMs={result.elapsedMs} />}
-          </div>
+          </HeldBody>
         </section>
       )}
     </div>
@@ -747,9 +753,9 @@ function ErrorState({
 }) {
   const api = error instanceof PromApiError ? error : null
   const kind = errorKind(error)
-  // Parse errors carry "line:column" from Prometheus; queries are one line, so the column is
-  // the character. The viz API gives no position (README, "Needed changes in query/"): the
-  // editor's parser, which underlines the same error, says where it is.
+  // Parse errors carry "line:column", from Prometheus and from the viz API; queries are one line,
+  // so the column is the character. For a message without it, the editor's parser, which
+  // underlines the same error, says where it is.
   const at = /\b1:(\d+): parse error/.exec(error.message)
   const fromEditor = !at && kind === 'query' && /parse error/.test(error.message) ? syntaxErrorAt() : null
   const character = at ? Number(at[1]) : fromEditor !== null ? fromEditor + 1 : null
@@ -800,8 +806,10 @@ function ErrorState({
   )
 }
 
-/** Before any query in this view: what will appear, and how to ask (FirstRun). */
+/** Before any query in this view: what will appear, and how to ask (FirstRun). Examples only where the data is known: the mock's, a recording's. */
 function StartState({ mock }: { mock: boolean }) {
+  const recorded = recording()?.examples ?? []
+  const examples = recorded.length > 0 ? recorded : mock ? MOCK_EXAMPLES : []
   return (
     <section className="vz-start" data-testid="start-state" aria-labelledby="start-title">
       <h2 className="vz-section-title" id="start-title">
@@ -818,11 +826,11 @@ function StartState({ mock }: { mock: boolean }) {
           </p>
         </li>
       </ol>
-      {mock && (
+      {examples.length > 0 && (
         <>
-          <p>Or open one of these on the mock's data:</p>
+          <p>{recorded.length > 0 ? 'Or open one of these on the recorded data:' : "Or open one of these on the mock's data:"}</p>
           <ul className="vz-links">
-            {MOCK_EXAMPLES.map((ex) => (
+            {examples.map((ex) => (
               <li key={ex.q}>
                 <Link to="/explore" search={{ q: ex.q }} className="vz-link" data-focus-after="[data-testid=run]">
                   {ex.title}

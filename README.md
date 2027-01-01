@@ -32,6 +32,7 @@ and `design/DECISIONS.md` (each decision, its alternatives and what would change
 | `compact/` | Merges a tenant's small files into fewer, larger ones |
 | `janitor/` | Retention, expiry and physical deletion |
 | `stack/` | The write path deployed as one script, with its queues, cron and soak test |
+| `e2e/` | End-to-end tests of a deployed viz, through its public URL |
 | **Read path and engines** | |
 | `query/` | Prometheus HTTP API Worker, with query leaves as Durable Objects; Tempo and Loki HTTP APIs behind `QUERY_SIGNALS`, on in production from #21 (D91) |
 | `engine/` | Rust engine crates compiled to WebAssembly: storage, PromQL, query, TraceQL, LogQL (the last two clean-room; they read the span and log files storage writes, and the query Worker serves them behind `QUERY_SIGNALS`, on in production from #21, D91) |
@@ -49,7 +50,10 @@ and `design/DECISIONS.md` (each decision, its alternatives and what would change
 | `spec/` | Protocol models of the write and read path, checked against the invariants |
 | `bench/` | Rust/WASM versus JavaScript engine benchmark, with results |
 | `spikes/` | Experiments deployed to Cloudflare, each with its result and cleanup state |
-| `deploy/` | How a push to `main` becomes a deployment at `viz.bitcru.sh` (`vis.bitcru.sh` kept for data senders during a transition, D75), and how to roll back |
+| `demo/` | A synthetic shop that sends metrics, traces and logs, and the public demo at `demo.viz.bitcru.sh`: a read-only recording of it, served by one Worker (D97) |
+| `deploy/` | How a push to `main` becomes a deployment at `viz.bitcru.sh` (`vis.bitcru.sh` kept for data senders during a transition, D75), and how to roll back; `deploy/RUNNING.md`: running viz, what to do when something is wrong, and how to put up one of your own |
+
+To run a viz in a Cloudflare account of your own, begin with `deploy/RUNNING.md`, "Your own viz".
 
 Each component has a README with what is implemented, what is not, how it was verified
 and its known risks.

@@ -21,7 +21,7 @@
  *   /.well-known/oauth-protected-resource[/mcp]                 → MCP     (OAuth protected resource metadata, RFC 9728)
  *   /.well-known/oauth-authorization-server, /oauth/register,
  *   /oauth/authorize, /oauth/token, /oauth/revoke               → CONTROL (the OAuth authorization server for MCP clients, D44)
- *   /healthz                                                    → this Worker: asks each backend's health route
+ *   /healthz                                                    → this Worker: asks each Worker behind it for its health (health.ts)
  *   /api/v1/bootstrap (POST)                                    → this Worker: first key of a tenant, only while
  *                                                                 the one-time secret VIZ_BOOTSTRAP is set
  *   the web app's documents (/, /explore, …: GET and HEAD)      → this Worker: the document of the build this
@@ -50,14 +50,22 @@
  *     other path) a 308 to the same path and query on the canonical host: one issuer only.
  * Any other host (a test, a stage) is served as the canonical host: production routes only its two
  * custom domains to this Worker (no workers.dev, no preview URLs), and the issuer is PUBLIC_URL
- * whatever the Host. Aliases configured but unreadable: an alias host gets 500, never a guess.
+ * whatever the Host. Aliases configured but unreadable: an alias host gets 503, never a guess.
+ *
+ * Schemes: every https answer on the canonical host says Strict-Transport-Security (HSTS below). A
+ * request over plain http is not served (`onPlainHttp`): 403 for the API, for anything that
+ * changes something and for anything with a credential, and a 308 to https for a page. A loopback
+ * host is exempt: local development and app/real run this Worker there. In production the zone
+ * redirects http to https before this Worker is asked.
  *
  * Transparency: the request object is passed on as it arrived (method, URL, headers, body
  * stream), and the backend's response is returned with its status, status text, headers and
- * body stream; the only change is the added `x-viz-route` header. Nothing is buffered.
+ * body stream; the only changes are the added `x-viz-route` header and, on the canonical host, HSTS. Nothing is buffered.
  */
 
+import { readCapped } from '../../../contracts/body'
 import API_ROOTS from './api-roots.json'
+import { deploymentHealth } from './health'
 import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
 export interface Env {
@@ -66,6 +74,8 @@ export interface Env {
   CONTROL: Fetcher
   RULER: Fetcher
   MCP: Fetcher
+  /** viz-publisher, asked for its health only (health.ts): no request is routed to it. */
+  PUBLISHER?: Fetcher
   /** control's Tenant Durable Object, bound by script_name. Used only by /api/v1/bootstrap. */
   TENANT: DurableObjectNamespace
   /**
@@ -85,9 +95,9 @@ export interface Env {
   VIZ_HOST_ALIASES?: string
   /**
    * The web app this version serves, set by deploy/configure.mjs from app/serve.json and the build
-   * (deploy/lib/app.mjs `appVar`): JSON `{ "v": 1, "build": "<hash>", "etag": "\"…\"", "documents":
-   * ["/", …], "headers": { … }, "document": "<!doctype html>…" }`. Without it there is no app and
-   * every such path is the ordinary 404.
+   * (deploy/lib/app.mjs `appVar`): JSON `{ "v": 1, "build": "<hash>", "etag": "\"…\"", "keepsOpener":
+   * ["/connect"], "documents": ["/", …], "headers": { … }, "document": "<!doctype html>…" }`
+   * (`keepsOpener` may be absent). Without it there is no app and every such path is the ordinary 404.
    */
   VIZ_APP?: string
 }
@@ -100,6 +110,8 @@ export interface App {
   build: string
   etag: string
   documents: ReadonlySet<string>
+  /** Documents served without Cross-Origin-Opener-Policy, so that a page of another site that opened one in a window keeps hold of it (D107). Nothing else differs between documents. */
+  keepsOpener: ReadonlySet<string>
   headers: Readonly<Record<string, string>>
   document: string
 }
@@ -178,20 +190,11 @@ export function routeOf(path: string): Route | null {
   return null
 }
 
-/** The health route each backend serves without a credential, reached only through its service binding. */
-export const HEALTH_PATHS: Record<Backend, string> = {
-  ingest: '/healthz',
-  query: '/healthz',
-  control: '/healthz',
-  ruler: '/healthz',
-  mcp: '/healthz',
-}
-
 export const ENTRYPOINTS = {
   ingest: [
     'POST /api/v1/write (Prometheus Remote Write 1.0)',
+    'POST /api/v1/push (the same, at the path that senders to Mimir and Cortex use)',
     'POST /v1/metrics (OTLP/HTTP metrics)',
-    'POST /api/v1/push',
     'POST /v1/traces, POST /v1/logs (OTLP/HTTP traces and logs; when the deployment enables them)',
     'POST /loki/api/v1/push (Loki push; when the deployment enables logs)',
   ],
@@ -224,17 +227,19 @@ export const ENTRYPOINTS = {
 }
 
 const BINDING: Record<Backend, keyof Pick<Env, 'INGEST' | 'QUERY' | 'CONTROL' | 'RULER' | 'MCP'>> = { ingest: 'INGEST', query: 'QUERY', control: 'CONTROL', ruler: 'RULER', mcp: 'MCP' }
-const HEALTH_TIMEOUT_MS = 5_000
 const TENANT_ID = /^[A-Za-z0-9_-]{1,64}$/ // contracts/ledger.ts TENANT_ID
 
 function json(status: number, body: unknown, route: string, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'x-viz-route': route, ...extra },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'x-viz-route': route, ...extra },
   })
 }
 
-/** Hand the request to a backend and return its answer as it came, plus `x-viz-route`. */
+/**
+ * Hand the request to a backend and return its answer as it came, plus `x-viz-route`, and `nosniff`:
+ * whatever a service answers is of the type it names, and no service has to remember to say so.
+ */
 async function forward(req: Request, env: Env, backend: Backend): Promise<Response> {
   let res: Response
   try {
@@ -249,31 +254,14 @@ async function forward(req: Request, env: Env, backend: Backend): Promise<Respon
   // hence the new object.
   const out = new Response(res.body, res)
   out.headers.set('x-viz-route', backend)
+  out.headers.set('X-Content-Type-Options', 'nosniff')
   return out
-}
-
-async function probe(env: Env, backend: Backend): Promise<{ ok: boolean; status: number | null; ms: number; error?: string }> {
-  const start = Date.now()
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS)
-  try {
-    const res = await env[BINDING[backend]].fetch(new Request(`https://gateway.internal${HEALTH_PATHS[backend]}`, { signal: ctrl.signal }))
-    await res.body?.cancel()
-    return { ok: res.status === 200, status: res.status, ms: Date.now() - start }
-  } catch (e) {
-    return { ok: false, status: null, ms: Date.now() - start, error: ctrl.signal.aborted ? 'timeout' : 'no answer' }
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 async function health(req: Request, env: Env): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'health', { Allow: 'GET, HEAD' })
-  const names: Backend[] = ['ingest', 'query', 'control', 'ruler', 'mcp']
-  const results = await Promise.all(names.map((b) => probe(env, b)))
-  const backends = Object.fromEntries(names.map((b, i) => [b, results[i]]))
-  const healthy = results.every((r) => r.ok)
-  return json(healthy ? 200 : 503, { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }, 'health')
+  const found = await deploymentHealth(env)
+  return json(found.status === 'healthy' ? 200 : 503, found, 'health')
 }
 
 // ---- bootstrap ----
@@ -338,8 +326,8 @@ async function bootstrap(req: Request, env: Env, now: number): Promise<Response>
   if (token === null || !match) return json(401, { error: 'invalid bootstrap token' }, 'bootstrap', { 'WWW-Authenticate': 'Bearer realm="viz-bootstrap"' })
   if (now >= secret.expiresAt) return json(403, { error: 'the bootstrap window has closed; run deploy/bootstrap.mjs again' }, 'bootstrap')
   const url = new URL(req.url)
-  const body = req.body ? await req.arrayBuffer() : new ArrayBuffer(0)
-  if (url.search !== '' || body.byteLength > 0) {
+  // Its limit is no body at all: the first byte is refused, the rest is not read.
+  if (url.search !== '' || (await readCapped(req, 0)) === null) {
     return json(400, { error: 'bootstrap takes no parameters and no body: the tenant is the one bound into the one-time secret' }, 'bootstrap')
   }
   const stub = env.TENANT.get(env.TENANT.idFromName(secret.tenant)) as unknown as TenantRpc
@@ -434,6 +422,42 @@ async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origi
   return json(308, { status: 'moved', error: `${url.host} has moved to ${new URL(origin).host}; use ${location}`, location }, 'redirect', { Location: location })
 }
 
+// ---- schemes ----
+
+/**
+ * What every https answer of the canonical host says: use https for this host from now on. One day,
+ * to begin with: a browser that has seen it cannot be told otherwise before it ends. It is to be
+ * raised (a year is usual) once it has been in production without trouble. Neither
+ * `includeSubDomains` nor `preload`: other hosts of the zone are not viz's to decide about.
+ */
+const HSTS = 'max-age=86400'
+
+/** Whether this address is the canonical host over https. Not an alias (it is to go away), and not a workers.dev name (a stage's). */
+function saysHsts(url: URL, origin: string | null): boolean {
+  return url.protocol === 'https:' && origin !== null && url.origin === origin && !url.hostname.endsWith('.workers.dev')
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * A request over plain http, or null when it may be served (https, or a loopback host). 403 and not
+ * a redirect for whatever a program sends: a sender that is redirected goes on sending its key
+ * in the clear and nobody notices. 403 and not 426, which must name a protocol to change to on
+ * the same connection (RFC 9110 §15.5.22). A cookie is no credential here: viz sets none, one it sets
+ * will be `Secure`, so a cookie that comes over http is another site's (a parent domain's).
+ */
+function onPlainHttp(req: Request, url: URL, host: string): Response | null {
+  if (url.protocol !== 'http:' || LOOPBACK.has(url.hostname)) return null
+  const address = `https://${host}${url.pathname}`
+  const credential = req.headers.has('Authorization')
+  if (credential || underApiRoot(url.pathname) || (req.method !== 'GET' && req.method !== 'HEAD')) {
+    const error = `viz is served over https only; use ${address}. Nothing was done.${credential ? ' The credential in this request crossed the network unencrypted: replace it.' : ''}`
+    return json(403, { status: 'error', errorType: 'https_required', error }, 'gateway')
+  }
+  const location = `${address}${url.search}`
+  return json(308, { status: 'moved', error: `viz is served over https only; use ${address}`, location }, 'redirect', { Location: location })
+}
+
 // ---- the web app ----
 
 /**
@@ -445,10 +469,12 @@ async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origi
 export function parseApp(raw: string | undefined): App | null {
   if (!raw) return null
   try {
-    const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
+    const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; keepsOpener?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
     if (v.v !== 1 || typeof v.build !== 'string' || typeof v.document !== 'string' || v.document === '') return null
     if (typeof v.etag !== 'string' || !/^"[0-9a-f]{8,64}"$/.test(v.etag)) return null
     if (!Array.isArray(v.documents) || v.documents.length === 0 || !v.documents.every((p) => typeof p === 'string' && p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null)) return null
+    const keepsOpener = v.keepsOpener ?? []
+    if (!Array.isArray(keepsOpener) || !keepsOpener.every((p) => (v.documents as unknown[]).includes(p))) return null
     if (typeof v.headers !== 'object' || v.headers === null || Array.isArray(v.headers)) return null
     const headers: Record<string, string> = {}
     for (const [name, value] of Object.entries(v.headers)) {
@@ -458,7 +484,7 @@ export function parseApp(raw: string | undefined): App | null {
     const lower = new Map(Object.entries(headers).map(([k, x]) => [k.toLowerCase(), x]))
     // A document without its policy, or one a cache may keep, is not served at all.
     if (!lower.get('content-security-policy') || !/^text\/html\b/.test(lower.get('content-type') ?? '') || !/\bno-cache\b|\bno-store\b/.test(lower.get('cache-control') ?? '')) return null
-    return { build: v.build, etag: v.etag, documents: new Set(v.documents as string[]), headers, document: v.document }
+    return { build: v.build, etag: v.etag, documents: new Set(v.documents as string[]), keepsOpener: new Set(keepsOpener as string[]), headers, document: v.document }
   } catch {
     return null
   }
@@ -485,7 +511,7 @@ function matchesEtag(header: string | null, etag: string): boolean {
 
 /**
  * A document of the web app: 200 with the build's document and exactly the headers app/serve.json
- * gives a document, for GET and HEAD of a listed path; null for everything else (the caller
+ * gives a document (less the opener policy where it says so, D107), for GET and HEAD of a listed path; null for everything else (the caller
  * answers 404). The path is compared exactly, as the URL parser gives it: `/explore/`, `/Explore`,
  * `/%65xplore` and `/index.html` are not documents. That parser has already removed dot segments
  * (also percent-encoded ones), so `/assets/..` and `/api/v1/%2e%2e/%2e%2e/explore` arrive here as
@@ -498,6 +524,7 @@ function appDocument(req: Request, env: Env, path: string): Response | null {
   if (app === null || !app.documents.has(path)) return null
   if (req.method !== 'GET' && req.method !== 'HEAD') return null
   const headers = new Headers(app.headers)
+  if (app.keepsOpener.has(path)) headers.delete('Cross-Origin-Opener-Policy')
   headers.set('ETag', app.etag)
   headers.set('x-viz-route', 'app')
   if (matchesEtag(req.headers.get('If-None-Match'), app.etag)) return new Response(null, { status: 304, headers })
@@ -506,13 +533,24 @@ function appDocument(req: Request, env: Env, path: string): Response | null {
 
 export async function handle(req: Request, env: Env, now = Date.now()): Promise<Response> {
   const url = new URL(req.url)
-  const aliases = hostAliases(env.VIZ_HOST_ALIASES)
   const origin = canonicalOrigin(env)
+  const res = await answer(req, env, now, url, origin)
+  if (saysHsts(url, origin)) res.headers.set('Strict-Transport-Security', HSTS)
+  return res
+}
+
+async function answer(req: Request, env: Env, now: number, url: URL, origin: string | null): Promise<Response> {
+  const aliases = hostAliases(env.VIZ_HOST_ALIASES)
+  // An alias host's https address is the canonical one: only that is there to stay.
+  const aliased = origin !== null && (aliases ?? []).some((a) => a.host === url.hostname)
+  const refused = onPlainHttp(req, url, aliased ? new URL(origin!).host : url.host)
+  if (refused) return refused
   if (aliases === null || (aliases.length > 0 && origin === null)) {
     // Misconfigured: the canonical host (and any host that is not an alias) is still served; a host that may be an alias is not guessed at.
     if (origin === null || url.host !== new URL(origin).host) {
       console.error('gateway: VIZ_HOST_ALIASES or PUBLIC_URL is not usable')
-      return json(500, { status: 'error', errorType: 'internal', error: 'the gateway\'s host configuration is not usable; nothing was done' }, 'gateway')
+      // 503 and not 500: this answers data paths too, and OpenTelemetry senders drop what is answered 500 (D116).
+      return json(503, { status: 'error', errorType: 'unavailable', error: 'the gateway\'s host configuration is not usable; nothing was done' }, 'gateway', { 'Retry-After': '30' })
     }
   } else {
     const alias = aliases.find((a) => a.host === url.hostname)

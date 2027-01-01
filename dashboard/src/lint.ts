@@ -4,7 +4,7 @@
  */
 import { findVariables, isSafeBare } from './expr.ts'
 import { canonicalJson, hasOwn, pointer } from './json.ts'
-import type { Dashboard, Issue, LintWarning, Panel, Query } from './types.ts'
+import type { Dashboard, Issue, LintWarning, Panel, Query, TimeRange } from './types.ts'
 import { validate, walkLayout } from './validate.ts'
 
 export interface LintOptions {
@@ -32,6 +32,7 @@ export const LINT_RULES: Record<string, string> = {
   'bare-variable': 'A free-form variable used outside a string; only numbers, durations and identifiers will substitute.',
   'threshold-order': 'Thresholds where a less severe level is harder to reach than a more severe one.',
   'empty-row': 'A layout with no panels.',
+  'empty-time-range': 'A time range that does not end after it starts, and so shows nothing.',
 }
 
 const RATE_FN = /\b(?:rate|irate|increase|delta|idelta|deriv|changes|resets)\s*\(/
@@ -92,6 +93,15 @@ function lintQueries(queries: Record<string, Query>, base: (string | number)[], 
 }
 
 /** Non-fatal warnings about a dashboard. */
+const UNIT_MS: Record<string, number> = { ms: 1, s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5, y: 31536e6 }
+
+/** False when the range is empty or backwards whenever it is looked at. One end that moves and one that does not cannot be told here. */
+function runsForward({ from, to }: TimeRange): boolean {
+  const ago = (t: string) => [...t.slice(4).matchAll(/([0-9]+)(ms|s|m|h|d|w|y)/g)].reduce((sum, m) => sum + Number(m[1]) * UNIT_MS[m[2]!]!, 0)
+  if (from.startsWith('now') !== to.startsWith('now')) return true
+  return from.startsWith('now') ? ago(from) > ago(to) : !(Date.parse(from) >= Date.parse(to))
+}
+
 export function lint(spec: unknown, opts: LintOptions = {}): LintWarning[] {
   const v = validate(spec)
   if (!v.ok) {
@@ -106,6 +116,10 @@ export function lint(spec: unknown, opts: LintOptions = {}): LintWarning[] {
 
   if (d.metadata.intent.trim().length < 30) {
     out.push({ path: '/metadata/intent', code: 'weak-intent', message: 'The intent is too short to tell a reader what question this dashboard answers.', suggestion: 'One or two sentences: who looks at this, and what they decide from it.' })
+  }
+
+  if (d.time && !runsForward(d.time)) {
+    out.push({ path: '/time', code: 'empty-time-range', message: `The time range does not end after it starts: from ${d.time.from} to ${d.time.to}.`, suggestion: 'Put the earlier time in "from", e.g. { "from": "now-6h", "to": "now" }.' })
   }
 
   // usage
