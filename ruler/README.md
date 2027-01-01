@@ -1561,9 +1561,6 @@ data names the tenant.
   `slo.status`) is not, and reads `unknown` until the next tick. The monitors list's state does
   not depend on it (only `warming`, which comes from the stored warm-up).
 
-- **503 in `openapi.json`.** Every route can answer 503 `schema_too_new` during a rollback
-  across a forward-only release; the OpenAPI document does not list it yet.
-
 - **The engine side of the contract as an RPC.** viz-query exports no entrypoint, so there is
   no `EVALUATOR` binding: a group's batch is N HTTP requests in sequence, not one plan with
   shared scans (DESIGN §7), and the ruler needs a stored service key (part 9; "Needed

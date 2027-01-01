@@ -1025,7 +1025,8 @@ which it fetches through leaves as a query does; no sample is read and no shard 
 - **Public documentation and discovery (D98).** viz-gateway serves the docs at `/docs` without a key
   or script: thirteen pages, each also Markdown at its path plus `.md` (and to `Accept: text/markdown`,
   with `Vary: Accept`; `/` answers `/index.md` that way), `/llms.txt`, `/openapi.json` (OpenAPI 3.1:
-  control's and the ruler's own documents plus the gateway's paths), the MCP tool catalog as JSON, an
+  control's and the ruler's own documents plus one list of every other route, `docs/lib/routes.mjs`; the
+  tests of the services hold their answers to it, D124), the JSON Schemas of a dashboard under `/schema/`, the MCP tool catalog as JSON, an
   experimental MCP server card at `/mcp/server-card`, the RFC 9727 catalog at `/.well-known/api-catalog`,
   `robots.txt` (`Content-Signal: search=yes, ai-input=yes, ai-train=no`) and a sitemap. Pages, the app's
   document and the Markdown twins send `Link` headers (`describedby`, `service-doc`, `service-desc`,

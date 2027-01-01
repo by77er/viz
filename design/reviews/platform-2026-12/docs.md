@@ -193,8 +193,9 @@ the key to others on the same machine while a command runs.
   `operationId` for each entry, a tag for the control plane. DOC-52 and DOC-53 then pass. QRY-F6 and CTL-F7 list more
   that the document lacks.
 - **Repaired** (D124): every route has an entry of its own, with its parameters, its answer and its errors as they are,
-  a name and a group. The tests of the five services pass each answer they get through the document, which found five
-  more differences. A Python client from the same generator read a trace from a deployment on 1 January 2027.
+  a name and a group. The tests of the five services pass the answers they get through the document, which found more
+  that was missing (the monitors', the agents' and the sign-in's refusals). A Python client from the same generator
+  read a trace from a deployment on 1 January 2027.
 
 ### DOC-F5 (major): the MCP page is wrong about what a client sees, and that touches trust
 
