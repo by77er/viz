@@ -561,6 +561,8 @@ export class Publisher extends DurableObject<PublisherEnv> {
     // release wrote. Local SQLite only, so holding other events off for it is allowed.
     void ctx.blockConcurrencyWhile(async () => {
       this.schemaState = openSchema(ctx.storage, PUBLISHER_SCHEMA)
+      // Migration 8 makes tables due, and a quiet publisher has no alarm that would find it out.
+      if (this.schemaState.status === 'ok' && this.schemaState.migrated.includes(8) && this.sql.exec(`SELECT 1 FROM tbl WHERE version > 0 LIMIT 1`).toArray().length > 0) await ctx.storage.setAlarm(Date.now())
     })
   }
 

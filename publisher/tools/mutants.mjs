@@ -282,6 +282,14 @@ const mutants = [
     edits: [['    checkSettings(env)\n', '']] },
   { id: 'F8', what: 'configure stores any value', file: P,
     edits: [["    options('publisher', patch, CONFIG_FIELDS)\n", '']] },
+  { id: 'F9', what: 'migration 8 leaves a quiet table without a deadline', file: 'src/schema.ts', tests: ['test/compat.test.ts'],
+    edits: [["FROM tbl WHERE version > 0 AND", 'FROM tbl WHERE false AND']] },
+  { id: 'F10', what: 'the deadlines of migration 8 have no alarm', file: P, tests: ['test/compat.test.ts'],
+    edits: [["toArray().length > 0) await ctx.storage.setAlarm(Date.now())", 'toArray().length > 0) void 0']] },
+  { id: 'F11', what: 'migration 8 keeps the deadlines of span and log tables with those of metrics', file: 'src/schema.ts', tests: ['test/compat.test.ts'],
+    edits: [["['signal_due', `name NOT IN", "['due', `name NOT IN"]] },
+  { id: 'F12', what: 'a checkpoint that is broken off is reported in the parser\'s words', file: 'src/log.ts', tests: ['test/said.test.ts'],
+    edits: [["reason: e.message }\n    if (malformed(e)) return { status: 'corrupt', reason: `${where}: ${MALFORMED}` }\n    throw e\n  }\n}\n\n/** A re-base the publisher did not admit", "reason: e.message }\n    if (malformed(e)) return { status: 'corrupt', reason: `${where}: ${(e as Error).message}` }\n    throw e\n  }\n}\n\n/** A re-base the publisher did not admit"]] },
 ]
 
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, mutants.map((m) => ({ name: `${m.id} ${m.what}`, edits: m.edits.map(([from, to]) => [m.file, from, to]) })))

@@ -7,7 +7,8 @@ import { evictDurableObject, runDurableObjectAlarm } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { listen } from '../../contracts/test/listen'
-import { DAY_MS, T0, addUnit, dropCheckpoints, fresh, ledgerVersion, metaDir, mirror, pairUnit, publisher, segmentsOf } from './helpers'
+import { parseLedgerLogKey } from '../../contracts/ledger'
+import { DAY_MS, T0, addUnit, dropCheckpoints, fresh, ledgerVersion, listKeys, metaDir, mirror, pairUnit, publisher, segmentsOf } from './helpers'
 
 const HOUR = 3_600_000
 /** What is said of `cell` from here on. */
@@ -75,6 +76,24 @@ describe('what the publisher says', () => {
     for (let i = 0; i < 2; i++) await runDurableObjectAlarm(p)
     expect(await p.pending()).toEqual([])
     expect(said().slice(2)).toEqual([{ event: 'publisher.tenant', level: 'log', state: 'over', since: said()[0]!.since, cell, tenant: a, status: 'ok' }])
+  })
+
+  it('a checkpoint that is broken off: that it is, without what it holds', async () => {
+    const { cell, tenant } = fresh()
+    const t = tenant('a')
+    const p = publisher(cell)
+    for (let i = 1; i <= 3; i++) await addUnit(t, pairUnit(cell, t, i, i, T0), { drain: true })
+    await mirror(t, cell)
+    const checkpoints = (await listKeys(`${cell}/ledger/tenant=${t}/`)).filter((k) => ['checkpoint', 'checkpoint_part'].includes(parseLedgerLogKey(k)?.type ?? ''))
+    expect(checkpoints.length).toBeGreaterThan(0)
+    for (const k of checkpoints) {
+      const body = await (await env.BUCKET.get(k))!.text()
+      await env.BUCKET.put(k, `${body.split('\n')[0]}\n{"file":{"secretname`)
+    }
+    const { said, raw } = hearing(cell)
+    expect((await p.publish([t])).tenants[0]).toMatchObject({ status: 'corrupt' })
+    expect(said('publisher.tenant')).toMatchObject([{ state: 'starts', tenant: t, status: 'corrupt', text: expect.stringMatching(/checkpoint.*it is not the lines of JSON that a ledger writes$/) }])
+    expect(raw.join()).not.toContain('secretname')
   })
 
   it('an expiry and a sweep that fail, each by itself', async () => {
