@@ -21,7 +21,8 @@ const FIVE = '[5m]'
 const rate = (sel: string) => `rate(http_requests_total${sel}${FIVE})`
 const quantile = (q: number, by: string, sel: string) => `histogram_quantile(${q}, sum by (le${by ? `, ${by}` : ''}) (rate(http_request_duration_seconds_bucket${sel}${FIVE})))`
 const CHECKOUT = 'service="frontend",route="/checkout"'
-const ORDERS_A_MINUTE = `60 * sum(${rate('{service="checkout",route="/api/orders",status="201"}')})`
+/** In whole orders: a page whose last step is a minute earlier (24 h, in steps of 5 min) then reads the same number. */
+const ORDERS_A_MINUTE = `round(60 * sum(${rate('{service="checkout",route="/api/orders",status="201"}')}))`
 const PROVIDER_BY_OUTCOME = `sum by (outcome) (rate(payment_provider_requests_total${FIVE}))`
 const CHECKOUTS_FAILING = `sum(${rate(`{${CHECKOUT},status=~"5.."}`)}) / sum(${rate(`{${CHECKOUT}}`)})`
 /** A count that moves has another value on a page read a minute earlier: how fast it moves is said beside it. */

@@ -42,6 +42,13 @@ describe('what the seed creates', () => {
     }
   })
 
+  it('"Orders a minute" is one query on every page that has it, in whole orders: a page that ends a minute earlier reads the same', () => {
+    const asked = specs.flatMap((d) => Object.values(d.panels).flatMap((p) => (p.title === 'Orders a minute' && 'queries' in p ? p.queries!.map((id) => d.queries![id]!.expr) : [])))
+    expect(asked).toHaveLength(3)
+    expect(new Set(asked).size).toBe(1)
+    expect(asked[0]).toMatch(/^round\(/)
+  })
+
   it('every panel says what it shows, is placed once, and every row fills the width', () => {
     for (const d of specs) {
       const placed = d.layout.kind === 'rows' ? d.layout.rows.flatMap((r) => r.items.map((i) => (typeof i === 'string' ? i : 'panel' in i ? i.panel : JSON.stringify(i)))) : []

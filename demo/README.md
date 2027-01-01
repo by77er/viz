@@ -31,7 +31,8 @@ There is no sign-in, and nothing can be changed. Where the recording has no answ
 in this recording" and leads back; so does an address the demo has no page at.
 
 A figure that stands on several pages has one value: every rate, share and percentile of the dashboards is taken over 5 minutes at any
-range, as the monitors take theirs, unless its title says over what ("last hour"). The exception is a count that moves: the orders that wait to be charged are 276 at the instant, 257 on a page whose last point is a minute earlier,
+range, as the monitors take theirs, unless its title says over what ("last hour"). "Orders a minute" is asked for in whole orders, so that a page
+whose last point is a minute earlier reads the same number. The exception is a count that moves: the orders that wait to be charged are 276 at the instant, 257 on a page whose last point is a minute earlier,
 and fewer on a monitor evaluated before that. Their panels say that about 25 more wait each minute (24 a minute over the ten minutes
 before the instant, measured here on the recording's metrics).
 
@@ -137,7 +138,7 @@ It replaces the document of each dashboard and what the list says of it (name, i
 everything else byte for byte: who changed a dashboard and when, its revision and number, the monitors, traces, logs and metric reads. The suite
 fails when recording and catalogue differ. A dashboard more or fewer, or any change to a monitor, takes a new recording.
 
-This was done after each of the two design reviews, on 31 December and 1 January: all five dashboards. So their revision and
+This was done after each of the two design reviews, and once more when the chart began to show three digits, on 31 December and 1 January: all five dashboards. So their revision and
 number are those of the text the stage held, not of the text shown.
 
 A monitor's runbook link stays a whole address (`DEMO_ORIGIN`), as the ruler takes no other. On `demo.viz.bitcru.sh` it opens in
@@ -249,13 +250,13 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | What | Where | Result |
 |---|---|---|
 | `npm run typecheck` | here | clean |
-| The generator's suite, `npx vitest run` | here | 38 of 38 |
-| Its mutants, `node scripts/mutants.mjs` | here | 22 of 22 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
+| The generator's suite, `npx vitest run` | here | 39 of 39 |
+| Its mutants, `node scripts/mutants.mjs` | here | 23 of 23 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
 | The recorder's tests, `node --test frozen/test/record.test.mjs` | here | 8 of 8 |
 | The frozen Worker's suite | here | 29 of 29 |
 | The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | here | 61 of 61 killed, each group after its unmutated tests passed |
 | `frozen.mjs verify` on `wrangler dev` | here | 98 of 98 |
-| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1113 of 1113 |
+| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1125 of 1125 |
 | Upload size, `wrangler deploy --dry-run`, on 24 December | here | 9.0 MiB, 4.4 MiB compressed |
 | `verify` and the tour on `https://demo.viz.bitcru.sh` | @@LIVEWHERE@@ | @@LIVE@@ |
 

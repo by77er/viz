@@ -118,6 +118,7 @@ async function everyPage(name, { page, seen }, { refused = [], shift = 0.05 } = 
     const size = page.viewportSize()
     await page.setViewportSize({ width: size.width, height: Math.max(size.height, await page.evaluate(() => document.documentElement.scrollHeight)) })
     await page.waitForFunction(() => [...document.querySelectorAll('svg.vz-plot')].every((x) => x.checkVisibility({ contentVisibilityAuto: true })), null, { timeout: 10_000 })
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))) // and painted, as a finger would find it
     const hit = await hitAreas(page)
     // A link inside a sentence is text, in a list as in a paragraph (which is all that hitAreas knows of); in a list of links it is not.
     const inText = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-note] ul:not(.vz-links) li a')].filter((a) => a.closest('li').innerText.trim() !== a.innerText.trim()).map((a) => a.innerText.trim()))
@@ -184,12 +185,24 @@ try {
     check(`${label}: a link's name is on one line, and its explanation directly beside it`, beside.length === 5 && beside.every((b) => b.lines === 1 && Math.abs(b.gap) <= 1), JSON.stringify(beside))
     check(`${label}: the lines of an explanation stand together`, gaps.length === 5 && gaps.every((g) => g.steps.every((x) => Math.abs(x - g.line) <= 1)), JSON.stringify(gaps))
   })
+  const ordersRead = new Set() // "Orders a minute" as the three dashboards that have it show it, on every screen
   for (const d of dashboards) {
     await view(`dashboard ${d.id}`, `/dashboards?id=${d.id}`, panels, async (page, label) => {
       const p = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel]')].map((e) => ({ id: e.dataset.panel, kind: e.dataset.kind, state: e.dataset.state, empty: !!e.querySelector('[data-testid=panel-empty]'), drawn: !!e.querySelector('svg.vz-plot .vz-line, [data-testid=panel-stat] [data-testid=stat-value], [data-testid=panel-table] tbody tr') || e.dataset.kind === 'text' })))
       check(`${label}: every one of its ${d.panels} panels shows data`, p.length === d.panels && p.every((x) => x.state !== 'failed' && !x.empty && x.drawn), p.filter((x) => x.state === 'failed' || x.empty || !x.drawn).map((x) => `${x.id} ${x.kind} ${x.state}${x.empty ? ' empty' : ''}`).join(', '))
       check(`${label}: says who changed it, by name`, /changed .* by shop-ci\./.test(await text(page, '[data-testid=dashboard-facts]')), await text(page, '[data-testid=dashboard-facts]'))
       check(`${label}: offers no Refresh`, (await count(page, '[data-testid=refresh]')) === 0)
+      // From the cells and not from `innerText`, which is empty for a chart outside the window.
+      const orders = await page.evaluate(() => {
+        const panel = [...document.querySelectorAll('[data-testid=panel]')].find((e) => e.querySelector('h1, h2, h3, h4')?.textContent.trim() === 'Orders a minute')
+        if (!panel) return null
+        const row = [...panel.querySelectorAll('tbody tr')].find((r) => /orders/.test(r.textContent))
+        return (panel.querySelector('[data-testid=stat-value]') ?? row?.cells[1])?.textContent.trim() || 'not read'
+      })
+      if (orders !== null) {
+        ordersRead.add(orders)
+        check(`${label}: orders a minute is the number every other page has`, ordersRead.size === 1 && /^\d+$/.test(orders), [...ordersRead].join(', '))
+      }
       await page.click('[data-testid=form-text]')
       check(`${label}: has a text form of every panel`, (await count(page, '[data-testid=dashboard-text-panel]')) === d.panels)
     })

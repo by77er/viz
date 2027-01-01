@@ -107,7 +107,7 @@ recording is made and checked.
 | 21:33 | the feeder's minutes end with the instant's; nothing more is sent |
 | 22:04 to 22:13 | the stage deleted (nine Workers, the feeder and the receiver, the bucket, the KV namespace, four queues). Listed afterwards: nothing named `viz-demo-` but `viz-demo-frozen` is left |
 
-**Changed in the recording afterwards**, on this side, after the two design reviews: the text and queries of the five dashboards, with `frozen.mjs reword`
+**Changed in the recording afterwards**, on this side, after the two design reviews and the chart's new figures (D118): the text and queries of the five dashboards, with `frozen.mjs reword`
 (`demo/README.md`, "Change the words of a dashboard"). No time, revision, monitor, trace, log line or metric read was touched, and the stage was not asked again.
 
 **What it cost**, from Cloudflare's analytics at list prices with no included allowance: **US$0.067** for 17:05 to 22:00 UTC, read at 22:03: rows written 0.033 (33,242), R2 writes 0.008 (1,769), Durable Object requests 0.006 (39,895) and time 0.005 (424 GB-s), CPU 0.004 (224 s), Worker requests 0.003 (10,516), the rest 0.007.
