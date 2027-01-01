@@ -7820,7 +7820,9 @@ entry records what keeps them going when a part of them fails.
    Over ordinary data a merge takes at most 45 MiB of WebAssembly memory and, with its inputs and output beside it, 67 MiB (measured
    here, in Node; `compact/README.md`, "Memory"). Of the widest data that was tried, one shape takes at most 85 MiB of
    WebAssembly memory and all others at most 78. That this always leaves room for a flush and the Worker's heap
-   is not shown. (c) A file that alone is
+   is not shown. Measured on Cloudflare, on a stage on 2027-01-01: the invocations that flush and merge what ten of a Collector's
+   default batches at once leave behind took 50 to 89 MiB in all, 32 to 49 MiB of it WebAssembly memory. With the engine before, and the same
+   load, it was 182 to 261 and 158 to 216 (`compact/README.md`, "Memory on Cloudflare"). (c) A file that alone is
    larger than a merge may read is left as it is, readable and correct, and the run that leaves it says
    how many there are (`CompactRun.tooLarge`, in the line of the maintenance run).
    The stored rows are those of before. The bytes are too for ordinary data. They differ where a page or a row group ends elsewhere: label sets of
