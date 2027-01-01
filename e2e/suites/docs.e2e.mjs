@@ -419,7 +419,8 @@ test('DOC-37 the MCP server offers as many tools, resources and prompts as its p
   const said = /It offers (\w+) tools, (\w+) resources, (\w+) resource template and (\w+) prompts/.exec(md).slice(1).map((n) => count[n] ?? Number(n))
   const index = ok(await http('GET', AGENT, { key: everything }), 200).json
   assert.deepEqual([index.tools, index.resources, index.resourceTemplates, index.prompts].map((l) => l.length), said)
-  const limit = Object.fromEntries(table(md, 'limits').filter(([, , field]) => field).map(([, value, field]) => [codes(field)[0], amount(value)]))
+  // The section has the limits and, under them, the error codes, whose third column says in words what to do.
+  const limit = Object.fromEntries(table(md, 'limits').filter(([, , field]) => /^`\w+`$/.test(field ?? '')).map(([, value, field]) => [codes(field)[0], amount(value)]))
   const points = (n) => ask('POST', `${AGENT}/tools/query`, { key: everything, json: { expr: 'vector(1)', from: 1_700_000_000, to: 1_700_000_000 + (n - 1) * 10, step: 10 } })
   assert.equal((await points(limit.maxPoints)).json.ok, true)
   const past = await points(limit.maxPoints + 1)
