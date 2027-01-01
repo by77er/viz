@@ -1,36 +1,20 @@
 ---
 path: /docs/keys-and-scopes
 title: Keys and scopes
-description: API keys, their kinds and scopes, how to make, rotate, disable and delete them, and what each scope allows.
+description: Make a key, choose what it may do, replace or stop it, and see which applications you let in.
 order: 60
-group: Auth and scopes
+group: Administer
 ---
 
-An API key is `viz_<keyId>_<secret>`: a 16-character id and a 40-character secret of letters and digits. It is sent as `Authorization: Bearer <key>`; ingest, query, the monitors' API, the control plane and `/api/v1/agent` also take it as the password of Basic auth. The key alone decides the tenant. viz stores only a hash of the secret, so a key is shown once, when it is made or rotated.
+Programs send a key with every request, and you sign in to the app with one. A key opens one tenant. Its scopes say what it may do there.
 
-## Scopes {#scopes}
-
-Each service checks its own scopes, as the table has them; a key holds any of them. Only the dashboards scopes include one another: `dashboards:write` also reads, and `dashboards:apply` also writes and reads.
-
-| Scope | Allows |
-|---|---|
-| `write` | Sending metrics, traces and logs |
-| `read` | Querying them (Prometheus, Tempo and Loki APIs), and the MCP tools that query |
-| `dashboards:read` | Reading dashboards, revisions and proposals |
-| `dashboards:write` | Proposing changes to dashboards and new dashboards, and trying either with a dry run. Reverting, deleting and restoring a dashboard, setting its owner and applying a proposal need `dashboards:apply`, for a dry run too |
-| `dashboards:apply` | Changing dashboards directly, and applying proposals |
-| `monitors:read` | Reading monitors, rules, alerts, silences, the notifier; backtests |
-| `monitors:write` | Creating, changing and deleting monitors and rule groups; the notifier |
-| `monitors:ack` | Acknowledging and silencing alerts |
-| `admin` | Keys, settings, the audit log and OAuth grants; in the control plane it also counts for the dashboards scopes. It does not include `write`, `read` or the monitors' scopes, and the MCP surface does not honour it |
-
-`GET /api/v1/control/whoami` answers for any key: its tenant, kind, name and scopes, and `mayApply`, whether its direct dashboard writes take effect.
-
-## Kinds {#kinds}
-
-A key is made as kind `key` (a person or a program) or `agent`. Changes made with an agent's key are shown as made by an agent, and an agent cannot apply proposals, its own or anyone's, unless the tenant's setting `agentsMayApply` is on. Give each agent a key of its own with only the scopes it needs; OAuth grants for MCP clients are agent keys too.
+It goes into the header `Authorization: Bearer <key>`. A tool that knows only user names and passwords can send it as the password, with any user name.
 
 ## Make a key {#create}
+
+The examples on these pages take the key from the variable `VIZ_KEY`, and one that has `admin` from `VIZ_ADMIN_KEY`. [This line](/docs/getting-started#get-a-key) puts a key into such a variable without showing it.
+
+In the app, open Settings, then Keys. Or use HTTP, with a key that has `admin`. This makes one for an AI agent that reads and changes nothing:
 
 ```sh title=Make_an_agent_key check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/keys \
@@ -39,17 +23,57 @@ curl -sS https://viz.bitcru.sh/api/v1/control/keys \
   -d '{"name": "claude-readonly", "kind": "agent", "scopes": ["read", "dashboards:read", "monitors:read"]}'
 ```
 
-The answer holds the key once. `expiresAt` (RFC 3339, at least 5 minutes away) makes a key that stops working by itself. A name has up to 80 characters of any script; line breaks and characters that are not shown, or that change the direction of the text, are refused (422).
+The new key is in `secret`. Copy it now: viz keeps only a hash of it, and cannot show it again.
 
-## Rotate, disable, delete {#lifecycle}
+- **Name:** up to 80 characters, for whoever reads the list of keys later.
+- **Kind:** `agent` for an AI agent, and `key` for a person or any other program.
+- **End:** with `"expiresAt": "2027-02-01T00:00:00Z"` the key stops by itself at that time, which must be at least five minutes away.
 
-- `POST /api/v1/control/keys/{key}/rotate` gives the key a new id and secret. `overlapSeconds` (60 to 604,800) keeps the old secret working that long, so a sender can switch without a gap.
-- `POST /api/v1/control/keys/{key}/disable` and `/enable` stop and restart a key without losing it.
-- `DELETE /api/v1/control/keys/{key}` needs `confirmName` equal to the key's name, in the body or the query.
-- A change to a key reaches every service within 60 s. When the answer to it says `"kv": "pending"`, it takes longer: the change is made, and nothing needs to be sent again, but until it has arrived a new key can be accepted by one request and refused with 401 by the next. Its `note` says so too.
+## Scopes {#scopes}
 
-A tenant always keeps one enabled admin key with no expiry: the last one cannot be disabled, deleted, or rotated with an overlap under an hour (409 `last-admin-key`).
+| Scope | What a key with it may do |
+|---|---|
+| `write` | Send metrics, logs and traces |
+| `read` | Query them |
+| `dashboards:read` | Read dashboards, their earlier versions, and proposals |
+| `dashboards:write` | Also propose a change or a new dashboard, and try either with a dry run |
+| `dashboards:apply` | Also change, delete and restore dashboards, and accept proposals |
+| `monitors:read` | Read monitors, alerts, silences and who is told, and run backtests |
+| `monitors:write` | Make, change and delete monitors, and set who is told |
+| `monitors:ack` | Acknowledge and silence alerts |
+| `admin` | Make and stop keys, change settings, read the audit log, let applications in, and everything that `dashboards:apply` may do |
 
-## OAuth grants {#grants}
+- **`admin` is not everything.** It does not send data, query it, or reach monitors. Give the key those scopes as well. To an agent's tools it gives nothing.
+- **The monitors' scopes stand alone.** A program that makes monitors and reads them needs both `monitors:write` and `monitors:read`. Of the dashboards' three, each has those above it.
+- **A dry run needs the scope of the change that it tries.**
 
-An MCP client that signs in with OAuth gets a grant: a key of kind `agent`, with the scopes a person approved, that expires with the grant. A person approves it on [a page the client opens](/docs/mcp#approve), with a key that holds `admin`; `GET /api/v1/control/oauth/grants` lists grants and `POST /api/v1/control/oauth/grants/{grant}/revoke` ends one.
+`GET /api/v1/control/whoami` tells any key its name, its kind, its scopes and its tenant.
+
+## Replace, stop or delete a key {#lifecycle}
+
+`GET /api/v1/control/keys` lists them. `{key}` below is the `id` in that list. It begins with `k_`, and is not the key that you send.
+
+| You want to | Send |
+|---|---|
+| Replace its secret | `POST /api/v1/control/keys/{key}/rotate` |
+| Stop it for a while | `POST /api/v1/control/keys/{key}/disable`, and later `/enable` |
+| Delete it | `DELETE /api/v1/control/keys/{key}` with `{"confirmName": "its name"}` |
+
+Replacing changes all of the string that you send. The name, the scopes and the `id` stay. The old secret stops at once, unless you send `{"overlapSeconds": 3600}`: then it is good for another hour, and your programs can change over without a gap. A week is the most.
+
+A change reaches every service within a minute. Until then a new key can be accepted by one request and refused by the next. If the answer has `"kv": "pending"`, it takes longer; do not send the change again.
+
+You cannot lock yourself out: the last enabled key that has `admin` and no end cannot be disabled or deleted (409 `last-admin-key`).
+
+## Keys for agents {#kinds}
+
+Give each agent a key of its own, with `"kind": "agent"` and only the scopes that it needs. Its changes are then shown as an agent's. Its changes to dashboards become proposals that a person accepts, unless you turn on [`agentsMayApply`](/docs/control#general).
+
+## Applications that signed in {#grants}
+
+An application that signs in over MCP gets an agent's key of its own, with the scopes that a person allowed on [the page it opened](/docs/mcp#approve). We call that a connection.
+
+- `GET /api/v1/control/oauth/grants` lists them: which application, which scopes, and who let it in.
+- `POST /api/v1/control/oauth/grants/{grant}/revoke` ends one at once.
+
+A connection ends after {{n:oauth.lifetimes.grantDays}} days at the latest. It rests while the key that allowed it is disabled, and ends when that key is deleted.
