@@ -110,7 +110,7 @@ const mutants = [
   ['a statement that does not name the tenant', [['src/ops-audit.ts', "FROM audit WHERE tenant = ? AND id = ?`, t.tenant, c.input.params.entry!)", "FROM audit WHERE id = ?`, c.input.params.entry!)"]]],
   ['alarm left set when there is nothing to do', [['src/tenant.ts', ': this.ctx.storage.deleteAlarm()', ': Promise.resolve()']]],
   ['CORS answers any origin', [['src/index.ts', 'if (!origin || !allowed.includes(origin)) return', 'if (!origin) return']]],
-  ['a route without documentation', [['src/openapi.ts', "  'GET /audit/{entry}': { summary: 'One audit entry', scopes: ADMIN, ok: [200, 'The entry', ref('AuditEntry')], errors: [404] },\n", '']]],
+  ['a route without documentation', [['src/openapi.ts', "  'GET /audit/{entry}': { summary: 'Read one audit entry', scopes: ADMIN, ok: [200, 'The entry', ref('AuditEntry')], errors: [404] },\n", '']]],
   // ---- versioned storage and formats (contracts/COMPATIBILITY.md); the runner is shared, so its mutants run here ----
   ['versioned: runner: storage a newer release wrote is opened although it is not readable (refusal removed)', [['../contracts/schema.ts', '    if (row.compat > known) {', '    if (false) {']]],
   ['versioned: runner: newer storage that IS readable is refused (compat ignored)', [['../contracts/schema.ts', '    if (row.compat > known) {', '    if (row.version > known) {']]],
@@ -561,6 +561,8 @@ const mutants = [
   ['D107: words: anything is taken for a version', [['src/oauth.ts', '    if (r.words !== undefined && !(Number.isSafeInteger(r.words) && r.words >= 1)) return null\n', '']]],
   ['D107: words: the agent surface is told the current wording, not the grant\'s', [['src/ops-oauth.ts', 'wordsVersion: g.words_version,', 'wordsVersion: wordsShown({ words: 999 }),']]],
   ['D107: words: a grant from before the version was written is taken for a current one', [['src/schema.ts', 'words_version INTEGER NOT NULL DEFAULT 1', 'words_version INTEGER NOT NULL DEFAULT 3']]],
+  // /openapi.json says something else than the service does (docs/test/document.mjs, D124).
+  ['D124: the document does not have the sign-in page\'s answer for programs', [['../docs/lib/routes.mjs', "'text/html': { schema: S }, 'text/plain': { schema: S }, [type]: { schema } }", "'text/html': { schema: S }, 'text/plain': { schema: S } }"]]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 

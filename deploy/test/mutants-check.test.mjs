@@ -100,6 +100,8 @@ describe('a harness whose tests cannot start says so, kills no mutant and exits 
     for (const empty of ['node_modules', 'test']) mkdirSync(join(tree, part, empty), { recursive: true })
   }
   mkdirSync(join(tree, 'design-system', 'reviews'), { recursive: true })
+  // No test, though it lies with them: what the tests of five services hold their answers with. The documentation's harness changes it.
+  cpSync(join(REPO_ROOT, 'docs/test/document.mjs'), join(tree, 'docs/test/document.mjs'))
   // The commands that start tests or a build, each of which fails; node and python3 stay, for the harnesses themselves.
   const bin = join(dir, 'bin')
   mkdirSync(bin)

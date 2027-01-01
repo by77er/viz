@@ -1306,6 +1306,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
+2027-01-01, the OAuth endpoints are held against `/openapi.json` too (D124; the other routes against control's own `openapi.json` since D139): `test/oauth.ts` passes each answer through
+`docs/test/document.mjs`. The suite, 631 of 631 in 43 files; `tsc` clean. One mutant of the document (`D124: …`), on a copy: killed.
+
 2026-12-31, what a request asks for is done or refused, and an answer says what applies (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite,
 556 of 556 in 39 files; `tsc` clean. New: `test/requests.test.ts` (a dry run of every write, what a query may hold, times, errors) and `test/querycheck.test.ts` (viz-query replaced by one that answers, refuses, is slow or is away).
 `test/helpers.ts` holds every answer that a test gets, and every request that was accepted, against `openapi.json`. On its first run that found a field, a status (500) and a type that the document did not have. One test is let off: it puts a dashboard

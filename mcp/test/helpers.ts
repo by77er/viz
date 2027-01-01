@@ -5,6 +5,7 @@ import type { Tenant } from '../../control/src/tenant'
 import k8s from '../../dashboard/examples/k8s-node-overview.json'
 import red from '../../dashboard/examples/service-red.json'
 import ingest from '../../dashboard/examples/viz-ingest-pipeline.json'
+import { documented } from '../../docs/test/document.mjs'
 import { type Deps, createWorker, clearAuthCache, clearNamesCache } from '../src/index'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
 import { NOW, NOW_MS, standardTelemetry } from './fake/data'
@@ -96,7 +97,13 @@ export function harness(opts: { prom?: PromOptions; deps?: Partial<Deps>; env?: 
   // tests' own setup only (provisioning); OAuth tokens are checked through OAUTH (review of D44, M-1).
   const { TENANT: _setupOnly, ...bound } = env
   const e = { ...bound, ...(opts.env ?? {}) }
-  return { worker, prom, ruler, fetch: (req) => worker.fetch!(req as never, e as never, ctx) as Promise<Response> }
+  return {
+    worker,
+    prom,
+    ruler,
+    // Every answer is held against /openapi.json (D124).
+    fetch: async (req) => documented(req, (await worker.fetch!(req.clone() as never, e as never, ctx)) as Response),
+  }
 }
 
 /** Telemetry for a tenant: the standard set, plus whatever the test adds. */

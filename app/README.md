@@ -5329,7 +5329,8 @@ labels were the first firing alert's, not those of the history entry its value c
 - `ruler/openapi.json` documents the monitors API's `Error` body for a 401 or 403 on
   `/api/v1/rules`, while `ruler/src/http.ts` `errorResponse` answers its Prometheus routes in
   Prometheus' envelope (`{status: "error", errorType, error}`). The mock follows the code;
-  `mock/monitors.test.ts` checks its 401 by the code, not against the file.
+  `mock/monitors.test.ts` checks its 401 by the code, not against the file. Settled since D124: the
+  file describes what the code answers.
 
 ### Verification
 

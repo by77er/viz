@@ -1,5 +1,6 @@
 /** Helpers for driving the HTTP API in tests: API keys in the local KV, and requests. */
 import { env } from 'cloudflare:workers'
+import { documented } from '../../docs/test/document.mjs'
 import type { ApiEnv } from '../src/http'
 import { api } from './harness'
 
@@ -28,7 +29,11 @@ export interface Reply {
   json: any
 }
 
-export async function call(auth: string | null, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
+/**
+ * One request. The exchange is held against /openapi.json (D124): all of it, only the `answer` when no client would send such a request,
+ * or `nothing` when the test is about something the document leaves out on purpose.
+ */
+export async function call(auth: string | null, method: string, path: string, body?: unknown, headers: Record<string, string> = {}, held: 'all' | 'answer' | 'nothing' = 'all'): Promise<Reply> {
   const h: Record<string, string> = { ...headers }
   if (auth !== null) h.Authorization = auth
   let payload: string | undefined
@@ -36,7 +41,9 @@ export async function call(auth: string | null, method: string, path: string, bo
     payload = typeof body === 'string' ? body : JSON.stringify(body)
     h['content-type'] ??= typeof body === 'string' ? 'application/yaml' : 'application/json'
   }
-  const res = await api.fetch(new Request(`https://viz.test${path}`, { method, headers: h, body: payload }), env as unknown as ApiEnv)
+  const req = new Request(`https://viz.test${path}`, { method, headers: h, body: payload })
+  const res = await api.fetch(req.clone() as Request, env as unknown as ApiEnv)
+  if (held !== 'nothing') await documented(held === 'all' ? req : new Request(req.url.split('?')[0]!, { method }), res)
   const text = new TextDecoder().decode(await res.arrayBuffer())
   let json: unknown = null
   try {

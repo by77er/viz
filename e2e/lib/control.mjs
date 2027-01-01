@@ -14,6 +14,19 @@ let served
 /** The OpenAPI document of every API, as the deployment serves it; asked for once. */
 export const openapi = () => (served ??= http('GET', '/openapi.json').then((r) => ok(r, 200).json))
 
+/**
+ * Asks any API, and says where the answer is not what the document has for that path and status: `[]` when it is.
+ * `want` is the status the question is meant to get: an answer of another kind proves nothing about the one that was asked for.
+ */
+export async function differences(method, path, want, opts = {}) {
+  const [doc, res] = await Promise.all([openapi(), http(method, path, opts)])
+  const what = `${method} ${path} ${want}`
+  if (res.status !== want) return [`${what}: answered ${res.status} ${res.text.slice(0, 200)}`]
+  if (!operationOf(doc, method, path)) return [`${what}: the document does not have it`]
+  const json = /json/.test(res.headers.get('content-type') ?? '') ? res.json : res.text
+  return contractProblems(doc, method, path, opts, { status: res.status, headers: res.headers, json }).map((p) => `${what}: ${p}`)
+}
+
 /** Every exchange made through `control`: `{ operation, status, problems }`. The contract test reads it. */
 export const exchanges = []
 
