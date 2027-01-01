@@ -1,6 +1,6 @@
 // /openapi.json (lib/openapi.mjs, D98, D124) and the tables that are made from it: the services' own documents as they are, every other
 // route from lib/routes.mjs, and the two held to what the code routes, in both directions. Whether an answer is as it is described is
-// held where the answers are made: query, edge, mcp and control pass every answer of their tests through test/document.mjs.
+// held where the answers are made: query, edge, mcp, ruler and control pass every answer of their tests through test/document.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -9,6 +9,7 @@ import { blocks } from '../lib/generate.mjs'
 import { combinedOpenApi, operations } from '../lib/openapi.mjs'
 import { NOT_SERVED, ROUTES } from '../lib/routes.mjs'
 import { loadFacts } from '../lib/sources.mjs'
+import { documented } from './document.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
 const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
@@ -99,11 +100,38 @@ test('the build stops where a generated client or a reader would be lost', () =>
   ]) assert.throws(control(change), why, String(change))
 })
 
+test('the check that the services\' tests pass their answers through lets a true answer by, and names what the document does not have', async () => {
+  const ask = (path, init) => new Request(`https://viz.test${path}`, init)
+  const answer = (status, body, type = 'application/json') => new Response(body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body), { status, headers: body === undefined ? {} : { 'content-type': type } })
+  const names = { status: 'success', data: ['job'] }
+  const traces = { batches: [] }
+  const ID = '/api/traces/0123456789abcdef0123456789abcdef'
+  for (const [request, response] of [
+    [ask('/api/v1/labels?start=1&timeout=5s'), answer(200, names)],
+    [ask('/api/v1/labels?tenant=other'), answer(200, names)], // it changes nothing, which those tests are there to see
+    [ask('/api/v1/labels'), answer(405, 'anything')], // what the document says of every path at once
+    [ask(ID), answer(200, traces)],
+    [ask(ID), answer(200, '\u0000', 'application/protobuf')],
+    [ask(ID), answer(404, 'trace not found', 'text/plain; charset=utf-8')],
+    [ask('/api/v1/write', { method: 'POST', body: '\u0000', headers: { 'content-type': 'application/x-protobuf' } }), answer(204)],
+  ]) assert.equal(await documented(request, response), response)
+  const undo = (body) => ask('/api/v1/monitors/silences/undo', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
+  for (const [request, response, why] of [
+    [ask('/api/v1/labels'), answer(418, names), /418 is not listed/],
+    [ask('/api/v1/labels'), answer(200, names, 'text/plain'), /200: no text\/plain listed/],
+    [ask('/api/v1/labels'), answer(200, { status: 'success' }), /200: \/: no "data"/],
+    [ask('/api/v1/labels'), answer(200, { ...names, more: 1 }), /200: \/more is not described/],
+    [ask('/api/v1/labels?most=5'), answer(200, names), /query parameter most is not listed/],
+    [ask(ID), answer(404, { status: 'error' }), /404: no application\/json listed/],
+    [undo({ undoToken: 'x', twice: true }), answer(200, { dryRun: false }), /the request that was accepted: \/twice is not described/],
+  ]) await assert.rejects(documented(request, response), (e) => why.test(e.message) || assert.fail(`${why}: ${e.message}`))
+})
+
 /** The rows of a page's Markdown that are about a route: `{ methods, path, scope }`, by the section they stand in. */
 const rowsOf = (page) =>
   site.files[page].text.split(/\n(?=#{2,3} )/).flatMap((part) => {
     const section = /\{#([\w-]+)\}/.exec(part)?.[1]
-    return [...part.matchAll(/^\| ((?:GET|POST|PUT|PATCH|DELETE)(?:, POST)?) \| `([^`]+)` \| (.+) \|$/gm)].map(([, methods, path, rest]) => ({ section, methods: methods.split(', '), path, cells: rest.split(' | ') }))
+    return [...part.matchAll(/^\| `([^`]+)` \| ((?:GET|POST|PUT|PATCH|DELETE)(?:, POST)?) \| (.+) \|$/gm)].map(([, path, methods, rest]) => ({ section, methods: methods.split(', '), path, cells: rest.split(' | ') }))
   })
 
 test('the Reference has every operation of the document once, with the scope it needs, and nothing else', () => {
@@ -131,4 +159,15 @@ test('the Query page has each query route with what it needs and what it may als
     assert.equal(r.methods.includes('POST'), 'post' in openapi.paths[r.path])
   }
   assert.match(site.files['/docs/query.md'].text, /Every query path takes .* and a `timeout`/, 'which the tables leave out')
+})
+
+test('the POST form of a query takes in its body what GET takes in the address, and nothing twice', () => {
+  const both = Object.values(openapi.paths).filter((x) => x.get && x.post?.operationId === `${x.get.operationId}Post`)
+  assert.equal(both.length, ROUTES.filter((r) => r.methods.length === 2).length)
+  for (const { get, post } of both) {
+    const [inQuery, inPath] = ['query', 'path'].map((where) => (get.parameters ?? []).filter((x) => x.in === where))
+    assert.deepEqual(post.parameters ?? [], inPath, post.operationId)
+    const { properties, required = [] } = post.requestBody.content['application/x-www-form-urlencoded'].schema
+    assert.deepEqual([Object.keys(properties), required], [inQuery.map((x) => x.name), inQuery.filter((x) => x.required).map((x) => x.name)], post.operationId)
+  }
 })

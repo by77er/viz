@@ -375,7 +375,8 @@ const ingestPaths = () => table(['Path', 'What it takes', 'Signal'], ROUTES.filt
 
 /**
  * A section of the Reference: the operations of these groups of /openapi.json, read back from the document itself, so that a route is
- * on the page and in the document or in neither. The POST form of a route that has GET too is one row with it.
+ * on the page and in the document or in neither. The POST form of a route that has GET too is one row with it. The path comes first: on a
+ * narrow screen the first cell is the row's heading.
  */
 function routeTable(f, ...tags) {
   const rows = new Map()
@@ -386,13 +387,13 @@ function routeTable(f, ...tags) {
   }
   if (!rows.size) throw new Error(`docs/lib/generate.mjs routeTable: /openapi.json has nothing in the groups ${tags.join(', ')}`)
   const scope = ({ scopes }) => (scopes === null ? 'no key' : !scopes.length || scopes.length === f.control.scopes.length ? 'any' : scopes.map(code).join(', '))
-  return table(['Method', 'Path', 'What it does', 'Scope'], [...rows.values()].map((r) => [r.methods.join(', '), code(r.path), r.what, scope(r)]))
+  return table(['Path', 'Method', 'What it does', 'Scope'], [...rows.values()].map((r) => [code(r.path), r.methods.join(', '), r.what, scope(r)]))
 }
 
 /** One query API on the Query page: what each path answers, what it needs, and what it may also have, in brackets what stands for it when it is left out. */
 function queryTable(tag) {
   const names = (r, needed) => r.params.filter((x) => x.in === 'query' && !x.everywhere && (x.needs === true) === needed).map((x) => code(x.name) + (x.gives ? ` (${x.gives})` : '')).join(', ')
-  return table(['Method', 'Path', 'What it answers', 'Needs', 'May also have'], ROUTES.filter((r) => r.tag === tag).map((r) => [r.methods.join(', '), code(r.path), r.not ? `${r.what}. Not supported: ${r.not}` : r.what, names(r, true), names(r, false)]))
+  return table(['Path', 'Method', 'What it answers', 'Needs', 'May also have'], ROUTES.filter((r) => r.tag === tag).map((r) => [code(r.path), r.methods.join(', '), r.not ? `${r.what}. Not supported: ${r.not}` : r.what, names(r, true), names(r, false)]))
 }
 
 /** Every block a page may name, built on demand. */

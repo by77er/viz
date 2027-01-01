@@ -286,7 +286,7 @@ const listedRoutes = async () => {
   const md = await markdown('/docs/reference')
   const some = (cell) => (cell === 'any' ? scopes : cell === 'no key' ? null : codes(cell))
   return ['ingest', 'metrics', 'logs', 'traces', 'control', 'monitors', 'agent', 'mcp'].flatMap((id) =>
-    table(md, id).flatMap(([methods, path, , need]) => methods.split(', ').map((method) => ({ method, path: codes(path)[0], scopes: some(need) }))),
+    table(md, id).flatMap(([path, methods, , need]) => methods.split(', ').map((method) => ({ method, path: codes(path)[0], scopes: some(need) }))),
   )
 }
 /** Asks for a listed route with ids nothing has, as a dry run where it would write. */
