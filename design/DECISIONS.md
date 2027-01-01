@@ -7344,6 +7344,158 @@ protecting (then the image by digest); a runner of known speed exists (the budge
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
 
+## D110. Agents read traces and logs through the tools they already have, plus one that reads a trace; a tool that always refuses is not listed
+
+**Decision.** The agent surface (`mcp/`) follows an investigation: alert, metric, the traces behind
+it, one trace, its logs, and back.
+
+1. **Tools.** `query`, `validate_query` and `search_telemetry` take traces and logs through the
+   arguments they already had (`lang`: `promql`, `traceql`, `logql`; `signal`: `metrics`, `traces`,
+   `logs`). One tool is new: `get_trace`. `annotate`, which could only refuse, is no longer listed.
+   A call to it from an old list says why and where to put a note over the JSON API; over MCP it is
+   the protocol's own error for a tool that does not exist. The list stays at sixteen tools.
+2. **What each returns.** `query` answers by what the expression returns. Numbers (PromQL, TraceQL
+   metrics, LogQL metric queries): the same digest, table and series as before. Traces (a TraceQL
+   search): one row a trace, with its id, start, duration, root, spans and errors by service.
+   Log lines (a LogQL log query): exact counts by level and over time, then the lines grouped into
+   patterns, errors first, each with one line as it was sent and with the filter that finds the
+   others (twenty lines or fewer are listed as they are); `format: "lines"` lists every line. A
+   pattern stands at the worst level one of its lines has, with the count of each. A number is read as
+   a level where it says one: in `severity_number` as OpenTelemetry has it, elsewhere 10 to 60 as pino
+   writes them; any other number is shown and not interpreted.
+   `get_trace` has three views: `summary` (errors with their messages, the critical path, then the
+   tree with like spans grouped), `spans` (every span) and `logs` (what was logged in the trace);
+   `span_id` shows one span whole. The logs of a trace are the lines that carry its id as a label and
+   those that only print it, in one list. `search_telemetry` gives the mean and the longest duration of
+   an operation, which are exact, and no percentile: TraceQL's are estimates. `read_dashboard` runs trace and log panels that return numbers;
+   one that lists traces or lines is marked `NOT NUMBERS`, with the `query` call that shows it. A
+   panel's mark says first what its numbers say, then what is missing (`CRIT, QUERY FAILED`).
+3. **How it is kept small.** Every answer fits `max_tokens` and pages without loss, as before. The
+   summary of a trace shows at most 60 spans one by one (the roots, where errors start, the critical
+   path, the longest; three of many alike, none that took under half a percent of the time) and
+   counts the others in groups under their parents, so a trace of 5,000 spans is the same size as
+   one of 200. Log lines page by time, not by an offset into a list, so a page does not depend on
+   how many lines came before it and lines that arrive late do not shift it.
+4. **How an answer leads to the next call.** A last line outside the data block names the next call
+   with its arguments. It holds only what cannot carry a sentence: hexadecimal ids, times, numbers
+   and this server's own words. Trace ids are always 32 digits, the same in a trace row, a log line
+   and `get_trace`; a log line says its span too. A pattern is printed as the filter `|>` takes it. An empty answer says which services have data in the range, and near spellings.
+5. **Cost.** Before: `validate_query` gives the query service's own plan for all three languages
+   (`/api/v1/plan` takes `lang`): what the query returns, files, bytes and rows, and the refusal it
+   would get. Of the names in a query it says what is certain (this range has no data for one, the
+   braces match no stream), and never what the query would find. Its verdict on the expression is the
+   engine's too; this server's own PromQL parser only
+   finds the place of an error and what to suggest. After: an answer about traces or logs ends with
+   the bytes and rows that were read, and `usage` in the structured copy counts them for every call.
+   A query over a limit is refused whole, and the refusal names a shorter range that should fit.
+   Names are different: to list the services of a busy tenant, `search_telemetry` reads a shorter,
+   more recent range than it was asked for, and says which.
+6. **Text that came from logs and spans is data.** It appears only inside `viz-data` blocks and
+   under `data`. Every value is cleaned first and quoted after that, so that quoting never hides
+   from the cleaning what it has to see, and text without an end of its own (a message, a log line)
+   is the last thing of its row. What stands outside is derived, never quoted: a level is one of
+   seven words (an unknown one is counted as `other`), a language or a kind is this server's word
+   for it.
+7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
+   `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
+   worked before gives the same answer, with some sentences and warnings worded anew; only a
+   table without a `step` asks with another one (point 11). `resultType` gains `traces` and `logs`. A program that reads
+   `structuredContent` over MCP now has to ask for it (point 10); the JSON agent API is unchanged.
+8. **Scopes are unchanged**: `read`. For an API key that is no news: the same key already reads both
+   signals from the Tempo and Loki APIs. For an application signed in with OAuth it is, because neither
+   of those APIs takes its token. So the words a person approves now say "read your metrics, logs and
+   traces" (`OAUTH_WORDS_VERSION` 2, D107 point 9), and an application approved under the first wording
+   reads metrics only. TraceQL and LogQL in `query` and `validate_query`, `get_trace`,
+   `search_telemetry` for traces or logs, and the panels of a dashboard that read them answer
+   `approval-needed`: the person connects the application again and approves it. This is decided at the
+   one place where the tools reach the query service, so a tool added later is held to it as well.
+9. **The tool list changes only with a deployment**, so the server no longer declares `listChanged`,
+   and says instead how long a list may be kept (`ttlMs`, five minutes, `private`). A
+   `subscriptions/listen` request is acknowledged with an empty set and ended at once with its
+   result: there is nothing to wait for, and an open request costs as long as it is open.
+10. **Over MCP an answer is viz's text alone.** `structuredContent` comes only to a call whose
+   `_meta` holds `"sh.bitcru.viz/structured": true`; the JSON agent API always returns the
+   structured copy beside the text. No tool declares an `outputSchema`, so no client may count on
+   one. The text has to be enough by itself: every id, cursor and revision that a next call takes is
+   in it whole (a test compares it with the structured copy).
+11. **An answer says what its numbers stand for, and repeats nothing.** An agent was given an alert
+   and these tools and nothing else (`spikes/s26-mcp-signals`). It found the cause; what it read
+   wrongly, or had to ask twice, decided these. A table without a `step` asks with the step of its
+   buckets, so that a row holds all of a count; with a finer step, a window shorter than the step, or
+   an end that no bucket reaches, it says what is missing. A refusal says how many calls of the
+   suggested range cover the whole. A filter is blamed for an empty answer only when lines were read
+   for it. One instant has one value a series. A series unlike its peers is "far from the other
+   series": the comparison is within one answer and is no finding. What is only counted is named, up
+   to three kinds; the children of a span are grouped as the summary groups spans, failed ones first;
+   a trace that says what the one above it says is an id, a start and a duration, and how long the spans
+   that matched took where that differs. Points stand at
+   their time of day. `increase()`, the status `unset` and the library that recorded a span are
+   explained in the answers that have them. The structured copy keeps its fields. Adding the points
+   of a bucket up instead would be wrong for everything but a count, and this server does not know
+   which query is one.
+   **What was not read is said, whether or not something read shows that it is there.** A trace asked for
+   with `at` is read two hours to each side, so every view says in its first line that no other part was looked
+   for; a search proposes no `at` for a trace longer than that. An empty answer names the time it
+   looked at when that is not the range (an instant, an `offset`, windows shorter than the step) and says of the
+   range only what was looked up. TraceQL's points stand at multiples of the step and the range is not
+   widened to them, so the answer says how much of its step the first and the last one hold: a wider range would
+   count what nobody asked about. Log lines too large for one answer are asked for once more, a quarter as
+   many, and the answer says so: a refusal would name a shorter range, and the lines of that range can be as large.
+
+Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
+have been written by a stranger is what the marking is for, and it was already true of a label.
+
+**Why.** The agent has to guess least when one tool takes every query and says what kind of answer
+it gave. The guidance on tools for agents asks for few tools that do not overlap, answers with the
+signal first, limits that say how to go on, and errors that say what to do (Anthropic, "Writing
+effective tools for agents"; Microsoft's guide for MCP servers suggests at most about fifteen tools;
+`research/08` §5.4). Two languages are not a reason for two more tools; a trace is, because no query
+returns its shape: 5,000 spans are 1.5 to 2.4 MB of OTLP JSON (290 to 474 bytes a span in this
+repository's test data), and what matters is which span failed and where the time went. MCP
+2026-07-28 asks a server that declares `listChanged` to send the notification, and allows `ttlMs`
+without it (server/tools; server/utilities/caching).
+
+One form of answer over MCP, because clients differ in which of two they hand to their model: some
+give it both, some only the structured one (Claude Code and Codex, seen on 2026-12-24;
+`design/reviews/platform-2026-12/mcp.md`, MCP-F1). With the text alone every model gets the same
+thing: what the result means, how complete it is and what to call next, within `max_tokens`. As
+JSON the same page is 1.2 to 3.7 times as long (measured there on four tools).
+
+**Alternatives.** (a) `search_traces` and `search_logs` with arguments for service, status, duration
+and text: their names are clearer and need no query language. But the second question (group, parse,
+rate, compare) needs the language anyway, so the agent would choose between two tools for one
+question, and learn a third dialect. The same help is given where the language fails: a syntax error
+shows the place, the expected form and an example, and PromQL that is really LogQL or TraceQL is
+recognised. (b) A tool per language: renames what clients use. (c) No `get_trace`, trace JSON
+through `query`: it does not fit a context window, and cutting it at a size loses the failing span.
+(d) `get_trace` cut at a size with no way to the rest, as some vendors document: a cut answer reads
+as a whole one. (e) Narrow a refused range silently and answer in part: viz never answers in part
+without saying so, and an agent acts on a suggested range in one call. (f) Patterns computed by
+viz-query: the right place once log queries run over several workers; until then the lines are here
+anyway. (g) An annotation store: a new object with its own API, audit and view in the app; a note
+that no person sees is not worth a tool. (h) Separate scopes for traces and logs: worth having if a
+person should be able to give an agent metrics but not logs; it would have to be a scope of the
+Tempo and Loki APIs too, or it protects nothing. (i) `openWorldHint: true` on the tools that return
+log text: clients may then ask before each read, and the text of labels and dashboards has always
+had the same origin. (j) Both forms, with viz's sentences repeated inside the structured one: a
+client that hands on both then pays twice, and JSON escapes the lines that make the text easy to
+read. (k) The structured form as the main one, with an `outputSchema`: the longer form of the two,
+for every client. (l) Text alone only for the clients known to need it, by the name they give: a list
+to keep up, and wrong for the next client.
+
+**Cost of it.** A person who wants an application that was approved before this release to read traces
+and logs has to approve it once more. One call of `query` may make two log queries (the lines, then counts
+over time when the lines were cut by `limit`), and one more when nothing matched. Traces and logs
+wait up to 25 s, not 8 s: searches at volume took 5 to 10 s (S17). A program over MCP that wants
+values has one more thing to know.
+
+**Would change if.** Transcripts show agents failing at TraceQL or LogQL more often than the errors
+help them (then (a)); agents that load tools by searching their names do not find logs under
+`query`; the owner wants logs to be a permission of their own (then (h)); viz-query splits log and
+trace queries over workers (then the limits, and (f)); the web app gets a trace or a log view (then
+every answer links to it, as metric answers do); an annotation store exists; the MCP specification
+says which of the two forms a model is given (then the structured copy can come back by itself).
+
 ## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
 
 **Decision.** Three parts, one release.

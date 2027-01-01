@@ -85,7 +85,7 @@ export const words = {
         .replace(/^(?:> |- |\d+\. )/gm, '')
         .replace(/^#{1,4} (.*?)( \{#[^}]+\})?$/gm, '$1')
         .replace(/^\|(?:---\|)+$/gm, '')
-        .replace(/(?<!\\)\|/g, ' ')
+        .replace(/^\|.*$/gm, (row) => row.replace(/(?<!\\)\|/g, ' ')) // a bar parts cells in a row of a table, and is itself elsewhere
         .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/\\([|*_`])/g, '$1')

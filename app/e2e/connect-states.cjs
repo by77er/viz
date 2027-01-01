@@ -16,7 +16,7 @@ const PREFIX = 'viz_Zk4QmT7wXb2LrC9e_…'
 const SCOPES = ['read', 'dashboards:read', 'dashboards:write', 'monitors:read']
 // contracts/oauth.ts, OAUTH_SCOPE_WORDS: control sends them with the request (connect-flow.cjs holds these to what it sends).
 const WORDS = {
-  read: 'read your metrics',
+  read: 'read your metrics, logs and traces',
   'dashboards:read': 'read dashboards and their history',
   'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
   'dashboards:apply': 'change dashboards by itself, without asking',

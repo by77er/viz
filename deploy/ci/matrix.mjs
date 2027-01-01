@@ -56,7 +56,8 @@ export const TS = [
   // one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
   { dir: 'ruler', wasm: true, optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
   { dir: 'publisher' },
-  { dir: 'mcp' },
+  // mcp's test/real runs the tools against the real query service and write path in one workerd.
+  { dir: 'mcp', wasm: true },
   { dir: 'engine/wasm', wasm: true, install: ['bench'] },
   { dir: 'deploy' },
   // The end-to-end harness's own tests. The suites need a deployed stage: the workflow "End to end" (e2e.yml) runs them, by hand.

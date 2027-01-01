@@ -15,5 +15,18 @@ declare namespace Cloudflare {
     APP_URL?: string
     PUBLIC_URL?: string
     OAUTH_CLIENT_KEY?: string
+    /** Bound only for the tests against the real query service (test/real/wrangler.jsonc). */
+    SHARD: DurableObjectNamespace<import('../../shard/src/shard').Shard>
+    LEDGER: DurableObjectNamespace<import('../../ledger/src/ledger').Ledger>
+    LEAF: DurableObjectNamespace<import('../../query/src/leaf').Leaf>
+    BUCKET: R2Bucket
+    CELL: string
+    INGEST_LIMITS?: string
+    INGEST_SIGNALS?: string
+    LEAF_POOL_SIZE?: string
+    CORS_ORIGINS?: string
+    FILE_CACHE_TTL_S?: string
+    QUERY_LIMITS?: string
+    QUERY_SIGNALS?: string
   }
 }

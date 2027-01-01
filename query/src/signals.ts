@@ -20,15 +20,16 @@
  *            those hours only → engine
  *   metrics  span-local plans read the spans that start in the window; others as search
  *   tags     plan(spans, window) → files ‖ tail → engine
+ *   plan     the same plans and checks as the query, stopped before its first read (`signalPlan`)
  *
  * The tenant is `c.tenant` (from the API key) and nothing else: every ledger, shard and file
  * read below is addressed by it.
  */
 import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledger'
-import type { SignalFilePlan } from '../../contracts/engine'
+import type { SignalFilePlan, SignalPlan, TraceReadPlan } from '../../contracts/engine'
 import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile, type Planned, checkDeadline, fetchFiles, growingReservation, hooks, inPrecedenceOrder, isolateBudget, liveSessions, openSession, plannedBytes, readTails, refusals, reserveBytes } from './coordinator'
 import { signalByte, signalShards } from './shards'
-import type { SignalBudget } from '../../engine/wasm-query/js/index'
+import { QueryError, type SignalBudget } from '../../engine/wasm-query/js/index'
 import { MAX_NS, NS_PER_MS, msRange } from './sigparams'
 import type { TenantLimits } from './config'
 
@@ -256,14 +257,21 @@ export interface LogQuery {
   direction: 'forward' | 'backward'
 }
 
+/** The hull of a log query's half-open selector ranges, both ends inclusive; null when it reads nothing. */
+function hullOf(selectors: { start: string; end: string }[]): { lo: bigint; hi: bigint } | null {
+  if (selectors.length === 0) return null
+  const lo = selectors.reduce((a, s) => (BigInt(s.start) < a ? BigInt(s.start) : a), BigInt(selectors[0]!.start))
+  const hi = selectors.reduce((a, s) => (BigInt(s.end) > a ? BigInt(s.end) : a), BigInt(selectors[0]!.end)) - 1n
+  return { lo, hi }
+}
+
 /** Loki's `query_range` / `query`: the `data` object as the engine wrote it. */
 export async function logQuery(c: Context, q: LogQuery): Promise<string> {
   checkLength(c, q.query)
   const plan = c.engine.lqPlan(q.kind, q.query, q.startNs, q.endNs, q.stepNs)
-  if (plan.selectors.length === 0) return engineCall(c, () => c.engine.lqQuery([], [], q.query, { ...q, maxRows: c.limits.maxLogRows, maxSeries: c.limits.maxSeries, maxSteps: c.limits.maxSteps }, budget(c)).json)
-  // The hull of the selectors' half-open ranges.
-  const lo = plan.selectors.reduce((a, s) => (BigInt(s.start) < a ? BigInt(s.start) : a), BigInt(plan.selectors[0]!.start))
-  const hi = plan.selectors.reduce((a, s) => (BigInt(s.end) > a ? BigInt(s.end) : a), BigInt(plan.selectors[0]!.end)) - 1n
+  const hull = hullOf(plan.selectors)
+  if (!hull) return engineCall(c, () => c.engine.lqQuery([], [], q.query, { ...q, maxRows: c.limits.maxLogRows, maxSeries: c.limits.maxSeries, maxSteps: c.limits.maxSteps }, budget(c)).json)
+  const { lo, hi } = hull
   const { minTs, maxTs } = msRange(lo, hi)
   const rf = refusals(c)
   const have = new Map<string, Uint8Array>()
@@ -588,6 +596,42 @@ async function spansInWaves(
 }
 
 /**
+ * The passes of `extentInWaves` over a plan's `trace_index` files, each with what it reads, and the
+ * largest hand-over; refused here, before anything is fetched, when they do not fit the caps.
+ */
+function extentPasses(
+  c: Context,
+  first: Plan,
+  window: { lo: bigint; hi: bigint },
+  bound: { lo: bigint; hi: bigint },
+  help: string,
+): { passes: { pass: 1 | 2 | 3; r: Round }[]; largest: number; overFiles: (n: number) => ApiError; overBytes: (n: number) => ApiError } {
+  const cap = c.limits.maxFetchBytes
+  const indexes = first.files.map((f) => f.index)
+  const plan = (lo: bigint, hi: bigint): Round => (lo <= hi ? round(first.files, c.engine.tqFilePlan('trace_index', indexes, lo, hi)) : round([], []))
+  const passes: { pass: 1 | 2 | 3; r: Round }[] = [
+    { pass: 1, r: plan(window.lo, bound.hi) },
+    { pass: 2, r: plan(bound.lo, window.lo - 1n) },
+    { pass: 3, r: plan(bound.lo, bound.hi) },
+  ]
+  const largest = passes.reduce((a, p) => p.r.files.reduce((m, x) => Math.max(m, leastHandOver(x)), a), 0)
+  // Every pass's bytes and files as handed over: a file larger than a wave is read a few row
+  // groups at a time, each with the footer again (review of D81 m-4), counted here at the largest
+  // waves the cap allows (smaller waves, when the session holds more, are counted as they go).
+  const parts = passes.map((p) => p.r.files.flatMap((x) => split(x, cap)))
+  const bytes = parts.reduce((a, p) => a + p.reduce((b, x) => b + plannedBytes(planned(x.f, x.plan)), 0), 0)
+  const files = parts.reduce((a, p) => a + p.length, 0)
+  c.cost.filesListed = first.files.length
+  c.cost.filesSkipped = first.files.length - passes[2]!.r.files.length
+  const overFiles = (n: number) => new ApiError('execution', `query exceeded limit max_query_files: reading trace_index in waves takes ${n} file reads over its passes, the limit is ${c.limits.maxQueryFiles}. ${help}`)
+  const overBytes = (n: number) => new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading trace_index in waves takes ${n} bytes over its passes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
+  if (files > c.limits.maxQueryFiles) throw overFiles(files)
+  if (bytes > c.limits.maxQueryFetchBytes) throw overBytes(bytes)
+  if (largest > cap) throw tooMuchSignal(c, 'one row group of a trace_index file with its footer', largest, help)
+  return { passes, largest, overFiles, overBytes }
+}
+
+/**
  * The extent of a search (or a whole-trace metrics query) whose bound's `trace_index` does not
  * fit `maxFetchBytes` at once (D81; D62 follow-up 2): the engine's extent session
  * (`tqExtentNew`/`Add`/`End`, ABI 10) over the files in waves, each wave fetched, handed over and
@@ -621,27 +665,7 @@ async function extentInWaves(
 ): Promise<{ ext: ReturnType<typeof c.engine.tqExtent>; tails: Uint8Array[] } | null> {
   const cap = c.limits.maxFetchBytes
   const filesPerWave = Math.max(1, Math.min(hooks.signalWaveFiles ?? c.limits.maxFiles, c.limits.maxFiles))
-  const indexes = first.files.map((f) => f.index)
-  const plan = (lo: bigint, hi: bigint): Round => (lo <= hi ? round(first.files, c.engine.tqFilePlan('trace_index', indexes, lo, hi)) : round([], []))
-  const passes: { pass: 1 | 2 | 3; r: Round }[] = [
-    { pass: 1, r: plan(window.lo, bound.hi) },
-    { pass: 2, r: plan(bound.lo, window.lo - 1n) },
-    { pass: 3, r: plan(bound.lo, bound.hi) },
-  ]
-  const largest = passes.reduce((a, p) => p.r.files.reduce((m, x) => Math.max(m, leastHandOver(x)), a), 0)
-  // Every pass's bytes and files as handed over: a file larger than a wave is read a few row
-  // groups at a time, each with the footer again (review of D81 m-4), counted here at the largest
-  // waves the cap allows (smaller waves, when the session holds more, are counted as they go).
-  const parts = passes.map((p) => p.r.files.flatMap((x) => split(x, cap)))
-  const bytes = parts.reduce((a, p) => a + p.reduce((b, x) => b + plannedBytes(planned(x.f, x.plan)), 0), 0)
-  const files = parts.reduce((a, p) => a + p.length, 0)
-  c.cost.filesListed = first.files.length
-  c.cost.filesSkipped = first.files.length - passes[2]!.r.files.length
-  const overFiles = (n: number) => new ApiError('execution', `query exceeded limit max_query_files: reading trace_index in waves takes ${n} file reads over its passes, the limit is ${c.limits.maxQueryFiles}. ${help}`)
-  const overBytes = (n: number) => new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading trace_index in waves takes ${n} bytes over its passes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
-  if (files > c.limits.maxQueryFiles) throw overFiles(files)
-  if (bytes > c.limits.maxQueryFetchBytes) throw overBytes(bytes)
-  if (largest > cap) throw tooMuchSignal(c, 'one row group of a trace_index file with its footer', largest, help)
+  const { passes, largest, overFiles, overBytes } = extentPasses(c, first, window, bound, help)
   // The tail first: every wave holds it, so it gets what the largest file leaves.
   const tails = await readSignalTail(c, 'traces', first.watermarks, largest, rf, bound)
   if (!tails) return null
@@ -782,13 +806,18 @@ function spanRows(c: Context, window: { lo: bigint; hi: bigint }, files: LiveFil
   // The spans the engine is sure to hold (D81): the engine counts the rest as it holds them.
   if (r.certain <= limit) return
   const inWindow = round(files, c.engine.tqFilePlan('spans', files.map((f) => f.index), window.lo, window.hi)).certain
-  if (inWindow > limit) {
-    throw new ApiError('execution', `query exceeded limit max_spans: the span files of the window alone hold at least ${inWindow} spans the query would hold, the limit is ${limit}. Narrow the time range: every span of every trace that overlaps the window is held, whatever the query's conditions.`)
-  }
+  windowSpans(c, inWindow)
   throw new ApiError(
     'execution',
     `query exceeded limit max_spans: the traces that overlap the window have spans up to traceMarginMs (${c.limits.traceMarginMs} ms) outside it, and the span files that hold those pieces hold at least ${r.certain} spans the query would hold (${inWindow} in the window); the limit is ${limit}. A shorter window helps only if it leaves out the traces that reach far outside it; a smaller traceMarginMs (the operator's limit) reads less around them and answers longer traces in part.`,
   )
+}
+
+/** Refuses a query that needs whole traces when the spans certain to be in its window pass `maxSpans`. */
+function windowSpans(c: Context, inWindow: number): void {
+  const limit = c.limits.maxSpans
+  if (inWindow <= limit) return
+  throw new ApiError('execution', `query exceeded limit max_spans: the span files of the window alone hold at least ${inWindow} spans the query would hold, the limit is ${limit}. Narrow the time range: every span of every trace that overlaps the window is held, whatever the query's conditions.`)
 }
 
 /**
@@ -901,4 +930,112 @@ export async function traceTags(c: Context, version: 1 | 2, scope: string, start
 export async function traceTagValues(c: Context, version: 1 | 2, tag: string, q: string, startNs: bigint, endNs: bigint, limit: number): Promise<string> {
   checkLength(c, q)
   return spansIn(c, { lo: startNs, hi: endNs }, (files, tails) => engineCall(c, () => c.engine.tqTagValues(files, tails, version, tag, q, startNs, endNs, limit, c.limits.maxSpans, budget(c))))
+}
+
+// ───────────────────────────────── plan ─────────────────────────────────
+
+export interface PlanRequest {
+  lang: SignalPlan['lang']
+  query: string
+  /** LogQL only: a metric query at one time, `endNs`. */
+  instant: boolean
+  startNs: bigint
+  endNs: bigint
+  stepNs: bigint
+}
+
+/** What a check made before any fetch refuses a query with, or null. */
+function refusalOf(check: () => void): SignalPlan['refusal'] {
+  try {
+    check()
+    return null
+  } catch (e) {
+    if (e instanceof ApiError && e.errorType === 'execution') return { errorType: e.errorType, error: e.message }
+    throw e
+  }
+}
+
+/**
+ * `/api/v1/plan` for a TraceQL or LogQL query (`SignalPlan`, D110): what it returns, what it would
+ * read and whether its limits refuse it. The same file plans and the same checks as the query, and
+ * nothing after them: the ledger is read (one call for each table), no shard, leaf or R2 object is.
+ */
+export async function signalPlan(c: Context, q: PlanRequest): Promise<SignalPlan> {
+  // As the query itself: a text over the limit is refused before it is parsed, so there is nothing to plan.
+  checkLength(c, q.query)
+  c.cost.pruning = pruning() ? 'fragments' : 'off'
+  const answer = (returns: SignalPlan['returns'], rounds: Round[], rows: Round | null, partial: boolean, refusal: SignalPlan['refusal']): SignalPlan => {
+    const listed = rounds.reduce((a, r) => a + r.listed, 0)
+    const files = rounds.reduce((a, r) => a + r.files.length, 0)
+    return {
+      lang: q.lang,
+      returns,
+      ledgerVersion: c.cost.ledgerVersion,
+      filesListed: listed,
+      filesSkipped: listed - files,
+      filesToRead: files,
+      bytesToRead: rounds.reduce((a, r) => a + r.bytes, 0),
+      rowsAtLeast: rows?.certain ?? 0,
+      rowsAtMost: partial ? null : (rows?.rows ?? 0),
+      rowsLimit: q.lang === 'logql' ? c.limits.maxLogRows : c.limits.maxSpans,
+      partial,
+      refusal,
+    }
+  }
+
+  if (q.lang === 'logql') {
+    const plan = c.engine.lqPlan(q.instant ? 'instant' : 'range', q.query, q.startNs, q.endNs, q.stepNs)
+    const returns = plan.metric ? 'numbers' : 'lines'
+    const hull = hullOf(plan.selectors)
+    if (!hull) return answer(returns, [], null, false, null)
+    const { minTs, maxTs } = msRange(hull.lo, hull.hi)
+    const p = await planTable(c, 'logs', minTs, maxTs)
+    c.cost.ledgerVersion = p.version
+    const r = round(p.files, pruning() ? c.engine.lqFilePlan(p.files.map((f) => f.index), plan.selectors) : null)
+    return answer(returns, [r], r, false, refusalOf(() => capsBeforeFetch(c, [r], c.limits.maxLogRows, 'max_log_rows', [r], HELP.logs)))
+  }
+
+  const { plan, returns } = traceRead(c, q)
+  const window = { lo: BigInt(plan.lo), hi: BigInt(plan.hi) }
+  const w = msRange(window.lo, window.hi)
+  const inWindow = (files: LiveFile[]): Round => round(files, pruning() ? c.engine.tqFilePlan('spans', files.map((f) => f.index), window.lo, window.hi) : null)
+  if (!plan.complete) {
+    const p = await planTable(c, 'spans', w.minTs, w.maxTs)
+    c.cost.ledgerVersion = p.version
+    const r = inWindow(p.files)
+    return answer(returns, [r], r, false, refusalOf(() => capsBeforeFetch(c, [r], c.limits.maxSpans, 'max_spans', [r], HELP.spans)))
+  }
+  const bound = traceBound(c, window)
+  const b = msRange(bound.lo, bound.hi)
+  for (let attempt = 1; attempt <= MAX_VERSION_RETRIES; attempt++) {
+    checkDeadline(c)
+    const first = await planTable(c, 'trace_index', b.minTs, b.maxTs)
+    const second = await planTable(c, 'spans', w.minTs, w.maxTs)
+    if (second.version !== first.version || second.ledgerIncarnation !== first.ledgerIncarnation) continue
+    c.cost.ledgerVersion = first.version
+    const index = round(first.files, pruning() ? c.engine.tqFilePlan('trace_index', first.files.map((f) => f.index), bound.lo, bound.hi) : null)
+    const spans = inWindow(second.files)
+    const refusal = refusalOf(() => {
+      if (pruning() && readsInWaves(c.limits, index, false)) extentPasses(c, first, window, bound, HELP.bound(c))
+      else capsBeforeFetch(c, [index], c.limits.maxSpans, 'max_spans', [], HELP.bound(c))
+      windowSpans(c, spans.certain)
+    })
+    return answer(returns, [index, spans], spans, true, refusal)
+  }
+  throw new ApiError('unavailable', 'the ledger kept changing while the query was being planned; retry')
+}
+
+/**
+ * How a TraceQL query reads and what it returns. The engine plans a search and a metrics query
+ * apart and refuses each as the other, so what is not a search is planned as metrics; a query that
+ * does not parse fails both ways with the same words.
+ */
+function traceRead(c: Context, q: PlanRequest): { plan: TraceReadPlan; returns: 'traces' | 'numbers' } {
+  try {
+    return { plan: c.engine.tqPlan('search', q.query, q.startNs, q.endNs, 0n), returns: 'traces' }
+  } catch (e) {
+    // Only a refusal of the text says that it is no search; any other failure is its own.
+    if (!(e instanceof QueryError && e.errorType === 'bad_data')) throw e
+    return { plan: c.engine.tqPlan('range', q.query, q.startNs, q.endNs, q.stepNs), returns: 'numbers' }
+  }
 }

@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run && npm run test:real",
+    "test:real": "vitest run --config vitest.real.config.ts",
     "typecheck": "tsc --noEmit",
     "mutants": "node scripts/mutants.mjs",
     "measure": "vitest run test/examples.test.ts -t measurements --reporter=verbose",

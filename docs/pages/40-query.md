@@ -36,6 +36,28 @@ curl -sS https://viz.bitcru.sh/api/v1/plan \
   --data-urlencode 'step=300'
 ```
 
+`lang=traceql` or `lang=logql` plans a trace or log query instead; `query` holds its text. The answer has the files and bytes it would read, and:
+
+| Field | What it says |
+|---|---|
+| `returns` | `traces`, `lines` or `numbers` |
+| `rowsAtLeast` | Spans or log lines that the query reads into memory for certain |
+| `rowsAtMost` | The most it could read from files |
+| `rowsLimit` | The most that one query may read |
+| `refusal` | Why viz would refuse it; `null` when no limit is passed for certain |
+| `partial` | `true` for a query that needs whole traces, as a search does. Their spans outside the range are not counted, and `rowsAtMost` is `null` |
+
+Data of the last minutes may not be in files yet and is not counted. So a query without a `refusal` can still be refused when it runs.
+
+```sh title=Plan_a_log_query check=curl
+curl -sS https://viz.bitcru.sh/api/v1/plan \
+  -H "Authorization: Bearer $VIZ_KEY" \
+  --data-urlencode 'lang=logql' \
+  --data-urlencode 'query={service_name="checkout"} |= "timeout"' \
+  --data-urlencode "start=$(( $(date +%s) - 3600 ))" \
+  --data-urlencode "end=$(date +%s)"
+```
+
 ### What a query cost {#cost}
 
 The answer to a query, also to one that was refused, says in headers named `X-Viz-…` what the query read: `X-Viz-Files-Read` and `X-Viz-Bytes-Read`, `X-Viz-Series-Loaded` and `X-Viz-Samples-Loaded`, `X-Viz-Engine-Ms`, `X-Viz-Execution` (`single` or `split`), and more. A 401 or a 403 has none: nothing was read. A web page of another origin can read them only if the operator of this viz has allowed that origin. They are for understanding a query, not a contract: names may be added or changed.
@@ -53,6 +75,8 @@ A query over many series is split over workers by itself. One worker holds at mo
 {{block:query-traces}}
 
 `start` and `end` are Unix seconds; the two paths of TraceQL metrics also take Unix nanoseconds and RFC 3339, and `since`, a duration before now, in place of both. A trace comes as JSON, or as protobuf with `Accept: application/protobuf`. Tempo's answers have no envelope, and its errors are plain text.
+
+Is the first or the last point of a TraceQL chart too low? Points lie at multiples of the step. Where `start` or `end` lies between two of them, the point there counts only a part of its step. Give `start`, `end` and `step` yourself, with both times a multiple of the step.
 
 ```traceql title=TraceQL
 { resource.service.name = "checkout" && span.http.response.status_code >= 500 }
@@ -99,5 +123,5 @@ sum by (__error__) (count_over_time({service_name="checkout"} | json | __error__
 - TraceQL: `compare()`, `parent` and the `nestedSet…` numbers, except `nestedSetParent < 0`, refused in the same way.
 - The parameter `lookback_delta` is ignored: an instant selector looks back five minutes. A subquery without a step (`[1h:]`) has one of a minute.
 - Prometheus' hints about a doubtful query (a `rate` of something that is not a counter, a histogram without `le`) are not given.
-- Queries are never answered in part: a query over a limit is refused with the limit named, and `/api/v1/plan` says so beforehand. The text of a query, in any of the three languages, is at most 16 KiB (`max_query_bytes`).
+- Queries are never answered in part: a query over a limit is refused with the limit named. `/api/v1/plan` says so beforehand where the list of files shows it. The text of a query, in any of the three languages, is at most 16 KiB (`max_query_bytes`).
 - Results are not cached; only the stored files are.

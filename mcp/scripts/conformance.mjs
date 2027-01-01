@@ -28,8 +28,10 @@ dev.stderr.on('data', (d) => (log += d))
 async function ready() {
   for (let i = 0; i < 120; i++) {
     try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/healthz`)
-      if (r.ok) return
+      // Any answer: /healthz itself says 503 here, because the conformance Worker has stand-ins in
+      // its code where the deployed one has service bindings.
+      await fetch(`http://127.0.0.1:${PORT}/healthz`)
+      return
     } catch {}
     await new Promise((r) => setTimeout(r, 500))
   }

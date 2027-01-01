@@ -2,8 +2,11 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { resolve } from '../../dashboard/src/index.ts'
 import { PromQLSyntaxError, parsePromQL, selectorText, selectorsOf } from '../src/promql'
-import { clean, dataRegions, fenced, MAX, quoted } from '../src/untrusted'
+import { cell, clean, dataRegions, fenced, isExact, labelsText, MAX, quoted, quotedCell } from '../src/untrusted'
 import { didYouMean, distance } from '../src/suggest'
+import { lazyItem, page } from '../src/page'
+import { DEFAULT_LIMITS, type Session } from '../src/session'
+import { ask } from '../src/tools/upstream'
 import { readWithin } from '../src/mcp'
 import { EXAMPLES, elapsed } from './helpers'
 import { parse as mockParse } from './fake/promql'
@@ -36,6 +39,7 @@ describe('the PromQL parser', () => {
   const INVALID: [string, string, number][] = [
     ['sum(rate(x[5m])', 'unexpected end of input', 16],
     ['rat(x[5m])', 'unknown function with name "rat"', 1],
+    ['constructor(x)', 'unknown function with name "constructor"', 1],
     ['rate(x)', 'expected type range vector in call to function "rate", got instant vector', 6],
     ['x[5m][5m]', 'unexpected', 6],
     ['1 > 2', 'comparisons between scalars must use BOOL modifier', 1],
@@ -200,6 +204,21 @@ describe('clean and the data block', () => {
       }),
       { numRuns: 1000 },
     )
+    })
+
+  it('quotes what it has cleaned; labels are shown whole, and how many were left out is said', () => {
+    fc.assert(
+      fc.property(fc.string({ maxLength: 300, unit: 'binary' }), (s) => {
+        expect(JSON.parse(quoted(s))).toBe(cell(s))
+        expect(isExact(s)).toBe(clean(s, { max: 1000 }) === s)
+      }),
+      { numRuns: 1000 },
+    )
+    const labels = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`label_${String(i).padStart(2, '0')}`, 'v'.repeat(20)]))
+    const text = labelsText(labels, 100)
+    expect(text).toBe(`label_00="${'v'.repeat(20)}",label_01="${'v'.repeat(20)}",label_02="${'v'.repeat(20)}",…[+17 labels]`)
+    expect(labelsText({ long: 'v'.repeat(150) }, 10)).toBe(`long="${'v'.repeat(150)}"`) // one is always shown
+    expect(labelsText([], 10)).toBe('')
   })
 
   it('keeps PromQL comparisons and threshold text readable', () => {
@@ -222,6 +241,39 @@ describe('the answer of a stream', () => {
     expect(await readWithin(of('data: caffè\n\ndata: hal', false), 50)).toBe('data: caffè\n\n')
     expect(cancelled).toBe(true)
     expect(await readWithin(of('data: only a half', false), 50)).toBe('')
+  })
+})
+
+describe('a page', () => {
+  it('makes the text of the rows it shows and of the first that does not fit, and the data of none', () => {
+    const texts: number[] = []
+    const data: number[] = []
+    const items = Array.from({ length: 1000 }, (_, i) => lazyItem(`k${i}`, () => (texts.push(i), `${'x'.repeat(99)}\n`), () => (data.push(i), i)))
+    const p = page({ header: 'h\n', items, offset: 10, budgetChars: 2000, cursorFor: (o) => `c${o}` })
+    expect(p.shown.length).toBeGreaterThan(10)
+    expect(texts).toEqual(Array.from({ length: p.shown.length + 1 }, (_, i) => 10 + i))
+    expect(data).toEqual([])
+    expect(p.shown.map((x) => x.data)).toEqual(texts.slice(0, -1))
+  })
+})
+
+describe('a trace or log query', () => {
+  const session = (left: number): Session => {
+    const now = performance.now()
+    return { started: now - DEFAULT_LIMITS.signalDeadlineMs, deadline: now + left, limits: DEFAULT_LIMITS, usage: { queries: 0, upstreamCalls: 0 } } as unknown as Session
+  }
+
+  it('is asked with the time that is left, and not at all when none is left for the answer', async () => {
+    const asked: number[] = []
+    const call = async (o: { timeout?: number }) => (asked.push(o.timeout!), { ok: false as const, status: 503, errorType: 'timeout', error: 'too late' })
+    const late = session(200)
+    expect(await ask(late, call, { query: true })).toMatchObject({ ok: false, errorType: 'timeout', error: 'Not asked: this call had no time left.' })
+    expect([asked, late.usage.queries, late.usage.upstreamCalls]).toEqual([[], 0, 0])
+    const early = session(5000)
+    await ask(early, call, { query: true })
+    expect([asked.length, early.usage.queries, early.usage.upstreamCalls]).toEqual([1, 1, 1])
+    expect(asked[0]).toBeGreaterThan(4)
+    expect(asked[0]).toBeLessThan(5)
   })
 })
 

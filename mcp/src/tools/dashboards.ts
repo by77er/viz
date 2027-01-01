@@ -12,7 +12,7 @@ import { budgetOf, charsFor, encodeCursor, argsHash, tokensOf, type Item } from 
 import type { Session } from '../session'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { DATA_NOTICE, FENCE_OVERHEAD, cell, clean, cleanDeep, MAX, fenced } from '../untrusted'
-import { type PanelRun, badgeOf, cleanDigest, controlError, cursorOf, exploreLink, pinRange, rangeOf, rangeText, resolveSpec, runPanels } from './common'
+import { type PanelRun, badgeOf, cleanDigest, controlError, cursorOf, exploreLink, pinRange, rangeOf, wholeOf, rangeText, resolveSpec, runPanels } from './common'
 
 export const ID_ARG = { type: 'string', pattern: ID_PATTERN, maxLength: 48, description: 'Dashboard id (metadata.id), e.g. "service_red". From search_dashboards.' } as const
 
@@ -72,7 +72,7 @@ export const searchDashboards: ToolDef = {
       text: `${cell(d.id, 48)} | ${cell(d.name, MAX.title)} | ${(d.tags ?? []).map((t: unknown) => cell(t, 40)).join(',') || '-'} | ${Number(d.panels)} panels | rev ${Number(d.number)} | ${cell(d.lastChangedAt, 30)} by ${actorText(d.lastChangedBy)} | intent: ${cell(d.intent, 160)}\n`,
       data: cleanDeep({ id: d.id, title: d.name, intent: d.intent, tags: d.tags, owner: d.owner, panels: d.panels, number: d.number, revision: d.revision, lastChangedAt: d.lastChangedAt, lastChangedBy: d.lastChangedBy }),
     }))
-    const skip = typeof c?.p?.k === 'number' ? (c.p.k as number) : 0
+    const skip = wholeOf(c, 'k') ?? 0
     const hash = argsHash(args)
     const nextRemote = r.body.next as string | null
     const result = pagedResult({
@@ -83,6 +83,7 @@ export const searchDashboards: ToolDef = {
       header: `search_dashboards: ${Number(r.body.total)} dashboard(s) match; this page holds up to ${limit}.\nColumns: id | title | tags | panels | revision | last changed | intent\n`,
       items,
       offset: skip,
+      cursorAt: longestCursor(remote, nextRemote),
       meta: { total: Number(r.body.total) },
     })
     // Continue within this remote page, or move to the next one.
@@ -94,13 +95,17 @@ export const searchDashboards: ToolDef = {
   },
 }
 
+/** The page keeps room for the longer of the two cursors that `withCursor` can put at its end. */
+const longestCursor = (...remote: unknown[]) => {
+  const rc = remote.map((x) => (typeof x === 'string' ? x : '')).reduce((a, b) => (b.length > a.length ? b : a))
+  return (o: number) => ({ o, p: { rc, k: o } })
+}
+
 /** Replace a paged result's cursor (and its footer line) when the cursor is composite. */
 function withCursor(res: ToolResult, cursor: string | null): ToolResult {
-  const old = res.structured.cursor
   let text = res.text.replace(/^Truncated: .*\n/m, '')
   if (cursor) text += `More: call again with cursor "${cursor}" to continue.\n`
-  void old
-  return { ...res, text, structured: { ...res.structured, cursor, truncated: cursor !== null || res.structured.truncated } }
+  return { ...res, text, structured: { ...res.structured, cursor, tokens: tokensOf(text), truncated: cursor !== null || res.structured.truncated } }
 }
 
 // ---- get_dashboard ----
@@ -158,7 +163,7 @@ export const getDashboard: ToolDef = {
     const c = cursorOf(this.name, args)
     const id = String(args.id)
     const view = (args.view as string | undefined) ?? 'outline'
-    const number = typeof c?.p?.n === 'number' ? (c.p.n as number) : (args.revision as number | undefined)
+    const number = wholeOf(c, 'n') ?? (args.revision as number | undefined)
     const { spec, revision, number: n, current } = await loadSpec(s, id, number)
     let items: Item[]
     let prelude = ''
@@ -234,15 +239,15 @@ export const listRevisions: ToolDef = {
     const items: Item[] = (r.body.items as any[]).map((v) => ({
       key: String(v.number),
       text:
-        `#${Number(v.number)} ${String(v.revision).slice(0, 12).replace(/[^0-9a-f]/g, '')} | ${cell(v.at, 30)} | ${actorText(v.by)} | ${cell(v.kind, 10)}` +
+        `#${Number(v.number)} ${String(v.revision).replace(/[^0-9a-f]/g, '')} | ${cell(v.at, 30)} | ${actorText(v.by)} | ${cell(v.kind, 10)}` +
         (v.proposal ? ` | proposal ${cell(v.proposal, 40)} by ${actorText(v.proposedBy)}` : '') +
         (v.revertedTo ? ` | reverted to #${Number(v.revertedTo)}` : '') +
         ` | ${cell(v.message, 200)} | ${(v.summary as unknown[]).slice(0, 6).map((x) => cell(x, 160)).join(' ; ')}${(v.summary as unknown[]).length > 6 ? ' ; …' : ''}\n`,
       data: cleanDeep({ number: v.number, revision: v.revision, at: v.at, by: v.by, kind: v.kind, message: v.message, summary: v.summary, proposal: v.proposal, proposedBy: v.proposedBy, revertedTo: v.revertedTo }),
     }))
-    const skip = typeof c?.p?.k === 'number' ? (c.p.k as number) : 0
+    const skip = wholeOf(c, 'k') ?? 0
     const hash = argsHash(args)
-    const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number hash | at | by | kind | message | changes\n`, items, offset: skip, meta: { current: Number(r.body.current) } })
+    const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number revision | at | by | kind | message | changes\n`, items, offset: skip, cursorAt: longestCursor(remote, r.body.next), meta: { current: Number(r.body.current) } })
     const shownTo = skip + (res.structured.shown as number)
     let cursor: string | null = null
     if (shownTo < items.length) cursor = encodeCursor({ t: this.name, a: hash, o: shownTo, p: { ...(remote ? { rc: remote } : {}), k: shownTo } })
@@ -259,7 +264,7 @@ export const readDashboard: ToolDef = {
   name: 'read_dashboard',
   title: 'Read a dashboard',
   description:
-    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, outliers, gaps, "no data" — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, are TraceQL or LogQL (not available yet), or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s. Annotations are not available yet. Per-panel Explore links are in the structured result.',
+    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, gaps, "no data", series far from the others — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, list traces or log lines instead of numbers, or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s, or 25 s when a panel reads traces or logs.',
   scopes: ['dashboards:read', 'read'],
   defaultTokens: READ_DEFAULT_TOKENS,
   readOnly: true,
@@ -274,8 +279,8 @@ export const readDashboard: ToolDef = {
       id: ID_ARG,
       revision: { type: 'integer', minimum: 1, description: 'A revision number; default the current one.' },
       panels: { type: 'array', items: { type: 'string', maxLength: 100 }, maxItems: 40, description: 'Only these panel ids (fragment panels are "<instance>.<id>"). Default all.' },
-      from: TIME_ARG('Start; default the dashboard\'s time range', 'now-1h'),
-      to: TIME_ARG('End', 'now'),
+      from: TIME_ARG('Start', 'now-1h', 'the dashboard\'s own, else '),
+      to: TIME_ARG('End', 'now', 'the dashboard\'s own, else '),
       variables: VARIABLES_ARG,
       format: { type: 'string', enum: ['markdown', 'tsv'], default: 'markdown', description: 'markdown tables (default) or TSV, which is about half the size.' },
       top_k: { type: 'integer', minimum: 1, maximum: 20, default: 5, description: 'Series listed per panel, most important first.' },
@@ -286,7 +291,7 @@ export const readDashboard: ToolDef = {
   async run(s, args) {
     const c = cursorOf(this.name, args)
     const id = String(args.id)
-    const number = typeof c?.p?.n === 'number' ? (c.p.n as number) : (args.revision as number | undefined)
+    const number = wholeOf(c, 'n') ?? (args.revision as number | undefined)
     const { spec, revision, number: n } = await loadSpec(s, id, number)
     const r = rangeOf(s, args, c, { from: spec.time?.from ?? 'now-1h', to: spec.time?.to ?? 'now' })
     const resolved = resolveSpec(spec, args.variables as Record<string, string | string[]> | undefined, r)
@@ -304,12 +309,12 @@ export const readDashboard: ToolDef = {
     for (const pid of overLimit) runs.push({ id: pid, digest: { id: pid, kind: resolved.panels[pid]!.kind, title: resolved.panels[pid]!.title, seriesCount: 0, series: [], omitted: { count: 0, crit: 0, warn: 0, outliers: 0 }, state: null, worst: null, outliers: 0, noData: true }, problem: { kind: 'limit', text: `not evaluated: more than ${s.limits.maxPanels} panels` }, unknownMetrics: [] })
     const ms = Math.round(performance.now() - t0)
 
-    // Clean every tenant string; mark incomplete panels in their description so the text says why.
+    // Clean every tenant string; a panel without its numbers says why.
     const problems = new Map(runs.filter((x) => x.problem).map((x) => [x.id, x.problem!]))
     const panels: PanelDigest[] = runs.map((x) => {
       const d = cleanDigest(x.digest)
       const pr = x.problem
-      return pr ? { ...d, description: `⚠ ${badgeOf(x.digest, pr)}: ${clean(pr.text, { max: MAX.error })}${d.description ? ` — ${d.description}` : ''}` } : d
+      return pr ? { ...d, unread: { badge: badgeOf(x.digest, pr), why: clean(pr.text, { max: MAX.error }) } } : d
     })
     const digest: DashboardDigest = {
       id: clean(spec.metadata.id, { max: 48 }),
@@ -323,19 +328,22 @@ export const readDashboard: ToolDef = {
     if (vars.length) digest.variables = Object.fromEntries(vars.map(([k, v]) => [clean(k, { max: MAX.name }), v.all ? '*' : v.values.map((x) => clean(x, { max: 80 })).join('|')]))
 
     const counts = { crit: 0, warn: 0, info: 0, noData: 0, failed: 0, notEvaluated: 0, outliers: 0 }
+    const lists = runs.filter((x) => x.problem?.kind === 'list').length
     for (const x of runs) {
       if (x.problem?.kind === 'error' || x.problem?.kind === 'substitution') counts.failed++
-      else if (x.problem && x.problem.kind !== 'unsupported') counts.notEvaluated++
+      else if (x.problem && x.problem.kind !== 'list') counts.notEvaluated++
       if (x.digest.state === 'crit') counts.crit++
       else if (x.digest.state === 'warn') counts.warn++
       else if (x.digest.state === 'info') counts.info++
-      if (x.digest.noData) counts.noData++
+      if (x.digest.noData && !x.problem) counts.noData++
       if (x.digest.outliers) counts.outliers++
     }
     const complete = counts.failed === 0 && counts.notEvaluated === 0
+    // Only what there is, in the words of the badges.
+    const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outliers, 'with a series far from the others'], [counts.noData, 'no data'], [counts.failed, 'failed'], [counts.notEvaluated, 'not evaluated'], [lists, 'not numbers']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`).join(', ') || 'none breaching, empty or with a series far from the others'
     const budget = charsFor(budgetOf(args.max_tokens, this.defaultTokens))
     const header =
-      `read_dashboard: revision ${n} (${revision.slice(0, 12)}); ${rangeText(r)}; ${runs.length} panel(s): ${counts.crit} crit, ${counts.warn} warn, ${counts.outliers} with outliers, ${counts.noData} no data, ${counts.failed} failed, ${counts.notEvaluated} not evaluated; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first. Annotations: not available yet.\n`
+      `read_dashboard: revision ${n} (${revision.replace(/[^0-9a-f]/g, '')}); ${rangeText(r)}; ${runs.length} panel(s): ${found}; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first.\n`
     const hash = argsHash(args)
     const cursorFor = (o: number) => encodeCursor({ t: this.name, a: hash, o, p: { ...pinRange(r), n } })
     const footerReserve = `Truncated: ${runs.length} of ${runs.length} panels not shown in full. Call again with cursor "${cursorFor(runs.length)}" to continue.\n`.length
@@ -385,7 +393,6 @@ export const readDashboard: ToolDef = {
         offset,
         counts,
         complete,
-        annotations: 'not available yet',
         data: { dashboard: { id: digest.id, title: digest.title, intent: digest.intent, variables: digest.variables ?? {} }, panels: shown },
       },
     }

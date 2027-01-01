@@ -36,7 +36,7 @@ import { BINDINGS } from './bindings'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
 import { wantsProtobuf } from './otlpproto'
-import { lokiRoute, tempoRoute } from './sigroutes'
+import { lokiRoute, planRoute, tempoRoute } from './sigroutes'
 
 export { Leaf } from './leaf'
 export type { Env } from './config'
@@ -306,9 +306,20 @@ const range: Handler = async (c, params) => {
  * numbers. The parameters of `query_range` (`start`, `end`, `step`) or of `query` (`time`,
  * default now). A query a limit would refuse is answered with 200 and the refusal in `refusal`,
  * so a client can show why; a query that does not parse, or uses what the engine does not
- * implement, is refused as the query itself is.
+ * implement, is refused as the query itself is. With `lang=traceql` or `lang=logql`, the plan of a
+ * trace or log query (`SignalPlan`, D110) from the ledger alone, under that signal's limits.
  */
 const plan: Handler = async (c, params) => {
+  const lang = params.get('lang') || 'promql'
+  if (lang === 'traceql' || lang === 'logql') {
+    const signal = lang === 'traceql' ? 'traces' : 'logs'
+    if (!signalEnabled(c.env, signal)) throw new ApiError('unsupported', `this deployment does not answer queries of ${signal}`)
+    // The limits its own API would apply; the request was let in under PromQL's.
+    const limits = await tenantLimits(c.env, c.tenant, signal)
+    checkServable(limits)
+    return planRoute(lang)({ ...c, limits }, params, '')
+  }
+  if (lang !== 'promql') throw new ApiError('bad_data', `invalid parameter "lang": ${JSON.stringify(lang.slice(0, 20))}; promql, traceql or logql`)
   const query = required(params, 'query')
   const isRange = params.has('start') || params.has('end') || params.has('step')
   const t = params.get('time')

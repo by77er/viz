@@ -75,7 +75,8 @@
     },
     "slow_traces": {
       "lang": "traceql",
-      "expr": "{ resource.service.name = \"$service\" && resource.deployment.environment = \"$env\" && duration > 2s } | count() by (name)"
+      "expr": "{ resource.service.name = \"$service\" && resource.deployment.environment = \"$env\" && duration > 2s } | count_over_time() by (name)",
+      "instant": true
     }
   },
   "panels": {

@@ -107,11 +107,12 @@ export const MAX_TOKENS_ARG = (dflt: number): JsonSchema => ({
 
 export const CURSOR_ARG: JsonSchema = { type: 'string', maxLength: 4096, description: 'From a previous truncated result of this tool with the same arguments: continue where it stopped.' }
 
-export const TIME_ARG = (what: string, dflt: string): JsonSchema => ({
+/** A time: `what` it is, as whole sentences without the last full stop. No `dflt`, no word of one; `own` names what comes before it. */
+export const TIME_ARG = (what: string, dflt?: string, own = ''): JsonSchema => ({
   type: ['string', 'number'],
   maxLength: 64,
-  description: `${what}: "now", "now-1h" (any Prometheus duration), an RFC 3339 time, or Unix seconds. Default "${dflt}".`,
-  examples: [dflt],
+  description: `${what}. Takes "now", "now-1h" (any Prometheus duration), an RFC 3339 time, or Unix seconds.${dflt ? ` Default ${own}"${dflt}".` : ''}`,
+  examples: [dflt ?? '2026-12-01T09:00:00Z'],
 })
 
 export const VARIABLES_ARG: JsonSchema = {
@@ -161,12 +162,32 @@ export function parseStep(v: unknown, path: string): number {
   throw new ArgError(path, 'is not a step', 'Use a duration such as "1m" or a number of seconds.')
 }
 
+/** A duration such as `5m` in seconds; null when it is not one. */
+export const durationOf = (v: string): number | null => (/^(?:\d+(?:ms|s|m|h|d|w|y))+$/.test(v.trim()) ? durationSeconds(v.trim()) : null)
+
 const NICE_STEPS = [15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400]
 
 /** The smallest "nice" step giving at most `points` points over the range, never below 15 s. */
 export function autoStep(start: number, end: number, points = 120): number {
   const want = Math.max(1, end - start) / points
   return NICE_STEPS.find((s) => s >= want) ?? Math.ceil(want / 86400) * 86400
+}
+
+/** Buckets per series in the table format, where the range can be divided so. */
+export const TABLE_BUCKETS = 24
+
+/**
+ * The step of a table whose caller names none: one point fills one bucket, and the buckets fill the
+ * range, so that a row holds all of a count. A "nice" step where one divides the range into at most
+ * `buckets`, else whole seconds that do; a range no whole number of seconds divides ends after the last one.
+ */
+export function tableStep(start: number, end: number, buckets = TABLE_BUCKETS): number {
+  const width = end - start
+  const most = Math.max(1, Math.min(buckets, Math.floor(width / NICE_STEPS[0]!)))
+  const nice = NICE_STEPS.find((s) => width % s === 0 && width / s <= most && width / s >= most / 2)
+  if (nice) return nice
+  if (Number.isInteger(width)) for (let n = most; n >= most / 2; n--) if (width % n === 0) return width / n
+  return width < NICE_STEPS[0]! ? width : Math.ceil(width / most)
 }
 
 export function formatDuration(seconds: number): string {

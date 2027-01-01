@@ -1,7 +1,8 @@
 import fc from 'fast-check'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { type Harness, type Key, controlCall, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
-import { type Item, MIN_TOKENS, page } from '../src/page'
+import { type Harness, type Key, NOW_MS, controlCall, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
+import type { FakeLine, FakeSpan } from './fake/signals'
+import { type Item, MIN_TOKENS, page, tokensOf } from '../src/page'
 import { dataRegions } from '../src/untrusted'
 
 /**
@@ -39,6 +40,29 @@ describe('page(): the layout of one page', () => {
       { numRuns: 400 },
     )
   })
+
+  it('in a budget too small for all of it the block is closed, the cursor is whole, and what counts as shown is there to read', () => {
+    const words = (min: number, max: number) => fc.integer({ min, max }).map((n) => 'w'.repeat(n))
+    fc.assert(
+      fc.property(words(1, 700), words(0, 3000), words(0, 300), fc.array(words(1, 900), { minLength: 1, maxLength: 6 }), fc.integer({ min: MIN_TOKENS, max: 500 }), (header, prelude, hint, texts, budget) => {
+        const items: Item[] = texts.map((x, i) => ({ key: `k${i}`, text: `item${i} ${x}\n`, data: i }))
+        const cursor = (o: number) => `c1.${'x'.repeat(200)}${o}`
+        let offset = 0
+        for (;;) {
+          const p = page({ header, items, offset, budgetChars: budget * 4, prelude: prelude && offset === 0 ? `${prelude}\n` : '', footer: () => (hint ? `${hint}\n` : ''), cursorFor: cursor })
+          expect(p.text.length).toBeLessThanOrEqual(budget * 4)
+          expect(dataRegions(p.text).length).toBe(1)
+          expect(p.text.match(/^```/gm)!.length).toBe(2)
+          expect(p.shown.length).toBeGreaterThan(0)
+          for (const x of p.shown) expect(p.text).toContain(`${x.key.replace('k', 'item')} w`)
+          if (p.next === null) break
+          expect(p.text).toContain(`with cursor "${cursor(p.next)}" to continue.`)
+          offset = p.next
+        }
+      }),
+      { numRuns: 400 },
+    )
+  })
 })
 
 let h: Harness
@@ -53,6 +77,7 @@ beforeAll(async () => {
   k = await makeKey(t.admin, ['read', 'dashboards:read', 'dashboards:write'], { kind: 'agent' })
   await createDashboard(t.admin, example('service_red'))
   await createDashboard(t.admin, example('viz_ingest_pipeline'))
+  h.prom.signals.set(t.tenant, signals())
   // Some history to page through.
   for (let i = 0; i < 6; i++) {
     const base = (await controlCall(t.admin, 'GET', '/dashboards/viz_ingest_pipeline')).body.revision
@@ -60,12 +85,25 @@ beforeAll(async () => {
   }
 })
 
+const id = (n: number, digits: number): string => n.toString(16).padStart(digits, 'a')
+/** Forty small traces and one of 150 spans, a third of them failed; 400 lines, some at one time, of fifteen kinds. */
+function signals(): { spans: FakeSpan[]; lines: FakeLine[] } {
+  const spans: FakeSpan[] = []
+  for (let i = 0; i < 40; i++) spans.push({ traceId: id(i + 1, 32), spanId: id(1, 16), service: `svc-${i % 7}`, name: `GET /${i % 5}`, start: NOW_MS - (i + 1) * 60_000, ms: 10 + i, ...(i % 3 ? {} : { error: `failed ${i}` }), attrs: { 'http.route': `/${i % 5}`, 'user.id': String(i) } })
+  for (let i = 0; i < 150; i++) spans.push({ traceId: BIG, spanId: id(i + 1, 16), ...(i ? { parentId: id(((i - 1) >> 1) + 1, 16) } : {}), service: `svc-${i % 7}`, name: `step ${i % 40}`, start: NOW_MS - 1_800_000 + i, ms: 500 - i, ...(i % 3 ? {} : { error: `failed ${i}` }) })
+  const KINDS = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'my', 'ny', 'xi', 'omikron']
+  const lines: FakeLine[] = Array.from({ length: 400 }, (_, i) => ({ at: NOW_MS - 3_000_000 + (i >> 2) * 5000, stream: { service_name: `svc-${i % 7}` }, meta: { severity_text: i % 9 ? 'INFO' : 'ERROR', ...(i % 4 ? {} : { trace_id: BIG, span_id: id(((i >> 2) % 150) + 1, 16) }) }, line: `${KINDS[i % 15]} worker finished ${KINDS[(i + 1) % 15]} batch number ${i} of today` }))
+  return { spans, lines }
+}
+const BIG = 'b16'.padEnd(32, '0')
+
 /** Identity of an item in each tool's structured output. */
 const idOf: Record<string, (x: any) => string> = {
-  search_telemetry: (x) => x.name,
+  search_telemetry: (x) => x.name ?? JSON.stringify([x.service ?? x.label, x.operation ?? x.value]),
   describe_metric: (x) => x.label,
   validate_query: (x) => `${x.code ?? 'sel'}:${x.message ?? x.selector}`,
-  query: (x) => JSON.stringify([x.labels, x.series ?? null, x.from ?? null, x.more ?? null]),
+  query: (x) => x.traceId && x.spans ? x.traceId : x.timeUnixNano ? `${x.timeUnixNano} ${x.line}` : (x.pattern ?? JSON.stringify([x.labels, x.series ?? null, x.from ?? null, x.more ?? null])),
+  get_trace: (x) => JSON.stringify(x), // a group of spans says which span it is counted under
   get_dashboard: (x) => x.path ?? x.id,
   list_revisions: (x) => String(x.number),
   get_schema: (x) => String(x.part),
@@ -83,6 +121,16 @@ const CALLS: [string, Record<string, unknown>][] = [
   ['get_dashboard', { id: 'viz_ingest_pipeline', view: 'resolved' }],
   ['list_revisions', { id: 'viz_ingest_pipeline', limit: 3 }],
   ['get_schema', { kind: 'dashboard' }],
+  ['search_telemetry', { q: 'step', signal: 'traces', limit: 50 }],
+  ['search_telemetry', { q: 'svc', signal: 'logs', limit: 50 }],
+  ['query', { lang: 'traceql', expr: '{ }', limit: 41 }],
+  ['query', { lang: 'traceql', expr: '{ } | count_over_time() by (name)', instant: true, top_k: 50 }],
+  ['query', { lang: 'logql', expr: '{service_name=~"svc-.*"}', top_k: 50 }],
+  ['query', { lang: 'logql', expr: '{service_name=~"svc-.*"}', format: 'lines' }],
+  ['get_trace', { trace_id: BIG }],
+  ['get_trace', { trace_id: BIG, view: 'spans' }],
+  ['get_trace', { trace_id: BIG, view: 'logs' }],
+  ['get_trace', { trace_id: BIG, span_id: id(1, 16) }],
 ]
 
 async function all(tool: string, args: Record<string, unknown>, budgets: number[]): Promise<{ ids: string[]; pages: number }> {
@@ -105,7 +153,42 @@ async function all(tool: string, args: Record<string, unknown>, budgets: number[
   return { ids, pages }
 }
 
+describe('the text alone', () => {
+  it('names every id, revision and cursor of the answer: a model gets nothing else over MCP', async () => {
+    let checked = 0
+    for (const [tool, args] of [...CALLS, ['search_dashboards', {}], ['get_dashboard', { id: 'service_red' }], ['read_dashboard', { id: 'service_red', max_tokens: 400 }]] as [string, Record<string, unknown>][]) {
+      const r = await rest(h, k.key, tool, { max_tokens: 8000, ...args })
+      expect(r.status, r.text).toBe(200)
+      const wanted: string[] = []
+      const walk = (v: unknown, name: string): void => {
+        if (Array.isArray(v)) v.forEach((x) => walk(x, name))
+        else if (typeof v === 'object' && v !== null) {
+          // Spans of a trace's tree are told apart by name and time; their ids are in the view "spans".
+          if (tool === 'get_trace' && !args.view && !args.span_id && (v as { row?: string }).row === 'span') return
+          for (const [n, x] of Object.entries(v)) walk(x, n)
+        } else if (tool === 'search_dashboards' && name === 'revision') return // Its number is there; the hash a change is written against comes from get_dashboard.
+        else if (['id', 'revision', 'cursor', 'traceId', 'spanId'].includes(name) && typeof v === 'string') wanted.push(v)
+      }
+      walk(r.structured, '')
+      for (const x of wanted) expect(r.text, `${tool} ${JSON.stringify(args)}: ${x}`).toContain(x)
+      checked += wanted.length
+    }
+    expect(checked).toBeGreaterThan(300)
+  })
+})
+
 describe('every pageable tool, end to end', () => {
+  it('keeps room for the cursor of the list it reads from, at every budget', async () => {
+    for (let max_tokens = 200; max_tokens < 330; max_tokens++) {
+      for (const [tool, args] of [['list_revisions', { id: 'viz_ingest_pipeline', limit: 3 }], ['search_dashboards', { limit: 2 }]] as const) {
+        const r = await rest(h, k.key, tool, { ...args, max_tokens })
+        expect(r.text.length, `${tool} ${max_tokens}`).toBeLessThanOrEqual(max_tokens * 4)
+        expect(r.structured.tokens).toBe(tokensOf(r.text))
+        if (r.structured.cursor) expect(r.text).toContain(`"${r.structured.cursor}" to continue.`)
+      }
+    }
+  })
+
   it('length ≤ budget on every page; following the cursor yields exactly the full result', async () => {
     const full = new Map<string, string[]>()
     for (const [tool, args] of CALLS) full.set(`${tool} ${JSON.stringify(args)}`, (await all(tool, args, [32000])).ids)

@@ -1,0 +1,31 @@
+{
+  // Tests only: the read path and the write path as one script, as query/test/wrangler.jsonc has them,
+  // with the control plane's Tenant object beside them (test/real/worker.ts).
+  "name": "viz-mcp-real-test",
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["enable_request_signal"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SHARD", "class_name": "Shard" },
+      { "name": "LEDGER", "class_name": "Ledger" },
+      { "name": "LEAF", "class_name": "Leaf" },
+      { "name": "TENANT", "class_name": "Tenant" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "Ledger", "Leaf", "Tenant"] }],
+  // Local only (miniflare); the names and the id name nothing on Cloudflare.
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "viz-mcp-real-test-lake" }],
+  "kv_namespaces": [{ "binding": "CONFIG", "id": "viz-mcp-real-test-config" }],
+  "vars": {
+    "CELL": "cell-0",
+    "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":2,\"spread\":2,\"epoch\":1}",
+    "LEAF_POOL_SIZE": "8",
+    "FILE_CACHE_TTL_S": "3600",
+    "APP_URL": "https://viz.bitcru.sh",
+    "QUERY_SIGNALS": "traces,logs",
+    "INGEST_SIGNALS": "traces,logs",
+    // An hour of data arrives at once: the sizes are the test's, the ages edge accepts are not limited.
+    "INGEST_LIMITS": "{\"acceptBackMs\":9000000000000000,\"acceptAheadMs\":9000000000000000,\"maxSamples\":5000000,\"maxBodyBytes\":67108864,\"maxDecompressedBytes\":268435456,\"spanAcceptBackMs\":9000000000000000,\"spanAcceptAheadMs\":9000000000000000,\"logAcceptBackMs\":9000000000000000,\"logAcceptAheadMs\":9000000000000000,\"maxSpans\":10000000,\"maxLogRecords\":10000000}"
+  }
+}

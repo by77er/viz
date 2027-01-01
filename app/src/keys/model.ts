@@ -23,7 +23,7 @@ export const SCOPE_INFO: readonly { scope: string; words: string; detail: string
   { scope: 'dashboards:write', words: approved('dashboards:write'), detail: 'For someone who may change dashboards to review.' },
   { scope: 'dashboards:apply', words: approved('dashboards:apply'), detail: 'Create and edit dashboards, and apply proposed changes.' },
   { scope: 'monitors:write', words: 'Create and change monitors', detail: 'Their queries, thresholds and receivers.' },
-  { scope: ADMIN, words: 'Manage this tenant', detail: 'Keys, settings and the audit log, and every dashboard action. It does not read metrics by itself.' },
+  { scope: ADMIN, words: 'Manage this tenant', detail: 'Keys, settings and the audit log, and every dashboard action. It does not read metrics, logs or traces by itself.' },
 ]
 
 /** Whether the identity this tab signed in with may manage keys (every key route needs admin). Null: not known. */

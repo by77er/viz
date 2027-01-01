@@ -31,7 +31,7 @@
       "read",
       "dashboards:read"
     ],
-    "wordsVersion": 1,
+    "wordsVersion": 2,
     "mayApply": false,
     "expiresAt": "<ms>",
     "credential": "viz_<keyId 16>_<secret 40>"

@@ -16,12 +16,12 @@ import { OAUTH_SCOPES } from '../../contracts/oauth'
 import { httpControlClient } from '../src/clients'
 import { TOOLS, toolsFor } from '../src/registry'
 import type { Identity } from '../src/auth'
-import { type Harness, type Key, type TestTenant, controlCall, controlFetcher, createDashboard, example, harness, makeKey, newTenant, reset, rest, rpc, setAgentsMayApply, snapshot, telemetry } from './helpers'
+import { type Harness, type Key, NOW, type TestTenant, controlCall, controlFetcher, createDashboard, example, harness, makeKey, newTenant, reset, rest, rpc, setAgentsMayApply, snapshot, telemetry } from './helpers'
 
 const legacyHeaders = () => ({ 'MCP-Protocol-Version': '2025-06-18' })
 import { monitorView } from './fake/services'
 
-const WRITERS = ['propose_dashboard_change', 'apply_dashboard_change', 'annotate']
+const WRITERS = ['propose_dashboard_change', 'apply_dashboard_change']
 const WRITE_SCOPES = new Set(['dashboards:write', 'dashboards:apply'])
 
 describe('statically', () => {
@@ -62,6 +62,11 @@ beforeAll(async () => {
   })
   t = await newTenant('annot')
   telemetry(h, t.tenant)
+  const at = (NOW - 300) * 1000
+  h.prom.signals.set(t.tenant, {
+    spans: [{ traceId: '0af7651916cd43dd8448eb211c80319c', spanId: 'b7ad6b7169203331', service: 'checkout', name: 'POST /pay', start: at, ms: 120, error: 'declined' }],
+    lines: [{ at, stream: { service_name: 'checkout' }, meta: { trace_id: '0af7651916cd43dd8448eb211c80319c' }, line: 'payment declined' }],
+  })
   await createDashboard(t.admin, example('service_red'))
   await setAgentsMayApply(t, true)
   h.ruler.monitors.set(t.tenant, [{ view: monitorView({ id: 'mon_0123456789abcdef', name: 'm' }), history: [] }])
@@ -77,6 +82,10 @@ const CALLS = async (): Promise<[string, Record<string, unknown>][]> => [
   ['describe_metric', { name: 'http_server_requests_total' }],
   ['validate_query', { expr: 'sum(rate(http_server_requests_total[5m]))' }],
   ['query', { expr: 'sum(rate(http_server_requests_total[5m]))' }],
+  ['query', { lang: 'traceql', expr: '{ status = error }' }],
+  ['query', { lang: 'logql', expr: '{service_name="checkout"}' }],
+  ['get_trace', { trace_id: '0af7651916cd43dd8448eb211c80319c' }],
+  ['get_trace', { trace_id: '0af7651916cd43dd8448eb211c80319c', view: 'logs' }],
   ['search_dashboards', {}],
   ['get_dashboard', { id: 'service_red', view: 'spec' }],
   ['list_revisions', { id: 'service_red' }],
@@ -89,7 +98,6 @@ const CALLS = async (): Promise<[string, Record<string, unknown>][]> => [
   ['list_monitors', {}],
   ['get_monitor', { id: 'mon_0123456789abcdef' }],
   ['backtest_monitor', { monitor: { name: 'b', query: 'sum(rate(http_server_requests_total[5m]))', condition: { op: '>', threshold: 0 } }, start: 'now-1h' }],
-  ['annotate', { text: 'a note' }],
 ]
 
 describe('by behaviour, against the real control plane', () => {
@@ -107,7 +115,7 @@ describe('by behaviour, against the real control plane', () => {
       const r = await rest(h, key.key, name, fresh)
       const after = await snapshot(t)
       const what = `${name} ${r.status} ${r.text.slice(0, 200)}`
-      if (name !== 'annotate') expect(r.isError, what).toBe(false)
+      expect(r.isError, what).toBe(false)
       if (tool.readOnly) {
         expect(after, what).toBe(before)
         expect(control.filter((c) => c.method !== 'GET' && !c.dryRun), what).toEqual([])

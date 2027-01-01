@@ -85,7 +85,7 @@ password of Basic auth.
 | `/api/v1/metadata` | GET | always `{}`: no metric metadata is stored. Present because the app's client calls it |
 | `/api/v1/status/buildinfo` | GET | minimal: `version` is `0.1.0-viz`, the other fields empty |
 | `/api/v1/status/tsdb` | GET | Prometheus' cardinality statistics, over a window of the tenant's data (default the last day; `start`, `end` or `range`, viz extensions), `limit` items per list (default 10, at most 10,000). "Cardinality report" below |
-| `/api/v1/plan` | GET, POST | what a query would read, how it would run and whether a limit refuses it, without running it ("What a plan says"): the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, `refusal` (or null), `warnings` and `limitsChecked`. One ledger read and the series files of the range, fetched through leaves as a query's files are (leaf calls and R2 reads); no sample is read and no shard is asked. Asked for by the MCP server's `validate_query` |
+| `/api/v1/plan` | GET, POST | what a query would read, how it would run and whether a limit refuses it, without running it ("What a plan says"): the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, `refusal` (or null), `warnings` and `limitsChecked`. One ledger read and the series files of the range, fetched through leaves as a query's files are (leaf calls and R2 reads); no sample is read and no shard is asked. With `lang=traceql` or `lang=logql` (default `promql`), the plan of a trace or log query, from the ledger read alone ("The plan of a trace or log query"). Asked for by the MCP server's `query` and `validate_query` |
 | `/api/v1/status/cardinality` | GET | viz's report: `range` (default `1d`) before `end` (default now), `lookback` (default the range), `limit`: top metrics with the labels behind their cardinality, top label names and pairs, series created in the range |
 | `/healthz` | GET, HEAD | no key: the Worker's release and the bindings it found and lacks (`contracts/health.ts`), 503 when one it needs is missing. The gateway asks it and does not forward it |
 
@@ -994,6 +994,32 @@ times per shard at most, then 503; never an empty or partial tail). One place ev
   the bound, holding and counting only the trace's spans.
 - **Tags and tag values**: `plan(spans, window)`, the spans that start in the window, cut before
   de-duplication (as span-local metrics).
+
+### The plan of a trace or log query (D110, 2026-12-24)
+
+`/api/v1/plan` with `lang=traceql` or `lang=logql` (the parameter `query`; `start`, `end`, `step`, or `time` for a LogQL
+metric query at one time; times as Loki's API reads them; GET and POST) answers `SignalPlan` (`contracts/engine.ts`): what
+the query returns (`traces`, `lines` or `numbers`), the files and bytes it would read, how many rows it is sure to hold, at
+most would hold and may hold, and the refusal its limits would give. `signalPlan` (`src/signals.ts`) uses the engine's parser, the
+file plans and the checks before fetching that the query itself uses, under the limits of the query's own signal (D85), and
+stops there: one ledger call for each table (two for a search, asked again while the ledger changes between them), no
+shard, no leaf and no R2 object.
+
+- A log query, and a TraceQL metrics query that is span-local: the numbers are the query's own (without the tail), and the
+  refusal is word for word the one it gets.
+- A search, and metrics that need whole traces (`partial: true`): which span files they read depends on the traces they
+  find. The numbers cover the trace index around the range (the margin included) and the span files of the range; what the
+  traces have outside the range comes on top, so `rowsAtMost` is null. A refusal here is certain to be met; the query may
+  meet the same limit earlier, in the unflushed spans, and then says it in the engine's words.
+- No refusal is not a promise: the tail, the bytes the rows take decoded and a partial plan's other spans are known only
+  when they are read.
+- A query that does not parse is 400 with the place, as for the query. A signal the deployment does not answer
+  (`QUERY_SIGNALS`) is 422 `unsupported`, and another `lang` 400.
+
+Verified by `test/sigplan.test.ts` (29 tests; mutants 137 to 147): every query of two fixture tenants is planned and then run, and the files,
+bytes and rows compared with the run's cost headers; every limit is lowered until the query is refused and the two refusals
+compared. The whole suite with it on 2027-01-01, `main` as of #75: 275 of 275 in 28 files; `tsc` reports the two bench fixtures that are not
+committed and nothing else.
 
 ### Which shard holds which signal
 
@@ -2024,6 +2050,24 @@ unchanged (`3065dd00fc9054f9`).
 | 115 | D72 m-3: an empty range sent to the shards | `review-r2` › m-3 |
 | 116 | D72: a trace query sends its window, not its bound | `completeness` › every trace named is whole … |
 | 117 | D72: a span or log read sends no range | `signals` › … the ones outside the query do not; … read inside each query's bound |
+
+**The plan of a trace or log query (D110)**, mutants 137 to 147 of `tools/mutants.mjs` (2027-01-01, on a scratch tree, the shared tree's files unchanged: **11 of 11 killed**). 142 and 144 survived their first run, in December: a fixture without a trace near
+the edge of a range, and one whose row groups all hold several streams, could not tell the difference. The tests that
+kill them now were written for them.
+
+| # | Mutant | Killed by (`sigplan.test.ts`) |
+|---|---|---|
+| 137 | the plan leaves out the refusal the query would get | 14 tests, "log lines: rows" first |
+| 138 | planned under PromQL's limits, not its own signal's | the limits are those of the query's own signal (D85) |
+| 139 | a query of a signal the deployment does not answer is planned | a deployment that does not answer a signal's queries does not plan them either |
+| 140 | the plan of a search does not say that its numbers are partial | for every query of the fixtures …; no refusal is made up … |
+| 141 | a search is planned without the spans of its range | a search: the spans of the range; whole-trace numbers: the spans of the range |
+| 142 | the trace index is planned over the window, not the bound | a search reads the trace index around its range too, as far as a trace may reach |
+| 143 | a log query is planned over the range of its first selector only | a query that reads two ranges is planned over both |
+| 144 | a log plan calls every row it reads certain | rows that are sure to be held are told from those that may be |
+| 145 | the plan gives the other signal's limit on rows | says how many rows one query may hold … |
+| 146 | a text over the limit is planned, though the query would be refused | a text longer than a query may be is refused as the query is, before it is parsed |
+| 147 | a failure of the engine is taken for a query of metrics | only a refusal of the text makes a TraceQL query one of metrics … |
 
 **The review of spans and logs end to end, M-1, M-2, m-3, m-4 (2026-11-19, 12:41 to 13:14 UTC, load
 average 3 to 10, on scratch trees; `node tools/mutants.mjs 98 … 110`): 13 of 13 killed**, the
