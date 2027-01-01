@@ -3,7 +3,7 @@
    these change. What a flow adds goes in from outside: rows for a menu, acts for a head, a strip for a panel.
    One clock and one incident in all of them, the flows': Wednesday 18 Nov 2026, 15:16 UTC, tenant acme-prod. checkout-api was deployed at 09:41;
    payments-db became slow at 12:58; POST /v2/orders went over 500 ms at 13:02 and the monitor fired at 13:07; nobody has it yet. */
-import { bar, range, head, statement, panel, chart, number, icon, mark, status, q, time, link, out, act, button, menu, segments, reading, id } from '../../src/parts.mjs'
+import { bar, range, head, statement, panel, chart, number, icon, mark, status, q, time, link, out, act, button, keeps, menu, segments, reading, aged, code, id } from '../../src/parts.mjs'
 export const view = (body, attrs = '') => `<main class="vz-view${attrs ? ' ' + attrs : ''}" id="main">\n  ${body}\n</main>`
 
 // ---- what is said more than once is written once ----
@@ -23,13 +23,13 @@ export const routes = () => `<div class="vz-table-wrap"><table class="vz-table" 
         <tr role="row"><td role="cell" data-key>${r}</td><td role="cell">${status(s, w)}</td><td role="cell" class="vz-num vz-right" data-priority="1">${p}</td><td role="cell" class="vz-num vz-right" data-priority="1">${e}</td><td role="cell" class="vz-num vz-right" data-label="Requests, req/s">${n}</td><td role="cell" class="vz-num vz-right" data-label="p50, ms">${m}</td></tr>`).join('')}
       </tbody></table></div>`
 /** The panels, each a function that takes what panel() takes (note, strip, attrs, body, acts …) in the place of its own. `chart`: another drawing;
-    `marks: false`: no line for the deploy of 18 November, for a range that does not hold it. */
+    `marks: false`: no line for the deploy of 18 November, for a range that does not hold it; `old`: last read at 15:11; `waits`: nothing read yet. */
 const highest = `Each point is the highest of ${q('6 min')}.`, mean = `Each point is the mean of ${q('6 min')}.`
-const drawn = (name, own) => (o = {}) => panel({ ...own, body: chart(o.chart ?? name, { shade: 'none', marks: o.marks ?? true }), ...o })
+const drawn = (name, own) => (o = {}) => panel({ ...own, body: chart(o.waits ? '' : o.chart ?? name, { shade: 'none', marks: o.marks ?? true, old: o.old }), ...o })
 const figure = (own) => (o = {}) => number({ ...own, ...o })
 export const D = {
   requests: figure({ title: 'Requests', value: '1,284', unit: 'req/s', spark: 'requests', says: `Mean of the last ${q('5 min')}`, desc: 'All requests to checkout-api. A sudden drop means that traffic does not reach it.', facts: 'No threshold is set.' }),
-  errors: figure({ title: 'Errors', value: '1.69', unit: '%', spark: 'errors', state: 'warn', says: 'Above 1% since 13:05', desc: 'Server errors as a share of all requests. Client errors are not counted.', facts: `Mean of the last ${q('5 min')}.` }),
+  errors: figure({ title: 'Errors', value: '1.69', unit: '%', spark: 'errors', state: 'warn', says: 'Above 1% since 13:05', desc: 'Server errors as a share of all requests. Client errors are not counted.', facts: `Mean of the last ${q('5 min')}. The 1% is this panel's own line: no monitor watches it, so nobody is told.` }),
   slowest: figure({ title: 'Orders, p99', value: '912', unit: 'ms', spark: 'orders', state: 'critical', says: `Above ${q('500 ms')} since 13:02`, desc: 'One POST /v2/orders in a hundred takes longer than this.', facts: `Highest value of the last ${q('6 min')}.` }),
   budget: figure({ title: 'Error budget left', value: '61.4', unit: '%', spark: 'budget', state: 'critical', says: `At this rate, gone in ${q('1 d 2 h')}`, desc: 'What is left of the failures that 99.9% over 30 days allows.', facts: `The rate is that of the last ${q('5 min')}.` }),
   latency: drawn('latency', { title: 'Latency by route, p99', unit: 'ms', desc: 'One route above the line means a slow dependency; all of them mean the service itself.', facts: highest }),
@@ -43,13 +43,13 @@ export const D = {
 export const board = (rows, pods = true, o = {}) => `<div class="vz-dashboard vz-stack">
     <div class="vz-grid">${rows}</div>${pods ? `
     <section class="vz-group"><h2 class="vz-group-title">Pods</h2><div class="vz-grid">${D.cpu({ level: 3, ...o.cpu })}${D.memory({ level: 3, ...o.memory })}</div></section>
-    <div class="vz-grid">${panel({ title: 'Routes', span: 12, body: routes(), desc: `Every route of checkout-api, the slowest first. They add up to ${q('1,284 req/s')} and 1.69% errors.`, facts: `Over the last ${q('5 min')}.` })}</div>` : ''}
+    <div class="vz-grid">${panel({ title: 'Routes', span: 12, body: o.routes ?? routes(), desc: `Every route of checkout-api, the slowest first. They add up to ${q('1,284 req/s')} and 1.69% errors.`, facts: `Over the last ${q('5 min')}.` })}</div>` : ''}
   </div>`
 /** One panel open alone: the head stays as it is, and in the grid's place stands the one, as large as the window leaves, its series beside it. */
 export const alone = (o = {}) => `<div class="vz-dashboard"><div class="vz-grid">${D.latency({ span: 12, body: `<div class="vz-beside">${chart('latency', { plot: 'view', legend: 'none', view: 'alone', shade: 'none' })}${seriesTable}</div>`, aside: button('All 11 panels', 'data-size="sm" data-quiet'), acts: [['Open in Explore'], ['Show as text'], ['Copy link']], ...o })}</div></div>`
-/** `acts`: in the place of its own row (while it is changed); `menu`: more rows for its menu. */
+/** `acts`: in the place of its own row (while it is changed); `menu`: more rows for its menu; `above`: a banner; `said`: what has become true since the page opened. */
 export const dashboard = (o = {}) => { const age = o.age ?? 'Updated just now'
-  return bar({ at: 'Dashboards', ...o.bar }) + '\n' + view(head({ title: o.title ?? 'Checkout overview', vars: o.vars, line: o.line ?? FIRING, acts: o.acts ?? `${reading(age, o.old)}${range(o.range)}${fullScreen}${dashMenu(age, undefined, o.menu)}` }) + '\n  ' + (o.board ?? board(D.requests() + D.errors() + D.slowest() + D.budget() + D.latency() + D.errorsBy() + D.requestsBy() + D.deps()))) }
+  return bar({ at: 'Dashboards', ...o.bar }) + '\n' + view((o.above ? o.above + '\n  ' : '') + head({ title: o.title ?? 'Checkout overview', vars: o.vars, line: o.line ?? FIRING, said: o.said, acts: o.acts ?? `${reading(age, o.old)}${range(o.range)}${fullScreen}${dashMenu(age, undefined, o.menu)}` }) + '\n  ' + (o.board ?? board(D.requests() + D.errors() + D.slowest() + D.budget() + D.latency() + D.errorsBy() + D.requestsBy() + D.deps()))) }
 
 // ---- Explore: metrics, logs and traces are three forms of one page: the same range, the same field, the same line of what came back ----
 const MODES = [['Metrics', 'explore.html'], ['Logs', 'explore-logs.html'], ['Traces', 'explore-traces.html']]
@@ -66,7 +66,7 @@ export const explore = ({ mode, step = '', order = [], query, run = 'Run query',
   ${below}`)
 export const stepMenu = () => menu(button(`<span class="vz-button-name">Step</span>${q('6 min')}${icon('chevron-down')}`), 'Step and unit', [['One point for each', 'note'], ['Automatic, 6 min here', 'radio', true], ['1 min', 'radio'], ['15 min', 'radio'], ['1 h', 'radio'], ['-'], ['Unit', 'note'], ['Milliseconds, from the metric', 'radio', true], ['None', 'radio']], { cls: 'vz-wide' })
 export const P99 = `${fn('histogram_quantile')}(0.99, ${fn('sum by')} (le, route) (${fn('rate')}(${nm('http_request_duration_seconds_bucket')}{service="checkout-api"}[5m])))`
-export const seriesTable = `<div class="vz-table-wrap"><table class="vz-table" role="table" aria-label="Series"><thead><tr role="row"><th role="columnheader" class="vz-label" aria-sort="none"><button class="vz-sort">Route</button></th><th role="columnheader" class="vz-label vz-right" aria-sort="descending"><button class="vz-sort">Last, ms</button></th><th role="columnheader" class="vz-label vz-right" aria-sort="none"><button class="vz-sort">Max</button></th></tr></thead><tbody>${[['1', 'POST /v2/orders', '912', '926'], ['2', 'GET /v2/cart/{id}', '315', '429'], ['3', 'GET /v2/products', '117', '129']].map(([s, r, l, m]) => `
+export const seriesTable = `<div class="vz-table-wrap"><table class="vz-table" role="table" aria-label="Series"><thead><tr role="row"><th role="columnheader" class="vz-label" aria-sort="none"><button class="vz-sort">Route</button></th><th role="columnheader" class="vz-label vz-right" aria-sort="descending"><button class="vz-sort"><span ${keeps('15:16, ms')} data-reads="ms">Last, ms</span></button></th><th role="columnheader" class="vz-label vz-right" aria-sort="none"><button class="vz-sort">Max</button></th></tr></thead><tbody>${[['1', 'POST /v2/orders', '912', '926'], ['2', 'GET /v2/cart/{id}', '315', '429'], ['3', 'GET /v2/products', '117', '129']].map(([s, r, l, m]) => `
         <tr role="row"><td role="cell" data-key><span class="vz-series-key"><span class="vz-swatch" data-series="${s}"></span>${r}</span></td><td role="cell" class="vz-num vz-right">${l}</td><td role="cell" class="vz-num vz-right">${m}</td></tr>`).join('')}
       </tbody></table></div>`
 export const exploreResult = () => `<div class="vz-beside">${chart('latency-plain', { plot: 'view', legend: 'none', view: 'explore' })}${seriesTable}</div>`
@@ -93,7 +93,7 @@ const SLOW = [['1,204', '15:14:52', '4bf9…4736', '8'], ['1,187', '15:15:08', '
 export const slowest = `<div class="vz-table-wrap"><table class="vz-table" role="table" aria-label="Slowest traces"><thead><tr role="row"><th role="columnheader" class="vz-label">Trace</th><th role="columnheader" class="vz-label vz-right" aria-sort="descending"><button class="vz-sort">Took, ms</button></th><th role="columnheader" class="vz-label" aria-sort="none"><button class="vz-sort">Started</button></th><th role="columnheader" class="vz-label vz-right">Spans</th></tr></thead><tbody>${SLOW.map(([t, s, tr, n], i) => `
       <tr role="row"${i === 0 ? ' aria-current="true"' : ''}><td role="cell" class="vz-num" data-key>${link(tr, 'explore-trace.html')}</td><td role="cell" class="vz-num vz-right">${t}</td><td role="cell" class="vz-num">${s}</td><td role="cell" class="vz-num vz-right">${n}</td></tr>`).join('')}
     </tbody></table></div>`
-export const trace = () => `<section class="vz-stack" aria-label="Trace 4bf9…4736">${button(`${icon('chevron-left')}The 3,412 traces`, 'data-quiet', 'vz-detail-back')}<div class="vz-answer" data-open><p><b>payments-db took ${q('957 ms')} of the ${q('1,204 ms')}</b>, in two calls. Started at 15:14:52, 8 spans.</p>${button('Logs of this trace', 'data-size="sm"', 'vz-wide')}${menu(`<button class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about this trace">${icon('more')}</button>`, 'Trace 4bf9…4736', [['Logs of this trace', '', '', 'vz-narrow'], ['-', '', '', 'vz-narrow'], ['Copy the trace id'], ['Copy link'], ['Copy for an agent']])}</div>${waterfall}</section>`
+export const trace = () => `<section class="vz-stack" aria-label="Trace 4bf9…4736">${button(`${icon('chevron-left')}The 3,412 traces`, 'data-quiet', 'vz-detail-back')}<div class="vz-answer" data-open><p><b>payments-db took ${q('957 ms')} of the ${q('1,204 ms')}</b>, in two calls. Trace ${code('4bf9…4736')} started at 15:14:52 and has 8 spans.</p>${button('Logs of this trace', 'data-size="sm"', 'vz-wide')}${menu(`<button class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about this trace">${icon('more')}</button>`, 'Trace 4bf9…4736', [['Logs of this trace', '', '', 'vz-narrow'], ['-', '', '', 'vz-narrow'], ['Copy the trace id'], ['Copy link'], ['Copy for an agent']])}</div>${waterfall}</section>`
 
 // ---- a monitor: is it still going on, how bad, who has it; then the cause, what happened, and what it watches ----
 export const causes = `<section class="vz-section"><h2 class="vz-section-title">Find the cause</h2>
@@ -108,13 +108,19 @@ export const watches = `<section class="vz-section"><h2 class="vz-section-title"
 export const bars = `<div class="vz-states" role="img" aria-label="Above the threshold from 13:02, firing from 13:07 until now"><span data-state="warn" style="--at:.6278;--len:.0139"></span><span data-state="critical" style="--at:.6417;--len:.3583"></span></div>`
 /** `rows`: what a flow adds, before the last group. */
 export const monitorMenu = (rows = [], note = 'Checkout is slower than its objective. Start with the traces of the slowest route.') => menu(act('more', 'More about this monitor'), 'This monitor', [[note, 'note'], ['-'], ['Check now', '', 'R'], ['Show the graph as text'], ...rows, ['-'], ['Copy for an agent'], ['Copy link']])
-export const silenceMenu = () => menu(button('Silence…'), 'Silence for', [['15 min', 'radio'], ['1 h', 'radio', true], ['4 h', 'radio'], ['-'], ['Nobody is told until 16:16. viz goes on checking.', 'note'], ['Silence for 1 h']])
-/** `first`: the act the view is opened for; `silence`: only where there is something to silence; `acts`: in the place of the whole row. */
-export const monitor = ({ title, state, line, first = '', silence = true, age = `Checked ${q('20 s')} ago`, at = {}, graph, columns = causes + happened() + watches, acts, menu: rows, note }) => bar({ at: 'Monitors', ...at }) + '\n' + view(`${head({ title, state, line, acts: acts ?? `<span class="vz-head-age vz-wide">${age}</span>${first}${silence ? silenceMenu() : ''}${monitorMenu(rows, note)}` })}
+const until = (t) => `Nobody is told until ${t}. viz goes on checking.`
+/** `on`: it is silenced already, so the menu can also end that. */
+export const silenceMenu = (on = false) => menu(button('Silence…'), 'Silence for', [...(on ? [['Silenced until 16:16.', 'note'], ['End the silence now'], ['-']] : []),
+  ...[['15 min', '15:31'], ['1 h', '16:16'], ['4 h', '19:16']].map(([w, t]) => [w, 'radio', w === '1 h', '', [`Silence for ${w}`, until(t)]]), ['-'], [until('16:16'), 'note'], ['Silence for 1 h', 'confirm']])
+/** The first act of a monitor and its opposite: the button keeps the room of the longer word, so neither it nor its neighbours move. */
+const OPPOSITE = keeps('Remove acknowledgement')
+export const acknowledge = () => button('Acknowledge', `data-tone="blue" data-lead ${OPPOSITE}`), acknowledged = () => button('Remove acknowledgement', `data-lead ${OPPOSITE}`)
+/** `first`: the act the view is opened for; `silence`: only where there is something to silence, 'on' where it is silenced; `acts`: in the place of the
+    whole row; `said`: what has become true since the page opened. */
+export const monitor = ({ title, state, line, first = '', silence = true, age = `Checked ${q('20 s')} ago`, at = {}, graph, columns = causes + happened() + watches, acts, menu: rows, note, said }) => bar({ at: 'Monitors', ...at }) + '\n' + view(`${head({ title, state, line, said, acts: acts ?? `${aged(age)}${first}${silence ? silenceMenu(silence === 'on') : ''}${monitorMenu(rows, note)}` })}
   ${graph ?? panel({ title: 'p99 by route', unit: 'ms', span: 12, body: chart('latency', { plot: 'watch', watch: true, states: bars, shade: 'none', view: 'monitor' }), control: range() })}
   <div class="vz-columns">${columns}</div>`)
 export const NOW912 = (m) => `${mark(m)}POST /v2/orders is ${q('912 ms')}, above ${q('500 ms')}`
-export const TAKE = 'data-tone="blue" data-lead'
 export const FIRED = `Firing for ${q('2 h 9 min')}, since 13:07.`
 
 // ---- the two lists ----

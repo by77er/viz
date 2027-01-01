@@ -66,6 +66,7 @@ const pairs = [
   ['ink-muted', ['critical-wash'], 3, 'a marker crossing the wash'],
   ...['status-critical', 'status-warn-edge'].map((c) => [c, ['critical-wash'], 3, 'the ring of the highest point']),
   ['on-critical', ['critical-fill'], 4.5, "the wall's band"],
+  ['on-warn', ['warn-fill'], 4.5, "the wall's band while viz does not answer, and its mark"],
   ['focus', [...surfaces, 'rule'], 3, 'focus ring'],
   ...tones.map((c) => [`on-${c}`, [c, `${c}-hover`, `${c}-pressed`], 4.5, 'button label']),
   ...['blue', 'red', 'green'].map((c) => [c, ['ground', 'sunken', 'raised'], 3, 'button edge']),

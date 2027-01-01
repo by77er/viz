@@ -38,6 +38,7 @@
   <header class="vz-head">
     <h1 class="vz-head-title">Nothing has arrived yet</h1>
     <p class="vz-head-line">Send one sample and see it drawn. It takes about five minutes.</p>
+    <p class="vz-sr" role="status"></p>
   </header>
   <div class="vz-start"><ol class="vz-steps"><li><p>Make a key that may write.</p><div class="vz-controls"><button class="vz-button" data-tone="blue">New key</button></div></li><li><p>Run this. It asks for the key, so the key is in no file and in no history.</p><div class="vz-docs-code"><div class="vz-docs-code-head"><span class="vz-label">One sample of demo_temperature</span><button class="vz-button" data-size="sm">Copy</button></div><pre tabindex="0" role="region" aria-label="One sample of demo_temperature"><code>printf 'Your key: ' &amp;&amp; read -rs VIZ_KEY &amp;&amp; curl -sS https://viz.example.com/v1/metrics \
   -H &quot;Authorization: Bearer $VIZ_KEY&quot; -H &quot;Content-Type: application/json&quot; \

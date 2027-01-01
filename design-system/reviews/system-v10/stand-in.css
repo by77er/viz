@@ -17,7 +17,10 @@
 .vz-chart[data-plot="fill"] { --chart-plot: calc(100% + var(--space-2)); flex: 1 1 0; min-height: 0; } /* token-lint-ignore: all of the room its cell has */
 .vz-legend-line { display: flex; gap: 0 var(--space-4); min-width: 0; height: var(--text-ui-lh); padding-left: var(--axis); overflow: hidden; font: var(--text-small); line-height: var(--text-ui-lh); color: var(--ink-secondary); white-space: nowrap; }
 @container (max-width: 639px) { .vz-legend-line { padding-left: 0; } } /* on a phone from the panel's edge: the room under the axis' figures is needed for names */
-.vz-legend-line > span { display: inline-flex; align-items: center; gap: var(--space-2); }
+.vz-legend-line > span { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); }
+.vz-legend-line[data-cut] > .vz-legend-name { flex: 0 1 auto; min-width: 0; } /* one name and still no room: it is cut, and never the words that say how many are not named */
+.vz-legend-name > span:not(.vz-swatch) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vz-legend-name > :is(.vz-swatch, b) { flex: none; }
 .vz-legend-line b { font: var(--text-data); color: var(--ink); }
 .vz-legend-when { color: var(--ink-muted); }
 .vz-plot .vz-wash { fill: var(--critical-wash); stroke: none; }

@@ -1,8 +1,8 @@
 /* Writes the composed screens of version 10 (compositions/*.html) from views.mjs and src/parts.mjs. Run it after a change; `--check` fails if a file
    is not what it writes. The clock, the tenant and the incident are those of views.mjs. */
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
-import { bar, head, panel, chart, page, fresh, icon, mark, status, q, code, time, link, out, button, menu, range, missing, found, searchBox, entry as wayIn, wall as onWall, wallNumber, wallChart, esc } from '../../src/parts.mjs'
-import { view, PURPOSE, broken, variable, D, board, alone, dashboard, nm, field, explore, stepMenu, P99, exploreResult, logs, slowest, trace, causes, happened, watches, monitor, NOW912, TAKE, FIRED, monitors, dashboards, settings, start } from './views.mjs'
+import { bar, head, statement, panel, chart, page, fresh, icon, mark, status, q, code, time, link, out, button, menu, range, missing, found, searchBox, entry as wayIn, wall as onWall, wallNumber, wallChart, esc } from '../../src/parts.mjs'
+import { view, PURPOSE, broken, variable, D, board, alone, dashboard, nm, field, explore, stepMenu, P99, exploreResult, logs, slowest, trace, causes, happened, watches, monitor, NOW912, acknowledge, acknowledged, FIRED, FIRING, monitors, dashboards, settings, start } from './views.mjs'
 const here = new URL('.', import.meta.url).pathname, check = process.argv.includes('--check')
 const pages = {}
 const add = (name, title, o) => { fresh(); const { body, ...rest } = o(); pages[name] = page({ title: `${title} · viz`, body, ...rest }) }
@@ -23,10 +23,20 @@ add('dashboard-quiet', 'Checkout overview, nothing fires', () => ({ charts: true
     D.latency({ chart: 'latency-calm', ...past }), D.memory(past), D.requestsBy(past), D.cpu(past)].join(''), false) }) }))
 
 // a panel that failed, one that is old, a number with an old answer: each says so in its own row, and the head counts them
-add('dashboard-trouble', 'Checkout overview, some panels not answered', () => ({ charts: true, body: dashboard({ age: '8 of 11 panels updated just now',
+add('dashboard-trouble', 'Checkout overview, some panels not answered', () => ({ charts: true, body: dashboard({ age: '8 of 11 panels updated just now', said: 'Latency by route and Error budget left are not up to date.',
   board: board([D.requests(), D.errors(), D.slowest(), D.budget({ says: `Gone in ${q('1 d 2 h')}, read ${q('5 min')} ago`, facts: 'Read at 15:11. Three attempts since then were not answered.' }),
-    D.latency({ chart: 'latency-old', note: ['warn', `Not updated for ${q('5 min')}`], facts: `Read at 15:11. Three attempts since then were not answered in ${q('10 s')}. viz tries again every ${q('30 s')}.` }),
+    D.latency({ old: true, note: ['warn', `Not updated for ${q('5 min')}`], facts: `Read at 15:11. Three attempts since then were not answered in ${q('10 s')}. viz tries again every ${q('30 s')}.` }),
     D.errorsBy({ note: ['critical', 'No answer'], facts: `viz said: ${code('timeout: the query ran for more than 10 s')}`, body: missing(`The query was stopped after ${q('10 s')}. A shorter range, or one route instead of all, answers sooner.`, button('Try again', 'data-size="sm"') + button('Open in Explore', 'data-size="sm" data-quiet')) }), D.requestsBy(), D.deps()].join('')) }) }))
+
+// the first read: the panels' names, and the room each will take. What has answered stands; the line counts, and says it in words that can be stopped
+const waits = { waits: true }
+add('dashboard-loading', 'Checkout overview, while it is read', () => ({ charts: true, body: dashboard({ age: '', said: 'Reading 11 panels.', line: `Reading 11 panels. 4 have answered.&ensp;${button('Cancel', 'data-size="sm"')}`,
+  board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d(waits)).join(''), true, { cpu: waits, memory: waits, routes: '' }) }) }))
+
+// the machine in front of the person has no connection: said once, over the view. Everything on it is equally old, and only the head says how old
+add('dashboard-offline', 'Checkout overview, no connection', () => ({ charts: true, body: dashboard({ age: `Not updated for ${q('5 min')}`, old: true,
+  above: `<div class="vz-banner" role="status">${mark('warn')}<p><b>No connection since 15:11.</b> What is on screen stays, and viz tries again by itself.</p>${button('Try now', 'data-size="sm"')}</div>`,
+  board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d({ old: true })).join(''), true, { cpu: { old: true }, memory: { old: true } }) }) }))
 
 // ---- Explore ----
 add('explore', 'Explore metrics', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99), answer: `3 series. Highest: POST /v2/orders, ${q('926 ms')} at 14:46.`, facts: `61 points for each series, read in ${q('0.4 s')}.`, below: exploreResult() }) }))
@@ -34,13 +44,13 @@ add('explore', 'Explore metrics', () => ({ charts: true, body: explore({ mode: '
 add('explore-error', 'Explore, a query with a mistake', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99.replace('quantile</span>', 'quantil</span>').replace('class="vz-query-word">histogram_quantil', 'class="vz-query-error">histogram_quantil'), 'aria-invalid="true" aria-describedby="query-says"'),
   says: `<p class="vz-help" id="query-says" data-error role="alert">${mark('critical')}There is no function ${code('histogram_quantil')}.&ensp;${button('Use histogram_quantile', 'data-size="sm"')}</p>`,
   facts: `viz said: ${code('1:1: unknown function "histogram_quantil"')}`, answer: `<b>The previous query's result.</b> 3 series, read at 15:14.`, below: exploreResult() }) }))
-const exploreLogs = (open) => () => ({ charts: true, body: explore({ mode: 'Logs', order: ['Newest first', 'Oldest first'], query: field(`{${nm('service_name')}="checkout-api"} | ${nm('severity_text')}="ERROR"`), answer: `138,582 lines, ${q('1,300 a minute')} now. They rose at 13:05.`, forms: ['Lines', 'Text', 'JSON'], adds: false, below: `${chart('logs', { plot: 'small', legend: 'none', view: 'logs' })}
+const exploreLogs = (open) => () => ({ charts: true, body: explore({ mode: 'Logs', order: ['Newest first', 'Oldest first'], query: field(`{${nm('service_name')}="checkout-api"} | ${nm('severity_text')}="ERROR"`), answer: `138,582 lines, ${q('1,300 a minute')} now. They rose at 13:05.`, forms: ['Lines', 'Text', 'JSON'], adds: false, below: `${panel({ title: 'Lines', unit: 'per minute', span: 12, body: chart('logs', { plot: 'small', legend: 'none', view: 'logs' }), control: ' ' })}
   <div class="vz-stack"><div class="vz-log-tail"><p class="vz-table-caption">Paused while you read.</p>${button('Show 214 newer lines', 'data-size="sm"')}</div>${logs(open)}<div class="vz-controls">${button('Show the next 50 lines')}</div></div>` }) })
 add('explore-logs', 'Explore logs', exploreLogs(-1))
 add('explore-log', 'Explore logs, a line open', exploreLogs(1))
 const SLOWER = '0.5' + 's' // half a second, in TraceQL
-const traces = (open) => () => ({ charts: true, body: explore({ mode: 'Traces', query: field(`{ ${nm('resource.service.name')} = "checkout-api" &amp;&amp; ${nm('name')} = "POST /v2/orders" &amp;&amp; ${nm('duration')} &gt; ${SLOWER} }`), answer: `3,412 of 17,046 traces. 1 request in 100 is traced.`, forms: ['Traces', 'Text', 'JSON'], adds: false, below: `<div class="vz-list-detail"${open ? ' data-open' : ''}>
-    <div class="vz-stack">${chart('durations', { plot: 'small', view: 'durations' })}${slowest}<div class="vz-controls">${button('Show the next 20')}</div></div>
+const traces = (open) => () => ({ charts: true, body: explore({ mode: 'Traces', query: field(`{ ${nm('resource.service.name')} = "checkout-api" &amp;&amp; ${nm('name')} = "POST /v2/orders" &amp;&amp; ${nm('duration')} &gt; ${SLOWER} }`), answer: `3,412 of 45,870 traces, nearly all since 13:02. 1 request in 100 is traced.`, forms: ['Traces', 'Text', 'JSON'], adds: false, below: `<div class="vz-list-detail"${open ? ' data-open' : ''}>
+    <div class="vz-stack">${panel({ title: 'How long these 3,412 took', unit: 'ms', span: 12, body: chart('durations', { plot: 'small', view: 'durations' }), control: ' ' })}${slowest}<div class="vz-controls">${button('Show the next 20')}</div></div>
     ${trace()}
   </div>` }) })
 add('explore-traces', 'Explore traces', traces(false))
@@ -54,9 +64,11 @@ add('explore-empty', 'Explore, nothing asked yet', () => ({ charts: true, body: 
 
 // ---- a monitor ----
 const slow = { title: 'checkout p99 latency' }
-add('monitor', 'checkout p99 latency', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: button('Acknowledge', TAKE), line: `${FIRED} <b>Nobody has it yet.</b> payments-oncall was told at 13:07 and is told again at 17:07.` }) }))
-add('monitor-acknowledged', 'checkout p99 latency, acknowledged', () => ({ charts: true, body: monitor({ ...slow, at: { nobody: 0 }, state: NOW912('ack'), first: button('Remove acknowledgement', 'data-lead'), line: `${FIRED} <b>You have it since 15:16.</b> Nobody is told again while you do.`, columns: causes + happened(`<li>${time('15:16')}${mark('ack')}<p>You acknowledged it.</p></li>`) + watches }) }))
-add('monitor-failed', 'checkout p99 latency, not acknowledged', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: button('Acknowledge', TAKE), line: `<span role="alert">${mark('critical')}<b>Not acknowledged:</b> viz did not answer in ${q('10 s')}. Notifications go on.</span>&ensp;${button('Try again', 'data-size="sm"')}` }) }))
+add('monitor', 'checkout p99 latency', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: acknowledge(), line: `${FIRED} <b>Nobody has it yet.</b> payments-oncall was told at 13:07 and is told again at 17:07.` }) }))
+add('monitor-acknowledged', 'checkout p99 latency, acknowledged', () => ({ charts: true, body: monitor({ ...slow, at: { nobody: 0 }, state: NOW912('ack'), first: acknowledged(), said: 'You have it since 15:16. Nobody is told again while you do.', line: `${FIRED} <b>You have it since 15:16.</b> Nobody is told again while you do.`, columns: causes + happened(`<li>${time('15:16')}${mark('ack')}<p>You acknowledged it.</p></li>`) + watches }) }))
+add('monitor-silenced', 'checkout p99 latency, silenced', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('silenced'), first: acknowledge(), silence: 'on', said: 'Silenced until 16:16. Nobody is told until then.', line: `${FIRED} Nobody has it yet. <b>You silenced it until 16:16:</b> nobody is told until then.&ensp;${button('Undo', 'data-size="sm"')}`, columns: causes + happened(`<li>${time('15:16')}${mark('silenced')}<p>You silenced it until 16:16.</p></li>`) + watches }) }))
+// what did not happen is said beside what is still true, not in its place
+add('monitor-failed', 'checkout p99 latency, not acknowledged', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: acknowledge(), line: statement(`${FIRED} <b>Nobody has it yet.</b>`) + ' ' + statement(`<span role="alert">${mark('critical')}<b>Not acknowledged:</b> viz did not answer in ${q('10 s')}. Notifications go on.</span>&ensp;${button('Try again', 'data-size="sm"')}`) }) }))
 add('monitor-quiet', 'search p99 latency', () => ({ charts: true, body: monitor({ title: 'search p99 latency', note: 'Results come later than people wait for them. Start with the index that was built last.', silence: false, state: `${mark('ok')}${q('84 ms')}, under ${q('300 ms')}`, line: `Quiet since 8 Nov, when it fired for ${q('18 min')}. When it fires, search-oncall is told in Slack.`,
   graph: panel({ title: 'p99', unit: 'ms', span: 12, body: chart('search', { plot: 'watch', watch: true, states: '<div class="vz-states" role="img" aria-label="Quiet in the whole range"></div>' }), control: range() }),
   columns: `<section class="vz-section"><h2 class="vz-section-title">Look closer</h2><ul class="vz-links"><li>${link('This query in Explore', 'explore.html')}</li><li>${link('Dashboard: Search')}</li><li>${out('Runbook: Search latency')}</li></ul></section>
@@ -83,7 +95,8 @@ add('search', 'Search for check', () => ({ charts: true, body: dashboard() + '\n
 add('search-start', 'Search', () => ({ charts: true, body: dashboard() + '\n' + search('', [
   ['Need attention', [[mark('critical'), 'checkout p99 latency', `${q('912 ms')}, above ${q('500 ms')}, nobody has it`, true], [mark('blind'), 'Payments webhook errors', 'not watching'], [mark('ack'), 'ingest lag', `${q('4 min 10 s')}, Sam has it`]]],
   ['Opened last', [[icon('clock'), 'Ingest pipeline', 'dashboard, platform'], [icon('clock'), 'sum by (route) (rate(http_requests_total[5m]))', 'query']]],
-  ['Commands', [['', 'Show the last 24 h', ''], ['', 'Full screen', '<kbd class="vz-kbd">F</kbd>'], ['', 'Theme…', ''], ['', 'Keyboard shortcuts', '<kbd class="vz-kbd">?</kbd>']]]]) }))
+  ['Commands', [['', 'Show the last 24 h', ''], ['', 'Full screen', '<kbd class="vz-kbd">F</kbd>', false, 'vz-wide'], ['', 'Theme…', ''], ['', 'Keyboard shortcuts', '<kbd class="vz-kbd">?</kbd>', false, 'vz-wide']]]]) }))
+add('search-nothing', 'Search for chekout', () => ({ charts: true, body: dashboard() + '\n' + searchBox({ typed: 'chekout', body: '<p class="vz-search-none" role="status">Nothing is called “chekout”. Looked in 34 monitors, 24 dashboards and 214 metrics.</p>' + found('Commands', [['', 'Search logs for “chekout”', 'in the last 6 h', true], ['', 'Search traces for “chekout”', 'in the last 6 h']]) }) }))
 
 // ---- before sign-in ----
 // The example is the demonstration's incident. On the page itself it is one inline picture, drawn when viz is built, so nothing is loaded for it.
@@ -105,8 +118,8 @@ const FIRST_SAMPLE = `printf 'Your key: ' && read -rs VIZ_KEY && curl -sS https:
     "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "getting-started"}}]},
     "scopeMetrics": [{"metrics": [{"name": "demo_temperature", "unit": "Cel",
       "gauge": {"dataPoints": [{"asDouble": 21.5, "timeUnixNano": "'"$(date +%s)"'000000000"}]}}]}]}]}'`
-const nodata = (last) => bar({ at: 'Dashboards', firing: 0 }) + '\n' + view(`${head({ title: 'Nothing has arrived yet', line: 'Send one sample and see it drawn. It takes about five minutes.' })}
-  <div class="vz-start"><ol class="vz-steps">${step(`<p>Make a key that may write.</p><div class="vz-controls">${last ? status('ok', 'Made at 15:09: <b>first-sample</b>, write') : button('New key', 'data-tone="blue"')}</div>`)}${step(`<p>Run this. It asks for the key, so the key is in no file and in no history.</p>${command('One sample of demo_temperature', FIRST_SAMPLE)}<p class="vz-secondary">Or send from ${link('an OpenTelemetry collector')}, ${link('Prometheus')} or ${link('your own code')}.</p>`)}${step(last ? `<p role="status">${status('ok', `<b>demo_temperature_celsius arrived ${q('4 s')} ago.</b>`)}</p><div class="vz-controls"><a class="vz-button" data-tone="blue" href="explore.html">Draw it</a></div>` : `<p role="status">Nothing received yet. Checked ${q('3 s')} ago, again every ${q('5 s')}.</p>`)}</ol></div>`)
+const nodata = (last) => bar({ at: 'Dashboards', firing: 0 }) + '\n' + view(`${head(last ? { title: 'Your first sample is here', line: 'Draw it below. Then send from your own services: a dashboard and a monitor start from what arrives.', said: 'demo_temperature_celsius arrived.' } : { title: 'Nothing has arrived yet', line: 'Send one sample and see it drawn. It takes about five minutes.' })}
+  <div class="vz-start"><ol class="vz-steps">${step(`<p>Make a key that may write.</p><div class="vz-controls">${last ? status('ok', 'Made at 15:09: <b>first-sample</b>, write') : button('New key', 'data-tone="blue"')}</div>`)}${step(`<p>Run this. It asks for the key, so the key is in no file and in no history.</p>${command('One sample of demo_temperature', FIRST_SAMPLE)}<p class="vz-secondary">Or send from ${link('an OpenTelemetry collector')}, ${link('Prometheus')} or ${link('your own code')}.</p>`)}${step(last ? `<p>${status('ok', `<b>demo_temperature_celsius arrived ${q('4 s')} ago.</b>`)}</p><p class="vz-secondary">You sent ${code('demo_temperature')} in ${code('Cel')}: the unit becomes the end of its name.</p><div class="vz-controls"><a class="vz-button" data-tone="blue" href="explore.html">Draw it</a></div>` : `<p role="status">Nothing received yet. Checked ${q('3 s')} ago, again every ${q('5 s')}.</p>`)}</ol></div>`)
 add('empty-nodata', 'Nothing has arrived yet', () => ({ body: nodata(false) }))
 add('empty-nodata-arrived', 'The first sample', () => ({ body: nodata(true) }))
 const use = (what, first) => button('Use', `${first ? 'data-tone="blue" ' : ''}data-size="sm" aria-label="Use ${what}"`)
@@ -129,13 +142,18 @@ ${view(head({ title: 'No page at this address', line: 'It may have moved, or the
 // ---- the wall ----
 const wall = (o) => onWall({ title: 'Checkout overview', time: '15:16', foot: [`acme-prod, Wed 18 Nov, UTC. The last ${q('6 h')}.`, `Updated ${q('12 s')} ago. Page 1 of 3.`], ...o })
 const LAT = [['1', 'POST /v2/orders', '912'], ['2', 'GET /v2/cart/{id}', '315'], ['3', 'GET /v2/products', '117']], ERR = [['1', 'POST /v2/orders', '9.8'], ['2', 'GET /v2/cart/{id}', '0.1'], ['3', 'GET /v2/products', '&lt; 0.1']]
-add('wall', 'Checkout overview, on a wall', () => ({ charts: true, body: wall({ state: 'critical', band: `<p>${mark('critical')}Firing: <b>checkout p99 latency</b> is ${q('912 ms')}, above ${q('500 ms')} since 13:02. Nobody has it.</p><p>${mark('ack')}ingest lag: Sam has it.</p>`,
-  numbers: wallNumber('Requests', '1,284', 'req/s', '', 'Mean of 5 min') + wallNumber('Errors', '1.69', '%', 'warn', 'Above 1%') + wallNumber('Orders, p99', '912', 'ms', 'critical', 'Above 500 ms') + wallNumber('Error budget left', '61.4', '%', 'critical', 'Gone in 1 d 2 h'), charts: wallChart('Latency by route, p99', 'ms', 'latency', LAT) + wallChart('Errors by route', '% of requests', 'errors', ERR) }) }))
-const calm = (o) => ({ charts: true, body: wall({ ...o,
-  numbers: wallNumber('Requests', '1,247', 'req/s', '', 'Mean of 5 min') + wallNumber('Errors', '0.08', '%', 'ok', 'Under 1%') + wallNumber('Orders, p99', '318', 'ms', 'ok', 'Under 500 ms') + wallNumber('Error budget left', '84.2', '%', 'ok', 'Enough for 30 days'), charts: wallChart('Latency by route, p99', 'ms', 'latency-calm', [['1', 'POST /v2/orders', '318'], ...LAT.slice(1)]) + wallChart('Requests by route', 'req/s', 'requests', [['1', 'GET /v2/cart/{id}', '843'], ['2', 'GET /v2/products', '229'], ['3', 'POST /v2/orders', '212']]) }) })
-add('wall-quiet', 'Checkout overview, on a wall, nothing fires', () => calm({ band: `<p>${mark('ok')}Nothing fires. 34 monitors checked in the last minute.</p>` }))
-// what is not known is not called quiet: the band says how old the wall is, and what was true then
-add('wall-old', 'Checkout overview, on a wall, not updated', () => calm({ band: `<p>${mark('warn')}Not updated for ${q('5 min')}: viz does not answer. Nothing fired at 15:11.</p>`, foot: [`acme-prod, Wed 18 Nov, UTC. The last ${q('6 h')} before 15:11.`, 'Page 1 of 3.'] }))
+// a figure's line says its state. On an old wall it says when it was read, without a mark: nobody knows its state now
+const figures = (list, old) => list.map(([title, value, unit, state, says]) => wallNumber(title, value, unit, old ? '' : state, old ? 'Read at 15:11' : says)).join('')
+const ON = { numbers: [['Requests', '1,284', 'req/s', '', 'Mean of 5 min'], ['Errors', '1.69', '%', 'warn', 'Above 1%'], ['Orders, p99', '912', 'ms', 'critical', 'Above 500 ms'], ['Error budget left', '61.4', '%', 'critical', 'Gone in 1 d 2 h']], charts: [['Latency by route, p99', 'ms', 'latency', LAT], ['Errors by route', '% of requests', 'errors', ERR]] }
+const CALM = { numbers: [['Requests', '1,247', 'req/s', '', 'Mean of 5 min'], ['Errors', '0.08', '%', 'ok', 'Under 1%'], ['Orders, p99', '318', 'ms', 'ok', 'Under 500 ms'], ['Error budget left', '84.2', '%', 'ok', 'Enough for 30 days']], charts: [['Latency by route, p99', 'ms', 'latency-calm', [['1', 'POST /v2/orders', '318'], ...LAT.slice(1)]], ['Requests by route', 'req/s', 'requests', [['2', 'GET /v2/cart/{id}', '843'], ['3', 'GET /v2/products', '229'], ['1', 'POST /v2/orders', '212']]]] }
+const shows = ({ numbers, charts }, o) => ({ charts: true, body: wall({ ...o, numbers: figures(numbers, o.old), charts: charts.map((c) => wallChart(...c, o.old)).join('') }) })
+const OLD = { old: true, foot: [`acme-prod, Wed 18 Nov, UTC. The last ${q('6 h')}.`, 'Read at 15:11. Page 1 of 3.'] }
+add('wall', 'Checkout overview, on a wall', () => shows(ON, { state: 'critical', said: 'Firing: checkout p99 latency. Nobody has it.', band: `<p>${mark('critical')}Firing: <b>checkout p99 latency</b> is ${q('912 ms')}, above ${q('500 ms')} since 13:02. Nobody has it.</p><p>${mark('ack')}ingest lag: Sam has it.</p>` }))
+add('wall-quiet', 'Checkout overview, on a wall, nothing fires', () => shows(CALM, { band: `<p>${mark('ok')}Nothing fires. 34 monitors checked in the last minute.</p>` }))
+// what is not known is not called quiet, in words or in colour: the band says how old the wall is and what was true then, and the lines end there
+add('wall-old', 'Checkout overview, on a wall, not updated', () => shows(CALM, { ...OLD, state: 'warn', said: 'viz does not answer since 15:11.', band: `<p>${mark('warn')}<b>Not updated for ${q('5 min')}:</b> viz does not answer. Nothing fired at 15:11.</p>` }))
+// and while something fires that nobody has, that stays the first thing said
+add('wall-old-firing', 'Checkout overview, on a wall, not updated while something fires', () => shows(ON, { ...OLD, state: 'critical', said: 'viz does not answer since 15:11.', band: `<p>${mark('critical')}Firing at 15:11: <b>checkout p99 latency</b>, ${q('912 ms')}, above ${q('500 ms')}. Nobody had it.</p><p>${mark('warn')}Not updated for ${q('5 min')}</p>` }))
 
 const stale = []
 mkdirSync(here + 'compositions', { recursive: true })

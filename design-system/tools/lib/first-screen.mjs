@@ -34,8 +34,10 @@ export function count() {
   const start = Math.max(0, ...[...document.querySelectorAll('.vz-bar, .vz-nav')].filter(shown).map((e) => e.getBoundingClientRect().bottom)), end = all.length ? Math.min(...all.map((r) => r.top)) : H, bands = []
   const name = [...main.querySelectorAll('.vz-head-title')].filter(shown)[0]?.getBoundingClientRect()
   // what stands beside the answer, in a column of its own, costs it no height either: the theme's three buttons at the right of a table of keys
-  const from = all.length ? Math.min(...all.map((r) => r.left)) : 0, to = all.length ? Math.max(...all.map((r) => r.right)) : W
-  for (const e of main.querySelectorAll('button, input, select, textarea, a.vz-button, .vz-query[tabindex], .vz-segmented')) { if (!shown(e) || e.closest('.vz-panel, .vz-menu, p, .vz-table-wrap')) continue
+  // The answer is what starts first, as wide as its row: an open trace beside a chart has its own acts above its spans, and they move the chart nowhere
+  const lead = all.filter((r) => r.top < end + 16), from = lead.length ? Math.min(...lead.map((r) => r.left)) : 0, to = lead.length ? Math.max(...lead.map((r) => r.right)) : W
+  // an act that ends a sentence (a line, a banner) is the sentence's, not a row of controls
+  for (const e of main.querySelectorAll('button, input, select, textarea, a.vz-button, .vz-query[tabindex], .vz-segmented')) { if (!shown(e) || e.closest('.vz-panel, .vz-menu, p, .vz-banner, .vz-table-wrap')) continue
     const r = e.getBoundingClientRect(); if (r.top < start - 1 || r.bottom > end + 1 || !r.height || r.right <= from || r.left >= to || (name && r.top < name.bottom - 2 && r.bottom > name.top + 2)) continue
     const b = bands.find((x) => r.top < x.bottom - 2 && r.bottom > x.top + 2); if (b) { b.top = Math.min(b.top, r.top); b.bottom = Math.max(b.bottom, r.bottom) } else bands.push({ top: r.top, bottom: r.bottom }) }
   // ---- what is offered or said more than once on the whole page. A table's rows, a menu's items and the words of a failure repeat by design ----

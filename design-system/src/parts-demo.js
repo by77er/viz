@@ -1,7 +1,8 @@
 /* What the parts of a view do, for the pages that show them (previews, reference, composed screens). An application loads none of this: it
    writes the same behaviour in its own way, and this is the short statement of it.
      a control with aria-haspopup opens what it names: focus goes to the chosen or the first item, arrows move, Escape and a press outside
-       close it and focus returns to the control; choosing a preset or a command closes it, typing a time does not
+       close it and focus returns to the control; choosing a preset or a command closes it, typing a time does not, nor does a choice in a
+       menu with a button that confirms: that button and the note over it take the choice's words, and only that button acts
      segments and presets (radiogroup) are one Tab stop: arrows move and choose
      the search opens from the bar, or with Ctrl or Command and K; arrows move the choice while the focus stays in the field
      a button that shows only its icon here shows its name after the pointer rests on it, at once on keyboard focus; Escape takes it away */
@@ -46,9 +47,10 @@
     if (!inside) for (const o of all('.vz-menu[data-open]')) shut(o)
     const radio = e.target.closest('[role="radio"]')
     if (radio) choose(radio)
-    const item = e.target.closest('[role="menuitem"], [role="menuitemradio"], .vz-choice')
-    if (item?.matches('[role="menuitemradio"]')) for (const x of all('[role="menuitemradio"]', item.closest('.vz-menu'))) x.setAttribute('aria-checked', String(x === item))
-    if (item && inside && !item.closest('.vz-range-moves')) shut(inside, true) // Earlier and Later are pressed more than once
+    const item = e.target.closest('[role="menuitem"], [role="menuitemradio"], .vz-choice'), chosen = item?.matches('[role="menuitemradio"]'), confirms = chosen && one('.vz-controls > .vz-button', item.closest('.vz-menu'))
+    if (chosen) for (const x of all('[role="menuitemradio"]', item.closest('.vz-menu'))) x.setAttribute('aria-checked', String(x === item))
+    if (confirms && item.dataset.says) { confirms.textContent = item.dataset.says; all('.vz-menu-note', item.closest('.vz-menu')).at(-1).textContent = item.dataset.note }
+    if (item && inside && !confirms && !item.closest('.vz-range-moves')) shut(inside, true) // Earlier and Later are pressed more than once
     if (e.target.closest('.vz-search-close')) e.target.closest('dialog').close()
     if (e.target.matches('dialog.vz-search')) e.target.close() // a press beside it
     if (e.target.closest('.vz-bar-search')) openSearch()
@@ -71,7 +73,7 @@
       const list = all('[role^="menuitem"]', menu).filter(shown), next = step(list, list.indexOf(e.target), e.key) // a row that stands in the open on this width is not in the menu
       if (next) { e.preventDefault(); next.focus() }
     } else if (e.target.matches?.('.vz-search [role="combobox"]') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      const list = all('.vz-search [role="option"]').filter((o) => !o.hidden), at = list.findIndex((o) => o.getAttribute('aria-selected') === 'true'), next = step(list, at, e.key)
+      const list = all('.vz-search [role="option"]').filter(shown), at = list.findIndex((o) => o.getAttribute('aria-selected') === 'true'), next = step(list, at, e.key)
       e.preventDefault()
       for (const o of list) o.setAttribute('aria-selected', String(o === next))
       e.target.setAttribute('aria-activedescendant', next.id)
