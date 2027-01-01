@@ -22,7 +22,7 @@ const FORM = 'application/x-www-form-urlencoded'
 
 describe('what a request says is not said again by viz', () => {
   /** The page without the link back and the handle, which carry `state`, and without the application's own name and addresses, each on a line of its own. */
-  const lines = (t: string) => t.split('\n').filter((l) => !/^\s+https?:\/\//.test(l) && !/^(Application|Returns to|Published on|Described at|Client|Approval goes to):? /i.test(l) && !l.includes('"request":"') && !l.startsWith('request: ')).join('\n')
+  const lines = (t: string) => t.split('\n').filter((l) => !/^\s+https?:\/\//.test(l) && !/^(Application|Returns to|Published on|Described at|Client|Access goes to):? /i.test(l) && !l.includes('"request":"') && !l.startsWith('request: ')).join('\n')
 
   it.each(WORDS)('no answer of an OAuth endpoint repeats %j, whichever parameter carries it', async (word) => {
     const client = await newClient()

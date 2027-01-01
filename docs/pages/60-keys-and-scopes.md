@@ -52,4 +52,4 @@ A tenant always keeps one enabled admin key with no expiry: the last one cannot 
 
 ## OAuth grants {#grants}
 
-An MCP client that signs in with OAuth gets a grant: a key of kind `agent`, with the scopes a person approved, that expires with the grant. [Sign-in](/docs/mcp#sign-in) describes the flow; `GET /api/v1/control/oauth/grants` lists grants and `POST /api/v1/control/oauth/grants/{grant}/revoke` ends one.
+An MCP client that signs in with OAuth gets a grant: a key of kind `agent`, with the scopes a person approved, that expires with the grant. A person approves it on [a page the client opens](/docs/mcp#approve), with a key that holds `admin`; `GET /api/v1/control/oauth/grants` lists grants and `POST /api/v1/control/oauth/grants/{grant}/revoke` ends one.

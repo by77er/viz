@@ -755,7 +755,7 @@ const missing = {
   },
 }
 
-test('DOC-70 what the changes page lists as "being added" is not there yet', { todo: 'DOC-F11: clients that name themselves by a document at a URL work already' }, async () => {
+test('DOC-70 what the changes page lists as "being added" is not there yet', async () => {
   const coming = (await markdown('/docs/changelog')).split('{#coming}')[1]
   const says = { 'client documents by URL': /Client ID Metadata Documents/, 'a sign-in page': /sign-in page/i, 'OTLP histograms': /OTLP histograms/ }
   for (const [what, words_] of Object.entries(says)) if (words_.test(coming)) assert.ok(await missing[what](), `${what}: listed as being added, and it is there`)

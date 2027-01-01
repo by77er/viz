@@ -114,7 +114,7 @@ npm run build         # design system if needed, tsc --noEmit, vite build  -> di
 npm test              # vitest unit tests (two workers at most)
 npx tsc --noEmit      # typecheck
 npm run check:tokens  # no literal colours, lengths, durations or opacity in src/ and index.html
-npm run e2e           # e2e/app.cjs, errors.cjs, dashboards.cjs, monitors.cjs, keys.cjs, prod.cjs, spacing.cjs (Playwright + axe); needs `npm run build`
+npm run e2e           # e2e/app.cjs, errors.cjs, dashboards.cjs, monitors.cjs, keys.cjs, connect.cjs, prod.cjs, spacing.cjs (Playwright + axe); needs `npm run build`
 node e2e/monitors.cjs                       # the monitors views alone (VIZ_ONLY=list,states,monitor,ack,silence,failure,noack,superseded,key,touch)
 node e2e/measure-monitors.cjs [--phone]     # the speed budgets on the monitors views (20 runs)
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-monitors.cjs            # the monitors views' mutants, on a copy outside the tree
@@ -124,6 +124,12 @@ node e2e/measure-keys.cjs [--phone]         # Settings with 50 keys opened, and 
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-keys.cjs                # Keys' mutants, on a copy outside the tree
 node e2e/keys-shots.cjs [out] [before app]  # the design-review images of Keys
 npx tsx mock/server.ts --port 8841 --require-token viz_devKey00000000000_devSecret --admin-token viz_devOwner000000000_ownerSecret   # a mock whose owner key manages keys
+node e2e/connect.cjs [states|behaviour|waits|guard|facts]             # the approval page alone (VIZ_ONLY=<state,…> with states)
+node e2e/connect-flow.cjs                   # connecting an MCP client whole, on the real control plane (npm run e2e:connect; needs npm ci in ../control, ../mcp and ../query)
+node real/connect/stack.mjs                 # the same stack to click through by hand, on http://127.0.0.1:8861
+node e2e/measure-connect.cjs [--phone]      # the approval page's speed (20 runs)
+VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-connect.cjs             # its mutants, on a copy outside the tree
+node e2e/connect-shots.cjs [out] [--before <dir>]                     # its design-review images
 node e2e/dashboards.cjs                     # the dashboards views alone (VIZ_ONLY=list,states,dashboard,panels,variables,requests,key,narrow)
 node e2e/measure-dashboards.cjs [--phone]   # the speed budgets on the dashboards views (20 runs)
 node e2e/measure-dashboards.cjs [--phone] --compare <app dir of the build before>   # before and after, alternating run by run, with paired differences (also measure-monitors.cjs)
@@ -260,6 +266,9 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
 | `mock/keys.ts` | control's key routes over keys kept in memory (the mock's own keys and those made through it), with test hooks (`/__mock/keys`) |
 | `e2e/keys.cjs`, `measure-keys.cjs`, `mutants-keys.cjs`, `keys-shots.cjs` | Keys end to end; their speed; their mutants on a copy; their review images |
+| `src/connect/` | The approval page (`/connect`; a chunk of its own, outside the shell): `ConnectPage.tsx`; `model.ts` (its rules, pure); `api.ts` (all it sends) |
+| `real/connect/` | The real gateway, control plane and agent surface on one origin with the build, for the approval page's flow; the query service, the ruler and the web beyond viz are fakes |
+| `e2e/connect.cjs`, `connect-states.cjs`, `connect-flow.cjs`, `connect-client.cjs`, `measure-connect.cjs`, `mutants-connect.cjs`, `connect-shots.cjs` | The approval page state by state; the whole flow with the official MCP client, and that client; its speed; its mutants on a copy; its review images |
 | `e2e/layers.cjs`, `measure-layers.cjs`, `mutants-layers.cjs`, `layers-shots.cjs` | Overlays (D96): the editor's suggestions and every layer pair, checked by `elementFromPoint` and the clip chain; typing with the list open; their mutants on a copy; their review images |
 
 ## The views that exist
@@ -274,12 +283,111 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `/monitors?id=<id>` | **One monitor**: state line, who was told, Acknowledge / Unacknowledge, Silence… with Undo for the API's 60 s window; its query with the threshold over a range around now; its alerts, definition and history; `from` and `to` in the address |
 | `/help` | what Explore does, the keyboard, which commands the palette has on which page, API keys, and the button that opens the command palette |
 | `/settings` | whose key this is, Sign out, the theme, the API's address and version; for a key with the admin scope, the tenant's **keys**: list, make, disable and enable, rotate, delete ("Keys in Settings") |
+| `/connect?…` | **The approval page**: an application asks to connect to viz, and a person allows it or declines ("The approval page"). Outside the shell; opened by `/oauth/authorize` |
 | (anywhere) | the command palette (`Ctrl/Cmd+K`); the keys' dialogs are the app's only other dialogs |
 
-There is no logs or traces view and no editing of dashboards or monitors ("Not implemented"). The gateway serves six document paths (`serve.json`): `/`, `/explore`,
-`/dashboards`, `/monitors`, `/help`, `/settings`.
+There is no logs or traces view and no editing of dashboards or monitors ("Not implemented"). The gateway serves seven document paths (`serve.json`): `/`, `/explore`,
+`/dashboards`, `/monitors`, `/help`, `/settings`, `/connect`.
 In this version `/dashboards` and `/monitors` are unlisted: they open at their address, but the
 navigation, the palette and Help do not name them ("Released in this version").
+
+## The approval page (`/connect`, D107)
+
+An MCP client (Claude Code, an editor, a web page) connects to viz by opening `/oauth/authorize` in the person's browser. Control
+answers a browser with a page that opens `/connect` with the same query, and this page asks the person. The decision, its
+alternatives and the threat model are D107 in `../design/DECISIONS.md`; the images, the reading order and the presence table are in
+`../design-system/reviews/mcp-approval-page/`; the contract with control is `../contracts/oauth.ts`.
+
+### What exists (the approval page)
+
+- **Its own chunk and its own entry** (`src/connect/start.tsx`), outside the router and the shell: the router would write the
+  application's request back in its own form, and the navigation around a route is a way out of a page that asks one question. It loads
+  no session, no query client and nothing of the tenant's.
+- **The title says what is asked**, and names the tenant once a key is signed in with; the rule stands under it and says who gets access: a program
+  on this device, or whoever runs the site that is named. The bar holds viz's name and the tenant, and no link.
+- **Who asks, and where the access goes** (`Facts` in `ConnectPage.tsx`): the application's name in quotation marks, as what it calls itself (a long
+  one is cut at 40 signs until the person asks for the rest), where its description was published and what that is worth, an old copy
+  said to be one, the address that gets the access.
+  All of it is control's answer to the request (`api.ts`, `readRequest`); nothing in the address is ever shown.
+- **What for**: each scope in words, by what it reaches, ticked but for `dashboards:apply`, which says what it means and whether the tenant allows
+  it now; what the key does not hold cannot be ticked and says why.
+- **Sign-in, when the tab has no key**: the key goes to `whoami` and to a dry run of the approval, in the `Authorization` header, and
+  stays in this page's memory. The page shows the tenant and the key it belongs to before anything can be approved. A tab that is signed in to viz is not asked
+  again, and approving signs nobody in.
+- **An earlier connection.** When the key approved this application before, a box beside the key says when and offers to end that connection
+  with this approval. It is not ticked: another device may use it, and only the person knows. `quietFor` in `model.ts` says how long
+  it has been quiet, to the hour, which is as closely as control knows.
+- **Approve** sends the request's handle, what is ticked and the earlier connections to end, then opens the address control answers with, after comparing it with the
+  one that was shown. **Decline** opens the link control made for it when a program on this device waits there. A website is told only by a press of
+  its own ("Tell <host>"), since that opens it. Each replaces this page in the tab's history.
+- **A limit of the tenant** is said before the press, in words for a person (`limitWords`), and Approve waits: until "Check again" finds room, or an
+  earlier connection is ticked whose end makes some.
+- **What it waits for** is said after 400 ms, by a line with the time that runs over the row above the two answers, so nothing moves: "Checking your key.", with Decline as the way out,
+  and "Approving.". An approval that was sent cannot be taken back, so Decline cannot be pressed then, and the line under the buttons says that closing the page may not stop it.
+  From 2 s the person can stop waiting: the request is given up, and the page says that it may have gone through and that Approve is safe to repeat. After 60 s it stops by itself.
+- **Which press counts** (`PressGuard` in `model.ts`), on every button and box, the scopes' too: not one that began within half a second of the button or the window
+  appearing, not a key held since before, not the second of a double click on the control before, and none before the name and the return address have been on screen. A press that does not count says so.
+- **Everything that ends it** is the same page with a title, a mark for how bad it is, what happened, what to do and at most one button: approved, declined,
+  approved before, too old, the nine refusals of `/oauth/authorize`, no answer, an answer for another address,
+  opened by itself, viz being updated. The page's words for a refusal are its own (`REFUSED` in `model.ts`); control's sentence comes last, to pass on to
+  whoever makes the application. "Try again" waits as long as control asks (`Retry-After`).
+- **Hosts and addresses** are shown exactly as control sent them. A host that fits a line is never broken, and a longer one only after a dot
+  (`hostParts`): the end of a broken host reads as another host.
+- `serve.json` lists `/connect` in `documents` and in `keepsOpener`: it is served without `Cross-Origin-Opener-Policy`, because
+  an application that is itself a web page opens it in a window and waits for that window. Every other header is the other documents'.
+
+### Not implemented (the approval page)
+
+- A list of the applications that are connected, with a way to end one: `GET /api/v1/control/oauth/grants` and its revoke exist, and
+  have no view. The page says that an admin can end a connection sooner; but for the earlier ones it offers to end itself, that is an API
+  call today (`docs/pages/20-mcp.md`). A tenant without room is told so, and the page
+  can make room only by ending this application's earlier connections.
+- One set of words for the scopes: Settings has its own for the keys it makes (`src/keys/`), which name the scopes by their ids too.
+- Signing in with anything but a key. The page holds no secret of its own to protect, so it will take whatever viz signs people in with.
+- Choosing among tenants: a key belongs to one tenant, and that is the one that is connected.
+- The mock (`mock/`) does not answer `/oauth/authorize`: under `npm run dev` the page says that the request could not be read. Use
+  `node real/connect/stack.mjs`.
+
+### Verification (the approval page)
+
+2027-01-01, with `main` at #59 merged: `npx tsc --noEmit` clean; 367 of 367 unit tests, those of `src/connect` among them; `e2e/connect.cjs` 955 of 955 (on a GitHub runner); `e2e/connect-flow.cjs` 52 of 52;
+`node ../design-system/tools/check.mjs src/connect` 781 of 781. With `main` at #56: `e2e/errors.cjs` 16 of 16; `e2e/prod.cjs` 32 of 32. Both suites of the page are jobs of CI (`../deploy/ci/browsers.mjs`: `approval page`, `approval flow`), in
+Chromium. On a stage on Cloudflare: `../spikes/s24-consent-page/`.
+
+| Suite | What it holds |
+|---|---|
+| `src/connect/model.test.ts` | the rules without the page: what each answer of control comes to, half an answer refused, which scopes may be ticked, which address may be opened, the time left, which press counts |
+| `e2e/connect.cjs states` | 51 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
+| `e2e/connect.cjs waits` | what the page says while a key is checked and while an approval is on its way, frame by frame: nothing before 400 ms, nothing that moves, the line gone in the frame that shows the answer; what can be pressed meanwhile and what stopping leads to; that every number in a sentence is a quantity; a tenant of 64 characters on a phone |
+| `e2e/connect.cjs behaviour guard facts` | what is sent and what is not (no key with the question, in storage, in an attribute or in the address), a double click, the address that is opened, an earlier connection that ends only when the person ticks it, a lost answer, an old page, Back, a page of another site as opener and as frame, the keyboard, what does not move while it waits; the presses that do not count |
+| `e2e/connect-flow.cjs` | the whole flow with the official MCP SDK client against the real gateway, control plane and agent surface on one origin (`real/connect/`): connected and reading telemetry, fewer scopes, a published description, a decline, a key that holds less, wrong keys, a signed-in tab, a lost answer, two tabs, an application that signs in again and ends its earlier connections, five refusals, a hostile name, a web page as the client, another site's requests and frames, no JavaScript. It also compares the answers the drawn states use with control's own |
+
+### Mutants of the approval page
+
+`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs [--part=1/5]`, on a copy whose unmutated checks passed first. 2027-01-01, with `main` at #59 merged, in five parts on GitHub's runners: **85 of 85 killed**. Nine of them are new since the
+second security review (what may be said once an approval was sent). One written the same day survived at first and was replaced: that the waiting line goes with the answer is held twice in the page, so removing one of the two changed nothing; the
+one in its place lets two waits run together.
+They break, one at a time: where the key may
+be, which address is opened and when anything is sent, which press counts, what the page shows and says, what is approved and ended, and how it is served.
+`--check` (CI runs it) finds an edit whose text has moved. `framed` takes the headers against framing away, and survived: the test's page came from an invented host, and Chromium keeps
+such a page from framing this machine by itself. The page around the frame is now served from this machine, beside one that may be framed.
+
+### Speed (the approval page)
+
+Measured here on 2027-01-01 with `node e2e/measure-connect.cjs [--phone] --runs 25` in a quiet slot: every budget is met at both widths. 75th percentiles at 400 px: who is asking 67 ms after control's answer, a box 40 ms,
+Sign in busy 50 ms, Approve busy 40 ms (budget 100 each), the slowest press 48 ms (200), layout shift 0.0023 (0.05). The whole table, and what else ran meanwhile: `../design-system/reviews/mcp-approval-page/README.md`, "Speed".
+
+### Known risks (the approval page)
+
+- What the page cannot prevent is listed in D107 ("What stays"): above all, a person who approves a stranger's request that names an
+  https address of the stranger's. The page says who gets the answer and that anyone can send such a link; it cannot know who
+  started the request.
+- Tried in Chromium only (Playwright's, headless), with touch emulation for the phone. Not on a real phone, nor in Safari or Firefox, nor with a
+  screen reader: names, roles, announcements and focus were checked in the accessibility tree and by axe.
+- `IntersectionObserver` decides whether the facts have been on screen. A browser that covers the page with something of its own (a translation bar)
+  still counts them as seen.
+- Its suites run against a local `workerd` with the headers of `serve.json`. What a stage on Cloudflare showed, with a published
+  description of a real client and over a real network, is in `../spikes/s24-consent-page/`.
 
 ## Layers: the editor's suggestions and every overlay (D96)
 
@@ -2992,9 +3100,10 @@ This section was written as a request to `deploy/` before it served the app; `de
 (D74, merged with D75's hostnames: `deploy/README.md`, "The web app (D74)" and "The app on
 vis.bitcru.sh"). The gateway serves the build at **`viz.bitcru.sh`**; on `vis.bitcru.sh` every
 document is a 308 to viz (the build's hashed files are answered on both, by Cloudflare's asset layer).
-`serve.json` lists **six documents**: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`
-(a dashboard is `/dashboards?id=<id>`, a monitor `/monitors?id=<id>`), and the build also needs
-`dashboard/src` beside `app/`. `e2e/prod.cjs` serves `dist/` by the same rules from a small static
+`serve.json` lists **seven documents**: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`
+(a dashboard is `/dashboards?id=<id>`, a monitor `/monitors?id=<id>`) and `/connect`, which is served without
+`Cross-Origin-Opener-Policy` (`keepsOpener`; "The approval page"). The build also needs
+`dashboard/src` and `contracts/` beside `app/`. `e2e/prod.cjs` serves `dist/` by the same rules from a small static
 server and drives the app under them, and `src/shell/serve.test.ts` fails if the router gains a route
 the list lacks. The rules as first specified follow, kept as the statement `serve.json` encodes.
 
@@ -3059,7 +3168,7 @@ whatever serves them, except the fonts, which already are.
 so no CORS; the key as `Authorization: Bearer …` on every `/api/v1/…` request, and nowhere
 else; no cookie is set or read; `GET /api/v1/control/whoami` must reach control and answer
 200 with `{ tenant, subject, kind, name, scopes }` or 401, without a redirect; the `X-Viz-*`
-headers are read from the response. A 401 carries `WWW-Authenticate: Bearer`, which opens no
+headers are read from the response. The approval page also asks `GET /oauth/authorize`, without a key. A 401 carries `WWW-Authenticate: Bearer`, which opens no
 browser prompt.
 
 **Releases.** The document and the assets must go out together: `index.html` names the

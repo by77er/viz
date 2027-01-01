@@ -9,7 +9,7 @@ import { Client, InsufficientScopeError, SdkHttpError, StreamableHTTPClientTrans
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES } from '../../contracts/oauth'
+import { OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, OAUTH_WORDS_VERSION } from '../../contracts/oauth'
 import { hasScopes, retryAfterSeconds } from '../src/auth'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
 import { readCapped } from '../../contracts/body'
@@ -58,7 +58,7 @@ async function connect(approver: string, scope = START): Promise<{ access: strin
   const { verifier, challenge } = await pkce()
   const q = new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', scope, state: 's', resource: SERVER })
   const page = await (await route(`${ORIGIN}/oauth/authorize?${q}`)).text()
-  const ap = await controlCall(approver, 'POST', '/oauth/approve', { request: /^request: (\S+)$/m.exec(page)![1] })
+  const ap = await controlCall(approver, 'POST', '/oauth/approve', { request: /"request":"([A-Za-z0-9_-]+)"/.exec(page)![1] })
   if (ap.status !== 201) throw new Error(`approve ${ap.status} ${JSON.stringify(ap.body)}`)
   const code = new URL(ap.body.redirect).searchParams.get('code')!
   const tok = (await (await route(`${ORIGIN}/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', client_id: reg.client_id, code, code_verifier: verifier, redirect_uri: REDIRECT, resource: SERVER }) })).json()) as any
@@ -173,7 +173,7 @@ describe('the official SDK v2 client does the whole flow', () => {
     // 2. the person reads the page and approves with their key
     const page = await (await route(url)).text()
     expect(page).toContain('SDK v2 client')
-    const ap = await controlCall(dana, 'POST', '/oauth/approve', { request: /^request: (\S+)$/m.exec(page)![1] })
+    const ap = await controlCall(dana, 'POST', '/oauth/approve', { request: /"request":"([A-Za-z0-9_-]+)"/.exec(page)![1] })
     expect(ap.status).toBe(201)
     const cb = new URL(ap.body.redirect)
     expect(cb.searchParams.get('state')).toBe(provider.st)
@@ -331,6 +331,14 @@ describe('scopes, audience and tenancy at the resource', () => {
     const misbound = harness({ env: { OAUTH: env.OAUTH_AS_RULER } })
     expect((await list(s.access, misbound)).status).toBe(503)
     expect((await list(s.access, misbound)).body.error.data.code).toBe('oauth-unavailable')
+  })
+})
+
+describe('the wording a grant was approved under (D107, point 9)', () => {
+  it('has one version, so there is nothing that an older grant may not reach', () => {
+    // It fails when the version is raised. Then a grant under an older one (`IntrospectionResult.wordsVersion`; absent: 1) is to be served no more than the
+    // words of its version said, and the tests of that stand here in place of this one.
+    expect(OAUTH_WORDS_VERSION).toBe(1)
   })
 })
 

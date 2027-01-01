@@ -56,6 +56,9 @@ const MUTANTS = [
   ['D27 a tool without an example stops the catalog', 'docs/lib/generate.mjs', '    const ex = examples[t.name]\n', "    const ex = examples[t.name]\n    if (!ex) throw new Error(`no example for ${t.name}`)\n", { tests: ['test/render.test.mjs'] }],
   ['D29 a code span breaks inside a host name', 'docs/lib/markdown.mjs', "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/.?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
   ['D30 a date breaks at its hyphens', 'docs/lib/markdown.mjs', "'<span class=\"vz-docs-nowrap\">$&</span>'", "'$&'", R],
+  ['D37 emphasis with one asterisk is passed through, asterisks and all', 'docs/lib/markdown.mjs', "if (c === '*' && /^", "if (false && /^", R],
+  ['D38 the approval page links to a part of the MCP page that is not there', 'app/src/connect/ConnectPage.tsx', '<Doc to="mcp#approve-remote">', '<Doc to="mcp#approve-elsewhere">', { tests: ['test/drift.test.mjs'] }],
+  ['D39 the heading the approval page links to gets another anchor', 'docs/pages/20-mcp.md', '{#approve-remote}', '{#another-computer}', R],
   ['D31 the 404 ways forward are a sentence, not standalone links', 'docs/build.mjs', '<ul class="vz-links"><!--viz:near--><li><a class="vz-link" href="/docs">Overview</a></li></ul>', '<p class="vz-text"><!--viz:near--> <a class="vz-link" href="/docs">Overview</a></p>', R],
   // What Send data says of the senders' files, the paths and the limits (D116).
   ['D32 the printed prometheus.yml loses what is answered 429', 'docs/pages/30-ingest.md', '    queue_config:\n      retry_on_http_429: true\n', '', R],
