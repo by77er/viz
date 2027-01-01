@@ -8336,6 +8336,80 @@ root element in the document: it is there also when the script throws.
 deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
 release has to be known to something that does not hold the deploy's token.
 
+## D122. What the app shows is read again while somebody looks at it, and says how old it is when it cannot be
+
+**Decision.** A page of the app reads what it shows again by itself. The time to the next read runs from the end of the last one, so a
+slow API is not asked faster than it answers.
+
+| What | Read again |
+|---|---|
+| The lists of monitors, dashboards and keys; one monitor with its chart | every 30 s |
+| A dashboard's panels, over a range that ends "now" | as often as its `time.refresh` says, but never more often than every 10 s; without one, as often as its step, but never more often than every 30 s; with `0s` not by itself |
+| A dashboard's document; the values of its variables | every 5 min; every hour |
+| A range that has ended; Explore's result | not by itself |
+| Anything, on a page nobody can see | not at all, and at once when it is looked at again, if it is older than 5 s |
+| What a busy API refused | after the wait it asked for |
+| What needs another key, or a query that cannot run as it is written | not by itself |
+
+What nobody asked for, nobody may notice. A panel's newer answer is drawn when the page is idle, one panel at a time, never during a
+scroll, and not in a panel somebody is reading (its crosshair, its zoom, the focus in its legend). It waits until they are done. A
+dashboard is not asked for during a scroll either: a read that is due waits for a pause, and then its requests and their answers go one at a
+time. A request that was sent waits for a pause for 20 s at most, so that its answer is never taken for none.
+
+**A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated, and why. When the
+API cannot be reached at all, the reason is one banner at the top of every page and stands nowhere else; the app then tries the API every
+10 s and reads everything again at the first answer. The banner comes a second after the connection is lost and stays for two at least, so
+that a phone that changes its network does not move the page. When the connection is back before the two seconds are over, the banner says
+for the rest of them "viz answers again." in the same place. A screen reader hears that once, without being interrupted. The banner names the
+device's network or viz by what the last try found, never because the browser says that the network is back. A
+failure that time does not repair is said where the figures are, in viz's own words, with "Try again". Only what was never read has an error
+in its place.
+
+**What is asked for without an answer takes nothing away either.** Another range, query, filter or search while the API cannot be reached
+leaves the earlier answer on screen as what it is ("Showing 07:24 to 10:24, the previous range"), and is read by itself when the connection is
+back. A refusal is different: it is an answer to what was asked, and takes the place of the earlier one.
+
+**Nothing is said past the last reading.** A monitor that cannot be read was firing at that time, for as long as it had been firing by then
+("Was firing at 10:24, since 09:47 (37 min)"). The band over its firing ends there, and a range that ends "now" is not read as now. A forecast
+("Fires at 10:30 if it holds") goes when its time has come without a reading. Its alerts were firing ("Was firing, since 09:47"). When nobody
+could be told, that is said of the last reading too, with the try that was due since, since that one may have arrived: "Nobody had been told
+by 10:25; another try was due at 10:26. Ask them, or tell them yourself." A monitor that was deleted, or that the key may no
+longer read, is not read again, and neither is its chart, so "What you see is from 10:24" is true of the whole page.
+
+**"Now" is viz's.** Each answer's `Date` gives bounds for the difference between the device's clock and viz's. While no difference at all
+is possible, none is assumed. Otherwise every "now" in the app, the end of each range among them, is corrected by the middle of the
+bounds, and from 30 s on a banner says how wrong the device is. Without a `Date` that the app may read, nothing changes.
+
+**Alternatives.** (a) The API tells the page what is new (a WebSocket or an event stream): a panel's answer is an evaluation over a
+range, so something would have to evaluate it on a clock for each open page, and keep a connection and an object for it. The work is
+the same and the place for it is dearer. For the state of monitors, which change seldom, it is the better way once 30 s is too long.
+(b) Longer intervals: a minute halves a cost that is small (below), and somebody who watches an incident waits longer than they believe.
+(c) One request for all panels of a dashboard: the evaluation costs the same, one slow query holds up the others, and one refusal has to
+be told apart inside an answer. The fee for a request from outside is US$0.30 of the 1.60 for a million. (d) Only the panels in view: it
+saves on long dashboards, but a panel scrolled to is then old at the moment it is looked at, and the text of the whole dashboard has
+parts of different ages. (e) Nothing by itself, as it was: a wall display kept its first drawing for ever and said "updated just now" of
+nothing. (f) Emptying a panel whose read failed, as it was: the last known figure is worth more than the message, if its age is beside it.
+(g) Reading the chart of a deleted monitor on, since its metrics are still there: the page would have parts of two ages and need a sentence for each.
+For the clock: (h) asking a time service: one more request and one more address in the page's policy for what every answer has already.
+
+**What it costs.** Counted, on the mock: a dashboard of twelve panels sends 17 requests each time it is drawn. Measured on Cloudflare on
+1 January 2027, at list prices: US$1.60 a million for a panel's question on a small tenant (1.51 to 1.94 for other queries over an hour or a day), 0.65 to 0.69 for a list. Modelled from the
+two: a wall that shows this dashboard day and night, every 30 s, sends at most 2,880 × 17 = 48,960 requests a day and 288 reads of its
+document, for US$0.07 to 0.10 a day, about US$2 to 3 a month; at the least interval of 10 s three times that. A list left open and in
+view sends 2,880 requests a day, for US$0.002. The price of a question over much more data was not measured. What would settle it: the
+same twelve questions over a tenant of 100,000 series, by the method of the measurement above.
+
+**What it costs somebody who scrolls.** Measured on a GitHub runner, a dashboard of 20 panels read every 10 s and scrolled for 24 s, at
+1440 px and at 400 px with a CPU four times slower: no frame dropped, as before. With only the drawing held back it was 14 to 26 frames on
+the slow one (`app/README.md`).
+
+**Why.** An outage is the moment when this app is looked at, and the moment when its own reads fail. A page that is quietly old, or that
+goes blank because one read failed, misleads then. A device a minute ahead asked for a minute that has no samples yet, and its rates
+were too low without a word.
+
+**Would change if** a tenant has hundreds of walls, or a question is found to cost ten times as much (then (d), and a longer default); or
+if 30 s is too long to learn that a monitor fires (then (a), for monitors alone).
+
 ## D124. /openapi.json says what every route answers, the Reference is made from it, and the services' tests hold their answers to it
 
 **What was wrong** (the platform review's DOC-F4, DOC-F15, DOC-F18 and QRY-F6). The document gave the routes of Tempo and Loki

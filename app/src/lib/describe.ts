@@ -47,16 +47,21 @@ export interface ResultDescription {
   staleText: string | null
 }
 
+const sameWindow = (a: QueryWindow, b: QueryWindow | null) => b !== null && a.start === b.start && a.end === b.end && a.step === b.step
+
 /**
  * @param result  the result on screen
  * @param display the display options that apply to whatever is on screen: the unit chosen in
  *                the toolbar (`auto` means the unit the RESULT's query implies)
  * @param current the request the page now wants answered; compared, never described
+ * @param window  the window `current` stands for now, or null when it stands for none. Written another way, it can be the window
+ *                that was asked: a step of 15 s where the automatic one is 15 s asks nothing new, and the result is its answer.
  */
-export function describeResult(result: ResultIdentity, display: { unit: string }, current: ResultRequest): ResultDescription {
+export function describeResult(result: ResultIdentity, display: { unit: string }, current: ResultRequest, window: QueryWindow | null): ResultDescription {
   const { request } = result
   const unit: UnitId = display.unit !== 'auto' && isUnitId(display.unit) ? display.unit : result.inferredUnit
-  const stale = request.q !== current.q ? 'query' : request.from !== current.from || request.to !== current.to || request.step !== current.step ? 'range' : null
+  const sameRange = (request.from === current.from && request.to === current.to && request.step === current.step) || sameWindow(result.window, window)
+  const stale = request.q !== current.q ? 'query' : sameRange ? null : 'range'
   return {
     q: request.q,
     unit,
