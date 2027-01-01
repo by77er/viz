@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { attrs, cleanup, eventually, hexId, http, lokiPush, mint, ns, ok, onCleanup, otlp, remoteWrite, runId, target } from '../lib/viz.mjs'
+import { UNKNOWN_KEY, differences } from '../lib/control.mjs'
 import { HERE, amount, ask, codes, file, firstDifference, get, html, idsOf, linksOf, markdown, pages, printed, samples, shell, table, typed, words } from '../lib/docs.mjs'
 
 after(cleanup)
@@ -165,7 +166,7 @@ test('DOC-15 an agent that has only /llms.txt and an API key can read a value', 
   const index = (await file('/llms.txt')).text
   const api = new RegExp(`plain JSON at ${HERE}(\\S+?)\\. `).exec(index)[1]
   const guidePage = new RegExp(`\\(${HERE}(/docs/mcp\\.md)\\)`).exec(index)[1]
-  const [method, path] = table((await file(guidePage)).text, 'rest-mirror').find(([m, p]) => m === 'POST' && codes(p)[0] === `${api}/tools/{name}`) ?? []
+  const [path, method] = table((await file(guidePage)).text, 'rest-mirror').find(([p, m]) => m === 'POST' && codes(p)[0] === `${api}/tools/{name}`) ?? []
   assert.ok(path, `${guidePage} has a row that says how to call a tool under ${api}`)
   ok(await remoteWrite(guide, [{ labels: { __name__: 'e2e_docs_queue_depth', run: runId }, samples: [[Date.now() - 1_000, 7]] }]), 204)
   const call = (name, json) => ask(method, codes(path)[0].replace('{name}', name), { key: guide, json })
@@ -280,27 +281,27 @@ test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
 
 // ───────────────────────── tables ─────────────────────────
 
-/** Every route the Reference lists with a scope: `{ method, path, scopes }`. */
+/** Every route of the Reference's tables: `{ method, path, scopes }`, of which any one scope is enough; null where no key is needed. */
 const listedRoutes = async () => {
   const md = await markdown('/docs/reference')
-  const some = (cell) => (cell === 'any' ? scopes : codes(cell))
-  return [
-    ...['control', 'monitors'].flatMap((id) => table(md, id).map(([method, path, need]) => ({ method, path: codes(path)[0], scopes: some(need) }))),
-    ...table(md, 'ingest').map((row) => ({ method: 'POST', path: codes(row[0])[0], scopes: some(row.at(-1)) })),
-    ...table(md, 'query').map((row) => ({ method: 'GET', path: codes(row[0])[0], scopes: some(row.at(-1)) })),
-  ]
+  // "any", "any; each tool has its own", "the tool's" and "the prompt's": every key gets as far as the tool, whose scopes come after that.
+  const some = (cell) => (/^any\b|^the (tool|prompt)'s$/.test(cell) ? scopes : cell === 'no key' ? null : codes(cell))
+  return ['ingest', 'metrics', 'logs', 'traces', 'control', 'monitors', 'agent', 'mcp'].flatMap((id) =>
+    table(md, id).flatMap(([path, methods, , need]) => methods.split(', ').map((method) => ({ method, path: codes(path)[0], scopes: some(need) }))),
+  )
 }
 /** Asks for a listed route with ids nothing has, as a dry run where it would write. */
 const knock = ({ method, path }, key) =>
   http(method, path.replace('{id}', 'mon_0123456789abcdef').replace('{number}', '999999').replace(/\{\w+\}/g, `nope_${runId}`), {
     key,
+    ...(path.endsWith('/resources/read') ? { query: { uri: 'viz://catalog/panels' } } : {}),
     ...(method === 'GET' ? {} : { json: { dryRun: true }, query: path.startsWith('/api/v1/monitors') ? { dryRun: 'true' } : {} }),
   })
 
 test('DOC-30 each scope opens exactly the routes the Reference lists for it', async () => {
   const keys = Object.fromEntries(await Promise.all(scopes.map(async (s) => [s, (await mint([s], { name: `docs only ${s} ${runId}` })).key])))
-  const routes = await listedRoutes()
-  assert.ok(routes.length >= 75, `${routes.length} routes`)
+  const routes = (await listedRoutes()).filter((r) => r.scopes)
+  assert.ok(routes.length >= 100, `${routes.length} routes`)
   const wrong = await each(routes.flatMap((r) => scopes.map((s) => [r, s])), async ([r, s]) => {
     const { status } = await knock(r, keys[s])
     if (status === 404 && !r.path.includes('{')) return null // there is no such path: DOC-31
@@ -682,35 +683,73 @@ test('DOC-50 /openapi.json is OpenAPI 3.1 whose references resolve and whose ope
   }
 })
 
-test('DOC-51 the Reference and /openapi.json list the same routes', { todo: 'DOC-F15: the seven sign-in routes are not in the document, and seven of its routes are not on the page' }, async () => {
-  const bare = (p) => p.split('?')[0].replace(/\{\w+\}/g, '{}')
-  const md = await markdown('/docs/reference')
-  const listed = new Set([...(await listedRoutes()).map((r) => bare(r.path)), ...['agent', 'mcp'].flatMap((id) => table(md, id).map(([, path]) => bare(codes(path)[0]))), '/healthz'])
-  const described = new Set((await operations()).map((o) => bare(o.path)))
-  const onlyOn = { page: [...listed].filter((p) => !described.has(p)), document: [...described].filter((p) => !listed.has(p)) }
-  assert.deepEqual(onlyOn, { page: [], document: [] })
+test('DOC-51 the Reference and /openapi.json list the same routes', async () => {
+  const listed = [...(await listedRoutes()).map((r) => `${r.method} ${r.path}`), 'GET /healthz'].sort()
+  const described = (await operations()).map((o) => `${o.method} ${o.path}`).sort()
+  assert.deepEqual({ page: listed.filter((r) => !described.includes(r)), document: described.filter((r) => !listed.includes(r)) }, { page: [], document: [] })
+  assert.equal(listed.length, described.length, 'each once')
 })
 
-test('DOC-52 every operation has a name for a generated client, a group, and no reference to viz’s own records', { todo: 'DOC-F4: 47 of 104 have no operationId, 34 no tag, and descriptions cite DECISIONS entries and READMEs' }, async () => {
+test('DOC-52 every operation has a name for a generated client, a group, and no reference to viz’s own records', async () => {
   const all = await operations()
   const text = (await file('/openapi.json')).text
   assert.deepEqual({ unnamed: all.filter(({ op }) => !op.operationId).length, ungrouped: all.filter(({ op }) => !op.tags?.length).length, internal: (text.match(/\bD\d{2,3}\b|README|DESIGN\.md|DECISIONS/g) ?? []).length }, { unnamed: 0, ungrouped: 0, internal: 0 })
 })
 
-test('DOC-53 an answer has the fields /openapi.json requires of it', { todo: 'DOC-F4: every Tempo answer is described as the Prometheus envelope, so a generated client fails on it' }, async () => {
-  const doc = (await file('/openapi.json')).json
-  const lacking = []
-  for (const [path, query] of [['/api/v1/labels'], ['/loki/api/v1/labels'], ['/api/search', { q: '{}' }], ['/api/search/tags'], ['/api/v2/search/tags'], ['/api/metrics/query_range', { q: '{} | rate()' }]]) {
-    const { json } = ok(await http('GET', path, { key: guide, query }), 200)
-    const { required = [] } = at(doc, doc.paths[path].get.responses[200].content['application/json'].schema)
-    if (required.some((field) => !(field in json))) lacking.push(path)
-  }
-  assert.deepEqual(lacking, [])
+test('DOC-53 the APIs without a suite for it answer as /openapi.json describes: data in, monitors, agent, MCP, the sign-in and health', async () => {
+  // The query APIs: QRY-43. The control plane: CTL-07.
+  const key = everything
+  const now = Date.now()
+  const body = { resourceLogs: [{ resource: { attributes: attrs({ 'service.name': 'docs' }) }, scopeLogs: [{ logRecords: [{ timeUnixNano: ns(now), body: { stringValue: 'described' } }, { timeUnixNano: ns(now - 30 * 86_400_000), body: { stringValue: 'too old' } }] }] }] }
+  const rpc = (method, params) => ({ key, headers: { Accept: 'application/json, text/event-stream' }, json: { jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) } })
+  const text = { 'Content-Type': 'text/plain' }
+  const asked = [
+    ['POST', '/v1/logs', 200, { key: guide, json: body }], // one record is refused: a partial success
+    ['POST', '/v1/logs', 400, { key: guide, body: '{', headers: { 'Content-Type': 'application/json' } }],
+    ['POST', '/v1/metrics', 415, { key: guide, body: 'x', headers: text }],
+    ['POST', '/loki/api/v1/push', 204, { key: guide, json: { streams: [{ stream: { app: 'docs' }, values: [[ns(now), 'described']] }] } }],
+    ['POST', '/loki/api/v1/push', 401, { key: UNKNOWN_KEY, json: { streams: [] } }],
+    ['GET', '/api/v1/rules', 200, { key }],
+    ['GET', '/api/v1/alerts', 200, { key }],
+    ['GET', '/api/v1/alerts', 403, { key: guide }],
+    ['GET', '/api/v1/monitors', 200, { key }],
+    ['GET', '/api/v1/monitors/detectors', 200, { key }],
+    ['GET', '/api/v1/monitors/groups', 200, { key }],
+    ['GET', '/api/v1/monitors/notifier', 200, { key }],
+    ['GET', '/api/v1/monitors/silences', 200, { key }],
+    ['GET', `/api/v1/monitors/nope_${runId}`, 404, { key }],
+    ['GET', AGENT, 200, { key }],
+    ['GET', AGENT, 401, {}],
+    ['GET', `${AGENT}/tools`, 200, { key }],
+    ['GET', `${AGENT}/resources`, 200, { key }],
+    ['GET', `${AGENT}/resources/read`, 200, { key, query: { uri: 'viz://catalog/panels' } }],
+    ['GET', `${AGENT}/prompts`, 200, { key }],
+    ['POST', `${AGENT}/prompts/investigate-service`, 200, { key, json: { service: 'checkout' } }],
+    ['POST', `${AGENT}/tools/query`, 200, { key, json: { expr: 'vector(1)' } }],
+    ['POST', `${AGENT}/tools/query`, 400, { key, json: { expr: 'sum(' } }],
+    ['POST', `${AGENT}/tools/query`, 403, { key: (await mint(['write'], { name: `docs write ${runId}` })).key, json: { expr: '1' } }],
+    ['POST', `${AGENT}/tools/nope`, 404, { key, json: {} }],
+    ['POST', '/mcp', 200, rpc('ping')],
+    ['POST', '/mcp', 200, rpc('tools/list')],
+    ['POST', '/mcp', 401, { ...rpc('ping'), key: undefined }],
+    ['GET', '/.well-known/oauth-protected-resource/mcp', 200, {}],
+    ['GET', '/.well-known/oauth-authorization-server', 200, {}],
+    ['POST', '/oauth/register', 400, { json: { redirect_uris: [] } }],
+    ['GET', '/oauth/authorize', 400, {}],
+    ['POST', '/oauth/token', 401, { body: 'grant_type=refresh_token&client_id=nope', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }],
+    ['GET', '/healthz', 200, {}],
+  ]
+  assert.deepEqual((await each(asked, ([method, path, want, opts]) => differences(method, path, want, opts))).flat(), [])
 })
 
-test('DOC-54 the dashboard schema is known by an address of viz', { todo: 'DOC-F18: its $id is on viz.dev, which is somebody else’s domain' }, async () => {
-  const res = ok(await http('POST', `${AGENT}/tools/get_schema`, { key: everything, json: {} }), 200)
-  assert.match(new URL(/https?:\/\/[^"\\]+\/schema\/dashboard[^"\\]*/.exec(res.text)[0]).hostname, /\.bitcru\.sh$/)
+test('DOC-54 the schema of a dashboard is found at the address that is its id', async () => {
+  const { json } = ok(await http('POST', `${AGENT}/tools/get_schema`, { key: everything, json: {} }), 200)
+  const id = /https:\/\/[^"\\\s]+\/schema\/dashboard[^"\\\s]*/.exec(JSON.stringify(json))[0]
+  assert.equal(new URL(id).hostname, 'viz.bitcru.sh') // the same on every deployment: it is a name
+  const { type, json: schema } = ok(await get(new URL(id).pathname), 200)
+  assert.equal(type, 'application/schema+json')
+  assert.equal(schema.$id.replace(HERE, 'https://viz.bitcru.sh'), id)
+  assert.ok(schema.$defs || schema.properties, 'the schema itself')
 })
 
 // ───────────────────────── the tool catalog ─────────────────────────

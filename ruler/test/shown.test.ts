@@ -328,7 +328,7 @@ describe('a field viz does not use', () => {
     ok(await stub.ingest(tenant, `${tenant}/0`, [{ fingerprint: fingerprint(labels), labels, annotations: {}, status: 'firing', startsAt: T0, endsAt: null, value: 1, at: T0, generator: { group: 'g', rule: 'r' }, expiresAt: null }]))
     await runNotifierUntil(stub, tenant, T0 + MIN)
     expect(tenantWorld(tenant).received.map((r) => r.url).sort()).toEqual([A, SLACK].sort())
-    const res = await call(reader.auth, 'GET', NOTIFIER)
+    const res = await call(reader.auth, 'GET', NOTIFIER, undefined, {}, 'nothing')
     expect(res.text).not.toContain('T0K3N')
     expect(res.json.config).toEqual({
       route,

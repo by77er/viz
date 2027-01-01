@@ -9,7 +9,6 @@ import { ROOT, loadFacts, liveMcp } from './lib/sources.mjs'
 import { codeId, frontMatter, render, plain } from './lib/markdown.mjs'
 import { blocks, expand } from './lib/generate.mjs'
 import { pageHtml } from './lib/page.mjs'
-import { combinedOpenApi } from './lib/openapi.mjs'
 import { buildCss } from '../design-system/tools/css.mjs'
 
 const HERE = new URL('.', import.meta.url).pathname
@@ -132,6 +131,7 @@ export async function build() {
     'Allow: /index.md',
     'Allow: /llms.txt',
     'Allow: /openapi.json',
+    'Allow: /schema/',
     'Allow: /mcp/server-card',
     'Allow: /.well-known/api-catalog',
     ...f.gateway.apiRoots.prefixes.filter((x) => x !== '/.well-known/').map((x) => `Disallow: ${x}`),
@@ -145,8 +145,16 @@ export async function build() {
   add('/sitemap.xml', 'meta', 'application/xml; charset=utf-8', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages.map((p) => `  <url><loc>${origin}${p.path}</loc></url>`).join('\n')}\n</urlset>\n`)
 
   // The machine-readable files.
-  add('/openapi.json', 'api', 'application/json', JSON.stringify(combinedOpenApi(f.control.openapi, f.ruler.openapi, origin)))
+  add('/openapi.json', 'api', 'application/json', JSON.stringify(f.openapi))
   add('/docs/mcp/tools.json', 'api', 'application/json', JSON.stringify({ comment: `The tools/list answer of ${origin}${f.mcp.path} for a credential that holds every scope the MCP surface honours, with each tool's scopes. Generated from the server's own code by docs/build.mjs.`, protocolVersions: live.versions, serverInfo: live.initialize.serverInfo, tools: live.tools.map((x) => ({ ...x, scopes: f.mcp.tools.find((y) => y.name === x.name).scopes })), resources: live.resources, resourceTemplates: live.templates, prompts: live.prompts }, null, 1))
+  // The JSON Schemas viz publishes (D124), each at the address its own `$id` names, whole and by part: a file that names its schema can
+  // be checked by a program that has only the file. An `$id` outside the site's paths is refused below, as any path is.
+  for (const kind of f.dashboard.schemaKinds) {
+    const { schema } = f.dashboard.getSchema(kind)
+    const id = new URL(schema.$id)
+    if (id.origin !== origin) throw new Error(`the schema of ${kind} names ${id.origin}, which is not this site`)
+    add(id.pathname, 'api', 'application/schema+json', JSON.stringify(schema, null, 1))
+  }
   const card = {
     $schema: 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json',
     name: 'sh.bitcru.viz/viz',

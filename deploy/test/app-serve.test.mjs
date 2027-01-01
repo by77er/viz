@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -28,7 +29,17 @@ const { GENERATED_DIR } = await import('../lib/common.mjs')
 const { checkApp, checkDocs, manifestApp, smoke } = await import('../smoke.mjs')
 
 const SERVE = readServe(join(REPO_ROOT, 'app', 'serve.json'))
-const PORT = Number(process.env.VIZ_APP_SERVE_PORT || 18960)
+let PORT = Number(process.env.VIZ_APP_SERVE_PORT || 0)
+/** A port nobody listens on. With a fixed one, two checkouts that run this file at once would ask one server. */
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const s = createServer()
+    s.on('error', reject)
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address()
+      s.close(() => resolve(port))
+    })
+  })
 const built = appBuilt({ stage: 'servetest', release: 'serve-1' })
 const staged = join(REPO_ROOT, built.stamp.staged.dir)
 const DOCUMENT = readFileSync(join(APP_FIXTURE, 'index.html'), 'utf8')
@@ -37,11 +48,13 @@ const FILES = built.stamp.build.files
 let child
 let log = ''
 
-const raw = (path, { method = 'GET', headers = {}, port = PORT } = {}) =>
+// A request that is never answered fails: a server that takes the connection and then hangs would keep this file, and who waits for it, for ever.
+const raw = (path, { method = 'GET', headers = {}, port = PORT, timeout = 20_000 } = {}) =>
   new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path, method, headers }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers, signal: AbortSignal.timeout(timeout) }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
+      res.on('error', reject)
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
     })
     req.on('error', reject)
@@ -53,6 +66,7 @@ before(async () => {
   // ("did not answer"), which is enough to see that the API's router got the request. Hosts as in
   // production (D75): viz canonical, vis an alias; a request to 127.0.0.1 is neither, so served as
   // canonical, and one that names `Host: vis.bitcru.sh` is the alias.
+  PORT ||= await freePort()
   const config = join(tmp, 'wrangler.jsonc')
   writeFileSync(config, JSON.stringify({ name: 'viz-app-serve-test', main: join(DEPLOY_DIR, 'gateway', 'src', 'index.ts'), compatibility_date: '2026-10-01', assets: assetsConfig(staged), vars: { VIZ_RELEASE: 'serve-1', [APP_VAR]: built.stamp.vars[APP_VAR], PUBLIC_URL: 'https://viz.bitcru.sh', VIZ_HOST_ALIASES: JSON.stringify([{ host: 'vis.bitcru.sh', deprecated: 1795824000 }]) } }))
   const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: 'true', FORCE_COLOR: '0', HOME: tmp, XDG_CONFIG_HOME: join(tmp, 'config') }
@@ -64,8 +78,10 @@ before(async () => {
   const deadline = Date.now() + 90_000
   for (;;) {
     if (child.exitCode !== null) throw new Error(`wrangler dev exited ${child.exitCode}:\n${log}`)
+    // A server that cannot build (conflict marks left in docs/site.json, say) listens all the same, and holds every request.
+    if (/Build failed/.test(log)) throw new Error(`wrangler dev could not build the gateway, so it will answer nothing:\n${log}`)
     try {
-      await raw('/healthz/not')
+      await raw('/healthz/not', { timeout: 3_000 })
       return
     } catch {
       if (Date.now() > deadline) throw new Error(`wrangler dev did not listen on ${PORT} within 90 s:\n${log}`)

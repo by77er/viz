@@ -6,37 +6,51 @@ order: 80
 group: HTTP APIs
 ---
 
-[/openapi.json](/openapi.json) describes every HTTP API below in OpenAPI 3.1, with request and response schemas. The lists here are generated from the services' own route tables.
+[/openapi.json](/openapi.json) describes every route below in OpenAPI 3.1: its parameters, what it takes, and what it answers, errors included. A client can be generated from it. The tables here are made from that document.
+
+Where a route has several scopes, any one of them is enough. `any` means that every key will do.
 
 ## Ingest {#ingest}
 
-{{block:ingest-routes}}
+{{block:routes-ingest}}
+
+A viz can be set up without traces or without logs. Every path for them then answers 404, those under Query too.
 
 ## Query {#query}
 
-{{block:query-paths}}
+Their parameters are on the page [Query](/docs/query).
 
-Their parameters, and the paths under `/api/v1/label/` and `/api/v1/status/`, are on [Query](/docs/query).
+### Metrics {#metrics}
+
+{{block:routes-metrics}}
+
+### Traces {#traces}
+
+{{block:routes-traces}}
+
+### Logs {#logs}
+
+{{block:routes-logs}}
 
 ## Control plane {#control}
 
-{{block:control-routes}}
+{{block:routes-control}}
 
 ## Monitors and alerts {#monitors}
 
-{{block:ruler-routes}}
+{{block:routes-monitors}}
 
 ## Agent API {#agent}
 
-{{block:agent-routes}}
+{{block:routes-agent}}
 
 A call of a tool or a prompt needs what that tool or prompt needs on MCP ([the tool catalog](/docs/mcp/tools)): these routes call the same code.
 
-## MCP and OAuth {#mcp}
+## MCP and its sign-in {#mcp}
 
-{{block:auth-routes}}
+{{block:routes-mcp}}
 
-A client uses these to get a token ([how sign-in works](/docs/mcp#sign-in)). `/mcp` takes that token or an API key, and each tool checks its own scopes.
+A client uses the others to get a token for `/mcp` ([how sign-in works](/docs/mcp#sign-in)). `/mcp` takes that token or an API key, and each tool checks its own scopes. `/.well-known/oauth-protected-resource`, without `/mcp` at its end, answers 404 and names the address that ends with it.
 
 ## The site {#site}
 
