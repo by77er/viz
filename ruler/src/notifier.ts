@@ -31,19 +31,19 @@ import {
   addressesOf,
   carried,
   compileConfig,
-  compileSilenceMatchers,
+  configProblems,
+  listed,
+  mutingAt,
   effectiveConfig,
   groupKey,
   groupLabels,
   groupName,
   inhibitors,
   keepSecrets,
-  matchRoutes,
   mayTakeOthers,
   receiverSummary,
   redactConfig,
   shownAddress,
-  silencedBy,
   unsendable,
   validateSilence,
   type CompiledConfig,
@@ -52,6 +52,7 @@ import {
   type Marks,
   type Route,
 } from './amconfig'
+import { Silencing } from './silencing'
 import { jsonPayload, SLACK_LINES, slackPayload, webhookPayload, type PayloadAlert } from './payload'
 import { DEADMAN_GROUP } from './rules'
 import { NOTIFIER_SCHEMA } from './schema'
@@ -392,7 +393,7 @@ function applied(cur: StoredAlert | undefined, u: AlertUpdate, now: number, sour
 
 
 /** Where an alert goes. The watchdog's goes only to who is named for it: to everybody else it would be a message about nothing, and its group would never end. */
-const routesOf = (cfg: CompiledConfig, a: StoredAlert): Route[] => matchRoutes(cfg.root, a.labels).filter((route) => route.watchdog || !isWatchdog(a))
+const routesOf = (cfg: CompiledConfig, a: StoredAlert): Route[] => cfg.answers.routes(a.labels).filter((route) => route.watchdog || !isWatchdog(a))
 
 /**
  * The end of the tenant's own alert where viz's watchdog has the same name and labels and goes on: of
@@ -597,6 +598,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private closing = false
   /** Alarms in a row that failed (memory only: after an eviction the back-off starts again). */
   private alarmFailures = 0
+  /** Which silences hold for which alert. */
+  private readonly silencing = new Silencing()
   private counters = { sqlRowsWritten: 0, alarmsSet: 0, delivered: 0, attempts: 0 }
 
   constructor(ctx: DurableObjectState, env: NotifierEnv) {
@@ -700,11 +703,12 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       // An earlier release stored labels of any length.
       this.alerts.set(a.fingerprint, { ...a, ...boundAlert(a.labels, a.annotations) })
     }
-    for (const r of this.exec<{ id: string; body: string }>(`SELECT id, body FROM silence WHERE tenant = ?`, t)) {
-      const s = JSON.parse(r.body) as StoredSilence
-      this.silences.set(r.id, { ...s, compiled: { id: r.id, matchers: compileSilenceMatchers(s.input.matchers), startsAt: s.input.startsAt, endsAt: s.input.endsAt } })
-    }
+    const silences = this.exec<{ id: string; body: string }>(`SELECT id, body FROM silence WHERE tenant = ?`, t).map((r) => ({ id: r.id, s: JSON.parse(r.body) as StoredSilence }))
+    // `useSilences` compiles them.
+    for (const { id, s } of silences) this.silences.set(id, { ...s, compiled: { id, matchers: [], startsAt: s.input.startsAt, endsAt: s.input.endsAt } })
+    this.useSilences()
     if (own === null) this.splitDefault()
+    this.joinUnread()
     this.rebuildGroups(this.storedGroups())
     // An earlier release kept the name that a group's receiver had when the group began.
     for (const g of this.groups.values()) g.body.receiver = g.route.receiver
@@ -762,20 +766,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       const to = groupKey(cfg.root, labels)
       members.set(to, { labels, fps: (members.get(to)?.fps ?? new Set<string>()).add(a.fingerprint) })
     }
-    const heard = new Map<string, LogEntry>(Object.entries(old.log))
-    // The release may have changed while one of these was being sent.
-    const sending = new Set(this.marked())
     this.ctx.storage.transactionSync(() => {
-      const waiting = this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND gkey = ? ORDER BY id`, this.tenant, key)
-      for (const row of waiting) {
-        const word = this.lastWord(row, old)
-        if (!word) continue
-        const { about, last } = word
-        heard.set(row.integration, { ...(about.told ?? { firing: [], resolved: [], ts: last.ts, n: last.n }), maybe: mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about) })
-      }
-      this.withdraw(waiting, GIVEN_UP.changed)
-      this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, this.tenant, key)
-      const n0 = Math.max(old.n0 ?? 0, ...Object.values(old.log).map((e) => e.n))
+      const { heard, n0 } = this.endGroup(key, old)
       for (const [to, { labels, fps }] of members) {
         const of = (x: Heard): Heard => ({ firing: x.firing.filter((fp) => fps.has(fp)), resolved: x.resolved.filter((fp) => fps.has(fp)) })
         const log: GroupBody['log'] = {}
@@ -786,6 +778,72 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         this.putGroup({ key: to, route: cfg.root, body: { ...old, name: old.name ?? key, labels, log, n0 }, members: fps })
       }
     })
+  }
+
+  /** Inside a transaction: a stored group goes, with what waits for it. Answers with what its destinations have heard, and the last number it used. */
+  private endGroup(key: string, body: GroupBody): { heard: Map<string, LogEntry>; n0: number } {
+    const heard = new Map<string, LogEntry>(Object.entries(body.log))
+    // The release may have changed while one of these was being sent.
+    const sending = new Set(this.marked())
+    const waiting = this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND gkey = ? ORDER BY id`, this.tenant, key)
+    for (const row of waiting) {
+      const word = this.lastWord(row, body)
+      if (!word) continue
+      const { about, last } = word
+      heard.set(row.integration, { ...(about.told ?? { firing: [], resolved: [], ts: last.ts, n: last.n }), maybe: mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about) })
+    }
+    this.withdraw(waiting, GIVEN_UP.changed)
+    this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, this.tenant, key)
+    return { heard, n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }
+  }
+
+  /**
+   * A route with an expression that cannot be read has one group (`Route.unread`), where the release that
+   * could read it had one for each set of labels. That one goes on with what they have told, so that
+   * nobody hears twice of what fires, and everybody hears of its end.
+   */
+  private joinUnread(): void {
+    const unread: Route[] = []
+    const visit = (r: Route): void => {
+      if (r.unread) unread.push(r)
+      r.routes.forEach(visit)
+    }
+    if (this.cfg) visit(this.cfg.root)
+    if (unread.length === 0) return
+    const byRoute = new Map<string, [string, GroupBody][]>()
+    for (const [key, body] of this.storedGroups()) {
+      const list = byRoute.get(body.routeKey)
+      if (list) list.push([key, body])
+      else byRoute.set(body.routeKey, [[key, body]])
+    }
+    for (const route of unread) {
+      const key = groupKey(route, {})
+      const old = byRoute.get(route.key) ?? []
+      if (old.every(([k]) => k === key)) continue
+      this.ctx.storage.transactionSync(() => {
+        const log: GroupBody['log'] = {}
+        let last = 0
+        for (const [k, body] of old) {
+          const { heard, n0 } = this.endGroup(k, body)
+          last = Math.max(last, n0)
+          for (const [integration, e] of heard) {
+            // No alert was in two of them.
+            const all = (log[integration] ??= { firing: [], resolved: [], ts: 0, n: 0, maybe: { firing: [], resolved: [] } })
+            const add = (to: Heard, from: Heard): void => {
+              for (const fp of from.firing) to.firing.push(fp)
+              for (const fp of from.resolved) to.resolved.push(fp)
+            }
+            add(all, e)
+            if (e.maybe) add(all.maybe as Heard, e.maybe)
+            if (e.at !== undefined) all.at = Math.max(all.at ?? 0, e.at)
+            ;[all.ts, all.n] = [Math.max(all.ts, e.ts), Math.max(all.n, e.n)]
+          }
+        }
+        for (const e of Object.values(log)) for (const list of [e.firing, e.resolved]) list.sort()
+        const first = old.map(([, body]) => body).reduce((a, b) => (b.anchor < a.anchor ? b : a))
+        this.putGroup({ key, route, body: { routeKey: route.key, name: groupName(route, {}), receiver: first.receiver, labels: {}, createdAt: first.createdAt, anchor: first.anchor, log, n0: last }, members: new Set() })
+      })
+    }
   }
 
   /** Derive group membership from the routing tree, attaching the stored group rows. */
@@ -850,6 +908,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const refused = refusalOf(this.schema)
     if (refused) return refused
     if (!this.loaded) this.load()
+    if (this.silencing.until <= this.now()) this.useSilences()
     return this.tenant !== '' && tenant === this.tenant ? null : { status: 'wrong_tenant' }
   }
 
@@ -1140,16 +1199,23 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     if (!cfg || cfg.inhibit.length === 0) return () => false
     // The times are those of `firingAsOf`.
     const by = inhibitors(cfg.inhibit, () =>
-      [...this.alerts.values()].map((a) => ({ fingerprint: a.fingerprint, labels: a.labels, from: a.receivedAt, until: a.status === 'resolved' ? (a.resolvedReceivedAt as number) : Infinity })))
+      [...this.alerts.values()].map((a) => ({ fingerprint: a.fingerprint, labels: a.labels, from: a.receivedAt, until: a.status === 'resolved' ? (a.resolvedReceivedAt as number) : Infinity })), (labels) => cfg.answers.rules(labels))
     return (labels, tick) => by(labels, tick) !== null
   }
 
   private muted(a: StoredAlert, tick: number, inhibited: Inhibition): boolean {
-    return silencedBy(this.compiledSilences(), a.labels, tick).length > 0 || inhibited(a.labels, tick)
+    return this.silencesOf(a.labels, tick).length > 0 || inhibited(a.labels, tick)
   }
 
-  private *compiledSilences(): Iterable<CompiledSilence> {
-    for (const s of this.silences.values()) yield s.compiled
+  /** The silences that mute an alert at `at`. */
+  private silencesOf(labels: Labels, at: number): string[] {
+    return mutingAt(this.silencing.of(labels), at)
+  }
+
+  /** After a silence has come, gone or ended. */
+  private useSilences(): void {
+    this.silencing.use(this.silences, this.now())
+    for (const [id, s] of this.silences) s.compiled = this.silencing.get(id)
   }
 
   /** The members of `g` as of `tick`: what fires, what is over, and what is muted. */
@@ -1778,6 +1844,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   /** What has come due by `now`: alerts that lapse, what the groups decide, requests, and what can be forgotten. */
   private pass(now: number): void {
     if (this.outError) throw this.outError.error
+    if (this.silencing.until <= now) this.useSilences()
     this.expire(now)
     if (this.ungrouped) this.change(() => this.groupFiring(now))
     this.flush(now)
@@ -1802,7 +1869,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private async rearm(now: number, notBefore = -Infinity): Promise<void> {
     // While requests are out the alarm is at work. It hears of the change, and sets the next one itself when it ends;
     // this one is for the case that it does not get so far.
-    const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)
+    const next = this.nextAt(now)
+    const at = this.out.size > 0 ? now : Math.max(next, notBefore)
     this.wake()
     const cur = await this.ctx.storage.getAlarm()
     if (at === Infinity) {
@@ -1900,14 +1968,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const { config, errors } = keepSecrets(sent, stored, this.marks(stored))
     const compiled = compileConfig(config, this.control?.target ?? null)
     if (compiled.ok && errors.length === 0) return { ok: true, config, compiled: compiled.config }
-    return { ok: false, errors: [...errors, ...(compiled.ok ? [] : compiled.errors)] }
+    return { ok: false, errors: listed([...errors, ...(compiled.ok ? [] : compiled.errors)]) }
   }
 
   async checkConfig(tenant: string, config: unknown) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
     const next = this.completed(config)
-    return next.ok ? { status: 'ok' as const, receivers: this.summaries(next.compiled) } : { status: 'invalid' as const, errors: next.errors }
+    return next.ok ? { status: 'ok' as const, receivers: this.summaries(next.compiled), notes: next.compiled.answers.tight() } : { status: 'invalid' as const, errors: next.errors }
   }
 
   private summaries(cfg: CompiledConfig): ReceiverSummary[] {
@@ -1997,8 +2065,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
     const now = this.now()
-    const errors = validateSilence(silence, now)
-    if (errors.length === 0 && this.silences.size >= DEFAULT_NOTIFIER_LIMITS.maxSilences) {
+    let room = this.silencing.roomWith(this.silences, now)
+    let errors = validateSilence(silence, now, room)
+    if (room.full || (errors.length === 0 && this.silences.size >= DEFAULT_NOTIFIER_LIMITS.maxSilences)) {
       // Expired silences make room first.
       for (const [id, s] of this.silences) {
         if (s.compiled.endsAt <= now) {
@@ -2006,13 +2075,16 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           this.silences.delete(id)
         }
       }
+      this.useSilences()
+      errors = validateSilence(silence, now, (room = this.silencing.roomWith(this.silences, now)))
       if (this.silences.size >= DEFAULT_NOTIFIER_LIMITS.maxSilences) errors.push({ path: '', message: `this tenant already has ${this.silences.size} silences`, fix: 'Expire silences that are no longer needed.' })
     }
     if (errors.length > 0) return { status: 'invalid' as const, errors }
     const input: SilenceInput = { matchers: silence.matchers, startsAt: silence.startsAt, endsAt: silence.endsAt, createdBy: silence.createdBy, comment: silence.comment }
     const id = hash64(`${this.tenant}\n${now}\n${this.silenceCounter++}\n${JSON.stringify(input)}`)
     this.exec(`INSERT INTO silence (tenant, id, body) VALUES (?, ?, ?)`, this.tenant, id, JSON.stringify({ input, updatedAt: now }))
-    this.silences.set(id, { input, updatedAt: now, compiled: { id, matchers: compileSilenceMatchers(input.matchers), startsAt: input.startsAt, endsAt: input.endsAt } })
+    this.silences.set(id, { input, updatedAt: now, compiled: { id, matchers: [], startsAt: input.startsAt, endsAt: input.endsAt } })
+    this.useSilences()
     await this.rearm(now)
     return { status: 'ok' as const, id }
   }
@@ -2031,6 +2103,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         for (const monitor of s.subjects ?? []) this.appendLog(monitor, [{ at: now, source: 'notifier', kind: 'silence_expired', by, silenceIds: [id] }])
       })
       this.silences.set(id, { ...stored, compiled: { ...s.compiled, startsAt: input.startsAt, endsAt: now } })
+      this.useSilences()
       await this.rearm(now)
     }
     return { status: 'ok' as const }
@@ -2131,8 +2204,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       })
     })
     for (const m of made) {
-      this.silences.set(m.id, { ...m.stored, compiled: { id: m.id, matchers: compileSilenceMatchers(m.stored.input.matchers), startsAt: m.stored.input.startsAt, endsAt: m.stored.input.endsAt } })
+      this.silences.set(m.id, { ...m.stored, compiled: { id: m.id, matchers: [], startsAt: m.stored.input.startsAt, endsAt: m.stored.input.endsAt } })
     }
+    this.useSilences()
     await this.rearm(now)
     return result
   }
@@ -2158,6 +2232,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       }
     })
     for (const id of ids) this.silences.delete(id)
+    this.useSilences()
     await this.rearm(now)
     return { status: 'ok' as const, removed: ids }
   }
@@ -2172,14 +2247,15 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const inhibition = this.inhibition()
     const results: DescribeResult[] = items.map((item) => {
       const firing = item.fingerprints.flatMap((fp) => this.alerts.get(fp) ?? []).filter((a) => a.status === 'firing')
-      const routes = !cfg ? [] : firing.length > 0 ? firing.flatMap((a) => routesOf(cfg, a)) : matchRoutes(cfg.root, item.labels)
+      const routes = !cfg ? [] : firing.length > 0 ? firing.flatMap((a) => routesOf(cfg, a)) : cfg.answers.routes(item.labels)
+      const notAsked = [...new Map((firing.length > 0 ? firing : [item]).flatMap((a) => cfg?.answers.notAsked(a.labels) ?? []).map((x) => [x.label, x])).values()]
       const receivers = cfg ? [...new Set(routes.map((r) => r.receiver))].map((name) => receiverSummary(cfg, name)) : []
       const alerts = item.fingerprints.map((fp): AlertNotifyState => {
         const a = this.alerts.get(fp)
         if (!a || a.status !== 'firing') {
           return { fingerprint: fp, known: false, acknowledged: null, silencedUntil: null, silencedBy: [], inhibited: false, lastNotifiedAt: null, nextRepeatAt: null, lastFailure: null }
         }
-        const by = silencedBy(this.compiledSilences(), a.labels, now)
+        const by = this.silencesOf(a.labels, now)
         const inhibited = inhibition(a.labels, now)
         let last: number | null = null
         let next: number | null = null
@@ -2205,7 +2281,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           silencedBy: by, inhibited, lastNotifiedAt: last, nextRepeatAt: quiet ? null : next, lastFailure: failure,
         }
       })
-      return { ref: item.ref, receivers, depends: cfg !== null && firing.length === 0 && mayTakeOthers(cfg.root, item.labels), alerts }
+      return { ref: item.ref, receivers, depends: cfg !== null && firing.length === 0 && mayTakeOthers(cfg.root, item.labels), notAsked, alerts }
     })
     return { status: 'ok' as const, results, configured: cfg !== null }
   }
@@ -2253,16 +2329,18 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
     const stored = this.storedConfig()
-    return { status: 'ok' as const, config: redactConfig(stored, this.marks(stored)), receivers: this.cfg ? this.summaries(this.cfg) : [] }
+    return { status: 'ok' as const, config: redactConfig(stored, this.marks(stored)), receivers: this.cfg ? this.summaries(this.cfg) : [], problems: this.cfg ? configProblems(this.cfg) : [], notes: this.cfg?.answers.tight() ?? [] }
   }
 
   async listSilences(tenant: string) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
     const now = this.now()
+    const problem = this.silencing.problems([...this.alerts.values()].filter((a) => a.status === 'firing').map((a) => a.labels))
     const silences: Silence[] = [...this.silences.entries()].map(([id, s]) => ({
       id, ...s.input, updatedAt: s.updatedAt,
       state: s.compiled.endsAt <= now ? 'expired' : s.compiled.startsAt > now ? 'pending' : 'active',
+      problem: problem(id),
     }))
     return { status: 'ok' as const, silences }
   }
@@ -2279,9 +2357,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       status: a.status,
       startsAt: a.startsAt,
       endsAt: a.endsAt,
-      silencedBy: silencedBy(this.compiledSilences(), a.labels, now),
+      silencedBy: this.silencesOf(a.labels, now),
       acknowledged: a.ack ?? null,
-      silencedUntil: silencedBy(this.compiledSilences(), a.labels, now).reduce<number | null>((m, id) => Math.max(m ?? 0, this.silences.get(id)?.compiled.endsAt ?? 0), null),
+      silencedUntil: this.silencesOf(a.labels, now).reduce<number | null>((m, id) => Math.max(m ?? 0, this.silences.get(id)?.compiled.endsAt ?? 0), null),
       inhibited: inhibited(a.labels, now),
       receivers: this.cfg ? [...new Set(routesOf(this.cfg, a).map((r) => r.receiver))] : [],
     }))

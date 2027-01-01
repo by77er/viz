@@ -587,7 +587,16 @@ export interface DescribeResult {
   receivers: ReceiverSummary[]
   /** Nothing fires, and a label that only the series have can send an alert to somebody else. */
   depends?: boolean
+  /** Labels of these alerts whose values are too long for the regular expressions on them, where a route was not taken for that (D142). */
+  notAsked?: NotAsked[]
   alerts: AlertNotifyState[]
+}
+
+/** ADDED. A label whose value is too long for the regular expressions of the notifier config, and how many of them ask about it. */
+export interface NotAsked {
+  label: string
+  characters: number
+  expressions: number
 }
 
 export type AlertActionResult =
@@ -636,9 +645,10 @@ export interface NotifierRpcV2 extends NotifierRpc {
   describe(tenant: string, items: DescribeItem[]): Promise<{ status: 'ok'; results: DescribeResult[]; configured: boolean } | Refused>
   notificationLog(tenant: string, monitorId: string): Promise<({ status: 'ok' } & Timeline) | Refused>
   /** The stored config with every secret and address redacted (`WebhookConfig.url`), and a field viz does not know shown as `…`. */
-  getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[] } | Refused>
+  /** `problems`: matchers of the stored config that cannot be read: nobody knows whether they hold. `notes`: labels that the config leaves little room for (D142). */
+  getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[]; problems: ValidationError[]; notes: ValidationError[] } | Refused>
   /** ADDED. What `setConfig` would answer, with the receivers there would be. Changes nothing. */
-  checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
+  checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[]; notes: ValidationError[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   /** ADDED. Forget the tenant's config: everything goes to `CONTROL_RECEIVER`'s destination again. Answers with the receivers there are then. */
   clearConfig(tenant: string, dryRun?: boolean): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | Refused>
   dropLogs(tenant: string, monitorIds: string[]): Promise<{ status: 'ok' } | Refused>
@@ -869,6 +879,8 @@ export interface MonitorView {
   notifies: ReceiverSummary[]
   /** `DescribeResult.depends`. */
   notifiesDependsOnSeries: boolean
+  /** ADDED. Labels of its alerts for which a route was not taken, because their values are too long for the regular expressions (`DescribeResult.notAsked`). */
+  notifiesNotAsked: NotAsked[]
   noData: NoDataMode
   noDataForMs: number
   startInvestigation: boolean
