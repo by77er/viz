@@ -672,7 +672,7 @@ async function main() {
       await menu(page, 'grafana 02')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
       await page.waitForSelector('[data-testid=delete-dialog][open]')
-      check('the delete dialog says what the key can do, and nothing of a last use that nobody records (design review M4, APP-F23)', (await text(page, '[data-testid=key-facts]')) === 'It can: read metrics.', await text(page, '[data-testid=key-facts]'))
+      check('the delete dialog says what the key can do, and nothing of a last use that nobody records (design review M4, APP-F23)', (await text(page, '[data-testid=key-facts]')) === 'It can: read your metrics.', await text(page, '[data-testid=key-facts]'))
       check('[confirm] Delete key is disabled until the name is typed; the field has no placeholder', (await page.isDisabled('[data-testid=delete-submit]')) && !(await page.getAttribute('[data-testid=delete-confirm]', 'placeholder')))
       await page.fill('[data-testid=delete-confirm]', 'grafana 0')
       await page.press('[data-testid=delete-confirm]', 'Enter')
@@ -776,7 +776,7 @@ async function main() {
       // Whatever the section shows: the property is checked on what was sent, also if the page offered more than it should.
       await page.waitForSelector('[data-testid=keys-no-admin], [data-testid=keys-region]')
       const words = (await text(page, '[data-testid=keys-no-admin]')) ?? ''
-      check('[admin] without admin: which key, what it can do, and that managing keys needs admin', /signed in with read key \(viz_e2eReadKey0000000_…\), which can read metrics\. .*needs a key with the admin scope/.test(words), words)
+      check('[admin] without admin: which key, what it can do, and that managing keys needs admin', /signed in with read key \(viz_e2eReadKey0000000_…\), which can read your metrics\. .*needs a key with the admin scope/.test(words), words)
       check('the way out says it signs out first (design review m6)', (await text(page, '[data-testid=keys-sign-in]')) === 'Sign out and use an admin key')
       await page.waitForTimeout(500)
       const offered = await page.locator('[data-testid=new-key]').count()

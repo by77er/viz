@@ -386,6 +386,8 @@ async function main() {
       // Drawn at least once: on a loaded machine the first frame after the line can take longer than 80 ms.
       await page.waitForFunction(() => window.__frames.line > 0, null, { timeout: 5000 })
       await sleep(80)
+      // What the chart still wrote of the answer before (its labels settle a moment later on a slow machine) is not this answer.
+      await page.evaluate(() => Object.assign(window.__frames, { written: 0, both: 0 }))
       answer()
       await page.waitForFunction(() => window.__frames.after >= 20, null, { timeout: 5000 })
       const brief = await page.evaluate(() => { window.__frames.on = false; return window.__frames })
