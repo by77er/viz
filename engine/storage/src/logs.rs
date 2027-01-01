@@ -7,6 +7,7 @@ use crate::otelpq::{
     SignalWriteOptions, LINE_CHUNK_BYTES, LINE_PAGE_CUT_BYTES, NS_PER_DAY,
 };
 use crate::tokens::{TokenFilterBuilder, TOKEN_FILTER_META};
+use parquet::data_type::ByteArray;
 use parquet::file::metadata::{KeyValue, SortingColumn};
 use parquet::file::properties::EnabledStatistics;
 use parquet::file::writer::SerializedFileWriter;
@@ -56,7 +57,8 @@ fn logs_props(opts: &SignalWriteOptions) -> std::sync::Arc<parquet::file::proper
 pub(crate) struct StreamInfo<'a> {
     pub stream: &'a LogStream<&'a str>,
     pub service: &'a str,
-    pub labels: String,
+    /// As JSON; every row of the stream shares it.
+    pub labels: ByteArray,
     pub label_bytes: usize,
 }
 
@@ -87,7 +89,7 @@ pub fn encode_logs_with(batches: &[&[u8]], opts: &SignalWriteOptions) -> SResult
         for s in &b.streams {
             let service = s.labels.iter().find(|(n, _)| *n == SERVICE_NAME_LABEL).map_or("", |(_, v)| v);
             let label_bytes = s.labels.iter().map(|(n, v)| n.len() + v.len()).sum();
-            streams.push(StreamInfo { stream: s, service, labels: labels_to_json(&s.labels), label_bytes });
+            streams.push(StreamInfo { stream: s, service, labels: ByteArray::from(labels_to_json(&s.labels).into_bytes()), label_bytes });
         }
         for r in &b.rows {
             rows.push(RowRef { row: r, stream: base + r.entry as usize, day: r.ts.div_euclid(NS_PER_DAY) });
@@ -175,7 +177,10 @@ pub(crate) struct LogsFileWriter {
     groups: usize,
     first_ts: Option<i64>,
     /// Streams of the file in order: (stream_id, labels, min ts, max ts, first rg, last rg).
-    file_streams: Vec<(i64, String, i64, i64, usize, usize)>,
+    /// None once they are more than the fragment lists: a day of short-lived streams is never held.
+    file_streams: Option<Vec<(i64, ByteArray, i64, i64, usize, usize)>>,
+    /// Bytes of their labels.
+    label_total: usize,
     tokens: Option<TokenFilterBuilder>,
 }
 
@@ -195,7 +200,8 @@ impl LogsFileWriter {
             rows: 0,
             groups: 0,
             first_ts: None,
-            file_streams: Vec::new(),
+            file_streams: Some(Vec::new()),
+            label_total: 0,
             tokens: token_filter.map(TokenFilterBuilder::with_max_tokens),
         })
     }
@@ -219,7 +225,7 @@ impl LogsFileWriter {
             Leaf::Bytes(g.iter().map(|r| ba(st(r).service)).collect(), Levels::none()),
             Leaf::I64(g.iter().map(|r| st(r).stream.stream_id).collect(), Levels::none()),
             Leaf::I64(g.iter().map(|r| r.row.ts).collect(), Levels::none()),
-            Leaf::Bytes(g.iter().map(|r| ba(&st(r).labels)).collect(), Levels::none()),
+            Leaf::Bytes(g.iter().map(|r| st(r).labels.clone()).collect(), Levels::none()),
             Leaf::BytesChunked(g.iter().map(|r| ba(r.row.line)).collect(), LINE_CHUNK_BYTES),
             Leaf::Bytes(g.iter().flat_map(|r| r.row.metadata.iter().map(|(n, _)| ba(n))).collect(), md.clone()),
             Leaf::Bytes(g.iter().flat_map(|r| r.row.metadata.iter().map(|(_, v)| ba(v))).collect(), md),
@@ -243,13 +249,21 @@ impl LogsFileWriter {
         self.rows += g.len() as u64;
         for r in g {
             let id = streams[r.stream].stream.stream_id;
-            match self.file_streams.last_mut() {
-                Some(s) if s.0 == id && s.1 == streams[r.stream].labels => {
-                    s.2 = s.2.min(r.row.ts);
-                    s.3 = s.3.max(r.row.ts);
-                    s.5 = gi;
+            if let Some(listed) = self.file_streams.as_mut() {
+                match listed.last_mut() {
+                    Some(s) if s.0 == id && s.1 == streams[r.stream].labels => {
+                        s.2 = s.2.min(r.row.ts);
+                        s.3 = s.3.max(r.row.ts);
+                        s.5 = gi;
+                    }
+                    _ => {
+                        self.label_total += streams[r.stream].labels.len();
+                        listed.push((id, streams[r.stream].labels.clone(), r.row.ts, r.row.ts, gi, gi));
+                    }
                 }
-                _ => self.file_streams.push((id, streams[r.stream].labels.clone(), r.row.ts, r.row.ts, gi, gi)),
+                if listed.len() > FRAGMENT_MAX_STREAMS || self.label_total > FRAGMENT_MAX_LABEL_BYTES {
+                    self.file_streams = None;
+                }
             }
             if let Some(t) = self.tokens.as_mut() {
                 t.add_text(gi, r.row.line);
@@ -307,15 +321,14 @@ impl LogsFileWriter {
         if let Some((o, l)) = tok {
             index.push_str(&format!(",\"tok\":[{o},{l}]"));
         }
-        let label_total: usize = self.file_streams.iter().map(|s| s.1.len()).sum();
-        if self.file_streams.len() <= FRAGMENT_MAX_STREAMS && label_total <= FRAGMENT_MAX_LABEL_BYTES {
+        if let Some(listed) = &self.file_streams {
             index.push_str(",\"streams\":[");
-            for (k, (id, labels, lo, hi, a, b)) in self.file_streams.iter().enumerate() {
+            for (k, (id, labels, lo, hi, a, b)) in listed.iter().enumerate() {
                 if k > 0 {
                     index.push(',');
                 }
                 index.push_str(&format!("[{id},"));
-                json_str(&mut index, labels);
+                json_str(&mut index, labels.as_utf8().map_err(perr)?);
                 index.push_str(&format!(",{lo},{hi},{a},{b}]"));
             }
             index.push(']');

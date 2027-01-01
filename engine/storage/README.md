@@ -25,7 +25,7 @@ python3 tools/mutants.py [pruning]  # mutation check, on a scratch copy (never e
 | `EncodedFile` | `table`, `day`, `bytes`, `rows`, `min_ts`, `max_ts`, `index`. |
 | `FileIndex` | The index fragment: `{"v":1,"rg":[{"rows","off","len","min_name","max_name","min_ts","max_ts"}]}`, one entry per row group. `FileIndex::from_json` parses it back. |
 | `select(input, matchers, min_ts, max_ts)` | Resolves `=`, `!=`, `=~`, `!~` against series from the `metric_series` files and the tail batches' series tables, reads matching samples from the `metric_samples` files and the tail, and returns one time-ordered, de-duplicated stream per series, sorted by label set. Tail beats lake; later file / later batch beats earlier. Row groups are pruned by statistics. |
-| `merge_files(table, inputs)` | Compaction of one tenant-day. Samples: streaming k-way merge (binary heap, one row group per input in memory). Series: union with `min_ts`/`max_ts` combined. Later inputs win. Rejects unsorted inputs and inputs spanning two days. |
+| `merge_files(table, inputs)` | Compaction of one tenant-day. Both are streaming k-way merges (binary heap, 128 rows of keys per input in memory). Series: union with `min_ts`/`max_ts` combined; the keys of an output row group are merged first, then their labels are read a row at a time and written at most 4 MiB at a time. A row group ends early when its metric names hold 8 MiB. Later inputs win. Rejects unsorted inputs and inputs spanning two days. |
 | `merge_files_shared(table, &[Bytes], opts)` | The same merge over inputs the caller already holds as `Bytes`: no copy of the inputs, and the output buffer is pre-sized to the inputs' total so it does not double. Added for the WASM binding, where the copies were most of the memory (`engine/wasm/README.md`). |
 | `*_with` variants | Same functions with `WriteOptions { max_row_group_rows, page_rows, column_index }` or `SelectOptions { prune_row_groups }`, used by tests and the layout experiment. The defaults are the contract's layout. |
 | `RowGroupIndex::may_hold(name, sids)`, `::overlaps` | **Series-level pruning** (2026-11-19): whether a row group can hold a row of metric `name` with a `series_id` in `sids` (sorted inclusive intervals), exact for the sort order from the fragment's `sid` (first and last row's id) and name range; whether it overlaps a time range. |
@@ -271,6 +271,18 @@ select(lake + tail, regex matcher) selects the same 69,127 samples the native te
 counted. A `+simd128,+bulk-memory` build also compiles and passes (2.76 MB).
 
 ### Mutation checks
+
+**What a merge holds (2027-01-01).** `tests/merge_memory.rs` counts the allocator's bytes in ten merges: 230 MB of labels in
+120,000 series, large label sets, thousands of long metric names, long names that many rows share, 32,000 log streams, large resources and
+scopes of spans, labels that grow when written as JSON, many small labels, many pairs of metadata. They hold their files, the room for
+the output and a bounded amount more, which each test states. `tools/mutants.py`, on a scratch copy, the parts `memory`, `series:` and `logs: the list`: **14 of 14
+killed**. Two survived at first: the labels of the first input that has a series (`a_series_takes_the_labels_of_the_later_input` was
+added), and names that the rows of a series file do not share (`rows_of_one_long_name_share_it` now merges such files too).
+Four are the review's (`design/reviews/storage-memory.md`, m5): the order of a series input, the day of its last time, the later of two rows of a series in one input, and the bytes of
+labels that a fragment lists.
+Against the merge that decoded whole files: the same rows, in the same order. The same bytes too, except where a page or a row
+group ends elsewhere: label sets of 100 KB and more, metric names of kilobytes, and logs whose rows take much more memory than
+they count for (`log_held`, `src/sigmerge.rs`).
 
 **Series files in pieces (2026-12-31).** `select` decodes a series file 1,024 rows at a time (`PIECE_ROWS`, `src/pq.rs`), labels only where a
 series is not decided yet; what that holds is tested in `engine/query/tests/many_series.rs`, and its two mutants are in `engine/query/README.md`.
@@ -588,9 +600,8 @@ Smaller groups than 2 MiB were not measured below; 4 MiB left spans at 75 MB in 
 
 ## Known risks
 
-- **Compaction memory is near an isolate's at the step budget** for logs whose lines carry unique
-  ids (81 MB of WASM memory at 16 MB in, 22 MB out with the filter; with the JS side about
-  119 MB, modelled). The bound on distinct tokens (2^19) caps the builder at about 15 MB; a file
+- **Compaction memory is largest for logs** with many metadata entries or whose lines carry unique
+  ids (`compact/README.md`, "Memory" and "Known risks"). The bound on distinct tokens (2^19) caps the builder at about 15 MB; a file
   over it simply has no filter.
 - **The token filter grows a logs file by up to a quarter** when lines carry unique ids (25%
   measured on the benchmark's lines), for a filter no query reads yet.
