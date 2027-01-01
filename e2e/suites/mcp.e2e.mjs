@@ -277,26 +277,27 @@ test('MCP-22 a call the key has no scope for says which scope is missing', { tod
 test('MCP-23 every tool says whether it writes, and those that only read say so', async () => {
   const tools = (await rpc(agent.key, 'tools/list')).result.tools
   const writes = tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name).sort()
-  assert.deepEqual(writes, ['annotate', 'apply_dashboard_change', 'propose_dashboard_change'])
+  assert.deepEqual(writes, ['apply_dashboard_change', 'propose_dashboard_change'])
   assert.deepEqual(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name), ['apply_dashboard_change'])
   for (const t of tools) assert.ok(t.title && t.description && t.inputSchema.additionalProperties === false, t.name)
 })
 
-test('MCP-24 a tool that is offered can do something', { todo: 'MCP-F15: annotate is offered to every key with dashboards:write and always refuses (not-available-yet)' }, async () => {
+test('MCP-24 a tool that is offered can do something', async () => {
   const tools = (await rpc(agent.key, 'tools/list')).result.tools
   if (!tools.some((t) => t.name === 'annotate')) return
   assert.notEqual((await tool(agent.key, 'annotate', { text: 'e2e' })).code, 'not-available-yet')
 })
 
-test('MCP-25 the server asks an agent only for what its tools can do', { todo: 'MCP-F7: "Try a monitor with backtest_monitor before you propose it", and no tool proposes a monitor' }, async () => {
+test('MCP-25 the server asks an agent only for what its tools can do', async () => {
   const { instructions } = (await rpc(agent.key, 'initialize', hello('2025-11-25'), { version: null })).result
   const names = (await rpc(agent.key, 'tools/list')).result.tools.map((t) => t.name)
   if (/monitor[^.]*propose/i.test(instructions)) assert.ok(names.some((n) => /propose.*monitor/.test(n)), names.join(' '))
 })
 
-test('MCP-29 whichever copy of a result a client hands to its model, the explanation is in it', { todo: 'MCP-F1: Claude Code and Codex pass on only the structured copy, and "No data: …" is only in the text' }, async () => {
-  const r = await did(reader.key, 'query', { expr: `e2e_mcp_absent{${run}}` })
-  for (const copy of [r.text, ...(r.s ? [JSON.stringify(r.s)] : [])]) assert.match(copy, /no (data|series)/i)
+test('MCP-29 whichever copy of a result a client hands to its model, the explanation is in it', async () => {
+  const r = await did(reader.key, 'query', { expr: `e2e_mcp_absent{${run}}` }, { plain: true })
+  assert.equal(r.s, undefined, 'there is one copy unless the call asks for the other')
+  assert.match(r.text, /no (data|series)/i)
 })
 
 // ───────────────────────── telemetry through the tools ─────────────────────────
@@ -360,7 +361,7 @@ test('MCP-36 validate_query catches bad syntax with its place, a rate over a gau
   assert.ok(unknown.data.items[0].suggestions.includes('e2e_mcp_level'))
 })
 
-test('MCP-37 a quantile over sum(…) without "by (le)" is caught, or its empty answer is explained', { todo: 'MCP-F4: validate_query finds nothing wrong, and query says "matched no series"' }, async () => {
+test('MCP-37 a quantile over sum(…) without "by (le)" is caught, or its empty answer is explained', async () => {
   const expr = `histogram_quantile(0.9, sum(rate(e2e_mcp_duration_seconds_bucket{${run}}[5m])))`
   const checked = await did(reader.key, 'validate_query', { expr })
   const asked = await did(reader.key, 'query', { expr })
@@ -379,7 +380,7 @@ test('MCP-38 text from telemetry that tries to close its fence stays inside it',
 
 test('MCP-39 a wrong argument is named, with the values that would do', async () => {
   const cases = [
-    [{ expr: 'up', limit: 5 }, /\/limit is not a known argument \(known arguments: expr, /], [{ expr: 'up', format: 'chart' }, /\/format must be one of "digest", "table", "series"/],
+    [{ expr: 'up', colour: 5 }, /\/colour is not a known argument \(known arguments: expr, /], [{ expr: 'up', format: 'chart' }, /\/format must be one of "digest", "table", "series"/],
     [{ expr: 'up', from: 'yesterday' }, /Argument \/from is not a time\.\nFix: Use "now", "now-1h", an RFC 3339 time/], [{ expr: 'up', from: 'now', to: 'now-1h' }, /\/to must be after "from"/],
     [{ expr: 'up', from: 'now-1h', step: '1ms' }, /Use a step of at least 1s/], [{}, /\/expr is required/],
   ]
@@ -390,13 +391,14 @@ test('MCP-39 a wrong argument is named, with the values that would do', async ()
   }
 })
 
-test('MCP-40 the tools reach the logs and traces this deployment serves, or say where they are', { todo: 'MCP-F2: "LogQL is not available yet: this deployment has no engine for it.", while /loki/api/v1/query_range answers the same key' }, async () => {
+test('MCP-40 the tools reach the logs and traces this deployment serves, or say where they are', async () => {
   const selector = `{service_name="${service}"}`
   await eventually('the log line, from the Loki API', async () => JSON.stringify((await loki.range(reader.key, selector)).result).includes(LINE))
   await eventually('the trace, from the Tempo API', async () => (await tempo.trace(reader.key, traceId)).status === 200)
   for (const [lang, expr] of [['logql', selector], ['traceql', `{ resource.service.name = "${service}" }`]]) {
     const r = await tool(reader.key, 'query', { lang, expr })
-    if (r.failed) assert.match(r.text, /\/loki\/api\/v1|\/api\/search|\/docs\/query/, `${lang}: ${r.text.split('\n')[0]}`)
+    assert.equal(r.failed, false, `${lang}: ${r.text.split('\n')[0]}`)
+    assert.ok((lang === 'traceql' ? r.s.found : r.s.matched) > 0, `${lang}: ${r.text.split('\n')[0]}`)
   }
 })
 
@@ -420,7 +422,7 @@ test('MCP-42 a panel whose data is steady is not reported as an outlier', { todo
   assert.equal(panelsOf(await did(reader.key, 'read_dashboard', { id: DASHBOARD, ...RANGE })).p_heat.outliers, 0)
 })
 
-test('MCP-43 a TraceQL panel is not reported as having no data', { todo: 'MCP-F2: read_dashboard says "No data returned" for a query it did not run' }, async () => {
+test('MCP-43 a TraceQL panel is not reported as having no data', async () => {
   await eventually('the trace', async () => (await tempo.trace(reader.key, traceId)).status === 200)
   const r = await did(reader.key, 'read_dashboard', { id: DASHBOARD, panels: ['p_traces'] })
   assert.doesNotMatch(r.text, /no data/i)

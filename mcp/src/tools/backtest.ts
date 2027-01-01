@@ -4,8 +4,8 @@ import { budgetOf, type Item } from '../page'
 import { durationSeconds } from '../promql'
 import type { Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, cleanLabels, MAX } from '../untrusted'
-import { cursorOf } from './common'
+import { cell, clean, cleanLabels, labelsText, MAX } from '../untrusted'
+import { badCursor, cursorOf } from './common'
 import { needRuler } from './misc'
 
 /**
@@ -180,7 +180,10 @@ const badArg = (path: string, message: string, fix = 'Fix the argument and call 
 /** The absolute range: pinned by the cursor when continuing, else from the arguments and their defaults. */
 function rangeFor(s: Session, args: Record<string, unknown>, pinned: Record<string, unknown> | undefined, kind: Kind, intervalMs: number): Range {
   if (pinned && [pinned.f, pinned.t, pinned.st].every((x) => typeof x === 'number')) {
-    return { fromMs: pinned.f as number, toMs: pinned.t as number, stepMs: pinned.st as number, raisedFromMs: typeof pinned.r === 'number' ? pinned.r : null }
+    const p = { fromMs: pinned.f as number, toMs: pinned.t as number, stepMs: pinned.st as number, raisedFromMs: typeof pinned.r === 'number' ? pinned.r : null }
+    const whole = [p.fromMs, p.toMs, p.stepMs, p.raisedFromMs ?? 0].every(Number.isSafeInteger)
+    if (!whole || p.fromMs < 0 || p.toMs > s.now || p.toMs <= p.fromMs || p.stepMs < 1 || Math.floor((p.toMs - p.fromMs) / p.stepMs) + 1 > MAX_BACKTEST_STEPS) throw badCursor()
+    return p
   }
   let start: number
   let end: number
@@ -275,13 +278,9 @@ function explanation(a: Record<string, string>): string {
   return parts.join(' ; ')
 }
 
-function labelsText(labels: Record<string, string>): string {
-  const body = Object.entries(labels)
-    .filter(([k]) => k !== 'alertname')
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${cell(k, MAX.name)}=${JSON.stringify(cell(v))}`)
-    .join(',')
-  return `{${clean(body, { max: 400 })}}`
+function alertLabels(labels: Record<string, string>): string {
+  const own = Object.entries(labels).filter(([k]) => k !== 'alertname').sort((a, b) => a[0].localeCompare(b[0]))
+  return `{${labelsText(own, 400)}}`
 }
 
 function itemOf(i: Interval, n: number): Item {
@@ -292,7 +291,7 @@ function itemOf(i: Interval, n: number): Item {
   const why = i.outcome === 'fired' ? '' : explanation(i.annotations ?? {})
   return {
     key: `i${n}`,
-    text: `${i.state}${i.noData ? ' (no data)' : ''} ${iso(i.startMs)} → ${end} (${durText(i.endMs - i.startMs)}${still})${outcome} ${labelsText(i.labels)}${why ? ` | ${why}` : ''}\n`,
+    text: `${i.state}${i.noData ? ' (no data)' : ''} ${iso(i.startMs)} → ${end} (${durText(i.endMs - i.startMs)}${still})${outcome} ${alertLabels(i.labels)}${why ? ` | ${why}` : ''}\n`,
     data: {
       state: i.state,
       startMs: i.startMs,

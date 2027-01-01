@@ -5,6 +5,7 @@
     "describe_metric": { "why": "everything needed to query one metric", "arguments": { "name": "http_server_requests_total", "from": "now-6h" } },
     "validate_query": { "why": "check a query and its cost before running it", "arguments": { "expr": "sum by (route) (rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))" } },
     "query": { "why": "the error rate by route over the last hour, as a digest", "arguments": { "expr": "sum by (route) (rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))", "from": "now-1h", "unit": "req/s" } },
+    "get_trace": { "why": "what went wrong in one trace, and where its time went", "arguments": { "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736" } },
     "search_dashboards": { "why": "reuse before you create", "arguments": { "q": "checkout" } },
     "get_dashboard": { "why": "the spec and the revision to edit against", "arguments": { "id": "service_red", "view": "spec" } },
     "list_revisions": { "why": "who changed it and when", "arguments": { "id": "service_red", "limit": 5 } },
@@ -15,7 +16,6 @@
     "apply_dashboard_change": { "why": "write it as a new revision (refused for agent keys unless the tenant allows agents to apply)", "arguments": { "id": "service_red", "base_revision": "0123456789abcdef0123456789abcdef", "message": "Name the latency panel for what it shows.", "ops": [{ "op": "replace", "path": "/panels/p_latency/title", "value": "Latency p99" }] } },
     "list_monitors": { "why": "only the monitors that need a look", "arguments": { "filter": "attention" } },
     "get_monitor": { "why": "one monitor in full", "arguments": { "id": "mon_0123456789abcdef" } },
-    "backtest_monitor": { "why": "how often a threshold would have fired over the last day", "arguments": { "monitor": { "name": "checkout 5xx rate", "query": "sum(rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))", "condition": { "op": ">", "threshold": 0.5, "unit": "req/s" } }, "start": "now-24h" } },
-    "annotate": { "why": "it always refuses today; shown so the refusal is no surprise", "arguments": { "text": "Deployed checkout 2026.12.09" } }
+    "backtest_monitor": { "why": "how often a threshold would have fired over the last day", "arguments": { "monitor": { "name": "checkout 5xx rate", "query": "sum(rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))", "condition": { "op": ">", "threshold": 0.5, "unit": "req/s" } }, "start": "now-24h" } }
   }
 }

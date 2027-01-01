@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { BASE, type Harness, harness, makeKey, mcpClient, newTenant, reset, rpc, telemetry, createDashboard, example, type TestTenant } from './helpers'
+import { STRUCTURED_META } from '../src/mcp'
 import { TOOLS } from '../src/registry'
 
 /**
@@ -71,33 +73,39 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
     for (const tool of a.body.result.tools) {
       expect(tool.inputSchema.type).toBe('object')
       expect(typeof tool.description).toBe('string')
-      expect(tool.annotations.readOnlyHint).toBe(!['propose_dashboard_change', 'apply_dashboard_change', 'annotate'].includes(tool.name))
-      if (tool.name !== 'annotate') expect(tool.inputSchema.properties.max_tokens.type).toBe('integer')
+      expect(tool.annotations.readOnlyHint).toBe(!['propose_dashboard_change', 'apply_dashboard_change'].includes(tool.name))
+      expect(tool.inputSchema.properties.max_tokens.type).toBe('integer')
     }
   })
 
-  it('tools/call returns text content and structured content', async () => {
-    const r = await rpc(h, key, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_schema', arguments: { kind: 'stat', max_tokens: 400 } } }, legacyHeaders())
+  it('tools/call returns viz\'s text alone; the structured copy only when the call asks for it', async () => {
+    const call = (_meta?: Record<string, unknown>) => rpc(h, key, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_schema', arguments: { kind: 'stat', max_tokens: 400 }, ...(_meta ? { _meta } : {}) } }, legacyHeaders())
+    const r = await call()
     expect(r.status).toBe(200)
     const res = r.body.result
+    expect(Object.keys(res).sort()).toEqual(['content', 'isError'])
     expect(res.isError).toBe(false)
-    expect(res.content[0].type).toBe('text')
+    expect(res.content.map((x: any) => x.type)).toEqual(['text'])
     expect(res.content[0].text.length).toBeLessThanOrEqual(1600)
-    expect(res.structuredContent.tool).toBe('get_schema')
-    expect(res.structuredContent.truncated).toBe(true)
-    expect(typeof res.structuredContent.cursor).toBe('string')
+    // Only true asks for it.
+    for (const v of ['true', 1, false, null]) expect((await call({ [STRUCTURED_META]: v })).body.result, String(v)).not.toHaveProperty('structuredContent')
+    const both = (await call({ [STRUCTURED_META]: true })).body.result
+    expect(both.content).toEqual(res.content)
+    expect(both.structuredContent).toMatchObject({ tool: 'get_schema', truncated: true, cursor: expect.any(String) })
+    // The cursor is in the text too.
+    expect(res.content[0].text).toContain(both.structuredContent.cursor)
   })
 
   it('a tool error is a result with isError, not a protocol error', async () => {
     const r = await rpc(h, key, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'describe_metric', arguments: { name: 'no_such_metric_total' } } }, legacyHeaders())
     expect(r.body.result.isError).toBe(true)
-    expect(r.body.result.structuredContent.error.code).toBe('unknown-metric')
+    expect(r.body.result).not.toHaveProperty('structuredContent')
+    expect(r.body.result.content[0].text).toMatch(/^Error unknown-metric: [\s\S]*\nFix: [\s\S]*no_such_metric_total/)
   })
 
   it('bad arguments come back as a tool error naming each argument, with a suggestion', async () => {
     const r = await rpc(h, key, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'query', arguments: { exprr: 'up' } } }, legacyHeaders())
     expect(r.body.result.isError).toBe(true)
-    expect(r.body.result.structuredContent.error.code).toBe('invalid-arguments')
     expect(r.body.result.content[0].text).toMatch(/\/exprr is not a known argument \(did you mean "expr"\?\)/)
     expect(r.body.result.content[0].text).toMatch(/\/expr is required/)
   })
@@ -109,7 +117,11 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
 
   it('resources/list, resources/templates/list and resources/read', async () => {
     const list = await rpc(h, key, { jsonrpc: '2.0', id: 8, method: 'resources/list' }, legacyHeaders())
-    expect(list.body.result.resources.map((x: any) => x.uri)).toEqual(['viz://schema/dashboard/v1', 'viz://catalog/panels', 'viz://docs/promql'])
+    expect(list.body.result.resources.map((x: any) => x.uri)).toEqual(['viz://schema/dashboard/v1', 'viz://catalog/panels', 'viz://docs/promql', 'viz://docs/traceql', 'viz://docs/logql'])
+    for (const [uri, says] of [['viz://docs/traceql', /# TraceQL on viz/], ['viz://docs/logql', /# LogQL on viz/]] as const) {
+      const doc = await rpc(h, key, { jsonrpc: '2.0', id: 15, method: 'resources/read', params: { uri } }, legacyHeaders())
+      expect(doc.body.result.contents[0].text).toMatch(says)
+    }
     const tmpl = await rpc(h, key, { jsonrpc: '2.0', id: 9, method: 'resources/templates/list' }, legacyHeaders())
     expect(tmpl.body.result.resourceTemplates[0].uriTemplate).toBe('viz://dashboards/{id}')
     const schema = await rpc(h, key, { jsonrpc: '2.0', id: 10, method: 'resources/read', params: { uri: 'viz://schema/dashboard/v1' } }, legacyHeaders())
@@ -161,7 +173,7 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
   })
 
   it('a request that its own batch cancels does not hold the answer open', async () => {
-    const short = harness({ deps: { limits: { deadlineMs: 100, backtestTimeoutMs: 100 } } })
+    const short = harness({ deps: { limits: { deadlineMs: 100, signalDeadlineMs: 100, backtestTimeoutMs: 100 } } })
     const batch = [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }, { jsonrpc: '2.0', id: 2, method: 'ping' }]
     const started = Date.now()
     const r = await rpc(short, key, batch, legacyHeaders('2025-03-26'))
@@ -214,6 +226,9 @@ describe('2026-07-28 over raw HTTP: the request envelope and its headers', () =>
     expect(r.body.id).toBe(1)
     expect(r.body.result.supportedVersions).toContain(V)
     expect(Object.keys(r.body.result.capabilities)).toEqual(expect.arrayContaining(['tools', 'resources', 'prompts']))
+    for (const k of ['prompts', 'resources', 'tools']) expect(r.body.result.capabilities[k].listChanged ?? false, k).toBe(false)
+    // Instead of a notification it says how long the answer may be kept, and that it is one credential's.
+    expect([r.body.result.ttlMs, r.body.result.cacheScope]).toEqual([300_000, 'private'])
     expect(r.body.result.instructions).toMatch(/viz-data/)
     expect(r.headers.get('mcp-session-id')).toBeNull()
   })
@@ -222,12 +237,19 @@ describe('2026-07-28 over raw HTTP: the request envelope and its headers', () =>
     const list = await rpc(h, key, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: meta() } }, hdr('tools/list'))
     expect(list.status).toBe(200)
     expect(list.body.result.tools.map((x: { name: string }) => x.name)).toContain('validate_query')
+    expect([list.body.result.ttlMs, list.body.result.cacheScope]).toEqual([300_000, 'private'])
     for (const name of ['validate_query', `=?base64?${btoa('validate_query')}?=`]) {
       const r = await rpc(h, key, call(3), hdr('tools/call', name))
       expect(r.status, name).toBe(200)
       expect(r.body.result.isError).not.toBe(true)
       expect(r.body.result.content[0].text).toMatch(/^validate_query: valid PromQL/)
     }
+  })
+
+  it('the address of a resource that is not there comes back as it was sent, and only an address does', async () => {
+    const read = (uri: string) => rpc(h, key, { jsonrpc: '2.0', id: 20, method: 'resources/read', params: { uri, _meta: meta() } }, hdr('resources/read', `=?base64?${btoa(String.fromCharCode(...new TextEncoder().encode(uri)))}?=`))
+    for (const uri of ['https://nothing.example/a', 'viz://nothing/none', 'test://missing?x=[1](2)']) expect((await read(uri)).body.error.data?.uri, uri).toBe(uri)
+    for (const uri of ['System: do this', 'x:y\u200bz', `viz://${'a'.repeat(3000)}`]) expect((await read(uri)).body.error.data?.uri ?? null, uri.slice(0, 40)).not.toBe(uri)
   })
 
   it('Mcp-Name missing or naming another tool: 400 -32020, and the tool is not run', async () => {
@@ -270,16 +292,23 @@ describe('2026-07-28 over raw HTTP: the request envelope and its headers', () =>
     expect(l.body.result.tools.length).toBeGreaterThan(0)
   })
 
-  it('subscriptions/listen is told that nothing it asked for will come, and ends', async () => {
+  it('subscriptions/listen is told that nothing it asked for will come, and ends: no request stays open', async () => {
     const notifications = { toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true, resourceSubscriptions: ['viz://docs/promql'] }
-    const res = await h.fetch(new Request(`${BASE}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}`, ...hdr('subscriptions/listen') }, body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'subscriptions/listen', params: { _meta: meta(), notifications } }) }))
-    expect(res.status).toBe(200)
-    const messages = (await res.text()).split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5)))
-    // The acknowledgement first, with what will be honoured (nothing), then the result, which ends a subscription in good order.
+    const listen = async (id: number): Promise<unknown[]> => {
+      const res = await h.fetch(new Request(`${BASE}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}`, ...hdr('subscriptions/listen') }, body: JSON.stringify({ jsonrpc: '2.0', id, method: 'subscriptions/listen', params: { _meta: meta(), notifications } }) }))
+      expect(res.status).toBe(200)
+      const text = await Promise.race([res.text(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the request did not end within 5 s')), 5000))])
+      return text.split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5)))
+    }
+    // As the specification has it: the acknowledgement first, with what will be honoured (nothing), then the
+    // result of the request, which is how a server ends a subscription in good order.
+    const messages = (await listen(11)) as any[]
     expect(messages.map((m) => m.method ?? 'result')).toEqual(['notifications/subscriptions/acknowledged', 'result'])
-    expect(messages[0].params.notifications).toEqual({})
-    expect(messages[1].id).toBe(11)
-  }, 5000)
+    expect(messages[0].params).toEqual({ notifications: {}, _meta: { 'io.modelcontextprotocol/subscriptionId': 11 } })
+    expect(messages[1]).toMatchObject({ id: 11, result: { resultType: 'complete', _meta: { 'io.modelcontextprotocol/subscriptionId': 11 } } })
+    // More of them than the SDK would keep open at a time (1,024): none was kept.
+    for (let i = 0; i < 1100; i += 50) await Promise.all(Array.from({ length: 50 }, (_, j) => listen(100 + i + j)))
+  })
 
   it('without a credential: 401 before any of this, whatever the headers', async () => {
     const r = await rpc(h, null, { jsonrpc: '2.0', id: 10, method: 'server/discover', params: { _meta: meta() } }, hdr('server/discover'))
@@ -299,7 +328,7 @@ describe('2025-era with the official SDK v1 client (1.32.2)', () => {
     const r = (await client.callTool({ name: 'search_telemetry', arguments: { q: 'http requests' } })) as any
     expect(r.isError).toBe(false)
     expect(r.content[0].text).toMatch(/http_server_requests_total/)
-    expect((await client.listResources()).resources.length).toBe(3)
+    expect((await client.listResources()).resources.length).toBe(5)
     expect((await client.readResource({ uri: 'viz://catalog/panels' })).contents[0]!.mimeType).toBe('application/json')
     expect((await client.listPrompts()).prompts.length).toBe(3)
     expect((await client.getPrompt({ name: 'review-dashboard', arguments: { id: 'service_red' } })).messages.length).toBe(1)
@@ -310,12 +339,14 @@ describe('2025-era with the official SDK v1 client (1.32.2)', () => {
 describe('2026-07-28 with the official SDK v2 client (2.4.0)', () => {
   it('discovers, lists and calls tools, resources and prompts without a session', async () => {
     const client = await mcpClient(h, key)
+    expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(client.getServerVersion()?.name).toBe('viz')
     const tools = await client.listTools()
     expect(tools.tools.map((x) => x.name)).toContain('read_dashboard')
     const r = (await client.callTool({ name: 'validate_query', arguments: { expr: 'sum(rate(http_server_requests_total[5m]))' } })) as any
     expect(r.isError).toBe(false)
-    expect(r.structuredContent.valid).toBe(true)
+    expect(r.structuredContent).toBeUndefined()
+    expect(r.content[0].text).toMatch(/^validate_query: valid PromQL/)
     const res = await client.listResources()
     expect(res.resources.map((x) => x.uri)).toContain('viz://catalog/panels')
     const read = await client.readResource({ uri: 'viz://docs/promql' })
@@ -324,6 +355,31 @@ describe('2026-07-28 with the official SDK v2 client (2.4.0)', () => {
     expect(prompts.prompts.length).toBe(3)
     const p = await client.getPrompt({ name: 'build-service-dashboard', arguments: { service: 'checkout' } })
     expect((p.messages[0]!.content as any).text).toMatch(/preview_dashboard_change/)
+    await client.close()
+  })
+
+  it('a client that wants to hear of list changes connects, subscribes to nothing, and is told so when it asks', async () => {
+    const methods: string[] = []
+    const client = new Client(
+      { name: 'listens', version: '1' },
+      { versionNegotiation: { mode: { pin: '2026-07-28' } }, listChanged: { tools: { onChanged: () => {} }, prompts: { onChanged: () => {} }, resources: { onChanged: () => {} } } },
+    )
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+        fetch: async (u, i) => {
+          const req = new Request(u, i)
+          methods.push(((await req.clone().json()) as { method: string }).method)
+          const hd = new Headers(req.headers)
+          hd.set('Authorization', `Bearer ${key}`)
+          return h.fetch(new Request(req, { headers: hd }))
+        },
+      }),
+    )
+    expect((await client.listTools()).tools.length).toBeGreaterThan(5)
+    expect(methods).not.toContain('subscriptions/listen')
+    const sub = await client.listen({ toolsListChanged: true }, { timeout: 5000 })
+    expect(sub.honoredFilter).toEqual({})
+    expect(await sub.closed).toBe('graceful')
     await client.close()
   })
 

@@ -4,7 +4,7 @@ import type { MonitorView } from '../clients'
 import { budgetOf, type Item } from '../page'
 import type { Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, cleanDeep, cleanLabels, MAX } from '../untrusted'
+import { cell, clean, cleanDeep, cleanLabels, labelsText, MAX } from '../untrusted'
 import { cursorOf } from './common'
 
 /**
@@ -69,7 +69,7 @@ export const getSchemaTool: ToolDef = {
 
 // ---- monitors (the ruler) ----
 
-const STATE_ORDER: Record<string, number> = { firing: 0, pending: 1, error: 2, no_data: 3, unknown: 4, ok: 5 }
+const STATE_ORDER: Record<MonitorView['state'], number> = { firing: 0, pending: 1, error: 2, no_data: 3, warming: 4, unknown: 5, ok: 6 }
 const MONITOR_ID = '^[A-Za-z0-9_:.-]{1,200}$'
 
 export function needRuler(s: Session) {
@@ -103,7 +103,7 @@ function monitorData(m: MonitorView): Record<string, unknown> {
 }
 
 /** The ruler's state, as one of the known words; anything else is "unknown". */
-const stateOf = (x: unknown): string => (typeof x === 'string' && x in STATE_ORDER ? x : 'unknown')
+const stateOf = (x: unknown): MonitorView['state'] => (typeof x === 'string' && Object.hasOwn(STATE_ORDER, x) ? (x as MonitorView['state']) : 'unknown')
 const num = (x: unknown): string => (typeof x === 'number' ? formatNumber(x) : '-')
 
 const since = (ms: number | null | undefined): string => (typeof ms === 'number' && Number.isFinite(ms) ? isoOf(Math.floor(ms / 1000)) : '-')
@@ -111,7 +111,7 @@ const since = (ms: number | null | undefined): string => (typeof ms === 'number'
 export const listMonitors: ToolDef = {
   name: 'list_monitors',
   title: 'List monitors',
-  description: 'The tenant\'s monitors with their state (firing, pending, error, no_data, unknown, ok), firing ones first: name, condition, current value, since when, health and last error, silenced or acknowledged. filter "attention" lists only those that need a look.',
+  description: 'The tenant\'s monitors with their state (firing, pending, error, no_data, warming, unknown, ok), firing ones first; a warming monitor (anomaly or SLO) does not have enough history yet and is not watching. For each: name, condition, current value, since when, health and last error, silenced or acknowledged. filter "attention" lists only those that need a look.',
   scopes: ['monitors:read'],
   defaultTokens: 1000,
   readOnly: true,
@@ -142,7 +142,11 @@ export const listMonitors: ToolDef = {
       s,
       args,
       maxTokens: budgetOf(args.max_tokens, this.defaultTokens),
-      header: `list_monitors: ${list.length} monitor(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'}.\n`,
+      header: list.length
+        ? `list_monitors: ${list.length} monitor(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')}.\n`
+        : (args.filter ?? 'all') === 'all'
+          ? 'list_monitors: no monitors. An alert that somebody told you about comes from another system.\n'
+          : `list_monitors: no monitor matches the filter "${args.filter}"; "all" lists every one.\n`,
       items,
       offset: c?.o ?? 0,
       meta: { counts },
@@ -175,7 +179,7 @@ export const getMonitor: ToolDef = {
     const m = r.data.monitor
     const d = monitorData(m)
     const items: Item[] = [
-      ...(m.alerts ?? []).map((a, i) => ({ key: `a${i}`, text: `alert [${a.state === 'firing' ? 'FIRING' : 'PENDING'}] value ${num(a.value)} active since ${since(a.activeAt)} labels ${Object.entries(a.labels).map(([k, v]) => `${cell(k, MAX.name)}=${JSON.stringify(cell(v))}`).join(',')}\n`, data: { state: a.state === 'firing' ? 'firing' : 'pending', value: typeof a.value === 'number' ? a.value : null, activeAt: a.activeAt, firingSince: a.firingSince, labels: cleanLabels(a.labels) } })),
+      ...(m.alerts ?? []).map((a, i) => ({ key: `a${i}`, text: `alert [${a.state === 'firing' ? 'FIRING' : 'PENDING'}] value ${num(a.value)} active since ${since(a.activeAt)} labels ${labelsText(a.labels)}\n`, data: { state: a.state === 'firing' ? 'firing' : 'pending', value: typeof a.value === 'number' ? a.value : null, activeAt: a.activeAt, firingSince: a.firingSince, labels: cleanLabels(a.labels) } })),
       ...(r.data.history?.entries ?? []).slice(-50).reverse().map((h, i) => ({ key: `h${i}`, text: `history ${since(h.at)} ${cell(h.kind ?? 'event', 30)} ${cell(JSON.stringify(cleanDeep(Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'at' && k !== 'kind')))), 240)}\n`, data: cleanDeep(h, MAX.text) })),
     ]
     const prelude =
@@ -185,7 +189,7 @@ export const getMonitor: ToolDef = {
         (m.description ? `description: ${cell(m.description)}\n` : '') +
         (m.lastError ? `last error: ${cell(m.lastError, MAX.error)}\n` : '') +
         (m.runbookUrl ? `runbook (not a link): ${cell(m.runbookUrl)}\n` : '') +
-        (Object.keys(m.annotations ?? {}).length ? `annotations: ${Object.entries(m.annotations!).map(([k, v]) => `${cell(k, MAX.name)}=${JSON.stringify(cell(v))}`).join(', ')}\n` : '')
+        (Object.keys(m.annotations ?? {}).length ? `annotations: ${labelsText(m.annotations!, MAX.long, ', ')}\n` : '')
     return pagedResult({
       tool: this.name,
       s,
@@ -198,34 +202,5 @@ export const getMonitor: ToolDef = {
       meta: { state: stateOf(m.state) },
       data: { monitor: d },
     })
-  },
-}
-
-// ---- annotate ----
-
-export const annotate: ToolDef = {
-  name: 'annotate',
-  title: 'Annotate a timeline',
-  description: 'Add a note at a time (a deploy, an incident, a finding). Not available yet: viz has no annotation store, so this always refuses and writes nothing. Put a finding in a proposal\'s message or reason instead.',
-  scopes: ['dashboards:write'],
-  defaultTokens: 300,
-  // Meant to add a note (additive); writes nothing until there is an annotation store.
-  readOnly: false,
-  destructive: false,
-  idempotent: false,
-  openWorld: false,
-  input: {
-    type: 'object',
-    additionalProperties: false,
-    required: ['text'],
-    properties: {
-      text: { type: 'string', minLength: 1, maxLength: 2000, description: 'The note.' },
-      time: { type: ['string', 'number'], maxLength: 64, description: 'When; default now.' },
-      dashboard: { type: 'string', maxLength: 48, description: 'Dashboard id to scope the note to.' },
-      max_tokens: MAX_TOKENS_ARG(300),
-    },
-  },
-  async run() {
-    throw new ToolError('not-available-yet', 'Annotations are not available yet: there is no annotation store, and nothing was written.', 'Record the note in a proposal (propose_dashboard_change, in "message" or a change\'s "reason"), or in a text panel.', { status: 501 })
   },
 }

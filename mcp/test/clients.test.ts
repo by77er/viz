@@ -16,6 +16,7 @@ import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { OAUTH_SCOPES } from '../../contracts/oauth'
+import { NOT_APPROVED, type QueryClient, httpQueryClient, metricsOnly } from '../src/clients'
 import { resetDocumentCache } from '../../control/src/cimd'
 import { type Harness, controlCall, controlFetcher, harness, makeKey, newTenant, telemetry } from './helpers'
 
@@ -44,6 +45,23 @@ function gateway(agent: Harness, seen: string[] = []) {
     return u.pathname === '/mcp' || u.pathname.startsWith('/.well-known/oauth-protected-resource') ? agent.fetch(req) : controlFetcher.fetch(req)
   }
 }
+
+/** What a person approved for metrics may not use (D110, point 8): every method of the client, so that one added later is asked about here. */
+describe('metricsOnly', () => {
+  it('passes what reads metrics, and answers every other method itself', async () => {
+    const METRICS = ['instant', 'range', 'labelNames', 'labelValues', 'series', 'metadata', 'plan']
+    const asked: string[] = []
+    const names = Object.keys(httpQueryClient({ fetch: async () => new Response() }, 'x'))
+    expect(names).toEqual(expect.arrayContaining([...METRICS, 'signalPlan', 'searchTraces', 'traceMetrics', 'trace', 'traceTags', 'traceTagValues', 'logs', 'logsAt', 'logLabels', 'logLabelValues', 'logStreams']))
+    const client = metricsOnly(Object.fromEntries(names.map((n) => [n, async () => (asked.push(n), { ok: true })])) as unknown as QueryClient) as unknown as Record<string, () => Promise<unknown>>
+    for (const n of names) {
+      const r = await client[n]!()
+      if (METRICS.includes(n)) expect(r, n).toEqual({ ok: true })
+      else expect(r, n).toMatchObject({ ok: false, status: 403, errorType: NOT_APPROVED })
+    }
+    expect(asked.sort()).toEqual([...METRICS].sort())
+  })
+})
 
 class Provider implements OAuthClientProvider {
   info: any

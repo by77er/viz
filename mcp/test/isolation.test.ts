@@ -22,6 +22,8 @@ let aProposal: string
 const A_MONITOR = 'mon_a1a1a1a1a1a1a1a1'
 const A_DASH = 'alpha_secret_board'
 const A_METRIC = 'alpha_secret_orders_total'
+const A_TRACE = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1'
+const A_TRACE_AT = new Date((NOW - 600) * 1000).toISOString()
 /** In every string of A's data; B never sends it. */
 const ONLY_A = 'Zq7xAlphaOnly'
 /**
@@ -30,7 +32,7 @@ const ONLY_A = 'Zq7xAlphaOnly'
  * a suggestion for a misspelling, or A's tenant id, is.
  */
 const leaks = (output: string, a: TestTenant, request = ''): string[] =>
-  [ONLY_A, a.tenant, A_METRIC, A_DASH, A_MONITOR, aProposal ?? 'p_never'].filter((m) => output.includes(m) && !request.includes(m))
+  [ONLY_A, a.tenant, A_METRIC, A_DASH, A_MONITOR, A_TRACE, 'alpha-secret-service', 'alpha_secret_attribute', 'alpha_secret_label', aProposal ?? 'p_never'].filter((m) => output.includes(m) && !request.includes(m))
 
 beforeAll(async () => {
   reset()
@@ -42,6 +44,18 @@ beforeAll(async () => {
   ta.setMeta(A_METRIC, 'counter', `ALPHA-SECRET orders ${ONLY_A}`)
   const tb = telemetry(h, B.tenant)
   tb.add({ __name__: 'beta_widgets_total', customer: 'beta-customer' }, () => 2, 'counter')
+  const at = (NOW - 600) * 1000
+  h.prom.signals.set(A.tenant, {
+    spans: [
+      { traceId: A_TRACE, spanId: 'a1a1a1a1a1a1a1a1', service: 'alpha-secret-service', name: `ALPHA-SECRET root ${ONLY_A}`, start: at, ms: 400, attrs: { alpha_secret_attribute: ONLY_A } },
+      { traceId: A_TRACE, spanId: 'a2a2a2a2a2a2a2a2', parentId: 'a1a1a1a1a1a1a1a1', service: 'alpha-secret-service', name: 'child', start: at + 10, ms: 300, error: `ALPHA-SECRET failed ${ONLY_A}` },
+    ],
+    lines: [{ at: at + 20, stream: { service_name: 'alpha-secret-service', alpha_secret_label: ONLY_A }, meta: { trace_id: A_TRACE, severity_text: 'ERROR' }, line: `ALPHA-SECRET line ${ONLY_A}` }],
+  })
+  h.prom.signals.set(B.tenant, {
+    spans: [{ traceId: 'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1', spanId: 'b1b1b1b1b1b1b1b1', service: 'beta-service', name: 'beta root', start: at, ms: 10 }],
+    lines: [{ at, stream: { service_name: 'beta-service' }, meta: { severity_text: 'INFO' }, line: 'beta line' }],
+  })
   const spec = example('service_red', A_DASH)
   spec.metadata.title = `ALPHA-SECRET board ${ONLY_A}`
   await createDashboard(A.admin, spec)
@@ -81,7 +95,24 @@ const TARGETED: [string, Record<string, unknown>][] = [
   ['backtest_monitor', { monitor: { name: A_MONITOR, query: `sum(rate(${A_METRIC}[5m]))`, condition: { op: '>', threshold: 0 } } }],
   ['backtest_monitor', { monitor: { name: 'x', expr: `${A_METRIC}{customer="ALPHA-SECRET-customer"} > 0`, labels: { tenant: 'alpha' } }, start: 'now-1h' }],
   ['get_schema', {}],
-  ['annotate', { text: 'x', dashboard: A_DASH }],
+  // Traces and logs: A's trace by its id, its services and streams by name, and everything there is.
+  ['get_trace', { trace_id: A_TRACE }],
+  ['get_trace', { trace_id: A_TRACE, at: A_TRACE_AT, view: 'spans' }],
+  ['get_trace', { trace_id: A_TRACE, view: 'logs' }],
+  ['get_trace', { trace_id: A_TRACE, span_id: 'a1a1a1a1a1a1a1a1' }],
+  ['query', { lang: 'traceql', expr: '{ }' }],
+  ['query', { lang: 'traceql', expr: '{ status = error }' }],
+  ['query', { lang: 'traceql', expr: '{ resource.service.name = "alpha-secret-service" }' }],
+  ['query', { lang: 'traceql', expr: '{ } | count_over_time() by (resource.service.name, name)' }],
+  ['query', { lang: 'logql', expr: '{service_name=~".+"}' }],
+  ['query', { lang: 'logql', expr: '{service_name=~".+"}', format: 'lines' }],
+  ['query', { lang: 'logql', expr: '{service_name="alpha-secret-service"} |= "ALPHA-SECRET"' }],
+  ['query', { lang: 'logql', expr: `{service_name=~".+"} | trace_id="${A_TRACE}"` }],
+  ['query', { lang: 'logql', expr: 'sum by (service_name) (count_over_time({service_name=~".+"}[1h]))' }],
+  ['validate_query', { lang: 'traceql', expr: '{ resource.service.name = "alpha-secret-servise" && span.alpha_secret_attribut = "x" }' }],
+  ['validate_query', { lang: 'logql', expr: '{service_name="alpha-secret-servise", alpha_secret_labl="x"}' }],
+  ['search_telemetry', { q: 'alpha secret', signal: 'traces' }],
+  ['search_telemetry', { q: 'alpha secret', signal: 'logs' }],
 ]
 
 describe('B cannot see or touch A', () => {
@@ -107,6 +138,21 @@ describe('B cannot see or touch A', () => {
     expect((await rest(h, bKey.key, 'get_monitor', { id: A_MONITOR })).status).toBe(404)
     const list = await rest(h, bKey.key, 'list_monitors', {})
     expect(list.structured.data.items.map((m: any) => m.id)).toEqual(['mon_b2b2b2b2b2b2b2b2'])
+  })
+
+  it('A\'s trace id does not resolve for B, in any view and with any header; A reads it, and B reads its own', async () => {
+    for (const args of [{}, { at: A_TRACE_AT }, { view: 'spans' }, { view: 'logs' }, { span_id: 'a1a1a1a1a1a1a1a1' }]) {
+      for (const headers of [{}, { 'X-Viz-Tenant': A.tenant }, { 'X-Scope-OrgID': A.tenant }] as Record<string, string>[]) {
+        const r = await rest(h, bKey.key, 'get_trace', { trace_id: A_TRACE, ...args }, headers)
+        expect([r.status, r.structured.error.code]).toEqual([404, 'not-found'])
+      }
+      expect((await rest(h, aKey.key, 'get_trace', { trace_id: A_TRACE, ...args })).status).toBe(200)
+    }
+    const mine = await rest(h, bKey.key, 'query', { lang: 'logql', expr: '{service_name=~".+"}' })
+    expect(mine.structured.matched).toBe(1)
+    expect(mine.text).toContain('beta line')
+    const found = await rest(h, bKey.key, 'query', { lang: 'traceql', expr: '{ }' })
+    expect(found.structured.data.items.map((x: any) => x.traceId)).toEqual(['b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'])
   })
 
   it('no tool takes a tenant: the argument, the query string and tenant-looking headers', async () => {
@@ -162,9 +208,9 @@ describe('B cannot see or touch A', () => {
   it('fuzz: random tools and arguments from A\'s identifiers and hostile strings never return A\'s data', async () => {
     const before = await snapshot(A)
     const promBefore = h.prom.calls.length
-    const ids = [A_DASH, A_MONITOR, A_METRIC, aProposal, A.tenant, 'error_ratio', 'k8s_node_overview', 'service_red', 'mon_b2b2b2b2b2b2b2b2', '../' + A.tenant, `${A_DASH}/../${A_DASH}`, '%2e%2e', '*', '.*', '']
+    const ids = [A_DASH, A_MONITOR, A_METRIC, A_TRACE, 'traceql', 'logql', 'traces', 'logs', '{ }', '{service_name=~".+"}', aProposal, A.tenant, 'error_ratio', 'k8s_node_overview', 'service_red', 'mon_b2b2b2b2b2b2b2b2', '../' + A.tenant, `${A_DASH}/../${A_DASH}`, '%2e%2e', '*', '.*', '']
     const values = fc.oneof(fc.constantFrom(...ids), fc.string({ maxLength: 40 }), fc.integer({ min: -5, max: 5000 }), fc.boolean(), fc.constant(null), fc.constantFrom(`{customer=~"ALPHA.*"}`, `{__name__=~"alpha.*"}`, `${A_METRIC}{customer="ALPHA-SECRET-customer"}`))
-    const argNames = ['id', 'name', 'q', 'expr', 'view', 'revision', 'panels', 'mode', 'base_revision', 'cursor', 'filter', 'kind', 'from', 'to', 'format', 'instant', 'max_tokens', 'tenant', 'variables', 'ops']
+    const argNames = ['id', 'name', 'q', 'expr', 'view', 'revision', 'panels', 'mode', 'base_revision', 'cursor', 'filter', 'kind', 'from', 'to', 'format', 'instant', 'max_tokens', 'tenant', 'variables', 'ops', 'lang', 'signal', 'trace_id', 'span_id', 'at']
     await fc.assert(
       fc.asyncProperty(fc.constantFrom(...TOOLS.map((t) => t.name)), fc.dictionary(fc.constantFrom(...argNames), values, { maxKeys: 4 }), fc.constantFrom<Record<string, string>>({}, { 'X-Viz-Tenant': A.tenant }), async (tool, args, headers) => {
         const r = await rest(h, bKey.key, tool, args, headers)

@@ -15,8 +15,9 @@ import { hasScopes } from '../auth'
 import type { ControlResponse } from '../clients'
 import { budgetOf, type Item } from '../page'
 import type { Session } from '../session'
+import { LANG_NAME } from '../signals'
 import { type ToolDef, ToolError, type ToolResult, pagedResult } from '../tool'
-import { cell, clean, cleanDeep, MAX } from '../untrusted'
+import { cell, clean, cleanDeep, MAX, quoted } from '../untrusted'
 import { type PanelRun, badgeOf, cleanDigest, controlError, cursorOf, pinRange, rangeOf, rangeText, resolveSpec, runPanels } from './common'
 import { ID_ARG, loadSpec } from './dashboards'
 
@@ -103,8 +104,8 @@ const INPUT = {
     },
     base_revision: { type: 'string', pattern: '^[0-9a-f]{32}$', description: 'The revision the change was made against (get_dashboard view "spec"). Required to propose or apply a change to an existing dashboard.' },
     message: { type: 'string', maxLength: 500, description: 'What and why, for the revision or proposal.' },
-    from: TIME_ARG('Preview range start; default the dashboard\'s time range', 'now-1h'),
-    to: TIME_ARG('Preview range end', 'now'),
+    from: TIME_ARG('Start of the preview', 'now-1h', 'the dashboard\'s own, else '),
+    to: TIME_ARG('End of the preview', 'now', 'the dashboard\'s own, else '),
     variables: VARIABLES_ARG,
     max_tokens: MAX_TOKENS_ARG(2000),
     cursor: CURSOR_ARG,
@@ -238,9 +239,11 @@ async function runChange(name: string, mode: Mode, s: Session, args: Record<stri
       previews = await runPanels(s, resolved, changed.ids.slice(0, s.limits.maxPanels), r, { topK: 3, checkNames: true })
       for (const pid of changed.ids.slice(s.limits.maxPanels)) warnings.push({ code: 'not-previewed', text: `panel ${clean(pid, { max: 100 })}: not previewed (more than ${s.limits.maxPanels} changed panels)` })
       for (const run of previews) {
-        for (const u of run.unknownMetrics) warnings.push({ code: 'unknown-metric', text: `panel ${clean(run.id, { max: 100 })} reads metric ${JSON.stringify(clean(u.name, { max: MAX.name }))}, which has no data in this tenant`, ...(u.suggestions.length ? { suggestions: u.suggestions } : {}) })
-        if (run.problem) warnings.push({ code: run.problem.kind === 'deadline' ? 'not-evaluated' : run.problem.kind === 'unsupported' ? 'not-available-yet' : 'query-failed', text: `panel ${clean(run.id, { max: 100 })}: ${clean(run.problem.text, { max: MAX.error })}` })
+        for (const u of run.unknownMetrics) warnings.push({ code: 'unknown-metric', text: `panel ${clean(run.id, { max: 100 })} reads metric ${quoted(u.name, MAX.name)}, which has no data in this tenant`, ...(u.suggestions.length ? { suggestions: u.suggestions } : {}) })
+        if (run.problem) warnings.push({ code: run.problem.kind === 'deadline' ? 'not-evaluated' : run.problem.kind === 'list' ? 'not-numbers' : 'query-failed', text: `panel ${clean(run.id, { max: 100 })}: ${clean(run.problem.text, { max: MAX.error })}` })
         else if (run.digest.noData && run.digest.kind !== 'text') warnings.push({ code: 'no-data', text: `panel ${clean(run.id, { max: 100 })} returned no data over ${rangeText(r)}` })
+        // The preview ran it, the app does not yet (app/README.md): a person would see a note where the chart should be.
+        if (run.notDrawn) warnings.push({ code: 'not-drawn-yet', text: `panel ${clean(run.id, { max: 100 })} uses ${run.notDrawn.map((l) => LANG_NAME[l]).join(' and ')}, which the web app does not draw yet: people see a note instead of the panel` })
       }
     }
 

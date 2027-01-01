@@ -548,7 +548,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-docs-nowrap { white-space: nowrap; } /* a date in code never breaks at its hyphens (review 2, N9) */
 .vz-docs-list { margin: 0; padding-left: var(--space-6); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
 .vz-docs-list .vz-docs-list { margin-top: var(--space-1); }
-.vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: break-word; }
+.vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-size: var(--text-code-size); font-variant-ligatures: none; padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: break-word; } /* no ligatures: the font draws |= as one sign, which nobody can type */
 .vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); width: fit-content; min-width: min(100%, var(--measure)); max-width: 100%; } /* as wide as its code, so Copy stays near what it copies (R10) */
 .vz-docs-code-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
 .vz-docs-code pre { margin: 0; font: var(--text-code); padding: var(--space-2) var(--space-3); background: var(--sunken); color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; animation: vz-docs-code-edge linear both; animation-timeline: scroll(self inline); }

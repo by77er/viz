@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { getSchema } from '../../dashboard/src/index.ts'
+import openapi from '../../ruler/openapi.json'
 import { createWorker } from '../src/index'
+import { toolByName } from '../src/registry'
 import { BASE, type Harness, type Key, NOW, controlCall, createDashboard, example, harness, makeKey, mcp, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import { monitorView } from './fake/services'
 import { dataRegions } from '../src/untrusted'
@@ -73,12 +75,6 @@ describe('search_telemetry', () => {
     const r = await rest(h, agent.key, 'search_telemetry', { q: 'http_server_requets_totl' })
     ok(r)
     expect(r.structured.data.didYouMean).toContain('http_server_requests_total')
-  })
-
-  it('traces and logs are not available yet', async () => {
-    const r = await rest(h, agent.key, 'search_telemetry', { q: 'x', signal: 'traces' })
-    expect(r.status).toBe(501)
-    expect(r.structured.error.code).toBe('not-available-yet')
   })
 })
 
@@ -159,6 +155,19 @@ describe('validate_query', () => {
     expect(le.structured.data.items.map((x: any) => x.code)).toContain('histogram-without-le')
   })
 
+  it('knows every way to lose the buckets of a histogram, and none that keeps them', async () => {
+    const codes = async (expr: string) => (await rest(h, agent.key, 'validate_query', { expr })).structured.data.items.map((x: any) => x.code).filter((c?: string) => c?.startsWith('histogram') || c?.startsWith('quantile'))
+    const rate = 'rate(http_server_request_duration_seconds_bucket{service="checkout"}[5m])'
+    for (const inner of [`sum(${rate})`, `sum by (route) (${rate})`, `sum without (le) (${rate})`, `(sum(${rate}))`, `sum(${rate}) * 60`, `avg by () (${rate})`, `sum by (le) (sum(${rate}))`, `topk(5, max(${rate}))`]) {
+      expect(await codes(`histogram_quantile(0.99, ${inner})`), inner).toEqual(['histogram-without-le'])
+    }
+    // The last is a native histogram's: it has no such label.
+    for (const inner of [rate, `sum by (le) (${rate})`, `sum by (route, le) (${rate})`, `sum without (route) (${rate})`, `topk(5, ${rate})`, 'sum(rate(http_server_request_duration_seconds[5m]))']) {
+      expect(await codes(`histogram_quantile(0.99, ${inner})`), inner).toEqual([])
+    }
+    expect(await codes(`histogram_quantile(99, sum by (le) (${rate}))`)).toEqual(['quantile-range'])
+  })
+
   it('the cost estimate includes the query service\'s own plan (/api/v1/plan): one call with the caller\'s credential, nothing run', async () => {
     const calls = h.prom.calls.length
     const r = await rest(h, agent.key, 'validate_query', { expr: 'sum by (service) (rate(http_server_requests_total{env="prod"}[5m]))', from: 'now-1h' })
@@ -171,7 +180,7 @@ describe('validate_query', () => {
     expect(r.text).toMatch(/Plan \(the query service's own, from one ledger read and the series files; rows still in the shards are not counted\): single execution; 0 file\(s\) to read of 0 listed \(0 skipped\), 0 bytes, up to 0 samples to decode, about \d+ series; within the limits\./)
   })
 
-  it('a refusal the plan foresees is a warning; a query service without the endpoint leaves the series estimate, with a note', async () => {
+  it('a refusal the plan foresees is a warning: the query is valid, and too much', async () => {
     h.prom.options.planRefusals = { http_server_requests_total: 'query exceeded limit max_files: 2,345 data files to read, the limit is 2,000. Narrow the time range.' }
     try {
       const r = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])', from: 'now-30d' })
@@ -192,23 +201,69 @@ describe('validate_query', () => {
     } finally {
       delete h.prom.options.planWarnings
     }
-    h.prom.options.noPlan = true
+  })
+
+  it('the verdict is the engine\'s, also where this server\'s own parser would say otherwise', async () => {
+    const good = 'rate(http_server_requests_total[5m])'
+    const odd = 'http_server_requests_total smoothed'
+    h.prom.options.planSays = {
+      [odd]: null,
+      [good]: [400, 'bad_data', 'invalid parameter "query": parse error: unknown function with name \'rate\''],
+      'x{a="b"}': [422, 'unsupported', 'unsupported: something'],
+      'holt_winters(': [400, 'bad_data', 'invalid parameter "query": parse error: unknown function with name \'holt_winters\''],
+    }
     try {
-      const r = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])' })
-      ok(r)
-      expect(r.structured.estimate.plan).toBeNull()
-      expect(r.structured.estimate.series).toBeGreaterThan(0)
-      expect(r.structured.estimate.planNote).toMatch(/not available/)
-      expect(r.text).toMatch(/^Plan: the query service's plan is not available/m)
+      // Fine for the engine, not for this parser: valid, and the answer says that the names were not looked at.
+      const a = await rest(h, agent.key, 'validate_query', { expr: odd })
+      ok(a)
+      expect([a.structured.valid, a.structured.data.items.map((x: any) => [x.severity, x.code])]).toEqual([true, [['info', 'not-checked']]])
+      expect(a.text).toMatch(/^validate_query: valid PromQL; 0 error/)
+      // The other way round: invalid, in the engine's words; there is no place to point at.
+      const b = await rest(h, agent.key, 'validate_query', { expr: good })
+      ok(b)
+      expect([b.structured.valid, b.structured.resultType, b.structured.estimate.plan]).toEqual([false, null, null])
+      expect(b.structured.data.items).toEqual([{ severity: 'error', code: 'syntax', message: "parse error: unknown function with name 'rate'" }])
+      // What the engine does not have is not a syntax error.
+      const c = await rest(h, agent.key, 'validate_query', { expr: 'x{a="b"}' })
+      ok(c)
+      expect([c.structured.valid, c.structured.data.items[0].code]).toEqual([false, 'unsupported'])
+      // Both refuse it: the engine's words, this parser's place and suggestion.
+      const d = await rest(h, agent.key, 'validate_query', { expr: '1 + holt_winters(http_server_requests_total[5m], 0.5, 0.5)' })
+      ok(d)
+      expect(d.structured.data.items[0]).toMatchObject({ code: 'syntax', message: "1:5: parse error: unknown function with name 'holt_winters'", position: { offset: 4, line: 1, column: 5 }, suggestions: ['double_exponential_smoothing'] })
+      expect(d.structured.data.items[0].caret).toMatch(/\n {4}\^{12}\n$/)
+      // The engine names the place: that one is shown, and not where this parser stops.
+      const placed = 'up +\n  x smoothed'
+      h.prom.options.planSays[placed] = [400, 'bad_data', '2:5: parse error: unexpected identifier "smoothed"']
+      const e = await rest(h, agent.key, 'validate_query', { expr: placed })
+      ok(e)
+      expect(e.structured.data.items[0]).toMatchObject({ code: 'syntax', message: '2:5: parse error: unexpected identifier "smoothed"', position: { offset: 9, line: 2, column: 5 } })
+      expect(e.structured.data.items[0].caret).toMatch(/^ {2}x smoothed\n {4}\^+\n$/)
     } finally {
-      delete h.prom.options.noPlan
+      delete h.prom.options.planSays
     }
   })
 
-  it('TraceQL and LogQL are not available yet', async () => {
-    for (const lang of ['traceql', 'logql']) {
-      const r = await rest(h, agent.key, 'validate_query', { expr: '{ }', lang })
-      expect(r.structured.error.code).toBe('not-available-yet')
+  it('no answer from the engine is no verdict: an error, as query gives it', async () => {
+    const expr = 'rate(http_server_requests_total[5m])'
+    try {
+      for (const [says, status] of [
+        [[503, 'unavailable', 'try again'], 502],
+        [[503, 'timeout', 'query timed out'], 502],
+        [[403, 'forbidden', 'no'], 403],
+        [[400, 'bad_data', 'invalid parameter "end": too far away'], 400],
+      ] as const) {
+        h.prom.options.planSays = { [expr]: [...says] as [number, string, string] }
+        const r = await rest(h, agent.key, 'validate_query', { expr })
+        expect([r.status, r.structured.error?.code, 'valid' in r.structured], says[1]).toEqual([status, 'query-failed', false])
+      }
+      delete h.prom.options.planSays
+      h.prom.options.noPlan = true
+      const r = await rest(h, agent.key, 'validate_query', { expr })
+      expect([r.status, r.structured.error.code]).toEqual([422, 'query-failed'])
+    } finally {
+      delete h.prom.options.planSays
+      delete h.prom.options.noPlan
     }
   })
 })
@@ -220,7 +275,7 @@ describe('query', () => {
     expect(r.structured.format).toBe('digest')
     expect(r.structured.complete).toBe(true)
     expect(r.structured.seriesTotal).toBe(3)
-    expect(r.text).toMatch(/3 series, \d+ outlier\(s\); complete\./)
+    expect(r.text).toMatch(/; 3 series; complete\./)
     for (const item of r.structured.data.items) {
       expect(item).not.toHaveProperty('values')
       expect(item).not.toHaveProperty('points', expect.any(Array))
@@ -240,7 +295,7 @@ describe('query', () => {
     const sc = await rest(h, agent.key, 'query', { expr: 'scalar(sum(kube_node_info))', instant: true })
     expect(sc.structured.data.items[0].value).toBe(4)
     const table = await rest(h, agent.key, 'query', { expr: 'viz_shard_oldest_unflushed_seconds', format: 'table' })
-    expect(table.structured.data.items[0].values).toHaveLength(24)
+    expect(table.structured.data.items[0].values).toHaveLength(12)
     const raw = await rest(h, agent.key, 'query', { expr: 'viz_shard_oldest_unflushed_seconds', format: 'series', step: '1m', max_tokens: 400 })
     expect(raw.structured.truncated).toBe(true)
     expect(raw.structured.data.items[0].points.length).toBeLessThanOrEqual(60)
@@ -249,7 +304,14 @@ describe('query', () => {
   it('no data is said plainly', async () => {
     const r = await rest(h, agent.key, 'query', { expr: 'http_server_requests_total{service="nope"}' })
     ok(r)
-    expect(r.text).toMatch(/No data: the query matched no series/)
+    // It says what is known: nothing came back. That no series matched is only one of the reasons.
+    expect(r.text).toMatch(/No data: the query returned no series over this range\. Usual reasons: .*histogram_quantile\(\) over buckets without "le"/)
+    // In every format, and in the structured copy too.
+    for (const format of ['digest', 'table', 'series']) {
+      const x = await rest(h, agent.key, 'query', { expr: 'no_such_metric_total', format, max_tokens: 200 })
+      expect(x.text, format).toMatch(/No data: the query returned no series/)
+      expect(x.structured.explanation, format).toMatch(/^No data: the query returned no series over this range\. Usual reasons: /)
+    }
   })
 
   it('a query the service rejects comes back with its message as data and a position', async () => {
@@ -257,7 +319,8 @@ describe('query', () => {
     expect(r.status).toBe(400)
     expect(r.structured.error.code).toBe('query-failed')
     expect(r.text).toMatch(/```viz-data [0-9a-f]{8}\nerror \(bad_data\)/)
-    expect(r.text).toMatch(/at 1:\d+:/)
+    // The place is the engine's, with a caret under it.
+    expect(r.text).toMatch(/: 1:40: parse error: .*\nsum\(rate\(http_server_requests_total\[5m\]\n {39}\^\n/)
   })
 
   it('more series than the limit: the largest are digested and the rest counted', async () => {
@@ -332,7 +395,7 @@ describe('search_dashboards, get_dashboard, list_revisions', () => {
     ok(r)
     expect(r.structured.current).toBe(2)
     expect(r.structured.data.items[0]).toMatchObject({ number: 2, kind: 'patch', message: 'Shorter title' })
-    expect(r.text).toMatch(/#2 [0-9a-f]{12} \|/)
+    expect(r.text).toMatch(/#2 [0-9a-f]{32} \|/)
   })
 })
 
@@ -375,6 +438,28 @@ describe('monitors', () => {
     expect(missing.status).toBe(404)
   })
 
+  it('every state the ruler can send is shown as itself, those that need a look first', async () => {
+    const k = await makeKey(t.admin, ['read', 'monitors:read'], { kind: 'agent' })
+    const had = h.ruler.monitors.get(t.tenant)!
+    const states = openapi.components.schemas.Monitor.properties.state.enum
+    expect(states).toContain('warming')
+    h.ruler.monitors.set(t.tenant, states.map((state, i) => ({ view: { ...had[0]!.view, id: `mon_state_${i}`, name: `monitor ${i}`, state: state as 'ok', firingSince: null }, history: [] })))
+    try {
+      const r = await rest(h, k.key, 'list_monitors', {})
+      ok(r)
+      expect(r.structured.data.items.map((x: any) => x.state)).toEqual(['firing', 'pending', 'error', 'no_data', 'warming', 'unknown', 'ok'])
+      expect(r.structured.counts).toEqual(Object.fromEntries(states.map((s) => [s, 1])))
+      expect(r.text).toContain('[WARMING] monitor')
+      const one = await rest(h, k.key, 'get_monitor', { id: `mon_state_${states.indexOf('warming')}` })
+      expect(one.structured.state).toBe('warming')
+    } finally {
+      h.ruler.monitors.set(t.tenant, had)
+    }
+    // An agent learns what the states are from the description.
+    const said = toolByName('list_monitors')!.description
+    for (const s of states) expect(said, s).toMatch(new RegExp(`\\b${s}\\b`))
+  })
+
   it('without a ruler binding they say so', async () => {
     const k = await makeKey(t.admin, ['read', 'monitors:read'], { kind: 'agent' })
     const none = harness({ deps: { monitors: () => null } })
@@ -384,13 +469,15 @@ describe('monitors', () => {
   })
 })
 
-describe('annotate', () => {
-  it('is not available yet and writes nothing', async () => {
+describe('annotate, listed until D110 and always refused', () => {
+  it('is no longer a tool; a call from an old tool list is told what to do instead, and nothing is asked or written', async () => {
     const before = h.prom.calls.length
     const r = await rest(h, agent.key, 'annotate', { text: 'deploy 42' })
-    expect(r.status).toBe(501)
-    expect(r.structured.error.code).toBe('not-available-yet')
+    expect(r.status).toBe(404)
+    expect(r.structured.error.code).toBe('unknown-tool')
+    expect(r.structured.error.message).toMatch(/annotate is gone/)
     expect(h.prom.calls.length).toBe(before)
+    expect((await mcp(h, agent.key, 'annotate', { text: 'deploy 42' }).catch((e: Error) => e)) instanceof Error).toBe(true)
   })
 })
 

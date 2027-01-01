@@ -186,7 +186,7 @@ test('the Query page has each query route with what it needs and what it may als
   const words = plan.also
   try {
     plan.also = '`time` (now), or `start` and `end` together'
-    assert.throws(() => blocks(f, { tools: [] }, {})['query-metrics'](), /plan: `also` names end, start, time, and the route may have end, start, step, time/)
+    assert.throws(() => blocks(f, { tools: [] }, {})['query-metrics'](), /plan: `also` names end, start, time, and the route may have end, lang, start, step, time/)
   } finally {
     plan.also = words
   }

@@ -1,4 +1,4 @@
-With MCP, connect to `https://viz.bitcru.sh/mcp`. A client that can sign in needs no key: it asks a person, who approves it. [Setup for each client](/docs/mcp.md).
+With MCP, connect to `https://viz.bitcru.sh/mcp`. Its tools query metrics (PromQL), traces (TraceQL) and logs (LogQL), read one trace, read dashboards and monitors, and propose changes to dashboards. A client that can sign in needs no key: it asks a person, who approves it. [Setup for each client](/docs/mcp.md).
 
 Without MCP you need a key: one long word that begins with `viz_`. Whoever has a key with the scope `admin` can [make you one](/docs/keys-and-scopes.md); `read` is enough to ask about metrics, logs and traces. Send it as `Authorization: Bearer <key>`. A key belongs to one tenant, so no request names a tenant.
 

@@ -264,7 +264,7 @@ export async function run({ stage, state, runs = 20 }) {
 
   // MCP over /mcp, with the agent key.
   const list1 = await mcp(base, keys.agent, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
-  const call = (id, name, args) => mcp(base, keys.agent, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })
+  const call = (id, name, args) => mcp(base, keys.agent, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: { 'sh.bitcru.viz/structured': true } } })
   const lm = await call(2, 'list_monitors', {})
   const gm = threshold.json?.id ? await call(3, 'get_monitor', { id: threshold.json.id }) : null
   const q = await call(4, 'query', { expr: 'max by (run) (viz_trial2_value)', from: 'now-30m' })
@@ -275,7 +275,7 @@ export async function run({ stage, state, runs = 20 }) {
     tools: list1.json?.result?.tools?.map((t) => t.name) ?? null,
     list_monitors: { status: lm.status, isError: lm.json?.result?.isError ?? null, head: text(lm).split('\n')[0], namesShown: ['trial2 value high', 'trial2 wave anomaly'].filter((n) => text(lm).includes(n)) },
     get_monitor: gm ? { isError: gm.json?.result?.isError ?? null, head: text(gm).split('\n')[0] } : null,
-    query: { isError: q.json?.result?.isError ?? null, head: text(q).split('\n')[0], series: q.json?.result?.structuredContent?.total ?? null },
+    query: { isError: q.json?.result?.isError ?? null, head: text(q).split('\n')[0], series: q.json?.result?.structuredContent?.seriesTotal ?? null },
     validate_query: { isError: vq.json?.result?.isError ?? null, head: text(vq).split('\n')[0], plan: vq.json?.result?.structuredContent?.estimate?.plan ?? null, planNote: vq.json?.result?.structuredContent?.estimate?.planNote ?? null },
     search_telemetry: { isError: st.json?.result?.isError ?? null, head: text(st).split('\n')[0] },
     ms: [list1, lm, gm, q, vq, st].filter(Boolean).map((r) => Math.round(r.ms)),

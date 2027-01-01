@@ -110,10 +110,10 @@ What an error looks like:
 What a digest looks like (`renderDigest(…, { format: 'markdown', maxTokens: 350 })`):
 
 ```
-# Service RED overview (service_red, rev 5cfaa44856d4)
+# Service RED overview (service_red, rev 90bc7d2a116f)
 On-call view for one HTTP service. Answers: is the service healthy right now, …
 range 2023-11-14T22:13:20.000Z → 2023-11-14T22:23:20.000Z; variables env=prod service=checkout route=*
-16 panels: 1 crit, 0 warn, 0 with outliers, 13 no data
+16 panels: 1 crit, 13 no data
 
 ## [CRIT] Error ratio — error_ratio (stat, ratio)
 Share of requests answered with 5xx. The SLO is 0.1%; above 1% is an incident and pages.
@@ -146,7 +146,7 @@ through, multi-value and all.
 
 - `value`: the panel's reducer over the window (`options.reduce` on stat/table, default `last`). Thresholds are evaluated on it (`state`); `worst` is the worst state of min/max in the window.
 - `trend`: least-squares slope (units per second); direction is `flat` when the fitted change over the window is within 5% of the series' magnitude; `relChange` = (last − first) / |first|.
-- `outlier`: robust z-score of the series' mean among its peers, `0.6745·(x − median)/MAD` (falls back to mean absolute deviation when MAD = 0), flagged above 3.5; needs at least 4 series.
+- `outlier`: robust z-score of the series' mean among its peers, `0.6745·(x − median)/MAD` (falls back to mean absolute deviation when MAD = 0), flagged above 3.5; needs at least 4 series. The text says "far from the other series (z …)", and a panel's badge `FAR FROM THE OTHERS`: the series of one panel are compared with each other, which is no finding by itself.
 - `gaps`: spacing above 1.5 × step (given, or the median spacing); `stale` when the last sample is more than 1.5 steps before the range end.
 - top-k (default 5): breaching series first, then outliers, then largest value. The panel `state` and `omitted` counts cover the series that were cut.
 - Rendering order (`panelOrder`): crit, warn, info, panels with outliers, no data, panels that reached a threshold within the window, the rest in layout order, text panels last. Whole panels are written until one does not fit; the rest get one-line summaries while space lasts. The output never exceeds `maxTokens × 4` characters, and a call always advances the cursor by at least one panel.
@@ -278,5 +278,6 @@ implementation for the differential test only; it is never imported from `src/`)
   would remove the duplication.
 - `queryInstant` can return `PromScalar`; `digestPanel` does not accept it (a caller can wrap it as a one-series
   vector).
-- The contract has no result shape for TraceQL or LogQL queries, which the dashboard schema allows as query
-  languages; digests are defined for Prometheus shapes only.
+- Digests are of Prometheus shapes. A TraceQL or LogQL query that returns numbers has one after its caller
+  turned the answer into a matrix (`mcp/` does); one that returns traces or lines has none, and the caller says
+  so with `unread` (`PanelDigest`).

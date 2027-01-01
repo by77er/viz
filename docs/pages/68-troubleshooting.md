@@ -145,6 +145,10 @@ The agent's API key lacks a scope that the tool needs. [The tool catalog](/docs/
 
 Status 403. The connection was approved without this. Connect again from the agent, and leave the scope ticked on viz's page.
 
+### `This application may read metrics only` {#approval-needed}
+
+The agent asked for logs or traces, and was approved when viz's page still said "read your metrics". [Connect it again](/docs/mcp#connected-before).
+
 ### The browser shows an error after Approve {#approve-error}
 
 The approval worked. The agent runs on another computer, and the browser cannot reach it: [what to do](/docs/mcp#approve-remote).

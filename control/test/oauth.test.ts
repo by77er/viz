@@ -99,7 +99,7 @@ describe('the authorization request: exact redirect URIs, PKCE S256 only, and ne
     expect(res.headers.get('Location')).toBeNull()
     expect(res.text).toContain('Access goes to: 127.0.0.1:33418')
     expect(res.text).toContain('                Any program listening on that port of that computer can receive it.')
-    expect(res.text).toMatch(/read\s+read your metrics/)
+    expect(res.text).toMatch(/read\s+read your metrics, logs and traces/)
     expect(res.text).toMatch(/dashboards:write\s+suggest new dashboards and changes, for a person to apply/)
     expect(res.text).toContain(`Resource:       ${RESOURCE}`)
     expect(res.text).toContain(`${ORIGIN}/api/v1/control/oauth/approve`)

@@ -17,6 +17,11 @@ export interface Limits {
   deadlineMs: number
   /** Timeout passed to the query service per query. */
   queryTimeoutMs: number
+  /**
+   * Wall time of a call that reads traces or logs, instead of `deadlineMs`: those are read from
+   * files, not answered from an index of series (searches at volume took 5 to 10 s, spike S17).
+   */
+  signalDeadlineMs: number
   /** Points a range query may ask for (Prometheus' own cap is 11,000). */
   maxPoints: number
   /** Metrics described in detail per search page (one series call each). */
@@ -37,6 +42,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxParallel: 6,
   deadlineMs: 10_000,
   queryTimeoutMs: 8_000,
+  signalDeadlineMs: 25_000,
   maxPoints: 11_000,
   maxDescribed: 20,
   namesTtlMs: 30_000,
@@ -66,11 +72,25 @@ export interface Usage {
   queries: number
   series: number
   points: number
+  /** Bytes of stored files the queries read, as the query service counts them. */
+  bytes: number
+  /** Samples, spans and log lines the query service held to answer. */
+  rows: number
   upstreamCalls: number
   ms: number
 }
 
-export const newUsage = (): Usage => ({ queries: 0, series: 0, points: 0, upstreamCalls: 0, ms: 0 })
+export const newUsage = (): Usage => ({ queries: 0, series: 0, points: 0, bytes: 0, rows: 0, upstreamCalls: 0, ms: 0 })
+
+/** Add what one query read, from the query service's cost headers. */
+export function addCost(u: Usage, headers: Record<string, string>): void {
+  const n = (name: string): number => {
+    const v = Number(headers[name] ?? '0')
+    return Number.isFinite(v) && v > 0 ? v : 0
+  }
+  u.bytes += n('x-viz-bytes-read')
+  u.rows += n('x-viz-rows-decoded') + n('x-viz-samples-loaded')
+}
 
 /**
  * The per-identity budget hook. `admit` runs before a tool, `record` after it with the
@@ -97,13 +117,19 @@ export interface Session {
   limits: Limits
   /** Unix milliseconds, fixed for the whole call so every part of it agrees on "now". */
   now: number
-  /** Monotonic deadline for this call (performance.now() based). */
+  /** When the call began, and when it has to end (performance.now() based). */
+  started: number
   deadline: number
   /** Base URL of the app, for deep links. */
   appUrl: string
   usage: Usage
   /** The tenant's metric names, from the query service with the caller's credential. */
   metricNames(): Promise<string[]>
+}
+
+/** Give a call that reads traces or logs the time those take. */
+export function allowSignalTime(s: Session): void {
+  s.deadline = Math.max(s.deadline, s.started + s.limits.signalDeadlineMs)
 }
 
 // ---- metric names, reused briefly per tenant ----

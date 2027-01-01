@@ -135,7 +135,7 @@ describe('words', () => {
     expect(masked(secret)).not.toContain('AbCd')
   })
   it('what a key can do, in words (design review M1)', () => {
-    expect(canWords(['read', 'admin'])).toBe('Read your metrics; Manage this tenant')
+    expect(canWords(['read', 'admin'])).toBe('Read your metrics, logs and traces; Manage this tenant')
     expect(canWords(['dashboards:apply', 'write'])).toBe('Send data; Change dashboards by itself, without asking')
     expect(canWords(['future:scope'])).toBe('future:scope')
     expect(canWords([])).toBe('Nothing')
@@ -165,9 +165,9 @@ describe('the text form', () => {
     const r = key({ id: 'k_r', name: 'grafana', scopes: ['read'], prefix: 'viz_R', disabled: true, createdBy: { subject: 'key:k_a', kind: 'key', name: 'owner' } })
     const t = listText([a, r], 'acme', NOW, (k) => k.id === 'k_a', (s) => s === 'key:k_a', UTC)
     expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. viz does not record yet when a key was last used.')
-    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: manage this tenant (admin), read your metrics (read). Enabled. Created 1 Dec 09:00 by first admin key. It is the last admin key")
+    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: manage this tenant (admin), read your metrics, logs and traces (read). Enabled. Created 1 Dec 09:00 by first admin key. It is the last admin key")
     // As the table says it (design review m7): made by this tab's key.
-    expect(t).toContain("grafana (viz_R): a key. Can: read your metrics (read). Disabled. Created 1 Dec 09:00 by this tab's key.")
+    expect(t).toContain("grafana (viz_R): a key. Can: read your metrics, logs and traces (read). Disabled. Created 1 Dec 09:00 by this tab's key.")
   })
   it('says when each key was last used once control knows it of any (APP-F23)', () => {
     const t = listText([key(), key({ id: 'k_r', name: 'ingest', lastUsedAt: NOW - 3 * 3_600_000 })], 'acme', NOW, () => false, () => false, UTC)

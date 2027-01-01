@@ -76,7 +76,7 @@ export const SCHEMAS = {
       counting: object({ method: S, maxSeries: INT, maxPairs: INT }),
     }),
   }),
-  PlanAnswer: object({ status: { const: 'success' }, data: ref('QueryPlan') }),
+  PlanAnswer: object({ status: { const: 'success' }, data: { oneOf: [ref('QueryPlan'), ref('SignalPlan')] } }),
   // query/src/coordinator.ts, QueryPlan
   QueryPlan: object({
     execution: said({ enum: ['single', 'split', 'none'] }, 'In one place, split over several, or nothing to read.'),
@@ -92,6 +92,21 @@ export const SCHEMAS = {
     warnings: said(list(S), 'Limits it may pass: only running it tells.'),
     limitsChecked: list(S),
     ledgerVersion: INT,
+  }),
+  // contracts/engine.ts, SignalPlan: the plan of a TraceQL or LogQL query
+  SignalPlan: object({
+    lang: { enum: ['traceql', 'logql'] },
+    returns: said({ enum: ['traces', 'lines', 'numbers'] }, 'What the query answers.'),
+    ledgerVersion: INT,
+    filesListed: said(INT, 'The files that the time range touches.'),
+    filesSkipped: said(INT, 'Of those, the ones that hold nothing the query asks for.'),
+    filesToRead: INT,
+    bytesToRead: INT,
+    rowsAtLeast: said(INT, 'The query holds at least this many spans or log lines.'),
+    rowsAtMost: { type: ['integer', 'null'], description: 'It holds at most this many of those that are in files; null when `partial`.' },
+    rowsLimit: said(INT, 'How many one query may hold.'),
+    partial: said(BOOL, 'The query reads whole traces: what they have outside the range comes on top.'),
+    refusal: { oneOf: [{ type: 'null' }, object({ errorType: S, error: S })], description: 'The refusal it is sure to get, or null. What is not in files yet is not counted, and can still have it refused.' },
   }),
   LogAnswer: object({ status: { const: 'success' }, data: ref('LogResult') }),
   LogResult: byField('resultType', { streams: 'LogStreams', vector: 'LogVector', matrix: 'LogMatrix' }),
@@ -386,7 +401,7 @@ export const ROUTES = [
   metrics('buildInfo', '/api/v1/status/buildinfo', GET, 'Name a version, for a client that checks one', [], 'BuildInfoAnswer'),
   metrics('tsdbStatus', '/api/v1/status/tsdb', GET, 'Count the series, by metric and by label', REPORT, 'TsdbStatusAnswer'),
   metrics('cardinality', '/api/v1/status/cardinality', GET, 'Count the series in more detail, and the new ones', [...REPORT, p('lookback', { gives: 'as long as the range', description: 'A duration: a series seen this long before start is not new.' })], 'CardinalityAnswer', { more: 'viz\'s own; Prometheus has no such path.' }),
-  metrics('plan', '/api/v1/plan', BOTH, 'Say what a query would read, without running it', [need('query'), p('time', { gives: 'now' }), p('start', { description: `${TIME} With end and step, in place of time.` }), p('end'), p('step')], 'PlanAnswer', { more: 'viz\'s own; Prometheus has no such path. It takes the parameters of an instant query, or those of a range query.', also: '`time` (now), or `start`, `end` and `step` together' }),
+  metrics('plan', '/api/v1/plan', BOTH, 'Say what a query would read, without running it', [need('query', { description: 'The query, in the language that `lang` names.' }), p('lang', { gives: '`promql`', schema: { enum: ['promql', 'traceql', 'logql'] }, description: 'The language of the query.' }), p('time', { gives: 'now' }), p('start', { description: `${TIME} With end and step, in place of time.` }), p('end'), p('step')], 'PlanAnswer', { more: 'viz\'s own; Prometheus has no such path. It takes the parameters of an instant query, or those of a range query. For TraceQL and LogQL the answer is a SignalPlan.', also: '`lang` (`promql`); `time` (now), or `start`, `end` and `step` together' }),
 
   // Tempo's HTTP API: query/src/sigroutes.ts.
   traces('searchTraces', '/api/search', GET, 'Find the traces that match a TraceQL query', [p('q', { gives: 'every trace', description: 'TraceQL.' }), ...TEMPO_RANGE, atMost('20', 'At most this many traces.'), p('spss', { gives: '3', schema: INT, description: 'At most this many spans of each trace.' })], 'TraceSearch', { not: 'search by tags (`tags`, `minDuration`, `maxDuration`)' }),
