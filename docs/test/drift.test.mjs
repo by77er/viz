@@ -83,7 +83,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     'remote_write', // Prometheus's name for it
     ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
-    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required'],
+    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval'],
   ])
   const unknown = new Set()
   for (const text of Object.values(md)) for (const s of spans(text).filter((x) => !x.includes('/'))) for (const m of s.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) if (!known.has(m[0]) && !/^[a-z]+_(total|seconds|bytes|celsius)$/.test(m[0])) unknown.add(m[0])
@@ -138,6 +138,7 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
   for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
   const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
   for (const [p, v] of Object.entries(f.ruler.openapi.paths)) assert.deepEqual(openapi.paths[p], rename(v), p)
+  assert.deepEqual(openapi.webhooks, rename(f.ruler.openapi.webhooks), 'what viz sends')
   const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
   const gatewayPaths = [...f.gateway.controlOauthPaths, ...f.mcp.prmPaths, ...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
   for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)

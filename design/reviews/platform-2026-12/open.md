@@ -21,7 +21,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | MCP-F20 | [mcp](mcp.md) | `get_schema` is larger than it says |
 | MCP-F21 | [mcp](mcp.md) | Nits |
 | DOC-F19 | [docs](docs.md) | Nits |
-| MON-F13 (major) | [monitors](monitors.md) | A receiver cannot learn how to check a signature |
 | MON-F17 | [monitors](monitors.md) | `noData: alerting` with an expression advises a field that the API refuses |
 | APP-F20 | [app](app.md) | "Which is why the monitor cannot be evaluated", when it can |
 | APP-F23 | [app](app.md) | Settings says that a key's last use is reported every hour, and nothing reports it |

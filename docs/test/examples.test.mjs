@@ -1,11 +1,15 @@
 // The examples in the docs are checked, not run (docs/README.md, "How the examples are checked"): every curl command's URL is a
 // path viz answers, every JSON body parses, and each body is put through the code that would receive it: OTLP and Loki JSON
 // through edge's own decoders (nothing refused), a tool call's arguments through mcp's checkArgs against the tool's live input
-// schema, a monitor through the schema backtest_monitor holds it to, and every PromQL through mcp's parser. Nothing is sent to a
+// schema, a monitor through the schema backtest_monitor holds it to, and every PromQL through mcp's parser. The two webhook receivers are
+// the exception: they are run, and sent what the ruler's own code signs. Nothing is sent to a
 // running viz: what these catch is a wrong path, a malformed body or an argument the schema refuses, not a wrong answer.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 import { frontMatter, parse } from '../lib/markdown.mjs'
@@ -112,6 +116,64 @@ test('every example names a tool the server has, and is valid for its input sche
 const withoutExample = live.tools.map((t) => t.name).filter((name) => !examples[name])
 test('every tool has an example', { todo: withoutExample.length ? `no example yet for ${withoutExample.join(', ')}` : false }, () => {
   assert.deepEqual(withoutExample, [])
+})
+
+const marked = (check) => pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === check))
+
+test('the notification on the page has the fields of one that viz sends', async () => {
+  const { jsonPayload } = await import(join(ROOT, 'ruler/src/payload.ts'))
+  const shape = (v) => (Array.isArray(v) ? v.map(shape) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, /abels|annotations/.test(k) ? 'labels' : shape(x)])) : v === null ? 'null' : typeof v)
+  const shown = marked('notification')
+  assert.equal(shown.length, 1)
+  const alert = { fingerprint: 'f', labels: { alertname: 'A' }, annotations: {}, status: 'firing', startsAt: 0, endsAt: null, value: 1 }
+  const sent = JSON.parse(JSON.stringify(jsonPayload({ groupKey: 'g', receiver: 'r', groupLabels: {}, externalUrl: '' }, [alert], 'k')))
+  assert.deepEqual(shape(JSON.parse(shown[0].text)), shape(sent))
+})
+
+test('the receivers on the page run, take what viz signs once, and refuse everything else', async () => {
+  const { signatureHeader } = await import(join(ROOT, 'ruler/src/signature.ts'))
+  const { jsonPayload, webhookPayload } = await import(join(ROOT, 'ruler/src/payload.ts'))
+  const secret = 'the secret of this test, 0123456789'
+  const alert = { fingerprint: 'f', labels: { alertname: 'Zu viel «heiß»' }, annotations: {}, status: 'firing', startsAt: 0, endsAt: null, value: 1 }
+  const group = { groupKey: 'g', receiver: 'r', groupLabels: {}, externalUrl: '' }
+  const programs = marked('receiver')
+  assert.deepEqual(programs.map((b) => b.attrs.title), ['receiver.mjs', 'receiver.py'])
+  for (const program of programs) {
+    const dir = mkdtempSync(join(tmpdir(), 'viz-receiver-'))
+    writeFileSync(join(dir, program.attrs.title), program.text)
+    const port = await new Promise((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => resolve(p)) }) })
+    const run = spawn(program.lang === 'python' ? 'python3' : process.execPath, [program.attrs.title], { cwd: dir, env: { PATH: process.env.PATH, WEBHOOK_SECRET: secret, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] })
+    let said = ''
+    run.stdout.setEncoding('utf8').on('data', (text) => (said += text))
+    const until = async (what) => { for (let i = 0; i < 200 && !what(); i++) await new Promise((r) => setTimeout(r, 50)); assert.ok(what(), `${program.attrs.title} said: ${said}`) }
+    try {
+      await until(() => said.includes('listening'))
+      await new Promise((r) => setTimeout(r, 100))
+      const post = async (body, headers) => (await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body })).status
+      const now = Date.now()
+      const one = JSON.stringify(jsonPayload(group, [alert], 'key-1'))
+      const two = JSON.stringify(webhookPayload(group, [{ ...alert, status: 'resolved', endsAt: 1 }]))
+      const signed = async (key, body, at = now, by = secret) => ({ 'Idempotency-Key': key, 'X-Viz-Signature': await signatureHeader(by, at, key, body) })
+      assert.equal(await post(one, await signed('key-1', one)), 204)
+      assert.equal(await post(one, await signed('key-1', one, now - 60_000)), 204, 'a copy, signed when it was sent')
+      assert.equal(await post(two, await signed('key-2', two)), 204)
+      const refused = {
+        'no signature': [one, { 'Idempotency-Key': 'key-3' }],
+        'another secret': [one, await signed('key-3', one, now, 'another')],
+        'another body': [two, await signed('key-3', one)],
+        'another key': [one, { ...(await signed('key-1', one)), 'Idempotency-Key': 'key-3' }],
+        'an old one': [one, await signed('key-3', one, now - 6 * 60_000)],
+        'one of the future': [one, await signed('key-3', one, now + 6 * 60_000)],
+        'half a signature': [one, { 'Idempotency-Key': 'key-3', 'X-Viz-Signature': (await signed('key-3', one))['X-Viz-Signature'].slice(0, -2) }],
+      }
+      for (const [what, [body, headers]] of Object.entries(refused)) assert.equal(await post(body, headers), 401, `${program.attrs.title}: ${what}`)
+      await until(() => said.split('\n').length > 3)
+      assert.deepEqual(said.trim().split('\n'), ['listening', 'firing Zu viel «heiß»', 'resolved Zu viel «heiß»'])
+    } finally {
+      run.kill()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 })
 
 test('every PromQL and JSON block parses', () => {

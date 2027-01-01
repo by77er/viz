@@ -310,6 +310,7 @@ c98a86f.
 - **Should:** "Both APIs are described in full, with every schema" (`docs/pages/50-dashboards-and-monitors.md`).
 - **Fix:** a section "Receive notifications" with a program that checks a signature, run by the documentation's tests; a
   schema for the config. Medium.
+- **Repaired**: both, and the message with its headers is in `/openapi.json` too (`webhooks`).
 
 ### MON-F22, major: a healthy monitor looks as if it had not been evaluated for minutes
 

@@ -89,6 +89,119 @@ When the settings change, every destination they name hears at once what fires, 
 
 Very long labels and annotations are shortened, and a message holds at most 500 alerts and 1 MB. The message says so: the annotation `viz_truncated` names what was shortened, and `truncatedAlerts` counts the alerts that are left out. The monitor's history has both. Two alerts whose labels differ only in what was cut off stay two alerts but read the same, and a silence made from one silences both.
 
+### Receive notifications {#receive}
+
+viz sends a `POST` with a JSON body. With the format `json` it looks like this; `alertmanager` is version 4 of Alertmanager's webhook. Every field of both, and of the configuration, is in [/openapi.json](/openapi.json).
+
+```json check=notification
+{
+  "version": "viz.notification/v1",
+  "idempotencyKey": "5b1f0c2e9a7d4f38c6e0b9a1d2f34857",
+  "status": "firing",
+  "receiver": "viz:default",
+  "groupKey": "{}:{alertname=\"High error rate\"}",
+  "groupLabels": {"alertname": "High error rate"},
+  "externalURL": "",
+  "truncatedAlerts": 0,
+  "alerts": [{
+    "status": "firing",
+    "name": "High error rate",
+    "labels": {"alertname": "High error rate", "service": "checkout"},
+    "annotations": {"summary": "5% of requests fail"},
+    "startsAt": "2026-12-24T09:30:00.000Z",
+    "endsAt": null,
+    "value": 0.05,
+    "fingerprint": "1f3870be274f6c49"
+  }]
+}
+```
+
+Give the webhook a secret (`webhookSecret` in the settings, `secret` in a receiver; 16 characters or more, random) and check every message, because anybody who learns the address can send to it. Two headers matter:
+
+- `Idempotency-Key` is the same on every copy of one message. viz sends a message again until it is answered with 2xx, so act on each key once.
+- `X-Viz-Signature` is there when a secret is set: `t=<Unix seconds>,v1=<hex>`. `t` is when this copy was sent. The hex is the HMAC-SHA256, with your secret, of `t`, a dot, the `Idempotency-Key`, a dot, and the body, byte for byte as it arrived. Refuse a message whose signature is missing or wrong, or whose `t` is more than five minutes away from your clock.
+
+A receiver in Node, with nothing installed:
+
+```js check=receiver title=receiver.mjs
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createServer } from 'node:http'
+
+const secret = process.env.WEBHOOK_SECRET
+if (!secret) throw new Error('set WEBHOOK_SECRET')
+
+function fromViz(headers, body) {
+  const signature = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(headers['x-viz-signature'] ?? '')
+  if (!signature) return false
+  const [, t, hex] = signature
+  if (Math.abs(Date.now() / 1000 - Number(t)) > 300) return false
+  const mac = createHmac('sha256', secret).update(`${t}.${headers['idempotency-key']}.`).update(body).digest()
+  return timingSafeEqual(mac, Buffer.from(hex, 'hex'))
+}
+
+// Keep these where they outlast a restart, for a day.
+const done = new Set()
+
+const server = createServer(async (request, response) => {
+  const parts = []
+  for await (const part of request) parts.push(part)
+  const body = Buffer.concat(parts)
+  if (!fromViz(request.headers, body)) return response.writeHead(401).end()
+  const key = request.headers['idempotency-key']
+  if (!done.has(key)) {
+    for (const alert of JSON.parse(body).alerts) console.log(alert.status, alert.labels.alertname)
+    done.add(key)
+  }
+  response.writeHead(204).end()
+})
+server.listen(process.env.PORT ?? 8080, () => console.log('listening'))
+```
+
+The same in Python:
+
+```python check=receiver title=receiver.py
+import hashlib, hmac, json, os, re, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+secret = os.environ["WEBHOOK_SECRET"].encode()
+
+def from_viz(headers, body):
+    signature = re.fullmatch(r"t=([0-9]+),v1=([0-9a-f]{64})", headers.get("X-Viz-Signature", ""))
+    if not signature or abs(time.time() - int(signature[1])) > 300:
+        return False
+    signed = f"{signature[1]}.{headers.get('Idempotency-Key')}.".encode() + body
+    return hmac.compare_digest(hmac.new(secret, signed, hashlib.sha256).hexdigest(), signature[2])
+
+# Keep these where they outlast a restart, for a day.
+done = set()
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not from_viz(self.headers, body):
+            return self.answer(401)
+        key = self.headers["Idempotency-Key"]
+        if key not in done:
+            for alert in json.loads(body)["alerts"]:
+                print(alert["status"], alert["labels"]["alertname"], flush=True)
+            done.add(key)
+        self.answer(204)
+
+    def answer(self, status):
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+server = ThreadingHTTPServer(("", int(os.environ.get("PORT", 8080))), Receiver)
+print("listening", flush=True)
+server.serve_forever()
+```
+
+Answer as soon as you have the message: viz waits ten seconds for an answer, and what goes to the same address waits with it. Both programs listen for plain HTTP, and a webhook must be `https`, so put them behind whatever ends TLS for you.
+
 ### Routes {#monitor-routes}
 
 {{block:ruler-routes}}

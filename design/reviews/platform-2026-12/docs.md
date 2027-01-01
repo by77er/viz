@@ -107,7 +107,7 @@ Each command is run by a shell exactly as printed; only the hostname and the key
 |---|---|---|---|
 | DOC-70 | Trust the list "Being added" | broken | DOC-F11, `todo` |
 | DOC-71 | Trust "not yet" on the other pages | works | test. It fails as soon as the sign-in page or histograms ship and the page still says "yet" |
-| DOC-72 | Check that a webhook call comes from viz | broken | DOC-F6, `todo` |
+| DOC-72 | Check that a webhook call comes from viz | broken | DOC-F6, repaired since |
 
 ### By hand only
 
@@ -213,6 +213,8 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Reproduce.** DOC-72. MON-F13 is the same finding, from the side of the monitors.
 - **Fix, small.** A section "Check that a call comes from viz": the header, five lines of code, how old a `t` to
   refuse, and an example of the body in both formats.
+- **Repaired**: "Receive notifications" on the page of the monitors, with a receiver in Node and one in Python that the
+  documentation's tests run. The body is shown in one format; `/openapi.json` has both.
 
 ### DOC-F7 (major): what the page says after a refusal is wrong when only part was refused, and five limits are missing
 
