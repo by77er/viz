@@ -144,6 +144,16 @@ const MUTANTS = [
   ['destroy: how many objects are left is never said', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', '    continue\n'],
   ['destroy: every object is a line in the log', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', ''],
   ['destroy: the time left is that of all objects', 'resources.mjs', '* left / 60_000)', '* keys.length / 60_000)'],
+  // Many objects with one call (OPS-F16)
+  ['many: what a call did not delete is forgotten', 'resources.mjs', 'left.push(...(await many(all.slice(at, at + BATCH_KEYS))))', 'await many(all.slice(at, at + BATCH_KEYS))'],
+  ['many: what is left when a call is refused is forgotten', 'resources.mjs', '    keys = [...left, ...all.slice(at)]', '    keys = left'],
+  ['many: a key goes into the XML as it is', 'lib/r2-batch.mjs', '<Key>${xml(k)}</Key>', '<Key>${k}</Key>'],
+  ['many: a key that XML cannot hold is sent all the same', 'lib/r2-batch.mjs', 'const left = keys.filter((k) => !writable(k))', 'const left = []'],
+  ['many: a refused key is read as it stands in the XML', 'lib/r2-batch.mjs', 'unxml(/<Key>', 'String(/<Key>'],
+  ['many: a failure for a moment is final', 'lib/r2-batch.mjs', 'if (res.status < 500 && res.status !== 429) attempt = ATTEMPTS', 'attempt = ATTEMPTS'],
+  ['many: a refusal is asked for again and again', 'lib/r2-batch.mjs', 'if (res.status < 500 && res.status !== 429) attempt = ATTEMPTS', ''],
+  ['many: only a token of the account is known', 'lib/r2-batch.mjs', 'if (!(e instanceof CfError)) throw e', 'throw e'],
+  ['many: the secret is the token itself', 'lib/r2-batch.mjs', 'secretAccessKey: sha256(token)', 'secretAccessKey: token'],
   // D75: hostnames (configure.mjs, lib/domains.mjs, release.mjs, smoke.mjs)
   ['D75: vis detached (the production gateway holds only the domain)', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).slice(0, 1).map('],
   ['D75: vis listed before viz', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).reverse().map('],
@@ -292,7 +302,7 @@ try {
   // not a work tree: go on
 }
 
-const TESTS = ['test/release.test.mjs', 'test/release-checks.test.mjs', 'test/configure.test.mjs', 'test/review-d69.test.mjs', 'test/workflow.test.mjs', 'test/oauth-gate.test.mjs', 'test/resources.test.mjs', 'test/upgrade-production.test.mjs', 'test/domains.test.mjs', 'test/smoke.test.mjs']
+const TESTS = ['test/release.test.mjs', 'test/release-checks.test.mjs', 'test/configure.test.mjs', 'test/review-d69.test.mjs', 'test/workflow.test.mjs', 'test/oauth-gate.test.mjs', 'test/resources.test.mjs', 'test/r2-batch.test.mjs', 'test/upgrade-production.test.mjs', 'test/domains.test.mjs', 'test/smoke.test.mjs']
 // A mutant may name the test files that hold its property (a fifth element); only those run for it.
 const run = (tests = TESTS) => {
   try {
