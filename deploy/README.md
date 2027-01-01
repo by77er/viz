@@ -3578,11 +3578,13 @@ production").
   - **The smoke test does not look at the publisher**, nor at whether agents that registered before are still known, nor at whether a ledger can write its log: a publisher that
     publishes nothing passes, and so do another `OAUTH_CLIENT_KEY` and a stuck log (`RUNNING.md`, "Storage needs repair"). All three were seen on a stage.
   - **Two `deploy.sh` runs of one deployment at once** are kept apart by the workflow only, not between two shells.
-  - **Deleting a stage's objects 1,000 at a time has not run on Cloudflare.** `destroy` asks R2's S3 API for it, with the deployment's own token
-    (`lib/r2-batch.mjs`). Should R2 refuse, it says so and deletes them one at a time, about seven minutes for each thousand, and says how far it is.
+  - **What R2 answers for an object that is gone is not checked on Cloudflare.** `destroy` deletes a stage's objects 1,000 with each call of R2's S3 API, with the
+    deployment's own token (`lib/r2-batch.mjs`); a 404 counts as deleted, and an answer that does not name what it left fails the call, so that its keys go one
+    at a time. Should R2 refuse the calls, it says so and deletes one at a time, about seven minutes for each thousand, and says how far it is.
+    **Measured on Cloudflare** on 2027-01-01, 16:38 UTC: a stage with 2,949 objects, 8 Workers, 9 object namespaces, 4 queues, a bucket and a KV namespace was gone in 16 s,
+    with three such calls and none one at a time; before, 2,375 objects took 17 min 22 s (OPS-F16).
     The signature equals the one in AWS's documentation and that of botocore 1.45.11 for the same request (`test/r2-batch.test.mjs` holds the first).
-    Mutants (`scripts/mutants-release.mjs many:` and `destroy:`, on a copy): 12 of 12 and 4 of 4 killed. An object that is gone (404) counts as deleted, and an answer that
-    does not name what it left fails the call, so that its keys go one at a time. That Cloudflare answers 404 there is not checked.
+    Mutants (`scripts/mutants-release.mjs many:` and `destroy:`, on a copy): 12 of 12 and 4 of 4 killed.
 
 - **CI in a browser (D109), not done:**
   - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until
