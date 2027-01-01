@@ -65,3 +65,15 @@ connection, the refused requests, the times.
 
 Destroyed at 04:50:48 to 04:50:58: `destroy` returned 0, and `node deploy/resources.mjs leftovers --stage consent` listed nothing at 04:51. The cost was not read from the analytics. The page has changed
 since that commit, so a new stage is needed before it is released.
+
+## The second stage: plan and worst-case cost (written 2027-01-01, before anything was deployed)
+
+**Why.** The first stage did not finish, and the page, the text and control's answers have changed since (two design reviews, a second security look).
+
+**What.** `deploy/e2e.sh up --stage consent`, with the app, from the commit that adds this section: the same names as above and, for the end-to-end suites, a
+second tenant and the webhook receiver `viz-consent-sink`. Expiry: six hours after the deploy. Then
+1. `stage.cjs`, whole, with 10 timed runs;
+2. the end-to-end suites `mcp`, `security`, `control`, `docs`, `health` and `app` of `e2e/`, which read `/oauth/authorize` and the pages;
+3. by hand, what the first stage stopped at: the same request of Claude Code opened a second time, and why it can take long.
+
+**Worst-case cost** (modelled, Workers Paid list rates): under US$0.10; **stated as under US$1**. Deleted with `deploy/e2e.sh down --stage consent` the same day, and the account listed afterwards.
