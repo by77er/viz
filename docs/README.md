@@ -53,8 +53,7 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
 - the code they describe (`lib/sources.mjs`): control's and the ruler's route tables, scopes and OpenAPI documents, mcp's
   registry, OAuth constants, rate limits and REST mirror, the gateway's `routeOf` and path tables, the limits in
   `contracts/limits.mjs` and control's settings ranges, and the error codes each service raises (scanned from its source);
-- the limits of a request, a span, a log record and their attributes in `edge/src/{limits,spans,logs,otel}.ts`, and the number of shards that a
-  tenant's limits are divided over, which is the deployment's to choose, in `stack/wrangler.jsonc`;
+- the limits of a request, a span, a log record and their attributes in `edge/src/{limits,spans,logs,otel}.ts`;
 - **the MCP server itself**: `liveMcp()` runs `serveMcp` from `mcp/src` in this process with a credential that holds every
   scope the MCP surface honours, and asks it `initialize` (each protocol revision it accepts, including `server/discover` for
   2026-07-28), `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list`. The tool catalog, its titles,
@@ -174,9 +173,9 @@ what catches them (D11 is the exception: it tests freshness).
   tools that write; D29 to D31 review 2's (a break inside a host name, a date that breaks at its hyphens, the 404's ways
   forward as a sentence). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
-  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D32 to D36 (2027-01-01) are of Send data: a sender's
-  file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a number of shards
-  that is not the configuration's. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
+  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D56 to D60 (2027-01-01) are of Send data: a sender's
+  file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a tenant's limit divided otherwise
+  than the configuration does. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
   part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the

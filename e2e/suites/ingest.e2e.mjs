@@ -95,7 +95,7 @@ describe('keys', () => {
 
   test('ING-04 every path the Send data page lists takes what it says', async () => {
     const page = ok(await http('GET', '/docs/ingest.md'), 200).text
-    const listed = [...page.matchAll(/^\| `(\/[^`]+)` \|(?: [^|]+ \|)+ `write` \|$/gm)].map((m) => m[1])
+    const listed = [...page.split('\n## ')[0].matchAll(/^\| `(\/[^`]+)` \|/gm)].map((m) => m[1])
     assert.ok(listed.length >= 5, 'the table of paths')
     const answers = {}
     for (const path of listed) {

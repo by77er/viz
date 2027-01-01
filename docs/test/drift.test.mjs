@@ -90,6 +90,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
     ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name'],
+    'forward_to', // Alloy's
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
   ])
@@ -151,9 +152,11 @@ test('the numbers on the pages are the code\'s: limits, lifetimes and rate limit
   for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
 })
 
-test('Send data says over how many shards the product\'s own configuration divides a tenant\'s limits', () => {
+test('Send data divides a tenant\'s limits as the product\'s own configuration does', () => {
   const spread = Number(/^ *"DEFAULT_POOL": ".*\\"spread\\":(\d+)/m.exec(readFileSync(join(ROOT, 'stack/wrangler.jsonc'), 'utf8'))[1])
-  assert.ok(md['/docs/ingest.md'].includes(`evenly over the tenant's ${spread} shards`), `${spread}`)
+  const words = { 2: 'two parts, each with half the limit' }[spread]
+  assert.ok(words, `a tenant's data is spread over ${spread} shards: say so on Send data and on Settings, and here`)
+  assert.ok(md['/docs/ingest.md'].includes(words) && md['/docs/control.md'].includes('at most half of the active series'))
 })
 
 test('every link of the app into the documentation leads to a page, and to a part of it that is there', () => {

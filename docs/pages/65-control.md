@@ -37,7 +37,7 @@ curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
 
 {{block:tenant-limits}}
 
-The two ingest rates are refused with 429 past them, and are not limited when left out. The four trace and log query limits can only lower the deployment's own. A tenant without a limits record has {{n:settings.defaultActiveSeries}} active series. The operator may set ceilings that no tenant's value can pass.
+The two ingest rates are refused with 429 past them, and are not limited when left out. The four trace and log query limits can only lower the deployment's own. A tenant without a limits record has {{n:settings.defaultActiveSeries}} active series. The operator may set ceilings that no tenant's value can pass. One instance of a service can use at most half of the active series and of each ingest rate ([why](/docs/ingest#limits)).
 
 ### Notifications {#notifications}
 
