@@ -30,7 +30,7 @@ test('every suite that needs a browser is run by a job, or is of a kind that is 
     [/^app\/e2e\/(measure(-[a-z0-9]+)?|summarise)\.cjs$/, 'measures speed: the budgets are for the reference machine, which no runner is'],
     [/^app\/e2e\/([a-z0-9]+-shots)\.cjs$/, 'takes the images of a design review'],
     [/^app\/e2e\/mutants(-[a-z]+)?\.cjs$/, 'breaks the app on a copy, by hand after a change to a suite; deploy/test/mutants-check.test.mjs checks that each mutant still applies'],
-    [/^design-system\/tools\/(css|chart-script|build|reference|mutants|mutants-corpus)\.mjs$/, 'builds, or breaks, what the checks read'],
+    [/^design-system\/tools\/(css|chart-script|build|previews|reference|mutants|mutants-corpus)\.mjs$/, 'builds, or breaks, what the checks read'],
     [/^design-system\/tools\/shots\.mjs$/, 'takes the images of a design review'],
     [/^design-system\/tools\/speed\.mjs$/, 'measures speed'],
     [/^design-system\/tools\/first-screen\.mjs$/, 'prints and pictures first screens by hand; audit.mjs judges the same counts in its job'],
