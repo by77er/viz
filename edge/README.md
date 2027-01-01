@@ -43,7 +43,7 @@ only to cross-check the hand-written codecs.
 | `POST /v1/traces` | OTLP/HTTP traces, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `traces` (else 404) |
 | `POST /v1/logs` | OTLP/HTTP logs, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `logs` |
 | `POST /loki/api/v1/push` | Loki push: `application/x-protobuf` with a snappy block body, or `application/json` optionally gzipped; only when `INGEST_SIGNALS` contains `logs` |
-| `GET /healthz` | `200 ok` |
+| `GET /healthz` | The Worker's release and the bindings it found and lacks (`contracts/health.ts`); 503 when one it needs is missing. No key; the gateway asks it and does not forward it |
 
 And two RPC entrypoints, reachable only through a service binding (never over HTTP):
 

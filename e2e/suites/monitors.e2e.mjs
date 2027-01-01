@@ -630,7 +630,9 @@ async function configure() {
   await Promise.all(['content', 'content-am', 'content-slack', ...NAMES].map(requests))
   await addToNotifier(api, {
     routes: [
-      route('content'), route('steady', { group_by: ['who'] }), route('group', { group_by: ['alertname', 'team'], group_wait: '15s', group_interval: '20s' }), route('repeat', { repeat_interval: '20s' }), route('quiet'),
+      // MON-40 measures from the evaluation. With an interval as long as the rule's own, a resolution that comes a moment later after its
+      // evaluation than the alert did misses the group's turn and waits for the next, ten seconds on.
+      route('content', { group_interval: '2s' }), route('steady', { group_by: ['who'] }), route('group', { group_by: ['alertname', 'team'], group_wait: '15s', group_interval: '20s' }), route('repeat', { repeat_interval: '20s' }), route('quiet'),
       route('tiers', { group_by: ['alertname', 'who'], routes: [{ matchers: ['who="gold"'], receiver: named('gold'), continue: true }, { matchers: ['who=~"gold|silver"'], receiver: named('metal') }] }),
       route('inhibit', { group_by: ['alertname', 'who'] }), route('again'), route('refused'), route('moved', { repeat_interval: '20s' }), route('down'), route('slow', { group_by: ['who'] }), route('fast'), route('gone'), route('twin'), route('names'), route('ack', { group_by: ['who'], repeat_interval: '20s' }), route('silence', { group_by: ['who'], repeat_interval: '20s' }),
     ],

@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       acknowledge_migrations:
-        description: 'Durable Object migrations this deploy may apply, e.g. "viz-ingest@v2 viz-query@v2" (same as a "Migration: viz-ingest@v2" commit trailer)'
+        description: 'What this deploy may do that cannot simply be undone: Durable Object migrations it applies, "viz-ingest@v2", and what it takes away from a Worker, "viz-ingest/OLD_QUEUE" (the same as the commit trailers "Migration: viz-ingest@v2" and "Drops: viz-ingest/OLD_QUEUE")'
         type: string
         default: ''
       rollback_to:
@@ -52,6 +52,10 @@ on:
         default: ''
       app_drop_kept_files:
         description: 'Web app: keep NO file of earlier builds in this release (how a known-bad build''s files stop being served; pages opened before it get 404 for a chunk they have not loaded)'
+        type: boolean
+        default: false
+      no_automatic_rollback:
+        description: 'If the smoke test fails, say so and leave the new release where it is, for the repair of a viz whose trouble takes longer to clear than the smoke test waits (deploy/RUNNING.md). A promotion that fails still puts back what it had promoted'
         type: boolean
         default: false
       app_without_stage_evidence:
@@ -156,7 +160,8 @@ jobs:
           path: ${{ runner.temp }}/app-build
       - name: npm ci (deploy tooling and the deployed components; no secrets, no install scripts)
         run: deploy/deploy.sh --install-only
-      - name: Migration acknowledgements
+      - name: Acknowledgements
+        # Of migrations, and of what the release takes away from a Worker.
         id: acks
         env:
           # This step reads what serves now from Cloudflare's API.
@@ -165,13 +170,15 @@ jobs:
           INPUT_ACKS: ${{ inputs.acknowledge_migrations }}
         run: |
           node deploy/configure.mjs --ids-optional --release "$GITHUB_SHA" --quiet > /dev/null
-          serving=$(node deploy/release.mjs current-release || true)
-          if [ -n "$serving" ] && git cat-file -e "${serving}^{commit}" 2>/dev/null; then
-            range=("${serving}..${GITHUB_SHA}")
-          else
+          # Every release that some Worker serves: after a deploy that was stopped half-way they are two, and what the later
+          # Workers have still to do was acknowledged since the older one.
+          serving=$(node deploy/release.mjs serving-releases | tr '\n' ' ' || true)
+          trailers=
+          for release in ${serving:-none}; do
             range=(-1 "$GITHUB_SHA")
-          fi
-          trailers=$(git log --format='%(trailers:key=Migration,valueonly,separator=%x20)' "${range[@]}" | tr '\n' ' ')
+            if git cat-file -e "${release}^{commit}" 2>/dev/null; then range=("${release}..${GITHUB_SHA}"); fi
+            trailers="$trailers $(git log --format='%(trailers:key=Migration,key=Drops,valueonly,separator=%x20)' "${range[@]}" | tr '\n' ' ')"
+          done
           echo "Serving now: ${serving:-nothing}. Acknowledged: ${INPUT_ACKS} ${trailers}"
           echo "acks=${INPUT_ACKS} ${trailers}" >> "$GITHUB_OUTPUT"
       - name: deploy/deploy.sh
@@ -190,6 +197,7 @@ jobs:
           # The handed-over build: read as data, verified against this checkout, never executed.
           VIZ_APP_BUILD: ${{ runner.temp }}/app-build
           VIZ_APP_NO_CARRY: ${{ inputs.app_drop_kept_files && '1' || '0' }}
+          VIZ_NO_ROLLBACK: ${{ inputs.no_automatic_rollback && '1' || '0' }}
           VIZ_APP_WITHOUT_STAGE_EVIDENCE: ${{ inputs.app_without_stage_evidence }}
         run: deploy/deploy.sh
       - name: Release record
@@ -201,6 +209,9 @@ jobs:
           path: |
             deploy/generated/production/release.json
             deploy/generated/production/previous.json
+            deploy/generated/production/failed.json
+            deploy/generated/production/smoke-before.json
+            deploy/generated/production/smoke.json
             deploy/generated/production/rollback.json
             deploy/generated/production/manifest.json
             deploy/generated/production/app.json
@@ -218,7 +229,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # No `env` here either: the credentials go to the two steps that call Cloudflare.
+    # No `env` here either: the credentials go to the steps that need them.
     steps:
       - name: Only main, with main's own deploy tooling (D69; review of D69, M-2)
         run: |
@@ -261,8 +272,7 @@ jobs:
           SHA: ${{ inputs.rollback_to }}
         run: |
           node deploy/configure.mjs --ids-optional --release "$SHA" --quiet > /dev/null
-          # --no-hosts: the restored release may predate D75 (its issuer is then vis.bitcru.sh); --no-docs: it may predate D98.
-          node deploy/smoke.mjs --no-hosts --no-docs
+          node deploy/smoke.mjs --after-rollback
       - name: Rollback record
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

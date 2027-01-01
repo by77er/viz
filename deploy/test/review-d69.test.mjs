@@ -94,9 +94,10 @@ function release(name, { publisher = 5, query = true, ingest = true, signals = n
   return { name, dir }
 }
 
+/** Some releases here leave a switch out that the one before had: a setting taken away, which has to be meant (lib/losses.mjs). */
 async function ship(name, opts = {}, rotateText = '') {
   release(name, opts)
-  const { result, error, log } = await captured(() => deploy({ stage: STAGE, rotateText, ackText: 'viz-control@v1' }))
+  const { result, error, log } = await captured(() => deploy({ stage: STAGE, rotateText, ackText: 'viz-control@v1 viz-ingest/INGEST_SIGNALS' }))
   return { exit: result?.exit, record: result?.record, error, log }
 }
 async function shipped(name, opts, rotateText) {
