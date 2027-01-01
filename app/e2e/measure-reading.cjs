@@ -2,7 +2,7 @@
 // Somebody scrolls a dashboard of 20 panels while it reads itself again every 10 s, the least interval (design/DECISIONS.md D122): the frames that were
 // dropped while it scrolled, and the longest task.
 //
-//   node e2e/measure-reading-again.cjs [--compare <app dir with a dist/>] [--runs 5] [--seconds 24]
+//   node e2e/measure-reading.cjs [--compare <app dir with a dist/>] [--runs 5] [--seconds 24]
 //
 // Two ways to scroll: without a stop, and 1.5 s at a time with 400 ms between, in which charts are drawn and the next scroll may find one being drawn.
 // Two machines: this one at 1440 by 900, and a CPU four times slower at 400 by 800. Alone on the machine: nothing else may run meanwhile.

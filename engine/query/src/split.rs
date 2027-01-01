@@ -85,14 +85,18 @@ pub struct SplitKey {
 }
 
 impl SplitKey {
+    fn leaves_out(&self, name: &str) -> bool {
+        self.without.binary_search_by(|w| w.as_str().cmp(name)).is_ok()
+    }
+
     /// The key of a series: FNV-1a over its labels without `without` (its `series_id`
     /// when it has none of them).
     pub fn key<N: AsRef<str>, V: AsRef<str>>(&self, labels: &[(N, V)]) -> u64 {
-        if self.without.is_empty() || !labels.iter().any(|(n, _)| self.without.iter().any(|w| w == n.as_ref())) {
+        if self.without.is_empty() || !labels.iter().any(|(n, _)| self.leaves_out(n.as_ref())) {
             return batch::series_id(labels) as u64;
         }
         let kept: Vec<(&str, &str)> =
-            labels.iter().filter(|(n, _)| !self.without.iter().any(|w| w == n.as_ref())).map(|(n, v)| (n.as_ref(), v.as_ref())).collect();
+            labels.iter().filter(|(n, _)| !self.leaves_out(n.as_ref())).map(|(n, v)| (n.as_ref(), v.as_ref())).collect();
         batch::series_id(&kept) as u64
     }
 

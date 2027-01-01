@@ -9,8 +9,7 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 
 | Finding | In | What is wrong |
 |---|---|---|
-| ING-F7 | [ingest](ingest.md) | The dropped counts of a span's events and links, and a link's flags, are not stored (logs and metrics are done) |
-| ING-F12 | [ingest](ingest.md) | A unit of `1/s` becomes `_1_per_second`, where Prometheus writes `_per_second` |
+| ING-F7 | [ingest](ingest.md) | A link's flags are not stored (logs, metrics and the dropped counts of events and links are done) |
 | QRY-F5 (major) | [query](query.md) | The documentation gives no number for any query limit |
 | QRY-F10 | [query](query.md) | What Grafana shows beside the query page's instructions |
 | STO-F4 (major) | [storage](storage.md) | No tool that can be called when storage needs a person (what can be done without one is in `deploy/RUNNING.md`) |

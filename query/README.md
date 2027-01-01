@@ -30,7 +30,7 @@ and Loki's HTTP APIs over the tenant's span and log tables and shards, behind
 | `src/config.ts` | Bindings, per-tenant limits (`limits:<tenant>` in KV) and their defaults; `QUERY_SIGNALS` |
 | `src/sigroutes.ts`, `src/sigparams.ts` | Tempo's and Loki's paths, parameters and defaults (traces and logs, behind `QUERY_SIGNALS`) |
 | `src/signals.ts` | Traces and logs: one ledger version of the span or log tables, file plans from the index fragments, files through the leaves, the signal's shard tails, the engine |
-| `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, and the shard signal filter coded against (off until it lands) |
+| `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, the shard signal filter coded against (off until it lands), and `LOG_METADATA_VALUE_BYTES`, the longest metadata value of a log record that a tail read decodes (the evidence of a release floor, D116) |
 | `CLEANROOM.md` | The documentation the Tempo and Loki endpoints were written from |
 | `test/signals.test.ts`, `test/signals-load.ts` | Traces and logs: every endpoint against the engines' in-memory answers over three seeds, pruning on and off, tenancy, caps, signals in tails, the seam, the flag, one byte budget over a signal's shards; D81: bloom filters on and off, `trace_index` in waves (every search and metrics case a file a wave), the waves' trigger and refusals, `split`, trace by ID as protobuf read back by edge's decoder, trace by ID over units this release wrote (35 tests) |
 | `test/signals.e2e.test.ts` | Traces and logs end to end: the corpus's OTLP and Loki push requests through edge, the shards, the real flush and the ledger, then every case against the in-memory answers, with and without the shards' signal filter (2 tests) |
@@ -389,7 +389,7 @@ could loosen a limit. Unknown fields are ignored. Records are cached for 30 s pe
 | `maxSeries` | 20,000 | 422 `… max_series: N series loaded, …`, and what loads fewer: another label matcher, a shorter time range, a recording rule |
 | `maxOutputPoints` | 500,000 | 422 `… max_output_points: N points in the result, …` |
 | `maxStepPoints` | 1,000,000 | 422 `… max_step_points: N step points (series x steps) for one selector, …` |
-| `maxQueryBytes` | 16,384 | 422 `… max_query_bytes: N bytes of query text, …` |
+| `maxQueryBytes` | 16,384 | 422 `… max_query_bytes: N bytes of query text, …`. For PromQL, LogQL and TraceQL; the last two are never allowed more than 16,384 |
 | `maxDepth` | 100 | 422 `… max_depth: N levels of nesting (brackets and operators), …` |
 | `maxSteps` | 11,000 | 400 `exceeded maximum resolution of M points per timeseries. Try decreasing the query resolution (?step=XX)` |
 | `maxFetchBytes` | 16 MiB | 422 `query exceeded limit max_fetch_bytes: … is N bytes, the limit is M. Narrow the time range, or select fewer metrics by name.` |
@@ -1146,9 +1146,9 @@ peak at 18,000 spans before; now the records are collected in place, 36.4 MiB, a
 charged 256 bytes more); a log query over rows whose structured metadata differs per line (a
 trace id) kept a label set per line to the end, uncounted (36.1 MiB peak, 46.3 MiB charged once
 counted; now let go when the `limit` cuts their entries: 28.1 and 25.6). Every peak is within the
-budget plus what was handed in plus 3.3 MiB. The two LogQL metric queries of the generator are
-refused by `maxSeries` (10,000): its structured metadata makes a series per line, as in Loki
-(training knowledge), so they say nothing about memory and are not in the table. Natively, the
+budget plus what was handed in plus 3.3 MiB. The two LogQL metric queries of the generator were
+refused by `maxSeries` (10,000) then, a series per line, and are not in the table; a sum over lines
+has a series a group now (D115, `test/logcharts.test.ts`). Natively, the
 review's cases each peak within the budget plus 8 MiB beyond their request
 (`engine/wasm-query/README.md`, "ABI 8").
 
@@ -1277,16 +1277,8 @@ test" and `/api/status/buildinfo` to choose features; Grafana's Loki data source
 labels query. viz answers neither buildinfo path for these APIs (Prometheus' answers), and
 reporting a Tempo or Loki version it is not could switch on features viz does not have.
 
-**No Grafana data source has been pointed at viz.** How one would be (the deploy README's "A
-client run", on a staged deployment with `INGEST_SIGNALS` and `QUERY_SIGNALS` on and a key with
-`read` and `write`): send a corpus through the gateway (`edge/scripts/otel-corpus.mjs
---requests`); in a Grafana of a current release, add a Tempo data source with URL
-`https://<staged host>` and a custom header `Authorization: Bearer <key>`, and a Loki data
-source the same way; press "Save & test" on each (and record which paths the gateway logged);
-then in Explore run a TraceQL search, open a trace by ID from it, run the trace view's "logs for
-this span" link if configured, a LogQL range query, a metric query, and the label browser; record
-each answer and any error text shown. The gateway must route `/api/echo` first ("Needed changes
-elsewhere", 5).
+Grafana 12.3.0 was run against a stage on S17 ("What remains before the flag", 3), and Grafana 13.4.1 in the platform review
+of December 2026 (`design/reviews/platform-2026-12/query.md` lists every request of its that failed).
 
 ### Measurements before the review (measured here)
 
@@ -1682,6 +1674,10 @@ each question put eight times from outside, so the times are with the way there)
 
 A query by name alone over this many series is run twice each time: the ledger knows how many series a file has, not how many bytes their label sets take, so the first split is by series,
 and is refused.
+
+**The repairs of D115's review (2027-01-01):** `npx vitest run --maxWorkers 2`: **243 of 243** in 26 files, with the module rebuilt (ABI 13)
+and the signal fixtures made again (edge keeps the name of a log record's library, so older ones differ). `limits.test.ts` has the
+length of a LogQL and a TraceQL text.
 
 **What a plan says, and queries over many series (D138, 2026-12-31):** `npx vitest run --maxWorkers 2`: **231 of 231** in 25 files, with
 the module rebuilt; `npx tsc --noEmit` names only two git-ignored fixtures of a benchmark. `plan.test.ts` sets each limit at and one under what the query

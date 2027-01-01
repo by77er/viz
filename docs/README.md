@@ -179,7 +179,7 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60 and D70 to D76, the generator, the pages and the examples. **D1 to D31: 31 of 31
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D62 and D70 to D76, the generator, the pages and the examples. **D1 to D31: 31 of 31
   killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
@@ -189,7 +189,7 @@ what catches them (D11 is the exception: it tests freshness).
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
   other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D56 to D60 (2027-01-01) are of Send data: a sender's
   file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a tenant's limit divided otherwise
-  than the configuration does. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
+  than the configuration does. 5 of 5 killed, two of them by the build. D61 and D62 (the same day): the rows of a label's value and of a metadata entry's while they have one limit, and when they do not; both killed by the render test. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
   part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
   D43 to D50, D54 and D55 (the same day): a command that no longer says which scope it needs, names one that

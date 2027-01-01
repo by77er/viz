@@ -783,9 +783,12 @@ another signal refuses the query, never misread).
   plus a constant measured under 12 MiB (it reached 0.1 to 0.9 GB on a few hundred rows before);
   for fat rows in flush's 16 MiB row groups the constant is up to one row group's decoded pages
   (70.8 MiB measured where the bound says 53.8; the isolate still fits, with a thinner margin:
-  r3-m1). A LogQL query that makes a series per line is refused well under the row cap: `sum by
-  (level) (count_over_time({…} | logfmt [1m]))` over lines with a unique field at about 6,000 rows
-  in the window, and at 30,000 with `| keep level` (r3-m2).
+  r3-m1). A chart of log lines has a series a group: where the aggregation
+  directly above a LogQL range aggregation is unchanged by it (`sum` over counts, sizes, rates and
+  sums; `min` over `min_over_time`, `max` over `max_over_time`), only the labels it keeps make a
+  series, and a count or a size holds two numbers a point instead of its samples (D115). Any other
+  aggregation over lines with a value of their own makes a series a line and is refused well under
+  the row cap, unless the query says `| keep <labels>`.
   The row caps (`maxSpans` 18,000, `maxLogRows` 30,000) count rows held; before any fetch they are
   checked on the rows the fragments show are certain to be held (row groups wholly inside the
   range; logs: holding only streams a selector admits), and the engine counts the rest as it holds
@@ -929,7 +932,7 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   code once when idle (D87), which a press landing in that task pays for (measured, recorded).
 - **What is on screen is never silently old** (D122). Lists, monitors, keys and dashboards whose range ends "now" are read again
   by themselves while somebody can see the page, every 30 s or as often as the dashboard says. A newer chart is drawn when the page
-  is idle and nobody is reading the one before. A read that fails takes nothing away: what is there says for how long it was not
+  is idle and nobody is reading the one before, and a dashboard is neither asked for nor drawn while somebody scrolls it. A read that fails takes nothing away: what is there says for how long it was not
   updated, and why is said once. "Now" is viz's clock, learnt from the API's answers, and a device that is wrong is told so.
 - **One model, three readers.** Every view has a visual form, a text digest and a structured
   form, generated from the same spec and data. Agents read digests (value, range, trend,

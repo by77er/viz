@@ -428,7 +428,7 @@ fn trace_level(c: &Column) -> bool {
 pub(crate) fn do_tq_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
     let kind = r.u8("kind")?;
     let (start, end, step) = (r.i64("start")?, r.i64("end")?, r.i64("step")?);
-    let q = r.str("query")?;
+    let q = r.query("query")?;
     r.end()?;
     let root = viz_traceql::parse(q).map_err(tq_err)?;
     let metrics = matches!(root.query, Query::Metrics(_));
@@ -1211,7 +1211,7 @@ fn search_head(r: &mut Req<'_>) -> Res<(Budget, SearchOp)> {
     let mut budget = Budget::read(r)?;
     let (limit, spss) = (r.u32("limit")?, r.u32("spss")?);
     let (start, end) = (r.i64("start")?, r.i64("end")?);
-    let query = r.str("query")?.to_string();
+    let query = r.query("query")?.to_string();
     budget.advise(SEARCH_HELP);
     viz_traceql::parse(&query).map_err(tq_err)?;
     Ok((budget, SearchOp { limit, spss, start, end, query }))
@@ -1280,7 +1280,7 @@ fn metrics_head(r: &mut Req<'_>) -> Res<(Budget, MetricsOp)> {
     let max_points = r.u64("max_points")?;
     let instant = r.u8("instant")? == 1;
     let (start, end, step) = (r.i64("start")?.max(0) as u64, r.i64("end")?.max(0) as u64, r.i64("step")?.max(0) as u64);
-    let q = r.str("query")?;
+    let q = r.query("query")?;
     let req = if instant { RangeRequest::instant(start, end) } else { RangeRequest::range(start, end, step) };
     let p = viz_traceql::plan(q, req.start_unix_nano, req.end_unix_nano).map_err(tq_err)?;
     // A span-local plan is evaluated over the spans that start in the window only (what the
@@ -1841,7 +1841,7 @@ fn values_of(tag: &Tag, s: &viz_traceql::Span, found: &mut Vec<(&'static str, St
 pub(crate) fn do_tq_tag_values(mut r: Req<'_>) -> Res<Vec<u8>> {
     let version = r.u8("version")?;
     let tag = tag_of(version, r.str("tag")?)?;
-    let q = r.str("q")?.to_string();
+    let q = r.query("q")?.to_string();
     let (lo, hi) = (r.i64("lo")?, r.i64("hi")?);
     let limit = r.u32("limit")? as usize;
     // The window is the bound, as for tag names.

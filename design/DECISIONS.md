@@ -7944,6 +7944,32 @@ the name they need without a joiner. (d) KV gets a conditional write, or a
 tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
 or the audit log gets a limit of its own.
 
+## D115. A chart of log lines has a series a group, not one a line
+
+**Decision.** Where the aggregation directly above a LogQL range aggregation is unchanged by it, the range aggregation makes its series for that
+aggregation: `sum` over `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `sum_over_time`, and the pairs `min` over `min_over_time`, `max` over
+`max_over_time`. Only the labels that the outer one keeps make a series. A count or a size holds two numbers a point once its samples would take more room.
+Every other aggregation makes its series first, and the refusal (`max_series`, `max_decoded_bytes`) names the way out for that query: `sum by`, the range's own `by`, or `| keep`.
+A group's unwrapped values are added one after the other, as Loki adds them, and no longer as finished series with compensation: the last digits of such a sum
+can differ from before, and where large values cancel more than those (1e16, 1 and -1e16 are 0, as in Loki). The compensated sum would be the better number and not Loki's.
+The order of a `sort` holds through what stands around it, as in Loki; any other instant answer is in the order of its labels.
+
+With it, where viz and Loki 3.7.11 differed (run as a separate program, `engine/logql/CLEANROOM.md`): lines that did not parse are counted by a `sum` that names
+`__error__`; a bad regular expression in a line filter is a parse error with its place; a row that lies in no window (a step longer than the range) is no part of the query.
+Two differences stay. A `sum` without labels that does not name `__error__` refuses lines that did not parse; Loki counts them (with labels it refuses too).
+An `unwrap` of such lines is refused even by `__error__`, where Loki has a number for each error.
+
+A LogQL or TraceQL text has the limit that a PromQL text has (`max_query_bytes`, `contracts/engine.ts`).
+
+**Why.** It is the first chart anybody draws of logs, and OpenTelemetry puts a trace id beside every line. A series of every line, each with room for every step, was
+refused at about 670,000 lines × steps (measured on a stage: 20,000 lines in an hour at a step of a minute).
+
+**Alternatives.** (a) Advise `| keep`: Grafana's own panels do not write it. (b) Hold points only where a series has samples: a series a line still holds its
+label set. (c) Push the aggregation into the vector evaluator for every function: an average, a deviation or a quantile of series is not that of their
+lines. (d) Count unparsed lines without being asked, as Loki does: a count that means something else than the query says, without a word.
+
+**Would change if.** People compare counts with Loki over lines that do not parse and want its number, or charts by `avg` or `topk` over lines with values of their own are common.
+
 ## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
 
 **Decision.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the request now: a full buffer (it was
@@ -7987,10 +8013,25 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
   shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
   sender's streams in one batch, and each further shard that a push touches is billed again.
 
+- **One structured metadata value may take nearly all of its row's 64 KiB**, and not 8,192 bytes, which is a stream label's limit: a log
+  record lost its line for one long stack trace (ING-F3). It takes two releases, because an engine from before refuses a whole batch that
+  holds such a value: this one reads them, and edge stores them once `INGEST_LOG_VALUE_BYTES` says so, which the release tool allows only
+  over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
+  To raise a label's limit too would have put such values into every batch, index fragment and answer that names the stream.
+- **How many attributes an event or a link left out is one of its attributes**, `otel.dropped_attributes_count`, the name OpenTelemetry
+  gives it for formats without a field of their own. A field would be a column in three formats and two releases, for a number that is
+  nearly always 0. It refuses no span, but it can take a request that is nearly full over its limit (below). A link's `flags` have no such
+  name and are still not stored.
+- **A unit that begins with `1/` is written without the 1**: `1/s` is `_per_second`, as Prometheus 3.17.0 writes it, and not `_1_per_second`,
+  `1/min` is `_per_minute`, and `1/{request}` adds nothing to the name. A metric with such a unit gets another name with the release. Two other units differ from Prometheus and are left: `/min` is `_per_minute` here and `_per_min` there, and `/By`
+  is `_per_bytes` here and `_per_By` there; to change them would rename series for a name that reads worse.
+
 What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
 count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
 whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in
-the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. To leave the entries out of a
+the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. The counts of events and links
+do the same to a request of spans: each takes about 65 bytes more in the row than in the request, and 13,200 spans with four such events each,
+7.9 MiB, were 13.0 MiB decoded without the counts and are refused with them, where 12,500 are stored (measured here, in the review). To leave the entries out of a
 nearly full request would make what is stored depend on the order in it. Metadata is part of a row's key, so a log request answered by the release before and sent again to
 this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
 push with several jobs always was: with two shards, two reservations and two appends where there was one append.
@@ -8276,8 +8317,10 @@ slow API is not asked faster than it answers.
 | What a busy API refused | after the wait it asked for |
 | What needs another key, or a query that cannot run as it is written | not by itself |
 
-What nobody asked for, nobody may notice being drawn. A panel's newer answer is drawn when the page is idle, one panel at a time, never
-during a scroll, and not in a panel somebody is reading (its crosshair, its zoom, the focus in its legend). It waits until they are done.
+What nobody asked for, nobody may notice. A panel's newer answer is drawn when the page is idle, one panel at a time, never during a
+scroll, and not in a panel somebody is reading (its crosshair, its zoom, the focus in its legend). It waits until they are done. A
+dashboard is not asked for during a scroll either: a read that is due waits for a pause, and then its requests and their answers go one at a
+time. A request that was sent waits for a pause for 20 s at most, so that its answer is never taken for none.
 
 **A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated. The reason is
 said once for the page. When the API cannot be reached at all, that is one banner at the top of every page; the app then tries it every
@@ -8304,6 +8347,10 @@ two: a wall that shows this dashboard day and night, every 30 s, sends at most 2
 document, for US$0.07 to 0.10 a day, about US$2 to 3 a month; at the least interval of 10 s three times that. A list left open and in
 view sends 2,880 requests a day, for US$0.002. The price of a question over much more data was not measured. What would settle it: the
 same twelve questions over a tenant of 100,000 series, by the method of the measurement above.
+
+**What it costs somebody who scrolls.** Measured on a GitHub runner, a dashboard of 20 panels read every 10 s and scrolled for 24 s, at
+1440 px and at 400 px with a CPU four times slower: no frame dropped, as before. With only the drawing held back it was 14 to 26 frames on
+the slow one (`app/README.md`).
 
 **Why.** An outage is the moment when this app is looked at, and the moment when its own reads fail. A page that is quietly old, or that
 goes blank because one read failed, misleads then. A device a minute ahead asked for a minute that has no samples yet, and its rates

@@ -124,6 +124,22 @@ was not used either: viz answers `Unsupported` for those names in the `regexp` s
 `tools/oracle/fetch.sh` into a scratch copy of this crate (not into the tree) for the
 conformance comparison, used as before, and deleted with the copy.
 
+### Follow-up of 2026-12-24: fewer series, unparsed lines, rows between windows
+
+The same rules held (one engineer, an AI agent, Claude). No Loki source was read and no further page of
+its documentation. The released Loki v3.7.11 binary ran as a separate program outside the
+repository; lines were pushed to it over its HTTP API and its answers read back. What was observed,
+and shaped the code (`README.md`, the sections from "Series are made for the aggregation above them"
+to "Rows between two windows", and "Verification" (i)):
+
+- `sum(rate(…))` and `sum(bytes_rate(…))` over series whose rates do not add up exactly;
+- which metric queries count lines that a parser refused, by the aggregation above, its grouping, the
+  label filters and what stands behind them;
+- a line that fails, inside, at the edges of and between the windows of a query whose step is longer than
+  its range;
+- the order of instant and range answers, repeated, with equal values;
+- a bad regular expression in a stream selector, a line filter and a label filter; 11,000 and 11,001 steps.
+
 ## Statement
 
 I followed the rules above. I did not read Loki's implementation source. Where this crate

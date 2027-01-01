@@ -262,7 +262,8 @@ export async function loadFacts() {
       contract: { ...edgeLimits.CONTRACT },
       otel: { ...otel.LIMITS, maxValues: meter.DECODE.maxValues },
       span: received(spans.SPAN),
-      log: received(logs.LOG),
+      // What the product's own configuration stores; on its own edge stores 8,192 bytes (contracts/BATCH.md, "Longer metadata values").
+      log: { ...received(logs.LOG), maxMetadataValue: edgeLimits.metadataValueBytes(jsonc(read('stack/wrangler.jsonc')).vars.INGEST_LOG_VALUE_BYTES) },
     },
     errors: {
       // control: new Problem(status, 'code', …); mcp: problem(status, 'code', …), new AuthError(status, 'code', …) and
