@@ -108,7 +108,8 @@ export interface SignalMergeEngine {
    * contracts' caps). Inputs and output are held in memory, so the caller bounds the bytes it
    * passes in: compaction passes at most 8 files and 10 MiB a merge (compact/ `DEFAULT_POLICY`),
    * which for ordinary data peaked at 42 MiB (spans) and 45 MiB (logs) of WASM memory, measured locally,
-   * not on Cloudflare (compact/README.md, "Memory"); wider data takes more.
+   * not on Cloudflare (compact/README.md, "Memory"). Of the widest data that was tried one
+   * shape takes at most 85 MiB, and all others at most 78.
    *
    * Errors. Throws, leaving the engine usable, for no inputs, inputs that hold no rows, a file
    * that is not of `table`, rows of more than one partition (two hours of `spans`, two days
