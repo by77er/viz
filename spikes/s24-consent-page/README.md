@@ -107,4 +107,7 @@ How long a person waits, from a machine on the US east coast through a proxy, a 
 Three tests that were marked as known defects passed, so their marks are gone: DOC-70 (the list "Being added" is right since this change) and APP-20 and APP-50 (infinite values and a monitor's own unit, repaired by version 10 of the
 chart). CTL-16 skips itself while another suite holds a second admin key of the tenant.
 
-**Expiry and deletion.** The stage stays up for the next run on it, the notifications' (D112, `../s35-notify-stage/`), and is deleted after that; it expires at 2027-01-01T09:14:52Z. What both runs cost is read from Cloudflare's analytics then and written down there.
+**Expiry and deletion.** The stage stays up for the next run on it, the notifications' (D112, `../s35-notify-stage/`), and is deleted after that; it expires at 2027-01-01T09:14:52Z. What that run costs is written down there.
+
+**What this run used** (measured on Cloudflare, 03:14 to 03:30, read at 04:03): 11,980 Worker requests with 12.9 s of CPU, 7,792 requests to Durable Objects, 110,240 rows read and 7,617 written,
+53 R2 operations, 18 queue operations. At list prices US$0.01. Operations on KV were not in the analytics yet.
