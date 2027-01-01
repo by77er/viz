@@ -594,3 +594,14 @@ fn evaluation_hooks_replace_nodes_and_aggregations() {
     );
     assert_eq!(passive.0.borrow().len(), 1);
 }
+
+/// Prometheus leaves the order of equal values under a `sort` open; here it is that of their labels,
+/// whatever order the series they came from are in. A list with names out of order, or twice, groups the same.
+#[test]
+fn equal_values_of_a_sort_are_in_the_order_of_their_labels() {
+    let src = MemSource::from_series(vec![s("m", &[("a", "1"), ("p", "z")], &[(0, 1.0)]), s("m", &[("a", "2"), ("p", "x")], &[(0, 1.0)]), s("m", &[("a", "3"), ("p", "y")], &[(0, 1.0)])]);
+    let order = |q: &str| vec_of(query_instant(&src, q, 0).unwrap()).into_iter().map(|(l, _)| l.into_iter().map(|(_, v)| v).collect::<String>()).collect::<Vec<_>>();
+    for q in ["sort(sum by (p) (m))", "sort_desc(sum by (p) (m))", "sort(sum by (zz, p, b, p, c) (m))", "sort(sum without (zz, a, b) (m))"] {
+        assert_eq!(order(q), ["x", "y", "z"], "{q}");
+    }
+}

@@ -306,6 +306,9 @@ caught, by `a_plan_refuses_what_the_evaluator_lacks`, `bad_inputs` and the tests
 and a label list that holds something else) and have a test each since. **23 survives**: `or` between the matchers of a range selector not looked at by `supported`. No
 answer can show it: `selectors` and the evaluator convert the matchers themselves and refuse in the same words.
 
+Equal values of a `sort` or `sort_desc` are in the order of their labels (Prometheus leaves it open), and the names of a grouping are looked up (2027-01-01):
+the mutants 5 and 34 of the script, run on a copy, are caught by `equal_values_of_a_sort_are_in_the_order_of_their_labels`, 5 by the upstream corpus too.
+
 One mutant survived the first version of the tests and is the reason `vector_matching_error_cases`
 exists: accepting duplicate series on the right-hand side of a one-to-one match passed the whole
 upstream corpus (the 13 files contain no such failure case). The Go differential run is not part

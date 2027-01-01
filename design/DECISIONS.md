@@ -7944,6 +7944,32 @@ the name they need without a joiner. (d) KV gets a conditional write, or a
 tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
 or the audit log gets a limit of its own.
 
+## D115. A chart of log lines has a series a group, not one a line
+
+**Decision.** Where the aggregation directly above a LogQL range aggregation is unchanged by it, the range aggregation makes its series for that
+aggregation: `sum` over `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `sum_over_time`, and the pairs `min` over `min_over_time`, `max` over
+`max_over_time`. Only the labels that the outer one keeps make a series. A count or a size holds two numbers a point once its samples would take more room.
+Every other aggregation makes its series first, and the refusal (`max_series`, `max_decoded_bytes`) names the way out for that query: `sum by`, the range's own `by`, or `| keep`.
+A group's unwrapped values are added one after the other, as Loki adds them, and no longer as finished series with compensation: the last digits of such a sum
+can differ from before, and where large values cancel more than those (1e16, 1 and -1e16 are 0, as in Loki). The compensated sum would be the better number and not Loki's.
+The order of a `sort` holds through what stands around it, as in Loki; any other instant answer is in the order of its labels.
+
+With it, where viz and Loki 3.7.11 differed (run as a separate program, `engine/logql/CLEANROOM.md`): lines that did not parse are counted by a `sum` that names
+`__error__`; a bad regular expression in a line filter is a parse error with its place; a row that lies in no window (a step longer than the range) is no part of the query.
+Two differences stay. A `sum` without labels that does not name `__error__` refuses lines that did not parse; Loki counts them (with labels it refuses too).
+An `unwrap` of such lines is refused even by `__error__`, where Loki has a number for each error.
+
+A LogQL or TraceQL text has the limit that a PromQL text has (`max_query_bytes`, `contracts/engine.ts`).
+
+**Why.** It is the first chart anybody draws of logs, and OpenTelemetry puts a trace id beside every line. A series of every line, each with room for every step, was
+refused at about 670,000 lines × steps (measured on a stage: 20,000 lines in an hour at a step of a minute).
+
+**Alternatives.** (a) Advise `| keep`: Grafana's own panels do not write it. (b) Hold points only where a series has samples: a series a line still holds its
+label set. (c) Push the aggregation into the vector evaluator for every function: an average, a deviation or a quantile of series is not that of their
+lines. (d) Count unparsed lines without being asked, as Loki does: a count that means something else than the query says, without a word.
+
+**Would change if.** People compare counts with Loki over lines that do not parse and want its number, or charts by `avg` or `topk` over lines with values of their own are common.
+
 ## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
 
 **Decision.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the request now: a full buffer (it was

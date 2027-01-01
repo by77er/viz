@@ -146,7 +146,7 @@ fn op_name(op: MatchOp) -> &'static str {
 pub(crate) fn do_lq_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
     let kind = r.u8("kind")?;
     let (start, end, step) = (r.i64("start")?, r.i64("end")?, r.i64("step")?);
-    let q = r.str("query")?;
+    let q = r.query("query")?;
     r.end()?;
     let expr = viz_logql::parse(q).map_err(lq_err)?;
     let metric = matches!(expr, viz_logql::Expr::Metric(_));
@@ -291,7 +291,7 @@ pub(crate) fn do_lq_query(mut r: Req<'_>) -> Res<Vec<u8>> {
     let direction = if r.u8("direction")? == 1 { Direction::Forward } else { Direction::Backward };
     let kind = r.u8("kind")?;
     let (start, end, step) = (r.i64("start")?, r.i64("end")?, r.i64("step")?);
-    let q = r.str("query")?;
+    let q = r.query("query")?;
     let files = r.files("logs file")?;
     let tails = r.files("tail batch")?;
     r.end()?;
@@ -310,7 +310,10 @@ pub(crate) fn do_lq_query(mut r: Req<'_>) -> Res<Vec<u8>> {
     let fit = usize::try_from(mem.left() / steps.saturating_mul(METRIC_POINT_BYTES)).unwrap_or(usize::MAX).max(1);
     // What the evaluation makes beyond the rows (label sets, samples, points, the vector
     // operations' series) is charged as it is made against what is left (ABI 8; review r2 R2-M2).
-    let opts = Options { limit, direction, max_steps, max_series: max_series.min(fit), now_ns: None, max_bytes: mem.left() };
+    // `rows` gives entries of one time and stream in line order: said here, so that the order is
+    // the engine's and not a habit of the source.
+    let opts = Options { limit, direction, max_steps, max_series: max_series.min(fit), max_bytes: mem.left(), ties_by_line: true, ..Options::default() };
+    let fewer = |samples: bool| viz_logql::fewer_series(q, samples).map_or_else(String::new, |t| format!(" {t}"));
     let out = if kind == 1 { viz_logql::query_instant(&src, q, start, &opts) } else { viz_logql::query_range(&src, q, start, end, step, &opts) }.map_err(|e| {
         if let viz_logql::Error::Memory { what, used, .. } = e {
             mem.stage = match what {
@@ -321,15 +324,21 @@ pub(crate) fn do_lq_query(mut r: Req<'_>) -> Res<Vec<u8>> {
                 "points" => "the points of its series",
                 _ => "the series of its vector operations",
             };
-            mem.help = "Narrow the time range, select fewer streams, group by fewer labels, use a longer step, or lower limit; stages that make a label per line (regexp, label_format, json, logfmt) make a series per distinct value.";
-            mem.refusal(mem.used.saturating_add(used))
+            mem.help = "Narrow the time range, select fewer streams, use a longer step, or lower limit.";
+            let more = if what == "entries" { String::new() } else { fewer(what == "samples") };
+            match mem.refusal(mem.used.saturating_add(used)) {
+                Fail::Limit(name, max, reached, m) => Fail::Limit(name, max, reached, m + &more),
+                other => other,
+            }
         } else if fit < max_series && e.to_string().contains("maximum of series") {
             Fail::Limit(
                 "max_decoded_bytes",
                 mem.max,
                 mem.used.saturating_add((fit as u64 + 1).saturating_mul(steps).saturating_mul(METRIC_POINT_BYTES)),
-                format!("query exceeded limit max_decoded_bytes: more than {fit} series of {steps} steps do not fit what the limit ({} bytes) leaves once the rows are held. Narrow the time range, use a longer step, or group by fewer labels.", mem.max),
+                format!("query exceeded limit max_decoded_bytes: more than {fit} series of {steps} steps do not fit what the limit ({} bytes) leaves once the rows are held. Narrow the time range or use a longer step.{}", mem.max, fewer(false)),
             )
+        } else if e.to_string().contains("maximum of series") {
+            Fail::Query(QueryError::execution(format!("{e}.{}", fewer(false))))
         } else {
             lq_err(e)
         }
@@ -378,6 +387,7 @@ fn answer_bytes(d: &viz_logql::Data) -> u64 {
 
 /// A bare stream selector (`{…}`) as matchers; anything else is `bad_data`.
 fn selector(text: &str) -> Res<Vec<Matcher>> {
+    viz_query::Limits::default().check_length(text).map_err(Fail::Query)?;
     match viz_logql::parse(text).map_err(lq_err)? {
         viz_logql::Expr::Log(l) if l.stages.is_empty() => Ok(l.matchers),
         _ => Err(Fail::Query(QueryError::bad_data(format!("not a stream selector: {text:?}")))),
