@@ -3,6 +3,7 @@
  * does (register, authorize, token, revoke), plus the person's approval through the control API.
  * Everything goes through the real Worker and the real Tenant object.
  */
+import { documented } from '../../docs/test/document.mjs'
 import worker from '../src/index'
 import { env, post } from './helpers'
 
@@ -18,7 +19,10 @@ export interface Res {
 }
 
 export async function oauthFetch(path: string, init: RequestInit = {}): Promise<Res> {
-  const res = await worker.fetch!(new Request(`${ORIGIN}${path}`, init) as never, env as never, {} as ExecutionContext)
+  const req = new Request(`${ORIGIN}${path}`, init)
+  const answer = (await worker.fetch!(req.clone() as never, env as never, {} as ExecutionContext)) as Response
+  // Every answer is held against /openapi.json (D124), without the query: many of these tests send what no client would.
+  const res = await documented(new Request(req.url.split('?')[0]!, req), answer)
   const text = await res.text()
   let body: unknown = null
   try {
