@@ -61,7 +61,7 @@ which the JSON mapping of protobuf allows for a uint32) or `"flags": "x"` is sto
 - X11: the comparisons made to sort a label set are left out of `labelBytes`, which `contracts/BATCH.md` promises to count.
 - X14: the refusal's text says how many series are active "on the fullest" shard; with the count of whichever shard answered last nothing fails.
 
-> **Repaired:** a test for each in `edge/test/limit.test.ts` and `request-cost.test.ts`, and the mutants W13, K27 and W14.
+> **Repaired:** a test for each in `edge/test/limit.test.ts` and `request-cost.test.ts`, and the mutants W13, K26 and W14.
 
 **P-6** (a rest of P-3) is described to the lead only. What can be said here: D108 (13) has "about half a second of CPU (modelled)" for a request at `maxLabelBytes`; measured here it is 0.7 to 3.1 s.
 

@@ -1323,7 +1323,7 @@ node bench/memory.mjs --check
 node scripts/mutants.mjs 'points (D108)' && node scripts/mutants.mjs 'cost (D108)'   # on a copy outside the checkout
 ```
 
-**Last run, here, 2026-12-31: 243 passed, 0 failed in 20 files; `tsc --noEmit` clean.** What is about D108:
+**Last run, here, 2026-12-31: 297 passed, 0 failed in 24 files; `tsc --noEmit` clean.** What is about D108:
 
 - `test/histograms.test.ts`: the rules one by one, the last ones through the Worker with real shards.
 - `test/histograms-model.test.ts` against `test/histogram-model.ts`, a second implementation of the mapping that shares
@@ -1347,18 +1347,30 @@ sample. So are 1,000 requests with a build of Prometheus' main branch that write
 differently on purpose (malformed points, exponential histograms, delta, the sum of a stale point, a point's attribute with
 the name of a scope's label); `spikes/s31-otlp-histograms/README.md` has those one by one, and the same comparison with real
 SDKs, the Collector and Grafana. Again on 2026-12-31 with the repairs, here: 1,000 requests, 17,707 points, 93,740 samples, none different from
-3.17.0 or from the build of the main branch.
+3.17.0 or from the build of the main branch, and none from 3.17.0 after the second review's repairs.
 
 **What did not change.** `bench/differential.mjs origin/main --gauges-and-sums --seeds 1` (here, 2026-12-31) compares what each series
 and stream is stored as, the counts and the answer, for metrics without histograms, traces, logs, Loki push and Remote Write.
-Of 3,248 requests 3,187 are the same and 23 differ in the text of a reason only. 38 differ, all of them damaged protobuf
+Of 10,248 requests 9,991 are the same and 219 differ in the text of a reason only: a point without a value, or outside the accept window,
+is named for that now, whatever is wrong with its labels. 38 differ, all of them damaged protobuf
 bodies: the scope of a metric is read now, so 21 that were stored are 400, and 17 are 400 with another text. A gauge or sum without a
-name is refused now. In 105 requests the rows of a batch are in another order, because the points of a series are put together.
+name is refused now. In 110 requests the rows of a batch are in another order, because the points of a series are put together.
 
-**Decode time of ordinary bodies** (Node 22, here, 2026-12-31, medians of 60, `main` and this branch by turns). OTLP protobuf, gauges
-and sums, 15,200 points, 1.93 MB: decoding 46.1 ms before, 46.2 ms now (44.0 and 45.0, 61.0 and 61.2, 60.9 and 66.1 in other runs on the
-loaded machine); batches and their hash 10.5 ms before, 12.5 to 13 now. Remote Write, 16,000 samples, 2.32 MB: 18.8 and 18.9 ms; batches 7.7 and
-8.4. So an ordinary OTLP request costs about 2 ms more in some 57, for planning its batches and putting series together.
+**Decode time of ordinary bodies** (Node 22, here, 2026-12-31, medians of 40, `main` (2378991a) and this branch by turns, milliseconds):
+
+| Body | Decoding, before and now | Batches, before and now |
+|---|---|---|
+| OTLP metrics, protobuf, 8,200 points | 27.8, 29.0 | 2.3, 2.6 |
+| OTLP metrics, JSON | 36.7, 39.0 | 2.4, 2.8 |
+| OTLP traces, protobuf, 8,200 spans | 43.8, 42.7 | 7.7, 6.9 |
+| OTLP traces, JSON | 85.0, 89.3 | 7.9, 7.0 |
+| OTLP logs, protobuf, 8,200 records | 40.6, 30.2 | 5.6, 4.9 |
+| OTLP logs, JSON | 58.9, 55.2 | 5.0, 4.3 |
+| Loki push, snappy and JSON, 8,200 entries | 11.4, 11.2 and 13.0, 13.3 | 3.8, 3.5 and 3.9, 3.5 |
+| OTLP histograms, protobuf, 1,000 and 8,200 points | 0.2, 29.3 and 1.3, 118.5 | none before; 5.8 and 17.9 |
+
+Histograms were counted and not stored before. `main` was without the change to the metadata of logs. On the loaded machine a difference under a fifth says little. Before `main` was merged, a body of 15,200 points and
+one of Remote Write with 16,000 samples took 46.1 and 46.2, and 18.8 and 18.9.
 
 **Memory.** `bench/memory.mjs --check`, here, 2026-12-31: every case within its heap budget. 8,200 default histogram points peak at 8.9 MiB of V8 heap
 in workerd (the harness keeps all batches, where the Worker holds at most six). What a request with histograms takes on Cloudflare was not measured
@@ -1373,7 +1385,9 @@ in them can be stored, and 0.35 to 0.44 s, to the limit, if each needs the name 
 all share a hash is a 413 after 0.02 to 0.03 s.
 
 **Mutants** (`scripts/mutants.mjs`, here, 2026-12-31, on a copy outside the checkout whose unmutated tests had passed first, no module
-cache): **98 of 98 killed.** "The model" is `test/histograms-model.test.ts`. The third column is the first test that failed.
+cache): **105 of 105 killed.** "The model" is `test/histograms-model.test.ts`. The third column is the first test that failed.
+Three more survived and are gone with what they were about: two lines that forgot the name of a metric between scopes, though each scope names its
+metrics anew, and the order in which replaced labels get their own values back, of which none is replaced twice any more.
 
 | | Mutant | Caught by |
 |---|---|---|
@@ -1419,6 +1433,8 @@ cache): **98 of 98 killed.** "The model" is `test/histograms-model.test.ts`. The
 | W10 | the limit is not lowered when others take the room | leaves no room from the third time on, when others take what there was |
 | W11 | a batch refused for the series limit is dropped whole | Remote Write: 400 (not retried) naming the limit when new series do not fit; existing series are written, also at the limit (review R-4) |
 | W12 | only the last refusal is reported | a request of many batches at the limit is answered at once: every point is stored whole or counted |
+| W13 | what the attempt before a newer map was refused is reported | reports only what the attempt that counts was refused, when the shard map is a newer one |
+| W14 | the count of the last shard reported, not of the fullest | names the count of the fullest shard, whichever answered last |
 | C1 | the scope not on the series of a histogram (protobuf) | the model: its rows, exactly |
 | C2 | the scope on gauges and sums as well | the model: its rows, exactly |
 | C3 | a gauge or sum of two metrics in one series: the sender is not told | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
@@ -1436,7 +1452,6 @@ cache): **98 of 98 killed.** "The model" is `test/histograms-model.test.ts`. The
 | C15 | the resource's label wins over the scope's | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
 | C16 | the resource's label stays replaced under the next scope | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
 | C17 | the labels of the last scope looked for under the next | the model: its rows, exactly |
-| C18 | a label replaced twice does not get its own value back | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
 | C19 | a scope with too many attributes accepted | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
 | C20 | a scope counted without its resource (protobuf) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
 | C21 | a scope counted without its resource (JSON) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
@@ -1450,6 +1465,7 @@ cache): **98 of 98 killed.** "The model" is `test/histograms-model.test.ts`. The
 | U3 | a value nested too deep is stored | a value nested more than 16 deep counts as too many |
 | U4 | a JSON field of the wrong type is not reported | a JSON field of the wrong type is named |
 | U5 | a JSON scope that cannot be read refuses the request | a JSON field of the wrong type is named |
+| U6 | the flags of a JSON point that are not a number ignored | the flags of a JSON point may be a decimal string |
 | J1 | attributes of a histogram joined as they arrive | the model: its rows, exactly |
 | J2 | attributes of a scope joined as they arrive | are joined in the order of their names on a histogram, a summary and their scope and resource, whatever order they come in |
 | J3 | attributes of a gauge's resource joined in the order of their names | are joined as they come on a gauge or sum, as those that are stored have been |
@@ -1475,6 +1491,11 @@ cache): **98 of 98 killed.** "The model" is `test/histograms-model.test.ts`. The
 | K19 | the same places in the series table for every request | chooses the place of a series anew for each request |
 | K20 | the series table grows by an entry at the limit | grows by doubling, also at the limit, and is copied for no point of a series it has |
 | K21 | the room of the series table not given back | grows by doubling, also at the limit, and is copied for no point of a series it has |
+| K22 | a metric's name not counted | once for points that follow one another in a series, and for each that does not |
+| K23 | a metric's name written for each of its data messages | once for points that follow one another in a series, and for each that does not |
+| K24 | a metric named before a point of it is stored | not for a point that has no value or no time to be stored at |
+| K25 | the name of a metric left where the last scope had it | the name of a metric is behind the labels of its own scope and resource |
+| K26 | the comparisons that put labels in order not counted | counts what it takes to put labels in order |
 
 **The mutants of earlier changes.** The code of 19 of them moved, so their patterns were rewritten and they ran again, here, against the
 test files of the request path: 19 of 19 killed. Three of them (a label set larger than a batch, no re-split after `too_large`, an overload refusal not remembered) by files that
@@ -1482,7 +1503,7 @@ the first selection left out, so they ran against the whole suite. The 16 mutant
 The others were not run again since the run of 2026-12-24, on GitHub runners, in which 124 of 127 were killed. The three that
 survived there: "2xx on shard error" and "a shard status edge does not know counts as stored" each remove one of two checks, and "JSON tokens
 counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"` catches it.
-`node scripts/mutants.mjs --check`: all 236 patterns apply.
+`node scripts/mutants.mjs --check`: all 325 patterns apply.
 
 ### Names and values up to their limits (2026-12-31)
 
@@ -1586,7 +1607,7 @@ the test for that was added then. The first test that failed for each:
 | may have 128 entries and 64 KiB together, counted in bytes | one entry more than allowed; one byte less than allowed |
 | is written once for all records, and copied into each | written again for every record |
 | costs a scope only what it brings itself | a scope without attributes writes the resource's again |
-| a data message without points names nothing | a data message without points names its metric |
+| a metric is named when a point of it is stored, and once for all its data messages of one type | a metric without points is named |
 
 ### Decode throughput
 

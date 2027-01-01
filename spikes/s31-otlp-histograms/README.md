@@ -222,4 +222,9 @@ namespace, queue, domain or Durable Object namespace named `viz-hist-`, and the 
 A review of the branch changed the code: a gauge or sum of a second scope is stored and noted instead of refused (the row in the
 table above is from the tests, `edge/test/histograms.test.ts`), what cannot be read of a histogram costs its points only, one batch is
 settled with a shard before the next at the active-series limit, and what a request may cost has bounds of its own (D108, items 4, 10, 12
-and 13). None of that ran on Cloudflare. `edge/README.md` has what was measured here.
+and 13). None of that ran on Cloudflare. `edge/README.md` has what was measured here. A second review
+changed the code once more (the name of a metric, the flags of a JSON point). The comparison of 1,000 random requests with Prometheus
+3.17.0 was made again after it, here: 17,707 points, 93,740 samples, none different.
+
+**To be measured on the next stage:** the suites `ingest`, `histograms`, `docs` and `ingest-senders`; the memory of an isolate with six and
+with ten default Collector batches at once; the CPU time of a request at `maxLabelBytes`, which is 0.45 to 1.1 s here (Node 22).

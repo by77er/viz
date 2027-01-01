@@ -214,7 +214,7 @@ export class OtlpMapper {
   private resourceFull = false
   /** The last metric, and what it is called by its type: a metric may have many data messages, of several types. */
   private named = { name: '', unit: '', scope: this.scopeIs, as: new Map<string, Named>() }
-  /** What the current metric is called, and what stands behind the shared labels in `buf`. */
+  /** What the current metric is called, and what stands behind the shared labels in `buf`. (Every scope names its metrics anew, so that is never the name of another's.) */
   private is: Named = { name: '', number: 1, several: false }
   private laid: Named | null = null
   // Scratch for one point.
@@ -317,7 +317,6 @@ export class OtlpMapper {
     }
     this.nResource = this.nShared = n
     this.resourceEnd = this.sharedEnd = this.p
-    this.laid = null
   }
 
   /** Start the metrics of a scope. `refusal`: why none of their points can be stored, or 0. */
@@ -362,7 +361,6 @@ export class OtlpMapper {
     }
     this.nShared = n
     this.sharedEnd = this.p
-    this.laid = null
   }
 
   /** Give the label in `slot` another value; `restore` gives it its own back. */
@@ -374,9 +372,9 @@ export class OtlpMapper {
     this.offs[o + 3] = this.p
   }
 
-  /** Undo every `replace` in the list, the last one first: a label may have been replaced twice. */
+  /** Undo every `replace` in the list. (None is of the same label: values of one name are joined before.) */
   private restore(replaced: number[]): void {
-    for (let i = replaced.length - 3; i >= 0; i -= 3) {
+    for (let i = 0; i < replaced.length; i += 3) {
       const o = replaced[i]!
       this.offs[o + 2] = replaced[i + 1]!
       this.offs[o + 3] = replaced[i + 2]!
