@@ -11,19 +11,19 @@ import type { Dashboard } from '../../dashboard/src/index.ts'
 /** The public demo's address: the runbook link of a monitor leads there (D94), as the ruler takes whole addresses only. */
 export const DEMO_ORIGIN = 'https://demo.viz.bitcru.sh'
 
-const R = '[$__rate]'
-const rate = (sel: string) => `rate(http_requests_total${sel}${R})`
-const quantile = (q: number, by: string, sel: string) => `histogram_quantile(${q}, sum by (le${by ? `, ${by}` : ''}) (rate(http_request_duration_seconds_bucket${sel}${R})))`
-const CHECKOUT = 'service="frontend",route="/checkout"'
 /**
- * The figures that stand on more than one page, or that a monitor watches: always over 5 minutes, as the monitors are. `$__rate`
- * grows with the range (20 minutes over a day), so the same figure would be another on a page that shows a day, and an incident of a
- * quarter of an hour half as deep.
+ * Every rate, share and percentile is over 5 minutes, as the monitors' are, whatever the range. `$__rate` grows with the range (20
+ * minutes over a day), so one figure would have two values on two pages, or on one page at two ranges, and an incident of a quarter
+ * of an hour would be half as deep on a page that shows a day. No range of the recording has a step longer than 5 minutes, so no
+ * sample is passed over. A figure over another window says so in its title ("last hour").
  */
 const FIVE = '[5m]'
-const ORDERS_A_MINUTE = `60 * sum(rate(http_requests_total{service="checkout",route="/api/orders",status="201"}${FIVE}))`
+const rate = (sel: string) => `rate(http_requests_total${sel}${FIVE})`
+const quantile = (q: number, by: string, sel: string) => `histogram_quantile(${q}, sum by (le${by ? `, ${by}` : ''}) (rate(http_request_duration_seconds_bucket${sel}${FIVE})))`
+const CHECKOUT = 'service="frontend",route="/checkout"'
+const ORDERS_A_MINUTE = `60 * sum(${rate('{service="checkout",route="/api/orders",status="201"}')})`
 const PROVIDER_BY_OUTCOME = `sum by (outcome) (rate(payment_provider_requests_total${FIVE}))`
-const CHECKOUTS_FAILING = `sum(rate(http_requests_total{${CHECKOUT},status=~"5.."}${FIVE})) / sum(rate(http_requests_total{${CHECKOUT}}${FIVE}))`
+const CHECKOUTS_FAILING = `sum(${rate(`{${CHECKOUT},status=~"5.."}`)}) / sum(${rate(`{${CHECKOUT}}`)})`
 /** A count that moves has another value on a page read a minute earlier: how fast it moves is said beside it. */
 const RISING = 'In this outage about 25 more each minute: a page read a minute earlier shows fewer.'
 
@@ -200,8 +200,8 @@ const infra: Dashboard = {
     conns: { lang: 'promql', expr: 'max(pg_connections_active)', legend: 'in use' },
     conns_max: { lang: 'promql', expr: 'max(pg_connections_max)', legend: 'maximum' },
     locks_series: { lang: 'promql', expr: 'max(pg_locks_waiting)', legend: 'queries waiting' },
-    pg_p99: { lang: 'promql', expr: `histogram_quantile(0.99, sum by (le, operation) (rate(pg_query_duration_seconds_bucket${R})))`, legend: '{{operation}}' },
-    pg_rate: { lang: 'promql', expr: `sum by (operation) (rate(pg_query_duration_seconds_count${R}))`, legend: '{{operation}}' },
+    pg_p99: { lang: 'promql', expr: `histogram_quantile(0.99, sum by (le, operation) (rate(pg_query_duration_seconds_bucket${FIVE})))`, legend: '{{operation}}' },
+    pg_rate: { lang: 'promql', expr: `sum by (operation) (rate(pg_query_duration_seconds_count${FIVE}))`, legend: '{{operation}}' },
   },
   panels: {
     up: { kind: 'stat', title: 'Targets up', description: 'Pods and the database that answered their last scrape. There are 9.', unit: 'count', queries: ['up'], thresholds: [{ below: 9, level: 'warn' }] },

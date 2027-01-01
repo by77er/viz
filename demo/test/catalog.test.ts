@@ -9,24 +9,12 @@ import { DEFAULT_SEED } from '../src/shop.ts'
 
 const specs = DASHBOARDS.map((d) => d.spec)
 const LABELS = seriesLabels(DEFAULT_SEED)
-/**
- * Lint warnings that are meant: how many customers there are is neither good nor bad; "in the last hour" is an hour at any zoom; and a
- * figure that stands on several pages is over 5 minutes on each, so that it is one figure. The recording is 25 hours long: no step of
- * its ranges is longer than those 5 minutes.
- */
+/** Lint warnings that are meant: how many customers there are is neither good nor bad. */
 const MEANT = [
-  'shop_overview hardcoded-rate-window /queries/orders/expr',
-  'shop_overview hardcoded-rate-window /queries/failing/expr',
-  'shop_overview hardcoded-rate-window /queries/provider/expr',
   'shop_overview stat-without-thresholds /panels/requests',
   'shop_overview stat-without-thresholds /panels/orders',
   'service_drilldown stat-without-thresholds /panels/requests',
-  'orders_and_stock hardcoded-rate-window /queries/last_hour/expr',
-  'orders_and_stock hardcoded-rate-window /queries/declined/expr',
-  'orders_and_stock hardcoded-rate-window /queries/orders/expr',
   'orders_and_stock stat-without-thresholds /panels/last_hour',
-  'runbook_checkouts hardcoded-rate-window /queries/provider/expr',
-  'runbook_checkouts hardcoded-rate-window /queries/orders/expr',
 ]
 
 describe('what the seed creates', () => {
@@ -38,7 +26,20 @@ describe('what the seed creates', () => {
       expect(v.ok).toBe(true)
       expect(owner).not.toBe('')
     }
-    expect(specs.flatMap((d) => lint(d).map((w) => `${d.metadata.id} ${w.code} ${w.path}`))).toEqual(MEANT)
+    // The windows are written out on purpose (the next test).
+    expect(specs.flatMap((d) => lint(d).filter((w) => w.code !== 'hardcoded-rate-window').map((w) => `${d.metadata.id} ${w.code} ${w.path}`))).toEqual(MEANT)
+  })
+
+  it('every rate, share and percentile is over 5 minutes at any range, or its title says over what', () => {
+    for (const d of specs) {
+      for (const p of Object.values(d.panels)) {
+        for (const id of 'queries' in p ? (p.queries ?? []) : []) {
+          const { expr } = d.queries![id]!
+          const windows = [...new Set([...expr.matchAll(/\[([^\]]*)\]/g)].map((m) => m[1]))]
+          expect(windows, `${d.metadata.id}: ${p.title}`).toEqual(/last hour/.test(p.title!) ? ['1h'] : /\b(rate|increase)\(/.test(expr) ? ['5m'] : [])
+        }
+      }
+    }
   })
 
   it('every panel says what it shows, is placed once, and every row fills the width', () => {

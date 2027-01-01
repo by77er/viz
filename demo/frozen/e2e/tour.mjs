@@ -178,8 +178,10 @@ try {
     const links = await page.evaluate(() => [...document.querySelectorAll('[data-panel=about] .vz-links a')].map((a) => ({ words: a.textContent, height: a.getBoundingClientRect().height, href: a.getAttribute('href'), target: a.target })))
     check(`${label}: its note leads on to five pages, in this tab`, links.length === 5 && links.every((l) => l.target === '' && l.href.startsWith('/')), JSON.stringify(links))
     if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) check(`${label}: and each of its links is a finger tall`, links.every((l) => l.height >= 44), links.map((l) => `${l.words} ${l.height}`).join(', '))
+    // A second line of an explanation belongs to its first: one line height below it, not a link's.
+    const gaps = await page.evaluate(() => [...document.querySelectorAll('[data-panel=about] .vz-links > li > span')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const tops = [...new Set([...r.getClientRects()].map((x) => Math.round(x.top)))]; return { line: parseFloat(getComputedStyle(e).lineHeight), steps: tops.slice(1).map((t, i) => t - tops[i]) } }))
+    check(`${label}: the lines of an explanation stand together`, gaps.length === 5 && gaps.every((g) => g.steps.every((x) => Math.abs(x - g.line) <= 1)), JSON.stringify(gaps))
   })
-
   for (const d of dashboards) {
     await view(`dashboard ${d.id}`, `/dashboards?id=${d.id}`, panels, async (page, label) => {
       const p = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel]')].map((e) => ({ id: e.dataset.panel, kind: e.dataset.kind, state: e.dataset.state, empty: !!e.querySelector('[data-testid=panel-empty]'), drawn: !!e.querySelector('svg.vz-plot .vz-line, [data-testid=panel-stat] [data-testid=stat-value], [data-testid=panel-table] tbody tr') || e.dataset.kind === 'text' })))
@@ -269,18 +271,52 @@ try {
       return route.fulfill({ status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '6' }, body: JSON.stringify({ status: 'error', errorType: 'rate_limited', error: 'Too many queries from this address: the demo answers 120 a minute to each.' }) })
     }
   }
-  const LIMIT = /Too many queries from this address: the demo answers 120 a minute to each\..* asked again (in \d+ s|now)\./i
+  const LIMIT = /Too many queries from this address: the demo answers 120 a minute to each\..* asked again (in \d+ s|now|in about \d+ seconds)\./i
+  // What a wait does to the page while nobody touches it: every text its status region has had, every second shown, and what moved.
+  const watch = (page, sel) =>
+    page.evaluate((sel) => {
+      const w = (window.__wait = { said: [], left: [], shift: 0, top: document.querySelector(sel)?.getBoundingClientRect().top + scrollY })
+      const look = () => {
+        for (const [list, id] of [[w.said, 'query-limited-words'], [w.left, 'query-limited-left']]) {
+          const t = document.querySelector(`[data-testid=${id}]`)?.textContent
+          if (t && !list.includes(t)) list.push(t)
+        }
+      }
+      look()
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true })
+      new PerformanceObserver((l) => l.getEntries().forEach((e) => (w.shift += e.value))).observe({ type: 'layout-shift' })
+    }, sel)
+  const waited = (page, sel) => page.evaluate((sel) => ({ ...window.__wait, moved: document.querySelector(sel)?.getBoundingClientRect().top + scrollY - window.__wait.top }), sel)
+  const steady = (label, w) => {
+    check(`${label}: what is announced stays as it is while the seconds run`, w.said.length === 1 && w.left.length >= 3, JSON.stringify([w.said, w.left]))
+    check(`${label}: and nothing on the page moves when the answer comes`, Math.abs(w.moved) <= 1 && w.shift === 0, JSON.stringify([w.moved, w.shift]))
+  }
   const LIMITED = { refused: [/^429 /], screens: [[1440, 'light'], [400, 'dark']] }
   const firing = monitors.find((m) => m.state === 'firing')
   await view('a monitor over the limit', `/monitors?id=${firing.id}`, listed('[data-testid=query-limited]'), async (page, label) => {
     const said = await text(page, '[data-testid=monitor-chart]')
     check(`${label}: says what the limit is, and when it asks again`, LIMIT.test(said) && !/ruler/.test(said), said)
+    await page.click('[data-testid=chart-text] summary')
+    check(`${label}: so does the chart as text`, /Not answered yet: the query is asked again by itself/.test(await text(page, '[data-testid=chart-text]')), await text(page, '[data-testid=chart-text]'))
+    await page.click('[data-testid=chart-text] summary')
+    // The press itself may move the page; what moves from here on moves by itself.
+    await page.waitForTimeout(700)
+    await watch(page, '[data-testid=monitor-alerts]')
     await monitorDrawn(page).catch(() => {})
+    await page.waitForTimeout(300)
+    steady(label, await waited(page, '[data-testid=monitor-alerts]'))
     check(`${label}: and draws the chart by itself`, (await page.getAttribute('[data-testid=monitor-chart]', 'data-state')) === 'drawn' && (await count(page, '[data-testid=query-limited]')) === 0)
   }, { ...LIMITED, fresh: () => ({ route: overLimit() }) })
   await view('explore over the limit', `/explore?q=${q('sum(up)')}`, listed('[data-testid=query-limited]'), async (page, label) => {
     check(`${label}: says what the limit is, and when it asks again`, LIMIT.test(await text(page, '[data-testid=result]')) && (await count(page, '[data-testid=error-state]')) === 0, await text(page, '[data-testid=result]'))
+    await page.click('[data-testid=view-text]')
+    check(`${label}: so does the result as text`, LIMIT.test(await text(page, '[data-testid=result]')), await text(page, '[data-testid=result]'))
+    await page.click('[data-testid=view-chart]')
+    await page.waitForTimeout(700)
+    await watch(page, '[data-testid=result]')
     await page.waitForSelector('[data-testid=chart] svg.vz-plot', { timeout: 30_000 }).catch(() => {})
+    await page.waitForTimeout(300)
+    steady(label, await waited(page, '[data-testid=result]'))
     check(`${label}: and draws the result by itself`, (await count(page, '[data-testid=chart] svg.vz-plot')) === 1 && (await count(page, '[data-testid=query-limited]')) === 0)
   }, { ...LIMITED, fresh: () => ({ route: overLimit() }) })
   await view('a dashboard over the limit', '/dashboards?id=service_drilldown', listed('[data-testid=limited-line]'), async (page, label) => {

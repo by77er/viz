@@ -30,8 +30,8 @@ page: a range ends there, nothing refreshes, and ages count from it.
 There is no sign-in, and nothing can be changed. Where the recording has no answer, the page says "Not
 in this recording" and leads back; so does an address the demo has no page at.
 
-A figure that stands on several pages has one value: it is taken over 5 minutes everywhere, as the monitors take it. The exception
-is a count that moves: the orders that wait to be charged are 276 at the instant, 257 on a page whose last point is a minute earlier,
+A figure that stands on several pages has one value: every rate, share and percentile of the dashboards is taken over 5 minutes at any
+range, as the monitors take theirs, unless its title says over what ("last hour"). The exception is a count that moves: the orders that wait to be charged are 276 at the instant, 257 on a page whose last point is a minute earlier,
 and fewer on a monitor evaluated before that. Their panels say that about 25 more wait each minute (24 a minute over the ten minutes
 before the instant, measured here on the recording's metrics).
 
@@ -49,7 +49,7 @@ before the instant, measured here on the recording's metrics).
 | `scripts/record.mjs` | `record`: asks the stage for everything in the list at the instant, and checks what it got: every answer 200, no key and no key's id, the monitors of one moment, and a scene that is alive (a monitor firing, one quiet, every one evaluated within two minutes, traces found). |
 | `scripts/reword.mjs` | `reword`: puts the dashboards as `src/catalog.ts` has them now into the recording ("Change the words of a dashboard"). |
 | `scripts/snapshot.ts` | `snapshot`: the shop's metrics for the 25 hours up to the instant as Parquet files, made by the generator through the code a stage's data goes through (edge's decoder and collector, the storage engine). |
-| `recording/recording.json` | The recorded answers. The documents of three dashboards were reworded after the instant ("Change the words of a dashboard"). |
+| `recording/recording.json` | The recorded answers. The documents of the five dashboards were reworded after the instant ("Change the words of a dashboard"). |
 | `recording/live-queries.json` | 13 metric reads as the stage answered them. The tests hold the bundled metrics to them, byte for byte. |
 | `e2e/tour.mjs` | A visitor's tour of every page in a browser, in both themes, at 1440 and 400 px. |
 | `scripts/mutants.mjs` | Breaks the Worker's and the recorder's properties one at a time, on a copy. |
@@ -137,7 +137,7 @@ It replaces the document of each dashboard and what the list says of it (name, i
 everything else byte for byte: who changed a dashboard and when, its revision and number, the monitors, traces, logs and metric reads. The suite
 fails when recording and catalogue differ. A dashboard more or fewer, or any change to a monitor, takes a new recording.
 
-This was done once, on 31 December after the design review: Shop overview, Orders and stock and the runbook. So their revision and
+This was done after each of the two design reviews, on 31 December and 1 January: all five dashboards. So their revision and
 number are those of the text the stage held, not of the text shown.
 
 A monitor's runbook link stays a whole address (`DEMO_ORIGIN`), as the ruler takes no other. On `demo.viz.bitcru.sh` it opens in
@@ -249,8 +249,8 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | What | Where | Result |
 |---|---|---|
 | `npm run typecheck` | here | clean |
-| The generator's suite, `npx vitest run` | here | 37 of 37 |
-| Its mutants, `node scripts/mutants.mjs` | here | 21 of 21 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
+| The generator's suite, `npx vitest run` | here | 38 of 38 |
+| Its mutants, `node scripts/mutants.mjs` | here | 22 of 22 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
 | The recorder's tests, `node --test frozen/test/record.test.mjs` | here | 8 of 8 |
 | The frozen Worker's suite | here | 29 of 29 |
 | The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | here | 61 of 61 killed, each group after its unmutated tests passed |
