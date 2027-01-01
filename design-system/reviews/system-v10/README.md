@@ -1,7 +1,7 @@
 # Version 10: a view is a row, a line and then the data (D119)
 
-**Status: approved.** The first review (`review.md`) approved part A, what changes on today's pages, and rejected part B, the composed screens, for seven majors. The second (`review-2.md`) approved part B with two changes, which are made.
-`response.md` says what became of each finding of both.
+**Status: approved.** The first review (`review.md`) approved part A, what changes on today's pages, and rejected part B, the composed screens, for seven majors. The second (`review-2.md`) approved part B with two changes; they were made, looked at again
+(at the end of the same file) and approved. `response.md` says what became of each finding.
 
 **Who looks, and to do what.** Somebody on call who opens a dashboard, a monitor or Explore and wants to see the data at once: what is wrong,
 since when, how bad. And everybody who reads the same screens on an ordinary day, on a desk, in half a screen, on a phone, or from across a room.

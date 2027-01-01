@@ -143,8 +143,9 @@ pull request description by commit, so it stays valid after merge:
 - `reviews/system-v10/review.md`: **approved** part A, what changes on today's pages, and **rejected** part B, the composed screens, on
   seven majors (acts that move once they are pressed; a wall on which "nobody knows" looks like "all is well"; a title that contradicts the line
   under it; a chart without a title or a unit; a change that a screen reader is not told; a long tenant's name drawn over the bar; a button that looks like a row of a menu).
-- `reviews/system-v10/response.md`: every finding of that review mapped to its change and to the check, breakage or image that shows it,
-  and the second look.
+- `reviews/system-v10/review-2.md`: **approved with two changes** after the repairs (a tick at every choice with forced colours, a long word that
+  ran out of its button at 320 px), and **approved** once these were made.
+- `reviews/system-v10/response.md`: every finding of both mapped to its change and to the check, breakage or image that shows it.
 
 ## Not done yet
 

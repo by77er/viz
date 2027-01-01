@@ -86,3 +86,22 @@ From `dashboard-loading` to `dashboard` the first panel goes from 171 to 191 px 
 - Computed contrast, speed, layout shift as a figure, a real screen reader, a real phone, other browsers.
 - The half second in which a changed button takes no press: nothing is connected.
 - The real chart. Part A's other pictures. Every screen in every width and theme.
+
+# Third look: the two repairs
+
+The branch at `bba45dec`, 1 January 2027. Only W-1, W-2, W-3 and what came with them. Pictures: `review-images/third-*.png`.
+
+- **Part A: approve.**
+- **Part B: approve.** No blocker and no major is open.
+
+| Finding | Now | What I saw |
+|---|---|---|
+| W-1 ticks with forced colours | Repaired | `third-fc-silence.png`, the same in the dark theme, and the range's panel in the running page. Only the chosen row has a tick: 1 of 3 and 1 of 7. The open menu and the panel have an edge. |
+| W-2 the long word at 320 px | Repaired | `third-remove-320.png`. Measured with a finger at 320, 340, 345, 350, 360 and 400. The word stays in its button. Up to 350 the act has a row of its own, from 360 all three share one. In each width the acts stand at the same place in all four states, so V-1 holds. |
+| W-3 old pictures | Repaired | The query is whole; "#checkout-oncall" goes to the next line in one piece. I also looked at 12 more of the app and the documentation and at the seven states of the approval page: nothing is worse than before. (They stand in `compare/` now.) |
+
+**The two things that went further: both good.**
+- **Forced colours.** The bars of the trace are drawn, and the two slow spans keep a colour of their own. Search has an edge, and the words of its chosen row are readable. The false edge at the tables is gone (W-9).
+- **Menus.** With a mouse at 320, 400, 560 and 700 px I opened 99 menus on seven pages. None left the page, and none made it scroll sideways. 30 more presses opened no menu that my script knows, so I do not count them. At 320 and 360 `⋯` stands beside *Silence*.
+
+Nothing new to name. Not checked: the focus ring on a legend's row and on a span, a measured progress, tooltips, the audit and the mutants.
