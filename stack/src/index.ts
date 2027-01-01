@@ -110,7 +110,7 @@ export function sayFlush(o: GroupOutcome, batchMs: number): void {
   say('flush', {
     tenant: o.tenant, shard: o.shard, outcome, deliveries: o.deliveries,
     segments: r?.segments.length, admitted: r?.segments.filter((s) => s.outcome === 'admitted').length, created, existing: files && files.length - created!,
-    recorded: r?.recordedThrough, logged: r?.loggedThrough, batchMs, ...o.fault,
+    recorded: r?.recordedThrough, logged: r?.loggedThrough, unreadable: r?.unreadable, batchMs, ...o.fault, ...r?.fault,
   }, o.fault || r?.status === 'error' ? 'error' : 'log')
 }
 

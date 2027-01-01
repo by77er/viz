@@ -14,6 +14,8 @@ that the tenant's ledger lists (`design/DESIGN.md` §4.3). It keeps no state.
 | `test/flush.test.ts` | 21 tests in workerd against the real `Shard` and `Ledger` objects and a simulated R2, one of them the protocol model's F12 |
 | `test/consumer.test.ts` | 18 tests of the consumer, the dead-letter path, the sweep, and the review's R-11(b) and R-12 |
 | `test/golden.test.ts`, `test/golden/` | 5 tests: golden files of every format written, and the readers' refusals |
+| `src/aside.ts` | `setAside`: one batch that cannot be read goes to R2 as it is, and its stream goes on without it (D113 point 14) |
+| `test/aside.test.ts` | 7 tests of that: the stream stopped and going on, what is kept, what is said, what is refused, a call that stops half-way, every signal |
 | `test/helpers.ts` | Test fixtures shared with `compact/`, `janitor/` and `stack/`: `flushSettled`, ledger fault injection, an independent reader of the ledger's log |
 | `test/read.ts` | A reference read path ("what would a query see now?") used by these tests and by `stack/` |
 | `test/measure.test.ts` | Local timings (1 test) |
@@ -270,6 +272,8 @@ segments of one run go in sequence, because each unit must extend the watermark.
 
 ## Not implemented
 
+- **A way for a person to call `setAside`.** The function is there and tested; no route, command or page reaches it, and
+  the object it writes is deleted by nobody but that person.
 - **One run per stream at a time.** Concurrent invocations of one stream each list it, read the
   watermark and, by default, write the same segments again (S19: 24–31 % of the hot shard's files at
   5 s). The re-read before each segment (D90, off by default) stops the writes but cost ingest
@@ -619,6 +623,9 @@ unmutated file passed, 14 of 14): **5 of 5 killed**. X5 and X6 are the review's 
   on the hot shard at 5 s); each lists the stream and reads the watermark, and a slow run holds its queue message (and the stream's unrecorded bytes in the shard) for its
   whole length: at floor 0 the invocation wall time was about 7.6 s p50 either way.
 - **A `gap` or `object_conflict` needs a person.** Flush stops and says so; nothing repairs it.
+- **So does a batch that cannot be read** (`unreadable_segment` with `unreadable`, its sequence numbers, in the run's line). To
+  name it, a failed run encodes each batch of the segment once more by itself: about the CPU of one more encode, at
+  every try.
 - **The read path in `test/read.ts` is test code.** It makes two `plan` calls and compares
   versions; the real query path needs one call that returns both tables.
 - **Tail batches from several shards** are passed to the engine in shard order. If the same

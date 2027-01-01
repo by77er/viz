@@ -965,7 +965,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     }
     const bad = filesProblem(unit.files, this.keyPrefix)
     if (bad) return invalid(bad)
-    if (unit.files.length === 0) return invalid('a unit must have at least one file')
+    if ((unit.files.length === 0) !== (unit.empty === true)) return invalid('a unit has at least one file, or says that it is empty')
     if (unit.files.length > PRECEDENCE_PER_VERSION) return invalid(`a unit has at most ${PRECEDENCE_PER_VERSION} files`)
     const ref: UnitRef = { shard: unit.shard, incarnation: unit.incarnation, seqLo: unit.seqLo, seqHi: unit.seqHi }
 
@@ -1007,7 +1007,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       const listed = unit.files.map((f, i) => asListed(f, v * PRECEDENCE_PER_VERSION + i, v * PRECEDENCE_PER_VERSION + i))
       const tracking = this.tracking()
       for (const f of listed) this.insertFile(f, ref, tracking)
-      this.ctx.storage.sql.exec(`UPDATE stream SET watermark = ?, through = MAX(COALESCE(through, 0), ?) WHERE shard = ?`, unit.seqHi, newest(unit.files), unit.shard)
+      this.ctx.storage.sql.exec(`UPDATE stream SET watermark = ?, through = NULLIF(MAX(COALESCE(through, 0), ?), 0) WHERE shard = ?`, unit.seqHi, newest(unit.files), unit.shard)
       const recorded = this.record('add_unit', listed, [], { shard: unit.shard, incarnation: unit.incarnation, seq: unit.seqHi }, { unit: { seqLo: unit.seqLo, seqHi: unit.seqHi } })
       if (recorded !== v) throw new Error('ledger: version moved inside a transaction')
       return recorded
@@ -2414,7 +2414,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         // The change carries the admitted range, so contiguity is checked rather than assumed.
         if (!c.unit || c.unit.seqLo !== st.watermark + 1 || c.unit.seqHi !== w.seq) throw bad('unit range is not contiguous with the watermark')
         unit = { shard: w.shard, incarnation: w.incarnation, seqLo: c.unit.seqLo, seqHi: c.unit.seqHi }
-        sql.exec(`UPDATE stream SET watermark = ?, logged = ?, through = MAX(COALESCE(through, 0), ?) WHERE shard = ?`, w.seq, w.seq, newest(c.added), w.shard)
+        sql.exec(`UPDATE stream SET watermark = ?, logged = ?, through = NULLIF(MAX(COALESCE(through, 0), ?), 0) WHERE shard = ?`, w.seq, w.seq, newest(c.added), w.shard)
       }
       for (const [n, f] of c.added.entries()) {
         if (sql.exec(`SELECT 1 AS x FROM file WHERE key = ?`, f.key).toArray().length > 0) throw bad(`adds ${f.key}, which is already live`)

@@ -200,7 +200,7 @@ describe('the lines of the data path', () => {
     const mended = breakEngine('encodeSegment', 'encodeSpans', 'encodeLogs')
     await deliver(FLUSH_QUEUE_NAME, flushes, sim.env, 3)
     mended()
-    for (const l of of(now(), 'flush')) expect(l).toMatchObject({ level: 'error', tenant, outcome: 'exception', error: 'Error', deliveries: 3 })
+    for (const l of of(now(), 'flush')) expect(l).toMatchObject({ level: 'error', tenant, outcome: 'unreadable_segment', unreadable: [1], error: 'Error', deliveries: 3 })
     await deliver(FLUSH_QUEUE_NAME, flushes, down(sim, 'BUCKET', 'put'))
     await deliver(FLUSH_QUEUE_NAME, flushes, broken(sim, 'LEDGER'))
     expect(of(now(), 'flush').map((l) => l.outcome)).toEqual(Array(6).fill('exception'))

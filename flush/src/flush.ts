@@ -1,7 +1,10 @@
 import type { EncodedFile, EncodedSignalFile, Engine, SignalFlushEngine } from '../../contracts/engine'
+import { isEmptyBatch } from '../../contracts/aside'
 import { TENANT_ID, type AddUnitResult, type FileEntry, type FlushUnit, type LedgerTable } from '../../contracts/ledger'
+import { type Fault, PlainError, fault } from '../../contracts/say'
 import type { Ledger } from '../../ledger/src/ledger'
 import type { Segment, Shard } from '../../shard/src/shard'
+import { readable } from './aside'
 import { dataFileKey, hex } from './keys'
 
 /**
@@ -102,6 +105,9 @@ export type FlushFailure =
    * 3 log records), or this engine has no encoder for it. Retried, never filed on a guess: a
    * stream holds one signal (contracts/BATCH.md), so a mixed segment is a bug, and a signal
    * this release does not know was written by a newer one. Added 2026-11-19.
+   *
+   * Or the engine cannot read some of its batches: `FlushResult.unreadable`. Nothing of the stream from there
+   * on reaches files until a release reads them or a person sets them aside (src/aside.ts, D113).
    */
   | 'unreadable_segment'
 
@@ -131,6 +137,10 @@ export interface FlushResult {
   /** For `status: 'error'`. */
   reason?: FlushFailure
   detail?: string
+  /** With `unreadable_segment`: the sequence numbers of the batches that the engine cannot read, each tried alone. */
+  unreadable?: number[]
+  /** With it: what a log line may say of the engine's refusal of the segment. */
+  fault?: Fault
 }
 
 /** Fault-injection points for tests. A hook that throws stands for a crash at that point. */
@@ -213,10 +223,13 @@ const PARQUET = 'application/vnd.apache.parquet'
 /** How often the pending list is re-read after the ledger answers `not_contiguous`. */
 const MAX_RESTARTS = 2
 
-export class Stop extends Error {
+/** Its text is made of names and counts of viz. */
+export class Stop extends PlainError {
   constructor(
     readonly reason: FlushFailure,
     detail: string,
+    readonly unreadable?: number[],
+    readonly fault?: Fault,
   ) {
     super(detail)
   }
@@ -299,7 +312,14 @@ async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; fi
     throw new Stop('segment_incomplete', `segment ${seg.seqLo}..${seg.seqHi} is no longer fully held by the shard`)
   }
 
-  const encoded = encode(c, seg, batches.map((b) => b.payload))
+  let encoded: (EncodedFile | EncodedSignalFile)[]
+  try {
+    encoded = encode(c, seg, batches.map((b) => b.payload))
+  } catch (e) {
+    const unreadable = batches.filter((b) => !readable(c.engine, b.payload)).map((b) => b.seq)
+    if (unreadable.length === 0) throw e
+    throw new Stop('unreadable_segment', `segment ${seg.seqLo}..${seg.seqHi} of ${c.shardName} holds batches the engine cannot read: ${unreadable.join(', ')}`, unreadable, fault(e))
+  }
   const entries: FileEntry[] = []
   const puts: Promise<'created' | 'exists'>[] = []
   for (const f of encoded) {
@@ -327,15 +347,20 @@ async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; fi
   const written: FlushedFile[] = entries.map((e, i) => ({ key: e.key, table: e.table, day: e.day, bytes: e.bytes, rows: e.rows, put: how[i]! }))
   // One unit per segment, holding every file of it: samples and series become visible together,
   // as do a segment's spans files and its trace_index files (contracts/TRACES.md, "Object keys").
-  const unit: FlushUnit = { shard: c.shardName, incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, files: entries }
+  // No files: every batch of it was set aside. The unit says so, or the ledger refuses it.
+  const unit: FlushUnit = { shard: c.shardName, incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, files: entries, ...(batches.every((b) => isEmptyBatch(b.payload)) ? { empty: true as const } : {}) }
   return { unit, files: written }
 }
 
 /** The signal byte of a stored batch (contracts/BATCH.md, offset 4), or null when it has no `VZB1` header. */
-function signalOf(payload: Uint8Array): number | null {
+export function signalOf(payload: Uint8Array): number | null {
   if (payload.byteLength < 16 || payload[0] !== 0x56 || payload[1] !== 0x5a || payload[2] !== 0x42 || payload[3] !== 0x31) return null
   return payload[4]!
 }
+
+/** The engine's encoder for batches of a signal, if it has one. */
+export const encodeAs = (engine: FlushEngine, signal: 1 | 2 | 3): ((batches: Uint8Array[]) => (EncodedFile | EncodedSignalFile)[]) | undefined =>
+  signal === 1 ? (b) => engine.encodeSegment(b) : signal === 2 ? engine.encodeSpans && ((b) => engine.encodeSpans!(b)) : engine.encodeLogs && ((b) => engine.encodeLogs!(b))
 
 /** Which tables each signal's encoder may produce: anything else is refused before a PUT. */
 const SIGNAL_TABLES: Record<1 | 2 | 3, readonly LedgerTable[]> = { 1: ['metric_samples', 'metric_series'], 2: ['spans', 'trace_index'], 3: ['logs'] }
@@ -346,20 +371,19 @@ const SIGNAL_TABLES: Record<1 | 2 | 3, readonly LedgerTable[]> = { 1: ['metric_s
  * one this code does not flush, or meets an engine without the encoder is refused, never
  * encoded as something else.
  */
-function encode(c: Ctx, seg: Segment, payloads: Uint8Array[]): (EncodedFile | EncodedSignalFile)[] {
+function encode(c: Ctx, seg: Segment, all: Uint8Array[]): (EncodedFile | EncodedSignalFile)[] {
+  // What stands in the place of a batch that was set aside holds nothing to encode.
+  const payloads = all.filter((p) => !isEmptyBatch(p))
+  if (payloads.length === 0) return []
   const signals = new Set(payloads.map(signalOf))
   const signal = signals.size === 1 ? [...signals][0] : null
   const where = `segment ${seg.seqLo}..${seg.seqHi} of ${c.shardName}`
   if (signal !== 1 && signal !== 2 && signal !== 3) {
     throw new Stop('unreadable_segment', `${where} holds batches of signals ${[...signals].map((x) => x ?? 'none').join(', ')}; a segment is flushed only when all its batches are of one signal (1, 2 or 3)`)
   }
-  let files: (EncodedFile | EncodedSignalFile)[]
-  if (signal === 1) files = c.engine.encodeSegment(payloads)
-  else {
-    const encoder = signal === 2 ? c.engine.encodeSpans : c.engine.encodeLogs
-    if (!encoder) throw new Stop('unreadable_segment', `${where} holds signal ${signal} batches and this engine has no encoder for them`)
-    files = encoder(payloads)
-  }
+  const encoder = encodeAs(c.engine, signal)
+  if (!encoder) throw new Stop('unreadable_segment', `${where} holds signal ${signal} batches and this engine has no encoder for them`)
+  const files = encoder(payloads)
   for (const f of files) {
     if (!SIGNAL_TABLES[signal].includes(f.table)) throw new Stop('unreadable_segment', `${where}: the engine produced a ${f.table} file from signal ${signal} batches`)
   }
@@ -563,6 +587,8 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
     if (!(e instanceof Stop)) throw e
     out.status = 'error'
     out.reason = e.reason
+    if (e.unreadable) out.unreadable = e.unreadable
+    if (e.fault) out.fault = e.fault
     out.detail = e.message
   }
 

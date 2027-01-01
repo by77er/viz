@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import { emptyBatch } from '../../contracts/aside'
 import { SHARD_NAME, TENANT_ID } from '../../contracts/ledger'
 import type { Ledger } from '../../ledger/src/ledger'
 import { type Fault, PlainError, fault, iso, say } from '../../contracts/say'
@@ -534,6 +535,13 @@ export interface TailBatch {
   rows: number
   payload: Uint8Array
 }
+
+/** `Shard.heldBatch`: `rows` as the batch was sent with, `at` when it was acknowledged. */
+export type HeldBatch =
+  | { status: 'ok'; rows: number; at: number; payload: Uint8Array<ArrayBuffer> }
+  | { status: 'incarnation_mismatch'; incarnation: number }
+  /** There is no such batch, or its rows are in files. */
+  | { status: 'not_held' }
 
 export type TailResult =
   /**
@@ -1716,6 +1724,52 @@ export class Shard extends DurableObject<ShardEnv> {
     const seg = sql.exec(`SELECT seq_hi FROM segment WHERE tenant = ? AND seq_lo = ?`, tenant, seqLo).toArray()[0]
     if (!seg || (seqHi !== undefined && seg.seq_hi !== seqHi)) return null
     return this.batches(tenant, seqLo, seg.seq_hi as number)
+  }
+
+  /** One batch whose rows are not known to be in files, whether its segment is sealed or not: what `setAside` is about. */
+  async heldBatch(tenant: string, incarnation: number, seq: number): Promise<HeldBatch> {
+    if (this.refusal) this.refused()
+    const s = this.streams.get(tenant)
+    if (!s || s.incarnation !== incarnation) return { status: 'incarnation_mismatch', incarnation: s?.incarnation ?? 0 }
+    const r = this.ctx.storage.sql.exec(`SELECT rows, at, payload FROM batch WHERE tenant = ? AND seq = ? AND seq > ? AND payload IS NOT NULL`, tenant, seq, s.recordedThrough).toArray()[0]
+    return r ? { status: 'ok', rows: r.rows as number, at: r.at as number, payload: new Uint8Array(r.payload as ArrayBuffer) } : { status: 'not_held' }
+  }
+
+  /**
+   * Put an empty batch in the place of one that cannot be read (contracts/aside.ts; flush/src/aside.ts calls it).
+   * The caller has judged the batch and written its bytes to `kept.key` in R2: `kept.sha256` must be of the
+   * bytes held here, or nothing is done (`changed`). Its number, and its fingerprint, stay. What is lost is said here,
+   * once: the change and the line are one synchronous step.
+   */
+  async setAside(tenant: string, incarnation: number, seq: number, kept: { sha256: string; key: string }): Promise<{ status: 'ok' } | { status: 'changed' } | Exclude<HeldBatch, { status: 'ok' }>> {
+    const held = await this.heldBatch(tenant, incarnation, seq)
+    if (held.status !== 'ok') return held
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', held.payload))].map((x) => x.toString(16).padStart(2, '0')).join('')
+    if (digest !== kept.sha256) return { status: 'changed' }
+    // The digest was awaited: the stream may have been flushed or replaced meanwhile.
+    const s = this.streams.get(tenant)
+    if (!s || s.incarnation !== incarnation) return { status: 'incarnation_mismatch', incarnation: s?.incarnation ?? 0 }
+    if (seq <= s.recordedThrough) return { status: 'not_held' }
+    const signal = /\/traces\/\d+$/.test(this.ctx.id.name ?? '') ? 2 : /\/logs\/\d+$/.test(this.ctx.id.name ?? '') ? 3 : 1
+    const empty = emptyBatch(signal)
+    const sql = this.ctx.storage.sql
+    const done = this.ctx.storage.transactionSync(() => {
+      const r = sql.exec(`SELECT bytes, rows, min_ts, max_ts FROM batch WHERE tenant = ? AND seq = ? AND payload = ?`, tenant, seq, held.payload).toArray()[0]
+      if (!r) return null
+      const freed = (r.bytes as number) - empty.byteLength
+      sql.exec(`UPDATE batch SET payload = ?, bytes = ?, rows = 0, min_ts = NULL, max_ts = NULL WHERE tenant = ? AND seq = ?`, empty, empty.byteLength, tenant, seq)
+      sql.exec(`UPDATE segment SET bytes = bytes - ?, rows = rows - ? WHERE tenant = ? AND seq_lo <= ? AND seq_hi >= ?`, freed, r.rows, tenant, seq, seq)
+      return { freed, from: r.min_ts as number | null, to: r.max_ts as number | null }
+    })
+    if (!done) return { status: 'not_held' }
+    s.bufferedBytes -= done.freed
+    this.totalBytes -= done.freed
+    if (seq > s.sealedThrough) s.unsealedBytes -= done.freed
+    say('batch.set_aside', {
+      shard: this.ctx.id.name, tenant, incarnation, seq, rows: held.rows, bytes: held.payload.byteLength, received: iso(held.at),
+      ...(done.from !== null && done.to !== null ? { from: iso(done.from), to: iso(done.to) } : {}), key: kept.key,
+    })
+    return { status: 'ok' }
   }
 
   private batches(tenant: string, lo: number, hi: number): TailBatch[] {

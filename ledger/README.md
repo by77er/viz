@@ -41,7 +41,7 @@ tests, whose configuration must equal it (`deploy/test/configure.test.mjs`).
   `not_contiguous` with watermark 0. **Replay rule:** a unit with `seqHi <= watermark` gets
   `ok` and changes nothing; one that straddles the watermark gets `not_contiguous`.
   **`invalid`:** a malformed stream reference, range or file, a key repeated in the unit, an
-  empty unit, more than 4,096 files, a key already live, a key outside
+  unit without files that does not say `empty` (D113 point 14) or one with files that does, more than 4,096 files, a key already live, a key outside
   `{cell}/data/{table}/tenant={tenant}/day={day}/` (review R-8), or a shard name outside
   `SHARD_NAME` (`contracts/TABLES.md`; D38). The unit is judged before the stream.
 - **`registerStream`.** Idempotent for the same incarnation; a higher one replaces it,

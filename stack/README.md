@@ -246,7 +246,8 @@ whatever came of it.
 
 | Event | When | Besides the tenant |
 |---|---|---|
-| `flush` | a flush of a stream ran | `shard`, `outcome` (`done`, `awaiting_log`, `remaining`, a reason such as `ledger_full`, `exception`), `deliveries`, what it wrote (`segments`, `admitted`, `created`, `existing`, `recorded`, `logged`), `batchMs` |
+| `flush` | a flush of a stream ran | `shard`, `outcome` (`done`, `awaiting_log`, `remaining`, a reason such as `ledger_full`, `exception`), `deliveries`, what it wrote (`segments`, `admitted`, `created`, `existing`, `recorded`, `logged`), `unreadable` (the batches that stop it), `batchMs` |
+| `batch.set_aside` | a person had a batch set aside that could not be read (`flush/src/aside.ts`) | `shard`, `incarnation`, `seq`, `rows` and `bytes` that no answer has any more, `received`, for spans and logs `from` and `to`, `key` (its bytes in R2) |
 | `maintenance` | a maintenance run ended | `outcome` (`done`; `more`: a follow-up message was sent; `waits_for_retention`; `failed`), `deliveries`, `merged`, `levels`, `pricedMs`, `bytes`, `rows`, `failedMerges`, `expired`, `deleted`, `waiting`, `unpublished`, `orphans`, `tooLarge` (files no merge may read), `nudged`, `next` |
 | `cron` | the hourly cron ran | what each sweep found and sent, or the exception that ended it |
 | `merge.start` | before a merge starts | `kind`, `day`, `hour`, `toLevel` (of its output), `files`, `bytes`, `rows`, `pricedMs`, `deliveredBefore`. A merge with no line after this one ended its invocation |
