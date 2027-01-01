@@ -6297,6 +6297,54 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
+## D93. Public read mode in the gateway, for a live public demo: considered, not adopted (D97 is what the demo is)
+
+(Considered 2026-12-09. Nothing on `main` implements it.)
+
+**What was considered.** The owner asked for a demo that anyone can read without a key. The first
+answer was a *public read mode* of a live stage: the gateway would lend the authorization of one
+read-only key to a request that carries no credential, for an allowlist of read paths. A limit for
+each client address, and one budget for all of them (per minute, and in total), would refuse a
+request before any backend was reached, and the mode would end with the stage. It was built on the
+branch `claude/cloudflare-observability-platform-ibaqya-demo` and ran there on a stage for about an
+hour and a half.
+
+**Why it was not adopted.** It is a new way into the gateway for a request without a credential, and
+its security review was stopped before it reported. A live stage costs money for as long as it
+stands: seven Workers, Durable Objects, R2 and a feeder every minute, about US$1.85 a week measured on
+Cloudflare that day, against a stated worst case of US$8.70. Its visitors would have met the limits
+as failures at load and in panels. And what a demo has to show, an incident with its monitors
+firing, one recorded instant shows as well. The owner's decision the same day: "Frozen demo is fine."
+
+**What is left of it.** The code stays on that branch (`deploy/gateway/src/public.ts`, its tests, and
+the support for it in `deploy/`). None of it may reach `main` without the review it did not have. On
+`main`, a request to a tenant's data without a credential is refused, in production and on every stage.
+
+**Would change if.** Anonymous reading of live data is wanted (then this design with its security
+review, or an anonymous identity that control issues and can revoke, which production would need).
+
+## D94. The public demo has one hostname, `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` and of nothing else
+
+(Owner decision, 2026-12-09.)
+
+**Decision.** `demo.viz.bitcru.sh` belongs to the Worker of the public demo (D97). It is a Workers
+Custom Domain set by that Worker's own generated configuration (`demo/frozen/scripts/frozen.mjs config
+--domain`), so Cloudflare makes and renews its DNS record and its certificate: no record is made by
+hand, and no other hostname of the zone is touched. It is the one exception to the rule that only
+production has hostnames (`AGENTS.md`). `deploy/` does not know it: a stage is still served on
+workers.dev only, and a production deploy neither reads nor changes it (`deploy/lib/domains.mjs`
+refuses to take a hostname that another Worker holds, and detaches only what the gateway itself
+holds). It ends with the Worker: `frozen.mjs destroy` detaches it, which deletes its DNS record, and
+deletes the Worker. Each deploy compares the account's custom domains before and after
+(`demo/README.md`, "Deploy").
+
+**Alternatives.** workers.dev only (the account's subdomain in a public address, and a long,
+unfamiliar name); a path under `viz.bitcru.sh` (the demo inside production's Worker and its
+release); `viz-demo.bitcru.sh` (accepted by the owner as a fallback, and not needed).
+
+**Would change if.** The demo is deleted (then only production has hostnames again), or another
+deployment outside production needs one (then the owner decides again).
+
 ## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
 
 (Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
@@ -6472,6 +6520,58 @@ full-window element); the app gains an overlay that must be over a floating noti
 (then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
 is found to read the body-placed list out of order (then the list moves back beside the editor, in
 a box that does not clip, alternative (a) without the well's clip).
+
+## D97. The public demo is a recording of one instant: one Worker with the web app and a read-only API that answers as of it, metrics through the real query engine, everything else as a stage answered
+
+(Owner decision, 2026-12-09: "Frozen demo is fine". Made instead of D93.)
+
+**Decision.** The public demo, `viz-demo-frozen` (`demo/frozen/`), is one Worker with the web app's
+build as static files and a small handler. It has no Durable Object, R2, KV, queue, cron or secret. It
+answers as of one instant T, in the middle of an incident of a synthetic shop.
+
+- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query runs)
+  over Parquet files bundled into the Worker: the 25 hours up to T. The shop's generator makes them
+  again from the feeder's seed, through the code a stage's data goes through (Remote Write body, edge's
+  decoder and collector, the storage engine's `encodeSegment`). So any PromQL over those hours works, in
+  Explore and on every dashboard. The snapshot is held to the stage: metric reads the stage answered
+  after T are compared with the Worker's, byte for byte.
+- **Everything else is what a stage answered at T**: dashboards, monitors with their histories, rules,
+  alerts, and a list of trace and log reads. The list is `demo/frozen/requests.mjs`, one entry for each
+  request a view makes; a new view is recorded by adding its requests there.
+- **What it cannot answer, it says** (`contracts/public.ts`): 404 `not_recorded` for a read it has no
+  answer to, 405 `read_only` for a write, and after its end 410 `recording_ended` on every path: as JSON
+  from the API, as a small page elsewhere.
+- **The document says that it is a recording.** The Worker adds one `meta` element, `viz-recording`,
+  to the head of the app's document, with the instant, where the metrics begin, the notice, the page to
+  open and a few queries that Explore offers to begin with. That is all that makes the app behave as
+  one: it reads the element before it draws, and asks nothing for it. A deployment without the element
+  (production, every stage) gets the app exactly as it is, with no request more.
+- **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
+  earlier than the metrics do. It says "A made-up shop in a payments outage, recorded" T "Not live, read-only." under the bar
+  on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
+  nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry. A query over
+  the limit is not a refusal: the page says when it is asked again, and asks.
+- **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
+  CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
+
+**Alternatives.**
+
+1. *A live stage, readable without a key* (D93). Live monitors, but a running cost, a new way into the
+   gateway to review, and limits for visitors to understand.
+2. *Recorded answers only.* Smaller, but Explore would answer nothing but the recorded queries, and
+   every other time range would be "not in this recording". The engine fits a Worker, so metrics did not
+   need it; traces and logs have it, until the app has views of them.
+3. *The stage's own files as the snapshot.* The same bytes in principle, but it reads the stage's
+   storage with the account's credentials, and a stage holds only the hours it was fed. The generator
+   is deterministic, so its output, held to the stage's answers, is the simpler source.
+4. *The app asks `GET /api/v1/public` at start* (as the first version did). One request before every
+   page, in production too, to learn what the document can say.
+
+**Would change if.** The demo should be live again (then D93, with its review); the recording should
+be of another instant, or the app reads something that was not recorded (then it is recorded again:
+`demo/README.md`); engine queries come to cost something (then a lower limit, or stored answers, which
+never change).
 
 ## D98. Public documentation and the agents' way in: generated from the code, served by viz-gateway from one bundled file
 
@@ -7428,7 +7528,8 @@ notifications with the reason.
    The address has a pause of its own, so one that is gone is asked once for all that waits for it.
    Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
    answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
-   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   tried at once. Up to five addresses are sent to at the same time, and at most four where nobody is
+   there. `max_attempts` says when the
    history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
    exception: it is tried again no sooner than a repeat (above, 2).
 4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
@@ -7443,6 +7544,14 @@ notifications with the reason.
    notification that waits stays only for the same address and the same messages; any other is given up
    on, and decided again for whoever stands there now. An alert that came while the stored config could
    not be used is told when one can.
+7. **Nobody waits for another's answer.** While requests are out, groups look at their own times, what
+   is decided is sent, and pauses end. Only what goes to the same address waits. When a group looks does
+   not change: a change that comes a moment after its turn is told at the next one, a `group_interval`
+   later, as in Alertmanager.
+8. **A route is the same one wherever it stands in its list.** When another is put in front of it or taken
+   away, its groups go along, with what they have told and what waits. It is known by its matchers and by
+   the route it is under; of several with the same matchers, the one with the same receiver is meant. The
+   `groupKey` in a message does not hold the place either.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
 holds a notification from the moment it is decided says that somebody was told when nobody was, and has
@@ -7474,7 +7583,13 @@ alert, heard of or not: a "resolved" about something nobody was told is a riddle
 was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
 renamed hears everything again, and an address that takes another's place hears nothing until
 `repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
-the old entry, and a receiver that refuses that is never told.
+the old entry, and a receiver that refuses that is never told. (h) For point 7, let the alarm end and the requests go
+on by themselves: it is less code, but what keeps an object in memory then is not written down by
+Cloudflare for a request that no event waits for, and an alarm that waits can be tested. (i) An object for each
+destination: nobody shares anything, for one more object to call, store for and keep in step with the settings
+for each address. (j) For point 8, leave the place out of the stored keys: one change of all keys at a release,
+which a rollback would undo by telling everything again, and two routes with the same matchers would still
+have to be told apart. So the keys stay as they are and change with the settings.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
@@ -7487,11 +7602,84 @@ the address is switched off and its owner told by another way); receivers need e
 the state (then a log of changes to read, not more messages).
 
 **Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
-1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log, and `name` in a group: the `groupKey` that its
+destinations know. A group that an earlier release began has none and keeps the one it had, with the place. A row of an
 earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
 told, and one that was given up on is tried again if its alert still fires. After a rollback the
 earlier release reads the log as if everything in it had been told, and tries what waits until
 `max_attempts`; what it gives up on then is taken up again by this release.
+
+### With nothing set but a webhook
+
+**Decision.**
+
+1. **The watchdog's alert goes only to who is named for it.** `DeadMansSwitch`, which viz adds to every tenant
+   and which always fires, is sent through a route with a matcher on `alertname` that this name passes and an
+   arbitrary other one does not (`="DeadMansSwitch"`, `=~"DeadMans.*"`), or one under such a route. A route that takes
+   whatever comes does not get it, the root neither, nor one that finds it by another label. An alert of the tenant's own
+   rules with that name goes where the routes say. If it has the watchdog's labels too, the two are one alert, and its end
+   is told to who is not named for the watchdog, for whom nothing fires then.
+2. **The default route groups by `alertname`.** That is the route of a tenant that has no config of its own.
+   One that saves a config gets what it writes: no `group_by` is one group, as in Alertmanager.
+3. **An alert that began less than an hour ago makes the notifier ask control each minute** for the default
+   webhook, if the alert goes there, or nowhere because there is none. After that it asks when something is
+   handed to it, and the watchdog sees to that every five to six minutes. It waits three seconds for an answer, as
+   alerts and deliveries wait with it, and then goes by what it has stored.
+
+The first alert of a name so comes after `group_wait`, 30 s, and not at the next `group_interval` of a group that the
+watchdog keeps open. Changes after that keep the rule of point 7 above: a resolution that comes a moment after its
+group's turn is told at the next one, five minutes later at the default.
+
+**Why.** The watchdog proves that alerts arrive, to a service that raises the alarm when it stays away. To anybody
+else it is a message about nothing, every four hours, and the first that a new tenant gets. Somebody who sets a
+webhook because an alert fires looks at the receiver now.
+
+**Alternatives.** (a) Leave the watchdog in the default route, in a group of its own: nothing is late, and everybody
+still gets its messages. (b) Not to evaluate it unless a route names it: its heartbeat is also what makes the
+notifier ask control. (c) Group every tenant's root by `alertname` when `group_by` is not set: a config from
+Alertmanager would mean something else here. (d) Have control tell the notifier when the setting changes: at once,
+and nothing to ask. Control is deployed before the ruler, which calls it, so a binding back would need two rounds for
+each new deployment, for a minute's wait. (e) Ask each minute for as long as an alert fires: at 2026 list prices
+$0.06 to $0.75 a month for each tenant with an alert that stays (modelled; what it turns on is how long an object stays in
+memory after an alarm, which the analytics API would show over a day of a stage with one such alert).
+
+**Would change if.** A new deployment can bind both ways in one round (then d).
+
+**Storage.** An earlier release had one group for all that goes to the default destination. At the first load it
+becomes one for each `alertname`, with the same times and what has been told about its alerts, or may have been when a
+message was not answered or was out while the release changed. All of them keep the one `groupKey`, `{}:{}`, which the
+receiver knows. A receiver that keeps one incident for each `groupKey` closes it at `status: resolved`, so a message that tells of
+an end says `firing` while another of these groups has an alert that fires (`About.also`), and the last end says `resolved`. A name for each part
+would be simpler, but nothing would ever close the incident that is open under the old one. A rollback finds groups it
+does not know and tells everything that fires once more. Who got the watchdog's messages without naming it gets
+none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
+be named.
+
+### Several rules, one alert
+
+**Decision.** Alerts with the same name and labels are one alert, whichever rules they come from, and it fires while
+one of these rules does. The notifier knows for each rule what it last heard of it, so an end counts for its own
+rule only. What is shown (value, annotations, monitor) is that of the rule that fired first and still does. An
+acknowledgement and a silence belong to the alert. Every monitor that shares it has the messages that are sent from then on in its history.
+
+**Why.** Two people each make a "High error rate" over a `sum(…)`, which has no labels. The first to recover told the
+receiver that it was over, while the other still fired. Alertmanager knows an alert by its labels too. It is put right
+there because Prometheus sends every firing alert again and again, and viz hands over changes only.
+
+**Alternatives.** (a) The monitor's id in the alert's identity: two alerts whose labels are the same, which a receiver
+that goes by labels or fingerprint (most of those made for Alertmanager) takes for one, and the first end ends it there
+all the same. (b) The id as a label of its own: every label of every alert that is grouped, matched, silenced or read
+changes, and a rule file from Prometheus gives other alerts here than there. (c) Warn when the second is saved: the one
+who saves it is not the one who is told at night, and templates can make the labels equal later. (d) Have the rulers
+hand over every firing alert again and again: a request a minute for each shard, to learn nothing new.
+
+**Would change if.** People ask to be told of each of two such monitors (then b, for the monitors that ask for it).
+
+**Storage.** `others` in an alert's row, only while several rules have had it, with the annotations of ten of them at
+most. An earlier release reads none of it and ends the alert with the first end, as it always did; after it this
+release takes the others for ended too, until they fire again. That release stored one rule only, which need not be
+the one that still fires; an alert from it that names no rule's key ends with an end that matches nobody. `AlertUpdate.generator.key` is the rule's key. A ruler
+from before it sends none, and the notifier then goes by the group and the name of the rule.
 
 ### What a row holds
 

@@ -57,6 +57,8 @@ export interface TenantWorld {
    */
   respond: (req: Received, n: number) => Answer | Promise<Answer>
   notifierDown: boolean
+  /** Control takes the notifier's question and does not answer it. */
+  controlSilent: boolean
   ingestCalls: AlertUpdate[][]
   faults: Set<string>
   /** True: the ruler is given a real batch evaluator (one call per group and tick) instead of the adapter. */
@@ -185,6 +187,7 @@ export function tenantWorld(tenant: string): TenantWorld {
       planCalls: [],
       http: false,
       sinkBinding: 'SINK',
+      controlSilent: false,
     }
     world.tenants.set(tenant, w)
   }
@@ -309,6 +312,9 @@ export class TestRuler extends Ruler {
 }
 
 export class TestNotifier extends Notifier {
+  protected override controlTarget() {
+    return tenantWorld(this.tenant).controlSilent ? new Promise<never>(() => {}) : super.controlTarget()
+  }
   protected override now(): number {
     return world.now
   }

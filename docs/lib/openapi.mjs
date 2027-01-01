@@ -152,6 +152,7 @@ export function combinedOpenApi(control, ruler, origin) {
     externalDocs: { description: 'viz documentation', url: `${origin}/docs` },
     tags: [{ name: 'ingest' }, { name: 'query', description: 'Prometheus-, Tempo- and Loki-compatible, read-only' }, ...(r.tags ?? []), { name: 'agent', description: 'MCP and the same tools as JSON' }, { name: 'oauth', description: 'Sign-in for MCP clients' }, { name: 'health' }],
     paths,
+    webhooks: r.webhooks,
     components: {
       ...merged,
       securitySchemes: {

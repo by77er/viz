@@ -13,6 +13,7 @@ import type {
   PromMatrixData,
   PromQueryData,
 } from './types'
+import { NOT_RECORDED, READ_ONLY, RECORDING_ENDED } from '../../../contracts/public'
 import { Limiter } from './limiter'
 import { MatrixParser, NotAMatrix, type ParsedMatrix } from './matrix'
 import type { WorkerReply } from './matrixWorker'
@@ -47,6 +48,18 @@ export class ControlApiError extends PromApiError {
     this.name = 'ControlApiError'
     this.fix = fix
   }
+}
+
+/** The error types only a recording answers with (contracts/public.ts): a read it holds nothing for, a write, and its end. */
+const RECORDING_REFUSALS: readonly string[] = [NOT_RECORDED, READ_ONLY, RECORDING_ENDED]
+
+/** Whether an error is a recording's refusal: nothing failed, the recording just cannot answer. */
+export const isRecordingRefusal = (e: unknown): e is PromApiError => e instanceof PromApiError && RECORDING_REFUSALS.includes(e.errorType)
+
+/** A recording's refusal in an answer's body, or null. It is the Prometheus error envelope on every path, control's and the ruler's too. */
+export function recordingRefusal(body: unknown, status: number, retryAfterMs: number | null): PromApiError | null {
+  const b = (body ?? {}) as Record<string, unknown>
+  return b.status === 'error' && RECORDING_REFUSALS.includes(b.errorType as string) ? new PromApiError(b.errorType as string, String(b.error), status, retryAfterMs) : null
 }
 
 /** `Retry-After` as milliseconds: a number of seconds, or an HTTP date (RFC 9110 §10.2.3). Null when absent or unreadable. */
@@ -303,7 +316,7 @@ export class PromClient {
       const p = (body ?? {}) as { code?: unknown; detail?: unknown; fix?: unknown }
       const retryAfter = parseRetryAfter(res.headers.get('Retry-After'))
       if (typeof p.code === 'string' && typeof p.detail === 'string') throw new ControlApiError(p.code, p.detail, res.status, typeof p.fix === 'string' ? p.fix : '', retryAfter)
-      throw new PromApiError('http', `HTTP ${res.status} ${res.statusText}`.trim(), res.status, retryAfter)
+      throw recordingRefusal(body, res.status, retryAfter) ?? new PromApiError('http', `HTTP ${res.status} ${res.statusText}`.trim(), res.status, retryAfter)
     }
     if (body === undefined || body === null || typeof body !== 'object') throw new PromApiError('parse', 'The answer is not JSON', res.status)
     return body as T

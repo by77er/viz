@@ -19,9 +19,7 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | MCP-F20 | [mcp](mcp.md) | `get_schema` is larger than it says |
 | MCP-F21 | [mcp](mcp.md) | Nits |
 | DOC-F19 | [docs](docs.md) | Nits |
-| MON-F13 (major) | [monitors](monitors.md) | A receiver cannot learn how to check a signature |
 | MON-F17 | [monitors](monitors.md) | `noData: alerting` with an expression advises a field that the API refuses |
-| APP-F20 | [app](app.md) | "Which is why the monitor cannot be evaluated", when it can |
 | APP-F23 | [app](app.md) | Settings says that a key's last use is reported every hour, and nothing reports it |
 | APP-F24 | [app](app.md) | Help and "Getting started" are behind the app |
 | APP-F26 | [app](app.md) | Nits |
@@ -45,7 +43,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | OPS-F5 (major) | [ops](ops.md) | At a small company's rate, logs and traces can be looked at for seconds, not hours |
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |
-| MON-F19 | [monitors](monitors.md) | With an inhibition rule, a resolved alert is reported again |
 | MON-F21 | [monitors](monitors.md) | Saving a large rule group is one request of up to two minutes |
 | MON-F22 (major), OPS-F17 | [monitors](monitors.md), [ops](ops.md) | A healthy monitor looks as if it had not been evaluated for minutes. OPS-09 in `ops.e2e.mjs` allows for it |
 | SEC-F10 | [security](security.md) | A tenant may send any number of requests: their size has limits, their number has none (CTL-F4 has the settings that nothing reads) |

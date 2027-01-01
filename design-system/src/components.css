@@ -34,6 +34,9 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 .vz-link:active, .vz-link[data-pressed] { background: var(--pressed); }
 .vz b, .vz strong { font-weight: var(--text-ui-strong-weight); } /* strong words in prose take the strong weight of the type scale, not the browser's 700 (v8: the token trace) */
 .vz-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
+.vz-links > li:has(> .vz-link + span) { display: flex; flex-wrap: wrap; align-items: baseline; align-self: stretch; } /* what a link leads to, as one block beside it: its second line stands under its first, whatever the link's own height */
+.vz-links > li > .vz-link:has(+ span) { flex: none; max-width: 100%; } /* the name is never squeezed for the words; one longer than half the line has them under it */
+.vz-links > li > .vz-link + span { flex: 1 1 50%; min-width: 0; }
 .vz-cut { display: inline-flex; max-width: 100%; min-width: 0; white-space: nowrap; } /* an identifier cut in the middle: <span class="vz-cut"><span>checkout-api-7d9f8</span><span>c6b5-3742c</span></span> */
 .vz-cut > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .vz-cut > :last-child { flex: none; }
