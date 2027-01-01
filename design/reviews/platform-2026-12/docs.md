@@ -281,7 +281,7 @@ the key to others on the same machine while a command runs.
   these is 404, on production too.
 - **Reproduce.** DOC-44, DOC-45. **Fix, small.** Redirect `/problems/<code>` to the code's row (the rows need ids), and
   add the eighth form.
-- **Half done**: the page has the form of the monitors API, and its codes with what to do about each (DOC-44). The address in each error is still a dead link (DOC-45).
+- **Repaired** on 2027-01-01: the page has the form of the monitors API, and its codes with what to do about each (DOC-44); the address in each error leads to the row of its code, which says what to do (DOC-45, D98).
 
 ### DOC-F11 (minor): statements that are out of date or say too much
 

@@ -149,6 +149,12 @@ const MUTANTS = [
   ['site R6: the 404 draws the asked path unescaped', "    .replace('<!--viz:path-->', escapeHtml(shown))", "    .replace('<!--viz:path-->', shown)", SITE],
   ['site R6: the 404 may be cached', "...HEADERS.page, 'Cache-Control': 'no-store'", '...HEADERS.page', SITE],
   ['site N1: the 404 names the nearest page by its path', "escapeHtml(DATA.notFound.titles[near] ?? near)", 'escapeHtml(near)', SITE],
+  // The address that an error gives as its `type` (contracts/site.json `problems`).
+  ['site P1: the address of an error is a 404', '  if (row !== undefined) {', '  if (false) {', SITE],
+  ['site P2: a name that every object has passes for a code (toString)', '  return Object.hasOwn(DATA.problems, code) ? DATA.problems[code] : undefined', '  return DATA.problems[code]', SITE],
+  ['site P3: a browser keeps the redirect for good', "status: 302, headers: { Location: row, 'Cache-Control': 'public, max-age=300'", "status: 301, headers: { Location: row, 'Cache-Control': 'public, max-age=31536000, immutable'", SITE],
+  ['site P4: the 404 of an unknown code does not offer the page of the errors', 'path.startsWith(PATHS.problems.prefix) ? PATHS.problems.page : nearestPage(path)', 'nearestPage(path)', SITE],
+  ['site P5: the address of an error answers any method', "    if (req.method !== 'GET' && req.method !== 'HEAD') return wrongMethod(path, elsewhereHeaders)\n    return new Response(null, { status: 302", "    return new Response(null, { status: 302", SITE],
   ['site R6: the 404 is a 200', '  return new Response(req.method === \'HEAD\' ? null : text, { status: 404, headers })', '  return new Response(req.method === \'HEAD\' ? null : text, { status: 200, headers })', SITE],
   ['site: a page is served without nosniff', "'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS[file.kind]", "'x-viz-route': 'site', ...HEADERS[file.kind]", SITE],
   ['site: the body cache is keyed by path only (a stage\'s body reaches the canonical host)', '  const key = `${origin} ${path}`', '  const key = path', SITE],

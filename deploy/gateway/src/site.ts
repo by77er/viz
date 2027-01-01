@@ -9,6 +9,7 @@
  * answer is noindex). A page asked for with an Accept that prefers text/markdown to text/html is answered with its Markdown twin,
  * and so is `/` (contracts/site.json `negotiated`), with `Vary: Accept` either way and `private` caching, so a shared cache that
  * ignored Vary could not hand one reader's form to another. Under `htmlNotFound` an unknown path is an HTML page for a browser.
+ * The address that an error gives as its `type` leads to the row that explains its code (contracts/site.json `problems`).
  * Nothing here reads a credential, a cookie or a tenant.
  */
 import SITE_DATA from '../../../docs/site.json'
@@ -29,14 +30,22 @@ interface SiteData {
   files: Record<string, SiteFile>
   /** The docs' 404 page; `<!--viz:path-->` and `<!--viz:near-->` mark where the asked path and the nearest page (a list item) go. */
   notFound: { type: string; text: string; titles: Record<string, string> }
+  /** The page and row that explain each error code. */
+  problems: Record<string, string>
 }
 
 const DATA = SITE_DATA as unknown as SiteData
-const PATHS = SITE_PATHS as { prefixes: string[]; exact: string[]; negotiated: Record<string, string>; htmlNotFound: string[] }
+const PATHS = SITE_PATHS as { prefixes: string[]; exact: string[]; negotiated: Record<string, string>; htmlNotFound: string[]; problems: { prefix: string; page: string } }
 
 /** The public site's part of the path space: the same rule as deploy/lib/app.mjs's `underSiteRoot`. */
 export function underSiteRoot(path: string): boolean {
   return PATHS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p) || PATHS.exact.includes(path)
+}
+
+/** Where an error's address leads, if its code has a row. */
+function problemRow(path: string): string | undefined {
+  const code = path.startsWith(PATHS.problems.prefix) ? path.slice(PATHS.problems.prefix.length) : ''
+  return Object.hasOwn(DATA.problems, code) ? DATA.problems[code] : undefined
 }
 
 /** The paths this version serves, and the pages among them (for the tests). */
@@ -154,6 +163,10 @@ function serve(req: Request, path: string, file: SiteFile, origin: string, negot
   return new Response(req.method === 'HEAD' ? null : body, { status: 200, headers })
 }
 
+function wrongMethod(path: string, extra: Record<string, string>): Response {
+  return new Response(JSON.stringify({ status: 'error', errorType: 'method_not_allowed', error: `${path} answers GET and HEAD` }), { status: 405, headers: { Allow: 'GET, HEAD', 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'x-viz-route': 'site', ...extra } })
+}
+
 /**
  * The site's answer for this request, or null when the path is not the site's (the caller tries the app, then answers 404).
  * `origin` is the canonical origin (PUBLIC_URL), or null for the one the site was built with.
@@ -174,13 +187,16 @@ export function siteResponse(req: Request, path: string, origin: string | null):
     return new Response(null, { status: 308, headers: { Location: path.slice(0, -1), 'Cache-Control': 'no-store', 'x-viz-route': 'site', ...(base === DATA.origin ? {} : NOINDEX) } })
   }
   const elsewhereHeaders = base === DATA.origin ? {} : NOINDEX
+  const row = problemRow(path)
+  if (row !== undefined) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return wrongMethod(path, elsewhereHeaders)
+    return new Response(null, { status: 302, headers: { Location: row, 'Cache-Control': 'public, max-age=300', 'x-viz-route': 'site', ...elsewhereHeaders } })
+  }
   if (!file) return notFoundPage(req, path, base)
   if (req.method === 'OPTIONS' && 'Access-Control-Allow-Origin' in HEADERS[file.kind]) {
     return new Response(null, { status: 204, headers: { ...PREFLIGHT, Allow: 'GET, HEAD, OPTIONS', 'Cache-Control': 'public, max-age=86400', 'x-viz-route': 'site', ...elsewhereHeaders } })
   }
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    return new Response(JSON.stringify({ status: 'error', errorType: 'method_not_allowed', error: `${path} answers GET and HEAD` }), { status: 405, headers: { Allow: 'GET, HEAD', 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'x-viz-route': 'site', ...elsewhereHeaders } })
-  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') return wrongMethod(path, elsewhereHeaders)
   // A page whose request prefers Markdown gets its twin at the same address.
   if (file.kind === 'page' && prefersMarkdown(req.headers.get('Accept'))) {
     const twin = DATA.files[`${path}.md`]
@@ -224,7 +240,7 @@ export function nearestPage(path: string): string | null {
 function notFoundPage(req: Request, path: string, base: string): Response | null {
   if (!PATHS.htmlNotFound.some((p) => path.startsWith(p))) return null
   if ((req.method !== 'GET' && req.method !== 'HEAD') || !prefersHtml(req.headers.get('Accept'))) return null
-  const near = nearestPage(path)
+  const near = path.startsWith(PATHS.problems.prefix) ? PATHS.problems.page : nearestPage(path)
   const shown = path.length > 120 ? `${path.slice(0, 119)}…` : path
   const text = (base === DATA.origin ? DATA.notFound.text : elsewhere(DATA.notFound.text, base))
     .replace('<!--viz:path-->', escapeHtml(shown))
