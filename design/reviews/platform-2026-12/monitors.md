@@ -208,6 +208,8 @@ c98a86f.
   alert is still decided only when the requests that are out have ended, so it can wait for as long as one receiver may
   take, ten seconds unless it is set. On a stage on 2026-12-31, beside three messages to a receiver that takes 8 s, another's was
   14.8 s late.
+- **Repaired** (D112, point 7): the alarm goes on deciding and sending while requests are out; only what goes to the same
+  address waits.
 
 ### MON-F6, major: adding a route sends every firing alert behind it again
 

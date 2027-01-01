@@ -10,6 +10,7 @@
  *     true;
  *   - one message that a receiver refuses holds up no other, and a receiver that is gone costs a
  *     bounded number of tries however much waits for it;
+ *   - while a request is out, everybody else is told what they are to be told, and when;
  *   - rows of the release before are read as what they are, and lead to the same end.
  *
  * `run` steps through the alarms the object arms, at the times it armed them for, and fails when
@@ -697,7 +698,7 @@ describe('what a failing receiver costs, and whom', () => {
     expect(new Set(t.w.received.map((r) => r.url)).size).toBe(9)
   })
 
-  it('what one address answered cannot be stored: the pass waits for the other requests that are out', async () => {
+  it('what one address answered cannot be stored: the alarm waits for the other requests that are out', async () => {
     const t = await start(config([{ url: hook('a') }, { url: hook('b') }]))
     const storage = await failing(t)
     let [answer, ended] = [false, false]
@@ -772,6 +773,139 @@ describe('what a failing receiver costs, and whom', () => {
     // Only what is over makes room; an alert that fires is never dropped for another.
     expect(await t.stub.ingest(t.tenant, `${t.tenant}/0`, Array.from({ length: 51 }, (_, i) => upd('firing', world.now, `more${i}`, 'More')))).toMatchObject({ status: 'overloaded' })
     expect(ok(await t.stub.health(t.tenant)).alerts).toEqual({ firing: 4950, resolved: 50 })
+  })
+})
+
+describe('while a request is out', () => {
+  /** `slow` takes every request and answers once it is `free`; `others` answer by the clock. The alarm is at work until then. */
+  const slowStart = async (webhooks: string[], others: (r: Received) => 200 | 500 = () => 200, route: Record<string, unknown> = {}) => {
+    const t = await start(config(webhooks.map((n) => ({ url: hook(n) })), route))
+    const gate = { free: false, ended: false }
+    t.w.respond = async (r) => {
+      if (!r.url.includes('slow')) return others(r)
+      while (!gate.free) await new Promise((done) => setTimeout(done, 5))
+      return 200
+    }
+    const ingest = async (status: 'firing' | 'resolved', at: number, ...who: string[]) => {
+      world.now = Math.max(world.now, at)
+      ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, who.map((i) => upd(status, at, i))))
+    }
+    /** What `name` was sent, by the clock. */
+    const sent = (name: string) => t.w.received.filter((r) => r.url === hook(name)).map((r) => [(r.at - T0) / SEC, says(r)])
+    const alarm = () => runDurableObjectAlarm(t.stub).then((ran) => ((gate.ended = true), ran))
+    const free = async (work: Promise<boolean>) => {
+      gate.free = true
+      expect(await work).toBe(true)
+    }
+    return { t, gate, ingest, sent, alarm, free }
+  }
+
+  it('a new alert is told to the others when it comes, and a group looks at its own times; the slow one hears all of it in one message after', async () => {
+    const { t, gate, ingest, sent, alarm, free } = await slowStart(['slow', 'ok'])
+    await ingest('firing', T0, 'a')
+    const work = alarm()
+    await expect.poll(() => sent('ok')).toEqual([[0, 'firing:a']])
+    // Another group: at once.
+    world.now = T0 + 20 * SEC
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', world.now, 'z', 'Other')]))
+    await expect.poll(() => sent('ok')).toEqual([[0, 'firing:a'], [20, 'firing:z']])
+    // The same one: not before its time, 300 s, and then without anybody waking it.
+    await ingest('firing', T0 + 300 * SEC - 40, 'b')
+    await new Promise((done) => setTimeout(done, 20))
+    expect(sent('ok')).toHaveLength(2)
+    world.now = T0 + 300 * SEC
+    await expect.poll(() => sent('ok')).toEqual([[0, 'firing:a'], [20, 'firing:z'], [300, 'firing:a+b']])
+    expect(sent('slow')).toEqual([[0, 'firing:a']])
+    expect(gate.ended).toBe(false)
+    await free(work)
+    await t.run(T0 + HOUR)
+    expect(sent('slow')).toEqual([[0, 'firing:a'], [300, 'firing:z'], [300, 'firing:a+b']])
+    expect(sent('ok')).toHaveLength(3)
+    await t.nothingLeft()
+  })
+
+  it('what another one did not take is tried again when its pause is over', async () => {
+    const { t, ingest, sent, alarm, free } = await slowStart(['slow', 'ok'], (r) => (r.at === T0 ? 500 : 200))
+    await ingest('firing', T0, 'a')
+    const work = alarm()
+    await expect.poll(async () => (await t.rows(`SELECT attempts FROM outbox WHERE attempts > 0`)).length).toBe(1)
+    const [{ next_attempt_at: next }] = (await t.rows(`SELECT next_attempt_at FROM outbox WHERE attempts > 0`)) as [{ next_attempt_at: number }]
+    // The alarm waits for that time by the real clock, a second or less.
+    world.now = next
+    await expect.poll(() => sent('ok').length, { timeout: 5000 }).toBe(2)
+    await free(work)
+    await t.nothingLeft()
+  })
+
+  it('an alert that ends meanwhile does not keep the alarm busy', async () => {
+    const { t, ingest, alarm, free } = await slowStart(['slow'])
+    await ingest('firing', T0, 'a')
+    let passes = 0
+    await runInDurableObject(t.stub, (o) => {
+      const it = o as unknown as { pass: (now: number) => void }
+      const pass = it.pass.bind(o)
+      it.pass = (now) => (passes++, pass(now))
+    })
+    const work = alarm()
+    await expect.poll(() => t.w.received.length).toBe(1)
+    await ingest('firing', T0 + MIN, 'b')
+    await ingest('resolved', T0 + 2 * MIN, 'b')
+    world.now = T0 + 6 * MIN
+    await ingest('firing', T0 + 6 * MIN, 'c')
+    await new Promise((done) => setTimeout(done, 100))
+    // One to begin with, and one for each of the three changes.
+    expect(passes).toBeLessThanOrEqual(4)
+    await free(work)
+    await t.run(T0 + HOUR)
+    await t.nothingLeft()
+  })
+
+  it('a place stays free for one that answers, however many others do not', async () => {
+    const dead = Array.from({ length: 7 }, (_, i) => `slow${i}`)
+    const { t, gate, ingest, sent, alarm, free } = await slowStart([...dead, 'ok'])
+    // All of them have failed before, and are due again.
+    await runInDurableObject(t.stub, (o) => {
+      const { failing } = o as unknown as { failing: Map<string, unknown> }
+      for (const n of dead) failing.set(hook(n), { n: 3, since: T0 - MIN, at: T0 - MIN, why: 'HTTP 503', away: true, next: T0 })
+    })
+    await ingest('firing', T0, 'a')
+    const work = alarm()
+    await expect.poll(() => sent('ok')).toEqual([[0, 'firing:a']])
+    expect(new Set(t.w.received.map((r) => r.url)).size).toBe(5)
+    expect(gate.ended).toBe(false)
+    await free(work)
+    expect(new Set(t.w.received.map((r) => r.url)).size).toBe(8)
+    await t.nothingLeft()
+  })
+
+  it('after ten minutes the alarm begins nothing more and ends, and another goes on with what is left', async () => {
+    const { t, gate, ingest, sent, alarm } = await slowStart(['slow'], undefined, { group_by: ['instance'] })
+    await ingest('firing', T0, 'a', 'b', 'c')
+    const work = alarm()
+    await expect.poll(() => sent('slow').length).toBe(1)
+    world.now = T0 + 10 * MIN
+    await ingest('firing', T0 + 10 * MIN, 'd')
+    gate.free = true
+    expect(await work).toBe(true)
+    expect(sent('slow')).toHaveLength(1)
+    expect(ok(await t.stub.health(t.tenant)).alarmAtMs).toBeLessThanOrEqual(world.now)
+    await t.run(T0 + 11 * MIN)
+    expect(sent('slow').map(([, what]) => what)).toEqual(['firing:a', 'firing:b', 'firing:c', 'firing:d'])
+    await t.nothingLeft()
+  })
+
+  it('the mark of what is being sent holds what is out and nothing else, and a change then leaves an alarm that is due at once', async () => {
+    const { t, ingest, sent, alarm, free } = await slowStart(['slow', 'ok'])
+    await ingest('firing', T0, 'a')
+    const work = alarm()
+    await expect.poll(() => sent('ok').length).toBe(1)
+    const [{ id }] = (await t.rows(`SELECT id FROM outbox`)) as [{ id: number }]
+    await expect.poll(() => t.rows(`SELECT v FROM meta WHERE k = 'sending'`)).toEqual([{ v: `[${id}]` }])
+    // If the object stops now, that is the alarm it has: whoever was being told is asked again then.
+    await ingest('firing', T0 + MIN, 'b')
+    expect(ok(await t.stub.health(t.tenant)).alarmAtMs).toBe(T0 + MIN)
+    await free(work)
+    expect(ok(await t.stub.health(t.tenant)).alarmAtMs).toBe(T0 + 5 * MIN)
   })
 })
 

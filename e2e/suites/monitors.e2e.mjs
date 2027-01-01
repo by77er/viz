@@ -908,8 +908,7 @@ describe('notifications, one test at a time', () => {
     assert.equal((await got('steady')).length, 3)
   })
 
-  test('MON-47 a receiver that takes eight seconds to answer does not hold up the messages to another', { skip: needsSink, todo: 'MON-F5: a new alert is decided only when the requests that are out have ended, so it can wait for as long as the slow receiver takes' }, async () => {
-    // By itself, because for now it holds up those of every other test too.
+  test('MON-47 a receiver that takes eight seconds to answer does not hold up the messages to another', { skip: needsSink }, async () => {
     const [slow, fast] = await Promise.all([ring('slow', ['a', 'b', 'c'], () => true), ring('fast', ['a'], (_, n) => n > 0.5)])
     await Promise.all([slow.reached(3), fast.reached(4)])
     await Promise.all([slow.stop(), fast.stop()])

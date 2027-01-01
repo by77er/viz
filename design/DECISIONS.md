@@ -7052,7 +7052,8 @@ notifications with the reason.
    The address has a pause of its own, so one that is gone is asked once for all that waits for it.
    Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
    answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
-   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   tried at once. Up to five addresses are sent to at the same time, and at most four where nobody is
+   there. `max_attempts` says when the
    history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
    exception: it is tried again no sooner than a repeat (above, 2).
 4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
@@ -7067,6 +7068,10 @@ notifications with the reason.
    notification that waits stays only for the same address and the same messages; any other is given up
    on, and decided again for whoever stands there now. An alert that came while the stored config could
    not be used is told when one can.
+7. **Nobody waits for another's answer.** While requests are out, groups look at their own times, what
+   is decided is sent, and pauses end. Only what goes to the same address waits. When a group looks does
+   not change: a change that comes a moment after its turn is told at the next one, a `group_interval`
+   later, as in Alertmanager.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
 holds a notification from the moment it is decided says that somebody was told when nobody was, and has
@@ -7098,7 +7103,11 @@ alert, heard of or not: a "resolved" about something nobody was told is a riddle
 was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
 renamed hears everything again, and an address that takes another's place hears nothing until
 `repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
-the old entry, and a receiver that refuses that is never told.
+the old entry, and a receiver that refuses that is never told. (h) For point 7, let the alarm end and the requests go
+on by themselves: it is less code, but what keeps an object in memory then is not written down by
+Cloudflare for a request that no event waits for, and an alarm that waits can be tested. (i) An object for each
+destination: nobody shares anything, for one more object to call, store for and keep in step with the settings
+for each address.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices

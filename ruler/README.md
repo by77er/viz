@@ -1277,7 +1277,15 @@ address depends on what the address answered (`isAway`):
 **Up to five addresses are sent to at the same time** (`maxDeliveries`; an object may have six requests
 out, and one stays free for control's destination), and one address gets one message after the other. So
 an address that takes its whole `timeout` holds up what waits for the same address, and one of five
-places.
+places. An address where nobody is there takes at most four of them: one is left for a receiver that answers.
+
+**While requests are out the alarm goes on working** (`alarm`, `somethingToDo`): it waits for the first of an
+answer, a change (every call that changes something wakes it, `rearm`) and the next time something is due, and then
+does what an alarm does. So groups look at their own times, a new alert is told at once to whoever is not
+being asked already, and a pause ends when it ends. What is out is not decided again until it is
+answered. An alarm handler may run for 15 minutes; after ten it begins no more requests, ends when those that are out have,
+and another goes on. A call that comes while requests are out sets the stored alarm to now: that one counts only if the
+object stops, and then whoever was being told is asked again at once (`sending`).
 
 **What the history says.** A notification counts as failed, with the reason, once the receiver has
 refused it or `max_attempts` tries at its address were in vain; everything that waits for the same

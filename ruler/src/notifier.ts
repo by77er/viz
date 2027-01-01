@@ -86,9 +86,12 @@ export const DEFAULT_NOTIFIER_LIMITS = {
   maxAlerts: 5000,
   maxSilences: 1000,
   maxPayloadAlerts: 500,
+  /** Notifications an address is sent in one go, one after the other. */
   drainBatch: 25,
   /** Addresses that are sent to at the same time. An object may have six requests out; one stays free for control's destination. */
   maxDeliveries: 5,
+  /** An alarm handler may run for 15 minutes. After this long it begins no more requests, and another alarm goes on. */
+  alarmRunMs: 10 * 60_000,
   /** Entries kept per monitor in the notification log; older ones are dropped and counted. */
   logLimit: 200,
   /** Monitors one notification is logged under; a group notification rarely spans more than one. */
@@ -451,6 +454,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private control: ControlCopy | null = null
   /** When control was last asked (memory only: after an eviction it is asked again, which is harmless). */
   private controlAskedAt = -Infinity
+  /** Requests that are out: by address, the rows that are being sent there. What storage has of it is the mark `sending`. */
+  private out = new Map<string, number[]>()
+  /** What went wrong while the answer to one of them was written down. */
+  private outError: { error: unknown } | null = null
+  /** Wakes the alarm that waits for requests: one has ended, or something has changed (`rearm`). */
+  private wake: () => void = () => {}
+  /** The alarm has run for long: nothing more is begun. */
+  private closing = false
   /** Alarms in a row that failed (memory only: after an eviction the back-off starts again). */
   private alarmFailures = 0
   private counters = { sqlRowsWritten: 0, alarmsSet: 0, delivered: 0, attempts: 0 }
@@ -569,21 +580,33 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     this.loaded = true
   }
 
+  /** The rows marked as being sent (`meta` k `sending`). */
+  private marked(): number[] {
+    return (this.getMeta('sending') as number[] | undefined) ?? []
+  }
+
+  private mark(ids: number[]): void {
+    if (ids.length > 0) this.putMeta('sending', ids)
+    else this.dropMeta('sending')
+  }
+
   /**
-   * `drain` marks the rows it is about to send (`meta` k `sending`) and takes the mark away once it
-   * knows what came of them. A mark that is still there was left by an object that stopped, or a
-   * pass that failed, in between: those requests may have arrived.
+   * `startDeliveries` marks the rows it is about to send, and the mark goes once it is known what
+   * came of them. One that is there for a request that is not out was left by an object that
+   * stopped, or an answer that could not be stored: that request may have arrived.
    */
   private recover(): void {
-    const ids = this.getMeta('sending') as number[] | undefined
-    if (!ids) return
+    const marked = this.marked()
+    const out = new Set([...this.out.values()].flat())
+    const ids = marked.filter((id) => !out.has(id))
+    if (ids.length === 0) return
     this.ctx.storage.transactionSync(() => {
       for (const id of ids) {
         const about = this.exec<{ about: string | null }>(`SELECT about FROM outbox WHERE tenant = ? AND id = ?`, this.tenant, id)[0]?.about
         // A row without one counts as unanswered anyway (`openOf`).
         if (about) this.exec(`UPDATE outbox SET about = ? WHERE tenant = ? AND id = ?`, JSON.stringify({ ...(JSON.parse(about) as About), unanswered: true }), this.tenant, id)
       }
-      this.dropMeta('sending')
+      this.mark(marked.filter((id) => out.has(id)))
     })
   }
 
@@ -760,7 +783,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     // Every message carries it.
     const link = !before || before.externalUrl === this.cfg?.externalUrl
     // For one of these a request may be out at this moment.
-    const sending = new Set((this.getMeta('sending') as number[] | undefined) ?? [])
+    const sending = new Set(this.marked())
     for (const row of this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? ORDER BY id`, t)) {
       const body = bodies.get(row.gkey)
       const word = body ? this.lastWord(row, body) : null
@@ -817,7 +840,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     }
     const { open } = this.outboxRows()
     // For one of these a request may be out at this moment.
-    const sending = new Set((this.getMeta('sending') as number[] | undefined) ?? [])
+    const sending = new Set(this.marked())
     const inhibited = this.inhibition()
     const plans: Plan[] = []
     for (const g of this.groups.values()) {
@@ -1027,7 +1050,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     for (const g of this.groups.values()) {
       const tick = this.tickAt(g, now)
       if (tick === null) continue
-      const decisions = this.decide(g, tick, open, inhibited, (row) => row.status === 'pending' && this.dueAt(row) <= now)
+      const decisions = this.decide(g, tick, open, inhibited, this.isDue(now))
       if (decisions.length > 0) plans.push({ g, tick, decisions })
     }
     if (plans.length > 0) this.change(() => {
@@ -1234,6 +1257,11 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     return Math.max(row.next_attempt_at, wait)
   }
 
+  /** It is to be tried now, or is being sent: one that is out stays due until it is answered. */
+  private isDue(now: number): (row: Waiting) => boolean {
+    return (row) => row.status === 'pending' && this.dueAt(row) <= now
+  }
+
   private putFailing(): void {
     if (this.failing.size > 0) this.putMeta('failing', [...this.failing])
     else this.dropMeta('failing')
@@ -1276,44 +1304,51 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   /**
-   * Send what is due, the least tried first; to several addresses at the same time, so that one that
-   * takes a request and does not answer holds up nobody else, and to each of them one after the
-   * other. At most `drainBatch` rows at a time: one that is left over stays due, so the time of the
-   * earliest one is always a time worth an alarm (`rearm`), and the next pass takes it. The exception
-   * is a config this release cannot use, and `rearm` knows it.
+   * Begin to send what is due, the least tried first: to several addresses at the same time, so that
+   * one that takes a request and does not answer holds up nobody else, and to each of them one after
+   * the other. An address that nothing answers at leaves one of the places free, for one that does.
+   * What finds no place stays due, and `alarm` comes by again when one is free.
    */
-  private async drain(): Promise<void> {
-    if (this.unusable) return
-    const start = this.now()
-    const due = this.pendingRows().filter((row) => this.dueAt(row) <= start).sort((a, b) => a.attempts - b.attempts || a.id - b.id).slice(0, DEFAULT_NOTIFIER_LIMITS.drainBatch)
-    if (due.length === 0) return
-    this.putMeta('sending', due.map((row) => row.id))
-    const byUrl = new Map<string, number[]>()
-    for (const { id, url } of due) byUrl.set(url, [...(byUrl.get(url) ?? []), id])
-    const addresses = [...byUrl.values()]
-    const lane = async (): Promise<void> => {
-      for (let ids = addresses.shift(); ids; ids = addresses.shift()) await this.deliver(ids)
+  private startDeliveries(now: number): void {
+    if (this.unusable || this.closing) return
+    const due = new Map<string, number[]>()
+    for (const { id, url } of this.pendingRows().filter(this.isDue(now)).sort((a, b) => a.attempts - b.attempts || a.id - b.id)) {
+      if (!this.out.has(url)) due.set(url, [...(due.get(url) ?? []), id])
     }
-    // All of them to the end: what is out when one fails is still answered, and has to be written down.
-    const ends = await Promise.allSettled(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))
-    for (const end of ends) if (end.status === 'rejected') throw end.reason
-    this.dropMeta('sending')
+    const begin = new Map<string, number[]>()
+    for (const [url, ids] of due) {
+      if (this.out.size + begin.size < DEFAULT_NOTIFIER_LIMITS.maxDeliveries - (this.failing.get(url)?.away ? 1 : 0)) begin.set(url, ids.slice(0, DEFAULT_NOTIFIER_LIMITS.drainBatch))
+    }
+    if (begin.size === 0) return
+    this.mark([...this.marked(), ...[...begin.values()].flat()])
+    for (const [url, ids] of begin) this.out.set(url, ids)
+    for (const [url, ids] of begin) void this.deliver(url, ids)
   }
 
-  /** Rows for one address, one after the other. */
-  private async deliver(ids: number[]): Promise<void> {
-    for (const id of ids) {
-      if (!this.loaded) this.load()
-      // Read again for every send: while one request is out the config can change, and a waiting row with it.
-      const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]
-      const to = row ? byAddress(this.cfg?.receivers.get(row.receiver) ?? [], row) : undefined
-      if (!row || !to || !this.cfg || this.dueAt(row) > this.now()) continue
-      const { delivery } = this.cfg
-      const answer = await this.send(row, to, delivery.timeoutMs)
-      this.fault('sent')
-      if (answer.ok) this.accepted(row, to.url, this.now())
-      else this.missed(row, to.url, answer, delivery, this.now())
+  /** Rows for one address, one after the other. It never rejects: what goes wrong is left for the alarm (`outError`). */
+  private async deliver(url: string, ids: number[]): Promise<void> {
+    try {
+      for (const id of ids) {
+        if (this.closing) break
+        if (!this.loaded) this.load()
+        // Read again for every send: while one request is out the config can change, and a waiting row with it.
+        const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]
+        const to = row ? byAddress(this.cfg?.receivers.get(row.receiver) ?? [], row) : undefined
+        if (!row || !to || !this.cfg || this.dueAt(row) > this.now()) continue
+        const { delivery } = this.cfg
+        const answer = await this.send(row, to, delivery.timeoutMs)
+        this.fault('sent')
+        if (answer.ok) this.accepted(row, to.url, this.now())
+        else this.missed(row, to.url, answer, delivery, this.now())
+      }
+      this.out.delete(url)
+      this.mark(this.marked().filter((id) => !ids.includes(id)))
+    } catch (error) {
+      // The mark stays: what came of one of them is not known (`recover`).
+      this.out.delete(url)
+      this.outError ??= { error }
     }
+    this.wake()
   }
 
   /** One request. The secret is read from the config when it is needed; it is never copied into the outbox row. */
@@ -1446,21 +1481,29 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     // What committed is durable and the rest is decided again, so coming back is safe; just not at once.
     const pause = (): number => this.now() + backoffMs(failures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`)
     let failed = true
+    this.closing = false
     try {
       if (!this.loaded) this.load()
       await this.refreshControl(now)
-      this.expire(now)
       // Settled when the config changed; this is for rows an earlier release left without a destination.
       if (!this.unusable) this.change(() => {
         for (const key of this.settle(new Map([...this.groups].map(([k, g]) => [k, g.body])), null)) this.putGroup(this.groups.get(key) as GroupRt)
       })
-      if (this.ungrouped) this.change(() => this.groupFiring(now))
-      this.flush(now)
-      this.fault('flush-committed')
-      await this.drain()
-      this.forget(now)
+      this.pass(now)
+      // While requests are out, the groups go on looking at their own times, and whoever else is to be told is.
+      while (this.out.size > 0) {
+        await this.somethingToDo()
+        if (!this.loaded) this.load()
+        if (this.now() - now >= DEFAULT_NOTIFIER_LIMITS.alarmRunMs) this.closing = true
+        await this.refreshControl(this.now())
+        this.pass(this.now())
+      }
       failed = false
     } finally {
+      // To the end: what is out when something fails is still answered, and has to be written down.
+      if (this.out.size > 0) this.closing = true
+      while (this.out.size > 0) await new Promise<void>((wake) => (this.wake = wake))
+      this.outError = null
       this.alarmFailures = failed ? failures : 0
       if (!this.loaded) await this.ctx.storage.setAlarm(pause())
       else {
@@ -1477,13 +1520,51 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     }
   }
 
+  /** What has come due by `now`: alerts that lapse, what the groups decide, requests, and what can be forgotten. */
+  private pass(now: number): void {
+    if (this.outError) throw this.outError.error
+    this.expire(now)
+    if (this.ungrouped) this.change(() => this.groupFiring(now))
+    this.flush(now)
+    this.fault('flush-committed')
+    this.startDeliveries(now)
+    this.forget(now)
+  }
+
+  /** While requests are out: until one of them has ended, something has changed, or the next thing is due. */
+  private async somethingToDo(): Promise<void> {
+    const now = this.now()
+    const wait = Math.min(this.nextAt(now, this.isDue(now)) - now, CONTROL_REFRESH_MS)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await new Promise<void>((wake) => {
+      this.wake = wake
+      timer = setTimeout(wake, Math.max(0, wait))
+    })
+    clearTimeout(timer)
+  }
+
   /** One alarm at the earliest time anything can change, but not before `notBefore`; none when nothing can. */
   private async rearm(now: number, notBefore = -Infinity): Promise<void> {
+    // While requests are out the alarm is at work. It hears of the change, and sets the next one itself when it ends;
+    // this one is for the case that it does not get so far.
+    const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)
+    this.wake()
+    const cur = await this.ctx.storage.getAlarm()
+    if (at === Infinity) {
+      if (cur !== null) await this.ctx.storage.deleteAlarm()
+    } else if (cur !== at && !(this.out.size > 0 && cur !== null && cur <= at)) {
+      this.counters.alarmsSet++
+      await this.ctx.storage.setAlarm(at)
+    }
+  }
+
+  /** The earliest time at which there is something to do. `sent` tells which of the waiting notifications do not count, as they are being sent or are next. */
+  private nextAt(now: number, sent: (row: Waiting) => boolean = () => false): number {
     let at = this.unusable && this.alerts.size > 0 ? now + UNUSABLE_CONFIG_RETRY_MS : Infinity
     const { open, loose } = this.outboxRows()
     for (const row of [...loose, ...[...open.values()].map((o) => o.row)]) {
-      if (row.status !== 'pending') continue
-      // `drain` takes whatever is due, except under a config this release cannot use: never arm for a time it would pass over.
+      if (row.status !== 'pending' || sent(row)) continue
+      // `startDeliveries` takes whatever is due, except under a config this release cannot use: never arm for a time it would pass over.
       at = Math.min(at, this.unusable ? Math.max(this.dueAt(row), now + UNUSABLE_CONFIG_RETRY_MS) : this.dueAt(row))
     }
     const inhibited = this.inhibition()
@@ -1503,11 +1584,13 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         at = Math.min(at, g.body.anchor)
         continue
       }
-      if (undecided.has(g)) {
+      const tick = this.tickAt(g, now) as number
+      // What waits for a request that is out is decided once that has ended.
+      if (undecided.has(g) && this.decide(g, tick, open, inhibited, sent).length > 0) {
         at = Math.min(at, now)
         continue
       }
-      const nextTick = (this.tickAt(g, now) as number) + g.route.groupIntervalMs
+      const nextTick = tick + g.route.groupIntervalMs
       if (this.decide(g, nextTick, open, inhibited).length > 0) {
         at = Math.min(at, nextTick)
         continue
@@ -1523,14 +1606,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       }
       for (const b of boundaries) at = Math.min(at, this.tickAtOrAfter(g, b))
     }
-    at = Math.max(at, notBefore)
-    const cur = await this.ctx.storage.getAlarm()
-    if (at === Infinity) {
-      if (cur !== null) await this.ctx.storage.deleteAlarm()
-    } else if (cur !== at) {
-      this.counters.alarmsSet++
-      await this.ctx.storage.setAlarm(at)
-    }
+    return at
   }
 
   // ───────────────────────── RPC ─────────────────────────

@@ -1306,8 +1306,8 @@ export const MUTANTS = [
   {
     name: 'destinations: a pass sends what waited when it began, whatever the settings say meanwhile',
     edits: [
-      ...one('src/notifier.ts', "  private async deliver(ids: number[]): Promise<void> {\n    for (const id of ids) {\n", "  private async deliver(ids: number[]): Promise<void> {\n    const rows = ids.map((id) => this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0])\n    const at = this.cfg\n    for (const row of rows) {\n"),
-      ...one('src/notifier.ts', "      const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]\n      const to = row ? byAddress(this.cfg?.receivers", "      const to = row ? byAddress(at?.receivers"),
+      ...one('src/notifier.ts', "    try {\n      for (const id of ids) {\n        if (this.closing) break\n", "    try {\n    const rows = ids.map((id) => this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0])\n    const at = this.cfg\n    for (const row of rows) {\n"),
+      ...one('src/notifier.ts', "        const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]\n        const to = row ? byAddress(this.cfg?.receivers", "      const to = row ? byAddress(at?.receivers"),
     ],
     tests: ['test/destinations.test.ts'],
   },
@@ -1671,7 +1671,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: every notification of a pass that worked counts as sent without an answer',
-    edits: one("src/notifier.ts", "throw end.reason\n    this.dropMeta('sending')\n", "throw end.reason\n"),
+    edits: one('src/notifier.ts', '      this.mark(this.marked().filter((id) => !ids.includes(id)))\n', ''),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1841,7 +1841,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: a group that has something to say after a delivery waits for its next tick',
-    edits: one('src/notifier.ts', '      if (undecided.has(g)) {\n        at = Math.min(at, now)\n        continue\n      }\n', ''),
+    edits: one('src/notifier.ts', 'undecided.has(g) && this.decide(g, tick, open, inhibited, sent).length > 0', '!undecided'),
     tests: ['test/delivery.test.ts'],
   },
   // ───────────── what one row holds ─────────────
@@ -2023,7 +2023,7 @@ export const MUTANTS = [
   },
   {
     name: "sending: one address after the other",
-    edits: one("src/notifier.ts", "Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane)", "Array.from({ length: 1 }, lane)"),
+    edits: one('src/notifier.ts', 'this.out.size + begin.size < DEFAULT', 'this.out.size + begin.size < 1 && 0 < DEFAULT'),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -2112,8 +2112,8 @@ export const MUTANTS = [
     tests: ['test/delivery.test.ts'],
   },
   {
-    name: 'storage: a pass ends with the first address whose answer cannot be stored',
-    edits: one('src/notifier.ts', '    const ends = await Promise.allSettled(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n    for (const end of ends) if (end.status === \'rejected\') throw end.reason\n', '    await Promise.all(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n'),
+    name: 'storage: an alarm ends with the first address whose answer cannot be stored',
+    edits: one('src/notifier.ts', 'while (this.out.size > 0) await new Promise<void>((wake) => (this.wake = wake))', ''),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -2411,6 +2411,41 @@ export const MUTANTS = [
     name: 'SLO good counts: a bucket of the compliance window that lost all it held counts as covered',
     edits: one('src/slo.ts', 'if (!others) s.coarse.set(k, NaN, NaN)', 'if (!others) s.coarse.set(k, 0, 0)'),
     tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'sending: while a request is out, nothing else is decided or sent',
+    edits: one('src/notifier.ts', 'await this.somethingToDo()', 'while (this.out.size > 0) await new Promise<void>((wake) => (this.wake = wake))'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: a change does not wake an alarm that waits for a request',
+    edits: one('src/notifier.ts', '    this.wake()\n    const cur', '    const cur'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: an alarm that waits for a request looks at no time of its own',
+    edits: one('src/notifier.ts', 'timer = setTimeout(wake, Math.max(0, wait))', 'timer = setTimeout(wake, 86_400_000)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: an alarm that waits comes by without a pause for what waits behind the request',
+    edits: one('src/notifier.ts', 'undecided.has(g) && this.decide(g, tick, open, inhibited, sent).length > 0', 'undecided.has(g)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: addresses where nobody answers take every place',
+    edits: one('src/notifier.ts', '(this.failing.get(url)?.away ? 1 : 0)', '0'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: an alarm goes on for as long as there is something to send',
+    edits: one('src/notifier.ts', 'if (this.now() - now >= DEFAULT_NOTIFIER_LIMITS.alarmRunMs) this.closing = true', ''),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: a change while a request is out leaves an alarm for later, and the request may be lost',
+    edits: one('src/notifier.ts', 'const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)', 'const at = Math.max(this.nextAt(now, this.isDue(now)), notBefore)'),
+    tests: ['test/delivery.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
