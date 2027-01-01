@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const page = vi.hoisted(() => ({ sinceScroll: Infinity }))
 vi.mock('./drawSoon', () => ({ sinceScroll: () => page.sinceScroll }))
-const { AFTER_SCROLL_MS, Later, LOOK_AGAIN_MS } = await import('./later')
+const { AFTER_SCROLL_MS, Later, LOOK_AGAIN_MS, Rest, REST_AT_MOST_MS } = await import('./later')
 
 /** The page's idle periods, given one at a time. */
 let idle: (() => void)[] = []
@@ -102,5 +102,94 @@ describe('what the page read by itself is drawn when nobody notices (Later)', ()
     expect(log).toEqual([])
     vi.advanceTimersByTime(1)
     expect(log).toEqual(['a'])
+  })
+})
+
+describe('what the page reads by itself is read when it rests (Rest)', () => {
+  /** With a read that has just begun. */
+  const begun = () => {
+    const rest = new Rest()
+    rest.due(() => {})
+    givesIdle()
+    return rest
+  }
+
+  it('one step in each idle period, in order, and none while the page scrolls or just has', () => {
+    const log: string[] = []
+    const rest = begun()
+    page.sinceScroll = 0
+    for (const name of ['a', 'b', 'c']) rest.put(() => void log.push(name))
+    givesIdle()
+    expect(log).toEqual([])
+    page.sinceScroll = AFTER_SCROLL_MS
+    vi.advanceTimersByTime(AFTER_SCROLL_MS)
+    givesIdle()
+    expect(log).toEqual(['a'])
+    // Somebody scrolls on: the rest of the read waits for the next pause.
+    page.sinceScroll = 0
+    givesIdle()
+    expect(log).toEqual(['a'])
+    page.sinceScroll = Infinity
+    vi.advanceTimersByTime(AFTER_SCROLL_MS)
+    givesIdle()
+    givesIdle()
+    expect(log).toEqual(['a', 'b', 'c'])
+    expect(idle).toHaveLength(0)
+  })
+
+  it('a read that is due waits as long as the page scrolls; one that has begun only for a while', () => {
+    const log: string[] = []
+    const rest = new Rest()
+    const scrollsFor = (ms: number) => {
+      for (let t = 0; t < ms; t += AFTER_SCROLL_MS) {
+        givesIdle()
+        vi.advanceTimersByTime(AFTER_SCROLL_MS)
+      }
+    }
+    page.sinceScroll = 0
+    rest.due(() => {
+      log.push('begins')
+      for (const name of ['a', 'b']) rest.put(() => void log.push(name))
+    })
+    scrollsFor(3 * REST_AT_MOST_MS)
+    expect(log).toEqual([])
+    page.sinceScroll = Infinity
+    vi.advanceTimersByTime(AFTER_SCROLL_MS)
+    givesIdle()
+    expect(log).toEqual(['begins'])
+    page.sinceScroll = 0
+    scrollsFor(REST_AT_MOST_MS - AFTER_SCROLL_MS)
+    expect(log).toEqual(['begins'])
+    scrollsFor(4 * AFTER_SCROLL_MS)
+    expect(log).toEqual(['begins', 'a', 'b'])
+  })
+
+  it('a read that is withdrawn before the page rests does not begin', () => {
+    const log: string[] = []
+    const rest = new Rest()
+    page.sinceScroll = 0
+    rest.due(() => void log.push('begins'))()
+    page.sinceScroll = Infinity
+    vi.advanceTimersByTime(AFTER_SCROLL_MS)
+    givesIdle()
+    expect(log).toEqual([])
+  })
+
+  it('a request that is ended meanwhile does not wait, and takes nobody\'s turn', async () => {
+    const log: string[] = []
+    const rest = begun()
+    page.sinceScroll = 0
+    const ends = new AbortController()
+    const ended = rest.turn(ends.signal)
+    rest.put(() => void log.push('b'))
+    ends.abort()
+    await ended
+    await rest.turn(ends.signal)
+    page.sinceScroll = Infinity
+    vi.advanceTimersByTime(AFTER_SCROLL_MS)
+    givesIdle()
+    vi.advanceTimersByTime(AFTER_SCROLL_MS)
+    givesIdle()
+    expect(log).toEqual(['b'])
   })
 })
