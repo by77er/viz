@@ -10,7 +10,7 @@ group: HTTP APIs
 
 ## Ingest {#ingest}
 
-{{block:ingest-paths}}
+{{block:ingest-routes}}
 
 ## Query {#query}
 

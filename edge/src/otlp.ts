@@ -1,9 +1,9 @@
 import { type Collector, Reject } from './batch'
-import { CUMULATIVE, DELTA, Distribution, NOTED, REFUSED } from './distribution'
+import { CUMULATIVE, DELTA, Distribution, FLAG_NO_RECORDED_VALUE, NOTED, REFUSED } from './distribution'
 import { HttpError, badRequest, tooLarge } from './errors'
 import { CONTRACT } from './limits'
 import { BUILT, FREE, Meter, SKIM, checkJsonTokens } from './meter'
-import { PbReader, checkUtf8, utf8String } from './pb'
+import { PbReader, utf8String } from './pb'
 import { Seen } from './seen'
 import { base64, cut, jsonText, pieceEnd } from './text'
 
@@ -136,8 +136,6 @@ export function metricName(name: string, unit: string, counter: boolean, ratio =
   if (counter) n = `${n}_total`
   return n
 }
-
-const FLAG_NO_RECORDED_VALUE = 1
 
 type Kind = 'gauge' | 'sum' | 'histogram' | 'exponential histogram' | 'summary'
 
@@ -479,11 +477,12 @@ export class OtlpMapper {
     return seen.find(this.metricNode, buf, this.metricEnd, this.p)
   }
 
-  rejectPoints(reason: Refusal, n: number): void {
+  /** Refuse points without naming their metric in the answer. */
+  rejectUnnamed(reason: Refusal, n: number): void {
     this.c.reject(reason, n)
   }
 
-  /** Refuse a point of the current metric. */
+  /** Refuse a point of the current metric, which the answer names. */
   rejectPoint(reason: Refusal): void {
     this.c.reject(reason, 1, this.is.name)
   }
@@ -755,8 +754,6 @@ export function decodeOtlpProto(body: Uint8Array, c: Collector): void {
   // Gauges and sums, then the metrics whose points are several series, if there are any.
   for (const fields of [SINGLE, SEVERAL]) {
     r.pos = 0
-    // Resources and names were read strictly the first time.
-    r.lenient = fields === SEVERAL
     while (r.pos < r.end) {
       const tag = r.uint32()
       if (tag === 0x0a) resourceMetrics(r, m, view, meter, fields)
@@ -814,7 +811,6 @@ function scopeMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, 
   const labelled = fields === SEVERAL
   const refusal = meter.over ? Reject.SeriesTooLarge : 0
   let metrics = 0
-  r.lenient = true
   while (r.pos < end) {
     const tag = r.uint32()
     if (tag === 0x0a) {
@@ -836,7 +832,6 @@ function scopeMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, 
     else r.skip(tag & 7)
   }
   r.done(end)
-  r.lenient = labelled
   if (metrics === 0) return
   // What is wrong with the scope concerns those whose labels it is on.
   m.scope(scope, labelled, labelled && meter.over ? Reject.SeriesTooLarge : refusal)
@@ -848,17 +843,12 @@ function scopeMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, 
   }
 }
 
-const lenientUtf8 = new TextDecoder()
-
-/** A string field, '' if it is not kept. What is not UTF-8 in it is U+FFFD, or refuses the request (`PbReader.lenient`). */
+/** A string field, '' if it is not kept. */
 function string(r: PbReader, keep = true): string {
   const end = r.len()
   const at = r.pos
   r.pos = end
-  if (r.lenient) return keep ? lenientUtf8.decode(r.buf.subarray(at, end)) : ''
-  if (keep) return utf8String(r.buf, at, end)
-  checkUtf8(r.buf, at, end)
-  return ''
+  return keep ? utf8String(r.buf, at, end) : ''
 }
 
 function metric(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, fields: Readonly<Record<number, Kind>>): void {
@@ -957,7 +947,7 @@ function numberDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Mete
     }
   }
   r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   if (doubleAt >= 0) m.point(attrs, tsMs, flags, undefined, r.buf, doubleAt)
   else m.point(attrs, tsMs, flags, int)
 }
@@ -1018,7 +1008,7 @@ function histogramDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: M
     }
   }
   r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.distributionPoint(attrs)
 }
 
@@ -1070,7 +1060,7 @@ function summaryDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Met
     }
   }
   r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.distributionPoint(attrs)
 }
 
@@ -1098,11 +1088,10 @@ function keyValue(r: PbReader, view: DataView, meter: Meter): Attr | null {
 /**
  * An AnyValue as a JavaScript value (for `JSON.stringify`). Every array element and key-value
  * entry is counted against `meter` before it is built; once it is over, the rest is only
- * read, with the same checks (wire, nesting, UTF-8), and nothing is built. A value nested too deep
- * puts it over and is skipped, or refuses the request (`PbReader.lenient`).
+ * read, with the same checks of the wire, and nothing is built. A value nested too deep puts it over
+ * and is skipped by its length.
  */
 function anyValue(r: PbReader, view: DataView, depth: number, meter: Meter): unknown {
-  if (depth > MAX_DEPTH && !r.lenient) throw badRequest('malformed OTLP: attribute value nested too deeply')
   const end = r.len()
   let value: unknown
   if (depth > MAX_DEPTH) {
@@ -1239,7 +1228,7 @@ export function decodeOtlpJson(body: Uint8Array, c: Collector): void {
   checkJsonTokens(body, c.limits.maxJsonTokens)
   let root: unknown
   try {
-    root = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
+    root = JSON.parse(utf8String(body, 0, body.length))
   } catch {
     throw badRequest('malformed OTLP JSON: body does not parse')
   }
@@ -1285,7 +1274,7 @@ function jsonScope(sm: Record<string, unknown>, scope: Scope, meter: Meter): Ref
     scope.name = text(s.name, 'scope name')
     scope.version = text(s.version, 'scope version')
     scope.schemaUrl = text(sm.schemaUrl, 'schemaUrl')
-    scope.attrs = jsonAttrs(s.attributes, meter, true)
+    scope.attrs = jsonAttrs(s.attributes, meter)
   })
   return meter.over ? Reject.SeriesTooLarge : fault
 }
@@ -1300,7 +1289,7 @@ function jsonData(m: OtlpMapper, meter: Meter, kind: Kind, name: string, unit: s
   const fault = faultOf(() => {
     t = temporality(data.aggregationTemporality)
   })
-  if (fault !== 0) return m.rejectPoints(fault, points.length)
+  if (fault !== 0) return m.rejectUnnamed(fault, points.length)
   if (!m.metric(name, unit, kind, points.length, t)) return
   const point = kind === 'histogram' ? jsonHistogramPoint : jsonSummaryPoint
   for (const p of points) {
@@ -1331,7 +1320,7 @@ function jsonPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): voi
   meter.reset()
   const attrs = jsonAttrs(p.attributes, meter)
   const ts = nanosToMs(p.timeUnixNano)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.point(attrs, ts, flags, value)
 }
 
@@ -1373,8 +1362,8 @@ function jsonDistribution(d: Distribution, p: Record<string, unknown>): void {
 
 function jsonDistributionPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): void {
   meter.reset()
-  const attrs = jsonAttrs(p.attributes, meter, true)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  const attrs = jsonAttrs(p.attributes, meter)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.distributionPoint(attrs)
 }
 
@@ -1419,17 +1408,14 @@ function nanosToMs(v: unknown): number {
   return bad('timeUnixNano is not an unsigned integer')
 }
 
-/**
- * Attributes as labels, counted as the protobuf decoder counts: one per entry and array element.
- * `lenient`: what a value nested too deep costs, as `PbReader.lenient`.
- */
-function jsonAttrs(v: unknown, meter: Meter = FREE, lenient = false): Attr[] {
+/** Attributes as labels, counted as the protobuf decoder counts: one per entry and array element. */
+function jsonAttrs(v: unknown, meter: Meter = FREE): Attr[] {
   const out: Attr[] = []
   for (const kvRaw of list(v, 'attributes')) {
     const kv = object(kvRaw, 'attributes[]')
     const ok = meter.take()
     const key = text(kv.key, 'attribute key')
-    const value = jsonAny(kv.value, 0, meter, lenient)
+    const value = jsonAny(kv.value, 0, meter)
     if (ok && !meter.over) {
       BUILT.n++
       out.push([key, value])
@@ -1438,9 +1424,8 @@ function jsonAttrs(v: unknown, meter: Meter = FREE, lenient = false): Attr[] {
   return out
 }
 
-function jsonAny(raw: unknown, depth: number, meter: Meter, lenient: boolean): unknown {
+function jsonAny(raw: unknown, depth: number, meter: Meter): unknown {
   if (depth > MAX_DEPTH) {
-    if (!lenient) bad('attribute value nested too deeply')
     meter.exceed()
     return undefined
   }
@@ -1458,7 +1443,7 @@ function jsonAny(raw: unknown, depth: number, meter: Meter, lenient: boolean): u
     const items: unknown[] | null = keep ? [] : null
     for (const x of list(object(v.arrayValue, 'arrayValue').values, 'arrayValue.values')) {
       const ok = meter.take()
-      const item = jsonAny(x, depth + 1, meter, lenient) ?? null
+      const item = jsonAny(x, depth + 1, meter) ?? null
       if (ok && !meter.over) {
         BUILT.n++
         items!.push(item)
@@ -1473,7 +1458,7 @@ function jsonAny(raw: unknown, depth: number, meter: Meter, lenient: boolean): u
       const kv = object(kvRaw, 'kvlistValue.values[]')
       const ok = meter.take()
       const key = text(kv.key, 'attribute key')
-      const item = jsonAny(kv.value, depth + 1, meter, lenient) ?? null
+      const item = jsonAny(kv.value, depth + 1, meter) ?? null
       if (ok && !meter.over) {
         BUILT.n++
         obj![key] = item

@@ -22,7 +22,7 @@ claude mcp add --transport http viz https://viz.bitcru.sh/mcp
 
 | You want to | Read | Endpoint |
 |---|---|---|
-| Send metrics, traces or logs | [Send data](/docs/ingest) | `POST /api/v1/write`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push` |
+| Send metrics, traces or logs | [Send data](/docs/ingest) | `POST /api/v1/write`, `/api/v1/push`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push` |
 | Query with PromQL, TraceQL or LogQL | [Query](/docs/query) | `/api/v1/query`, `/api/v1/query_range`, Tempo and Loki paths |
 | Manage dashboards and monitors | [Dashboards and monitors](/docs/dashboards-and-monitors) | `/api/v1/control/dashboards`, `/api/v1/monitors` |
 | Manage API keys and their scopes | [Keys and scopes](/docs/keys-and-scopes) | `/api/v1/control/keys` |

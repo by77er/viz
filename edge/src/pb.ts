@@ -6,11 +6,6 @@ import { badRequest } from './errors'
  * buffer; callers check nested message ends with `done(end)`.
  */
 export class PbReader {
-  /**
-   * What a string that is not UTF-8, or an attribute value nested too deep, costs: the item that holds
-   * it if this is set, else the whole request.
-   */
-  lenient = false
   pos: number
   readonly end: number
   /** Halves of the last value read by `varint64` / `fixed64`. */
@@ -129,20 +124,15 @@ export class PbReader {
   }
 }
 
-const utf8 = new TextDecoder('utf-8', { fatal: true })
+const utf8 = new TextDecoder()
 
-export function utf8String(buf: Uint8Array, start: number, end: number): string {
-  try {
-    return utf8.decode(buf.subarray(start, end))
-  } catch {
-    throw badRequest('malformed protobuf: invalid UTF-8 in string')
-  }
-}
+/** A string field: what is not UTF-8 in it becomes U+FFFD (contracts/BATCH.md, "Decode limits"), so one bad byte does not cost a request. */
+export const utf8String = (buf: Uint8Array, start: number, end: number): string => utf8.decode(buf.subarray(start, end))
 
 /**
  * Whether `buf[start..end)` is well-formed UTF-8 (Unicode Table 3-7: no overlong forms, no
  * surrogates, nothing above U+10FFFF), without building a string: what a fatal
- * `TextDecoder` accepts, checked where the decoder reads a string it will not keep.
+ * `TextDecoder` accepts. For Remote Write, whose labels are refused and not mended.
  */
 export function validUtf8(buf: Uint8Array, start: number, end: number): boolean {
   let i = start
@@ -175,9 +165,4 @@ export function validUtf8(buf: Uint8Array, start: number, end: number): boolean 
     i += n + 1
   }
   return true
-}
-
-/** `utf8String`'s check without the string: 400 unless `buf[start..end)` is well-formed UTF-8. */
-export function checkUtf8(buf: Uint8Array, start: number, end: number): void {
-  if (!validUtf8(buf, start, end)) throw badRequest('malformed protobuf: invalid UTF-8 in string')
 }

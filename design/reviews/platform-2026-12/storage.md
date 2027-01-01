@@ -187,6 +187,7 @@ little chance that anybody is told.
 - **What happens:** `docs/pages/30-ingest.md:111` says "A refused request stores nothing"; lines 33 and 104 of the same page
   say what really happens.
 - **Fix:** "A 429 stores nothing, and retrying a whole request is always safe" (minutes).
+- **Repaired** (D116): the page says for each status what is stored.
 
 ### STO-F12, minor: texts that describe storage as it is not
 

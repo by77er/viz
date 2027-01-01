@@ -181,7 +181,7 @@ test('DOC-16 the printed file for Prometheus has it send again all that the page
   if (full?.[0] === '429') assert.match(await sample('/docs/ingest', 'prometheus.yml'), /retry_on_http_429: true/)
 })
 
-test('DOC-17 the printed file for the Collector is whole', { todo: 'DOC-F9: the Collector says "no receiver configuration specified in config" and stops' }, async () => {
+test('DOC-17 the printed file for the Collector is whole', async () => {
   assert.match(await sample('/docs/ingest', 'OpenTelemetry Collector'), /^receivers:$/m)
 })
 
@@ -263,7 +263,7 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
   for (const c of config) assert.equal((c.mcpServers ?? c.servers).viz.url, `${HERE}/mcp`)
   // A sample that only adds a processor or a batch size to a Collector's file has no address in it.
   const senders = samples(await markdown('/docs/ingest')).filter((s) => (s.lang === 'yaml' || s.lang === 'alloy') && /(?:url|endpoint)\s*[:=]/.test(s.code)).map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
-  assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push'])
+  assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push', '/loki/api/v1/push'])
 })
 
 test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
@@ -286,8 +286,8 @@ const listedRoutes = async () => {
   const some = (cell) => (cell === 'any' ? scopes : codes(cell))
   return [
     ...['control', 'monitors'].flatMap((id) => table(md, id).map(([method, path, need]) => ({ method, path: codes(path)[0], scopes: some(need) }))),
-    ...table(md, 'ingest').map(([path, , need]) => ({ method: 'POST', path: codes(path)[0], scopes: some(need) })),
-    ...table(md, 'query').map(([path, , need]) => ({ method: 'GET', path: codes(path)[0], scopes: some(need) })),
+    ...table(md, 'ingest').map((row) => ({ method: 'POST', path: codes(row[0])[0], scopes: some(row.at(-1)) })),
+    ...table(md, 'query').map((row) => ({ method: 'GET', path: codes(row[0])[0], scopes: some(row.at(-1)) })),
   ]
 }
 /** Asks for a listed route with ids nothing has, as a dry run where it would write. */
@@ -310,7 +310,7 @@ test('DOC-30 each scope opens exactly the routes the Reference lists for it', as
   assert.deepEqual(wrong.filter(Boolean), [])
 })
 
-test('DOC-31 every path the Reference lists exists', { todo: 'ING-F2: /api/v1/push is 404' }, async () => {
+test('DOC-31 every path the Reference lists exists', async () => {
   // With an id that nothing has, 404 is the right answer; then only the gateway's own 404 says that the path is unknown.
   const missing = await each(await listedRoutes(), async (r) => {
     const res = await knock(r, everything)
@@ -363,7 +363,7 @@ test('DOC-32 the limits of one item printed on Send data hold: stored at the val
   assert.deepEqual(wrong.filter(Boolean), [])
 })
 
-test('DOC-33 a limit that a refusal names is on the page of the limits', { todo: 'DOC-F7: five limits a log or trace sender meets are on no page' }, async () => {
+test('DOC-33 a limit that a refusal names is on the page of the limits', async () => {
   const rows = table(await markdown('/docs/ingest'), 'limits').map(([what, value]) => `${what}: ${value}`)
   const at = ns(Date.now())
   const push = (stream, line) => lokiPush(guide, [{ stream, values: [[at, line]] }])
@@ -674,7 +674,7 @@ test('DOC-50 /openapi.json is OpenAPI 3.1 whose references resolve and whose ope
   for (const { method, path, op, item } of all) {
     const declared = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p) => at(doc, p)).filter((p) => p.in === 'path').map((p) => p.name).sort()
     assert.deepEqual(declared, [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort(), `${method} ${path}`)
-    if (path !== '/api/v1/push') assert.ok(Object.keys(op.responses).some((s) => /^2/.test(s)), `${method} ${path}`) // listed as not served
+    assert.ok(Object.keys(op.responses).some((s) => /^2/.test(s)), `${method} ${path}`)
   }
 })
 

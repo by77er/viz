@@ -130,6 +130,9 @@ export async function liveMcp(calls = []) {
   }
 }
 
+/** The limits of an item that a sender can meet: without the size of what viz itself adds to a row. */
+const received = ({ rowFixedBytes: _own, ...limits }) => limits
+
 /** Everything the docs state that the code defines. */
 export async function loadFacts() {
   const registry = await imp('mcp/src/registry.ts')
@@ -144,6 +147,9 @@ export async function loadFacts() {
   const gateway = { ...gatewayModule, ...gatewayModule.ROUTE_TABLES }
   const edgeLimits = await imp('edge/src/limits.ts')
   const otel = await imp('edge/src/otel.ts')
+  const logs = await imp('edge/src/logs.ts')
+  const meter = await imp('edge/src/meter.ts')
+  const spans = await imp('edge/src/spans.ts')
   const limits = await imp('contracts/limits.mjs')
   const mcpSource = read('mcp/src/mcp.ts')
   const restSource = read('mcp/src/rest.ts')
@@ -254,7 +260,9 @@ export async function loadFacts() {
       minIngestRate: limits.MIN_INGEST_RATE,
       ingest: { ...edgeLimits.DEFAULT_LIMITS },
       contract: { ...edgeLimits.CONTRACT },
-      otel: { ...otel.LIMITS },
+      otel: { ...otel.LIMITS, maxValues: meter.DECODE.maxValues },
+      span: received(spans.SPAN),
+      log: received(logs.LOG),
     },
     errors: {
       // control: new Problem(status, 'code', …); mcp: problem(status, 'code', …), new AuthError(status, 'code', …) and

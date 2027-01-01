@@ -157,6 +157,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
   retry a 404: the data is dropped.
 - **Cause.** `deploy/gateway/src/index.ts:107` and `:194` route and list it; `docs/lib/generate.mjs:230` prints what the
   gateway lists. **Fix, small.** Serve it: it is Remote Write under another name. Or take it out of both lists.
+- **Repaired** (D116): edge serves it as `/api/v1/write`, and `/openapi.json` says so.
 
 ### ING-F4 (minor, with loss of data): `overlapSeconds: 60`, the documented minimum, is no overlap
 
@@ -180,6 +181,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
   nested too deeply`), where every other limit costs one item.
 - **Cause.** `edge/src/pb.ts:127` (fatal) against `edge/src/otel.ts:34` (lossy); `edge/src/otlp.ts:482`, `:703` and
   `edge/src/otel.ts:106`, `:308`. **Fix, small.**
+- **Repaired** (D116): the bytes become U+FFFD in metrics too, and a value nested too deep costs its own item in every signal.
 
 ### ING-F9 (minor): a Loki push without `streams` is acknowledged and stored nowhere
 
@@ -189,12 +191,14 @@ happen. DOC-F8 is the same finding from the documentation's side.
   JSON by hand, as the page invites, gets a success and no logs.
 - **Cause.** `edge/src/logs.ts:949`. **Fix, small:** 400 `no streams in the push`. The old `labels`/`entries` form of Loki's
   JSON is also acknowledged and dropped, by both.
+- **Repaired** (D116): 400 `no streams in the push`. A JSON stream without `values`, as in the old form, is refused and counted.
 
 ### ING-F10 (minor): a dot in a structured metadata name refuses the log line
 
 - **Reproduce.** ING-55: `{"trace.id": "abc"}` as metadata: 400, and the line is lost. Loki stores it as `trace_id`, and viz
   does the same with the attributes of OTLP logs.
 - **Cause.** `edge/src/logs.ts:71`, `:298`. **Fix, small:** make the name legal the way the OTLP path does.
+- **Repaired** (D116): the name is made legal as an OTLP attribute's is.
 
 ### ING-F7 (minor): the instrumentation scope is dropped without a word
 
@@ -208,6 +212,9 @@ happen. DOC-F8 is the same finding from the documentation's side.
   scopes, and the two stay apart only because one of them adds `url.scheme`.
 - **Spans** keep the scope. The dropped count of an event and a link, and a link's flags, are lost.
 - **Fix, medium** for metrics (it changes every series), **small** for logs. At least say it on the page.
+- **Done for logs** (D116): the scope's name and version, the event name and the counts are structured metadata. Histograms and
+  summaries have the scope in their labels (D108); of gauges and sums the sender is told. Left: the dropped counts of a span's events
+  and links, and a link's flags.
 
 ### ING-F6 (minor): one service can use half of a tenant's log or trace rate, and nothing in the settings says so
 
@@ -220,6 +227,8 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - **Also.** A limit cannot be taken away again: `PUT` with `{"value": {}}` is 422 `At least one limit is required`, where
   the page says "a field left out returns to its default". The way out is to set another field to its default.
 - **Fix, small.** Two sentences on the page, and accept an empty value.
+- **Repaired** (D116): "Send data" says that each limit is divided over the shards, and what that means for one service. An empty value
+  is taken (DOC-34).
 
 ### ING-F11 (minor): what the pages leave out for someone who sends from a program
 
@@ -232,6 +241,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - **Limits that are enforced and not listed:** for logs, 128 structured metadata entries *including* the attributes of the
   resource and the scope, 64 KiB of them, a severity text of 1 KiB; besides those in DOC-F7.
 - **The Collector's `otlphttp`** is a deprecated alias of `otlp_http` in 0.167.0, which logs a warning.
+- **Repaired** (D116): the variables of an SDK, the limits of a span and of a log record, and `otlp_http`.
 
 ### ING-F12 (nit): small disagreements
 
@@ -241,6 +251,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - `1/s` becomes `_1_per_second`; Prometheus writes `_per_second`.
 - Numbers from 1e21 up and below 1e-6 come back written out in full (`0.0000001`, where Prometheus writes `1e-07`). It is
   the same number.
+- **Done but for one** (D116): the table of paths, the statuses in the OpenAPI file and `contracts/BATCH.md`. Left: `1/s`. The numbers stay as they are.
 
 ## Not tested
 

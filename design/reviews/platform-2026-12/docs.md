@@ -229,8 +229,8 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Reproduce.** DOC-33 and DOC-38. STO-F11 is the first half, with metrics.
 - **Fix, small.** Rewrites 6 to 8 below, and rows for the limits, generated from `edge/src/{logs,spans}.ts` like the
   others.
-- **Half of it is done** (#44, D116): the page says that a 400 can leave the rest stored, and DOC-38 passes on a stage. The limits are still
-  missing (DOC-33).
+- **Repaired** (D116): the page says that a 400 can leave the rest stored, and lists the limits of a span and of a log record, generated from
+  `edge/src/{logs,spans}.ts`.
 
 ### DOC-F8 (major): with the printed Prometheus file, what viz answers with 429 is lost
 
@@ -263,6 +263,7 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Logs.** "Promtail or Alloy Loki client" is Promtail's format; Alloy does not read it. Grafana ended Promtail's
   support on 2 March 2026 and points to Alloy, for which this page has metrics and OTLP and no `loki.write`.
 - **Reproduce.** DOC-17. **Fix, small.** The four lines; a `loki.write` block for Alloy; Promtail last or not at all.
+- **Repaired** (D116): the receivers are in the file, and Alloy's `loki.write` comes before Promtail.
 
 ### DOC-F10 (minor): the page of "every error" lacks the monitors API, and the address in each error is a dead link
 

@@ -2,7 +2,7 @@
  * The write path in one script: senders → edge → Shard → flush → R2 Parquet → Ledger,
  * and everything that keeps it moving without being called:
  *
- *   default export   fetch      the edge Worker (`POST /api/v1/write`, `POST /v1/metrics`, `GET /healthz`)
+ *   default export   fetch      the edge Worker (every ingest path, and `GET /healthz`: edge/README.md, "Endpoints")
  *                    queue      the flush queue (a shard's seal → `flushTenant`), the
  *                               maintenance queue (compaction, retention, deletion), and
  *                               both dead-letter queues
