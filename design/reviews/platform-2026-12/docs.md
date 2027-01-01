@@ -336,6 +336,9 @@ the page's own example `sum by (level)` puts every OTLP log under `{}` (the labe
 `http.server.active_requests` has no way to guess what to query. **Reproduce.** DOC-39. **Fix, small.** A table: what
 you send, what you query.
 
+**Repaired** (D108): the page on sending data says under which names metrics and log records are found, and the example on
+the query page groups by `severity_text`. DOC-39 and DOC-39b hold both.
+
 ### DOC-F18 (minor): the dashboard schema carries an address on somebody else's domain
 
 Its `$id` is `https://viz.dev/schema/dashboard/v1.json` (`dashboard/src/schema.ts:79`). viz.dev is a parked domain that

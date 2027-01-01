@@ -3,14 +3,17 @@
 //   node identity.cjs --builds before=<dir>,after=<dir>[,control=<dir>] --out <file.json> [--images <dir>]
 // <dir> holds app/ (built: app/dist) and design-system/ (built: dist/preview, dist/fixture).
 // For every case it records, per build: the SHA-256 of a full-page screenshot, of every chart's
-// markup (plot, legend, note), the charts' accessible names and the text forms; then compares
-// every build with the first. Unthrottled; the same mock for every build. Exits 1 on a difference
-// and, with --images, writes the differing screenshots.
+// markup (plot, legend, note; without its accessible names, and without white space between tags,
+// which is not drawn there), the accessible names of the charts and of their legend rows, and the
+// text forms; then compares every build with the first. Unthrottled; the same mock for every build.
+// Exits 1 on a difference and, with --images, writes the differing screenshots.
 // Cases, the app's Explore: 4, 36 and 200 series x light, dark x 1440 px (fine pointer), 400 px
 // (touch, device scale 2) x rest, readout by keyboard, readout by pointer (1440 only), zoomed in,
 // Other opened, a legend row chosen, table, text. The design system's own pages: the Chart
 // preview (gaps, a threshold, markers, picked members, an error) and the fixture dashboard
-// (36 and 200 series), same themes and widths, at rest and with a keyboard readout.
+// (36 and 200 series), same themes and widths, at rest and with a keyboard readout. The app's
+// dashboards and monitors (--only pages, or everything): every chart of each, as an image of its
+// own (the pages also show how long ago they were read), at rest and with a keyboard readout.
 const path = require('node:path')
 const fs = require('node:fs')
 const crypto = require('node:crypto')
@@ -42,20 +45,21 @@ const sha = (x) => crypto.createHash('sha256').update(x).digest('hex')
 const STILL = '[data-testid=age]{display:none !important} .cm-cursor,.cm-cursorLayer{display:none !important} *{caret-color:transparent !important}'
 const facts = () => ({
   // the fixture page stamps each chart with the time its data was fetched (data-for): not part of what is drawn
-  charts: [...document.querySelectorAll('.vz-chart')].map((c) => c.outerHTML.replace(/ data-for="[^"]*"/g, '')).join('\n'),
+  charts: [...document.querySelectorAll('.vz-chart')].map((c) => c.outerHTML.replace(/ data-for="[^"]*"/g, '').replace(/ aria-label="[^"]*"/g, '').replace(/>\s+</g, '><')).join('\n'),
   names: [...document.querySelectorAll('svg.vz-plot')].map((s) => s.getAttribute('aria-label')),
   rows: [...document.querySelectorAll('.vz-chart .vz-series')].map((b) => b.getAttribute('aria-label')),
   text: [...document.querySelectorAll('.vz-text-form')].map((t) => t.textContent),
   table: [...document.querySelectorAll('[data-testid=result-table]')].map((t) => t.outerHTML).join('\n'),
 })
 
-async function shot(page, record, name, images) {
+async function shot(page, record, name, images, chartsOnly = false) {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
   await page.waitForTimeout(250)
-  const png = await page.screenshot({ fullPage: true, animations: 'disabled' })
+  let png; const each = []
+  if (chartsOnly) { for (const c of await page.locator('.vz-chart:not(.is-parked)').all()) each.push(await c.screenshot({ animations: 'disabled' })); png = Buffer.concat(each) } else png = await page.screenshot({ fullPage: true, animations: 'disabled' })
   const f = await page.evaluate(facts)
   record[name] = { png: sha(png), charts: sha(f.charts), chartCount: f.charts ? f.charts.split('<svg class="vz-plot"').length - 1 : 0, names: f.names, rows: sha(JSON.stringify(f.rows)), rowCount: f.rows.length, text: f.text, table: sha(f.table), bytes: png.length }
-  images.set(name, png)
+  images.set(name, chartsOnly ? each : [png])
 }
 
 /** Run query again (the same query and range: the same result), and wait until it is drawn and the line has gone. */
@@ -148,6 +152,29 @@ async function systemCase(browser, B, file, theme, width, record, images) {
   await ctx.close()
 }
 
+/** The app's pages with charts of their own: each dashboard and each monitor of the mock, over the fixed window. */
+async function pageCases(browser, B, theme, width, record, images) {
+  const get = async (p) => (await fetch(`http://127.0.0.1:${MOCK_PORT}${p}`)).json()
+  const pages = [...(await get('/api/v1/control/dashboards')).items.map((d) => `dashboards?id=${d.id}`), ...(await get('/api/v1/monitors?filter=all')).monitors.map((m) => `monitors?id=${m.id}`)]
+  for (const p of pages) {
+    const ctx = await browser.newContext({ ...LAYOUTS[width], colorScheme: theme }), page = await ctx.newPage(), id = (state) => `page ${p}, ${theme}, ${width} px, ${state}`
+    await page.addInitScript((t) => { try { localStorage.setItem('viz.theme', t) } catch {} }, theme)
+    await page.goto(`http://127.0.0.1:${B.port}/${p}&from=${T0}&to=${T1}`)
+    await page.waitForSelector('[data-testid=panel], [data-testid=monitor-title]')
+    // a panel far below is asked for when the page is scrolled towards it
+    for (let y = 0; y < (await page.evaluate(() => document.documentElement.scrollHeight)); y += 700) { await page.evaluate((v) => scrollTo(0, v), y); await page.waitForTimeout(60) }
+    await page.evaluate(() => scrollTo(0, 0))
+    await page.waitForFunction(() => !document.querySelector('[data-testid=panel][data-state=waiting], [data-testid=panel][data-state=idle], [data-testid=panel-deferred], [data-testid=progress]') && document.querySelector('[data-testid=panel], [data-testid=monitor-title]'), null, { timeout: 60000 })
+    await page.addStyleTag({ content: STILL }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(1200)
+    if (await page.locator('svg.vz-plot').count()) {
+      await shot(page, record, id('rest'), images, true)
+      for (const s of await page.locator('svg.vz-plot').all()) { await s.focus().catch(() => {}); for (let j = 0; j < 7; j++) await page.keyboard.press('ArrowLeft') }
+      await page.evaluate(() => document.activeElement?.blur()); await shot(page, record, id('readout by keyboard on every chart'), images, true)
+    }
+    await ctx.close()
+  }
+}
+
 async function main() {
   const procs = []
   const start = (cwd, args) => { const p = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, VIZ_API_TARGET: `http://127.0.0.1:${MOCK_PORT}` } }); procs.push(p) }
@@ -170,8 +197,9 @@ async function main() {
     for (let round = 0; round < ROUNDS; round++) for (const B of BUILDS) {
       const record = {}, images = new Map()
       for (const width of WIDTHS) for (const theme of ['light', 'dark']) {
-        if (ONLY !== 'system') for (const series of SERIES) await appCase(browser, B, series, theme, width, record, images)
-        if (ONLY !== 'app') for (const file of ['preview/Chart.html', 'fixture/index.html']) await systemCase(browser, B, file, theme, width, record, images)
+        if (ONLY !== 'system' && ONLY !== 'app') await pageCases(browser, B, theme, width, record, images)
+        if (ONLY !== 'system' && ONLY !== 'pages') for (const series of SERIES) await appCase(browser, B, series, theme, width, record, images)
+        if (ONLY !== 'app' && ONLY !== 'pages') for (const file of ['preview/Chart.html', 'fixture/index.html']) await systemCase(browser, B, file, theme, width, record, images)
         console.log(`${B.name}, capture ${round + 1}: ${theme}, ${width} px done (${Object.keys(record).length} states so far)`)
       }
       // merge this capture: pixels as a set of hashes; everything else must not change from capture to capture
@@ -197,7 +225,7 @@ async function main() {
     if (JSON.stringify(a.text) !== JSON.stringify(b.text)) what.push('text form')
     if (what.length) {
       differences.push({ state: k, builds: [first, B.name], what })
-      if (IMAGES) { fs.mkdirSync(IMAGES, { recursive: true }); for (const n of [first, B.name]) fs.writeFileSync(path.join(IMAGES, `${k.replace(/[^a-z0-9]+/gi, '-')}.${n}.png`), pngs[n].get(k)) }
+      if (IMAGES) { fs.mkdirSync(IMAGES, { recursive: true }); for (const n of [first, B.name]) pngs[n].get(k).forEach((png, i, all) => fs.writeFileSync(path.join(IMAGES, `${k.replace(/[^a-z0-9]+/gi, '-')}${all.length > 1 ? `-${i + 1}` : ''}.${n}.png`), png)) }
     }
   }
   const sameBuildNoise = Object.fromEntries(BUILDS.map((B) => [B.name, { statesWithMoreThanOneImage: Object.values(records[B.name]).filter((r) => r.pngs.length > 1).length, statesWithUnstableMarkup: Object.entries(records[B.name]).filter(([, r]) => r.unstable.length).map(([k, r]) => k + ': ' + r.unstable.join(', ')) }]))

@@ -90,8 +90,10 @@ Grafana's Loki data source takes the URL `https://viz.bitcru.sh`; it adds `/loki
 Live tail, volume, patterns and index statistics are not served.
 
 ```logql title=LogQL
-sum by (level) (count_over_time({service_name="checkout"} |= "timed out" [5m]))
+sum by (severity_text) (count_over_time({service_name="checkout"} |= "timed out" [5m]))
 ```
+
+`severity_text` is the level of a record that came as OTLP ([what log records become](/docs/ingest#otlp-logs)). Lines pushed in Loki's format have the labels they were pushed with, often `level`.
 
 ## Not supported {#unsupported}
 

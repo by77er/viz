@@ -1,7 +1,7 @@
 import { parseLimitCeilings } from '../../contracts/limits.mjs'
 import { type PoolMap, shardName, signalPool, slotFor, tenantSlots, validBasePool } from '../../shard/src/pool'
 import type { AppendResult, ReserveResult, ReservedBatch, Shard } from '../../shard/src/shard'
-import { type Batch, buildBatches, type Collector } from './batch'
+import { type Batch, type Collector, type PlannedBatch, buildBatches, moved } from './batch'
 import { HttpError } from './errors'
 import type { Limits } from './limits'
 
@@ -55,13 +55,10 @@ export interface Collected {
   /** Distinct routing keys, and the one of each series (entry, stream). */
   readonly routes: readonly string[]
   readonly routeOf: ArrayLike<number>
-  /** The series (entry, stream) of each row. */
-  readonly rowSeries: ArrayLike<number>
-  seriesId(i: number): bigint
 }
 
-/** Batches per slot, from the slot of each series; rows of series marked in `skip` left out. */
-export type BuildBatches = (slotOfSeries: ArrayLike<number>, maxBatchBytes: number, skip?: Uint8Array) => Map<number, Batch[]>
+/** Batches per slot, planned, from the slot of each series. */
+export type BuildBatches = (slotOfSeries: ArrayLike<number>, maxBatchBytes: number) => Map<number, PlannedBatch[]>
 
 /** Series refused for the tenant's active-series limit. The rest of the request was appended. */
 export interface Limited {
@@ -70,8 +67,10 @@ export interface Limited {
   share: number
   /** Active series on the shard that refused (the largest, if several did). */
   current: number
-  /** Distinct new series refused, and how many samples they carried. */
+  /** Distinct new series refused. */
   series: number
+  /** The data points left out because they need one of them, and the samples those carried. */
+  points: number
   rows: number
 }
 
@@ -343,25 +342,89 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return s
 }
 
-type SlotResult = AppendResult | { status: 'error' }
+/**
+ * What became of one slot's batches: `settled`, each is stored or, at the active-series limit, what is
+ * left of it is; `moving`, a batch met that limit every time it was sent; or the first refusal.
+ */
+type SlotResult = Exclude<AppendResult, { status: 'ok' | 'series_limit' }> | { status: 'settled' | 'moving' | 'error' }
 
-/** Whether an attempt newly stored a batch of the request (an `ok` that is not a duplicate). */
-interface Stored {
-  any: boolean
+/** Shards that a request appends to at once, each with a batch in memory. A request can have no more connections open. */
+const AT_ONCE = 6
+/** How often a batch is sent that meets the active-series limit (contracts/BATCH.md, "Active series"). */
+const MAX_SENDS = 5
+
+/** The batches of one slot, in the order they are sent. */
+interface SlotBatches {
+  slot: number
+  planned: PlannedBatch[]
+  /** What the shard is asked for room for. */
+  ids: ReservedBatch[]
+  /** Those of them that are kept as they were made for their fingerprints. */
+  kept: (Batch | undefined)[]
+}
+
+/** What the shards refused of one attempt for the active-series limit. */
+interface Refused {
+  series: Set<bigint>
+  points: number
+  rows: number
+  current: number
+}
+
+/** Give a batch's memory back now that it is sent. Left to the garbage collector, a large request's pile up. */
+const discard = (b: Batch): void => void moved(b.bytes, 0)
+
+/**
+ * The fingerprint and the size of every batch. Each is made for that, and made again when it is sent unless
+ * it is kept: all of a request's are if they are no more than are in memory anyway while it is appended,
+ * as an ordinary one's are, else those that are sent first. Together they can be several times what the
+ * request decoded into (edge/README.md, "Memory per request").
+ */
+async function identify(bySlot: Map<number, PlannedBatch[]>): Promise<SlotBatches[]> {
+  const out: SlotBatches[] = []
+  let batches = 0
+  for (const planned of bySlot.values()) batches += planned.length
+  for (const [slot, planned] of bySlot) {
+    const s: SlotBatches = { slot, planned, ids: [], kept: [] }
+    for (const p of planned) {
+      const b = p.make()
+      s.ids.push({ fingerprint: await sha256Hex(b.bytes), bytes: b.bytes.byteLength })
+      if (batches <= AT_ONCE || (out.length < AT_ONCE && s.ids.length === 1)) s.kept.push(b)
+      else discard(b)
+    }
+    out.push(s)
+  }
+  return out
+}
+
+/** `Promise.all(items.map(run))` with at most `AT_ONCE` begun and not ended. */
+async function atOnce<T, R>(items: readonly T[], run: (item: T, i: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const lane = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await run(items[i]!, i)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, items.length) }, lane))
+  return out
 }
 
 /**
- * One slot's batches go in order, stopping at the first refusal. `token`: the slot's grant (D77).
- * A slot that stops before its last batch (a refusal, a status this code does not know, a throw)
- * gives back what is left of its grant before it answers, so no grant outlives its request
- * (review of D77, M-2; the shard also drops a grant on a refusal under it, and an unreleased one
- * expires).
+ * One slot's batches go in order, stopping at the first refusal, except one for the active-series limit:
+ * then the points that need a refused series are left out of that batch and the rest of it is sent again,
+ * before the next one, which could otherwise take the room this one counted on (contracts/BATCH.md,
+ * "Active series"). `token`: the slot's grant (D77). A slot that ends with a batch not
+ * taken (a refusal, a status this code does not know, a throw) gives back what is left of its grant
+ * before it answers, so no grant outlives its request (review of D77, M-2; the shard also drops a
+ * grant on a refusal under it, after which the slot's appends are admitted one by one, as without
+ * a token, and an unreleased one expires). `stored.any`: set once a batch was newly stored.
  */
-async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: number, batches: Batch[], fingerprints: string[], seriesLimit: number, bytesPerSecond: number | null, token: string | null, stored: Stored): Promise<SlotResult> {
+async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, s: SlotBatches, seriesLimit: number, bytesPerSecond: number | null, token: string | null, stored: { any: boolean }, refused: Refused): Promise<SlotResult> {
   let stub: DurableObjectStub<Shard> | null = null
-  let sent = 0
-  const done = async (r: SlotResult): Promise<SlotResult> => {
-    if (token !== null && stub !== null && sent < batches.length) {
+  const stop = async (r: SlotResult): Promise<SlotResult> => {
+    if (token !== null && stub !== null) {
       try {
         await stub.release(tenant, token)
       } catch {
@@ -370,31 +433,53 @@ async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: num
     }
     return r
   }
-  let last: SlotResult = { status: 'error' }
   try {
-    stub = env.SHARD.get(env.SHARD.idFromName(shardName(map, slot)))
-    for (let i = 0; i < batches.length; i++) {
-      const b = batches[i]!
-      last = await stub.append({
-        tenant, epoch: map.epoch, fingerprint: fingerprints[i]!, payload: b.bytes, rows: b.rows, seriesIds: b.seriesIds, seriesLimit,
-        ...(bytesPerSecond !== null ? { bytesPerSecond } : {}), ...(token !== null ? { reservation: token } : {}),
-      })
-      // A status this code does not know is never success (fail closed).
-      if (!KNOWN.has(last.status)) return await done({ status: 'error' })
-      // `invalid` is this Worker contradicting itself; it is not the sender's to fix. Not acknowledged.
-      if (last.status === 'invalid') return await done({ status: 'error' })
-      if (last.status === 'backpressure' && (last as { scope: string }).scope === 'overload') noteOverload(map, slot, last.retryAfterMs)
-      if (last.status !== 'ok') return await done(last)
-      sent++
-      if (!last.duplicate) stored.any = true
+    stub = env.SHARD.get(env.SHARD.idFromName(shardName(map, s.slot)))
+    for (let i = 0; i < s.planned.length; i++) {
+      let left: PlannedBatch | null = s.planned[i]!
+      let batch = s.kept[i] ?? left.make()
+      let fingerprint = s.ids[i]!.fingerprint
+      let limit = seriesLimit
+      for (let sends = 1; left !== null; sends++) {
+        const r: AppendResult = await stub.append({
+          tenant, epoch: map.epoch, fingerprint, payload: batch.bytes, rows: batch.rows, seriesIds: batch.seriesIds, seriesLimit: limit,
+          ...(bytesPerSecond !== null ? { bytesPerSecond } : {}), ...(token !== null ? { reservation: token } : {}),
+        })
+        discard(batch)
+        // A status this code does not know is never success (fail closed).
+        if (!KNOWN.has(r.status)) return await stop({ status: 'error' })
+        // `invalid` is this Worker contradicting itself; it is not the sender's to fix. Not acknowledged.
+        if (r.status === 'invalid') return await stop({ status: 'error' })
+        if (r.status === 'backpressure' && r.scope === 'overload') noteOverload(map, s.slot, r.retryAfterMs)
+        if (r.status === 'ok') {
+          if (!r.duplicate) stored.any = true
+          break
+        }
+        if (r.status !== 'series_limit') return await stop(r)
+        if (sends === MAX_SENDS || !left.without) return await stop({ status: 'moving' })
+        const series = new Set(r.refused)
+        const rest = left.without(series)
+        for (const id of series) refused.series.add(id)
+        refused.points += rest.points
+        refused.rows += rest.rows
+        refused.current = Math.max(refused.current, r.current)
+        // Refused twice: others are taking the room. Held to what is active now there is none, so the
+        // answer names every new series of the batch and not only those past the room.
+        if (sends >= 2) limit = Math.min(seriesLimit, r.current)
+        left = rest.batch
+        if (left !== null) {
+          batch = left.make()
+          fingerprint = await sha256Hex(batch.bytes)
+        }
+      }
     }
   } catch {
     // Overloaded or unreachable shard. Nothing about the batch is known: not acknowledged,
     // and it may have been stored.
     stored.any = true
-    return await done({ status: 'error' })
+    return await stop({ status: 'error' })
   }
-  return last
+  return { status: 'settled' }
 }
 
 /** Every `ReserveResult` status this code knows; anything else is treated as no answer (append without a token). */
@@ -425,27 +510,24 @@ export async function probePlan(env: RouteEnv, map: PoolMap, tenant: string, pla
   return answers.filter((r): r is Exclude<ReserveResult, { status: 'ok' }> => r !== null && r.status !== 'ok') as SlotResult[]
 }
 
-async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected, build: BuildBatches, maxBatchBytes: number, limit: number, rate: number | null, stored: Stored, skip?: Uint8Array): Promise<{ results: SlotResult[]; batches: number; plan: Plan }> {
+/** Send the whole request once, by one pool map and in batches of at most `maxBatchBytes`. */
+async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected, build: BuildBatches, maxBatchBytes: number, limit: number, rate: number | null, stored: { any: boolean }): Promise<{ results: SlotResult[]; batches: number; plan: Plan; refused: Refused }> {
   // Senders repeat few routing keys, so the slot is computed once per distinct key.
   const slotOfRoute = c.routes.map((key) => slotFor(map, tenant, key))
   const slotOfSeries = new Int32Array(c.nSeries)
   for (let i = 0; i < c.nSeries; i++) slotOfSeries[i] = slotOfRoute[c.routeOf[i]!]!
-  const bySlot = build(slotOfSeries, maxBatchBytes, skip)
+  const slots = await identify(build(slotOfSeries, maxBatchBytes))
   const share = shardShare(limit, map, tenant)
   const bytesPerSecond = rate === null ? null : rateShare(rate, map, tenant)
-  let batches = 0
-  const slots: { slot: number; list: Batch[]; fingerprints: string[] }[] = []
-  for (const [slot, list] of bySlot) {
-    batches += list.length
-    slots.push({ slot, list, fingerprints: await Promise.all(list.map((b) => sha256Hex(b.bytes))) })
-  }
-  const plan: Plan = { pool: map.pool, epoch: map.epoch, slots: slots.map((s) => [s.slot, s.list.map((b, i) => ({ fingerprint: s.fingerprints[i]!, bytes: b.bytes.byteLength }))]) }
+  const batches = slots.reduce((n, s) => n + s.ids.length, 0)
+  const plan: Plan = { pool: map.pool, epoch: map.epoch, slots: slots.map((s) => [s.slot, s.ids]) }
+  const refused: Refused = { series: new Set(), points: 0, rows: 0, current: 0 }
   // One batch is all or nothing by itself. More: room on every shard first, then the appends (D77).
   const tokens: (string | null)[] = slots.map(() => null)
   if (batches > 1) {
-    const granted = await Promise.all(plan.slots.map(([slot, list]) => reserveSlot(env, map, tenant, slot, list, true, bytesPerSecond)))
-    const refused = granted.filter((r): r is Exclude<ReserveResult, { status: 'ok' }> => r !== null && r.status !== 'ok')
-    if (refused.length > 0) {
+    const granted = await Promise.all(slots.map((s) => reserveSlot(env, map, tenant, s.slot, s.ids, true, bytesPerSecond)))
+    const refusals = granted.filter((r): r is Exclude<ReserveResult, { status: 'ok' }> => r !== null && r.status !== 'ok')
+    if (refusals.length > 0) {
       // Nothing of the request is appended; give the other shards their room back (a grant
       // that cannot be released expires by itself).
       await Promise.all(granted.map(async (r, i) => {
@@ -456,14 +538,14 @@ async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected
           // expires by itself
         }
       }))
-      return { results: refused as SlotResult[], batches, plan }
+      return { results: refusals as SlotResult[], batches, plan, refused }
     }
     granted.forEach((r, i) => {
       if (r?.status === 'ok') tokens[i] = r.token
     })
   }
-  const pending = slots.map((s, i) => appendSlot(env, map, tenant, s.slot, s.list, s.fingerprints, share, bytesPerSecond, tokens[i]!, stored))
-  return { results: await Promise.all(pending), batches, plan }
+  const results = await atOnce(slots, (s, i) => appendSlot(env, map, tenant, s, share, bytesPerSecond, tokens[i]!, stored, refused))
+  return { results, batches, plan, refused }
 }
 
 /**
@@ -473,14 +555,14 @@ async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected
  */
 export async function appendAll(env: RouteEnv, tenant: string, c: Collected, signal: Signal = 'metrics', build?: BuildBatches): Promise<Outcome> {
   if (c.nRows === 0) return { status: 'ok', rows: 0, batches: 0 }
-  const make: BuildBatches = build ?? ((s, m, k) => buildBatches(c as Collector, s, m, k))
+  const make: BuildBatches = build ?? ((slots, max) => buildBatches(c as Collector, slots, max))
   let map = signalMap(await poolMap(env, tenant), signal)
   const limit = signal === 'metrics' ? await activeSeriesLimit(env, tenant) : 0
   // Spans and logs: the tenant's ingest byte rate of the signal, if it has one (D85).
   const rate = signal === 'metrics' ? null : await ingestRate(env, tenant, signal)
   // Whether any attempt stored a batch of this request: then no refusal of it may be a 429 (D77).
-  const stored: Stored = { any: false }
-  let { results, batches, plan } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, rate, stored)
+  const stored = { any: false }
+  let { results, batches, plan, refused } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, rate, stored)
 
   const stale = results.find((r) => r.status === 'stale_epoch')
   if (stale) {
@@ -488,7 +570,7 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
     const fresh = signalMap(await poolMap(env, tenant, true), signal)
     if (fresh.epoch <= map.epoch) return { status: 'unavailable', reason: 'shard map is being updated' }
     map = fresh
-    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, rate, stored))
+    ;({ results, batches, plan, refused } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, rate, stored))
     if (results.some((r) => r.status === 'stale_epoch')) return { status: 'unavailable', reason: 'shard map is being updated' }
   }
   if (results.some((r) => r.status === 'error')) return { status: 'unavailable', reason: 'shard unavailable' }
@@ -497,11 +579,11 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   // this is a deployment whose shard was configured down.) Batches that had been appended
   // are stored again under new fingerprints; readers de-duplicate on (series_id, ts).
   const tooLarge = results.filter((r) => r.status === 'too_large')
-  let cap = c.limits.maxBatchBytes
   if (tooLarge.length > 0) {
+    let cap = c.limits.maxBatchBytes
     for (const r of tooLarge) if (r.status === 'too_large') cap = Math.min(cap, r.maxBytes)
     if (cap >= c.limits.maxBatchBytes) return { status: 'unavailable', reason: 'shard refused the batch size' }
-    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored))
+    ;({ results, batches, plan, refused } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored))
     // Still refused: a single row does not fit the shard's cap, or the map moved. Either
     // way nothing is acknowledged; the whole request is retryable (contracts/BATCH.md).
     if (results.some((r) => r.status === 'too_large' || r.status === 'stale_epoch')) {
@@ -509,37 +591,8 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
     }
     if (results.some((r) => r.status === 'error')) return { status: 'unavailable', reason: 'shard unavailable' }
   }
-  // Active-series limit. A shard that would go over its share stores nothing of the batch and
-  // names the NEW series that do not fit. Those series are left out and the rest is sent
-  // again: series the tenant already has are never refused. Batches that had been appended
-  // and come out byte-identical are recognised by their fingerprint; the others are stored
-  // again and de-duplicated on read, as with any retry (contracts/BATCH.md).
-  let limited: Limited | undefined
-  let skip: Uint8Array | undefined
-  for (let round = 0; results.some((r) => r.status === 'series_limit'); round++) {
-    // The window moved under us three times running: let the sender retry the request. Series of
-    // the first round may be stored (D77); it says so only when none is.
-    if (round >= 3) return { status: 'unavailable', reason: `active series changed while the request was appended${stored.any ? '' : '; nothing was stored'}`, retryAfterMs: 1000 }
-    skip ??= new Uint8Array(c.nSeries)
-    const refused = new Set<bigint>()
-    let current = limited?.current ?? 0
-    for (const r of results) {
-      if (r.status !== 'series_limit') continue
-      for (const id of r.refused) refused.add(id)
-      current = Math.max(current, r.current)
-    }
-    for (let i = 0; i < c.nSeries; i++) if (refused.has(c.seriesId(i))) skip[i] = 1
-    let series = 0
-    let rows = 0
-    for (let i = 0; i < c.nSeries; i++) series += skip[i]!
-    for (let r = 0; r < c.nRows; r++) rows += skip[c.rowSeries[r]!]!
-    limited = { limit, share: shardShare(limit, map, tenant), current, series, rows }
-    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored, skip))
-    if (results.some((r) => r.status === 'too_large' || r.status === 'stale_epoch')) return { status: 'unavailable', reason: 'shard map is being updated' }
-    if (results.some((r) => r.status === 'error')) return { status: 'unavailable', reason: 'shard unavailable' }
-  }
-  // Fail closed: only `ok` counts as stored; anything not handled above refuses the request.
-  if (results.some((r) => r.status !== 'ok' && r.status !== 'backpressure')) return { status: 'unavailable', reason: 'shard refused the batch' }
+  // Fail closed: only `settled` counts as stored; anything not handled here refuses the request.
+  if (results.some((r) => r.status !== 'settled' && r.status !== 'backpressure' && r.status !== 'moving')) return { status: 'unavailable', reason: 'shard refused the batch' }
   // An overloaded shard, a stream whose registration is not yet logged (D61) and a full buffer are
   // all 503: every sender retries that, and Prometheus drops what is answered 429 (D116).
   let overloadMs = 0
@@ -563,5 +616,9 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
     if (rated && rate !== null && signal !== 'metrics') return { status: 'backpressure', retryAfterMs, plan, rate: { signal, limit: rate, share: rateShare(rate, map, tenant), slots: tenantSlots(map, tenant).length } }
     return { status: 'backpressure', retryAfterMs, plan }
   }
-  return limited ? { status: 'ok', rows: c.nRows - limited.rows, batches, limited } : { status: 'ok', rows: c.nRows, batches }
+  // The active series moved under a batch every time it was sent: let the sender retry the request, told
+  // that nothing was stored only if that is so (D77).
+  if (results.some((r) => r.status === 'moving')) return { status: 'unavailable', reason: `active series changed while the request was appended${stored.any ? '' : '; nothing was stored'}`, retryAfterMs: 1000 }
+  if (refused.points === 0) return { status: 'ok', rows: c.nRows, batches }
+  return { status: 'ok', rows: c.nRows - refused.rows, batches, limited: { limit, share: shardShare(limit, map, tenant), current: refused.current, series: refused.series.size, points: refused.points, rows: refused.rows } }
 }

@@ -12,7 +12,7 @@ import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { LogCollector, LogReject, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from '../src/logs'
 import { BUILT, DECODE } from '../src/meter'
 import { SpanCollector, SpanReject, decodeTracesJson, decodeTracesProto } from '../src/spans'
-import { DEFAULT_MAP, makeKey, newTenant, snappyCompress } from './helpers'
+import { DEFAULT_MAP, made, makeKey, newTenant, snappyCompress } from './helpers'
 import { decodeLogBatch, decodeSpanBatch, partialProto, postSignal, storedLogs, storedSpans } from './otelhelpers'
 import { NS, SVC, cat, emptyObjects, fixed64, json, jsonTokens, kvArray, kvs, ld, lokiReq, record, rep, request, span, status, str } from './wire'
 
@@ -45,7 +45,7 @@ function run(signal: Signal, json: boolean, body: Uint8Array, limits: Limits = D
 }
 
 /** The rows a collector would append, read back with the test-side decoders. */
-const storedOf = (c: SpanCollector | LogCollector): Uint8Array[] => [...c.build(new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes).values()].flat().map((b) => b.bytes)
+const storedOf = (c: SpanCollector | LogCollector): Uint8Array[] => made(c.build(new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes)).map((b) => b.bytes)
 
 // ───────────────────────────── hostile shapes ─────────────────────────────
 

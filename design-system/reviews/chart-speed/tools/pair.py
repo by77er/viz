@@ -6,6 +6,7 @@ order = [x['name'] for x in d['builds']]
 med = lambda xs: sorted(xs)[(len(xs) - 1) // 2] if xs else None
 for k in ['response', 'responseFull', 'chartToTable']:
     ds = [(i, b[i][k] - a[i][k]) for i in range(min(len(a), len(b))) if a[i].get(k) is not None and b[i].get(k) is not None]
+    if not ds: print(f"{n} {k:13} not taken"); continue
     # ab.cjs alternates: run i even -> builds in listed order, odd -> reversed
     first_listed = [x for i, x in ds if i % 2 == 0]; first_rev = [x for i, x in ds if i % 2 == 1]
     v = [x for _, x in ds]

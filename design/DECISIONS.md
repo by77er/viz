@@ -4718,20 +4718,22 @@ Would change if: vis's analytics show requests under `/assets/` (then (ii), or t
 this (it has no custom domain): `deploy/smoke.mjs` checks the documents and a missing asset on vis
 after every production deploy.
 
-## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with a value that is not finite for a gap
+## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with NaN for one
 
-**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; built in the design system's
-Chart, `project/components/Chart/preview.html`, and so in `dist/viz-chart.js`). `spec.series[k].values`
-is either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which a
-value that is not finite (NaN, ±Infinity) is a gap. The chart reads a series' window once on entry
-(`windowOf`): a typed series with no gap in the window is held as a view of the caller's array, with no
-copy; one with a gap becomes an array with `null` for each gap, the first form. Everything after that
-point reads one form, so the picture, the legend, the readout and the text form are the same for the
-same values in either form (checked over 600 random results: `design-system/reviews/chart-speed/
-model-equivalence.test.mjs`, and in the browser by `design-system/reviews/chart-speed/tools/identity.cjs`).
-The chart never writes to what it is given. The first form stays: the system's own preview and fixture
-and the app's dashboards use it. The app's Explore view passes its result's own Float64Arrays
-(`app/src/charts/spec.ts`, `toSpec(…, typed: true)`), copied only when the unit is scaled.
+**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; amended 2026-12-24 with D118b, when
+an infinite value stopped being a gap; built in `design-system/src/chart.js`). `spec.series[k].values` is
+either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which NaN is
+one. An infinite value is a value in both: it is not drawn, and the figures say it. A NaN that a query
+answered cannot be told from a gap in a `Float64Array`, so the last value, the one the legend shows, can be
+given beside it (`last: NaN`). The chart reads a series' window once on entry (`windowOf`): a typed series
+with nothing but numbers in the window is held as a view of the caller's array, with no copy; any other
+becomes an array with `null` for each step that is not drawn, the first form. Everything after that point
+reads one form, so the picture, the legend, the readout and the text form are the same for the same values
+in either form (`tools/test/chart-figures.test.mjs`; over 600 random results,
+`design-system/reviews/chart-speed/model-equivalence.test.mjs`; in the browser,
+`design-system/reviews/chart-speed/tools/identity.cjs`). The chart never writes to what it is given. The
+first form stays: the system's own preview and fixture use it. The app passes its results' own arrays from
+every view and copies none, because the chart takes the unit they came in (D118b).
 
 **Alternatives.** (a) Arrays only, as before: the app copied every value of a result into a new array
 before the chart copied its window again, 144,000 values twice at 200 series, after the last byte of
@@ -4947,10 +4949,10 @@ between real alternatives; the text is theirs, unchanged in substance.
    in the app from the rules' pure functions. Why: the rules (colour map, Other, D73, labels,
    readout, reserved height, text form) are 500 lines that the system tests as properties and
    audits as rendered; a second implementation is a second set of findings, and the first
-   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the fifteen
-   needs above, the slower first paint of a result among them ("Speed"). Would change if the chart must draw what the reference does not (stacked
-   charts, heatmaps), if a typed step's 11,000 points a series prove too slow in SVG, or if
-   the system ships a chart package with a zone and events.
+   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the slower first
+   paint of a result ("Speed"). The app loads it as a module with a zone, callbacks and an end of
+   its own (D118a). Would change if the chart must draw what the reference does not (stacked
+   charts, heatmaps), or if a typed step's 11,000 points a series prove too slow in SVG.
 2. **The key is kept in `sessionStorage`**, with the identity the API gave it. Alternatives:
    memory only (a reload signs out, and a reload is how a link is opened); `localStorage`
    (survives the tab; the app before did this). Why: a link and a reload are Explore's main
@@ -4962,9 +4964,9 @@ between real alternatives; the text is theirs, unchanged in substance.
    in a shadow root, where CodeMirror uses constructed stylesheets, plus a chart that sets
    widths through the CSSOM. Why: scripts are what the policy is for, and they are strict.
    Would change if either dependency stops writing inline styles.
-4. **Times are shown in the device's zone**, as before, by moving the chart's clock (need 1).
+4. **Times are shown in the device's zone**, which the chart is told (D118a).
    Alternative: UTC everywhere, stated. Would change if the lead prefers UTC for an
-   operations tool, or when the chart takes a zone.
+   operations tool.
 5. **A zoom on the chart stays inside the result**, as the Chart rules say, and a separate
    control asks the API for that range. Before, a drag asked the API at once. Would change if
    people expect the drag to refetch (the evidence: how often "Query the chart's range" is
@@ -4993,7 +4995,7 @@ monitors approved) and D-M4's fix, the views are listed (D78, rewritten).
 | A kind that is not drawn is shown as its digest and says so | Hide the panel; draw the nearest kind | A dashboard that silently lacks a panel, or shows a heatmap as lines, misleads | The kind is drawn |
 | Permission is the API's answer (403), not read from the stored identity | Hide "Dashboards" for keys without the scope | The identity in the tab can be older than the key's scopes; the refusal carries control's own reason | Scopes become part of a session the app can trust |
 | A busy answer is the panel's error, not retried | Retry as Explore does (three times) | Twelve panels retrying together is a load the API asked not to have; kept simple for this slice | The API says how a client should spread retries |
-| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
+| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | A dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
 
 **Monitors, the on-call slice.**
 
@@ -6814,6 +6816,220 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
+
+(Written 2026-12-24, before the code. The evidence, the probes of two Prometheus servers and the
+measurements are in `spikes/s31-otlp-histograms/README.md`.)
+
+**The gap.** `POST /v1/metrics` counted histograms, exponential histograms, summaries and delta sums
+in `partial_success` and stored none of them. Every OpenTelemetry SDK reports request durations as
+explicit-bucket histograms with cumulative temporality by default, so a service instrumented the
+ordinary way showed no latency at all.
+
+**Decision.**
+
+1. **An explicit-bucket histogram with cumulative temporality becomes a classic Prometheus
+   histogram**: `<name>_bucket` with cumulative counts and an `le` label for every bound and for
+   `+Inf`, `<name>_sum` when the point has a sum, `<name>_count`. Name, unit, attributes and resource
+   labels are mapped as for a gauge or a sum. `le="+Inf"` and `_count` both come from the point's
+   `count`. Counts are added as 64-bit integers and stored as the nearest double; the sum's eight
+   bytes are copied.
+2. **A summary becomes what Prometheus makes of one**: `<name>` with a `quantile` label per quantile
+   value, `<name>_sum` and `<name>_count`.
+3. **`le` and `quantile` are written as OpenMetrics canonical numbers**: `0.005`, `1.0`, `10.0`,
+   `1e+06`, `1e-05`, `+Inf` (Go's shortest `%g`, with `.0` when it has neither a point nor an
+   exponent).
+4. **A point is stored whole or not at all.** Its series are all found valid, its time is inside the
+   accept window and there is room for it, or nothing of it is stored and it is counted once in
+   `partial_success`. Its rows go in one batch, so a shard has all of them or none. If any of its
+   series is refused for the active-series limit, the whole point is left out, the rows of its series
+   that are already active included (`contracts/BATCH.md`, "Points of several series"). Requests now
+   hold many more series, so a request that meets the limit in several batches must be answered as
+   well: `edge` settles one batch with a shard before it sends the next, in at most five sends, instead
+   of sending all of them again for at most three rounds (`contracts/BATCH.md`, "Active series").
+5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
+   `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
+   are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
+   sent.
+6. **Exponential histograms are refused**, and the answer says to send explicit buckets.
+7. **Delta sums and histograms are refused**, and the answer names the SDK's setting and the
+   Collector's `delta_to_cumulative` processor (`deltatocumulative` before its v0.158). So is a sum or
+   histogram with no temporality.
+8. **A point flagged `NO_RECORDED_VALUE` marks its series stale**: `_bucket` for each of its bounds and
+   `+Inf`, `_count`, and `_sum` always, although the point carries none. Its bucket counts are not
+   read, so they may be missing.
+9. **Min, max, start time and exemplars are not stored.** A restart is seen as a decrease.
+10. **A request holds its gauges and sums first.** They are decoded before the histograms and summaries,
+    which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
+    16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
+    smaller requests. Gauges and sums past those limits are 413 as before. For the same reason nothing in a
+    histogram, a summary or a scope that cannot be read costs the request: bytes that are not UTF-8 become
+    U+FFFD, a value nested too deep or a JSON field of the wrong type refuses the points it belongs to.
+11. **A histogram's or summary's series carry the instrumentation scope they were recorded under**, as the
+    mapping specification has it: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
+    `otel_scope_<attribute>`, each if the scope has one. A scope attribute called `name`, `version` or
+    `schema_url` is dropped, as the specification says. Of a label that a point, its scope and its resource
+    all give, the point's is stored, then the scope's. Attributes whose names become one label are joined in
+    the order of their keys, as the specification says; on gauges and sums they are joined as they arrive,
+    as those that are stored have been.
+12. **Gauges and sums are stored as before, and the sender is told where two metrics share a series.** They
+    carry no scope. If two scopes of one request send the same series, the points of both are stored, and of
+    two at one time readers take the last. The answer is a `partial_success` that rejects nothing (a count of
+    0 with a text, which OTLP has for warnings), names the metric and says to add an attribute that tells the
+    two apart. A histogram or summary that no label tells from another metric's of the request is refused.
+13. **What one request may take is bounded by what it makes, not only by its size** (`contracts/BATCH.md`,
+    "Decode limits"). At most six of its batches are in memory at once (seven while they are fingerprinted), one for each shard being written to;
+    the points of one series go next to each other, so that its labels are in as few batches as can be; all
+    its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
+    at most 128 MiB (`maxLabelBytes`, OTLP metrics), and what is compared in vain to find its series again at
+    most 131,072 entries or bytes (metrics). Past one of them the request is a 413 that says to send smaller
+    or separate requests, and nothing of it is stored; only histograms and summaries past `maxLabelBytes` are
+    refused one by one, as in (10).
+
+**Why these.**
+
+- *The canonical `le` (3)*. The mapping specification asks for it ("SHOULD", stable section, 1.64.0) so
+  that a series has one identity whether it was scraped or pushed. Prometheus has written `le="1.0"`
+  for scraped histograms since 3.0, so the series that reach viz by Remote Write already look like
+  that. Prometheus' own OTLP receiver still writes `le="1"` in 3.17; its main branch has the canonical
+  form behind a flag (both measured here), which its documentation plans to make the default in 4.0.
+  `histogram_quantile` reads either; a matcher such as `le="1"` does not. viz has no stored OTLP
+  histograms, so choosing the form everyone is moving to costs nothing now, and changing it later
+  would split every histogram's series in two.
+- *Whole or not at all (4)*. Half a histogram is not a smaller answer but a wrong one: with some
+  buckets missing, `histogram_quantile` interpolates over a wider range and returns a number that
+  looks right. The limits and the shards refuse series one by one, so the grouping has to be stated.
+- *Refusing a malformed point (5)*. Prometheus 3.17 stores what it can of one and answers 200: with
+  one count too few it drops the last bucket, with bounds out of order it stores counts that decrease
+  (measured here). Each is a wrong quantile that nobody is told about. A `count` that differs from the
+  buckets is different: it has a meaning (`+Inf` is the count), and Prometheus stores it the same way.
+- *`_sum` of a stale point (8)*. Prometheus marks `_sum` only if the stale point has a sum, and the
+  Collector's Prometheus receiver sends stale points without one, so `_sum` alone would go on for
+  five minutes after its series ended. A stale marker on a series that never existed changes no answer.
+- *Gauges first (10)*. A request that was accepted before this change, with its histograms refused, must not
+  become a 413 that loses its gauges and sums too. A histogram costs much more than its size on the
+  wire: a default one is 17 series, each with every label. The Collector's default batch of 8,192
+  points holds more histograms than a request may, and the Collector drops a batch answered 413.
+- *The scope on histograms (11)*. Two libraries in one process may report one metric with the same
+  attributes: a Node program that uses both `http` and `fetch` sends `http.client.request.duration` from
+  two scopes, which stay apart today only because one of them adds `url.scheme`. In one series two
+  histograms take turns, every smaller value reads as a restart, and `rate` and the quantiles are wrong
+  without an error. Only labels prevent that for certain, because the two need not be in one request: a
+  Collector cuts its batches anywhere. The specification says that exporters MUST add these labels;
+  Prometheus' OTLP receiver has them behind `promote_scope_metadata`, off "for backwards compatibility".
+  viz has no stored histograms to be compatible with, so it can start with them, and adding them later would
+  split every histogram in two. Two differences from Prometheus (measured here): there the scope's label
+  replaces a point's of the same name, and a scope without a name gets no labels at all. Whoever put
+  `otel.scope.name` on a point did it to tell points apart, and two scopes that differ in what else they
+  have are two; either way they would be one series there.
+- *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
+  each of their series would become another one: a chart over the change shows both, `rate` has a gap,
+  the active series double for an hour. Nor are their points refused: existing senders would see another
+  value from one day to the next (an SDK's program with two meters that both have an `active` counter shows
+  the last one's 11 today and would show the first one's 3), and a batch that holds a service's points from
+  before and after the update of a library would lose the newer ones. The note works where the two are in
+  one request, which is how an SDK sends them; in two requests the edge cannot see it, and they are still
+  one series, as in a Prometheus by default.
+- *The size of the bounds (13)*. **Six batches**: a request can have six connections open, so more would only
+  wait. A request of at most six batches keeps them all; of a larger one each is made for its fingerprint and
+  made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
+  ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
+  64 MiB of one tenant, so a request that needed more could never be stored whole. **128 MiB**: four exports of
+  2,048 default histograms read about 59 MiB (modelled), with a resource of 5 attributes. With the 17 of the Java
+  agent 512 histograms in 16 exports reach the limit, and a quarter of their points are refused (measured in the
+  second review), far below the other limits. That is a sender that catches up; the documented batches of 500 are
+  far from it. A request at the limit takes 0.45 to 1.1 s of CPU, the most with 120 labels of a few bytes (measured
+  here, Node 22). Half the limit would take half of that and refuse ordinary histograms sooner, twice would take 2 s.
+  **131,072**: of 100,000 series about five pairs
+  share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
+- *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
+  request would be 141 MiB of batches, and 21 MiB so (modelled).
+- *Five sends (4)*. The first two with the shard's share of the limit, because other requests may take room
+  between them. Then with the count the shard gave as its limit: there is no room, so it names every new
+  series and what is left needs none. Not 0, because a shard sizes its filter of active series by the limit.
+  One more for a window that turns over in between. What a request costs a shard is then a few times its
+  batches.
+
+**What a user loses, and what they are told.**
+
+- *Exponential histograms.* A service set to send them has no latency in viz until it sends explicit
+  buckets, and then has the resolution of the buckets it chose. Explicit buckets are the SDKs' default;
+  `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram` restores them.
+- *Delta temporality.* Senders set to delta must change to
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` (the default), or pass through one
+  Collector with the `delta_to_cumulative` processor, which keeps the running totals.
+- *Exemplars.* No jump from a latency chart to a trace that made it. They are dropped without a word in
+  the answer: they are not data points, some SDKs attach them without being asked, and a warning on
+  every export that the user cannot act on would be noise. The documentation says so.
+- *Series.* A default histogram is 17 active series per combination of attributes: the default limit of
+  1,000,000 active series is about 58,000 of them.
+- *Longer labels.* The scope adds 83 to 149 bytes to each of those series before compression (measured on
+  the exports of the Node.js and Python SDKs and of the Collector's Prometheus receiver), so a request holds
+  somewhat fewer histograms. A new version of a library starts new series, as every changed resource attribute
+  does. An expression that matches a histogram's `_count` with a gauge label by label has to leave the scope
+  out (`ignoring`, `on` or an aggregation).
+
+**Alternatives.**
+
+- *Exponential histograms as native histograms.* The right end state. It needs a sample that is not a
+  double: in `VZB1`, in the shard's filtered tail reads, in the Parquet files with flush and compaction,
+  in the Iceberg tables others read, and in the PromQL engine (`histogram_quantile` and `rate` over
+  histograms, `histogram_count`, `_sum`, `_avg`, `_fraction`, and the API's histogram results). None of
+  these exists. It is a project of its own, not a part of this one.
+- *Exponential histograms converted to classic buckets*, which the specification allows. Merging
+  exponential buckets down to a coarser scale is exact, so the counts would be right. But the buckets a
+  point carries change as values arrive: a new `le` series appears in the middle of the data and its
+  first increase is lost to `rate`, so quantiles are wrong exactly when latency moves. Writing a fixed
+  range of bounds on every point avoids that at 40 to 80 series per histogram at a resolution worse than
+  a chosen set of explicit buckets. All of it would be thrown away with native histograms, and the
+  sender can produce better classic buckets itself with one setting.
+- *Explicit histograms as native histograms with custom buckets (NHCB)*, an opt-in of Prometheus. One
+  series instead of 17, but it needs all that native histograms need, and existing dashboards query
+  `_bucket`.
+- *Delta made cumulative at the edge.* It needs each series' running total, one writer per series and
+  each point counted once. The edge has none of these: many isolates, no state, senders that retry
+  whole requests, and a 503 after which part may be stored. Prometheus' own conversion (a feature flag,
+  now deprecated) keeps totals in memory and loses them at a restart. A Durable Object could hold them,
+  at a storage write per series and point, which is what batches exist to avoid.
+- *Delta stored as it is*, as Prometheus' experimental flag does. `rate`, `increase` and
+  `histogram_quantile` over it are wrong without an error, because each smaller value reads as a reset.
+- *The `le` text of Prometheus 3.17's OTLP receiver* (`1`, `0.00001`). See above.
+- *Storing the rows that fit of a point*, or *the series that fit the active-series limit*: see (4).
+- *413 for a request whose histograms do not fit*: see (10). *Appending a large request in parts* would
+  store all of it, but a request that has stored a part may no longer be answered 429 (D77), and one
+  Collector batch of 8,192 default histograms is about 50 MiB of batches (modelled), three times what a
+  shard takes in flight.
+- *A histogram as one row with its buckets in one value*: the native format again.
+- *The scope on gauges and sums too.* For everyone: see (12). By a tenant's choice, as Prometheus offers it:
+  sound, and the way to go when someone needs it; until then the attribute that the note asks for does the
+  same, for the one metric that needs it.
+- *The scope's labels only where two scopes collide.* A series' identity would depend on what else was in
+  the request, so one counter would be written to two series by turns.
+- *The scope's name alone.* Shorter, and the same over a library's versions. But two scopes that differ in
+  the rest would be one series again, and the form would be neither the specification's nor Prometheus'.
+- *Refusing the second scope's histograms as well, instead of labels.* It would refuse a library's latency
+  for good in the ordinary case above, and still mix the two when they arrive in two requests.
+- *Refusing a gauge or sum of a second scope*, the first form of (12). It changes what existing senders see
+  and loses points, as above, and "the first" is not the same one twice: the Go SDK sends the scopes of an
+  export in random order.
+- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did. The sender
+  is the only one who can tell the two apart, and an answer with a warning costs nothing.
+- *Only one 413 bound, on the decoded size.* It counts a series once, however many batches repeat its labels
+  and however many points have them read. Counting every copy against 16 MiB would refuse ordinary requests.
+- *A batch built while it is decoded and sent as soon as it is full.* Least memory, but then a part is stored
+  before the rest is known to be valid and to have room (D77).
+
+**Would change if.** Native histograms are built (exponential histograms then go there, and explicit
+ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
+at the documented batch size (then the series table shares the labels that a point's series repeat, or
+a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` in its OTLP receiver
+(then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
+senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
+first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
+for the trace and span ids, kept per series and time, and a place in the chart to show them; senders are
+seen to get the note of (12) often, or Prometheus turns `promote_scope_metadata` on by default (then a
+tenant can choose the scope's labels for gauges and sums as well); an ordinary sender meets a bound of (13).
+
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
 **Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
@@ -7550,6 +7766,110 @@ know it, and it is most people's.
 
 **Would change if.** The engine gets `anchored` (then the expression becomes that), or a sample's lateness is known to the
 query service (then a tick re-reads only what has changed).
+
+## D118. The chart is a module an application draws with, hears from and takes away
+
+**D118a. What an application needs of the chart is in the chart's interface. Nothing the chart wrote is
+corrected afterwards.**
+
+**Decision.** The chart's one source is an ES module, `design-system/src/chart.js`, with its types beside it
+(`src/chart.d.ts`). `tools/build.mjs` makes every other form from it: `dist/viz-chart.mjs` and its types for
+applications, and one script for pages that hold demonstration charts (`dist/viz-chart.js`, the Chart
+preview, the fixture). `vzChart(element, spec, options)` takes the zone its times are in, the view whose
+colours it uses, the names of its rows, where its text form goes and what to call when the crosshair, the
+range or the chosen series change; `setError` takes an element of the page's; `destroy()` ends it. A result
+says itself what was made of each step and why it may be incomplete. The app's `charts/fixups.ts`, its two
+MutationObservers and the offset it added to every time are gone.
+
+**Alternatives.** (a) The Chart preview as the source, copied into `dist/`, as through version 9: a page's
+script is no unit an application can import, type or test, and the types were written again in the app. (b) A
+React component: the system's own pages, the documentation and the compositions have no framework. (c)
+Events on the element in place of callbacks: they reach every ancestor, have no types, and a page that wants
+none still pays for them. (d) The source in TypeScript: the system has no compiler in its build, and what is
+reviewed would not be what runs. The types are held to the exports by a test and to their use by the app's
+`tsc`. (e) A zone by its IANA name: only `Intl` knows the offsets, one formatter call for each time read.
+The device's zone and a function cover what the app needs.
+
+**Why.** The app watched the chart draw and rewrote its words: nine corrections that found their place by
+the chart's class names and English, each undone in silence by a change to either, and all of them inside
+the 100 ms in which a result is painted. A chart also could not be taken away: each one left behind kept
+its result, its listeners and its observer until the tab was closed.
+
+**Would change if** a second kind of chart needs the same axes and legend (then the module is split along
+them), or the system gets a compiler for another reason (then (d)).
+
+
+**D118b. Two values that differ read differently: three significant digits, in the unit the typical value reads
+in, and one scale for charts that are read together.**
+
+**Decision.** The legend, the readout, the text form and every figure a page writes beside a chart have three
+significant digits, at most three decimals, and their decimal points in line. The display unit is the one in
+which the middle one of the series' last values is at least 1, and one step larger while the largest value
+would need five digits on the axis. The chart takes values in the unit they came in: it knows bytes, bytes a
+second, time and ratios, and keeps any other name. It writes ±Infinity and NaN as they are and draws neither.
+`scaleFacts` and `shareScales` choose the unit, and for charts compared by height the span of the value axis,
+for several results together; a chart takes that scale with its result or later (`setScale`). An axis has a
+tick on its threshold only for a step the threshold is a whole number of, and no words longer than its
+gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
+(`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
+In the readout under the plot a figure and its unit are whole or not there. What else the line would say gives way in a fixed
+order: of two series the second, the word "nearest:", a marker's words (whole or not there as well: cut, they read as the series'
+name), the name, then of the time its seconds, its date and the rest (`readoutOf`).
+
+**Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
+version 9: the largest series decided how much of the smallest was left. The readability review measured it:
+0.125 s and 0.062 s both read "0.1", and of 36 rates 15 read "< 1" though they differ by a factor of 33. (b)
+As many decimals as the smallest value needs, for every figure ("414.216" beside "0.014"): digits nobody
+compares, and wider columns. (c) A letter for large figures alone ("41.2k" beside "3.20"): two scales in one
+column. (d) A unit for each row ("62.4 ms", "1.2 s"): the column cannot be compared at a glance. (e) The unit
+of the largest value: after one spike to 30 s three services at 40 to 70 ms all read "< 1"; and the median of
+all samples in place of the last ones: the figures compared are the last ones. (f) The page
+scales, the chart formats, as before: the app copied 144,000 values to turn a ratio into per cent, two
+functions chose units, and the chart called 2 GB on an axis in GiB "2,147,483,648". (g) Figures padded with
+no-break spaces to line up: they are copied, read out and searched with the cell; the room is made by the
+style sheet instead (`data-pad`). For the readout: (h) let the line be cut at its end, as through version 9: with three digits
+and seconds in the time, that was the figure on every phone, and "11.0G" read "11.0" (the design review's blocker); (i) a line of its own under
+the buttons at phone width: 20 px more on every chart of a phone, empty while nobody reads, and not needed down to 320 px; (j) the
+seconds before the name: where there is no room for both, the legend's head has the seconds, but the ring and the legend's rows name the series too, and
+the time is what a reader passes on.
+
+**Why.** People come to a legend to compare. Figures that are equal although the values are not are wrong
+answers without a sign that something is missing.
+
+**Would change if** results whose series share nothing but a query become common (a rate beside a count), where
+one unit for the column is a fiction: then a unit for each row, (d), with the points in line.
+
+
+**D118c. A result of many series is painted inside the 100 ms, and nothing says that an answer is awaited once it
+is there. The exception for 37 to 200 series lapses.**
+
+**Decision.** (1) What stands between the last byte and the picture is less. While the rest of an answer downloads,
+the app already works out each series' key and name; a line's path is written as bytes, in whole tenths and relative to the
+point before, and handed to the browser in one piece; the lowest and highest value of a window are read in one loop; a figure
+of the legend is written only where it changed; the colours of a view are saved when the page is idle. The drawing stays
+SVG and stays the same picture, but for places rounded to a tenth of a pixel. (2) `vz-progress` goes in the frame that shows
+what was waited for. The rule that it stays at least 300 ms once shown is taken out of the system. (3) The exception that
+would have let a result of 37 to 200 series miss the budget (`design-system/reviews/chart-speed/second-review.md`) never took effect,
+since its conditions were never all met. It lapsed on 2026-12-31, as it was written to, and is not prolonged: with 200 series the
+chart stands still 54 to 68 ms after the last byte on a desktop (`main` 68 to 77, three sessions) and 40 and 43 ms on a phone (`main` 130 and 131, two sessions), at the 75th percentile of 20 runs.
+That was measured on a quicker machine than the one the exception was written on; there, in the same proportion, a desktop would be at the limit (95 to 106 ms, modelled).
+
+**Alternatives.** For (1): (a) a canvas for the lines: it is drawn on the main thread all the same, and loses the style
+sheet, forced colours and the marks a test or a person's own style can reach; (b) a worker that reads and draws: the matrix
+is read as it arrives already, and what is left is the browser's own work with the picture; (c) coarse lines first and the rest a frame later: the system allows it,
+and it was not needed. For (2): (d) keep the line its 300 ms and count only the result in the tool: the figure would be right
+and the page wrong, with "Waiting for the query." over a drawn chart and over its unit; (e) keep the line and change
+its words ("Answered in 0.6 s"): true, and a second change after the one the person waited for; (f) hold the answer back
+until the line has had its time: a wait made for the sake of its indicator. For (3): (g) another date.
+
+**Why.** On a phone with 200 series the chart was painted 41 ms after the last byte, and "Waiting for the query." left it 80 to 100 ms
+later: the budget counts until the panel is still, so two thirds of what looked like slow drawing was that line. The
+minimum was there so that the line never flashes. But a wait always ends in a change of the region, the answer, an error or "Stopped", and that
+change is what the eye follows.
+
+**Would change if** a session of the budget on the machine it is judged on reads over 100 ms again (`third-review.md`, the
+session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
+than 400 ms, not its end.
 
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 

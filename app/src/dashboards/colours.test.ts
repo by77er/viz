@@ -1,35 +1,23 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlignedData } from '../lib/series'
-import { chartKey, DashboardColours, identityOf, provisionalName, setPostTask } from './colours'
+// The chart's own rules, so the map the dashboard hands over is checked against the algorithm that will read it, not against a copy of it.
+import { assignSeries, newMap, seriesKey, slotOf } from '../../../design-system/dist/viz-chart.mjs'
+import { DashboardColours, identityOf, provisionalName, setPostTask } from './colours'
 
-// The chart's own rules (design-system/dist/viz-chart.js registers them on `window`), so the map the
-// dashboard hands over is checked against the algorithm that will read it, not against a copy of it.
-interface Rules {
-  newMap(): unknown
-  assignSeries(map: unknown, series: { key: string; rank: number }[]): unknown
-  slotOf(map: unknown, key: string): number
-}
-let rules: Rules
 const store = new Map<string, string>()
-beforeAll(async () => {
+beforeAll(() => {
   const g = globalThis as unknown as Record<string, unknown>
-  g.window = globalThis
-  // The script draws nothing here: it only registers its rules (its page set-up waits for a document that never loads).
-  g.document = { readyState: 'loading', addEventListener: () => {} }
   g.sessionStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) }
-  const chart: string = new URL('../../../design-system/dist/viz-chart.js', import.meta.url).href
-  await import(/* @vite-ignore */ chart)
-  rules = (globalThis as unknown as { vzChartRules: Rules }).vzChartRules
 })
 beforeEach(() => store.clear())
 
 const series = (labels: Record<string, string>[], peaks: number[]): AlignedData => ({ xs: [0, 1], series: labels.map((l, i) => ({ labels: l, values: new Float64Array([0, peaks[i]!]) })) }) as unknown as AlignedData
 /** The slots the chart gives a panel's series on its first draw, from the map the dashboard handed over for `view`. */
 function drawn(view: string, data: AlignedData): Record<string, number> {
-  const map = JSON.parse(store.get(`vz-series8:${view}`) ?? 'null') ?? rules.newMap()
-  const s = data.series.map((x) => ({ key: chartKey(x.labels), rank: Math.max(...Array.from(x.values as Float64Array)) }))
-  rules.assignSeries(map, s)
-  return Object.fromEntries(data.series.map((x) => [Object.entries(x.labels).filter(([k]) => k !== '__name__').map(([, v]) => v).join('/'), rules.slotOf(map, chartKey(x.labels))]))
+  const map = JSON.parse(store.get(`vz-series8:${view}`) ?? 'null') ?? newMap()
+  const s = data.series.map((x) => ({ key: seriesKey(x.labels), rank: Math.max(...Array.from(x.values as Float64Array)) }))
+  assignSeries(map, s)
+  return Object.fromEntries(data.series.map((x) => [Object.entries(x.labels).filter(([k]) => k !== '__name__').map(([, v]) => v).join('/'), slotOf(map, seriesKey(x.labels))]))
 }
 
 describe('one colour per series identity across a dashboard (D-M2)', () => {
@@ -93,10 +81,10 @@ describe('one colour per series identity across a dashboard (D-M2)', () => {
     for (const k of ['p04', 'p05', 'p06', 'p07']) expect(memSlots[k]).toBe(cpuSlots[k])
     // And the chart's own note has nothing to say: no series in Other is larger than a coloured one.
     const map = JSON.parse(store.get('vz-series8:mem')!)
-    const ranked = mem.series.map((x) => ({ key: chartKey(x.labels), rank: Math.max(...Array.from(x.values as Float64Array)) }))
-    rules.assignSeries(map, ranked)
-    const other = ranked.filter((x) => rules.slotOf(map, x.key) === 0)
-    const col = ranked.filter((x) => rules.slotOf(map, x.key) > 0)
+    const ranked = mem.series.map((x) => ({ key: seriesKey(x.labels), rank: Math.max(...Array.from(x.values as Float64Array)) }))
+    assignSeries(map, ranked)
+    const other = ranked.filter((x) => slotOf(map, x.key) === 0)
+    const col = ranked.filter((x) => slotOf(map, x.key) > 0)
     expect(Math.max(...other.map((x) => x.rank))).toBeLessThan(Math.min(...col.map((x) => x.rank)))
   })
   it('D-M3: a colour the dashboard gave an identity goes to the larger series when two of one panel want it (two groups, one panel)', () => {

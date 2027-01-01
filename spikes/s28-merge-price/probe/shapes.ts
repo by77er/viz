@@ -103,7 +103,7 @@ function spans(what: string, files: number, one: (n: number, r: () => number) =>
         const c = new SpanCollector(limitsFrom(JSON.stringify({ maxDecompressedBytes: 1 << 26, maxDecodedBytes: 1 << 26, maxJsonTokens: 1 << 26, spanAcceptBackMs: 1e12, spanAcceptAheadMs: 1e12 })), Date.now())
         decodeTracesJson(TEXT.encode(JSON.stringify({ resourceSpans: [...byResource.values()] })), c)
         if (c.rejectedTotal > 0) throw new Error(`${what}: ${c.rejectionSummary()}`)
-        for (const list of c.build(new Array(4096).fill(0), BATCH).values()) for (const b of list) (out.push(b.bytes), (raw += b.bytes.byteLength))
+        for (const list of c.build(new Array(4096).fill(0), BATCH).values()) for (const { bytes } of list.map((b) => b.make())) (out.push(bytes), (raw += bytes.byteLength))
       }
       return out
     },
@@ -131,7 +131,7 @@ function logs(what: string, files: number, one: (n: number, r: () => number) => 
         const c = new LogCollector(limitsFrom(JSON.stringify({ maxDecompressedBytes: 1 << 26, maxDecodedBytes: 1 << 26, maxJsonTokens: 1 << 26, logAcceptBackMs: 1e12, logAcceptAheadMs: 1e12 })), Date.now())
         decodeLogsJson(TEXT.encode(JSON.stringify({ resourceLogs: [...byService].map(([s, logRecords]) => ({ resource: { attributes: [attr('service.name', s)] }, scopeLogs: [{ logRecords }] })) })), c)
         if (c.rejectedTotal > 0) throw new Error(`${what}: ${c.rejectionSummary()}`)
-        for (const list of c.build(new Array(4096).fill(0), BATCH).values()) for (const b of list) (out.push(b.bytes), (raw += b.bytes.byteLength))
+        for (const list of c.build(new Array(4096).fill(0), BATCH).values()) for (const { bytes } of list.map((b) => b.make())) (out.push(bytes), (raw += bytes.byteLength))
       }
       return out
     },
@@ -151,7 +151,7 @@ function streams(what: string, files: number, count: number, perStream: number):
       }))
       decodeLokiJson(TEXT.encode(JSON.stringify({ streams: push })), c)
       if (c.rejectedTotal > 0) throw new Error(`${what}: ${c.rejectionSummary()}`)
-      return [...c.build(new Array(4096).fill(0), BATCH).values()].flat().map((b) => b.bytes)
+      return [...c.build(new Array(4096).fill(0), BATCH).values()].flat().map((b) => b.make().bytes)
     },
   }
 }
