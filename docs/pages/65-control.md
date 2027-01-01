@@ -22,7 +22,7 @@ To change one field, read the section, change `value` in the answer, and send th
 
 {{block:retention}}
 
-Each value is a number of days. viz makes no rollups, so there is no setting for them: `metric_samples_days` is how long metrics are kept. Shortening a retention deletes data that cannot be brought back, so it must be said twice: send `"confirmShorter": true` as well. Data past a new retention is deleted within minutes.
+Each value is a number of days. viz makes no rollups, so there is no setting for them: `metric_samples_days` is how long metrics are kept. Shortening a retention deletes data that cannot be brought back, so it must be said twice: send `"confirmShorter": true` as well. Data past a new retention is gone from every answer within minutes, and its files are deleted about a day later.
 
 This only tries the change, and its answer begins with `"dryRun": true`. Leave `dryRun` out to make it.
 

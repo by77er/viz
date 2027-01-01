@@ -32,8 +32,7 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 |---|---|---|
 | OPS-F1 (major) | [ops](ops.md) | Production has no `SMOKE_KEY`: until it is set, a release that stores nothing, or answers nothing for logs and traces, passes with a warning |
 | OPS-F16 | [ops](ops.md) | Destroying a stage takes about seven minutes for each thousand objects |
-| STO-F1 (major) | [storage](storage.md) | Files of days past a shortened retention stay in R2 for a day or more |
-| STO-F5 (major) | [storage](storage.md) | Nobody is told that storage needs repair |
+| STO-F5 (major) | [storage](storage.md) | Nobody is told that storage needs repair (the log says it, and keeps 1 invocation in 100) |
 
 ## Only much load, a long wait or luck shows it
 
@@ -51,9 +50,8 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 
 | Finding | In | What is wrong |
 |---|---|---|
-| STO-F6 | [storage](storage.md) | One unreadable batch in a buffer stops all of a tenant's metrics |
+| STO-F6 | [storage](storage.md) | One unreadable batch in a buffer stops all of a tenant's metrics, and no command sets it aside (`flush/src/aside.ts` can) |
 | STO-F8 | [storage](storage.md) | A rewritten sample can appear twice in the published tables until its files are merged |
-| STO-F9 | [storage](storage.md) | When a shard loses its storage, the acknowledged rows it held disappear without a word |
 | STO-F10 | [storage](storage.md) | A data file missing from R2 is reported as something to retry |
 | MCP-F11 | [mcp](mcp.md) | In Codex, and in clients on SDK v1, the documented sign-in never leads to a write scope |
 | MCP-F14 | [mcp](mcp.md) | Two refreshes at the same moment sign the user out |
