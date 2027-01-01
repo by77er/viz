@@ -141,6 +141,8 @@ const MUTANTS = [
   ['D128 a list may be written as one value, with commas and no spaces', 'docs/lib/generate.mjs', "if (v !== null && typeof v === 'object') throw", "if (false) throw", { tests: ['test/render.test.mjs'] }],
   ['D129 the command for a shorter retention confirms by itself what it would delete', 'docs/pages/65-control.md', '"trace_days": 30}, "dryRun": true}', '"trace_days": 30}, "confirmShorter": true, "dryRun": true}', { tests: ['test/examples.test.mjs'] }],
   ['D130 a second heading that the address names is not marked', 'design-system/src/components.css', ':is(.vz-section-title, .vz-docs-h3):target { width', ':is(.vz-section-title):target { width', { rebuild: true, tests: ['test/render.test.mjs'] }],
+  ['D132 the monitor for a slow service does not say what Python needs', 'docs/pages/52-monitors.md', 'by itself](/docs/from-an-application#ask); in Python [one more variable](/docs/from-an-application#start) has to be set for that. The metric', 'by itself](/docs/from-an-application#ask). The metric', { tests: ['test/examples.test.mjs'] }],
+  ['D133 half of the mark is printed', 'design-system/src/components.css', '@media print { .vz-docs-page :is(.vz-section-title, .vz-docs-h3):target { background: none; box-shadow: none; } }', '', { rebuild: true, tests: ['test/render.test.mjs'] }],
   ['D131 an error type of the query API has no advice, and the build goes on', 'docs/lib/generate.mjs', "  timeout: 'Ask for a shorter time or fewer series, or send it again',\n", '', R],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]

@@ -28,7 +28,7 @@ A query that returns several series has an alert for each series that breaks the
 
 ### When a service is slow {#slow}
 
-This one fires when 5 of 100 requests to `checkout` have taken longer than half a second for five minutes. It reads a metric that [an OpenTelemetry SDK sends by itself](/docs/from-an-application#ask), in seconds, so the threshold is in seconds too. It needs `monitors:write`; `admin` is not enough:
+This one fires when 5 of 100 requests to `checkout` have taken longer than half a second for five minutes. It reads a metric that [an OpenTelemetry SDK sends by itself](/docs/from-an-application#ask); in Python [one more variable](/docs/from-an-application#start) has to be set for that. The metric is in seconds, so the threshold is too. It needs `monitors:write`; `admin` is not enough:
 
 ```sh title=Say_when_checkout_is_slow check=curl
 curl -sS https://viz.bitcru.sh/api/v1/monitors \

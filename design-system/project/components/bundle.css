@@ -543,6 +543,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-docs-page :is(.vz-section-title, .vz-docs-h3):target { width: fit-content; scroll-margin-top: var(--space-6); background: var(--rule); box-shadow: var(--space-2) 0 0 var(--rule), calc(-1 * var(--space-2)) 0 0 var(--rule), calc(-1 * var(--space-2) - var(--stroke)) 0 0 var(--ink); }
 .vz-docs-page :is(.vz-section-title, .vz-docs-h3):target > code { background: none; } /* the mark is one fill, also where the heading is code */
 @media (forced-colors: active) { .vz-docs-page :is(.vz-section-title, .vz-docs-h3):target { outline: var(--stroke) solid var(--ink); outline-offset: var(--stroke); } }
+@media print { .vz-docs-page :is(.vz-section-title, .vz-docs-h3):target { background: none; box-shadow: none; } } /* a browser prints shadows and leaves out fills: the mark would fall apart, and paper needs none */
 .vz-docs-h3.vz-docs-item { font: var(--text-heading); letter-spacing: var(--text-heading-track); } /* on a page that is a list of items (the tool catalog) each item's name is a heading, above its prose (review 2, N10) */
 .vz-docs-nowrap { white-space: nowrap; } /* a date in code never breaks at its hyphens (review 2, N9) */
 .vz-docs-list { margin: 0; padding-left: var(--space-6); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
