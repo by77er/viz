@@ -1,7 +1,7 @@
 import { NOT_APPROVED, type QueryOptions, type Result } from '../clients'
 import { PromQLSyntaxError, parsePromQL } from '../promql'
 import { type Session, addCost, allowSignalTime } from '../session'
-import { LANG_NAME, type Lang, type SignalLang, limitName, otherLanguage, rangeArgs, shorterRange } from '../signals'
+import { LANG_NAME, type Lang, type SignalLang, callsText, limitName, otherLanguage, rangeArgs, shorterRange } from '../signals'
 import { ToolError } from '../tool'
 import { clean, MAX } from '../untrusted'
 import { type TimeRange, errorKind } from './common'
@@ -147,7 +147,7 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
       q.lang === 'traceql'
         ? 'Conditions do not make a trace query smaller: every span of the range is read.'
         : 'Or select fewer streams: more labels in the braces make a log query smaller, line filters do not.'
-    return new ToolError('query-failed', `${what[0]!.toUpperCase()}${what.slice(1)} would read more than one query may (${limit}); nothing was read in part.`, `${w ? `Ask for a shorter range; this one should fit: ${rangeArgs(w)}. ` : ''}${other}`, {
+    return new ToolError('query-failed', `${what[0]!.toUpperCase()}${what.slice(1)} would read more than one query may (${limit}); nothing was read in part.`, `${w ? `Ask for a shorter range; this one should fit: ${rangeArgs(w)}. ${callsText(q.r, w)} ` : ''}${other}`, {
       status: 422,
       detail,
       ...(w ? { meta: { suggestedRange: { from: w.start, to: w.end } } } : {}),

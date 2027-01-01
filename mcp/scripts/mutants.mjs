@@ -324,7 +324,7 @@ const MUTANTS = [
   },
   {
     name: 'D110: spans that are not shown are not counted either',
-    changes: [['src/traces.ts', '      have.spans++\n      have.total += d', '      have.total += d']],
+    changes: [['src/traces.ts', '  g.spans++\n', '']],
   },
   {
     name: 'D110: a trace or log query is started when the call has no time left',
@@ -512,6 +512,127 @@ const MUTANTS = [
     name: "D110: a page takes any range from a cursor",
     changes: [["src/tools/common.ts", "throw badCursor()\n    return pinned", "void badCursor\n    return pinned"]],
     tests: ["test/injection.test.ts"],
+  },
+  // What an answer lets its reader take for true
+  {
+    name: "D110: a table asks with the step of a digest, which is finer than its buckets",
+    changes: [["src/tools/query.ts", "args.format === 'table' ? tableStep : autoStep", "autoStep"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a table takes only round steps, so that the end of the range is in no bucket",
+    changes: [["src/args.ts", "  if (Number.isInteger(width)) for", "  if (width < 0) for"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a table does not say that it leaves out points",
+    changes: [["src/tools/numbers.ts", "(${g.per === 1 ?", "(${g.per > 0 ?"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a table begins with the point at the start, which is over what came before the range",
+    changes: [["src/tools/numbers.ts", "Math.ceil((r.start + 0.0005 - any) / r.step)", "Math.ceil((r.start - 0.0005 - any) / r.step)"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a table does not say that its windows are shorter than its steps",
+    changes: [["src/tools/numbers.ts", "q.window && !instant && q.window < r.step", "q.window && !instant && q.window < 0"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a part of a call is no call: the whole range takes one more than is said",
+    changes: [["src/signals.ts", "Math.ceil((r.end - r.start) / (w.end - w.start))", "Math.floor((r.end - r.start) / (w.end - w.start))"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a filter is blamed for an empty answer though no line was there to read",
+    changes: [["src/tools/names.ts", "(rows === 0 || ", "(false || "]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a filter is blamed for an empty answer though there is none",
+    changes: [["src/tools/names.ts", "(rows === 0 || /^\\s*\\{[^{}]*\\}\\s*$/.test(bare(expr)))", "rows === 0"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: one value is shown as last, lowest, highest and mean",
+    changes: [["src/tools/numbers.ts", "text: instant ? `", "text: false ? `"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a series unlike its peers is called an outlier",
+    changes: [["src/tools/numbers.ts", "far from the other series (z ${formatNumber(s.z)})", "outlier z=${formatNumber(s.z)}"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: spans that are only counted are not named",
+    changes: [["src/traces.ts", "const NAMED_KINDS = 3", "const NAMED_KINDS = 0"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: equal children of a span have a line each",
+    changes: [["src/traces.ts", "const ALIKE = 4", "const ALIKE = 1e9"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: failed children of a span stand where they started",
+    changes: [["src/traces.ts", "all.filter((x) => x.error).slice(0, SHOWN_FAILED)", "all.filter((x) => x.error).slice(0, 0)"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: failed children without a line are counted with those that went well",
+    changes: [["src/traces.ts", "groups[x.error ? 0 : 1]!", "groups[1]!"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: children without a line are not counted",
+    changes: [["src/traces.ts", "const rest = [...many.slice(lines.length), ...ranked(left)]", "const rest = many.slice(lines.length)"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: of traces with as many errors one is said to have the most",
+    changes: [["src/tools/found.ts", "x.errors === best.errors).length > 1", "x.errors === best.errors).length > 1e9"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: the first row of a later page points to a row that is not there",
+    changes: [["src/tools/found.ts", "(i > offset && ", "(i > 0 && "]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a row is shortened though its spans matched with other attributes",
+    changes: [["src/tools/found.ts", "[x.name ?? '', attrText(x.attributes, SAID)]", "[x.name ?? '']"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: the status unset is not explained",
+    changes: [["src/tools/query.ts", "x.metric.status === 'unset'", "x.metric.status === 'none'"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: increase() is looked for in the text and not in the parsed expression",
+    changes: [["src/tools/query.ts", "if (n.type === 'call' && n.fn === 'increase') increase = true", "if (/increase\\(/.test(expr)) increase = true"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: the library that recorded a span is shown by the word for it alone",
+    changes: [["src/tools/trace.ts", "`instrumentation library = ", "`scope instrumentation = "]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: list_monitors with a filter that none passes says that there are none",
+    changes: [["src/tools/misc.ts", "(args.filter ?? 'all') === 'all'", "(args.filter ?? 'all') !== ''"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: "D110: a point of the next day stands at its time of day alone",
+    changes: [["src/tools/numbers.ts", "iso.slice(0, 10) === day ?", "day !== '' ?"]],
+    tests: ['test/reading.test.ts'],
+  },
+  {
+    name: 'D110: a list of the control plane keeps no room for the cursor it continues with',
+    changes: [['src/tools/dashboards.ts', '({ o, p: { rc, k: o } })', '({ o })']],
+    tests: ['test/budget.test.ts'],
   },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))

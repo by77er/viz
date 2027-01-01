@@ -264,7 +264,7 @@ export const readDashboard: ToolDef = {
   name: 'read_dashboard',
   title: 'Read a dashboard',
   description:
-    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, outliers, gaps, "no data" — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, list traces or log lines instead of numbers, or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s, or 25 s when a panel reads traces or logs.',
+    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, gaps, "no data", series far from the others — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, list traces or log lines instead of numbers, or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s, or 25 s when a panel reads traces or logs.',
   scopes: ['dashboards:read', 'read'],
   defaultTokens: READ_DEFAULT_TOKENS,
   readOnly: true,
@@ -340,7 +340,7 @@ export const readDashboard: ToolDef = {
     }
     const complete = counts.failed === 0 && counts.notEvaluated === 0
     // Only what there is, in the words of the badges.
-    const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outliers, 'with outliers'], [counts.noData, 'no data'], [counts.failed, 'failed'], [counts.notEvaluated, 'not evaluated'], [lists, 'not numbers']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`).join(', ') || 'none breaching, with outliers or empty'
+    const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outliers, 'with a series far from the others'], [counts.noData, 'no data'], [counts.failed, 'failed'], [counts.notEvaluated, 'not evaluated'], [lists, 'not numbers']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`).join(', ') || 'none breaching, empty or with a series far from the others'
     const budget = charsFor(budgetOf(args.max_tokens, this.defaultTokens))
     const header =
       `read_dashboard: revision ${n} (${revision.replace(/[^0-9a-f]/g, '')}); ${rangeText(r)}; ${runs.length} panel(s): ${found}; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first.\n`

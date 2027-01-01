@@ -142,7 +142,11 @@ export const listMonitors: ToolDef = {
       s,
       args,
       maxTokens: budgetOf(args.max_tokens, this.defaultTokens),
-      header: `list_monitors: ${list.length} monitor(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'}.\n`,
+      header: list.length
+        ? `list_monitors: ${list.length} monitor(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')}.\n`
+        : (args.filter ?? 'all') === 'all'
+          ? 'list_monitors: no monitors. An alert that somebody told you about comes from another system.\n'
+          : `list_monitors: no monitor matches the filter "${args.filter}"; "all" lists every one.\n`,
       items,
       offset: c?.o ?? 0,
       meta: { counts },

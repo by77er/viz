@@ -294,7 +294,7 @@ describe('numbers, and what does not apply', () => {
     const digest = await query({ expr: COUNT, step: '5m' })
     expect(trusted(digest)).toContain('query: LogQL, range')
     expect(items(digest).map((x) => [x.labels.level, x.last]).sort()).toEqual([['error', 1], ['info', 4]])
-    expect(items(await query({ expr: COUNT, step: '5m', format: 'table' }))[0].values).toHaveLength(13)
+    expect(items(await query({ expr: COUNT, step: '5m', format: 'table' }))[0].values).toHaveLength(12)
     expect(items(await query({ expr: COUNT, step: '5m', format: 'series' })).flatMap((x) => x.points).length).toBeGreaterThan(20)
     // The five minutes before the end: four lines, none of them an error.
     expect(items(await query({ expr: COUNT, instant: true })).map((x) => [x.labels.level, x.last])).toEqual([['info', 4]])

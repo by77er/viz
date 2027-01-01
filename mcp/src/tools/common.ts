@@ -53,9 +53,10 @@ export interface TimeRange {
 
 /**
  * The absolute range of a call: from the cursor when continuing (so later pages read the
- * same window), else from the arguments, else from the defaults.
+ * same window), else from the arguments, else from the defaults. `dfltStep` chooses the step when no
+ * argument names one.
  */
-export function rangeOf(s: Session, args: Record<string, unknown>, c: CursorState | null, dflt: { from: string; to: string } = { from: 'now-1h', to: 'now' }): TimeRange {
+export function rangeOf(s: Session, args: Record<string, unknown>, c: CursorState | null, dflt: { from: string; to: string } = { from: 'now-1h', to: 'now' }, dfltStep: (start: number, end: number) => number = autoStep): TimeRange {
   const p = c?.p as { s?: unknown; e?: unknown; st?: unknown } | undefined
   if (p && typeof p.s === 'number' && typeof p.e === 'number' && typeof p.st === 'number') {
     const pinned = { start: p.s, end: p.e, step: p.st }
@@ -67,7 +68,7 @@ export function rangeOf(s: Session, args: Record<string, unknown>, c: CursorStat
     const start = parseTime(args.from ?? dflt.from, s.now, '/from')
     const end = parseTime(args.to ?? dflt.to, s.now, '/to')
     if (end <= start) throw new ArgError('/to', 'must be after "from"')
-    let step = args.step !== undefined ? parseStep(args.step, '/step') : autoStep(start, end)
+    let step = args.step !== undefined ? parseStep(args.step, '/step') : dfltStep(start, end)
     if ((end - start) / step + 1 > s.limits.maxPoints) {
       if (args.step !== undefined) throw new ArgError('/step', `gives more than ${s.limits.maxPoints} points over this range`, `Use a step of at least ${formatDuration(Math.ceil((end - start) / (s.limits.maxPoints - 1)))}.`)
       step = Math.ceil((end - start) / (s.limits.maxPoints - 1))
@@ -304,7 +305,7 @@ const PROBLEM_BADGES = { error: 'QUERY FAILED', deadline: 'NOT EVALUATED', limit
 
 /** A panel in one or two words: what its numbers say, then what else of it gave none. A panel that breaches is marked so whatever failed beside it. */
 export function badgeOf(d: PanelDigest, problem?: PanelRun['problem']): string {
-  const said = d.state && d.state !== 'ok' ? d.state.toUpperCase() : d.outliers ? 'OUTLIER' : ''
+  const said = d.state && d.state !== 'ok' ? d.state.toUpperCase() : d.outliers ? 'FAR FROM THE OTHERS' : ''
   if (problem) return [said, PROBLEM_BADGES[problem.kind]].filter(Boolean).join(', ')
   if (d.noData) return 'NO DATA'
   return said || (d.state === 'ok' ? 'ok' : '')

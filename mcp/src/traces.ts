@@ -274,9 +274,76 @@ export interface SpanGroup {
   total: number
 }
 
+/** Put a span into the group of its service and name. */
+function tally(groups: Map<string, SpanGroup>, s: TraceSpan, under: number | null): SpanGroup {
+  const key = `${s.service}\u0000${s.name}`
+  const d = durationNs(s)
+  const g = groups.get(key) ?? { under, depth: 0, service: s.service, name: s.name, spans: 0, errors: 0, longest: 0, total: 0 }
+  g.spans++
+  g.total += d
+  g.longest = Math.max(g.longest, d)
+  if (s.error) g.errors++
+  groups.set(key, g)
+  return g
+}
+
+/** Groups in the order to show them: with errors first, then by time. */
+const ranked = (groups: Map<string, SpanGroup> | undefined): SpanGroup[] =>
+  [...(groups?.values() ?? [])].sort((a, b) => b.errors - a.errors || b.total - a.total || b.spans - a.spans || (a.name < b.name ? -1 : 1))
+
+/** What is counted together because there is no row for it: how much, and what it is when that is up to three things. */
+const restOf = (rest: SpanGroup[]) => ({
+  spans: rest.reduce((a, g) => a + g.spans, 0),
+  errors: rest.reduce((a, g) => a + g.errors, 0),
+  kinds: rest.length,
+  names: rest.length <= NAMED_KINDS ? rest.map((g) => ({ service: g.service, name: g.name })) : [],
+})
+
+/** Kinds of spans named in the line that counts the rest. */
+const NAMED_KINDS = 3
+/** From this many on, equal children of a span are one line. */
+const ALIKE = 4
+/** Failed children of one span shown one by one. */
+const SHOWN_FAILED = 20
+
+export type ChildRow = { kind: 'span'; span: number } | ({ kind: 'group'; /** The longest of them. */ span: number } & SpanGroup) | ({ kind: 'rest' } & ReturnType<typeof restOf>)
+
+/**
+ * The children of one span in at most `max` rows: those that failed first, each; then those there are few
+ * of, in start order; then the others, counted by service and name, those that took most first.
+ */
+export function childrenOf(t: Trace, i: number, max: number): ChildRow[] {
+  const all = t.spans[i]!.children.map((c) => t.spans[c]!)
+  const each = all.filter((x) => x.error).slice(0, SHOWN_FAILED)
+  const shown = new Set(each.map((x) => x.i))
+  // What failed beyond that is a group of its own: it is not equal to what went well.
+  const groups = [new Map<string, SpanGroup>(), new Map<string, SpanGroup>()]
+  const longest = new Map<SpanGroup, TraceSpan>()
+  const groupOf = new Map<number, SpanGroup>()
+  for (const x of all) {
+    if (shown.has(x.i)) continue
+    const g = tally(groups[x.error ? 0 : 1]!, x, i)
+    groupOf.set(x.i, g)
+    const top = longest.get(g)
+    if (!top || durationNs(x) > durationNs(top)) longest.set(g, x)
+  }
+  const many = groups.flatMap(ranked).filter((g) => g.spans >= ALIKE)
+  const lines = many.slice(0, Math.floor(max / 2))
+  const few = all.filter((x) => (groupOf.get(x.i)?.spans ?? ALIKE) < ALIKE)
+  const singles = few.slice(0, Math.max(0, max - each.length - lines.length - 1))
+  const left = new Map<string, SpanGroup>()
+  for (const x of few.slice(singles.length)) tally(left, x, i)
+  const rest = [...many.slice(lines.length), ...ranked(left)]
+  return [
+    ...[...each, ...singles].map((x): ChildRow => ({ kind: 'span', span: x.i })),
+    ...lines.map((g): ChildRow => ({ kind: 'group', ...g, span: longest.get(g)!.i })),
+    ...(rest.length ? [{ kind: 'rest' as const, ...restOf(rest) }] : []),
+  ]
+}
+
 export interface Outline {
   /** In the order to show them: depth first, by start; the groups of a span after its kept children. */
-  rows: ({ kind: 'span' } & Kept | { kind: 'group' } & SpanGroup | { kind: 'rest'; under: number | null; depth: number; spans: number; errors: number; kinds: number })[]
+  rows: ({ kind: 'span' } & Kept | { kind: 'group' } & SpanGroup | { kind: 'rest'; under: number | null; depth: number; spans: number; errors: number; kinds: number; names: { service: string; name: string }[] })[]
   kept: number
 }
 
@@ -366,23 +433,15 @@ export function outline(t: Trace, max: number, first: { origins: number[]; path:
     }
     let g = groupsUnder.get(under)
     if (!g) groupsUnder.set(under, (g = new Map()))
-    const key = `${s.service}\u0000${s.name}`
-    const d = durationNs(s)
-    const have = g.get(key)
-    if (have) {
-      have.spans++
-      have.total += d
-      have.longest = Math.max(have.longest, d)
-      if (s.error) have.errors++
-    } else g.set(key, { under, depth: 0, service: s.service, name: s.name, spans: 1, errors: s.error ? 1 : 0, longest: d, total: d })
+    tally(g, s, under)
   }
 
   const rows: Outline['rows'] = []
   const groups = (under: number | null, depth: number) => {
-    const all = [...(groupsUnder.get(under)?.values() ?? [])].sort((a, b) => b.errors - a.errors || b.total - a.total || b.spans - a.spans || (a.name < b.name ? -1 : 1))
+    const all = ranked(groupsUnder.get(under))
     for (const g of all.slice(0, SHOWN_GROUPS)) rows.push({ kind: 'group', ...g, depth })
     const rest = all.slice(SHOWN_GROUPS)
-    if (rest.length) rows.push({ kind: 'rest', under, depth, spans: rest.reduce((a, g) => a + g.spans, 0), errors: rest.reduce((a, g) => a + g.errors, 0), kinds: rest.length })
+    if (rest.length) rows.push({ kind: 'rest', under, depth, ...restOf(rest) })
   }
   // Depth first without recursion: a span to show, or the groups that end its children.
   const stack: ({ span: number; depth: number } | { groupsOf: number | null; depth: number })[] = [{ groupsOf: null, depth: 0 }]

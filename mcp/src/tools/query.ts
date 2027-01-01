@@ -1,10 +1,11 @@
 import { UNITS } from '../../../dashboard/src/index.ts'
 import type { TempoInstantMetricsResponse, TempoMetricsResponse } from '../../../contracts/engine'
-import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG } from '../args'
+import { CURSOR_ARG, MAX_TOKENS_ARG, TABLE_BUCKETS, TIME_ARG, autoStep, durationOf, tableStep } from '../args'
 import type { PromData, Result } from '../clients'
 import { type CursorState, budgetOf } from '../page'
+import { type Node, parsePromQL, walk } from '../promql'
 import { type Session, addCost } from '../session'
-import { LANG_NAME, type Lang, type SignalLang, costText, looksLikeTraceMetrics, selectsNoMetric } from '../signals'
+import { LANG_NAME, type Lang, type SignalLang, bare, costText, looksLikeTraceMetrics, selectsNoMetric } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { matrixOf } from '../traces'
 import { clean, MAX } from '../untrusted'
@@ -12,7 +13,7 @@ import { type TimeRange, cursorOf, exploreLink, pinRange, rangeOf, spanText } fr
 import { MAX_SEARCH_TRACES, SEARCH_SPANS, SEARCH_TRACES, foundTraces } from './found'
 import { DIGEST_LINES, MAX_LINES, linesDigest, linesList } from './lines'
 import { checkNames, emptyReason, namesData, namesText, stepNs, windowNs } from './names'
-import { SERIES_CHUNK, TABLE_BUCKETS, numbersResult } from './numbers'
+import { SERIES_CHUNK, numbersResult } from './numbers'
 import { ask, promError, signalError } from './upstream'
 import { EXPR_ARG, LANG_ARG } from './validate'
 
@@ -39,7 +40,7 @@ export const query: ToolDef = {
   title: 'Run a query',
   description:
     'Run PromQL over metrics, TraceQL over traces or LogQL over logs (say which with lang), over a range (default the last hour) or at one instant. The answer depends on what the query returns. ' +
-    'Numbers (PromQL, TraceQL with a function such as rate(), LogQL with one such as count_over_time()): a digest, per series the last value, min, max, mean, trend, outliers, gaps and staleness, most important series first; format "table" gives 24 buckets per series, "series" every point. ' +
+    'Numbers (PromQL, TraceQL with a function such as rate(), LogQL with one such as count_over_time()): a digest, per series the last value, min, max, mean, trend, gaps, staleness and whether it is far from the other series, most important first; format "table" gives about 24 buckets per series, "series" every point. A value is read at each step: max_over_time() and min_over_time() see what lies between. ' +
     'Traces (a TraceQL search such as { status = error }): one row each, most recent first, with id, start, duration, root, and spans and errors by service; read one with get_trace. ' +
     'Log lines (a LogQL query such as {service_name="checkout"} |= "error"): how many by level over time, then the lines grouped into patterns with an example of each; format "lines" lists every line, newest first. ' +
     'Limits: 2,000 series digested (the largest; the rest are counted), 200 traces, patterns from the newest 1,000 lines; all are said in the answer. A trace or log query over the limits of the store is refused whole, with a shorter range that should fit. Metric answers link to the same query in the app.',
@@ -58,9 +59,9 @@ export const query: ToolDef = {
       lang: LANG_ARG,
       from: TIME_ARG('Start', 'now-1h'),
       to: TIME_ARG('End (the evaluation time for an instant query)', 'now'),
-      step: { type: ['string', 'number'], maxLength: 32, description: 'Resolution of numbers, e.g. "1m" or 60; default chosen from the range (about 120 points).' },
+      step: { type: ['string', 'number'], maxLength: 32, description: 'Resolution of numbers, e.g. "1m" or 60; default chosen from the range (about 120 points, for a table one a bucket).' },
       instant: { type: 'boolean', default: false, description: 'Numbers: evaluate once at "to" instead of over the range. TraceQL: one value over the whole range.' },
-      format: { type: 'string', enum: [...FORMATS], default: 'digest', description: 'Numbers: digest (default, statistics per series), table (24 buckets per series, TSV) or series (every point, paged). Log lines: digest (counts and patterns) or lines (every line, paged). Traces have one format.' },
+      format: { type: 'string', enum: [...FORMATS], default: 'digest', description: 'Numbers: digest (default, statistics per series), table (about 24 buckets per series, TSV) or series (every point, paged). Log lines: digest (counts and patterns) or lines (every line, paged). Traces have one format.' },
       top_k: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: 'Series or log patterns shown in full in the digest; the rest are summarised in one line.' },
       limit: { type: 'integer', minimum: 1, maximum: MAX_LINES, description: `Traces: how many to return (default ${SEARCH_TRACES}, at most ${MAX_SEARCH_TRACES}). Log lines: how many of the newest to read for the patterns (default ${DIGEST_LINES.toLocaleString('en-US')}), or with format "lines" how many to list in all pages. Not for numbers.` },
       unit: { type: 'string', enum: [...UNITS], description: 'Unit of the values, for the digest and the Explore link.' },
@@ -76,7 +77,7 @@ export const query: ToolDef = {
       args,
       c,
       expr: String(args.expr),
-      r: rangeOf(s, args, c),
+      r: rangeOf(s, args, c, undefined, args.format === 'table' ? tableStep : autoStep),
       instant: args.instant === true,
       format: (args.format as Query['format'] | undefined) ?? 'digest',
       topK: (args.top_k as number | undefined) ?? 10,
@@ -97,6 +98,26 @@ const notFor = (q: Query, what: 'numbers' | 'traces' | 'log lines'): string => {
   if (what !== 'numbers' && q.instant) out.push('"instant" is for numbers')
   return out.length ? `Note: ${out.join(', and ')}; this query returns ${what}.\n` : ''
 }
+/** The longest window the query reads back from each step (`[5m]`), in seconds; null when it has none or one that is not plain. */
+const longest = (windows: (number | null)[]): number | null => (windows.length && !windows.includes(null) ? Math.max(...(windows as number[])) : null)
+
+/** What a PromQL expression says of its numbers: whether `increase()` makes them, and its longest window. */
+function aboutPromQL(expr: string): { increase: boolean; window: number | null } {
+  let ast: Node
+  try {
+    ast = parsePromQL(expr).ast
+  } catch {
+    return { increase: false, window: null }
+  }
+  let increase = false
+  const windows: number[] = []
+  walk(ast, (n) => {
+    if (n.type === 'call' && n.fn === 'increase') increase = true
+    if ((n.type === 'selector' || n.type === 'subquery') && n.range !== undefined) windows.push(n.range)
+  })
+  return { increase, window: longest(windows) }
+}
+
 const numbersFormat = (q: Query) => (q.format === 'lines' ? 'digest' : q.format)
 
 // ---- PromQL ----
@@ -112,6 +133,7 @@ async function promQuery(q: Query): Promise<ToolResult> {
   if (!res.ok) throw promError(res, expr)
   addCost(s.usage, res.headers)
   const note = notFor(q, 'numbers')
+  const { increase, window } = aboutPromQL(expr)
   return numbersResult(
     {
       ...q,
@@ -119,6 +141,8 @@ async function promQuery(q: Query): Promise<ToolResult> {
       link: exploreLink(s.appUrl, expr, r, q.unit),
       warnings: res.warnings.map((w) => clean(w, { max: MAX.error })),
       ...(note ? { note } : {}),
+      ...(increase ? { about: 'increase() is an estimate from samples and need not be a whole number.\n' } : {}),
+      window,
       // A log selector is valid PromQL that matches nothing.
       ...(selectsNoMetric(expr) ? { none: 'It names no metric: for log lines call again with "lang": "logql"; for metrics, validate_query checks the names against this tenant.' } : {}),
     },
@@ -130,13 +154,14 @@ async function promQuery(q: Query): Promise<ToolResult> {
 
 /** The answer to a TraceQL or LogQL query that matched nothing: why, as far as names tell, and which services have data. */
 async function nothing(q: Query, lang: SignalLang, resultType: 'traces' | 'logs', note: string): Promise<ToolResult> {
+  const { rows } = q.s.usage
   const names = await checkNames(q.s, lang, q.expr, q.r)
   return pagedResult({
     tool: q.tool,
     s: q.s,
     args: q.args,
     maxTokens: q.maxTokens,
-    header: `${note}query: ${LANG_NAME[lang]} over ${spanText(q.r)}: no ${resultType === 'traces' ? 'trace' : 'line'} matched. ${emptyReason(names, lang)}\n`,
+    header: `${note}query: ${LANG_NAME[lang]} over ${spanText(q.r)}: no ${resultType === 'traces' ? 'trace' : 'line'} matched. ${emptyReason(names, lang, q.expr, rows)}\n`,
     items: [],
     offset: 0,
     pinned: pinRange(q.r),
@@ -150,9 +175,10 @@ async function nothing(q: Query, lang: SignalLang, resultType: 'traces' | 'logs'
 /** Numbers of a TraceQL or LogQL query, in the same formats as PromQL's. */
 async function numbers(q: Query, lang: SignalLang, data: PromData, about: string, when?: string): Promise<ToolResult> {
   const empty = (data.resultType === 'matrix' || data.resultType === 'vector') && data.result.length === 0
+  const { rows } = q.s.usage
   const names = empty ? await checkNames(q.s, lang, q.expr, q.r) : null
   return numbersResult(
-    { ...q, format: numbersFormat(q), instant: q.instant, lang: LANG_NAME[lang], warnings: [], note: notFor(q, 'numbers'), about, ...(when ? { when } : {}), footer: () => costText(q.s.usage), ...(names ? { none: emptyReason(names, lang), noneText: namesText(names) } : {}) },
+    { ...q, format: numbersFormat(q), instant: q.instant, lang: LANG_NAME[lang], warnings: [], note: notFor(q, 'numbers'), about, window: lang === 'logql' ? longest([...bare(q.expr).matchAll(/\[([^\]]*)\]/g)].map((m) => durationOf(m[1]!))) : null, ...(when ? { when } : {}), footer: () => costText(q.s.usage), ...(names ? { none: emptyReason(names, lang, q.expr, rows), noneText: namesText(names) } : {}) },
     data,
   )
 }
@@ -182,9 +208,10 @@ async function traceQuery(q: Query): Promise<ToolResult> {
     return foundTraces({ ...q, limit, note: notFor(q, 'traces') }, res.data)
   }
   const m = matrixOf(res.data as TempoMetricsResponse | TempoInstantMetricsResponse, r.end)
-  if (!q.instant) return numbers(q, 'traceql', m, 'Each point is over the step that ends at it.\n')
+  const unset = m.result.some((x) => x.metric.status === 'unset') ? 'unset: the span did not say that it failed.\n' : ''
+  if (!q.instant) return numbers(q, 'traceql', m, `Each point is over the step that ends at it.\n${unset}`)
   const v: PromData = { resultType: 'vector', result: m.result.filter((x) => x.values.length > 0).map((x) => ({ metric: x.metric, value: x.values[x.values.length - 1]! })) }
-  return numbers(q, 'traceql', v, '', `one value over ${spanText(r)}`)
+  return numbers(q, 'traceql', v, unset, `one value over ${spanText(r)}`)
 }
 
 // ---- LogQL ----

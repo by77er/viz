@@ -137,6 +137,10 @@ export function shorterRange(error: string, r: { start: number; end: number }): 
 /** A range as the two arguments every tool takes: `"from": "…", "to": "…"`. */
 export const rangeArgs = (r: { start: number; end: number }): string => `"from": "${isoOf(r.start)}", "to": "${isoOf(r.end)}"`
 
+/** How often a range like `w` has to be asked for to cover `r`, as a sentence: a caller knows before it starts. */
+export const callsText = (r: { start: number; end: number }, w: { start: number; end: number }): string =>
+  `The whole range takes about ${countText(Math.ceil((r.end - r.start) / (w.end - w.start)))} such calls.`
+
 // ---- cost ----
 
 /** Bytes, for a person or a model: `812 B`, `1.2 MB`. */

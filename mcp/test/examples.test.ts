@@ -23,7 +23,7 @@ beforeAll(async () => {
 })
 
 /** The rank of a panel's badge: breaching first, then anomalous, then the rest. */
-const rank = (badge: string): number => ({ CRIT: 0, WARN: 1, INFO: 2, OUTLIER: 3 } as Record<string, number>)[badge] ?? 4
+const rank = (badge: string): number => ({ CRIT: 0, WARN: 1, INFO: 2, 'FAR FROM THE OTHERS': 3 } as Record<string, number>)[badge] ?? 4
 
 describe('read_dashboard on the examples', () => {
   for (const name of NAMES) {

@@ -434,7 +434,7 @@ function trendText(t: Trend | null): string {
 
 function flags(s: SeriesDigest): string {
   const f: string[] = []
-  if (s.outlier) f.push(`outlier z=${formatNumber(s.z)}`)
+  if (s.outlier) f.push(`far from the other series (z ${formatNumber(s.z)})`)
   if (s.worst && s.state && s.worst !== s.state) f.push(`reached ${s.worst}`)
   if (s.gaps.count) f.push(`${s.gaps.count} gap${s.gaps.count > 1 ? 's' : ''}`)
   if (s.stale !== undefined) f.push(`stale ${formatNumber(s.stale)}s`)
@@ -451,7 +451,7 @@ function badge(p: PanelDigest): string {
   if (p.unread) return p.unread.badge
   if (p.noData) return 'NO DATA'
   if (p.state && p.state !== 'ok') return p.state.toUpperCase()
-  if (p.outliers) return 'OUTLIER'
+  if (p.outliers) return 'FAR FROM THE OTHERS'
   return p.state === 'ok' ? 'ok' : ''
 }
 
@@ -496,7 +496,7 @@ function panelBlock(p: PanelDigest, format: 'markdown' | 'tsv', k: number): stri
   const shown = p.series.slice(0, k)
   const meta = [p.kind, p.unit].filter(Boolean).join(', ')
   if (format === 'tsv') {
-    const lines = [`# ${p.id}\t${p.kind}\t${p.unit ?? ''}\t${b}\t${clean(p.title)}\t${p.seriesCount} series${p.outliers ? `, ${p.outliers} outlier` : ''}`]
+    const lines = [`# ${p.id}\t${p.kind}\t${p.unit ?? ''}\t${b}\t${clean(p.title)}\t${p.seriesCount} series${p.outliers ? `, ${p.outliers} far from the others` : ''}`]
     for (const s of shown) {
       lines.push([p.id, clean(s.name), formatNumber(s.value), formatNumber(s.min), formatNumber(s.max), formatNumber(s.mean), trendText(s.trend), stateText(s), flags(s)].join('\t'))
     }
@@ -517,7 +517,7 @@ function panelBlock(p: PanelDigest, format: 'markdown' | 'tsv', k: number): stri
     return lines.join('\n') + '\n\n'
   }
   const summary = [`${p.seriesCount} series`]
-  if (p.outliers) summary.push(`${p.outliers} outlier${p.outliers > 1 ? 's' : ''}`)
+  if (p.outliers) summary.push(`${p.outliers} far from the others`)
   if (p.worst && p.worst !== 'ok' && p.worst !== p.state) summary.push(`reached ${p.worst} in window`)
   lines.push(summary.join(', ') + '.')
   if (shown.length) {
@@ -565,8 +565,8 @@ export function renderDigest(d: DashboardDigest, opts: RenderOptions): RenderedD
     else if (p.noData) counts.nodata++
   }
   // Only what there is: "0 no data" reads like a panel without data to whoever skims for the words.
-  const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outlier, 'with outliers'], [counts.nodata, 'no data'], [counts.unread, 'not read']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`)
-  const status = `${total} panels: ${found.join(', ') || 'none breaching, with outliers or empty'}`
+  const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outlier, 'with a series far from the others'], [counts.nodata, 'no data'], [counts.unread, 'not read']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`)
+  const status = `${total} panels: ${found.join(', ') || 'none breaching, empty or with a series far from the others'}`
   let header: string
   if (format === 'tsv') {
     header = `# dashboard\t${d.id}\t${clean(d.title)}${d.revision ? `\trev ${d.revision.slice(0, 12)}` : ''}\n# ${status}\n`

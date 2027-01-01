@@ -253,13 +253,15 @@ export function namesSay(n: Names, lang: SignalLang): string {
 
 /**
  * One trusted sentence on why the query found nothing, from what was looked up. It quotes no name:
- * those are in the data block.
+ * those are in the data block. `rows` is how many lines or spans the query read.
  */
-export function emptyReason(n: Names, lang: SignalLang): string {
+export function emptyReason(n: Names, lang: SignalLang, expr: string, rows: number): string {
   const within = n.shortened ? ` (looked at its most recent part, ${spanText(n.shortened)})` : ''
   if (n.problem) return ''
   const said = namesSay(n, lang)
   if (said) return said
+  // Nothing stands after the braces, or nothing was there for it to leave out.
+  if (n.streams !== null && (rows === 0 || /^\s*\{[^{}]*\}\s*$/.test(bare(expr)))) return 'These streams have no line in this range.'
   if (n.streams !== null) return `The labels in the braces match ${plural(n.streams, 'stream')}${within}: what follows them leaves nothing over.`
   return `What it names has data${within}, as far as was looked up; nothing meets all its conditions together. Drop one condition at a time.`
 }

@@ -6,7 +6,7 @@ import { type CursorState, type Item, budgetOf, lazyItem } from '../page'
 import type { Session } from '../session'
 import { costText, countText, durationText, isoNs, plural, traceIdOf } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
-import { type Attr, type Trace, type TraceSpan, ancestors, attr, criticalPath, durationNs, errorOrigins, mainRoot, outline, pathTime, traceOf } from '../traces'
+import { type Attr, type SpanGroup, type Trace, type TraceSpan, ancestors, attr, childrenOf, criticalPath, durationNs, errorOrigins, mainRoot, outline, pathTime, traceOf } from '../traces'
 import { cell, clean, cleanLabels, joined, labelsText, MAX, pairsText, quoted } from '../untrusted'
 import { cursorOf } from './common'
 import { LABEL_CHARS, levelAndService, rowsText } from './lines'
@@ -26,7 +26,7 @@ export const MAX_TREE_SPANS = 60
 export const MAX_ERRORS = 10
 /** Kinds of spans the summary's critical path names. */
 const PATH_ROWS = 8
-/** Children of one span listed by `span_id`. */
+/** Rows for the children of one span, with `span_id`. */
 const MAX_CHILDREN = 50
 /** Log lines read for one trace. */
 export const MAX_TRACE_LINES = 1000
@@ -108,6 +108,15 @@ function pathText(t: Trace, i: number): string {
   if (up.length === 0) return ''
   return up.length <= 5 ? named(up).join(' > ') : [...named(up.slice(0, 2)), `(${up.length - 4} spans)`, ...named(up.slice(-2))].join(' > ')
 }
+
+/** Equal spans on one line: how many, and their time. */
+const groupText = (g: SpanGroup): string =>
+  `${countText(g.spans)} × ${nameOf(g)} | ${g.spans > 1 ? `${durationText(g.total)} in all, longest ${durationText(g.longest)}` : durationText(g.longest)}${g.errors ? ` | ${plural(g.errors, 'ERROR', 'ERRORS')}` : ''}`
+const groupData = (g: SpanGroup): Record<string, unknown> => ({ service: clean(g.service, { max: MAX.label }) || null, name: clean(g.name, { max: MAX.label }), spans: g.spans, errors: g.errors, totalMs: g.total / 1e6, longestMs: g.longest / 1e6 })
+
+/** What has no row, under a span of `service`: the names when they are few, with the service where it is another one. */
+const restText = (r: { spans: number; errors: number; kinds: number; names: { service: string; name: string }[] }, service: string | null, one: string, many?: string): string =>
+  `(${plural(r.spans, one, many)}${r.names.length ? `: ${r.names.map((x) => (x.service === service ? cell(x.name, 160) || '(no name)' : nameOf(x))).join(', ')}` : ` of ${plural(r.kinds, 'kind')}`}${r.errors ? ` | ${plural(r.errors, 'ERROR', 'ERRORS')}` : ''})`
 
 // ---- the summary ----
 
@@ -235,11 +244,11 @@ function summary(q: Call): ToolResult {
       const g = row
       items.push({
         key: `g${g.under ?? 'r'}:${items.length}`,
-        text: `${pad}(${countText(g.spans)} × ${nameOf(g)} | ${g.spans > 1 ? `${durationText(g.total)} in all, longest ${durationText(g.longest)}` : durationText(g.longest)}${g.errors ? ` | ${plural(g.errors, 'ERROR', 'ERRORS')}` : ''})\n`,
-        data: { row: 'group', depth: g.depth, under: underOf(g.under), service: clean(g.service, { max: MAX.label }) || null, name: clean(g.name, { max: MAX.label }), spans: g.spans, errors: g.errors, totalMs: g.total / 1e6, longestMs: g.longest / 1e6 },
+        text: `${pad}(${groupText(g)})\n`,
+        data: { row: 'group', depth: g.depth, under: underOf(g.under), ...groupData(g) },
       })
     } else {
-      items.push({ key: `r${row.under ?? 'r'}:${items.length}`, text: `${pad}(${plural(row.spans, 'more span')} of ${plural(row.kinds, 'kind')}${row.errors ? ` | ${plural(row.errors, 'ERROR', 'ERRORS')}` : ''})\n`, data: { row: 'rest', depth: row.depth, under: underOf(row.under), spans: row.spans, errors: row.errors, kinds: row.kinds } })
+      items.push({ key: `r${row.under ?? 'r'}:${items.length}`, text: `${pad}${restText(row, row.under === null ? null : t.spans[row.under]!.service, 'more span')}\n`, data: { row: 'rest', depth: row.depth, under: underOf(row.under), spans: row.spans, errors: row.errors, kinds: row.kinds } })
     }
   }
 
@@ -309,12 +318,16 @@ function oneSpan(q: Call, spanId: string): ToolResult {
     for (const l of x.links) add('link', `link to trace ${l.traceId || '-'} span ${l.spanId || '-'}${l.attrs.length ? ` | ${pairsText(l.attrs.slice(0, 10), 120)}` : ''}`, { row: 'link', traceId: l.traceId || null, spanId: l.spanId || null, attributes: Object.fromEntries(l.attrs.slice(0, 50).map(([k, v]) => [clean(k, { max: MAX.name }), clean(v, { max: MAX.label })])) })
     const lost = [x.dropped.attributes ? `${countText(x.dropped.attributes)} attributes` : '', x.dropped.events ? `${countText(x.dropped.events)} events` : '', x.dropped.links ? `${countText(x.dropped.links)} links` : ''].filter(Boolean)
     if (lost.length) add('dropped', `the client left out ${lost.join(', ')}`, { row: 'dropped', ...x.dropped })
-    for (const c of x.children.slice(0, MAX_CHILDREN)) {
-      const y = t.spans[c]!
-      add('child', `child ${nameOf(y)} | ${offsetOf(t, y.start)} | ${durationText(durationNs(y))}${y.error ? ' | ERROR' : ''} | ${y.id || '-'}`, { row: 'child', ...spanData(t, y) })
+    for (const c of childrenOf(t, x.i, MAX_CHILDREN)) {
+      if (c.kind === 'rest') {
+        add('child', restText(c, x.service, 'more child', 'more children'), { row: 'children', more: c.spans, errors: c.errors, kinds: c.kinds })
+        continue
+      }
+      const y = t.spans[c.span]!
+      if (c.kind === 'group') add('child', `children ${groupText(c)}: ${y.id || '-'}`, { row: 'childGroup', ...groupData(c), longestSpanId: y.id || null })
+      else add('child', `child ${nameOf(y)} | ${offsetOf(t, y.start)} | ${durationText(durationNs(y))}${y.error ? ' | ERROR' : ''} | ${y.id || '-'}`, { row: 'child', ...spanData(t, y) })
     }
-    if (x.children.length > MAX_CHILDREN) add('child', `(${plural(x.children.length - MAX_CHILDREN, 'more child', 'more children')})`, { row: 'children', more: x.children.length - MAX_CHILDREN })
-    if (x.scope) pair('scope', ['instrumentation', x.scope])
+    if (x.scope) add('scope', `instrumentation library = ${clean(x.scope, { max: MAX.long })}`, { row: 'scope', name: 'instrumentation', value: clean(x.scope, { max: MAX.long }) })
     for (const a of x.resource) pair('resource', a)
   }
   const services = new Set(t.spans.map((x) => x.service)).size

@@ -6,7 +6,7 @@ import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
 import { cell, clean, MAX, quoted } from '../untrusted'
-import { LANG_NAME, type SignalLang, bytesText, countText, otherLanguage, plural, rangeArgs, selectsNoMetric, shorterRange, costText } from '../signals'
+import { LANG_NAME, type SignalLang, bytesText, callsText, countText, otherLanguage, plural, rangeArgs, selectsNoMetric, shorterRange, costText } from '../signals'
 import { type CursorState } from '../page'
 import type { ToolResult } from '../tool'
 import { type TimeRange, cursorOf, errorKind, looksLikeCounter, pinRange, rangeOf, rangeText, spanText } from './common'
@@ -292,7 +292,7 @@ async function validateSignal(q: SignalCheck): Promise<ToolResult> {
   const atMost = plan.rowsAtMost !== null && plan.rowsAtMost > plan.rowsAtLeast ? ` to ${countText(plan.rowsAtMost)}` : ''
   // "Within the limits" is a promise, and the plan can make it only for what it counted whole: the files.
   const fits =
-    plan.refusal ? `It would be refused, before anything is read.${shorter ? ` A range that should fit: ${rangeArgs(shorter)}.` : ''}`
+    plan.refusal ? `It would be refused, before anything is read.${shorter ? ` A range that should fit: ${rangeArgs(shorter)}. ${callsText(r, shorter)}` : ''}`
     : plan.filesListed === 0 ? 'Nothing of this range is in files yet: how much it holds is known when it is read.'
     : plan.rowsAtMost === null ? `One query may hold ${countText(plan.rowsLimit)} ${rows}s; whether it holds more is known when the traces are read.`
     : plan.rowsAtMost > plan.rowsLimit ? `It may be refused: one query may hold ${countText(plan.rowsLimit)} ${rows}s.`

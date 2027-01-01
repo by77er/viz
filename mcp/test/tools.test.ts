@@ -275,7 +275,7 @@ describe('query', () => {
     expect(r.structured.format).toBe('digest')
     expect(r.structured.complete).toBe(true)
     expect(r.structured.seriesTotal).toBe(3)
-    expect(r.text).toMatch(/3 series, \d+ outlier\(s\); complete\./)
+    expect(r.text).toMatch(/; 3 series; complete\./)
     for (const item of r.structured.data.items) {
       expect(item).not.toHaveProperty('values')
       expect(item).not.toHaveProperty('points', expect.any(Array))
@@ -295,7 +295,7 @@ describe('query', () => {
     const sc = await rest(h, agent.key, 'query', { expr: 'scalar(sum(kube_node_info))', instant: true })
     expect(sc.structured.data.items[0].value).toBe(4)
     const table = await rest(h, agent.key, 'query', { expr: 'viz_shard_oldest_unflushed_seconds', format: 'table' })
-    expect(table.structured.data.items[0].values).toHaveLength(24)
+    expect(table.structured.data.items[0].values).toHaveLength(12)
     const raw = await rest(h, agent.key, 'query', { expr: 'viz_shard_oldest_unflushed_seconds', format: 'series', step: '1m', max_tokens: 400 })
     expect(raw.structured.truncated).toBe(true)
     expect(raw.structured.data.items[0].points.length).toBeLessThanOrEqual(60)

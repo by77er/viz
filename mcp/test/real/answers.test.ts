@@ -26,6 +26,10 @@ beforeAll(async () => {
   const span = (service: string, n: number, name: string, start: number, ms: number, more: object = {}) => ({ service, name, kind: 2, traceId: id(n + 100, 32), spanId: id(n + 100, 16), start, end: start + ms, ...more })
   const six = NOW - 375 * MIN
   await w.send({
+    series: [
+      { labels: { __name__: 'jobs_running' }, samples: Array.from({ length: 31 }, (_, i) => [NOW - (31 - i) * MIN, i % 4]) },
+      { labels: { __name__: 'jobs_total' }, samples: Array.from({ length: 31 }, (_, i) => [NOW - (31 - i) * MIN, 100 + Math.floor(i / 2)]) },
+    ],
     traces: [
       ...spanRequests(
         [
@@ -36,6 +40,10 @@ beforeAll(async () => {
           // A call of 200 ms after the other, each ending a millisecond after the next one began.
           span('shop', 400, 'GET /page', NOW - 10 * MIN, 1000, { traceId: id(3, 32) }),
           ...Array.from({ length: 5 }, (_, i) => span('shop', 401 + i, `step ${i + 1}`, NOW - 10 * MIN + i * 200, i < 4 ? 201 : 200, { traceId: id(3, 32), parentId: id(500, 16) })),
+          // Pages one after the other, and a heartbeat beside them.
+          span('report', 700, 'build', NOW - 15 * MIN, 2000, { traceId: id(4, 32) }),
+          ...Array.from({ length: 21 }, (_, i) => span('report', 701 + i, 'page', NOW - 15 * MIN + 80 * i, i === 5 ? 80 : 50, { traceId: id(4, 32), parentId: id(800, 16), ...(i === 9 ? { error: 'row 7' } : {}) })),
+          ...Array.from({ length: 9 }, (_, i) => span('report', 730 + i, 'heartbeat', NOW - 15 * MIN + 200 * i, 1, { traceId: id(4, 32), parentId: id(800, 16) })),
         ],
         () => ({}),
       ),
@@ -86,6 +94,54 @@ describe('search_telemetry', () => {
   })
 })
 
+describe('a table of a count', () => {
+  const sum = (r: { structured: any }): number => items(r).reduce((a, x) => a + x.values.reduce((b: number, v: number | null) => b + (v ?? 0), 0), 0)
+  /** Six hours that end at a whole quarter of an hour, and ones that do not. */
+  const six = (end: number) => ({ from: new Date(end - 360 * MIN).toISOString(), to: new Date(end).toISOString() })
+  const QUARTER = Math.ceil(NOW / (15 * MIN)) * 15 * MIN
+
+  it('without a step, holds all of it, in each of the languages', async () => {
+    for (const end of [QUARTER, NOW]) {
+      const traces = await ask('query', { lang: 'traceql', expr: '{ resource.service.name = "reports" } | count_over_time()', format: 'table', ...six(end) })
+      expect([traces.structured.range.step, sum(traces)], traces.text).toEqual([900, 100])
+      const logs = await ask('query', { lang: 'logql', expr: 'sum(count_over_time({app="api"}[15m]))', format: 'table', ...six(end) })
+      expect([logs.structured.range.step, sum(logs)], logs.text).toEqual([900, 46])
+      expect(items(logs)[0].values).toHaveLength(24)
+      const metrics = await ask('query', { expr: 'sum(count_over_time(jobs_running[15m]))', format: 'table', ...six(end) })
+      expect([metrics.structured.range.step, sum(metrics)], metrics.text).toEqual([900, 31])
+      for (const r of [traces, logs, metrics]) expect(r.text).toContain('of 15m (the value at the end of each)')
+    }
+  })
+
+  it('with a finer step, says that it does not', async () => {
+    const r = await ask('query', { lang: 'logql', expr: 'sum(count_over_time({app="api"}[5m]))', format: 'table', step: '5m', ...six(QUARTER) })
+    expect(r.text).toContain('24 bucket(s) of 15m (the last of 3 points in each; the others are not shown)')
+  })
+})
+
+describe('increase()', () => {
+  it('is said to be an estimate: of 15 more jobs it makes another number', async () => {
+    const r = await ask('query', { expr: 'increase(jobs_total[29m30s])', instant: true })
+    expect(items(r)[0].last, r.text).not.toBe(Math.round(items(r)[0].last))
+    expect(r.text).toContain('\nincrease() is an estimate from samples and need not be a whole number.\n')
+    expect((await ask('query', { expr: 'jobs_total', instant: true })).text).not.toContain('estimate')
+  })
+})
+
+describe('no line', () => {
+  it('of streams that have none in the range, and of a filter that none passes, are told apart', async () => {
+    // The first line stands where the range ends, which is not in it.
+    const before = { from: new Date(NOW - 40 * MIN).toISOString(), to: new Date(NOW - 30 * MIN).toISOString() }
+    for (const expr of ['{host="h1"}', '{host="h1"} |= "cron"']) {
+      const r = await ask('query', { lang: 'logql', expr, ...before })
+      expect(r.structured.matched).toBe(0)
+      expect(r.text, expr).toContain('no line matched. These streams have no line in this range.\n')
+    }
+    const filtered = await ask('query', { lang: 'logql', expr: '{host="h1"} |= "nothing says this"' })
+    expect(filtered.text).toContain('The labels in the braces match 1 stream: what follows them leaves nothing over.')
+  })
+})
+
 describe('log lines', () => {
   it('levels written as numbers, and levels in colour, put the errors first', async () => {
     const pino = await ask('query', { lang: 'logql', expr: '{app="api"} | json' })
@@ -121,6 +177,14 @@ describe('get_trace', () => {
   it('calls that overlap by a moment each have their time', async () => {
     const r = await ask('get_trace', { trace_id: id(3, 32), at: new Date(NOW - 10 * MIN).toISOString() })
     for (let i = 1; i <= 5; i++) expect(r.text).toMatch(new RegExp(`shop: step ${i} 20[01]ms \\(20%\\)`))
+  })
+
+  it('one span: equal children are one line, and every failed one comes first', async () => {
+    const r = await ask('get_trace', { trace_id: id(4, 32), at: new Date(NOW - 15 * MIN).toISOString(), span_id: id(800, 16) })
+    const rows = items(r).filter((x) => /^child/.test(x.row))
+    expect(rows.map((x) => [x.row, x.name, x.spans ?? 1, x.error ?? x.errors > 0]), r.text).toEqual([['child', 'page', 1, true], ['childGroup', 'page', 20, false], ['childGroup', 'heartbeat', 9, false]])
+    expect(rows[1]).toMatchObject({ totalMs: 20 * 50 + 30, longestMs: 80, longestSpanId: id(806, 16) })
+    expect(r.text).toContain(`children 20 × report: page | 1.03s in all, longest 80ms: ${id(806, 16)}\n`)
   })
 
   it('of six hours, asked for with its start: its last span is in it', async () => {
