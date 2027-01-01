@@ -238,7 +238,7 @@ With an API key, `tools/list` lists only the tools the key can call. With an OAu
 
 An application that you approved when the page still said "read your metrics" goes on reading metrics, and nothing else. Asked for logs or traces, its tools answer `approval-needed`. To let it read them:
 
-1. Sign out of viz in the application, or remove viz there. In Claude Code, type `/mcp`, choose viz, then **Clear authentication**.
+1. Sign out of viz in the application, or remove viz there. In Claude Code, type `/mcp`, choose viz, then **Clear authentication**, or run `claude mcp logout viz`.
 2. [Connect it](#clients) as you did the first time. viz's page opens, and now names all three.
 3. Tick the box that ends the earlier connection, if the page shows it.
 

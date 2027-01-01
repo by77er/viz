@@ -75,7 +75,7 @@ No tool was called, and no application was connected again. Whether each client 
 
 | Finding | What was done |
 |---|---|
-| MD-1 | Repaired: three steps on the MCP page, and Troubleshooting leads to them. Claude Code's own words for signing out are from its documentation; the steps are tried with it on the stage (spike S26). |
+| MD-1 | Repaired: three steps on the MCP page, and Troubleshooting leads to them. The steps were tried on a stage with Claude Code 2.1.358 (spike S26): signing out ends its connection at viz at once, and the page that opens then names all three. |
 | MD-2 | Repaired here for code inside text (`font-variant-ligatures: none`). Blocks of code get the same with version 10 of the design system, which draws them in this font for the first time. |
 | MD-3 | Repaired with the sentences proposed. |
 | MD-4 | Repaired with the sentences proposed. |
