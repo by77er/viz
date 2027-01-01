@@ -1146,9 +1146,9 @@ peak at 18,000 spans before; now the records are collected in place, 36.4 MiB, a
 charged 256 bytes more); a log query over rows whose structured metadata differs per line (a
 trace id) kept a label set per line to the end, uncounted (36.1 MiB peak, 46.3 MiB charged once
 counted; now let go when the `limit` cuts their entries: 28.1 and 25.6). Every peak is within the
-budget plus what was handed in plus 3.3 MiB. The two LogQL metric queries of the generator are
-refused by `maxSeries` (10,000): its structured metadata makes a series per line, as in Loki
-(training knowledge), so they say nothing about memory and are not in the table. Natively, the
+budget plus what was handed in plus 3.3 MiB. The two LogQL metric queries of the generator were
+refused by `maxSeries` (10,000) then, a series per line, and are not in the table; a sum over lines
+has a series a group now (D115, `test/logcharts.test.ts`). Natively, the
 review's cases each peak within the budget plus 8 MiB beyond their request
 (`engine/wasm-query/README.md`, "ABI 8").
 
@@ -1277,16 +1277,8 @@ test" and `/api/status/buildinfo` to choose features; Grafana's Loki data source
 labels query. viz answers neither buildinfo path for these APIs (Prometheus' answers), and
 reporting a Tempo or Loki version it is not could switch on features viz does not have.
 
-**No Grafana data source has been pointed at viz.** How one would be (the deploy README's "A
-client run", on a staged deployment with `INGEST_SIGNALS` and `QUERY_SIGNALS` on and a key with
-`read` and `write`): send a corpus through the gateway (`edge/scripts/otel-corpus.mjs
---requests`); in a Grafana of a current release, add a Tempo data source with URL
-`https://<staged host>` and a custom header `Authorization: Bearer <key>`, and a Loki data
-source the same way; press "Save & test" on each (and record which paths the gateway logged);
-then in Explore run a TraceQL search, open a trace by ID from it, run the trace view's "logs for
-this span" link if configured, a LogQL range query, a metric query, and the label browser; record
-each answer and any error text shown. The gateway must route `/api/echo` first ("Needed changes
-elsewhere", 5).
+Grafana 12.3.0 was run against a stage on S17 ("What remains before the flag", 3), and Grafana 13.4.1 in the platform review
+of December 2026 (`design/reviews/platform-2026-12/query.md` lists every request of its that failed).
 
 ### Measurements before the review (measured here)
 

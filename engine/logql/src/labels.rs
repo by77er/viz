@@ -20,6 +20,8 @@ pub enum Cat {
 #[derive(Debug, Clone, Default)]
 pub struct LabelSet {
     items: Vec<(String, String, Cat)>,
+    /// A label filter that names `__error__` has met this entry's error.
+    asked: bool,
 }
 
 impl LabelSet {
@@ -33,7 +35,7 @@ impl LabelSet {
                 items.push((k.clone(), v.clone(), Cat::Meta));
             }
         }
-        LabelSet { items }
+        LabelSet { items, asked: false }
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -91,9 +93,24 @@ impl LabelSet {
         self.has(ERROR)
     }
 
+    /// Note that a label filter on `__error__` meets the entry: if it has an error and passes, the
+    /// query has said what to do with it.
+    pub fn ask_error(&mut self) {
+        self.asked |= self.has_error();
+    }
+
+    pub fn error_asked(&self) -> bool {
+        self.asked
+    }
+
     /// The labels as sorted pairs.
     pub fn sorted(&self) -> Vec<(String, String)> {
-        let mut v: Vec<(String, String)> = self.items.iter().map(|(n, v, _)| (n.clone(), v.clone())).collect();
+        self.sorted_where(|_| true)
+    }
+
+    /// The labels whose names `keep` admits, as sorted pairs.
+    pub fn sorted_where(&self, keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self.items.iter().filter(|(n, _, _)| keep(n)).map(|(n, v, _)| (n.clone(), v.clone())).collect();
         v.sort();
         v
     }

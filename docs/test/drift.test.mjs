@@ -92,6 +92,9 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name'],
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
+    // The query languages' own functions, and those of Prometheus and Loki that the query page says viz does not have.
+    ...['count_over_time', 'bytes_over_time', 'bytes_rate'],
+    ...['limit_ratio', 'histogram_avg', 'histogram_count', 'histogram_sum', 'histogram_stddev', 'histogram_stdvar', 'histogram_fraction', 'histogram_quantiles', 'approx_topk', 'lookback_delta'],
   ])
   const unknown = new Set()
   for (const text of Object.values(md)) for (const s of spans(text).filter((x) => !x.includes('/'))) for (const m of s.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) if (!known.has(m[0]) && !/^[a-z]+_(total|seconds|bytes|celsius)$/.test(m[0])) unknown.add(m[0])

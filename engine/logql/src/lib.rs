@@ -22,6 +22,7 @@ pub mod ast;
 use viz_goregex as goregex;
 mod error;
 mod eval;
+mod feed;
 mod ip;
 mod json;
 mod jsonwalk;
@@ -38,16 +39,36 @@ mod text;
 
 pub use ast::{Expr, LineFilterOp, Matcher, MatchOp};
 pub use error::Error;
+pub use feed::Feed;
 pub use eval::{Data, Direction, Options, QueryResult, SeriesOut, Stats, StreamOut};
 pub use output::error_json;
 pub use source::{LogRow, LogSource, LogStream, MemSource, SelectRequest};
 
-/// Parse and validate a query.
+/// Parse and validate a query as Loki's parser does: a line filter's regular expression is not
+/// compiled yet (it accepts `|~ "error\\\\"`, which then fails when it runs).
 pub fn parse(query: &str) -> Result<Expr, Error> {
-    parser::parse(query)
+    parser::parse(query, false)
 }
 
-fn grid(start_ns: i64, end_ns: i64, step_ns: i64, opts: &Options) -> Result<eval::Grid, Error> {
+/// Parse a query that is to be planned or evaluated: a line filter's regular expression that does
+/// not compile is a parse error with its place, like every other one (Loki answers 400 too).
+pub(crate) fn checked(query: &str) -> Result<Expr, Error> {
+    parser::parse(query, true)
+}
+
+pub(crate) fn backwards() -> Error {
+    Error::Parse { msg: "end timestamp must not be before or equal to start time".into(), line: 0, col: 0 }
+}
+
+pub(crate) fn not_instant() -> Error {
+    Error::Parse {
+        msg: "log queries are not supported as an instant query type, please change your query to a range query type".into(),
+        line: 0,
+        col: 0,
+    }
+}
+
+pub(crate) fn grid(start_ns: i64, end_ns: i64, step_ns: i64, opts: &Options) -> Result<eval::Grid, Error> {
     if step_ns <= 0 {
         return Err(Error::Parse {
             msg: "zero or negative query resolution step widths are not accepted. Try a positive integer".into(),
@@ -56,27 +77,29 @@ fn grid(start_ns: i64, end_ns: i64, step_ns: i64, opts: &Options) -> Result<eval
         });
     }
     if end_ns < start_ns {
-        return Err(Error::Parse { msg: "end timestamp must not be before or equal to start time".into(), line: 0, col: 0 });
+        return Err(backwards());
     }
-    let n = ((end_ns as i128 - start_ns as i128) / step_ns as i128) as u128 + 1;
-    if n > opts.max_steps as u128 {
+    // The steps from start to end, not the points at them (one more), are what Loki and Prometheus
+    // bound: a range of exactly `max_steps` steps is answered.
+    let steps = ((end_ns as i128 - start_ns as i128) / step_ns as i128) as u128;
+    if steps > opts.max_steps as u128 {
         return Err(Error::Parse {
             msg: format!("exceeded maximum resolution of {} points per timeseries. Try increasing the value of the step parameter", opts.max_steps),
             line: 0,
             col: 0,
         });
     }
-    Ok(eval::Grid { start: start_ns, step: step_ns, n: n as usize })
+    Ok(eval::Grid { start: start_ns, step: step_ns, n: steps as usize + 1 })
 }
 
 /// A range query (`/loki/api/v1/query_range`). Log queries return the entries with
 /// `start_ns <= ts < end_ns` (at most `opts.limit`, in `opts.direction`); metric queries are
 /// evaluated at `start_ns`, `start_ns + step_ns`, … up to `end_ns`.
 pub fn query_range(src: &dyn LogSource, query: &str, start_ns: i64, end_ns: i64, step_ns: i64, opts: &Options) -> Result<QueryResult, Error> {
-    match parse(query)? {
+    match checked(query)? {
         Expr::Log(l) => {
             if end_ns < start_ns {
-                return Err(Error::Parse { msg: "end timestamp must not be before or equal to start time".into(), line: 0, col: 0 });
+                return Err(backwards());
             }
             eval::eval_logs(src, &l, start_ns, end_ns, opts)
         }
@@ -87,12 +110,8 @@ pub fn query_range(src: &dyn LogSource, query: &str, start_ns: i64, end_ns: i64,
 /// An instant query (`/loki/api/v1/query`). Only metric queries are accepted, as in Loki's
 /// HTTP API.
 pub fn query_instant(src: &dyn LogSource, query: &str, time_ns: i64, opts: &Options) -> Result<QueryResult, Error> {
-    match parse(query)? {
-        Expr::Log(_) => Err(Error::Parse {
-            msg: "log queries are not supported as an instant query type, please change your query to a range query type".into(),
-            line: 0,
-            col: 0,
-        }),
+    match checked(query)? {
+        Expr::Log(_) => Err(not_instant()),
         Expr::Metric(m) => eval::eval_metric(src, &m, eval::Grid { start: time_ns, step: 1, n: 1 }, true, opts),
     }
 }
@@ -118,7 +137,7 @@ pub struct SelectorInfo {
 /// `start_ns == end_ns` for an instant metric query). These are exactly the
 /// [`SelectRequest`]s evaluation makes, in order.
 pub fn selectors(query: &str, start_ns: i64, end_ns: i64, step_ns: i64) -> Result<Vec<SelectorInfo>, Error> {
-    let opts = Options { max_steps: usize::MAX, ..Options::default() };
+    let opts = Options { max_steps: usize::MAX - 1, ..Options::default() };
     let pushable = |stages: &[ast::Stage]| -> Vec<ast::LineFilter> {
         let mut out = Vec::new();
         for s in pipeline::order_stages(stages) {
@@ -130,7 +149,7 @@ pub fn selectors(query: &str, start_ns: i64, end_ns: i64, step_ns: i64) -> Resul
         }
         out
     };
-    match parse(query)? {
+    match checked(query)? {
         Expr::Log(l) => Ok(vec![SelectorInfo {
             matchers: l.matchers.clone(),
             start_ns,
@@ -141,10 +160,10 @@ pub fn selectors(query: &str, start_ns: i64, end_ns: i64, step_ns: i64) -> Resul
         Expr::Metric(m) => {
             let g = if start_ns == end_ns { eval::Grid { start: start_ns, step: 1, n: 1 } } else { grid(start_ns, end_ns, step_ns, &opts)? };
             let mut ranges = Vec::new();
-            eval::collect_ranges(&m, &mut ranges);
+            eval::collect_ranges(&m, None, &mut ranges);
             Ok(ranges
                 .into_iter()
-                .filter_map(|r| match r {
+                .filter_map(|(r, _)| match r {
                     ast::MetricExpr::Range { range, .. } => {
                         let (lo, hi) = eval::range_bounds(range, &g);
                         Some(SelectorInfo {

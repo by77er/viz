@@ -49,7 +49,7 @@ curl -sS https://viz.bitcru.sh/api/v1/plan \
 
 ### What a query cost {#cost}
 
-Every answer, errors included, carries headers named `X-Viz-…` that say what the query read: `X-Viz-Files-Read` and `X-Viz-Bytes-Read`, `X-Viz-Series-Loaded` and `X-Viz-Samples-Loaded`, `X-Viz-Engine-Ms`, `X-Viz-Execution` (`single` or `split`), and more. Browsers can read them. They are for understanding a query, not a contract: names may be added or changed.
+Every answer, errors included, carries headers named `X-Viz-…` that say what the query read: `X-Viz-Files-Read` and `X-Viz-Bytes-Read`, `X-Viz-Series-Loaded` and `X-Viz-Samples-Loaded`, `X-Viz-Engine-Ms`, `X-Viz-Execution` (`single` or `split`), and more. A page in a browser can read them if the operator of the deployment has listed its origin. They are for understanding a query, not a contract: names may be added or changed.
 
 ### Errors {#errors}
 
@@ -95,8 +95,17 @@ sum by (severity_text) (count_over_time({service_name="checkout"} |= "timed out"
 
 `severity_text` is the level of a record that came as OTLP ([what log records become](/docs/ingest#otlp-logs)). Lines pushed in Loki's format have the labels they were pushed with, often `level`.
 
+A chart that adds lines up (`sum`, by labels or of everything, directly around `count_over_time`, `rate`, `bytes_over_time` or `bytes_rate`) has one series for each group, whatever else the lines carry: a trace id beside each line, or a field that `| json` finds, makes none. Any other aggregation first makes a series of every distinct set of labels, and so of nearly every line that carries a value of its own. Put `| keep <labels>` before the range then, with the labels that the chart needs.
+
+A metric query over lines that a parser cannot read is refused, so that no count leaves them out without a word. Name `__error__` to count them: `sum by (__error__) (count_over_time({service_name="checkout"} | json | __error__!="" [5m]))`. To leave them out, add `| __error__=""`.
+
+Three small differences from Loki: a number divided by zero is `+Inf`, in Loki `NaN`; the points of a chart lie at `start` plus whole steps, where Loki moves them to multiples of the step; and a `sum` over lines that did not parse counts them only when it names `__error__`.
+
 ## Not supported {#unsupported}
 
 - Prometheus: native histograms, exemplars (`/api/v1/query_exemplars`), metric metadata, remote read, deleting series, `/api/v1/targets`, and query statistics (`stats`). Alerting and recording rules are [monitors](/docs/dashboards-and-monitors#monitors); `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' shape.
+- PromQL functions: `info`, `limitk`, `limit_ratio`, `histogram_avg`, `histogram_count`, `histogram_sum`, `histogram_stddev`, `histogram_stdvar`, `histogram_fraction` and `histogram_quantiles`; `start()`, `end()`, `step()` and `range()`; and the modifiers `anchored` and `smoothed`. LogQL: `approx_topk`. TraceQL: `compare()`, `parent` and the `nestedSet…` numbers, except `nestedSetParent < 0`. Each is refused with its name.
+- The parameter `lookback_delta` is ignored: an instant selector looks back five minutes. A subquery without a step (`[1h:]`) has one of a minute.
+- Prometheus' hints about a doubtful query (a `rate` of something that is not a counter, a histogram without `le`) are not given.
 - Queries are never answered in part: a query over a limit is refused with the limit named, and `/api/v1/plan` says so beforehand.
 - Results are not cached; only the stored files are.
