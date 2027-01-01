@@ -119,6 +119,11 @@ write. What does not follow, and fails until a person writes it:
   /mcp` and every path in mcp's `MCP_OAUTH_PATHS` and control's `CONTROL_OAUTH_PATHS`; each path's method and one line of words
   are in `AUTH_PATHS` in `lib/generate.mjs`. A path with no words stops the build and names itself; words for a path the code no
   longer has are ignored, so a removed path leaves the table by itself.
+- **Words for a new code of the monitors API** (`MONITOR_CODES` in `lib/generate.mjs`): its table says what to do about each code that `ruler/src/http.ts`
+  and the routes behind it answer. A code without words stops the build, and so do words for a code that is gone.
+- **A new code of the control plane that a tool may pass on.** `PASSED_ON` in `lib/generate.mjs` lists those an agent can meet, `NO_TOOL_MEETS` the others with the
+  reason; a code in neither list, or in one of them and gone from the code, stops the build.
+- **The scopes named above a command.** `examples.test.mjs` takes the command's route and method, and holds the sentence above it against the scopes the service asks for.
 - **An example for a tool that no longer exists** (`examples/tools.json`) fails `examples.test.mjs`; a tool with no example
   is a `todo`, not a failure.
 - **Prose that names a tool, argument or mode.** `drift.test.mjs` fails on a code span that is no longer a tool or argument,
@@ -139,7 +144,8 @@ had a module cache of its own:
 
 - `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today). 25 of 25 since 2026-12-31: which statuses
   `/openapi.json` gives each ingest path (D116). 26 of 26 since 2027-01-01: the labels of a log stream (D108). 28 of 28 later that day: the
-  app's links into these pages, and what `/healthz` shows (D120).
+  app's links into these pages, and what `/healthz` shows (D120). 31 of 31, the same day: the scopes above a command, the key of Getting started and its
+  one line, and the codes of the monitors API.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
   the 404).
@@ -173,6 +179,9 @@ what catches them (D11 is the exception: it tests freshness).
   other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
   part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
+  D43 to D50, D54 and D55 (the same day; D32 to D36, D40 to D42 and D51 to D53 belong to changes that come after): a command that no longer says which scope it needs, names one that
+  will not do, or leaves out that `admin` is not enough; the guide's key with a scope more; the line that reads the key as two; the scan for codes that misses two of them; the page
+  without their table; a code of the control plane in neither list, and one in a list though it is gone; a code without words. **10 of 10 killed**: six by the tests, four by the build.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight

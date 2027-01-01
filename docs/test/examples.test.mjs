@@ -58,6 +58,45 @@ test('every curl example calls a path viz answers, with a body that parses', () 
   }
 })
 
+/** The scopes of which a request needs one: the route's own, as the service that answers it has them. */
+function scopesOf({ method, path }) {
+  const like = (template) => new RegExp(`^${template.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(path)
+  const control = facts.control.routes.find((r) => r.method === method && like(r.path))
+  if (control) return control.scopes
+  const monitors = facts.ruler.routes.find((r) => r.method === method && like(r.path))
+  if (monitors) return [monitors.scope]
+  if (path.startsWith(`${facts.gateway.agentRoot}/tools/`)) return facts.mcp.tools.find((t) => path.endsWith(`/${t.name}`)).scopes
+  return [facts.gateway.ingestPaths.includes(path) ? facts.gateway.ingestScope : facts.gateway.queryScope]
+}
+
+test('a command that the key of Getting started may not run says above it which scope it needs', () => {
+  const guide = pages.find((p) => p.file.startsWith('10-')).body
+  const held = facts.control.scopes.filter((s) => s !== 'admin' && guide.slice(guide.indexOf('{#get-a-key}'), guide.indexOf('```')).includes(`\`${s}\``))
+  assert.deepEqual(held.sort(), ['read', 'write'], 'the scopes the guide has the reader give the key')
+  let others = 0
+  for (const p of pages) {
+    for (const [block, cmd] of p.body.matchAll(/^```sh [^\n]*check=curl\n([\s\S]*?)^```$/gm)) {
+      if (!cmd.includes('$VIZ_KEY')) continue
+      const need = scopesOf(parseCurl(cmd))
+      if (need.some((s) => held.includes(s))) continue
+      others++
+      const above = p.body.slice(0, p.body.indexOf(block)).split(/^#{2,4} /m).pop()
+      assert.ok(need.some((s) => s !== 'admin' && above.includes(`\`${s}\``)), `${p.file}: nothing above "${block.split('\n')[0]}" names one of ${need.join(', ')}`)
+      // Whether the first key of a tenant will do: somebody who has it would make another for nothing.
+      assert.match(above, need.includes('admin') ? / or `admin`/ : /`admin` is not enough/, `${p.file}: above "${block.split('\n')[0]}"`)
+    }
+  }
+  assert.ok(others >= 3, `only ${others}`)
+})
+
+test('the line that reads the key is one line, so that what is pasted after it is not taken for the key', () => {
+  const guide = pages.find((p) => p.file.startsWith('10-')).body
+  const [, first] = /^```sh [^\n]*\n([\s\S]*?)^```$/m.exec(guide)
+  assert.match(first, /\bread -rs VIZ_KEY; export VIZ_KEY\b/)
+  assert.equal(first.trimEnd().split('\n').length, 1)
+  assert.ok(!first.includes('#'), 'zsh takes # for a word unless it was told otherwise')
+})
+
 test('bodies go through the code that would receive them', () => {
   let checked = 0
   for (const c of curls) {

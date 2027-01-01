@@ -258,9 +258,11 @@ export async function loadFacts() {
     },
     errors: {
       // control: new Problem(status, 'code', …); mcp: problem(status, 'code', …), new AuthError(status, 'code', …) and
-      // new ToolError('code', …, { status }); query: its STATUS map (Prometheus errorType → HTTP status).
+      // new ToolError('code', …, { status }); query: its STATUS map (Prometheus errorType → HTTP status). monitors: new ApiError(status,
+      // 'code', …), an answer written out, and the codes errorResponse() gives a refused key.
       control: scanCodes(['control/src'], [/new Problem\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9-]*)'/g]),
       mcp: scanCodes(['mcp/src'], [/\bproblem\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9-]*)'/g, /new AuthError\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9-]*)'/g, /new ToolError\(\s*'(?<code>[a-z][a-z0-9-]*)'/g]),
+      monitors: scanCodes(['ruler/src'], [/new ApiError\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9_]*)'/g, /json\((?<status>\d{3}), \{ error: \{ code: '(?<code>[a-z][a-z0-9_]*)'/g, /e\.status === (?<status>\d{3}) \? '(?<code>[a-z][a-z0-9_]*)'/g]),
       query: [...queryStatus[1].matchAll(/^\s*([a-z_]+): (\d{3}),/gm)].map((m) => ({ errorType: m[1], status: Number(m[2]) })),
     },
   }
