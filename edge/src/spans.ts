@@ -72,8 +72,8 @@ export const SpanReject = {
   eventTime: 'span event time outside 1970 to 2262',
   tooLarge: 'span over 256 KiB',
   entry: 'resource and scope over 256 KiB',
-  values: 'span with more than 65,536 attribute values (entries and array elements, as received)',
-  entryValues: 'resource and scope with more than 65,536 attribute values (entries and array elements, as received)',
+  values: 'span with more than 65,536 attribute values (entries and array elements, as received), or with one nested more than 16 deep',
+  entryValues: 'resource and scope with more than 65,536 attribute values (entries and array elements, as received), or with one nested more than 16 deep',
 } as const
 
 const zero = (b: Uint8Array): boolean => b.every((x) => x === 0)

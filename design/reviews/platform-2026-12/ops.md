@@ -340,6 +340,7 @@ Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC)
   (`docs/pages/30-ingest.md`), and nothing says what that costs.
 - **Fix, small.** Choose by the hash of the whole stream when both labels are missing, or say on the page which labels
   spread a tenant's logs.
+- **Repaired** (D116): a stream with neither label is routed by the hash of the whole stream.
 
 ### OPS-F18 (minor): merging an hour of many metrics takes more CPU than Cloudflare allows, and nobody hears of it
 

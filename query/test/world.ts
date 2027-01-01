@@ -76,11 +76,17 @@ export function pickId(next: () => string, slots: number): string {
   return id
 }
 
-/** What control does for a new tenant, through the same entrypoint (control/src/streams.ts): its streams are registered before anybody writes. */
+/**
+ * What control does for a new tenant, through the same entrypoint (control/src/streams.ts): its streams are registered before anybody writes.
+ * `pending` is no failure but "ask again", which control does too: on a busy machine the ledger's log can take longer than the four seconds of a call.
+ */
 async function registerAhead(name: string, map: PoolMap): Promise<void> {
   const streams = (exports as unknown as { TenantStreams(o: { props: { caller: string } }): TenantStreamsRpc }).TenantStreams({ props: { caller: 'viz-control' } })
-  const r = await streams.register(name, map)
-  if (r.status !== 'registered') throw new Error(`register ${name}: ${JSON.stringify(r)}`)
+  for (let call = 1; ; call++) {
+    const r = await streams.register(name, map)
+    if (r.status === 'registered') return
+    if (r.status !== 'pending' || call === 5) throw new Error(`register ${name}, call ${call}: ${JSON.stringify(r)}`)
+  }
 }
 
 let n = 0

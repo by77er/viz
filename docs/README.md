@@ -53,6 +53,7 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
 - the code they describe (`lib/sources.mjs`): control's and the ruler's route tables, scopes and OpenAPI documents, mcp's
   registry, OAuth constants, rate limits and REST mirror, the gateway's `routeOf` and path tables, the limits in
   `contracts/limits.mjs` and control's settings ranges, and the error codes each service raises (scanned from its source);
+- the limits of a request, a span, a log record and their attributes in `edge/src/{limits,spans,logs,otel}.ts`;
 - **the MCP server itself**: `liveMcp()` runs `serveMcp` from `mcp/src` in this process with a credential that holds every
   scope the MCP surface honours, and asks it `initialize` (each protocol revision it accepts, including `server/discover` for
   2026-07-28), `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list`. The tool catalog, its titles,
@@ -80,6 +81,8 @@ Every example on the pages is run through the code that would receive it (`test/
   a method that route accepts and a scope that exists, and sends the body through the receiving code: OTLP JSON through
   edge's decoder and collector, Loki pushes through the log decoder, Remote Write is not in a curl example; control request
   bodies are parsed as JSON and checked against the route's fields; monitors go through `backtest_monitor`'s input schema;
+- the files for senders on Send data are held to two things that went wrong with them: Prometheus is told to send again after a 429, and every part
+  that a pipeline of the Collector names is in the file. That the released programs take the files is tried by hand (`design-system/reviews/send-data/README.md`);
 - every PromQL expression (in `query=` parameters, request bodies, tool examples and `promql` blocks) goes through viz's
   own PromQL parser (`mcp/src/promql.ts`); `json` blocks must parse;
 - `examples/tools.json` holds one example per tool, each validated against the live input schema; an example for a tool the
@@ -148,7 +151,8 @@ had a module cache of its own:
   receivers on the page of the monitors are run (this needs `python3`), the message shown there has the fields of one that viz sends, and the
   notifier's settings on that page go through its own code, as do those for `DeadMansSwitch`; the times and the severities the page names are the
   code's; and every example has a title, which the end-to-end
-  test that compares a page with its Markdown found missing on a stage. 37 of 37 the same day, with the first steps: the scopes named above a command, the key of Getting
+  test that compares a page with its Markdown found missing on a stage. 36 of 36 the same day, with Send data (D116): how the page says a tenant's limits are
+  divided, and that its configuration files are whole. 39 of 39 the same day, with the first steps: the scopes named above a command, the key of Getting
   started and its one line, and the codes of the monitors API.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
@@ -173,7 +177,7 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D55, the generator, the pages and the examples. **D1 to D31: 31 of 31
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60, the generator, the pages and the examples. **D1 to D31: 31 of 31
   killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
@@ -181,7 +185,9 @@ what catches them (D11 is the exception: it tests freshness).
   forward as a sentence). D32 to D36 are the webhook receivers, the message on the page and `webhooks` in `/openapi.json`, D40 and D41 the
   settings on that page, D42 an example without a title, D51 to D53 a time, a severity and the route for `DeadMansSwitch`: 11 of 11 killed (2027-01-01). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
-  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D37 (2027-01-01): emphasis with one
+  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D56 to D60 (2027-01-01) are of Send data: a sender's
+  file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a tenant's limit divided otherwise
+  than the configuration does. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
   part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
   D43 to D50, D54 and D55 (the same day): a command that no longer says which scope it needs, names one that

@@ -8,6 +8,7 @@
  * in zones the test machine is not in.
  */
 import { absoluteSpec, formatDuration, parseDuration, resolveTimeSpec, stepWords, type TimeSpec } from './time'
+import { isFrozen } from './clock'
 
 export interface Zone {
   /** Minutes east of UTC at an instant. */
@@ -152,22 +153,33 @@ export function parseTime(text: string, nowMs: number, zone: Zone = LOCAL): Time
 }
 
 const clockText = (w: Wall) => `${pad(w.h)}:${pad(w.mi)}${w.s ? `:${pad(w.s)}` : ''}`
-const dayText = (w: Wall, nowYear: number) => `${w.d} ${MONTHS[w.mo]}${w.y === nowYear ? '' : ` ${w.y}`}`
+const dayText = (w: Wall, withYear: boolean) => `${w.d} ${MONTHS[w.mo]}${withYear ? ` ${w.y}` : ''}`
+/** Half a year, in ms. */
+const FAR = 183 * 86_400_000
+/**
+ * Whether a date at `ms` is written with its year: when that is not this year. On a recording "this year" is the recorded one, and
+ * a reader may be in another, so the year is also written when the reader's own is another, and when the date is so far from the
+ * instant that it could be meant as one after it ("2 Jan", in a recording of 31 December).
+ */
+const yearNeeded = (ms: number, nowMs: number, zone: Zone): boolean => {
+  const y = wallOf(ms, zone).y
+  return y !== wallOf(nowMs, zone).y || (isFrozen() && (y !== wallOf(Date.now(), zone).y || Math.abs(ms - nowMs) > FAR))
+}
 
 /** What a time field shows for a spec, in a form `parseTime` reads back to the same spec: "now", "now - 6 h", "18 Nov 09:16". */
 export function timeText(spec: TimeSpec, nowMs: number, zone: Zone = LOCAL): string {
   if (spec === 'now') return 'now'
   if (spec.startsWith('now-')) return `now - ${stepWords(parseDuration(spec.slice(4)) ?? 0)}`
   // The year is left out only where parseTime puts the same one back: this year, and not more than a day ahead.
-  const w = wallOf(Number(spec), zone)
-  const sameYear = w.y === wallOf(nowMs, zone).y && Number(spec) <= nowMs + 86_400_000
-  return `${dayText(w, sameYear ? w.y : NaN)} ${clockText(w)}`
+  const at = Number(spec)
+  const w = wallOf(at, zone)
+  return `${dayText(w, yearNeeded(at, nowMs, zone) || at > nowMs + 86_400_000)} ${clockText(w)}`
 }
 
 /** A date and time standing alone in a sentence: "18 Nov 09:16". */
 export function momentText(epochSec: number, nowMs: number, zone: Zone = LOCAL): string {
   const w = wallOf(epochSec * 1000, zone)
-  return `${dayText(w, wallOf(nowMs, zone).y)} ${clockText(w)}`
+  return `${dayText(w, yearNeeded(epochSec * 1000, nowMs, zone))} ${clockText(w)}`
 }
 
 export interface ReadRange {
@@ -183,13 +195,14 @@ export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zon
   const endSec = resolveTimeSpec(to, nowMs / 1000)
   const a = wallOf(startSec * 1000, zone)
   const b = wallOf(endSec * 1000, zone)
-  const y = wallOf(nowMs, zone).y
+  const day = (w: Wall, sec: number) => dayText(w, yearNeeded(sec * 1000, nowMs, zone))
   const sameDay = a.y === b.y && a.mo === b.mo && a.d === b.d
   // A time that follows the clock is read to the minute: its seconds change as it is read.
   const clock = (w: Wall, spec: TimeSpec) => (spec.startsWith('now') ? `${pad(w.h)}:${pad(w.mi)}` : clockText(w))
-  const end = `${clock(b, to)}${to === 'now' ? ' (now)' : ''}`
+  // On a recording "now" is its end, and says so rather than reading as live.
+  const end = `${clock(b, to)}${to === 'now' ? (isFrozen() ? " (the recording's end)" : ' (now)') : ''}`
   const span = endSec > startSec ? `, ${spanWords(endSec - startSec)}` : ''
-  const text = sameDay ? `${dayText(a, y)} ${clock(a, from)} to ${end}${span}` : `${dayText(a, y)} ${clock(a, from)} to ${dayText(b, y)} ${end}${span}`
+  const text = sameDay ? `${day(a, startSec)} ${clock(a, from)} to ${end}${span}` : `${day(a, startSec)} ${clock(a, from)} to ${day(b, endSec)} ${end}${span}`
   return { text: `${text}, ${zoneName(zone, endSec * 1000)}`, startSec, endSec }
 }
 
@@ -199,9 +212,11 @@ export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zon
  * when it starts on one and ends on another.
  */
 export function rangeWords(startSec: number, endSec: number, nowMs: number, zone: Zone = LOCAL): string {
-  const [a, b, n] = [startSec * 1000, endSec * 1000, nowMs].map((ms) => wallOf(ms, zone)) as [Wall, Wall, Wall]
+  // The chart is told the reader's clock (charts/Chart.tsx), so on a recording "today" is the reader's too.
+  const today = wallOf(isFrozen() ? Date.now() : nowMs, zone)
+  const [a, b] = [startSec * 1000, endSec * 1000].map((ms) => wallOf(ms, zone)) as [Wall, Wall]
   const clock = (w: Wall) => `${pad(w.h)}:${pad(w.mi)}`
-  const dated = (w: Wall) => `${dayText(w, n.y)} ${clock(w)}`
+  const dated = (w: Wall, sec: number) => `${dayText(w, yearNeeded(sec * 1000, nowMs, zone))} ${clock(w)}`
   const sameDay = (x: Wall, y: Wall) => x.y === y.y && x.mo === y.mo && x.d === y.d
-  return sameDay(a, b) ? `${sameDay(b, n) ? clock(a) : dated(a)} to ${clock(b)}` : `${dated(a)} to ${dated(b)}`
+  return sameDay(a, b) ? `${sameDay(b, today) ? clock(a) : dated(a, startSec)} to ${clock(b)}` : `${dated(a, startSec)} to ${dated(b, endSec)}`
 }
