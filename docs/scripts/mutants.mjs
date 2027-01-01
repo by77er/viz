@@ -135,7 +135,7 @@ const MUTANTS = [
   ['D122 the example for Slack tells nobody', 'docs/pages/54-notifications.md', '"receiver": "slack"', '"receiver": "viz:default"', { tests: ['test/examples.test.mjs'] }],
   ['D123 a sentence that begins with a status is a numbered list', 'docs/lib/markdown.mjs', 'if (ordered && Number(m[2]) !== items.length + 1) throw', 'if (false) throw', { tests: ['test/render.test.mjs'] }],
   ['D124 a code span breaks between https: and the host', 'docs/lib/markdown.mjs', "html.replace(/((?<!:\\/?)\\/|[?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
-  ['D125 Troubleshooting quotes a message that viz does not write', 'docs/pages/68-troubleshooting.md', '### `exceeded maximum resolution of', '### `exceeded the maximum resolution of', { tests: ['test/drift.test.mjs'] }],
+  ['D125 Troubleshooting quotes a message that viz does not write', 'docs/pages/68-troubleshooting.md', '### `exceeded maximum resolution of', '### `exceeded the maximum resolution of', { rebuild: true, tests: ['test/drift.test.mjs'] }],
   ['D126 a word of a quoted message is another than the service has', 'edge/src/logs.ts', 'without labels', 'that has no labels', { tests: ['test/drift.test.mjs'] }],
   ['D127 the pages do not name the guide for agents in their HTML', 'docs/lib/page.mjs', '<link rel="service-doc" href="/docs/mcp">\n', '', R],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
