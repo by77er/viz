@@ -251,7 +251,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - `1/s` becomes `_1_per_second`; Prometheus writes `_per_second`.
 - Numbers from 1e21 up and below 1e-6 come back written out in full (`0.0000001`, where Prometheus writes `1e-07`). It is
   the same number.
-- **Repaired** (D116): the table of paths, the statuses in the OpenAPI file, `contracts/BATCH.md` and `1/s`. The numbers stay as they are.
+- **Repaired** (D116): the table of paths, the statuses in the OpenAPI file, `contracts/BATCH.md` and `1/s` with every other unit that begins with `1/`. The numbers stay as they are.
 
 ## Not tested
 

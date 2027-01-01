@@ -7993,15 +7993,18 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
   To raise a label's limit too would have put such values into every batch, index fragment and answer that names the stream.
 - **How many attributes an event or a link left out is one of its attributes**, `otel.dropped_attributes_count`, the name OpenTelemetry
   gives it for formats without a field of their own. A field would be a column in three formats and two releases, for a number that is
-  nearly always 0. It refuses no span. A link's `flags` have no such name and are still not stored.
-- **The unit `1/s` is written `_per_second`**, as Prometheus 3.17.0 does, and not `_1_per_second`. A metric with such a unit gets another
-  name with the release. Two other units differ from Prometheus and are left: `/min` is `_per_minute` here and `_per_min` there, and `/By`
+  nearly always 0. It refuses no span, but it can take a request that is nearly full over its limit (below). A link's `flags` have no such
+  name and are still not stored.
+- **A unit that begins with `1/` is written without the 1**: `1/s` is `_per_second`, as Prometheus 3.17.0 writes it, and not `_1_per_second`,
+  `1/min` is `_per_minute`, and `1/{request}` adds nothing to the name. A metric with such a unit gets another name with the release. Two other units differ from Prometheus and are left: `/min` is `_per_minute` here and `_per_min` there, and `/By`
   is `_per_bytes` here and `_per_By` there; to change them would rename series for a name that reads worse.
 
 What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
 count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
 whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in
-the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. To leave the entries out of a
+the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. The counts of events and links
+do the same to a request of spans: each takes about 65 bytes more in the row than in the request, and 13,200 spans with four such events each,
+7.9 MiB, were 13.0 MiB decoded without the counts and are refused with them, where 12,500 are stored (measured here, in the review). To leave the entries out of a
 nearly full request would make what is stored depend on the order in it. Metadata is part of a row's key, so a log request answered by the release before and sent again to
 this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
 push with several jobs always was: with two shards, two reservations and two appends where there was one append.
