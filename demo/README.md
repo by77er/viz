@@ -250,10 +250,10 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | What | Where | Result |
 |---|---|---|
 | `npm run typecheck` | here | clean |
-| The generator's suite, `npx vitest run` | here | 39 of 39 |
+| The generator's suite, `npx vitest run` | here, last on 1 January with `main` at #62 | 39 of 39 |
 | Its mutants, `node scripts/mutants.mjs` | here | 23 of 23 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
-| The recorder's tests, `node --test frozen/test/record.test.mjs` | here | 8 of 8 |
-| The frozen Worker's suite | here | 29 of 29 |
+| The recorder's tests, `node --test frozen/test/record.test.mjs` | here, the same | 8 of 8 |
+| The frozen Worker's suite | here, the same | 29 of 29 |
 | The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | here | 61 of 61 killed, each group after its unmutated tests passed |
 | `frozen.mjs verify` on `wrangler dev` | here | 98 of 98 |
 | `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1125 of 1125 |
