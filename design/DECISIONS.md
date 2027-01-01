@@ -7790,9 +7790,36 @@ entry records what keeps them going when a part of them fails.
    of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
    viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
    change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
+10. **A merge is bounded by the memory it takes.** An isolate has 128 MB, and a merge's inputs and output are in
+   it twice, in WebAssembly memory, which never shrinks, and as fetched and written. So (a) the engine merges both
+   metric tables as streams: of each input about a page of each column is decoded, and labels, which are most
+   of `metric_series` and compress tenfold and more, are read a row at a time and written at most 4 MiB at a
+   time. A row group ends early when its metric names together hold 8 MiB. A `logs` merge stops listing a
+   file's streams once they are more than the fragment may list. What is decoded at a time is counted by its bytes as well as by its
+   rows: a name once for all the rows that have it, the resources and scopes of spans 4 MiB at a time, a row group of logs
+   about 16 MiB, its labels as they are written. (b) A merge reads at most 10 MiB (`maxInputBytes`; it was 16).
+   Over ordinary data a merge takes at most 45 MiB of WebAssembly memory and, with its inputs and output beside it, 67 MiB (measured
+   here, in Node; `compact/README.md`, "Memory"). Wider data takes more, and that it always leaves room for a flush and the Worker's heap
+   is not shown. (c) A file that alone is
+   larger than a merge may read is left as it is, readable and correct, and the run that leaves it says
+   how many there are (`CompactRun.tooLarge`, in the line of the maintenance run).
+   The stored rows are those of before. The bytes are too for ordinary data. They differ where a page or a row group ends elsewhere: label sets of
+   100 KB and more, metric names of kilobytes, and logs whose rows take much more memory than they count for. An object's key
+   has the hash of its content, so that does no harm.
+   More and smaller merges cost, for each GiB that is merged, about 38 merges more: up to 77 R2 writes and 4 s of CPU,
+   US$0.0004 (modelled, at US$4.50 a million writes and US$0.02 a million ms). A large tenant's closed day has up to twice as many files
+   (`compact/README.md`, "Known risks", with what that means for a query that cannot be split).
+   A price (point 6) also counts long strings that a file holds once for many rows, by the rows that have them.
 
 **Alternatives.**
 
+- *Smaller merges only, by the bytes before compression that the footers say* (point 10). Label sets of a few MiB
+  stored hold more than a hundred before compression: such files would never be merged, and a day of many series would keep
+  hundreds of them.
+- *A new engine instance for each merge* (point 10). The old one's memory counts until it is collected, which no Worker can ask for.
+- *One merge or flush at a time in an isolate* (point 10). Invocations of one isolate would have to wait for each other, which
+  the runtime does not support, and a flush would wait for seconds of merging.
+- *16 MiB, and spans and logs bounded alone* (point 10). Metric merges reach 100 MiB with both sides, and a flush beside them does not fit.
 - *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
   the next run chooses the same merge, and pays for it, after every flush.
 - *The consumer's memory.* Lost with the isolate, and two isolates know different things.
@@ -7830,7 +7857,7 @@ entry records what keeps them going when a part of them fails.
   the most, ordinary data would be merged two files at a time.
 - *The number of values in the ledger's entries.* It would save the reads. It is a change of the ledger's
   format for a number that the file itself holds, existing files would not have it, and the footers of a
-  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads. (A run
+  merge's files are at most 1 MiB of the up to 10 that it reads anyway, for US$0.36 per million reads. (A run
   can also read footers and merge nothing: point 6 bounds that.)
 - *A higher CPU limit for the Worker.* It holds for every invocation of viz-ingest, and so also for a request
   or an object that runs away. A batch needs a price in any case, to know when to stop.
