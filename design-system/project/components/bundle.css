@@ -1016,6 +1016,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 @container (max-width: 639px) {
   .vz-view .vz-wide { display: none; } /* what a narrow view keeps in its menu instead */
   .vz-head { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+  .vz-head:has(> .vz-head-vars) { row-gap: var(--space-3); } /* a button beside the name over the row of acts: room for a finger on each */
   .vz-head-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); }
   .vz-head-title:not(:has(+ .vz-head-vars)) { grid-column: 1 / -1; }
   .vz-head-acts { grid-area: auto / 1 / auto / -1; justify-content: flex-start; }

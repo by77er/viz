@@ -376,7 +376,8 @@ function guards({ fine, coarse, hitOnly }) {
   }
   if (coarse) {
     // every control's hit area is 44 by 44, measured by what the page finds under a finger (Touch; mutant Y11). A link inside running text
-    // is text and exempt; a control partly scrolled out of a strip is reached by scrolling.
+    // is text and exempt; a control partly scrolled out of a strip is reached by scrolling, and a region that takes the focus only so that keys
+    // can scroll it is no control.
     const sel = 'a[href], button, input:not([type="checkbox"]):not([type="radio"]), select, textarea, summary, [role^="menuitem"], [role="tab"], [role="option"], label.vz-check, [tabindex="0"]'
     const owner = (x, y) => document.elementFromPoint(x, y)?.closest(sel)
     const flow = (x) => { let b = x.parentElement; while (b && /^(inline|contents)$/.test(cs(b).display)) b = b.parentElement; return b }
@@ -384,7 +385,7 @@ function guards({ fine, coarse, hitOnly }) {
       while ((t = w.nextNode())) if (t.textContent.trim() && !a.contains(t) && !t.parentElement.closest('a, button, input, select, textarea, .vz-sr') && flow(t) === b) return true; return false }
     for (const el of document.querySelectorAll(sel)) {
       if (el.disabled || el.closest('[inert], [aria-busy="true"], .vz-sr') || el.matches('.vz-skip:not(:focus)') || (modal && !modal.contains(el)) || !visible(el) || !el.closest('.vz')) continue
-      if (el.matches('a') && inSentence(el)) continue
+      if (el.matches('a') && inSentence(el) || el.matches('[role="region"]')) continue
       { const r0 = el.getBoundingClientRect(); scrollTo(scrollX, scrollY + r0.top + r0.height / 2 - innerHeight / 2) } // the page only: a strip is measured as it stands
       const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) continue
       let strip = el.parentElement; while (strip && strip !== document.body && !/(auto|scroll)/.test(cs(strip).overflowX)) strip = strip.parentElement
@@ -563,13 +564,19 @@ function stillness() {
 
 // With forced colours the browser paints the system's ground behind every line of text, as tall as the face is (1.2 of its size, whatever the
 // line is). Large figures on a tight line then cut the tails of the words above them (v10: the walls' names). What is painted later covers, so
-// only text that comes before in the page and is not lifted out of the flow can be cut; what lies over the page on purpose (a menu) is left out.
+// only text that comes before in the page and is not lifted out of the flow can be cut; what lies over the page on purpose (a menu) is left out,
+// and so is what nobody sees: text in a closed <details>, and what a box cuts off (a log message past its last line).
 function covered() {
+  const clips = new Map(), clipOf = (e) => { if (clips.has(e)) return clips.get(e) // the part of the page in which e's own text can be seen
+    const up = e.parentElement ? clipOf(e.parentElement) : { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }, s = getComputedStyle(e); let c = up
+    if (e !== document.body && e !== document.documentElement && (s.overflowX !== 'visible' || s.overflowY !== 'visible')) { const b = e.getBoundingClientRect(); c = { x0: Math.max(up.x0, b.left), y0: Math.max(up.y0, b.top), x1: Math.min(up.x1, b.right), y1: Math.min(up.y1, b.bottom) } }
+    clips.set(e, c); return c }
   const runs = [], out = [], lifted = (e, other) => { for (let x = e; x && !x.contains(other); x = x.parentElement) if (getComputedStyle(x).position !== 'static') return true; return false }
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
-  for (let n; (n = w.nextNode());) { const e = n.parentElement, s = getComputedStyle(e); if (!n.data.trim() || !e.getClientRects().length || s.visibility !== 'visible' || e.closest('svg, .vz-sr, .vz-menu, .vz-tooltip, dialog')) continue
-    const r = document.createRange(); r.selectNodeContents(n)
-    for (const b of r.getClientRects()) if (b.width > 1 && b.height > 1) runs.push({ e, words: n.data.trim().slice(0, 32), x0: b.left, x1: b.right, y0: b.top, y1: b.bottom, plate: s.forcedColorAdjust !== 'none' }) }
+  for (let n; (n = w.nextNode());) { const e = n.parentElement, s = getComputedStyle(e); if (!n.data.trim() || !e.getClientRects().length || !e.checkVisibility() || s.visibility !== 'visible' || e.closest('svg, .vz-sr, .vz-menu, .vz-tooltip, dialog')) continue
+    const r = document.createRange(), c = clipOf(e); r.selectNodeContents(n)
+    for (const b of r.getClientRects()) { const x0 = Math.max(b.left, c.x0), x1 = Math.min(b.right, c.x1), y0 = Math.max(b.top, c.y0), y1 = Math.min(b.bottom, c.y1)
+      if (x1 - x0 > 1 && y1 - y0 > 1) runs.push({ e, words: n.data.trim().slice(0, 32), x0, x1, y0, y1, plate: s.forcedColorAdjust !== 'none' }) } }
   runs.forEach((a, i) => { for (const b of runs.slice(i + 1)) { if (!b.plate || a.e === b.e || b.y0 <= a.y0) continue
     const by = Math.min(a.y1, b.y1) - b.y0; if (by > 2 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && !lifted(a.e, b.e)) { out.push(['covered', `with forced colours the ground behind "${b.words}" covers the lowest ${Math.round(by)} px of "${a.words}"`]); break } } })
   return out.slice(0, 6)
