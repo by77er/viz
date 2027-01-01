@@ -160,6 +160,8 @@ describe('a recording', () => {
     // One form of words for both, with the count and without it.
     for (const n of [5, null]) expect(refusalWords(notRecorded, 'monitor', n).text.replace(' as they stood', '').replaceAll('monitor', 'dashboard')).toBe(refusalWords(notRecorded, 'dashboard', n).text)
     expect(refusalWords(notRecorded, 'dashboard', null).text).not.toMatch(/deleted|another tenant/)
+    // Nothing of what the recording is about: another one has other content.
+    for (const what of ['monitor', 'dashboard', 'monitors', 'dashboards', 'panel'] as const) expect(refusalWords(notRecorded, what, null).text).not.toMatch(/shop/)
     expect(refusalWords(ended, 'monitor').title).toBe('This recording has ended')
     expect(refusalWords(readOnly, 'dashboard').title).toBe('Nothing can be changed here')
     // Explore's advice: what it can answer, and from when.

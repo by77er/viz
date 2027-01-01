@@ -51,7 +51,7 @@ export default function KeysSection() {
                 (<span className="vz-qty">{keyLabel}</span>)
               </>
             ) : null}
-            , which can {identity.scopes.length ? identity.scopes.map(scopeWords).join(', ').toLowerCase() : 'do nothing'}. Listing, making, rotating and deleting keys needs a key with the admin scope
+            , which can {identity.scopes.length ? identity.scopes.map(scopeWords).join('; ').toLowerCase() : 'do nothing'}. Listing, making, rotating and deleting keys needs a key with the admin scope
             (manage this tenant).
           </p>
           <div className="vz-controls">

@@ -3,9 +3,11 @@ import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-route
 import { useQuery } from '@tanstack/react-query'
 import { useWaiting } from '../explore/waiting'
 import { CONNECTION, TRY_EVERY_MS, useConnection } from '../lib/connection'
+import { useDeviceSkew } from '../lib/deviceClock'
 import { installFocusKeeper } from '../lib/focusKeeper'
 import { recording } from '../lib/recording'
 import { WaitingLine } from '../shared/Waiting'
+import { ClockBanner, wrongWords } from './ClockBanner'
 import { CommandPalette } from './CommandPalette'
 import { ErrorBoundary } from './ErrorBoundary'
 import { useCommands, useCommandsControl, type Command } from './commands'
@@ -112,6 +114,7 @@ export function AppShell() {
   const { session, client, signOut } = useSession()
   const { lost } = useConnection()
   const { setPaletteOpen } = useCommandsControl()
+  const clock = wrongWords(useDeviceSkew())
   const info = useBackendInfo()
   const recorded = recording()
 
@@ -186,11 +189,12 @@ export function AppShell() {
         )}
       </nav>
 
-      {(mock || lost || recorded) && (
+      {(mock || lost || clock || recorded) && (
         <div className="vz-page app-notices">
           {recorded && <RecordingBanner recorded={recorded} />}
           {mock && <MockBanner />}
           {lost && <OfflineBanner />}
+          {clock && <ClockBanner wrong={clock} />}
         </div>
       )}
 

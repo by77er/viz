@@ -14,6 +14,7 @@ import type {
   PromQueryData,
 } from './types'
 import { CONNECTION } from '../lib/connection'
+import { heardTime } from '../lib/deviceClock'
 import { NOT_RECORDED, READ_ONLY, RECORDING_ENDED } from '../../../contracts/public'
 import { Limiter } from './limiter'
 import { MatrixParser, NotAMatrix, type ParsedMatrix } from './matrix'
@@ -404,6 +405,7 @@ export class PromClient {
     headers.set('Accept', 'application/json')
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`)
     let res: Response
+    const sent = performance.now()
     try {
       res = await this.fetchFn(this.baseUrl + path, { ...init, headers, signal: opts?.signal })
     } catch (err) {
@@ -413,6 +415,8 @@ export class PromClient {
       throw new PromApiError('network', `Cannot reach ${this.baseUrl || 'the API'}: ${errorMessage(err)}`, 0)
     }
     CONNECTION.answered()
+    // Not an answer a cache may have kept: its `Date` is of another time.
+    if ((init.method === 'POST' || init.cache === 'no-store') && !res.headers.has('Age')) heardTime(res.headers.get('Date'), performance.now() - sent)
     return res
   }
 

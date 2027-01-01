@@ -4,7 +4,7 @@ import { PromClient } from '../api/client'
 import { getMonitor, listMonitors, type Monitor, type TimelineEntry } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
 import { namesOfKey } from '../shell/session'
-import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, plain, ReadGuard, renderMessage, sameLabels, sortMonitors, stateWords, telling, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who } from './model'
+import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, passedWord, plain, ReadGuard, renderMessage, sameLabels, sortMonitors, stateWords, telling, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who } from './model'
 
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
 const mock = () => createMockApi({ now: () => NOW / 1000 })
@@ -63,6 +63,10 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect(text).toContain('Threshold: > 80 ms for 5 min.')
     expect(text).toContain('Receiver: catalog-team (Slack #catalog)')
     expect(listText([firing], 'silenced', 7, NOW)).toMatch(/^1 of 7 monitors are silenced\.\nCatalog p99 latency: Silenced until \d\d:\d\d, firing since \d\d:\d\d\./)
+  })
+
+  it('a chart marks where the query passed the threshold by the side it is on (code defect 1)', () => {
+    expect(['>', '>=', '<', '<=', '=='].map(passedWord)).toEqual(['Above', 'Above', 'Below', 'Below', 'Pending'])
   })
 
   it('"you" is whoever holds this tab\'s key, by control\'s name for it or the ruler\'s; anybody else is the key\'s name, or its id as Settings shows it (APP-F4)', () => {

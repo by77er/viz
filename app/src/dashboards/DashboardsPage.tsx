@@ -28,6 +28,7 @@ import { DashboardStore, isBehind, NotSent, type PanelState, type Question } fro
 import { LimitedBanner, LoadSummaryText } from './LoadSummary'
 import { panelSentences, type AgentName } from './textForm'
 import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
+import { useClockSet } from '../lib/deviceClock'
 
 const route = getRouteApi('/dashboards')
 
@@ -92,6 +93,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const variables = useMemo(() => variablesOf(search), [search])
   const variablesKey = keyOfVariables(variables)
   const [runId, setRunId] = useState(0)
+  useClockSet(() => setRunId((n) => n + 1))
   const revision = doc.data?.revision ?? ''
   const window_ = useMemo<QueryWindow | null>(
     () => (spec ? windowOf(from, to, clockNow() / 1000) : null),

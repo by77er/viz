@@ -135,7 +135,7 @@ describe('words', () => {
     expect(masked(secret)).not.toContain('AbCd')
   })
   it('what a key can do, in words (design review M1)', () => {
-    expect(canWords(['read', 'admin'])).toBe('Read metrics, Manage this tenant')
+    expect(canWords(['read', 'admin'])).toBe('Read your metrics; Manage this tenant')
     expect(canWords(['dashboards:apply', 'write'])).toBe('Send data, Change dashboards')
     expect(canWords(['future:scope'])).toBe('future:scope')
     expect(canWords([])).toBe('Nothing')

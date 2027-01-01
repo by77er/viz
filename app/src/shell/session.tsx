@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PromApiError, PromClient } from '../api/client'
 import type { Identity } from '../api/types'
+import { forgetDraft } from '../explore/draft'
 import { useConnection } from '../lib/connection'
 import { recording, type Recording } from '../lib/recording'
 
@@ -216,6 +217,7 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
   const hold = useCallback((next: string) => {
     held.current = next
     writeKey(next)
+    if (next === '') forgetDraft()
     setKey(next)
     setVersion((v) => v + 1)
   }, [])
