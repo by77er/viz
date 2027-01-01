@@ -660,12 +660,12 @@ async function putNotifier(c: Call): Promise<Response> {
     const r = ok(await c.notifier().checkConfig(c.tenant, config))
     if (r.status === 'invalid') throw invalid(r.errors)
     const names = r.receivers.map((x) => x.name)
-    return json(200, { dryRun: true, receivers: names, warnings: [...(await unheard(c, names)), ...r.notes] })
+    return json(200, { dryRun: true, receivers: names, warnings: [...(await unheard(c, names)), ...(r.notes ?? [])] })
   }
   const r = ok(await c.notifier().setConfig(c.tenant, config))
   if (r.status === 'invalid') throw invalid(r.errors)
   const now = ok(await c.notifier().getConfig(c.tenant))
-  return json(200, { dryRun: false, receivers: now.receivers, warnings: [...(await unheard(c, now.receivers.map((x) => x.name))), ...now.notes] })
+  return json(200, { dryRun: false, receivers: now.receivers, warnings: [...(await unheard(c, now.receivers.map((x) => x.name))), ...(now.notes ?? [])] })
 }
 
 // ───────────────────────────── Prometheus-compatible, read-only ─────────────────────────────

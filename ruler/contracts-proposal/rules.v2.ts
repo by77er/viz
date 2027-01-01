@@ -645,10 +645,13 @@ export interface NotifierRpcV2 extends NotifierRpc {
   describe(tenant: string, items: DescribeItem[]): Promise<{ status: 'ok'; results: DescribeResult[]; configured: boolean } | Refused>
   notificationLog(tenant: string, monitorId: string): Promise<({ status: 'ok' } & Timeline) | Refused>
   /** The stored config with every secret and address redacted (`WebhookConfig.url`), and a field viz does not know shown as `…`. */
-  /** `problems`: matchers of the stored config that cannot be read: nobody knows whether they hold. `notes`: labels that the config leaves little room for (D142). */
-  getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[]; problems: ValidationError[]; notes: ValidationError[] } | Refused>
+  /**
+   * `problems`: matchers of the stored config that cannot be read: nobody knows whether they hold. `notes`: labels that the config leaves little room for (D142).
+   * An object of the release before says neither, and runs for a while after a deploy (COMPATIBILITY.md §1.3).
+   */
+  getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[]; problems?: ValidationError[]; notes?: ValidationError[] } | Refused>
   /** ADDED. What `setConfig` would answer, with the receivers there would be. Changes nothing. */
-  checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[]; notes: ValidationError[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
+  checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[]; notes?: ValidationError[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   /** ADDED. Forget the tenant's config: everything goes to `CONTROL_RECEIVER`'s destination again. Answers with the receivers there are then. */
   clearConfig(tenant: string, dryRun?: boolean): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | Refused>
   dropLogs(tenant: string, monitorIds: string[]): Promise<{ status: 'ok' } | Refused>

@@ -2444,7 +2444,7 @@ export const MUTANTS = [
   },
   {
     name: 'sending: a change while a request is out leaves an alarm for later, and the request may be lost',
-    edits: one("src/notifier.ts", "    const next = this.nextAt(now)\n", "    const next = this.nextAt(now, this.isDue(now))\n    if (this.out.size > 0) return this.ctx.storage.setAlarm(Math.max(next, notBefore))\n"),
+    edits: one("src/notifier.ts", "    const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)\n", "    const next = this.nextAt(now, this.isDue(now))\n    if (this.out.size > 0) return this.ctx.storage.setAlarm(Math.max(next, notBefore))\n    const at = Math.max(next, notBefore)\n"),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -3115,6 +3115,16 @@ export const MUTANTS = [
     name: "silences: which ones an alert missed is forgotten after each read",
     edits: one("src/silencing.ts", "(!known.missed || known.order === this.orders)", "!known.missed"),
     tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "a dry run of a config fails when the notifier object still runs the release before, which has no notes",
+    edits: one("src/http.ts", "...(r.notes ?? [])", "...r.notes"),
+    tests: ['test/compat.test.ts'],
+  },
+  {
+    name: "a config is saved and the answer is a 500 when the notifier object still runs the release before",
+    edits: one("src/http.ts", "...(now.notes ?? [])", "...now.notes"),
+    tests: ['test/compat.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

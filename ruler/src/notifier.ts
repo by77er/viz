@@ -1869,8 +1869,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private async rearm(now: number, notBefore = -Infinity): Promise<void> {
     // While requests are out the alarm is at work. It hears of the change, and sets the next one itself when it ends;
     // this one is for the case that it does not get so far.
-    const next = this.nextAt(now)
-    const at = this.out.size > 0 ? now : Math.max(next, notBefore)
+    const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)
     this.wake()
     const cur = await this.ctx.storage.getAlarm()
     if (at === Infinity) {
