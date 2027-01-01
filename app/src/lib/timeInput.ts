@@ -183,7 +183,7 @@ export function momentText(epochSec: number, nowMs: number, zone: Zone = LOCAL):
 }
 
 export interface ReadRange {
-  /** "18 Nov, 09:16 to 15:16 (now), 6 h, UTC": what the two fields were read as. */
+  /** "18 Nov 09:16 to 15:16 (now), 6 h, UTC": what the two fields were read as. */
   text: string
   startSec: number
   endSec: number
@@ -202,32 +202,21 @@ export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zon
   // On a recording "now" is its end, and says so rather than reading as live.
   const end = `${clock(b, to)}${to === 'now' ? (isFrozen() ? " (the recording's end)" : ' (now)') : ''}`
   const span = endSec > startSec ? `, ${spanWords(endSec - startSec)}` : ''
-  const text = sameDay ? `${day(a, startSec)}, ${clock(a, from)} to ${end}${span}` : `${day(a, startSec)} ${clock(a, from)} to ${day(b, endSec)} ${end}${span}`
+  const text = sameDay ? `${day(a, startSec)} ${clock(a, from)} to ${end}${span}` : `${day(a, startSec)} ${clock(a, from)} to ${day(b, endSec)} ${end}${span}`
   return { text: `${text}, ${zoneName(zone, endSec * 1000)}`, startSec, endSec }
 }
 
-/** The day a window is on, for a head that shows only clock times: "18 Nov", or "" when the window ends today or spans more than a day. */
-export function dayPrefix(startSec: number, endSec: number, nowMs: number, zone: Zone = LOCAL): string {
-  if (endSec - startSec > 86400) return '' // the chart then writes both dates itself
-  const b = wallOf(endSec * 1000, zone)
-  const n = wallOf(nowMs, zone)
-  if (b.y === n.y && b.mo === n.mo && b.d === n.d) return ''
-  return dayText(wallOf(startSec * 1000, zone), yearNeeded(startSec * 1000, nowMs, zone))
-}
-
 /**
- * A window as a panel's head states it where no chart writes it (a result with no series): the
- * chart's own form, "18 Nov, 09:30 to 12:30" ("09:30 to 12:30" when it ends today), and both
- * days when it starts on one and ends on another.
+ * A window as a panel's head states it where no chart writes it (a result with no series), in the
+ * chart's own form: "18 Nov 09:30 to 12:30", "09:30 to 12:30" when it is today's, and both days
+ * when it starts on one and ends on another.
  */
 export function rangeWords(startSec: number, endSec: number, nowMs: number, zone: Zone = LOCAL): string {
-  const a = wallOf(startSec * 1000, zone)
-  const b = wallOf(endSec * 1000, zone)
-  const hm = (w: Wall) => `${pad(w.h)}:${pad(w.mi)}`
-  if (a.y === b.y && a.mo === b.mo && a.d === b.d) {
-    const day = dayPrefix(startSec, endSec, nowMs, zone)
-    return `${day ? `${day}, ` : ''}${hm(a)} to ${hm(b)}`
-  }
-  const day = (w: Wall, sec: number) => dayText(w, yearNeeded(sec * 1000, nowMs, zone))
-  return `${day(a, startSec)} ${hm(a)} to ${day(b, endSec)} ${hm(b)}`
+  // The chart is told the reader's clock (charts/Chart.tsx), so on a recording "today" is the reader's too.
+  const today = wallOf(isFrozen() ? Date.now() : nowMs, zone)
+  const [a, b] = [startSec * 1000, endSec * 1000].map((ms) => wallOf(ms, zone)) as [Wall, Wall]
+  const clock = (w: Wall) => `${pad(w.h)}:${pad(w.mi)}`
+  const dated = (w: Wall, sec: number) => `${dayText(w, yearNeeded(sec * 1000, nowMs, zone))} ${clock(w)}`
+  const sameDay = (x: Wall, y: Wall) => x.y === y.y && x.mo === y.mo && x.d === y.d
+  return sameDay(a, b) ? `${sameDay(b, today) ? clock(a) : dated(a, startSec)} to ${clock(b)}` : `${dated(a, startSec)} to ${dated(b, endSec)}`
 }

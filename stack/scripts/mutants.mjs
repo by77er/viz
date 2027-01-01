@@ -245,7 +245,7 @@ const mutants = [
   ['limit', 'the series window is saved on every append', 'shard/src/shard.ts', T.shardSeries,
     "      if (metered.w.add(req.seriesIds, req.seriesLimit ?? 0)) metered.dirtySince ??= now\n", "      if (metered.w.add(req.seriesIds, req.seriesLimit ?? 0)) metered.dirtySince ??= now\n      for (const [bucket, data] of metered.w.save()) sql.exec(`INSERT OR REPLACE INTO series_window (tenant, bucket, data) VALUES (?, ?, ?)`, req.tenant, bucket, data)\n"],
   ['limit', 'edge does not leave the refused series out', 'edge/src/route.ts', T.edge,
-    "    for (let i = 0; i < c.nSeries; i++) if (refused.has(c.seriesId(i))) skip[i] = 1\n", ''],
+    "const rest = left.without(series)", "const rest = left.without(new Set())"],
   ['limit', 'edge answers 204 although series were refused', 'edge/src/index.ts', T.edge,
     "  if (outcome.limited) {\n    const also", "  if (false) {\n    const also"],
   ['limit', 'edge sends the whole limit to every shard (no share)', 'edge/src/route.ts', T.edge,
@@ -253,9 +253,9 @@ const mutants = [
   ['limit', 'an unreadable limits record means no limit', 'edge/src/route.ts', T.edge,
     "  const out: IngestLimits = { activeSeries, rates }\n", "  if (unreadable) activeSeries = Infinity\n  const out: IngestLimits = { activeSeries, rates }\n"],
   ['limit', 'OTLP partial_success does not count the refused points', 'edge/src/index.ts', T.edge,
-    "exportResponse(json, c.rejectedTotal + (l?.rows ?? 0), message)", "exportResponse(json, c.rejectedTotal, message)"],
+    "exportResponse(json, c.rejectedTotal + (l?.points ?? 0), message)", "exportResponse(json, c.rejectedTotal, message)"],
   ['limit', 'edge sends no series ids', 'edge/src/route.ts', T.edge,
-    "seriesIds: b.seriesIds, seriesLimit,", "seriesLimit,"],
+    "rows: batch.rows, seriesIds: batch.seriesIds, seriesLimit: limit,", "rows: batch.rows, seriesLimit: limit,"],
 
   // ── Part 6: the review of the completed write path (design/reviews/write-path-completion.md),
   //    the protocol model's F13/F14/F15 (spec/README.md), and contracts/COMPATIBILITY.md ──

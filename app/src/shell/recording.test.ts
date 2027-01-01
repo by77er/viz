@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clockOf } from '../../../design-system/dist/viz-chart.mjs'
 import { PromApiError, PromClient } from '../api/client'
 import { errorAdvice, errorKind, shouldRetry } from '../api/errors'
 import { listMonitors } from '../api/monitors'
@@ -134,11 +135,11 @@ describe('a recording', () => {
   })
 
   it('reads nothing as live: "now" is its end, and ages count back from it', () => {
-    expect(readRange('now-3h', 'now', T, UTC).text).toBe('9 Dec, 17:28 to 20:28 (the recording\'s end), 3 h, UTC')
+    expect(readRange('now-3h', 'now', T, UTC).text).toBe('9 Dec 17:28 to 20:28 (the recording\'s end), 3 h, UTC')
     expect(agoWords(51, T / 1000 - 51, T, true)).toEqual({ n: '51 s', rest: ' before the recording' })
     expect(agoWords(1, T / 1000 - 1, T, true).rest).not.toMatch(/just now/)
     setRecording(null)
-    expect(readRange('now-3h', 'now', T, UTC).text).toBe('9 Dec, 17:28 to 20:28 (now), 3 h, UTC')
+    expect(readRange('now-3h', 'now', T, UTC).text).toBe('9 Dec 17:28 to 20:28 (now), 3 h, UTC')
     expect(agoWords(51, T / 1000 - 51, T, false)).toEqual({ n: '51 s', rest: ' ago' })
   })
 
@@ -242,14 +243,19 @@ describe('a recording', () => {
     // "2 Jan" is read in the recording's year, and says which that is, in the field and in the sentence under it.
     expect(parseTime('2 Jan', T, UTC)).toBe(String(jan2))
     expect(timeText(String(jan2), T, UTC)).toBe('2 Jan 2026 00:00')
-    expect(readRange(String(jan2), String(jan2 + 3600_000), T, UTC).text).toBe('2 Jan 2026, 00:00 to 01:00, 1 h, UTC')
-    expect(rangeWords(jan2 / 1000, jan2 / 1000 + 3600, T, UTC)).toBe('2 Jan 2026, 00:00 to 01:00')
+    expect(readRange(String(jan2), String(jan2 + 3600_000), T, UTC).text).toBe('2 Jan 2026 00:00 to 01:00, 1 h, UTC')
+    expect(rangeWords(jan2 / 1000, jan2 / 1000 + 3600, T, UTC)).toBe('2 Jan 2026 00:00 to 01:00')
     // Close to the instant, and read in its year: without.
     expect(momentText(FROM / 1000, T, UTC)).toBe('8 Dec 20:28')
     // Read in another year: every date with its own.
     vi.setSystemTime(Date.UTC(2027, 1, 3))
     expect(beforeRecording(jan2 / 1000, jan2 / 1000 + 3600, T, FROM, UTC)).toBe('This range is before the recording, which starts 8 Dec 2026 20:28.')
-    expect(readRange('now-3h', 'now', T, UTC).text).toBe('9 Dec 2026, 17:28 to 20:28 (the recording\'s end), 3 h, UTC')
+    expect(readRange('now-3h', 'now', T, UTC).text).toBe('9 Dec 2026 17:28 to 20:28 (the recording\'s end), 3 h, UTC')
+    // A head has one form whether the chart writes it or the page does, with the day also of the recording's last hours.
+    const last = [T / 1000 - 3 * 3600, T / 1000] as const
+    expect(rangeWords(...last, T, UTC)).toBe('9 Dec 2026 17:28 to 20:28')
+    for (const [from, to] of [last, [FROM / 1000, T / 1000], [jan2 / 1000, jan2 / 1000 + 3600]] as const)
+      expect(clockOf('UTC', () => Date.now()).range(from * 1000, to * 1000)).toBe(rangeWords(from, to, T, UTC))
     // What a field shows is read back as the same time.
     expect(parseTime(timeText(String(FROM), T, UTC), T, UTC)).toBe(String(FROM))
     setRecording(null)

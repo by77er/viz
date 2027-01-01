@@ -52,8 +52,9 @@ export const TS = [
   { dir: 'control' },
   { dir: 'dashboard' },
   { dir: 'anomaly' },
-  // ruler: one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
-  { dir: 'ruler', optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
+  // ruler: the tests of what a rule counts and records run PromQL in the built query engine (test/metrics.ts);
+  // one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
+  { dir: 'ruler', wasm: true, optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
   { dir: 'publisher' },
   { dir: 'mcp' },
   { dir: 'engine/wasm', wasm: true, install: ['bench'] },

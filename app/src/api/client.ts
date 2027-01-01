@@ -363,6 +363,8 @@ export class PromClient {
       this.read<unknown>(res, await res.text())
       throw new PromApiError('parse', 'The response is not a range-query matrix', res.status)
     }
+    // What the headers say is read now: they came long before the last byte, after which only the picture should be left to do.
+    const cost = costOf(res.headers)
     // Each series is put on the grid as it is read (lib/series `placeOnGrid`), while the rest of the body downloads.
     const parser = new MatrixParser({ start, end, step })
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -373,7 +375,7 @@ export class PromClient {
     }
     try {
       const matrix = parser.finish()
-      return { matrix, warnings: matrix.warnings, infos: matrix.infos, cost: costOf(res.headers) }
+      return { matrix, warnings: matrix.warnings, infos: matrix.infos, cost }
     } catch (e) {
       if (!(e instanceof NotAMatrix)) throw e
       // Not a matrix: an error envelope (with HTTP 200), another result type, or not JSON.

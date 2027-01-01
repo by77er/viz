@@ -65,6 +65,7 @@ const MUTANTS = [
   ['refusal: a monitor is refused in other words than a dashboard', 'src/shell/RecordingRefusal.tsx', "`This recording has ${counted(count, 'monitor')}; this", "`This demo recorded ${counted(count, 'monitor')}; this"],
   ['date: one that could be read as another year\'s goes without its year', 'src/lib/timeInput.ts', ' || Math.abs(ms - nowMs) > FAR)', ')'],
   ['date: a reader in another year is not told the recording\'s', 'src/lib/timeInput.ts', '(y !== wallOf(Date.now(), zone).y || Math', '(Math'],
+  ['date: a result\'s head leaves out the day of the recording\'s last hours, as if it were today', 'src/lib/timeInput.ts', 'isFrozen() ? Date.now() : nowMs', 'nowMs'],
   ['limit: a page\'s one query is never asked again', 'src/shell/Limited.tsx', 'const timer = setTimeout(ask, wait)', 'const timer = setTimeout(() => {}, wait)'],
   ['limit: a query is asked again after the page has moved on', 'src/shell/Limited.tsx', 'cancel: () => clearTimeout(timer)', 'cancel: () => {}'],
   ['limit: the seconds run inside the announced words', 'src/shell/Limited.tsx', 'Asked again ${aboutWords(error.retryAfterMs ?? LIMITED_RETRY_MS)}.`}', 'Asked again in ${left}.`}'],

@@ -1278,9 +1278,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   /**
    * Send what is due, the least tried first; to several addresses at the same time, so that one that
    * takes a request and does not answer holds up nobody else, and to each of them one after the
-   * other. Every row that is due is taken, so the time of the
-   * earliest one is always a time worth an alarm (`rearm`); the exception is a config this release
-   * cannot use, and `rearm` knows it.
+   * other. At most `drainBatch` rows at a time: one that is left over stays due, so the time of the
+   * earliest one is always a time worth an alarm (`rearm`), and the next pass takes it. The exception
+   * is a config this release cannot use, and `rearm` knows it.
    */
   private async drain(): Promise<void> {
     if (this.unusable) return

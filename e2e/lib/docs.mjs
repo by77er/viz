@@ -80,7 +80,8 @@ export const words = {
     const prose = (s) => {
       const kept = []
       const text = s
-        .replace(/(`+)( ?)([\s\S]*?)\2\1/g, (_, a, b, c) => `\0${kept.push(c) - 1}\0`)
+        // In a row of a table a bar has a backslash before it, in code too.
+        .replace(/(`+)( ?)([\s\S]*?)\2\1/g, (_, a, b, c, at) => `\0${kept.push(s.startsWith('|', s.lastIndexOf('\n', at) + 1) ? c.replaceAll('\\|', '|') : c) - 1}\0`)
         .replace(/^(?:> |- |\d+\. )/gm, '')
         .replace(/^#{1,4} (.*?)( \{#[^}]+\})?$/gm, '$1')
         .replace(/^\|(?:---\|)+$/gm, '')

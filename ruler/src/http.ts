@@ -12,6 +12,7 @@
  * also what `openapi.json` is checked against.
  */
 import { readCapped } from '../../contracts/body'
+import { readDryRun } from '../../contracts/dry-run'
 import { SCHEMA_RETRY_AFTER_MS, type SchemaTooNew } from '../../contracts/schema'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
@@ -203,26 +204,11 @@ class Call {
   }
 }
 
-const DRY_RUN_FIX = 'Send "dryRun": true in the body, or ?dryRun=true in the query, to see what would happen. Leave it out to make the change.'
-
-/**
- * Whether a write is a dry run: the one place that decides it, for every route. Somebody who meant
- * to look and wrote it another way must not find the change made, so nothing is guessed: `true` or
- * `false`, under this name, in the query or in the body, and the same in both if it is in both.
- */
+/** Whether a write is a dry run, by the rule all of viz's APIs share (contracts/dry-run.ts); every other way to ask is refused. */
 function dryRunOf(query: URLSearchParams, body: Record<string, unknown>): boolean {
-  const given = new Set<boolean>()
-  const problems: ValidationError[] = []
-  const inQuery = [...query].map(([k, v]): [string, unknown] => [k, v === 'true' ? true : v === 'false' ? false : v])
-  for (const [name, value] of [...inQuery, ...Object.entries(body)]) {
-    if (name.replace(/[^a-z]/gi, '').toLowerCase() !== 'dryrun') continue
-    if (name !== 'dryRun') problems.push({ path: name, message: `unknown field "${name}"; a dry run is asked for with "dryRun"`, fix: DRY_RUN_FIX })
-    else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })
-    else given.add(value)
-  }
-  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })
-  if (problems.length > 0) throw invalid(problems)
-  return given.has(true)
+  const asked = readDryRun(query, body)
+  if (!asked.ok) throw invalid(asked.problems)
+  return asked.dryRun
 }
 
 // ───────────────────────────── placement and moves ─────────────────────────────

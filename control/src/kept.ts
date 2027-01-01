@@ -61,9 +61,9 @@ function openBases(t: Tenant): Map<string, number[]> {
 
 /**
  * Take revisions of one dashboard away, `count` of them or `bytes` in all, whichever is more, as long
- * as there are any that may go: the newest ones last, before them by `grid`, and of equals the oldest first.
+ * as there are any that may go, and never more than `most`: the newest ones last, before them by `grid`, and of equals the oldest first.
  */
-function thin(t: Tenant, dash: { id: string; head: number }, now: number, bases: readonly number[], want: { count?: number; bytes?: number }): { numbers: number[]; bytes: number } {
+function thin(t: Tenant, dash: { id: string; head: number }, now: number, bases: readonly number[], want: { count?: number; bytes?: number }, most: number): { numbers: number[]; bytes: number } {
   const { count = 0, bytes = 0 } = want
   const kept = t.all<{ number: number; at: number; bytes: number }>('SELECT number, at, bytes FROM revisions WHERE tenant = ? AND dashboard = ? ORDER BY number', t.tenant, dash.id)
   // The current one, what open proposals are based on, and what it was at each of the moments (or at first).
@@ -76,7 +76,7 @@ function thin(t: Tenant, dash: { id: string; head: number }, now: number, bases:
     .sort((a, b) => Number(a.newest) - Number(b.newest) || a.grid - b.grid || a.number - b.number)
   const gone = { numbers: [] as number[], bytes: 0 }
   for (const r of may) {
-    if (gone.numbers.length >= count && gone.bytes >= bytes) break
+    if (gone.numbers.length >= most || (gone.numbers.length >= count && gone.bytes >= bytes)) break
     gone.numbers.push(r.number)
     gone.bytes += r.bytes
   }
@@ -97,7 +97,7 @@ export function makeRoom(t: Tenant, dash: { id: string; head: number }, now: num
   let bases: Map<string, number[]> | undefined // read once, and only when something has to go
   const take = (d: { id: string; head: number }, want: { count?: number; bytes?: number }): number => {
     bases ??= openBases(t)
-    const gone = thin(t, d, now, bases.get(d.id) ?? [], want)
+    const gone = thin(t, d, now, bases.get(d.id) ?? [], want, left)
     if (gone.numbers.length > 0) removed[d.id] = [...(removed[d.id] ?? []), ...gone.numbers].sort((a, b) => a - b)
     left -= gone.numbers.length
     return gone.bytes
@@ -121,7 +121,8 @@ export function makeRoom(t: Tenant, dash: { id: string; head: number }, now: num
     if (over <= 0 || left <= 0) return removed
     over -= take(d, { bytes: over })
   }
-  if (over <= 0) return removed
+  // Nothing more may go now, or nothing more may go at all: only the second is a reason to refuse.
+  if (over <= 0 || left <= 0) return removed
   const used = t.caps.maxTenantBytes + over
   throw new Problem(409, 'tenant-storage-full', `The tenant's dashboards would come to ${used} bytes, with as little of their history as viz keeps; the limit is ${t.caps.maxTenantBytes}. Nothing was changed.`, 'Delete a dashboard that is no longer needed, which makes room at once (it can be restored for a while, normally 30 days), or ask the operator to raise the limit.', { usedBytes: used, limitBytes: t.caps.maxTenantBytes })
 }
