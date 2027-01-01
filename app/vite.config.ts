@@ -77,8 +77,9 @@ function themeScript(): Plugin {
 
 export default defineConfig({
   plugins: [react(), preloadSans(), themeScript()],
-  server: { port: 8820, strictPort: true, proxy, fs: { allow: ['.', designSystem] } },
-  preview: { port: 8820, strictPort: true, proxy },
+  // The address is written out: for "localhost", which is Vite's default, many machines take ::1, and then nothing answers at 127.0.0.1.
+  server: { host: '127.0.0.1', port: 8820, strictPort: true, proxy, fs: { allow: ['.', designSystem] } },
+  preview: { host: '127.0.0.1', port: 8820, strictPort: true, proxy },
   build: { target: 'es2022', sourcemap: false },
   // At most two workers: the machine is shared (AGENTS.md, "Shared machine").
   test: { environment: 'node', include: ['src/**/*.test.ts', 'mock/**/*.test.ts'], maxWorkers: 2 },

@@ -8934,12 +8934,15 @@ cannot be read makes the whole config unusable: everybody is silent because of o
 - *How do I check a change?* `node deploy/ci/component.mjs <component>`, for every component the same. What it installs and builds, and the commands it runs, come from
   `deploy/ci/matrix.mjs`, the list the workflow runs. The READMEs name it in place of their own commands for the set-up.
 - *What was tried on Cloudflare?* `spikes/README.md`, a row for each experiment with its question and its answer.
+- *Does the front page work?* `.github/workflows/front-page.yml` tries it on an empty machine: each command as it is printed, and then what the page promises of them. It
+  runs when a pull request changes the page or what its commands run, and on Mondays. It blocks nothing.
 
 `deploy/test/component.test.mjs` holds the command to the workflow, and the two lists of directories to what is there.
 
 **Why.** The review of the repository's text (`design/reviews/platform-2026-12/prose.md`) found what is open in about 115 sections of more than 30 files, much of it done long ago;
 a first page without a command; and set-up commands that failed on a clean checkout in seven components, because only CI's list knew what else must be there. A page
-that nothing checks would be the 116th section.
+that nothing checks would be the 116th section. The front page's own commands had passed on the machine they were written on. On an empty one the last of them gave an
+address at which nothing answered: Vite listens on `localhost`, and there that is `::1`.
 
 **Alternatives.** (a) *Make `STATUS.md` from tables in each README*, as the review proposes: the READMEs do not have those tables yet, and the page would have waited for
 thirty rewrites. (b) *Issues on GitHub*: what a file says and what an issue says part, and an agent that reads the repository sees one of them. (c) *A Makefile, or one
