@@ -1675,6 +1675,10 @@ each question put eight times from outside, so the times are with the way there)
 A query by name alone over this many series is run twice each time: the ledger knows how many series a file has, not how many bytes their label sets take, so the first split is by series,
 and is refused.
 
+**The repairs of D115's review (2027-01-01):** `npx vitest run --maxWorkers 2`: **243 of 243** in 26 files, with the module rebuilt (ABI 13)
+and the signal fixtures made again (edge keeps the name of a log record's library, so older ones differ). `limits.test.ts` has the
+length of a LogQL and a TraceQL text.
+
 **What a plan says, and queries over many series (D138, 2026-12-31):** `npx vitest run --maxWorkers 2`: **231 of 231** in 25 files, with
 the module rebuilt; `npx tsc --noEmit` names only two git-ignored fixtures of a benchmark. `plan.test.ts` sets each limit at and one under what the query
 needs and compares the plan's refusal with the query's own; `pruning.test.ts` has a query whose label sets pass the carrier's bound

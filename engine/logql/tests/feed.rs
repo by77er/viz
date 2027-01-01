@@ -520,6 +520,58 @@ fn equal_values_of_a_sort_do_not_depend_on_their_series() {
     }
 }
 
+/// Unwrapped values of a group are added one after the other, as Loki 3.7.11 adds them, without the
+/// compensation that the sum of finished series has: the answers are Loki's to the same lines.
+#[test]
+fn a_sum_of_unwrapped_values_is_added_plainly() {
+    for (values, want) in [(["0.1", "0.2", "0.3"], 0.6000000000000001), (["1e16", "1", "-1e16"], 0.0)] {
+        let src = MemSource::new(values.iter().enumerate().map(|(i, v)| LogStream { labels: pairs(&[("app", "x"), ("pod", &i.to_string())]), rows: vec![LogRow { ts_ns: 1_000 * S + i as i64, line: format!("v={v}"), metadata: vec![] }] }).collect());
+        let q = r#"sum(sum_over_time({app="x"} | logfmt | unwrap v [1m]))"#;
+        let r = query_instant(&src, q, 1_010 * S, &Options::default()).unwrap();
+        assert!(matches!(&r.data, Data::Vector(v) if v.len() == 1 && v[0].2 == want), "{values:?}: {:?}", r.data);
+        // Each series by itself, and then their sum with compensation.
+        let r = query_instant(&src, q, 1_010 * S, &Options { merge: false, ..Options::default() }).unwrap();
+        assert!(matches!(&r.data, Data::Vector(v) if v.len() == 1 && v[0].2 != want), "{values:?}: {:?}", r.data);
+    }
+}
+
+/// A line with an error is refused, and not passed over, wherever the query does not say that it
+/// counts: an `__error__` that came beside the line or with its stream, one that a parser left where a
+/// value is unwrapped, one that was asked about before the parser ran, and one under two groupings.
+#[test]
+fn an_error_that_is_not_asked_about_refuses() {
+    let src = |labels: &[(&str, &str)], line: &str, beside: &[(&str, &str)]| MemSource::new(vec![LogStream { labels: pairs(labels), rows: vec![LogRow { ts_ns: 1_000 * S, line: line.into(), metadata: pairs(beside) }] }]);
+    let x = [("app", "x")];
+    let cut = r#"{"v":"3","w":"#;
+    for (q, src, error) in [
+        (r#"sum(count_over_time({app="x"}[1m]))"#, src(&x, "line", &[("__error__", "mine")]), "mine"),
+        (r#"sum(count_over_time({app="x"}[1m]))"#, src(&[("app", "x"), ("__error__", "mine")], "line", &[("trace_id", "1")]), "mine"),
+        (r#"sum(count_over_time({app="x"}[1m]))"#, src(&[("app", "x"), ("__error__", "mine")], "line", &[]), "mine"),
+        (r#"sum by (__error__) (rate({app="x"} | json | unwrap v [1m]))"#, src(&x, cut, &[]), "JSONParserErr"),
+        (r#"sum(count_over_time({app="x"} | __error__="" | json [1m]))"#, src(&x, "not json", &[]), "JSONParserErr"),
+        (r#"max by (app) (max_over_time({app="x"} | json | unwrap v [1m]) by (app))"#, src(&x, cut, &[]), "JSONParserErr"),
+        (r#"min(min_over_time({app="x"} | json | unwrap v [1m]) by (app, __error__))"#, src(&x, cut, &[]), "JSONParserErr"),
+    ] {
+        let r = query_instant(&src, q, 1_010 * S, &Options::default());
+        assert!(matches!(&r, Err(e) if e.to_string().contains(&format!("'{error}'"))), "{q}: {r:?}");
+    }
+}
+
+/// What a count holds while it runs is given back: one line and a thousand leave the same held, the
+/// answer, whether its samples were kept or became points.
+#[test]
+fn a_count_gives_back_what_it_held() {
+    let held = |n: i64, q: &str| {
+        let src = MemSource::new(vec![LogStream { labels: pairs(&[("app", "web")]), rows: (0..n).map(|i| LogRow { ts_ns: 1_000 * S - i * 1_000, line: "abc".into(), metadata: vec![] }).collect() }]);
+        let r = query_range(&src, q, 1_000 * S, 1_100 * S, S, &Options::default()).unwrap();
+        assert!(matches!(&r.data, Data::Matrix(m) if m.len() == 1 && m[0].points.len() == 101), "{q}");
+        r.held_bytes
+    };
+    for q in [r#"count_over_time({app="web"}[10m])"#, r#"sum(rate({app="web"}[10m]))"#, r#"bytes_over_time({app="web"}[10m])"#] {
+        assert_eq!(held(1, q), held(1_000, q), "{q}");
+    }
+}
+
 /// The names that a query lists are looked up, not compared one by one: ten thousand of them take
 /// about as long as one. The times of one process are compared with each other, the least of some runs
 /// each, and the room between them is wide.
@@ -555,4 +607,23 @@ fn a_grouping_s_names_are_looked_up() {
     let q = r#"sum(count_over_time({app="web"} | logfmt N [1m]))"#;
     let (few, many) = (least(&logfmt, &q.replace('N', &names(500))), least(&logfmt, &q.replace('N', &names(5_000))));
     assert!(many < few * 30, "{few:?} for 500 names, {many:?} for ten times as many");
+}
+
+/// A refusal for too many series says why there are so many, and what makes fewer of this query's.
+#[test]
+fn the_way_to_fewer_series_is_the_query_s_own() {
+    let way = |q: &str| fewer_series(q, false).unwrap_or_default();
+    for (q, want) in [
+        (r#"avg(count_over_time({app="x"}[1h]))"#, "Put sum by (<labels>) directly around the range, or add | keep <labels>"),
+        (r#"topk(3, rate({app="x"} | json [1h]))"#, "Put sum by (<labels>) directly around the range"),
+        (r#"sum(avg_over_time({app="x"} | json | unwrap v [1h]))"#, "Put by (<labels>) after the range aggregation"),
+        (r#"rate_counter({app="x"} | json | unwrap v [1h])"#, "count. Add | keep <labels> to the query, with only the labels that it needs and the one"),
+        (r#"sum by (order) (count_over_time({app="x"}[1h]))"#, "Group by labels with fewer values."),
+        (r#"avg(max_over_time({app="x"} | json | unwrap v [1h]) by (order))"#, "Group by labels with fewer values."),
+        (r#"{app="x"} | json"#, "is a stream"),
+    ] {
+        assert!(way(q).contains(want) && way(q).contains("what stands beside a line"), "{q}: {}", way(q));
+    }
+    assert_eq!(fewer_series(r#"sum(count_over_time({app="x"}[1h]))"#, false), None);
+    assert_eq!(fewer_series(r#"sum by (order) (sum_over_time({app="x"} | json | unwrap v [1h]))"#, true), None);
 }

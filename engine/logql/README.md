@@ -159,9 +159,17 @@ unchanged by it, only the labels that aggregation keeps make a series (`merges` 
 - Everything else makes its series first: an average, a deviation or a `count` weighs the
   series; for `topk`, `bottomk` and `sort` the series are the answer; an average, a quantile, a first
   or last value and `rate_counter` belong to one series. A query like that over parsed lines can still
-  meet `max_series`; `| keep <label>` before the range is the way out, and viz's refusal says so.
+  meet `max_series`; `fewer_series` has the sentence for the refusal: why there are so many, and what makes
+  fewer of this query's (`sum by` around the range, the range's own `by`, `| keep`, or fewer values).
+- The names of a grouping, of `drop` and `keep` and of a parser's list are looked up, not compared one by one,
+  and so are a line's labels once there are more than a few.
 - Adding first changes the last digit of some sums of rates, to Loki's: series of 0.1 and 0.2 a second
   are 0.3 together, as Loki 3.7.11 prints, where dividing first gave 0.30000000000000004.
+- A group's unwrapped values are added one after the other, as Loki adds them; `viz-promql`, which adds
+  finished series, compensates for what each addition rounds off. So `sum(sum_over_time(… | unwrap v …))`
+  of 0.1, 0.2 and 0.3 in three series is 0.6000000000000001, and of 1e16, 1 and -1e16 it is 0: Loki
+  3.7.11's answers, where the sum of finished series gives 0.6 and 1. The plain sum is kept because it
+  is Loki's.
 
 A series of a count or a size does not hold its samples either. Once they would take more room than
 the points of the grid, it holds two numbers a point instead (what each point gains and loses), so a
@@ -183,9 +191,13 @@ the query says that it means those lines: they are counted when
 - the error is a parser's (`JSONParserErr`, `LogfmtParserErr`). A label filter, a template or an
   `unwrap` that could not be applied still fails the query: which lines it means is then not known.
 
+Loki 3.7.11 goes further in two ways: a `sum` without labels counts such lines unasked, and
+`sum by (__error__) (sum_over_time(… | json | unwrap v [1h]))` has a number for each error, where viz
+refuses the query.
+
 So `sum by (__error__) (count_over_time({app="web"} | json | __error__!="" [5m]))` counts the lines
-that are not JSON, by what was wrong. Loki 3.7.11 also counts them for `sum(count_over_time({…} | json
-[5m]))`, which mentions neither; viz refuses that, as Loki's documentation says of metric queries.
+that are not JSON, by what was wrong. viz refuses `sum(count_over_time({…} | json [5m]))`, which does not
+mention them, as Loki's documentation says of metric queries.
 
 ## Rows between two windows
 
@@ -598,6 +610,37 @@ change; of the earlier ones, the 11 whose code it moved (1, 2, 10 to 13, 17, 18,
 belongs at the time of the last one behind a full answer, nor cut streams off between two rows of one.
 `settling_between_rows_changes_no_answer` does both, and catches them.
 
+### (j) The review of (i) (2027-01-01)
+
+The reviewer's own generator compared 12,000 queries with the code before (i) and found no number that
+differs by more than the last digits of a sum. Loki 3.7.11 was asked again, 31 forms with a `sort` in them over two sets of lines, eight
+requests each, and the two sums of unwrapped values above: `the_order_of_a_sort_holds_through_what_stands_around_it` and
+`a_sum_of_unwrapped_values_is_added_plainly` have its answers.
+
+Mutants on a copy, suites unit and `feed`: 17, 36, 38 and 46, whose code moved, are caught again, and of the new ones 15 of
+16 by the first run; 60 survived it, and a case where the left side comes in another order than its labels' catches it. 51 to 56 are
+those that survived the reviewer's own run over (i). Its eighth, equal values under a `sort` left as they were made, has no
+text of its own any more: `viz-promql` puts them in the order of their labels (`equal_values_of_a_sort_do_not_depend_on_their_series`).
+
+| # | mutation | caught by |
+|---:|---|---|
+| 51 | a row with an `__error__` beside it counted as any other | feed |
+| 52 | a line that did not parse counted where a value is unwrapped | feed |
+| 53 | samples that became points not given back | feed |
+| 54 | what a series held not given back at the end | feed |
+| 55 | a filter on `__error__` before the parser counts as asking | feed |
+| 56 | an error passed over under two groupings | feed |
+| 57 | the order of a sort lost through an operator | feed |
+| 58 | the order of a sort lost through topk and label_replace | feed |
+| 59 | the order of a sort taken from the left under group_right | feed |
+| 60 | the order of a sort on either side of an operator kept | feed |
+| 61 | the names of a grouping compared one by one | feed |
+| 62 | the names of drop and keep compared one by one | feed |
+| 63 | a line's labels never indexed | feed |
+| 64 | a stream with an `__error__` of its own counted | feed |
+| 65 | unwrapped values added series by series | feed |
+| 66 | the index of a label not moved with it | unit |
+
 ## Differences from Loki (by design or undecidable)
 
 - **Equal timestamps.** Across streams, entries that share a timestamp go to the smaller
@@ -608,10 +651,15 @@ belongs at the time of the last one behind a full answer, nor cut streams off be
   series, samples that share a timestamp are ordered by value, so sums and `first`/`last`
   do not depend on arrival order; Loki uses arrival order there.
 - **Streams merged by `drop`/`keep`** are merged by time (the API's documented order).
-- **Parser errors under `sum`** fail the query unless it names `__error__` ("Lines that did not parse").
-- **The order of an instant answer** is that of its labels, whatever it was made of, and under `sort`
-  and `sort_desc` by value with equal values by label: Loki's order too, but for equal values under
-  `sort`, which change places there from one request to the next (3.7.11, observed).
+- **Parser errors under a `sum` without labels** fail the query unless it names `__error__`, and under an
+  `unwrap` always ("Lines that did not parse").
+- **The order of an instant answer** is that of its labels, whatever it was made of, unless a `sort` or
+  `sort_desc` ordered it: its order holds through an operator, `label_replace`, `topk` and `bottomk`
+  (`sort_desc(…) > 10`, `topk(3, sort(…))`), and between two vectors it is that of the side whose elements the
+  answer has. An aggregation of the sorted elements (`max by (p) (sort(…))`) loses it. That is Loki's order
+  (3.7.11, observed; the forms are in `tests/feed.rs`), but where Loki gives one order or another from one
+  request to the next: equal values under `sort`, and the answer where a `sort` stands on the other side or under
+  an aggregation. viz orders those by label.
 - **`topk`/`bottomk` ties** are broken by label set (viz-promql); Loki's choice varies.
 - **Empty-valued labels** stay in series labels through `without` and `label_replace`.
 - **Error wording.** `__error_details__` reproduces Loki's wording for the error shapes

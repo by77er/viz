@@ -266,7 +266,9 @@ fn a_chart_of_parsed_lines_makes_a_series_a_group() {
     // An average weighs the series, so it needs them all: the refusal names the way out, and that works.
     let q = r#"avg by (level) (count_over_time({job="a"} | json [5m]))"#;
     let e = ask(q).unwrap_err();
-    assert!(e.contains("maximum of series (10)") && e.contains("| keep <labels>"), "{e}");
+    assert!(e.contains("maximum of series (10)") && e.contains("Put sum by (<labels>) directly around the range"), "{e}");
+    let e = ask(r#"sum by (request) (count_over_time({job="a"} | json [5m]))"#).unwrap_err();
+    assert!(e.contains("maximum of series (10)") && e.ends_with("Group by labels with fewer values."), "{e}");
     assert_eq!(ask(&q.replace("| json", "| json | keep level")), by_level);
 }
 

@@ -97,7 +97,7 @@ MUTANTS = [
      'Ok(compile(p, Wrap::Anchored, false, &Limits::default())?)', 'Ok(compile(p, Wrap::Anchored, true, &Limits::default())?)'),
     # Series made for the aggregation above them, and rows given one at a time (tests/feed.rs).
     (34, 'an average over averages made as one', 'src/eval.rs',
-     '        _ => false,\n    }\n}\n\n/// Whether a line that did not parse', '        VecOp::Avg => range == RangeOp::AvgOverTime,\n        _ => false,\n    }\n}\n\n/// Whether a line that did not parse'),
+     '        _ => false,\n    }\n}\n\n/// What the series of a range', '        VecOp::Avg => range == RangeOp::AvgOverTime,\n        _ => false,\n    }\n}\n\n/// What the series of a range'),
     (35, 'the greatest of k series taken from one', 'src/eval.rs',
      'VecOp::Max => range == RangeOp::MaxOverTime,', 'VecOp::Max | VecOp::Topk => range == RangeOp::MaxOverTime,'),
     (36, "a range aggregation's own grouping forgotten where the one above it merges", 'src/eval.rs',
@@ -128,6 +128,12 @@ MUTANTS = [
      '.filter(|_| self.entries.len() == self.limit)', '.filter(|_| self.entries.len() + 1 >= self.limit)'),
     (50, 'the slot of a stream kept when the slots move', 'src/eval.rs',
      "        // Slots moved: the current stream's is looked up again.\n        self.slot = None;\n", ''),
+    (51, 'a row with an __error__ beside it counted as any other', 'src/eval.rs', 'all(|(n, _)| n != ERROR && (!self.keeps(n)', 'all(|(n, _)| (!self.keeps(n)'),
+    (52, 'a line that did not parse counted where a value is unwrapped', 'src/eval.rs', 'if r.unwrap.is_some() || !matches!(op,', 'if !matches!(op,'),
+    (53, 'samples that became points not given back', 'src/eval.rs', '        meter.release(SAMPLE * v.len() as u64);\n', ''),
+    (54, 'what a series held not given back at the end', 'src/eval.rs', '            meter.release(held);\n', '            let _ = held;\n'),
+    (55, 'a filter on __error__ before the parser counts as asking', 'src/labels.rs', 'self.asked |= self.has_error();', 'self.asked = true;'),
+    (56, 'an error passed over under two groupings', 'src/eval.rs', '            if !counted {', '            if !counted && self.keep.len() < 2 {'),
     (57, 'the order of a sort lost through an operator', 'src/eval.rs', 'sorted(if right { rhs } else { lhs })', 'false && sorted(if right { rhs } else { lhs })'),
     (58, 'the order of a sort lost through topk and label_replace', 'src/eval.rs', 'MetricExpr::LabelReplace { inner, .. } => sorted(inner),', 'MetricExpr::LabelReplace { inner, .. } => false && sorted(inner),'),
     (59, 'the order of a sort taken from the left under group_right', 'src/eval.rs', 'let right = lhs.is_scalar() || matches!(matching.group, Some((false, _)));', 'let right = lhs.is_scalar();'),
@@ -135,6 +141,8 @@ MUTANTS = [
     (61, 'the names of a grouping compared one by one', 'src/eval.rs', 'self.names.contains(name) != self.without', 'self.names.iter().any(|n| n == name) != self.without'),
     (62, 'the names of drop and keep compared one by one', 'src/pipeline.rs', 'self.names.contains(name) ||', 'self.names.iter().any(|n| n == name) ||'),
     (63, "a line's labels never indexed", 'src/labels.rs', 'const FEW: usize = 24;', 'const FEW: usize = usize::MAX;'),
+    (64, 'a stream with an __error__ of its own counted', 'src/eval.rs', 'if self.line_only && !self.stream_error && row', 'if self.line_only && row'),
+    (65, 'unwrapped values added series by series', 'src/eval.rs', 'RangeOp::BytesRate | RangeOp::SumOverTime),\n        VecOp::Min', 'RangeOp::BytesRate),\n        VecOp::Min'),
     (66, 'the index of a label not moved with it', 'src/labels.rs', '                self.index.insert(n.clone(), i);\n', '                let _ = n;\n'),
 ]
 

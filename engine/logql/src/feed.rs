@@ -1,5 +1,5 @@
 //! An evaluation that rows are given to, instead of one that selects them: for a caller that
-//! reads its store a part at a time and keeps none of it (`engine/wasm-query`, `logscan.rs`).
+//! reads its store a part at a time and keeps none of it. The service does not use it yet.
 //!
 //! Rows may come in any order, each row once. The answer is the one [`crate::query_range`] or
 //! [`crate::query_instant`] gives over a source of the same rows, with entries that share a

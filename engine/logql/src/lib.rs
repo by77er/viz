@@ -116,6 +116,25 @@ pub fn query_instant(src: &dyn LogSource, query: &str, time_ns: i64, opts: &Opti
     }
 }
 
+/// What to do about a query that makes more series (or streams) than it may: why there are so many,
+/// and the change that makes fewer of this one. `None` when that would not help: it makes one, or
+/// (`samples`) it is refused for the samples of series that are grouped already.
+pub fn fewer_series(query: &str, samples: bool) -> Option<String> {
+    const WHY: &str = "what stands beside a line (a trace id) and every field that a parser finds count.";
+    let metric = match parse(query).ok()? {
+        Expr::Log(_) => return Some(format!("Every distinct set of labels is a stream: {WHY} Add | keep <labels> to the query, with only the labels that you need.")),
+        Expr::Metric(m) => m,
+    };
+    let way = match eval::most_series(&metric)? {
+        eval::Makes::Sum => "Put sum by (<labels>) directly around the range, or add | keep <labels> to the query, with only the labels that it needs.",
+        eval::Makes::Unwrapped { groups: true } => "Put by (<labels>) after the range aggregation, or add | keep <labels> to the query, with only the labels that it needs and the one that it unwraps.",
+        eval::Makes::Unwrapped { groups: false } => "Add | keep <labels> to the query, with only the labels that it needs and the one that it unwraps.",
+        eval::Makes::Groups if samples => return None,
+        eval::Makes::Groups => "Group by labels with fewer values.",
+    };
+    Some(format!("Every distinct set of labels is a series: {WHY} {way}"))
+}
+
 /// What one selector of a query reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectorInfo {

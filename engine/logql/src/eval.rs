@@ -572,6 +572,37 @@ fn merges(vec: VecOp, range: RangeOp) -> bool {
     }
 }
 
+/// What the series of a range aggregation are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Makes {
+    /// One for each group of a grouping.
+    Groups,
+    /// One for each label set, where a `sum` above it would make one for each of its groups.
+    Sum,
+    /// One for each label set beside an unwrapped value; `groups`: the function takes a grouping.
+    Unwrapped { groups: bool },
+}
+
+/// Of the range aggregations of `e`, what makes the most series. `None`: each makes one.
+pub(crate) fn most_series(e: &MetricExpr) -> Option<Makes> {
+    let mut ranges: Vec<RangeAt<'_>> = Vec::new();
+    collect_ranges(e, None, &mut ranges);
+    let many = |g: &Grouping| g.without || !g.labels.is_empty();
+    ranges
+        .into_iter()
+        .filter_map(|(r, above)| match r {
+            MetricExpr::Range { op: RangeOp::AbsentOverTime, .. } => None,
+            MetricExpr::Range { op, grouping, .. } => match (grouping, above.filter(|a| merges(a.0, *op))) {
+                (Some(g), _) => many(g).then_some(Makes::Groups),
+                (None, Some((_, g))) => g.as_ref().filter(|g| many(g)).map(|_| Makes::Groups),
+                (None, None) if merges(VecOp::Sum, *op) => Some(Makes::Sum),
+                (None, None) => Some(Makes::Unwrapped { groups: *op != RangeOp::RateCounter }),
+            },
+            _ => None,
+        })
+        .max()
+}
+
 /// Whether a line that did not parse (`JSONParserErr`, `LogfmtParserErr`) is refused or counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unparsed {
@@ -652,6 +683,8 @@ pub(crate) struct RangeAcc {
     /// The current stream: whether its labels match, the metadata names it shadows, and the slot
     /// of the series its own labels make.
     matched: bool,
+    /// It has a label `__error__` of its own: its lines are refused or counted as others with one are.
+    stream_error: bool,
     slot: Option<usize>,
 }
 
@@ -686,6 +719,7 @@ impl RangeAcc {
             series: Vec::new(),
             key_bytes: 0,
             matched: false,
+            stream_error: false,
             slot: None,
         })
     }
@@ -698,6 +732,7 @@ impl RangeAcc {
     /// The stream of the rows given next.
     pub fn stream(&mut self, labels: &[(String, String)]) {
         self.matched = crate::source::stream_matches(&self.ms, labels);
+        self.stream_error = labels.iter().any(|(n, _)| n == ERROR);
         self.slot = None;
     }
 
@@ -736,7 +771,7 @@ impl RangeAcc {
         let bytes = matches!(self.op, RangeOp::BytesOverTime | RangeOp::BytesRate);
         // Labels pass through unchanged, and no label beside the line is kept: the series is the
         // stream's own, looked up once.
-        if self.line_only && row.metadata.iter().all(|(n, _)| n != ERROR && (!self.keeps(n) || labels.iter().any(|(l, _)| l == n))) {
+        if self.line_only && !self.stream_error && row.metadata.iter().all(|(n, _)| n != ERROR && (!self.keeps(n) || labels.iter().any(|(l, _)| l == n))) {
             if !self.pipeline.keep_line(&row.line) {
                 return Ok(());
             }
