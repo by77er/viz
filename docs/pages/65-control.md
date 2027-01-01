@@ -54,13 +54,13 @@ A shorter time deletes data that cannot be brought back, within minutes. So viz 
 
 | Field | What it does | If left out |
 |---|---|---|
-| `webhookUrl` | The address that every alert goes to. [It must be public and `https`](/docs/notifications#webhook) | Nobody is told |
-| `webhookFormat` | `alertmanager` or `json`: [the message](/docs/notifications#receive) | `alertmanager` |
+| `webhookUrl` | The address that every alert goes to. It must be public, and begin with `https` | Nobody is told |
+| `webhookFormat` | The form of the message: `alertmanager` or `json` | `alertmanager` |
 | `sendResolved` | Whether it hears also when an alert is over | `true` |
 | `webhookSecret` | Signs each message, so that the receiver knows it is from viz. viz never shows it again; `webhookSecretSetAt` says when it was set | No signature |
 | `email` | viz stores it, and does not send email yet | |
 
-To tell Slack, or several receivers, use [the monitors' own settings](/docs/notifications#receivers) and not these.
+[Receive notifications](/docs/notifications#receive) has both forms of the message, and how to check the signature. To tell Slack, or several receivers, use [the monitors' own settings](/docs/notifications#receivers) and not these.
 
 ## How much there may be {#amounts}
 

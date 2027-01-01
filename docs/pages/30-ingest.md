@@ -274,7 +274,7 @@ The tenant's own limits, its active series and its trace and log bytes a second,
 
 | Status | Meaning | What a sender should do |
 |---|---|---|
-| 204 or 200 | Stored. OTLP's `partial_success` counts what was refused | Nothing; fix what `partial_success` names ([metrics](#otlp-missing); for spans and log records, the limits above) |
+| 204 or 200 | Stored. OTLP's `partial_success` counts what was refused | Nothing. If some were refused, fix what it names |
 | 400 | Part of the request was refused and the rest stored: the body says how many and why. Or the body could not be read: then nothing was stored | Do not send the same again |
 | 401, 403 | No key, a key that is not valid, or one without `write` | Fix the key |
 | 404 | There is no such path. For OTLP the address ends at the host; the others have the whole path | Fix the address |
@@ -282,6 +282,8 @@ The tenant's own limits, its active series and its trace and log bytes a second,
 | 415 | A content type or encoding the path does not take (Remote Write 2.0, zstd) | Change the sender's format |
 | 429 | Over the tenant's rate for traces or logs. Nothing was stored | Send all of it again after `Retry-After` |
 | 503 | viz cannot take it now: the ingest buffer is full, a part of viz is unavailable, or viz is still making room for data of a kind your tenant has not sent before, which takes about two seconds, once | Send all of it again after `Retry-After` |
+
+If metrics were refused with 200, [If a metric does not appear](#otlp-missing) has the usual reasons.
 
 Sending a request again is always safe: what viz already has is not counted twice. After a 429 or 503, send all of it again. After a 400, fix what the answer names. If it says how many were refused, the rest is stored; if the body could not be read, nothing is, and the repaired request can be sent again.
 

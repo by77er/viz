@@ -164,6 +164,10 @@ test('every page is the design system and nothing else: one stylesheet, one defe
     assert.equal((html.match(/<script /g) ?? []).length, 1, path)
     assert.match(html, /<script src="\/docs\/assets\/[^"]+\.js" defer><\/script>/, path)
     assert.ok(!/\sstyle=|<style|\son[a-z]+=/.test(html), `${path} has inline style or a handler`)
+    // What the `Link` header says, for who has only the document (docs/pages/22-agents.md; DOC-F19).
+    for (const [rel, href] of [['describedby', '/llms.txt'], ['service-doc', '/docs/mcp'], ['service-desc', '/openapi.json'], ['api-catalog', '/.well-known/api-catalog']]) {
+      assert.match(html, new RegExp(`<link rel="${rel}"[^>]* href="${href}">`), `${path} names ${href}`)
+    }
     for (const m of html.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(' ')) assert.match(c, /^vz($|-)/, `${path}: class ${c}`)
   }
 })

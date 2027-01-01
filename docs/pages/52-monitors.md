@@ -35,7 +35,7 @@ A query that returns several series has an alert for each series that breaks the
 | `interval` | How often viz checks it, `10s` at the least | `1m` |
 | `message` | What the notification says. `{{ $value }}` is the value, and `{{ $labels.job }}` the label `job` | |
 | `runbookUrl` | The page that says what to do. It is in the notification | |
-| `labels` | Labels for its alerts, such as `{"severity": "page"}`. [Receivers](/docs/notifications#receivers) are chosen by them | |
+| `labels` | Labels for its alerts, such as `{"severity": "page"}`. Receivers are chosen by them | |
 | `notify` | Who is told: the name of a receiver | Whoever the routes choose |
 | `noData` | What happens when the query returns nothing: `ok` ends the alert, `alerting` fires after `noDataFor`, `keep` leaves everything as it was | `ok` |
 

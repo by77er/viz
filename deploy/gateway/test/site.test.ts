@@ -75,13 +75,13 @@ describe('pages', () => {
     expect(html).not.toMatch(/\son[a-z]+=/)
   })
 
-  it('every path a page links to is something viz answers: a site file, a page, the app\'s /, or a route of the API', () => {
+  it('every path a page links to is something viz answers: a site file, a page, a page of the app, or a route of the API', () => {
     for (const path of SITE_PAGES) {
       for (const m of files[path]!.text!.matchAll(/(?:href|src)="([^"]+)"/g)) {
         const href = m[1]!.replace(/&amp;/g, '&')
         if (/^https?:\/\//.test(href) || href.startsWith('#')) continue
         const p = href.split('#')[0]!.split('?')[0]!
-        expect(files[p] !== undefined || p === '/' || routeOf(p) !== null, `${path} → ${href}`).toBe(true)
+        expect(files[p] !== undefined || SERVE.documents.includes(p) || routeOf(p) !== null, `${path} → ${href}`).toBe(true)
       }
     }
   })
@@ -330,6 +330,11 @@ describe('review of D98 (design/REVIEW.md): what the site must not do', () => {
       await res.body?.cancel()
     }
     expect((await at('/docs/nothing', { headers: { Accept: BROWSER } })).headers.get('x-robots-tag')).toBe('noindex')
+    for (const p of ['/', '/explore']) {
+      const page = await at(p, { headers: { Accept: BROWSER } })
+      expect([page.status, page.headers.get('x-robots-tag')], `${p}, the app's`).toEqual([200, 'noindex'])
+      expect((await call(p, { headers: { Accept: BROWSER } })).headers.get('x-robots-tag'), `${p} on the canonical host`).toBeNull()
+    }
     const page = await (await at('/docs/mcp')).text()
     expect(page).toContain(`<link rel="canonical" href="${SITE_ORIGIN}/docs/mcp">`)
     expect(page).toContain(`${other}/mcp`)

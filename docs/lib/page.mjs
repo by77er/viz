@@ -48,6 +48,7 @@ export function pageHtml(page, pages, assets, opts = {}) {
 <title>${e(title)}</title>
 <meta name="description" content="${e(page.description)}">
 ${links}<link rel="describedby" type="text/markdown" href="/llms.txt">
+<link rel="service-doc" href="/docs/mcp">
 <link rel="service-desc" type="application/json" href="/openapi.json">
 <link rel="api-catalog" href="/.well-known/api-catalog">
 <link rel="preload" href="${e(assets.font)}" as="font" type="font/woff2" crossorigin>
