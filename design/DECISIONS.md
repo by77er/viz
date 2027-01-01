@@ -7824,7 +7824,7 @@ entry records what keeps them going when a part of them fails.
 - *A new engine instance for each merge* (point 10). The old one's memory counts until it is collected, which no Worker can ask for.
 - *One merge or flush at a time in an isolate* (point 10). Invocations of one isolate would have to wait for each other, which
   the runtime does not support, and a flush would wait for seconds of merging.
-- *16 MiB, and spans and logs bounded alone* (point 10). Metric merges reach 100 MiB with both sides, and a flush beside them does not fit.
+- *16 MiB, and spans and logs bounded alone* (point 10). A metric merge holds its files twice as well, and would take more than one of logs is allowed.
 - *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
   the next run chooses the same merge, and pays for it, after every flush.
 - *The consumer's memory.* Lost with the isolate, and two isolates know different things.
