@@ -82,7 +82,8 @@ On 1 January 2027 every check ran on this version as it does for a pull request 
 | There, too, a query of one line was 32 px tall | As tall as any field for a finger (mutant P52). The first lines of a long query stay in reach |
 | In today's app the words before a panel's age moved by 4 to 7 px as it counted | The age has the room of its first minute (`app/src/explore/waiting.tsx`; held by `app/e2e/dashboards.cjs`, section `again`) |
 | The quick audit looked at no tablet | It does now |
-| Two tests expected what version 9 drew: a field's text of 15 px under a finger (it is 16 px, so that a phone does not zoom), and the seconds dropped from a chart's readout at 320 px (its figures are narrower now and leave them room) | They expect what is drawn, and the readout has a case with a longer figure, where the time does give way |
+| Two tests expected what version 9 drew: a field's text of 15 px under a finger (it is 16 px, so that a phone does not zoom), and the seconds dropped from a chart's readout at 320 px (its figures are narrower now and leave them room) | They expect what is drawn. For the readout the test no longer lists answers, which differ from one version of a browser to the next: it measures, and what gave way must have had no room (mutant P54); a longer figure is among its cases, for which the time does give way |
+| The audit had stopped asking for 22 px above and below a name in a list (since this version's own work on lists), so a planted fault, U5, went unnoticed | It asks again. No page had lost that room |
 
 ## How to check it
 

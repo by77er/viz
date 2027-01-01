@@ -393,8 +393,9 @@ function guards({ fine, coarse, hitOnly }) {
       const cx = Math.max(22, Math.min(innerWidth - 22, r.left + r.width / 2)), cy = r.top + r.height / 2
       if (owner(cx, cy) !== el) { const at = document.elementFromPoint(cx, cy), over = at?.closest('.vz-scrim, .vz-menu[data-open]'); if (over && !over.contains(el)) continue // behind a (framed) scrim: inert; under an open menu: reached once it is closed
         if (!(at && el.contains(at))) say('hit-area', `${name(el)} is covered at its centre by ${at ? name(at) : 'nothing'} with a coarse pointer`); continue }
-      const reach = (dx, dy) => { let n = 0; while (n < 42 && owner(cx + dx * (n + 1), cy + dy * (n + 1)) === el) n++; return n } // a short name at the start of its row has the row at its right: what counts is the whole run, not 22 px to each side
-      const tall = reach(0, -1) + reach(0, 1) >= 42, wide = reach(-1, 0) + reach(1, 0) >= 42 // 44 px, less a pixel at each end where two areas meet and hit testing snaps
+      // 44 px, less a pixel at each end where two areas meet and hit testing snaps: above and below the middle of what is drawn, where the finger goes (mutant U5); along the line the whole run, since a short name at the start of its row has the row at its right
+      const run = (dx) => { let n = 0; while (n < 42 && owner(cx + dx * (n + 1), cy) === el) n++; return n }
+      const tall = owner(cx, cy - 21) === el && owner(cx, cy + 21) === el, wide = run(-1) + run(1) >= 42
       if (!tall || !wide) say('hit-area', `${name(el)}: hit area under 44 px ${!tall ? 'tall' : 'wide'} with a coarse pointer (drawn ${Math.round(r.width)} x ${Math.round(r.height)} px)`)
       // its drawn box, sampled: another control's hit area or box reaching into it takes those taps (a plot's data starts under its strip)
       const boxes = el.matches('.vz-plot') ? [{ left: r.left, right: r.right, top: r.top + (parseFloat(cs(el).getPropertyValue('--strip')) || 0), bottom: r.bottom }] : [...el.getClientRects()].filter((q) => q.width >= 6 && q.height >= 6)
