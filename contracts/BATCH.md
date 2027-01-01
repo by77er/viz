@@ -300,8 +300,9 @@ been built. They are `edge`'s; nothing downstream checks them.
   is in, and for a histogram or summary its bounds or quantiles: what the request had before is found again,
   in other exports of the same resource too, and the resource's labels are not read for it. `edge` remembers up
   to 4 MiB of such attributes; what does not fit is read again. Which series a point gets never depends on
-  this. So a request of ordinary points reads little more than its series table holds and meets
-  `maxDecodedBytes` first.
+  this. So a request of ordinary points reads up to 1.5 times what its series table holds, and mostly meets
+  `maxDecodedBytes` first. Points of few series read more, up to 1.8 times for a summary with only a sum and a count, and
+  can meet `maxLabelBytes` just below `maxDecodedBytes` (measured here).
 - **Series compared in vain** (every metrics request, Remote Write too; added 2026-12-24, D108). `edge` finds
   a series of the request again by 30 bits of a hash that is seeded for each request, and then by its
   labels. At most 131,072 entries, or bytes of them, may be compared with a series they are not; over it
