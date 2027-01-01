@@ -93,7 +93,7 @@ describe('keys', () => {
     assert.deepEqual(lines.map((l) => l.line), ['payment provider timed out after 2500 ms'])
   })
 
-  test('ING-04 every path the Send data page lists takes what it says', { todo: 'ING-F2: the page lists /api/v1/push for metrics, and it answers 404' }, async () => {
+  test('ING-04 every path the Send data page lists takes what it says', async () => {
     const page = ok(await http('GET', '/docs/ingest.md'), 200).text
     const listed = [...page.matchAll(/^\| `(\/[^`]+)` \| ([^|]+) \| `write` \|$/gm)].map((m) => m[1])
     assert.ok(listed.length >= 5, 'the table of paths')

@@ -157,6 +157,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
   retry a 404: the data is dropped.
 - **Cause.** `deploy/gateway/src/index.ts:107` and `:194` route and list it; `docs/lib/generate.mjs:230` prints what the
   gateway lists. **Fix, small.** Serve it: it is Remote Write under another name. Or take it out of both lists.
+- **Repaired** (D116): edge serves it as `/api/v1/write`, and `/openapi.json` says so.
 
 ### ING-F4 (minor, with loss of data): `overlapSeconds: 60`, the documented minimum, is no overlap
 

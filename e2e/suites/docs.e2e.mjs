@@ -310,7 +310,7 @@ test('DOC-30 each scope opens exactly the routes the Reference lists for it', as
   assert.deepEqual(wrong.filter(Boolean), [])
 })
 
-test('DOC-31 every path the Reference lists exists', { todo: 'ING-F2: /api/v1/push is 404' }, async () => {
+test('DOC-31 every path the Reference lists exists', async () => {
   // With an id that nothing has, 404 is the right answer; then only the gateway's own 404 says that the path is unknown.
   const missing = await each(await listedRoutes(), async (r) => {
     const res = await knock(r, everything)
@@ -674,7 +674,7 @@ test('DOC-50 /openapi.json is OpenAPI 3.1 whose references resolve and whose ope
   for (const { method, path, op, item } of all) {
     const declared = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p) => at(doc, p)).filter((p) => p.in === 'path').map((p) => p.name).sort()
     assert.deepEqual(declared, [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort(), `${method} ${path}`)
-    if (path !== '/api/v1/push') assert.ok(Object.keys(op.responses).some((s) => /^2/.test(s)), `${method} ${path}`) // listed as not served
+    assert.ok(Object.keys(op.responses).some((s) => /^2/.test(s)), `${method} ${path}`)
   }
 })
 

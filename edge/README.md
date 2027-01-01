@@ -39,6 +39,7 @@ only to cross-check the hand-written codecs.
 | | |
 |---|---|
 | `POST /api/v1/write` | Remote Write 1.0: snappy block-compressed `prometheus.WriteRequest` |
+| `POST /api/v1/push` | The same endpoint, at the path that senders to Mimir and Cortex have in their configuration (D116) |
 | `POST /v1/metrics` | OTLP/HTTP metrics, `application/x-protobuf` or `application/json`, optionally `Content-Encoding: gzip` |
 | `POST /v1/traces` | OTLP/HTTP traces, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `traces` (else 404) |
 | `POST /v1/logs` | OTLP/HTTP logs, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `logs` |

@@ -7623,6 +7623,11 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
 
 **Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
 
+**The other findings of the same review**, each with what it was chosen over:
+
+- **`/api/v1/push` is Remote Write**, as `/api/v1/write` is. It is the path Mimir and Cortex document, so it is in the files of people who
+  come from there; it answered 404, which Prometheus drops. To take it off viz's own lists instead would have left them that.
+
 ## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
 
 An end-to-end review of the deployed product found monitors that said `ok` through an outage, sent

@@ -164,7 +164,7 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
 })
 
 test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
-  const statuses = Object.fromEntries(f.gateway.ingestPaths.filter((p) => p !== '/api/v1/push').map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
+  const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
   const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
   assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
   for (const [p, got] of Object.entries(statuses)) {

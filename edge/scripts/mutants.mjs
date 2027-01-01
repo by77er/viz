@@ -375,6 +375,9 @@ const mutants = [
   ["seen (D108): R2 a histogram that is refused remembered like one that is stored", "src/otlp.ts", "    if (refused === 0 && node > 0) {\n", "    if (node > 0) {\n"],
   ["seen (D108): R7 what stands before `le` lost when the table grows after the first bucket", "src/batch.ts", "      this.arena = moved(this.arena, Math", "      this.arena = moved(moved(this.arena, this.arenaLen), Math"],
   ["seen (D108): R8 another reason for a refused point that is found", "src/otlp.ts", "this.lastSeries < 0 ? this.lastSeries :", "this.lastSeries < 0 ? -Reject.SeriesTooLarge :"],
+  // Remote Write at the path of Mimir and Cortex (D116)
+  ['push (D116): /api/v1/push is not served', 'src/index.ts', "new Set(['/api/v1/write', '/api/v1/push'])", "new Set(['/api/v1/write'])"],
+  ['push (D116): /api/v1/push is taken for OTLP', 'src/index.ts', "path === '/v1/metrics' ? otlpMetrics(req, env)", "path !== '/api/v1/write' ? otlpMetrics(req, env)"],
   // the status decides whether the data survives (D116; README "What senders do with each status")
   ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
   ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],
