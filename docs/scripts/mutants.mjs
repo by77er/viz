@@ -62,6 +62,8 @@ const MUTANTS = [
   ['D34 the receiver in Node acts on a copy', 'docs/pages/50-dashboards-and-monitors.md', 'if (!done.has(key)) {', 'if (true) {', { tests: ['test/examples.test.mjs'] }],
   ['D35 the notification on the page has a field that viz does not send', 'docs/pages/50-dashboards-and-monitors.md', '  "truncatedAlerts": 0,\n', '  "truncated": 0,\n', { tests: ['test/examples.test.mjs'] }],
   ['D36 /openapi.json leaves out what viz sends to a webhook', 'docs/lib/openapi.mjs', '    webhooks: r.webhooks,\n', '', R],
+  ['D37 the example for two receivers sends the warnings to the second one', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["severity=\\"critical\\""]', '"matchers": ["severity!=\\"critical\\""]', { tests: ['test/examples.test.mjs'] }],
+  ['D38 the route for `DeadMansSwitch` is one that does not get it', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["alertname=\\"DeadMansSwitch\\""]', '"matchers": ["severity=\\"none\\""]', { tests: ['test/examples.test.mjs'] }],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 

@@ -69,25 +69,68 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 ### Notifications {#notifications}
 
-`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only, and the path of an address is often a credential too, so `GET` shows neither: `has_secret`, and for an address where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`. The mark is the same wherever the same address stands. Sent back in that form, an address keeps its stored value and secret, so what `GET` answers can be changed and `PUT` again. A field viz does not use is refused.
+With nothing set but the tenant's webhook, in [the notifications setting](/docs/control#notifications), every alert goes there, in one message for each `alertname`: the first after 30 seconds, changes at most every five minutes, a repeat every four hours. An incident in which alerts of 50 names fire is 50 messages; [settings of your own](#receivers) can group them otherwise. A webhook that you set while an alert fires is told of it within about a minute if the alert began in the last hour, and within about six otherwise.
 
-A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name, a password or a fragment (`#`) in it. Redirects are not followed: a delivery that is answered with one has failed, the monitor's history says so, and because the message may have arrived it is sent there again only after `repeat_interval` (the end of an alert after four hours at the latest, for a day), or when the settings change. A receiver has at most 16 destinations.
-
-`DELETE /api/v1/monitors/notifier` removes the settings, and everything goes to the tenant's webhook again. A monitor can name its receiver itself, in `notify`: one of the settings, or `viz:default`. If you remove a receiver that monitors name, the answer warns you (`warnings`), and their alerts go where the routes send them. `notifies` in a monitor says who hears of it: while it fires, the receivers of its alerts; before that, those that its own labels lead to, with `notifiesDependsOnSeries` if a route goes by a label that only the series have.
-
-With nothing set but the tenant's webhook, every alert goes there, in one message for each `alertname`: the first after 30 seconds, changes at most every five minutes, a repeat every four hours. A webhook that you set while an alert fires is told of it within about a minute if the alert began in the last hour, and within about six otherwise.
-
-viz adds one alert of its own, `DeadMansSwitch`. It always fires, and it goes only to a receiver that you name for it, so that a service that expects a message every so often can warn you when none comes. Name it in a route, with a `repeat_interval` shorter than that service waits; it must match by this name, and a route that takes every alert does not get it:
-
-```json
-{"receiver": "heartbeat", "matchers": ["alertname=\"DeadMansSwitch\""], "group_interval": "1m", "repeat_interval": "5m"}
-```
-
-A destination has been told once it answered 2xx. Until then viz tries again, after seconds at first and every few minutes at last, for as long as there is something to say. A receiver that was away hears one message with the state now, not one for each change, and nothing about alerts that came and went meanwhile. Each firing alert of a monitor, and the monitor itself, carries `lastNotifiedAt`, when somebody was last told, and `lastFailure`: which destination has not been told, why, and when it is tried next. A message is sent again when its answer is lost, comes too late or is an error, also if the receiver has acted on it. Every copy has the same `Idempotency-Key` header: a receiver compares that, so that it acts once.
+A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name, a password or a fragment (`#`) in it.
 
 Alerts with the same name and the same labels are one alert, also when they come from two monitors: a warning and a critical threshold on one series, for example. It fires while one of them does, and the message shows the value and the annotations of the one that fired first and still does. Give each monitor a name of its own, or a label such as `severity`, to be told of each.
 
-When the settings change, every destination they name hears at once what fires, unless it has been told already. A destination is its address: it can move to another receiver without hearing everything again. Change `group_by` and routes while the receivers answer: one that is away during such a change may never hear that an alert it was told about is over.
+### Send alerts to several receivers {#receivers}
+
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are. `viz:default` is the tenant's webhook. Here the critical alerts go to a second receiver, and everything else to the webhook:
+
+```sh title=Critical_alerts_to_a_second_receiver_dry_run check=curl
+curl -sS -X PUT "https://viz.bitcru.sh/api/v1/monitors/notifier?dryRun=true" \
+  -H "Authorization: Bearer $VIZ_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "route": {
+    "receiver": "viz:default",
+    "group_by": ["alertname"],
+    "routes": [{
+      "receiver": "on-call",
+      "matchers": ["severity=\"critical\""]
+    }]
+  },
+  "receivers": [{
+    "name": "on-call",
+    "webhook_configs": [{
+      "url": "https://on-call.example.com/viz",
+      "format": "json"
+    }]
+  }]
+}'
+```
+
+With `?dryRun=true` the settings are checked and nothing is saved; without it they apply at once. `group_by` says which alerts share a message: without it, all that take the same route do. A receiver has at most 16 destinations, and a field viz does not use is refused.
+
+- **A monitor can choose.** It names its receiver itself in `notify`: one of the settings, or `viz:default`. `notifies` in a monitor says who hears of it: while it fires, the receivers of its alerts; before that, those that its own labels lead to, with `notifiesDependsOnSeries` if a route goes by a label that only the series have.
+- **What `GET` shows.** A webhook secret is write-only, and the path of an address is often a credential too, so `GET` shows neither: `has_secret`, and for an address where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`. The mark is the same wherever the same address stands. Sent back in that form, an address keeps its stored value and secret, so what `GET` answers can be changed and `PUT` again.
+- **When the settings change,** every destination they name hears at once what fires, unless it has been told already. A destination is its address: it can move to another receiver without hearing everything again. Change `group_by` and routes while the receivers answer: one that is away during such a change may never hear that an alert it was told about is over.
+- **Removing.** If you remove a receiver that monitors name, the answer warns you (`warnings`), and their alerts go where the routes send them. `DELETE /api/v1/monitors/notifier` removes the settings, and everything goes to the tenant's webhook again.
+
+### Be warned when viz falls silent {#dead-mans-switch}
+
+viz adds one alert of its own, `DeadMansSwitch`. It always fires, and it goes only to a receiver that you name for it, so that a service that expects a message every so often can warn you when none comes. Name it in a route, with a `repeat_interval` shorter than that service waits:
+
+```json check=watchdog-route
+{
+  "receiver": "heartbeat",
+  "matchers": ["alertname=\"DeadMansSwitch\""],
+  "group_interval": "1m",
+  "repeat_interval": "5m"
+}
+```
+
+The route must match by `alertname`. A pattern for the name, such as `DeadMans.*`, will do; a route that takes an alert of any name does not get it, nor does one that matches by another label only.
+
+### When a receiver does not answer {#delivery}
+
+A destination has been told once it answered 2xx. Until then viz tries again, after seconds at first and every few minutes at last, for as long as there is something to say. A receiver that was away hears one message with the state now, not one for each change, and nothing about alerts that came and went meanwhile. Each firing alert of a monitor, and the monitor itself, carries `lastNotifiedAt`, when somebody was last told, and `lastFailure`: which destination has not been told, why, and when it is tried next.
+
+Redirects are not followed: a delivery that is answered with one has failed, the monitor's history says so, and because the message may have arrived it is sent there again only after `repeat_interval` (the end of an alert after four hours at the latest, for a day), or when the settings change.
+
+A message is sent again when its answer is lost, comes too late or is an error, also if the receiver has acted on it. Every copy has the same `Idempotency-Key` header: a receiver compares that, so that it acts once.
 
 Very long labels and annotations are shortened, and a message holds at most 500 alerts and 1 MB. The message says so: the annotation `viz_truncated` names what was shortened, and `truncatedAlerts` counts the alerts that are left out. The monitor's history has both. Two alerts whose labels differ only in what was cut off stay two alerts but read the same, and a silence made from one silences both.
 

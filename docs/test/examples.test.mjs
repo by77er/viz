@@ -46,6 +46,8 @@ export function parseCurl(cmd) {
 
 const curls = pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === 'curl').map((b) => ({ file: p.file, text: b.text })))
 
+const marked = (check) => pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === check))
+
 test('there are curl examples to check, and each one is marked', () => {
   assert.ok(curls.length >= 12, `only ${curls.length}`)
   for (const p of pages) for (const b of parse(p.body)) if (b.type === 'code' && /^curl\s/m.test(b.text) && b.attrs.check !== 'curl') assert.fail(`${p.file}: a curl example without check=curl`)
@@ -60,6 +62,21 @@ test('every curl example calls a path viz answers, with a body that parses', () 
       if (r.body !== null) JSON.parse(r.body)
     }
   }
+})
+
+const { compileConfig, matchRoutes } = await import(join(ROOT, 'ruler/src/amconfig.ts'))
+const notifierConfig = (body) => {
+  const compiled = compileConfig(body, null)
+  assert.ok(compiled.ok, JSON.stringify(compiled.errors))
+  return compiled.config
+}
+
+test('the route on the page is one for the watchdog', () => {
+  const shown = marked('watchdog-route')
+  assert.equal(shown.length, 1)
+  const route = JSON.parse(shown[0].text)
+  const { root } = notifierConfig({ route: { receiver: 'rest', routes: [route] }, receivers: ['rest', route.receiver].map((name) => ({ name, webhook_configs: [{ url: 'https://hooks.example.com/x' }] })) })
+  assert.deepEqual(matchRoutes(root, { alertname: 'DeadMansSwitch' }).map((r) => [r.receiver, r.watchdog]), [[route.receiver, true]])
 })
 
 test('bodies go through the code that would receive them', () => {
@@ -87,6 +104,11 @@ test('bodies go through the code that would receive them', () => {
       const schema = live.tools.find((t) => t.name === 'backtest_monitor').inputSchema.properties.monitor
       assert.deepEqual(checkArgs(schema, JSON.parse(r.body)), [], `${c.file}: the monitor`)
       parsePromQL(JSON.parse(r.body).query)
+      checked++
+    } else if (r.path === '/api/v1/monitors/notifier') {
+      const { root } = notifierConfig(JSON.parse(r.body))
+      // As the page says: the critical ones to the second receiver, the rest to the webhook.
+      assert.deepEqual(['critical', 'warning'].map((severity) => matchRoutes(root, { alertname: 'A', severity }).map((x) => x.receiver)), [['on-call'], ['viz:default']])
       checked++
     } else if (r.path === '/api/v1/control/settings/retention') {
       const body = JSON.parse(r.body)
@@ -117,8 +139,6 @@ const withoutExample = live.tools.map((t) => t.name).filter((name) => !examples[
 test('every tool has an example', { todo: withoutExample.length ? `no example yet for ${withoutExample.join(', ')}` : false }, () => {
   assert.deepEqual(withoutExample, [])
 })
-
-const marked = (check) => pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === check))
 
 test('the notification on the page has the fields of one that viz sends', async () => {
   const { jsonPayload } = await import(join(ROOT, 'ruler/src/payload.ts'))
