@@ -14,7 +14,7 @@ const both = (over: Partial<LoadSummary>, before = false) => {
 }
 /** What is drawn. */
 const words = (over: Partial<LoadSummary>, before = false) => both(over, before).seen
-const told = (now: Told) => vi.spyOn(CONNECTION, 'get').mockReturnValue({ lost: now === 'banner', backAt: 0, told: now })
+const told = (now: Told) => vi.spyOn(CONNECTION, 'get').mockReturnValue({ lost: now === 'banner', noNetwork: false, backAt: 0, told: now })
 
 afterEach(() => vi.restoreAllMocks())
 

@@ -929,6 +929,67 @@ async function main() {
         check('[past] one that lasts: the banner comes after about a second, says what the browser knows and what to expect, stays at least about two seconds, and that it is over is said politely', shown - at0 > 800 && for_ > 1500 && words === 'This device has no network. What you see is from before; this page tries again every 10 s.' && over.role === 'status' && over.words === 'viz answers again.', JSON.stringify({ after: shown - at0, for_, words, over }))
         await ctx.close()
       }
+      // The banner stays its two seconds after the connection is back, and says so: at no time that viz does not answer while it does.
+      for (const [what, lose, back, lost] of [
+        ['the network goes for 1.1 s', (ctx) => ctx.setOffline(true), (ctx) => ctx.setOffline(false), 'This device has no network.'],
+        ['viz does not answer for 1.5 s', async (ctx, page) => { await ctx.route('**/api/**', (r) => r.abort('connectionrefused')); await page.click('[data-testid=refresh]') }, async (ctx, page) => { await ctx.unroute('**/api/**'); await page.evaluate(() => dispatchEvent(new Event('online'))) }, 'viz does not answer. Check your connection.'],
+      ]) {
+        const { ctx, page } = await newPage()
+        await page.goto(`${APP}/monitors?id=${FIRING.id}`)
+        await settled(page)
+        await page.evaluate(() => {
+          const seen = (window.__told = { banner: [], alerts: [], polite: [], back: null })
+          const add = (list, s) => { if (s && list.at(-1)?.s !== s) list.push({ s, at: Math.round(performance.now()), top: Math.round(document.querySelector('h1').getBoundingClientRect().top) }) }
+          const look = () => {
+            const b = document.querySelector('[data-testid=offline-banner]')
+            add(seen.banner, b?.textContent.replace(/\s+/g, ' ').trim())
+            add(seen.alerts, document.querySelector('[role=alert]')?.textContent.replace(/\s+/g, ' ').trim())
+            const p = document.querySelector('[data-testid=connection-back]').textContent
+            if (p !== (seen.polite.at(-1) ?? '')) seen.polite.push(p)
+            if (!b && seen.banner.length && seen.gone === undefined) seen.gone = Math.round(performance.now())
+          }
+          new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
+        })
+        await lose(ctx, page)
+        await page.waitForSelector('[data-testid=offline-banner]', { timeout: 5000 }).catch(() => {})
+        if (/1\.5/.test(what)) await sleep(400)
+        await back(ctx, page)
+        await page.waitForSelector('[data-testid=offline-banner][data-over]', { timeout: 1500 }).catch(() => {})
+        const mark = await page.evaluate(() => document.querySelector('[data-testid=offline-banner] .vz-mark')?.dataset.state ?? null)
+        await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).catch(() => {})
+        await sleep(2600)
+        const t = await page.evaluate(() => window.__told)
+        const first = `${lost} What you see is from before; this page tries again every 10 s.`
+        check(`[past] ${what}: then the banner says for the rest of its two seconds, in the same place, that viz answers again, and nothing else`, t.banner.map((x) => x.s).join('|') === `${first}|viz answers again.` && mark === 'ok' && t.banner[0].top === t.banner[1].top && t.gone - t.banner[0].at > 1900, JSON.stringify({ banner: t.banner, mark, gone: t.gone }))
+        check('[past] … one alert and one polite sentence, each spoken once', t.alerts.map((x) => x.s).join('|') === first && t.polite.join('|') === 'viz answers again.|', JSON.stringify({ alerts: t.alerts.map((x) => x.s), polite: t.polite }))
+        await ctx.close()
+      }
+      // Somebody could not be told, and then nothing is read past the next try: what was so by the last reading, in the head, the table and the text.
+      for (const [why, go, tail] of [
+        ['without a network', (ctx) => ctx.setOffline(true), (by, next) => `${by}; another try was due at ${next}\\. Ask them, or tell them yourself\\.`],
+        ['deleted', (ctx, page) => page.route(`**/api/v1/monitors/${FIRING.id}`, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: { code: 'not_found', message: 'no such monitor' } }) })), (by) => `${by}\\.`],
+      ]) {
+        await hook('reset=1')
+        await hook(`d112=1&delivery=${encodeURIComponent('HTTP 405')}`)
+        const { ctx, page } = await newPage()
+        await clock(page)
+        await page.goto(`${APP}/monitors?id=${FIRING.id}`)
+        await settled(page)
+        await go(ctx, page)
+        await page.clock.fastForward(31_000)
+        await sleep(1000)
+        await page.clock.fastForward(1_200_000)
+        await sleep(600)
+        const was = /^Was firing at (\d\d:\d\d)/.exec((await state(page)).trim())?.[1] ?? 'none'
+        const sub = await text(page, '[data-testid=monitor-sub]')
+        await page.click('[data-testid=monitor-text] summary')
+        const digest = await page.waitForSelector('[data-testid=monitor-digest]').then((e) => e.textContent())
+        const wants = new RegExp(`refused it \\(HTTP 405\\)\\. ${tail(`Nobody had been told by ${was}`, '\\d\\d:\\d\\d')}`)
+        check(`[past] a notification failed, and then the monitor is ${why}: nobody had been told by the last reading, in the head and in the text form, and what to do fits that`, wants.test(sub) && wants.test(digest) && !/has been told|next try is/.test(sub + digest) && (why !== 'deleted' || !/tell them/i.test(sub + digest)), sub)
+        const row = await text(page, '[data-testid=alert-row] [data-label=State]')
+        check('[past] … and its alert was firing, in the table and in the text form', /^Was firing, since \d\d:\d\d$/.test(row.trim()) && /^- Was firing, since \d\d:\d\d, /m.test(digest) && !/Firing since/.test(digest), `${row} | ${/^- .*/m.exec(digest)?.[0]}`)
+        await ctx.close()
+      }
       // A page that has nothing from before does not speak of it; viz that does not answer is not this device's network.
       {
         const { ctx, page } = await newPage()

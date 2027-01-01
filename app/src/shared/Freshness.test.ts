@@ -46,7 +46,7 @@ describe('why it is old, where it stands', () => {
 
   it('what time does not repair is said in viz\'s words with a way to ask again; what the page asks again by itself is not', () => {
     const said = (error: unknown, earlier = false, told: Told = 'no') => {
-      vi.spyOn(CONNECTION, 'get').mockReturnValue({ lost: told === 'banner', backAt: 0, told })
+      vi.spyOn(CONNECTION, 'get').mockReturnValue({ lost: told === 'banner', noNetwork: false, backAt: 0, told })
       return text(renderToStaticMarkup(createElement(StaysBecause, { error, earlier, onAgain: () => {} })))
     }
     expect(said(failed('execution', 422, 'query exceeded limit max_series: 20,000'))).toBe('viz says: execution, HTTP 422: query exceeded limit max_series: 20,000Try again')

@@ -4,7 +4,7 @@ import { PromClient } from '../api/client'
 import { getMonitor, listMonitors, type Monitor, type TimelineEntry } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
 import { namesOfKey } from '../shell/session'
-import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, nextTurn, notToldWords, parseMonitorsSearch, passedWord, plain, ReadGuard, reasonWords, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who, withoutEnded } from './model'
+import { alertState, historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, nextTurn, notToldWords, parseMonitorsSearch, passedWord, plain, ReadGuard, reasonWords, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who, withoutEnded } from './model'
 
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
 const mock = () => createMockApi({ now: () => NOW / 1000 })
@@ -123,6 +123,23 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     // Somebody has it, or somebody else was told: nobody is asked to run.
     expect(plain(tellingWords({ ...said, acknowledged: { by: 'key:dana', at: NOW } }, telling(said, null), NOW)[0]!)).not.toMatch(/Nobody|Tell them/)
     expect(plain(tellingWords(said, { ...telling(said, null), arrived: { to: 'pager', at: NOW - 60_000 } }, NOW)[0]!)).not.toMatch(/Nobody|Tell them/)
+    // While it cannot be read: what was so by the last reading. Another try that was due since may have arrived, so they are asked first.
+    const seen = NOW
+    const next = said.alerts[0]!.lastFailure!.nextAttemptAt!
+    const t = telling(said, null)
+    const then = (later: number, gone = false, tell = t) => plain(tellingWords(said, tell, seen + later, gone, seen)[0]!).replace(/^.*\(HTTP 405\)/, '')
+    const by = `. Nobody had been told by ${when(seen, NOW)}`
+    for (const later of [next - seen, 20 * 60_000, 3_600_000]) expect(then(later)).toBe(`${by}; another try was due at ${when(next, NOW)}. Ask them, or tell them yourself.`)
+    expect(then(1000)).toBe(`${by}; another try is due at ${when(next, NOW)}. Ask them, or tell them yourself.`)
+    expect(then(3_600_000, false, { ...t, failed: { ...t.failed!, nextAt: null } })).toBe(`${by}. Tell them yourself, or correct the receiver.`)
+    expect(then(3_600_000, true)).toBe(`${by}.`)
+    const old = monitorText({ ...failed.doc, monitor: said }, [], seen + 3_600_000, null, seen)
+    expect(old).toContain(`${by.slice(2)}; another try was due at`)
+    // Its alerts are of then as well, in every state.
+    expect(old).toMatch(/^- Was firing, since \d\d:\d\d, /m)
+    expect(old).not.toMatch(/has been told|Firing since/)
+    expect(monitorText({ ...failed.doc, monitor: said }, [], seen, null)).toMatch(/^- Firing since \d\d:\d\d, /m)
+    expect((['firing', 'pending'] as const).flatMap((state) => [true, false].map((noData) => alertState({ state, noData }, true)))).toEqual(['Had no data and was firing, since ', 'Was firing, since ', 'Was pending, since ', 'Was pending, since '])
     expect(roomForNotified(said, NOW)).toBeNull() // what it says now is what it will say
     hook('delivery=ok')
     const well = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!

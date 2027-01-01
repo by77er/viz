@@ -24,7 +24,7 @@ const [browsers, workflow, stage, harnesses] = ['browsers', 'workflow', 'e2e-sta
 
 const MUTANTS = [
   // Which suites a pull request gets
-  ['a suite is dropped from its job', B, "suite('node e2e/monitors.cjs', 152)", "suite('node e2e/keys.cjs', 88)", browsers],
+  ['a suite is dropped from its job', B, "suite('node e2e/monitors.cjs', 160)", "suite('node e2e/keys.cjs', 88)", browsers],
   ['the design system\'s check loses its rendered part', B, "suite('node tools/check.mjs', 890)", "suite('node tools/check.mjs --no-render', 890)", browsers],
   ['a change to the dashboard model starts no app suite', B, "app: ['app/', 'design-system/', 'dashboard/src/', ", "app: ['app/', 'design-system/', ", browsers],
   ['a file the gateway imports is not among the local stack\'s', B, "'deploy/lib/', 'docs/site.json',", "'deploy/lib/',", browsers],

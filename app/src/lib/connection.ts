@@ -23,13 +23,15 @@ export const SAY_FOR_MS = 2000
 
 /**
  * What the page has been told. `brief`: something had no answer less than a second ago, and may have one by now: nothing is said, here or
- * beside what could not be read. `banner`: the shell says it. `over`: it came back a moment ago, and what could not be read is being read
+ * beside what could not be read. `banner`: the shell says it, and once it is no longer `lost`, for the rest of the time the banner stays, that viz answers again. `over`: it came back a moment ago, and what could not be read is being read
  * again. `no`: nothing; whatever has no answer now says so itself.
  */
 export type Told = 'no' | 'brief' | 'banner' | 'over'
 
 export interface ConnectionState {
   lost: boolean
+  /** Of the loss: the browser said that the device had no network when it was last tried. That there is one is not believed before a try has shown what it is worth. */
+  noNetwork: boolean
   told: Told
   /** When it last came back, by the device's clock; 0 when it has not been lost. */
   backAt: number
@@ -38,8 +40,11 @@ export interface ConnectionState {
 /** A small request whose answer says that the API is there (api/client.ts, `reach`). The client reports what became of it, as of every other. */
 type Try = (signal: AbortSignal) => Promise<unknown>
 
+/** The browser's word that the device has no network. Its word that there is one says nothing about viz. */
+const offline = () => !navigator.onLine
+
 export class Connection {
-  private state: ConnectionState = { lost: false, backAt: 0, told: 'no' }
+  private state: ConnectionState = { lost: false, noNetwork: false, backAt: 0, told: 'no' }
   private readonly listeners = new Set<() => void>()
   private ask: Try | null = null
   private trying = false
@@ -77,7 +82,10 @@ export class Connection {
   tries(ask: Try): () => void {
     this.ask = ask
     // The browser says that the network went, or came back, before any request can.
-    const onNetwork = () => void this.attempt()
+    const onNetwork = () => {
+      if (this.state.lost && offline()) this.set({ noNetwork: true })
+      void this.attempt()
+    }
     const onVisible = () => {
       if (!this.state.lost) return
       if (document.visibilityState === 'hidden') this.plan()
@@ -101,13 +109,16 @@ export class Connection {
     this.trying = true
     const ask = this.ask
     const began = performance.now()
+    const without = offline()
     await ask(AbortSignal.timeout(TRY_FOR_MS)).catch(() => {})
     this.trying = false
     // Signed out, or signed in with another key, while it was tried.
     if (this.ask !== ask) return
     // An answer to this try, or to anything else since it began, has been reported by now.
+    const noNetwork = without || offline()
+    if (this.answeredAt < began && this.state.lost) this.set({ noNetwork })
     if (this.answeredAt < began && !this.state.lost) {
-      this.set({ lost: true })
+      this.set({ lost: true, noNetwork })
       if (this.state.told === 'banner') this.then(null)
       else if (this.state.told !== 'brief') this.say()
     }
@@ -142,7 +153,7 @@ export class Connection {
 
   private set(change: Partial<ConnectionState>): void {
     const next = { ...this.state, ...change }
-    if (next.lost === this.state.lost && next.backAt === this.state.backAt && next.told === this.state.told) return
+    if (next.lost === this.state.lost && next.noNetwork === this.state.noNetwork && next.backAt === this.state.backAt && next.told === this.state.told) return
     this.state = next
     if (!next.lost) this.plan()
     for (const fn of [...this.listeners]) fn()

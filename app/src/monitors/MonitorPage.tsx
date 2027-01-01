@@ -28,7 +28,7 @@ import { listKey } from './MonitorsListPage'
 import { AppLink, placeOf } from '../shell/AppLink'
 import { LIMITED_TEXT, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, withoutEnded, type Action, type MonitorsSearch, type Undo } from './model'
+import { actionFailure, alertState, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, withoutEnded, type Action, type MonitorsSearch, type Undo } from './model'
 import { ChartFailure } from './ChartFailure'
 import { InLine, Status, Words } from './Status'
 
@@ -319,7 +319,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const silencer = doc ? lastSilencer(doc) : null
   const changed = doc ? lastChange(doc.history.entries) : null
   // Who has been told of this firing. Before the monitor's own answer there is no history to say whether a notification arrived.
-  const told = monitor ? tellingWords(monitor, telling(monitor, doc?.history.entries ?? null), now, gone) : []
+  const told = monitor ? tellingWords(monitor, telling(monitor, doc?.history.entries ?? null), now, gone, seenAt) : []
   const room = monitor && !doc ? roomForNotified(monitor, now) : null
   const doneText = monitor?.acknowledged ? `Acknowledged by ${who(monitor.acknowledged, me)} at ${when(monitor.acknowledged.at, now)}` : null
   const undoShown = !!monitor && undoOpen(undo, monitor.id, tick)
@@ -532,7 +532,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                               <Status
                                 words={{
                                   mark: a.silencedUntil ? 'silenced' : a.acknowledged ? 'ack' : a.state === 'firing' ? 'critical' : 'warn',
-                                  parts: [{ text: a.state === 'firing' ? (a.noData ? 'No data, firing since ' : 'Firing since ') : 'Pending since ' }, { text: when(a.firingSince ?? a.activeAt, now), qty: true }, ...(a.silencedUntil ? [{ text: ', silenced until ' }, { text: when(a.silencedUntil, now), qty: true }] : [])],
+                                  parts: [{ text: alertState(a, seenAt !== null) }, { text: when(a.firingSince ?? a.activeAt, now), qty: true }, ...(a.silencedUntil ? [{ text: ', silenced until ' }, { text: when(a.silencedUntil, now), qty: true }] : [])],
                                 }}
                               />
                             </td>

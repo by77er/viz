@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useWaiting } from '../explore/waiting'
@@ -56,28 +56,29 @@ export function RequireKey({ children }: { children: ReactNode }) {
   )
 }
 
-/** The browser's word that the device has no network. Its word that there is one says nothing about viz. */
-function useNoNetwork(): boolean {
-  return useSyncExternalStore(
-    (fn) => {
-      addEventListener('online', fn)
-      addEventListener('offline', fn)
-      return () => {
-        removeEventListener('online', fn)
-        removeEventListener('offline', fn)
-      }
-    },
-    () => !navigator.onLine,
-    () => false,
-  )
-}
-
-/** Said once for every page, over whatever each of them last read: viz cannot be reached (lib/connection.ts), and what may be done about it. */
+/**
+ * Said once for every page, over whatever each of them last read: viz cannot be reached (lib/connection.ts), and what may be done about it.
+ * A banner that has to stay longer than the loss says that it is over, in the same place and as high as it was, so that nothing moves
+ * twice. That is for the eye: the polite line under it says it to everybody else, once.
+ */
 function OfflineBanner() {
-  const noNetwork = useNoNetwork()
+  const { lost, noNetwork } = useConnection()
   const earlier = useAnyEarlier()
+  const box = useRef<HTMLDivElement>(null)
+  const height = useRef(0)
+  useLayoutEffect(() => {
+    if (lost && box.current) height.current = box.current.offsetHeight
+  })
+  // Two elements, not one whose words change: an alert that changes is spoken again.
+  if (!lost)
+    return (
+      <div key="back" aria-hidden="true" className="vz-banner" data-testid="offline-banner" data-over="" style={{ minHeight: height.current }}>
+        <span className="vz-mark" data-state="ok" />
+        <p>{BACK}</p>
+      </div>
+    )
   return (
-    <div role="alert" className="vz-banner" data-testid="offline-banner">
+    <div key="lost" ref={box} role="alert" className="vz-banner" data-testid="offline-banner">
       <span className="vz-mark" data-state="critical" />
       <p>
         {noNetwork ? 'This device has no network.' : 'viz does not answer. Check your connection.'} {earlier ? 'What you see is from before; this page' : 'This page'} tries again every{' '}
@@ -86,6 +87,7 @@ function OfflineBanner() {
     </div>
   )
 }
+const BACK = 'viz answers again.'
 
 /** An address that names no page: what may be wrong with it, and the pages there are. */
 export function NoSuchPage() {
@@ -132,7 +134,7 @@ export function AppShell() {
   const page = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.id ?? '' })
   const { setPref } = useTheme()
   const { session, client, signOut } = useSession()
-  const { told } = useConnection()
+  const { lost, told } = useConnection()
   const { setPaletteOpen } = useCommandsControl()
   const clock = wrongWords(useDeviceSkew())
   const info = useBackendInfo()
@@ -220,7 +222,7 @@ export function AppShell() {
 
       {/* The banner says by itself that it came. That it went is said here, without interrupting anybody. */}
       <p role="status" className="vz-sr" data-testid="connection-back">
-        {told === 'over' ? 'viz answers again.' : ''}
+        {told === 'over' || (told === 'banner' && !lost) ? BACK : ''}
       </p>
 
       <main id="main">

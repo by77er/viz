@@ -8353,7 +8353,9 @@ time. A request that was sent waits for a pause for 20 s at most, so that its an
 **A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated, and why. When the
 API cannot be reached at all, the reason is one banner at the top of every page and stands nowhere else; the app then tries the API every
 10 s and reads everything again at the first answer. The banner comes a second after the connection is lost and stays for two at least, so
-that a phone that changes its network does not move the page; that it is over is said to a screen reader without interrupting it. A
+that a phone that changes its network does not move the page. When the connection is back before the two seconds are over, the banner says
+for the rest of them "viz answers again." in the same place. A screen reader hears that once, without being interrupted. The banner names the
+device's network or viz by what the last try found, never because the browser says that the network is back. A
 failure that time does not repair is said where the figures are, in viz's own words, with "Try again". Only what was never read has an error
 in its place.
 
@@ -8363,7 +8365,9 @@ back. A refusal is different: it is an answer to what was asked, and takes the p
 
 **Nothing is said past the last reading.** A monitor that cannot be read was firing at that time, for as long as it had been firing by then
 ("Was firing at 10:24, since 09:47 (37 min)"). The band over its firing ends there, and a range that ends "now" is not read as now. A forecast
-("Fires at 10:30 if it holds") goes when its time has come without a reading. A monitor that was deleted, or that the key may no
+("Fires at 10:30 if it holds") goes when its time has come without a reading. Its alerts were firing ("Was firing, since 09:47"). When nobody
+could be told, that is said of the last reading too, with the try that was due since, since that one may have arrived: "Nobody had been told
+by 10:25; another try was due at 10:26. Ask them, or tell them yourself." A monitor that was deleted, or that the key may no
 longer read, is not read again, and neither is its chart, so "What you see is from 10:24" is true of the whole page.
 
 **"Now" is viz's.** Each answer's `Date` gives bounds for the difference between the device's clock and viz's. While no difference at all

@@ -202,6 +202,39 @@ describe('whether viz can be reached (Connection)', () => {
     expect(told()).toEqual([['brief', SAY_AFTER_MS], ['banner', SAY_FOR_MS], ['over', SAY_FOR_MS], ['no', null]])
   })
 
+  it('why it is lost is what the last try found: the network being back is not believed before a try says so, nor is viz blamed for it', async () => {
+    const browser = { onLine: false }
+    vi.stubGlobal('navigator', browser)
+    const { c, api } = harness(false)
+    const why: unknown[] = []
+    c.subscribe(() => c.get().lost && why.at(-1) !== c.get().noNetwork && why.push(c.get().noNetwork))
+    win.dispatchEvent(new Event('offline'))
+    await pass(SAY_AFTER_MS + 100)
+    expect(c.get()).toMatchObject({ lost: true, noNetwork: true, told: 'banner' })
+    // The network is back, and so is viz.
+    api.up = true
+    browser.onLine = true
+    win.dispatchEvent(new Event('online'))
+    await pass(20)
+    expect(c.get()).toMatchObject({ lost: false, told: 'banner' })
+    expect(why).toEqual([true])
+    // The network is back, and viz is not: now it is viz that does not answer. And without a network again, that is why.
+    await pass(20_000)
+    api.up = false
+    c.failed()
+    await pass(20)
+    expect(c.get()).toMatchObject({ lost: true, noNetwork: false })
+    browser.onLine = false
+    win.dispatchEvent(new Event('offline'))
+    expect(c.get().noNetwork).toBe(true)
+    await pass(20)
+    browser.onLine = true
+    win.dispatchEvent(new Event('online'))
+    expect(c.get().noNetwork).toBe(true)
+    await pass(20)
+    expect(c.get()).toMatchObject({ lost: true, noNetwork: false })
+  })
+
   it('after a long one the banner goes with the first answer', async () => {
     const { c, api } = harness(false)
     c.failed()

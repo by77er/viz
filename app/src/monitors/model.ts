@@ -256,15 +256,18 @@ export function roomForNotified(m: Monitor, nowMs: number): StatusWords | null {
 
 /**
  * The head's sentences about who has been told, each with its mark; a page draws them as `Words`, a text form as plain text. `gone`: the
- * monitor was deleted, so what it was going to do is not said.
+ * monitor was deleted, so what it was going to do is not said. `seenAt`: as `stateWords` takes it.
  */
-export function tellingWords(m: Monitor, t: Telling, nowMs: number, gone = false): StatusWords[] {
+export function tellingWords(m: Monitor, t: Telling, nowMs: number, gone = false, seenAt: number | null = null): StatusWords[] {
   const out = troubles(m)
   const everywhere = out.length > 0 && m.notifies.every((r) => r.integrations.every((i) => i.problem))
   const at = (ms: number): [string] => [when(ms, nowMs)]
   if (t.failed) {
     const f = t.failed
-    out.push(words('warn', `Could not notify ${f.to}${f.more ? ` and ${f.more} more` : ''} at `, at(f.at), `: ${reasonWords(f.reason)}`, ...(!gone && f.nextAt !== null && f.nextAt > nowMs ? ['; the next try is at ', at(f.nextAt)] : []), '.', ...(t.arrived || t.waiting || handled(m) ? [] : [gone ? ' Nobody was told.' : ' Nobody has been told. Tell them yourself, or correct the receiver.'])))
+    const nobody = !t.arrived && !t.waiting && !handled(m)
+    // Said once: with "Nobody had been told by …" where that stands.
+    const next = !gone && f.nextAt !== null && f.nextAt > nowMs && !(nobody && seenAt !== null)
+    out.push(words('warn', `Could not notify ${f.to}${f.more ? ` and ${f.more} more` : ''} at `, at(f.at), `: ${reasonWords(f.reason)}`, ...(next ? ['; the next try is at ', at(f.nextAt!)] : []), '.', ...(nobody ? nobodyWords(f.nextAt, nowMs, gone, seenAt) : [])))
   }
   if (t.waiting) out.push(words('', `Notifying ${t.waiting.to} since `, at(t.waiting.at), '; it has not arrived yet.'))
   if (t.arrived) {
@@ -272,6 +275,25 @@ export function tellingWords(m: Monitor, t: Telling, nowMs: number, gone = false
   }
   if (!t.arrived && !t.failed && !t.waiting && !everywhere && !gone) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${notifiesWords(m)}.`))
   return out
+}
+
+/**
+ * After a notification that did not arrive, when nobody else was told: that, and what to do now. Whether somebody has been told since the
+ * last reading (`seenAt`) is not known, and where another try was due since then it may have arrived: so they are asked first.
+ */
+function nobodyWords(nextAt: number | null, nowMs: number, gone: boolean, seenAt: number | null): (string | [string])[] {
+  if (seenAt === null) return [gone ? ' Nobody had been told.' : ' Nobody has been told. Tell them yourself, or correct the receiver.']
+  const by: (string | [string])[] = [' Nobody had been told by ', [when(seenAt, nowMs)]]
+  if (gone) return [...by, '.']
+  if (nextAt === null) return [...by, '. Tell them yourself, or correct the receiver.']
+  return [...by, `; another try ${nextAt > nowMs ? 'is' : 'was'} due at `, [when(nextAt, nowMs)], '. Ask them, or tell them yourself.']
+}
+
+/** An alert's state before its time, in the table and in the text. `past`: on a page that cannot read it now, so it is said of then. */
+export function alertState(a: Pick<Monitor['alerts'][number], 'state' | 'noData'>, past: boolean): string {
+  if (a.state !== 'firing') return past ? 'Was pending, since ' : 'Pending since '
+  if (a.noData) return past ? 'Had no data and was firing, since ' : 'No data, firing since '
+  return past ? 'Was firing, since ' : 'Firing since '
 }
 
 /** In a list's row, where somebody could not be told: who and why. Null when the API says nothing of it. */
@@ -576,7 +598,7 @@ export function listText(list: readonly Monitor[], filter: MonitorFilter, total:
 export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: number, done: string | null, seenAt: number | null = null, gone = false): string {
   const m = doc.monitor
   const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true, seenAt))}.${done ? ` ${done}.` : ''}`]
-  const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs, gone) : troubles(m)
+  const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs, gone, seenAt) : troubles(m)
   if (told.length) lines.push(told.map(plain).join(' '))
   if (m.message) lines.push(`${m.message.includes('{{') ? 'Message template' : 'Message'}: ${m.message}`)
   if (m.description) lines.push(`Description: ${m.description}`)
@@ -587,7 +609,7 @@ export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: 
   lines.push(m.alerts.length ? `${m.alerts.length} alert${m.alerts.length === 1 ? '' : 's'}:` : 'No alerts.')
   for (const a of m.alerts) {
     const labels = Object.entries(a.labels).map(([k, v]) => `${k}=${v}`).join(', ')
-    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged, me)} at ${when(a.acknowledged.at, nowMs)}.` : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
+    lines.push(`- ${alertState({ ...a, noData: false }, seenAt !== null)}${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged, me)} at ${when(a.acknowledged.at, nowMs)}.` : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
   }
   const hist = historyLines(doc, me)
   lines.push(`History, newest first${doc.history.dropped ? ` (${doc.history.dropped} older entries are not kept)` : ''}:`)

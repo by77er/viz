@@ -58,6 +58,15 @@ async function main() {
     }, { show: '[data-testid=result]' }],
     'delivery-failed-list': ['/monitors', (p) => p.waitForSelector('[data-testid=monitor-row]'), async () => {}, { before: () => hook(`monitors?d112=1&delivery=${encodeURIComponent('HTTP 405')}`) }],
     'delivery-failed': [monitor, drawn, async () => {}, { before: () => hook(`monitors?delivery=${encodeURIComponent('HTTP 405')}`) }],
+    // The network is away for as long as it takes to be told, and the picture is from half a second after it is back.
+    'network-returned': [monitor, drawn, async (p) => {
+      await p.context().setOffline(true)
+      await p.waitForSelector('[data-testid=offline-banner]', { timeout: 3000 }).catch(() => {})
+      await p.context().setOffline(false)
+      await sleep(500)
+    }],
+    // A notification failed, and then nothing is read for an hour, past the next try.
+    'delivery-failed-no-network': [monitor, drawn, async (p) => { await p.context().setOffline(true); await p.clock.fastForward(31_000); await sleep(1000); await p.clock.fastForward(3_600_000); await sleep(1500) }, { before: () => hook(`monitors?d112=1&delivery=${encodeURIComponent('HTTP 405')}`) }],
     'monitor-deleted': [monitor, drawn, async (p) => { await p.route(`**/api/v1/monitors/${firing}`, refused(404, 'not_found')); await refresh(p); await later(p) }],
     'key-refused': [monitor, drawn, async (p) => { await p.route('**/api/v1/**', refused(401, 'unauthorized')); await refresh(p); await later(p) }],
     'key-refused-dashboard': ['/dashboards?id=services_overview', answered, async (p) => { await p.route('**/api/v1/**', refused(401, 'unauthorized')); await refresh(p); await later(p) }],
