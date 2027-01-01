@@ -75,7 +75,8 @@ export const DEFAULT_LIMITS: Limits = {
   // D71: realistic batches are 0.4 to 7.1 MiB decompressed (edge/README.md, "Memory per request").
   maxDecompressedBytes: 8 << 20,
   maxDecodedBytes: 16 << 20,
-  // D108: up to about 1.5 times `maxDecodedBytes` for ordinary points, and 4 MiB until points are looked for.
+  // D108: ordinary points read up to 1.5 times what their series take, those of few series (a summary without
+  // quantiles) up to 1.8 times, and 4 MiB more until points are looked for.
   maxLabelBytes: 32 << 20,
   maxAppendBytes: 48 << 20,
   maxJsonTokens: 1 << 20,

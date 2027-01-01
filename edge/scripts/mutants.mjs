@@ -372,6 +372,9 @@ const mutants = [
   ["seen (D108): L6 a like series as long as the one before", "src/batch.ts", "resume.bytes = bytes - value\n", "resume.bytes = bytes\n"],
   ["seen (D108): L7 the sum taken for a like series", "src/otlp.ts", "i > 0 && i < labelled)", "i > 0)"],
   ["seen (D108): L8 no series like the one before", "src/otlp.ts", "n + 1, i > 0 && i < labelled)", "n + 1)"],
+  ["seen (D108): R2 a histogram that is refused remembered like one that is stored", "src/otlp.ts", "    if (refused === 0 && node > 0) {\n", "    if (node > 0) {\n"],
+  ["seen (D108): R7 what stands before `le` lost when the table grows after the first bucket", "src/batch.ts", "      this.arena = moved(this.arena, Math", "      this.arena = moved(moved(this.arena, this.arenaLen), Math"],
+  ["seen (D108): R8 another reason for a refused point that is found", "src/otlp.ts", "this.lastSeries < 0 ? this.lastSeries :", "this.lastSeries < 0 ? -Reject.SeriesTooLarge :"],
   // the status decides whether the data survives (D116; README "What senders do with each status")
   ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
   ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],

@@ -1523,7 +1523,8 @@ median of 20 requests in workerd):
 | OTLP histograms, protobuf, 8,200 points | 107.6, 85.1 | 97.0, 81.6 |
 | OTLP histograms, JSON, 8,200 points | 137.2, 111.2 | |
 
-So histograms take a fifth to two fifths less time, and gauges and sums about a tenth more.
+So histograms take a fifth to two fifths less time, and gauges and sums about a tenth more. Slower too are points that are all new and have large labels of their
+own, which are hashed once more: 1,000 gauges with one value of 7,900 characters take 51 ms and took 36 (measured here, in the review).
 
 **Label bytes read**, MiB, before and now, with the resource of a Java service in Kubernetes (18 attributes, measured here): 8,192 gauge points in 8 exports of
 1,024 series 6.7, 4.8; 30,000 in 5 exports 24.6, 8.9; 8,192 histograms of their own series 25.6, 14.8; 512 histograms in 16 exports 139.5, 12.0; with 30 attributes more,
@@ -1532,7 +1533,7 @@ So histograms take a fifth to two fifths less time, and gauges and sums about a 
 **Nothing else changed.** `bench/differential.mjs origin/main --seeds 1,2`, and again with `--seen`: 10,476 requests each, all identical, the reasons of refusals too.
 Prometheus 3.17.0 stored the same for 1,000 random requests, looked for from the first point on.
 
-**Mutants** (here, on a copy outside the checkout, no module cache): 61 of 61 killed: the 29 below, K1 to K26
+**Mutants** (here, on a copy outside the checkout, no module cache): 64 of 64 killed: the 32 below (R2, R7 and R8 are the review's, `design/reviews/d108-histograms-3.md`), K1 to K26
 of D108, four of its others and the two of the series hash whose code moved. Two more survived and are gone with what they were about: a check before a write that does nothing, and a
 place that was noted again for each bucket though the first stays right.
 
@@ -1567,6 +1568,9 @@ place that was noted again for each bucket though the first stays right.
 | L6 | a like series as long as the one before | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
 | L7 | the sum taken for a like series | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
 | L8 | no series like the one before | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| R2 | a histogram that is refused remembered like one that is stored | not for a histogram that is refused, which has no series |
+| R7 | what stands before `le` lost when the table grows after the first bucket | the buckets keep what stands before `le` when the table grows after the first |
+| R8 | another reason for a refused point that is found | also why it has none |
 
 ### Names and values up to their limits (2026-12-31)
 

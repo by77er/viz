@@ -284,6 +284,32 @@ describe('the series of a point is found again by its own attributes', () => {
   it('also why it has none', () => {
     const bad = { attributes: [str('n', 'a\0b')] }
     expect(reads([resource([gauge([bad, n(1), bad, n(1), bad])], labels)])).toBe(2)
+    // The reason is the same each time.
+    const many = { attributes: Array.from({ length: DEFAULT_LIMITS.maxLabelsPerSeries + 1 }, (_, i) => str(`m${i}`, 'v')) }
+    const metrics = [resource([gauge([many, n(1), many, bad, many])])]
+    expect(reads(metrics)).toBe(0)
+    expect([...decode(metrics, {}, false, 0).rejected.values()]).toEqual([3, 1])
+  })
+
+  it('not for a histogram that is refused, which has no series', () => {
+    const h = (...points: J[]): J => histogram(points.map((p) => ({ ...p, ...bounds([1]) })))
+    const bad = { attributes: [str('n', 'a\0b')] }
+    const metrics = [resource([h(n(0), bad, bad, n(1), bad)], labels)]
+    reads(metrics)
+    const c = decode(metrics, {}, false, 0)
+    expect([c.nRows, c.rejectedTotal]).toEqual([8, 3])
+  })
+
+  it('the buckets keep what stands before `le` when the table grows after the first', () => {
+    // The second point's first bucket is the earlier one's, so its entry is written and not kept; its second is new and may need more room.
+    let wrong = 0
+    for (let size = 1500; size <= 4000; size += 2) {
+      const metrics = [resource([histogram([{ ...n(0), ...bounds([1]) }, { ...n(0), ...bounds([1, 1000.123456789]) }])], [str('a', 'x'.repeat(size))])]
+      const c = decode(metrics, {}, false, Infinity)
+      const entries = Array.from({ length: c.nSeries }, (_, i) => new TextDecoder('latin1').decode(c.entry(i)))
+      if (entries.length !== 5 || entries.some((entry) => !entry.includes('x'.repeat(size)))) wrong++
+    }
+    expect(wrong).toBe(0)
   })
 
   it('not under another resource, scope, metric or type, nor with other attributes, bounds or rows', () => {
