@@ -44,7 +44,7 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
     const missing = got === 'fail' ? (m.all ?? []).filter((re) => !re.test(out)) : []
     const ok = got === expect && missing.length === 0
     const first = out.split('\n').find((l) => (['chart', 'page', 'built'].includes(run) ? /^not ok|^\s+P\d|error:/.test(l) : /^(FAIL|LITERAL)|^\s{4}\w/.test(l))) ?? ''
-    return { id: m.id, what: m.what, run, expect, got, ok, missing: missing.map(String), first: first.trim(), error: out.split('\n').find((l) => /Error/.test(l))?.trim() ?? '' }
+    return { id: m.id, what: m.what, run, expect, got, ok, missing: missing.map(String), first: first.trim(), error: out.split('\n').find((l) => /Error/.test(l))?.trim() ?? '', said: (/^\s+error: [^]{0,900}/m.exec(out)?.[0] ?? '').split('\n').slice(0, 6).join('\n') }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -57,9 +57,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const list = corpus.filter((m) => !only || only.includes(m.id)), rows = [], load = loadavg().map((x) => x.toFixed(2)).join(' ')
   for (const c of new Set(list.map(({ run, args, render, whole }) => JSON.stringify({ run, args, render, whole })))) {
     const r = runMutant({ ...JSON.parse(c), id: 'unmutated', what: 'nothing', expect: 'pass', edit: { file: 'package.json', edit: (s) => s } }, base)
-    if (!r.ok) { console.error(`the unmutated tests fail (${[r.run, ...(JSON.parse(c).args ?? [])].join(' ')}):\n${[r.error, r.first].filter(Boolean).join('\n')}`); process.exit(2) }
+    if (!r.ok) { console.error(`the unmutated tests fail (${[r.run, ...(JSON.parse(c).args ?? [])].join(' ')}):\n${[r.error, r.first, r.said].filter(Boolean).join('\n')}`); process.exit(2) }
   }
-  for (const m of list) { const { error, ...r } = runMutant(m, base); rows.push(r); process.stdout.write(`\r${rows.length}/${list.length} ${m.id}${r.ok ? '' : ' NOT AS EXPECTED'}        `) }
+  for (const m of list) { const { error, said, ...r } = runMutant(m, base); rows.push(r); process.stdout.write(`\r${rows.length}/${list.length} ${m.id}${r.ok ? '' : ' NOT AS EXPECTED'}        `) }
   const esc = (s) => String(s).replace(/\|/g, '\\|').slice(0, 150)
   console.log(`\n\nload average ${load} on ${cpus().length} cores\n\n| Mutant | What was broken | Run | Expected | Result | First line the check printed |\n|---|---|---|---|---|---|`)
   for (const r of rows) console.log(`| ${r.id} | ${esc(r.what)} | ${r.run} | ${r.expect === 'fail' ? 'caught' : 'passes'} | ${r.ok ? (r.expect === 'fail' ? 'caught' : 'passes') : '**' + (r.expect === 'fail' ? (r.got === 'pass' ? 'SURVIVED' : 'CAUGHT, but not every literal: ' + r.missing.join(' ')) : 'REFUSED') + '**'} | ${esc(r.first)} |`)
