@@ -1,4 +1,4 @@
-import { type Batch, fnv1a64 } from './batch'
+import { type Batch, type PlannedBatch, checkAppendBytes, fnv1a64 } from './batch'
 import { badRequest, tooLarge } from './errors'
 import type { Limits } from './limits'
 import {
@@ -177,6 +177,8 @@ export class LogCollector {
   private readonly routeIdx = new Map<string, number>()
   /** Every accepted row, as bytes (layout `F`). */
   private readonly heap: Buf
+  /** Where a batch is put together, one after another. */
+  private readonly scratch = new Buf(1 << 16)
   private rowAt: Uint32Array = new Uint32Array(256)
   private rowEntry: Uint32Array = new Uint32Array(256)
   nRows = 0
@@ -347,8 +349,8 @@ export class LogCollector {
     return (i + 1 < this.nRows ? this.rowAt[i + 1]! : this.heap.n) - this.rowAt[i]!
   }
 
-  /** Batches per slot, rows in arrival order, each batch at most `maxBatchBytes`. */
-  build(slotOfStream: ArrayLike<number>, maxBatchBytes: number): Map<number, Batch[]> {
+  /** Batches per slot, planned: rows in arrival order, each batch at most `maxBatchBytes`. */
+  build(slotOfStream: ArrayLike<number>, maxBatchBytes: number): Map<number, PlannedBatch[]> {
     const bySlot = new Map<number, number[]>()
     for (let i = 0; i < this.nRows; i++) {
       const slot = slotOfStream[this.rowEntry[i]!]!
@@ -356,14 +358,16 @@ export class LogCollector {
       if (!l) bySlot.set(slot, (l = []))
       l.push(i)
     }
-    const out = new Map<number, Batch[]>()
+    const out = new Map<number, PlannedBatch[]>()
+    let total = 0
     for (const [slot, rows] of bySlot) {
-      const batches: Batch[] = []
+      const batches: PlannedBatch[] = []
       let from = 0
       while (from < rows.length) {
         const local = new Map<number, number>()
         let entryBytes = 0
         let varBytes = 0
+        let size = 0
         let to = from
         for (; to < rows.length; to++) {
           const row = rows[to]!
@@ -374,13 +378,16 @@ export class LogCollector {
           const v = this.sizeOf(row) - LOG.rowFixedBytes
           const bound = 16 + e + 8 + 49 * n + 12 * (n + 1) + varBytes + v + 8 * 12
           if (n > 1 && bound > maxBatchBytes) break
+          size = bound
           if (isNew) {
             local.set(entry, local.size)
             entryBytes = e
           }
           varBytes += v
         }
-        batches.push(this.encode(rows.slice(from, to), local))
+        checkAppendBytes((total += size), this.limits)
+        const own = rows.slice(from, to)
+        batches.push({ make: () => this.encode(own, local) })
         from = to
       }
       out.set(slot, batches)
@@ -389,7 +396,8 @@ export class LogCollector {
   }
 
   private encode(rows: number[], local: Map<number, number>): Batch {
-    const b = new Buf(1 << 16)
+    const b = this.scratch
+    b.n = 0
     b.bytes(new Uint8Array([0x56, 0x5a, 0x42, 0x31, 3, 0, 0, 0]))
     b.u32(rows.length)
     b.u32(local.size)

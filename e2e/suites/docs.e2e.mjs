@@ -261,7 +261,8 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
   const config = samples(await markdown('/docs/mcp')).filter((s) => s.lang === 'json').map((s) => JSON.parse(s.code))
   assert.equal(config.length, 5)
   for (const c of config) assert.equal((c.mcpServers ?? c.servers).viz.url, `${HERE}/mcp`)
-  const senders = samples(await markdown('/docs/ingest')).filter((s) => s.lang === 'yaml' || s.lang === 'alloy').map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
+  // A sample that only adds a processor or a batch size to a Collector's file has no address in it.
+  const senders = samples(await markdown('/docs/ingest')).filter((s) => (s.lang === 'yaml' || s.lang === 'alloy') && /(?:url|endpoint)\s*[:=]/.test(s.code)).map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
   assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push'])
 })
 
@@ -271,8 +272,9 @@ test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
   const now = Math.floor(Date.now() / 1000)
   ok(await http('GET', '/api/search', { key: guide, query: { q: await traceql(), start: now - 60, end: now } }), 200)
   const line = 'payment provider timed out'
-  ok(await lokiPush(guide, [{ stream: { service_name: 'checkout', level: `error-${runId}` }, values: [[ns(Date.now() - 2_000), line]] }]), 204)
-  const { value } = await eventually('the line in the printed query', async () => ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query: await logql() } }), 200).json.data.result.find((r) => r.metric.level === `error-${runId}`), { within: 30_000 })
+  const record = { timeUnixNano: ns(Date.now() - 2_000), severityNumber: 17, severityText: `ERROR-${runId}`, body: { stringValue: line } }
+  ok(await otlp(guide, 'logs', { resourceLogs: [{ resource: { attributes: attrs({ 'service.name': 'checkout' }) }, scopeLogs: [{ logRecords: [record] }] }] }), 200)
+  const { value } = await eventually('the line in the printed query', async () => ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query: await logql() } }), 200).json.data.result.find((r) => r.metric.severity_text === `ERROR-${runId}`), { within: 30_000 })
   assert.equal(value.value[1], '1')
 })
 
@@ -432,7 +434,7 @@ test('DOC-38 what the page says of a request refused in part is what happens', a
   assert.ok(!(await markdown('/docs/ingest')).includes('A refused request stores nothing'), 'the page says that nothing was stored')
 })
 
-test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its sender can find it', { todo: 'DOC-F17: nothing on dots, on a unit of 1, or on service.namespace, which is not "a label" but a part of job' }, async () => {
+test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its sender can find it', async () => {
   const resource = { attributes: attrs({ 'service.name': 'pay', 'service.namespace': `docs-${runId}`, 'cloud.region': 'eu' }) }
   const metric = { name: 'e2e.docs.load', unit: '1', gauge: { dataPoints: [{ asDouble: 0.5, timeUnixNano: ns(Date.now()) }] } }
   ok(await otlp(guide, 'metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ metrics: [metric] }] }] }), 200)
@@ -440,6 +442,44 @@ test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its s
   assert.deepEqual(value.metric, { __name__: 'e2e_docs_load_ratio', job: `docs-${runId}/pay`, cloud_region: 'eu' })
   const page = await markdown('/docs/ingest')
   assert.deepEqual(['underscore', '_ratio', 'service.namespace'].filter((told) => !page.includes(told)), [], 'not on the page')
+  // The query it gives to someone who does not see a metric.
+  const names = /`(count by \(__name__\) [^`]+)`/.exec(page)[1].replace('checkout', `docs-${runId}/pay`)
+  assert.deepEqual(ok(await http('GET', '/api/v1/query', { key: guide, query: { query: names } }), 200).json.data.result.map((s) => s.metric.__name__), ['e2e_docs_load_ratio'])
+})
+
+/** The query that a page prints under this title, for one service in place of "checkout". */
+const queryOf = async (page, title, service) => samples(await markdown(page)).find((s) => s.title === title).code.replaceAll('checkout', service)
+
+test('DOC-39b an OpenTelemetry log record is found with the queries the pages print', async () => {
+  const service = `docs-${runId}`
+  const resource = { attributes: attrs({ 'service.name': service, 'service.namespace': 'shop', 'host.name': 'h1' }) }
+  const record = { timeUnixNano: ns(Date.now()), severityNumber: 17, severityText: 'ERROR', body: { stringValue: 'payment timed out' }, attributes: attrs({ 'http.route': '/pay' }) }
+  ok(await otlp(guide, 'logs', { resourceLogs: [{ resource, scopeLogs: [{ logRecords: [record] }] }] }), 200)
+  const errors = await queryOf('/docs/ingest', 'Errors of a service', service)
+  const { value: streams } = await eventually('the record', async () => {
+    const { result } = ok(await http('GET', '/loki/api/v1/query_range', { key: guide, query: { query: errors, start: ns(Date.now() - 300_000), end: ns(Date.now() + 1_000) } }), 200).json.data
+    return result.length ? result : null
+  }, { within: 30_000 })
+  assert.deepEqual(streams.flatMap((s) => s.values.map((v) => v[1])), ['payment timed out'])
+  assert.equal(streams[0].stream.service_namespace, 'shop')
+  const byLevel = await queryOf('/docs/query', 'LogQL', service)
+  assert.deepEqual(ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query: byLevel } }), 200).json.data.result.map((s) => s.metric), [{ severity_text: 'ERROR' }])
+})
+
+test('DOC-39c the printed queries for latency and errors answer what an SDK sends by default', async () => {
+  const service = `docs-sdk-${runId}`, now = Date.now()
+  const point = (ago, n, code) => ({
+    attributes: attrs({ 'http.route': '/pay', 'http.response.status_code': code }), startTimeUnixNano: ns(now - 300_000), timeUnixNano: ns(now - ago),
+    count: String(n), sum: n * 0.2, bucketCounts: [String(n / 2), String(n / 2), '0'], explicitBounds: [0.1, 0.5],
+  })
+  const metric = { name: 'http.server.request.duration', unit: 's', histogram: { aggregationTemporality: 2, dataPoints: [point(90_000, 100, 200), point(2_000, 200, 200), point(90_000, 10, 503), point(2_000, 40, 503)] } }
+  ok(await otlp(guide, 'metrics', { resourceMetrics: [{ resource: { attributes: attrs({ 'service.name': service }) }, scopeMetrics: [{ metrics: [metric] }] }] }), 200)
+  for (const title of ['95th percentile by route', 'Errors a second by route']) {
+    const query = await queryOf('/docs/ingest', title, service)
+    const { value } = await eventually(title, async () => ok(await http('GET', '/api/v1/query', { key: guide, query: { query } }), 200).json.data.result[0], { within: 30_000 })
+    assert.deepEqual(value.metric, { http_route: '/pay' }, title)
+    assert.ok(Number(value.value[1]) > 0, `${title}: ${value.value[1]}`)
+  }
 })
 
 // ───────────────────────── errors ─────────────────────────
