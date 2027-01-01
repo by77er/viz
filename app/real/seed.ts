@@ -7,9 +7,11 @@
  *   `viz_synthetic_series` gauges of e2e/measure.cjs's 200-series case.
  *
  * The window is 2026-11-18 08:00 to 14:00 UTC, which holds the e2e suites' fixed window
- * (09:30 to 12:30, lib.cjs) with room for `rate(...[5m])`, zooming out and the picker.
+ * (09:30 to 12:30, lib.cjs) with room for `rate(...[5m])`, zooming out and the picker. With
+ * --until-now it is the six hours before now, for a person who wants to look around: a
+ * dashboard shows the last hours.
  *
- *   node --import tsx real/seed.ts [--base http://127.0.0.1:8851] [--keys real/.wrangler/keys.json]
+ *   node --import tsx real/seed.ts [--until-now] [--base http://127.0.0.1:8851] [--keys real/.wrangler/keys.json]
  *
  * It also creates the mock's dashboards (mock/dashboards.ts) in the control plane: with the admin key, and with an agent's
  * key where the mock says an agent wrote the dashboard.
@@ -32,6 +34,8 @@ const KEYS = arg('keys', path.join(HERE, '.wrangler', 'keys.json'))
 
 export const SEED_FROM = Date.UTC(2026, 10, 18, 8, 0) / 1000
 export const SEED_TO = Date.UTC(2026, 10, 18, 14, 0) / 1000
+const TO = process.argv.includes('--until-now') ? Math.floor(Date.now() / 1000 / SCRAPE) * SCRAPE : SEED_TO
+const FROM = TO - (SEED_TO - SEED_FROM)
 const SLICE = 30 * 60
 
 async function main() {
@@ -41,8 +45,8 @@ async function main() {
   const mock = syntheticStorage().all()
   let requests = 0
   let samples = 0
-  for (let from = SEED_FROM - SCRAPE; from < SEED_TO; from += SLICE) {
-    const to = Math.min(from + SLICE, SEED_TO)
+  for (let from = FROM - SCRAPE; from < TO; from += SLICE) {
+    const to = Math.min(from + SLICE, TO)
     const series: WriteSeries[] = []
     for (const s of mock) {
       const got = s.samples(from, to)
@@ -68,7 +72,7 @@ async function main() {
   await seedDashboards(keys.admin)
 }
 
-type Answer = { status: number; json: { code?: string; detail?: string; kv?: string; lint?: unknown[]; key?: { id: string }; secret?: string } | null }
+type Answer = { status: number; json: { code?: string; detail?: string; outcome?: string; kv?: string; lint?: unknown[]; key?: { id: string }; secret?: string } | null }
 
 async function control(method: string, route: string, key: string, body: unknown): Promise<Answer> {
   const res = await fetch(`${BASE}/api/v1/control${route}`, {
@@ -91,6 +95,7 @@ async function mustControl(method: string, route: string, key: string, body: unk
  */
 async function keepTheWindow(admin: string) {
   const r = await mustControl('PUT', '/settings/retention', admin, { value: { metric_samples_days: 3650 } })
+  if (r.json?.outcome === 'unchanged') return // the seed was run before
   if (r.json?.kv !== 'published') throw new Error(`the retention was stored and is not published (kv: ${r.json?.kv}): start the stack again`)
 }
 
