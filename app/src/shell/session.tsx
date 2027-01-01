@@ -71,7 +71,7 @@ export function sessionAfter(hasKey: boolean, outcome: WhoamiOutcome): Session {
   if (status === 404) return { status: 'in', identity: null, unchecked: 'no-control' }
   // Nothing usable came back. With a key from this tab, carry on: a query will say if the key
   // is refused. Without one, there is nothing to carry on with.
-  return hasKey ? { status: 'in', identity: null, unchecked: 'no-answer' } : { status: 'out', reason: 'no-answer', detail: message }
+  return hasKey ? { status: 'in', identity: null, unchecked: 'no-answer' } : { status: 'out', reason: 'no-answer', ...(status === 0 ? {} : { detail: message }) }
 }
 
 export type SignInResult =
@@ -93,12 +93,12 @@ export function signInResult(outcome: WhoamiOutcome): SignInResult {
       message: `This key works for ${outcome.identity.tenant}, but it cannot read metrics: it has ${scopes.length ? `the ${scopes.join(', ')} scope${scopes.length === 1 ? '' : 's'}` : 'no scopes'}. Use a key that has the read scope.`,
     }
   }
-  const { status, message } = outcome
+  const { status } = outcome
   if (status === 401 || status === 403) {
     return { ok: false, where: 'field', status, message: 'This key was not accepted. Check that you pasted all of it: it starts with viz_ and has two parts after that, joined by an underscore. It may also be disabled or expired.' }
   }
   if (status === 404) return { ok: false, where: 'notice', status, message: 'This server has no sign-in, so the key could not be checked. Check the address.', detail: `HTTP ${status}` }
-  if (status === 0) return { ok: false, where: 'notice', status, message: 'viz did not answer, so the key was not checked. Try again.', detail: message }
+  if (status === 0) return { ok: false, where: 'notice', status, message: 'viz did not answer, so the key was not checked. Try again.' }
   return { ok: false, where: 'notice', status, message: `viz ${status === 429 || (status > 500 && status < 505) ? 'is busy' : 'failed to answer'}, so the key was not checked. Try again.`, detail: `HTTP ${status}` }
 }
 

@@ -27,7 +27,7 @@ export interface LastRead {
 }
 
 /** How long until something is read again, in ms; null: not until something changes. Pure. `visibleSince` is null while the page is hidden. */
-export function untilRead(last: LastRead, visibleSince: number | null, connection: ConnectionState, now: number): number | null {
+export function untilRead(last: LastRead, visibleSince: number | null, connection: Pick<ConnectionState, 'lost' | 'backAt'>, now: number): number | null {
   // Nobody sees it, or nothing would answer: the connection's own tries find out when it does.
   if (visibleSince === null || connection.lost) return null
   const kind = last.error ? errorKind(last.error) : null
@@ -63,7 +63,7 @@ const since = () => visibleSince
 
 /** Calls `read` whenever `last` is due to be read again. While `reading`, nothing is due. */
 export function useReadAgain(read: () => void, reading: boolean, last: LastRead): void {
-  const connection = useConnection()
+  const { lost, backAt } = useConnection()
   const visible = useSyncExternalStore(watch, since, since)
   const latest = useRef(read)
   useEffect(() => {
@@ -76,7 +76,7 @@ export function useReadAgain(read: () => void, reading: boolean, last: LastRead)
     if (reading) return
     let timer: ReturnType<typeof setTimeout>
     const look = () => {
-      const due = untilRead({ every, endedAt, error }, visible, connection, Date.now())
+      const due = untilRead({ every, endedAt, error }, visible, { lost, backAt }, Date.now())
       if (due === null) return
       if (due === 0) latest.current()
       // After a read that began, `reading` is true and this timer is gone before it fires.
@@ -84,5 +84,5 @@ export function useReadAgain(read: () => void, reading: boolean, last: LastRead)
     }
     look()
     return () => clearTimeout(timer)
-  }, [reading, every, endedAt, error, visible, connection])
+  }, [reading, every, endedAt, error, visible, lost, backAt])
 }

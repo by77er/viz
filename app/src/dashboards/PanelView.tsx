@@ -1,21 +1,22 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { Link } from '@tanstack/react-router'
-import { errorKind, isLimited } from '../api/errors'
+import { errorKind, isLimited, whyNotRead } from '../api/errors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
 import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
-import { NotUpdated, useBehind } from '../shared/Freshness'
+import { useConnection } from '../lib/connection'
+import { NotUpdated, saidAbove, StaysBecause, useBehind } from '../shared/Freshness'
 import { useLegendFocus, useReadingOf } from '../shared/held'
 import { Stopped } from '../shared/Waiting'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
-import { isBehind, isBlocked, NotSent, type DashboardStore, type Earlier, type PanelResult, type PanelState } from './store'
+import { isBehind, isBlocked, isKept, NotSent, type DashboardStore, type Earlier, type PanelResult, type PanelState } from './store'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { bucketsOf, exactFigure, formatFor, leftOutWords, panelSentences, seriesFormat, tableOf, thresholdWords, type AgentName } from './textForm'
 import { now as clockNow } from '../lib/clock'
@@ -54,14 +55,18 @@ interface Props {
   live: boolean
 }
 
-/** Whether a panel's head, or its text, says for how long its figures have not been updated. */
-export function usePanelBehind(state: PanelState, live: boolean): boolean {
-  const unread = useBehind(null, live)
-  return isBehind(state) || (unread && !state.waiting && state.result !== null && state.stale === null)
+/** Whether a panel's head, or its text, says for how long its figures have not been updated, and why, unless the page says that above. */
+export function usePanelBehind(state: PanelState, live: boolean): { behind: boolean; why: string | null } {
+  const { told } = useConnection()
+  const unread = useBehind(state.error, live)
+  const behind = state.error !== null ? unread && (isBehind(state) || isKept(state)) : isBehind(state) || (unread && !state.waiting && state.result !== null && state.stale === null)
+  const kind = state.error === null ? null : errorKind(state.error)
+  const why = state.halted ? 'viz did not answer within 60 s' : kind === null || kind === 'auth' || kind === 'scope' || saidAbove(state.error, told) ? null : whyNotRead(state.error)
+  return { behind, why: behind ? why : null }
 }
 
 /** What a panel's head says of an answer to an earlier question. The range is named: it is what the figures are read against. */
-const earlierWords = (stale: Earlier, result: PanelResult, now: number) =>
+export const earlierWords = (stale: Earlier, result: PanelResult, now: number) =>
   stale === 'range' ? `Showing ${rangeWords(result.window.start, result.window.end, now)}, the previous range` : `Showing the previous ${stale}`
 /** The words of a range that follows the clock at their longest: with seconds, where a short range has them, whatever second it ends on now. */
 const longestWords = ({ start, end }: PanelResult['window'], now: number) => rangeWords(start - (start % 60) + 30, end - (end % 60) + 30, now)
@@ -97,7 +102,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   const empty = !!result && hasQueries && seriesCount === 0
 
   const blocked = isBlocked(state)
-  const behind = usePanelBehind(state, live)
+  const { behind, why } = usePanelBehind(state, live)
 
   // The dashboard's colours are given in page order (D-M4): a timeseries panel reports its first answer (its series, ranked as its
   // chart ranks them) or its failure when it comes, drawn or not, so the panels below it know what the panels above them hold.
@@ -162,6 +167,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
               <span className="vz-panel-note" data-testid="panel-stale">
                 {earlierWords(state.stale, result, now)}
               </span>
+              {behind && <NotUpdated since={result.receivedAt} why={why} />}
             </span>
           ) : (
             // The words it would say, at their length: the answer's own range once there is one, else the range asked for now.
@@ -172,7 +178,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           {result && !blocked && !state.stale && hasQueries ? (
             <span className="vz-panel-meta" data-testid="panel-meta">
               {behind ? (
-                <NotUpdated since={result.receivedAt} />
+                <NotUpdated since={result.receivedAt} why={why} />
               ) : (
                 <>
                   <span>
@@ -206,6 +212,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           {leftOut}
         </p>
       )}
+      {behind && result && !state.waiting && <StaysBecause error={state.error} earlier={state.stale !== null} onAgain={() => store.reload(id)} focusAfter={`[data-panel="${CSS.escape(id)}"] .vz-links a`} />}
       <div className="vz-panel-body" data-view={panel.kind === 'timeseries' ? 'chart' : panel.kind}>
         {progress}
         {body}
@@ -382,7 +389,7 @@ function ColourNote({ others }: { others: number }) {
   if (others <= 0) return null
   return (
     <div className="vz-legend-note" data-testid="panel-colour-note">
-      <p>{others === 1 ? 'One colour here names' : `${others} colours here name`} other series elsewhere on this dashboard.</p>
+      <p>{others === 1 ? 'One color here names' : `${others} colors here name`} other series elsewhere on this dashboard.</p>
     </div>
   )
 }
@@ -638,17 +645,18 @@ function Empty({ result, now, chart }: { result: PanelResult; now: number; chart
 }
 
 /** Why a panel's query could not run. It cannot be changed here, so what is wrong with the query itself is left to Explore, whose link is under the panel. */
-function panelFailure({ error, halted }: PanelState): FailureWords {
+function panelFailure({ error, halted }: PanelState, above: boolean): FailureWords {
   if (halted) return { title: 'No answer after 60 s', next: 'The query was stopped. A shorter time range is answered sooner.', act: 'again' }
   if (error instanceof NotSent) return { title: 'This panel has no query viz can run', next: error.message, act: null }
   const kind = errorKind(error)
   if (kind === 'query' || kind === 'unsupported') return { title: "This panel's query does not work in viz", next: 'Open it in Explore to see why.', act: null }
-  return queryFailure(error)
+  return queryFailure(error, { above })
 }
 
 /** In the place of a panel's figures when there are none for what the page asks: the other panels are not touched by it. */
 function PanelFailure({ state, kind, onAgain, onSignIn }: { state: PanelState; kind: string; onAgain: () => void; onSignIn: () => void }) {
   const { error, halted } = state
+  const { told } = useConnection()
   const failure = error instanceof NotSent ? 'not-sent' : (halted ?? errorKind(error))
   // In a chart's place, at the chart's height.
   const box = kind === 'timeseries' ? 'vz-chart' : undefined
@@ -677,7 +685,7 @@ function PanelFailure({ state, kind, onAgain, onSignIn }: { state: PanelState; k
     )
   return (
     <div className={box}>
-      <FailureNotice words={panelFailure(state)} server={halted || error instanceof NotSent ? '' : serverWords(error)} kind={failure} asking={false} onAgain={onAgain} onSignIn={onSignIn} testId="panel-error" />
+      <FailureNotice words={panelFailure(state, told === 'banner')} server={halted || error instanceof NotSent ? '' : serverWords(error)} kind={failure} asking={false} onAgain={onAgain} onSignIn={onSignIn} testId="panel-error" />
     </div>
   )
 }

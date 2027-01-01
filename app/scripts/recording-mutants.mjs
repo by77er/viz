@@ -61,7 +61,7 @@ const MUTANTS = [
   ['limit: not said once for the page', 'src/dashboards/store.ts', '    if (limited > 0 && this.limit) {', '    if (false) {'],
   ['limit: said in the small facts line, not a banner', 'src/dashboards/LoadSummary.tsx', '<div className="vz-banner" data-testid="limited-line">', '<div data-testid="limited-line">'],
   ['limit: the banner carries a status mark', 'src/dashboards/LoadSummary.tsx', '      <p>\n        {limited.error.message}', '      <span className="vz-mark" data-state="warn" />\n      <p>\n        {limited.error.message}'],
-  ['facts: "all answered" for a range before the recording', 'src/dashboards/LoadSummary.tsx', '      ) : before ? (', '      ) : false ? ('],
+  ['facts: "all answered" for a range before the recording', 'src/dashboards/LoadSummary.tsx', '= before ? (', '= (false as boolean) ? ('],
   ['refusal: a monitor is refused in other words than a dashboard', 'src/shell/RecordingRefusal.tsx', "`This recording has ${counted(count, 'monitor')}; this", "`This demo recorded ${counted(count, 'monitor')}; this"],
   ['date: one that could be read as another year\'s goes without its year', 'src/lib/timeInput.ts', ' || Math.abs(ms - nowMs) > FAR)', ')'],
   ['date: a reader in another year is not told the recording\'s', 'src/lib/timeInput.ts', '(y !== wallOf(Date.now(), zone).y || Math', '(Math'],

@@ -9,6 +9,7 @@ import { now as clockNow } from '../lib/clock'
 import { READ_EVERY_MS } from '../lib/readAgain'
 import { ReadFailure } from '../shared/Failure'
 import { Freshness, OldDataBanner } from '../shared/Freshness'
+import { useHasEarlier } from '../shared/earlier'
 import { useRead } from '../shared/useRead'
 import { Stopped, WaitingLine } from '../shared/Waiting'
 import { useSession } from '../shell/session'
@@ -130,6 +131,7 @@ function KeysManager({ identity }: { identity: Identity }) {
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['keys', connectionId], [connectionId])
   const list = useRead<KeyList>({ key: queryKey, read: (opts) => listKeys(client, opts), every: READ_EVERY_MS })
+  useHasEarlier(!!list.data)
   const wait = useWaiting(list.waiting)
   // The clock the words are written against: the answer's time, moved on every 30 s (ages, "expired"). Not set in an effect, which would draw the list twice.
   const [tick, setTick] = useState(() => clockNow())

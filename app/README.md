@@ -760,7 +760,7 @@ All of this ran on GitHub's runners on 1 January 2027 against the mock, or the l
 | `e2e/connect.cjs` and `connect-flow.cjs` (the consent page) | 955 and 52, all pass |
 | The design system's checks and its quick audit | 895 and 180, all pass |
 | `e2e/contract.cjs` and `real.cjs`, on the local stack | 174 and 31, all pass |
-| `deploy/test/app.test.mjs`; `docs`, `deploy/test/mutants-check.test.mjs` and `e2e`'s `findings.test.mjs` (here) | 36; 41, 73 and 1, all pass |
+| `docs`; `deploy` with its gateway, and `e2e`'s `findings.test.mjs` (both here) | 51; 505 and 439, and 1, all pass |
 
 Firefox and WebKit were not run for this change; the run of every Monday has them.
 

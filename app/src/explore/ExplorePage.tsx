@@ -10,6 +10,7 @@ import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
 import { HeldBody } from '../lib/HeldBody'
 import { nameSeries } from '../lib/naming'
+import { useConnection } from '../lib/connection'
 import { useReadAgain } from '../lib/readAgain'
 import { countRender } from '../lib/renders'
 import { alignSeries, latest } from '../lib/series'
@@ -19,6 +20,8 @@ import { momentText, rangeWords } from '../lib/timeInput'
 import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
+import { useHasEarlier } from '../shared/earlier'
+import { StaysBecause } from '../shared/Freshness'
 import { StoppedLine } from '../shared/Waiting'
 import { useBackendInfo } from '../shell/AppShell'
 import { MOD, useCommands } from '../shell/commands'
@@ -497,6 +500,8 @@ export function ExplorePage() {
   )
   useClockSet(() => setRunId((n) => n + 1))
   // A link can name a range that ends before it starts: the time fields say so, and there is nothing to ask.
+  const { told } = useConnection()
+  useHasEarlier(!!result)
   const emptyRange = q !== '' && !isRange(search.from, search.to, clockNow())
   const widest = search.to === 'now' && search.from === 'now-24h'
   // A recording's range wholly before its metrics: the empty result says where the recording starts.
@@ -504,11 +509,14 @@ export function ExplorePage() {
   const outside = result && held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, clockNow(), held) : null
   const alternative = window_ ? shorterRange(window_.end - window_.start) : null
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
-  const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
+  const kept = !!result && error !== null && errorKind(error) === 'network'
+  // No answer at all says nothing about the result on screen: it stays as it is, in every form, and the head says whose it is (D122).
+  const inPlace = error !== null && !kept
+  const drawn = !!result && !!description && (hasData || isEmpty) && (!inPlace || (hasData && view === 'chart'))
   const shown = drawn ? description : null
   const autoStepSet = search.step === 'auto'
   const character = error ? errorCharacter(error, () => (editorReady ? (editorRef.current?.syntaxErrorAt(q) ?? null) : null)) : null
-  const failure = error ? queryFailure(error, { tries: Math.max(1, query.failureCount), elapsedMs: lastWaitMs.current, autoStep: autoStepSet, keySet: hasKey, character }) : null
+  const failure = error ? queryFailure(error, { tries: Math.max(1, query.failureCount), elapsedMs: lastWaitMs.current, autoStep: autoStepSet, keySet: hasKey, character, above: told === 'banner' }) : null
   // Refused by a recording's limit: nothing is wrong with the query, and it goes again by itself.
   const againAt = useAskAgain(error, () => void query.refetch())
   const errorNode: ReactNode =
@@ -527,7 +535,7 @@ export function ExplorePage() {
       />
     ) : null
   const errorTitle = error && failure ? (isLimited(error) ? error.message : failure.title) : ''
-  const chartError = useMemo(() => (errorNode ? { title: errorTitle, node: errorNode } : null), [errorTitle, errorNode])
+  const chartError = useMemo(() => (inPlace && errorNode ? { title: errorTitle, node: errorNode } : null), [errorTitle, errorNode, inPlace])
   const now = clockNow()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
@@ -667,6 +675,7 @@ export function ExplorePage() {
           )}
           {shown && partial && <Warnings words={partial} />}
 
+          {kept && !loading && <StaysBecause error={error} earlier onAgain={run} focusAfter="[data-testid=run]" />}
           <HeldBody form={`${view} ${drawn} ${!result && !error}`} view={view}>
             {progress}
             {chart && result && (
@@ -679,7 +688,7 @@ export function ExplorePage() {
                 parked={view !== 'chart' || !drawn}
               />
             )}
-            {error && !(hasData && view === 'chart') ? (
+            {inPlace && !(hasData && view === 'chart') ? (
               // Nothing of an earlier result is on screen: the error takes the plot's place, at its height. A query that goes again by
               // itself holds the whole of the chart's, which comes by itself too.
               <div className="vz-chart" style={againAt !== null ? reservedStyle(CHART_VIEW) : undefined}>
@@ -708,7 +717,7 @@ export function ExplorePage() {
               // What is wrong with it stands at the time fields.
               <div className="vz-chart">
                 <div className="vz-empty" data-testid="empty-range" role="status">
-                  <p className="vz-empty-title">This time range is empty</p>
+                  <p className="vz-empty-title">This time range ends before it starts</p>
                   <p>Set another range above to run the query.</p>
                 </div>
               </div>

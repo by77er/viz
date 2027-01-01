@@ -4,7 +4,7 @@ import { PromClient } from '../api/client'
 import { getMonitor, listMonitors, type Monitor, type TimelineEntry } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
 import { namesOfKey } from '../shell/session'
-import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, passedWord, plain, ReadGuard, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who } from './model'
+import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, nextTurn, notToldWords, parseMonitorsSearch, passedWord, plain, ReadGuard, reasonWords, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who, withoutEnded } from './model'
 
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
 const mock = () => createMockApi({ now: () => NOW / 1000 })
@@ -96,9 +96,9 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect((await head()).words).toEqual([expect.stringMatching(/^Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d; repeats at \d\d:\d\d\.$/)])
     hook(`delivery=${encodeURIComponent('HTTP 405')}`)
     const failed = await head()
-    expect(failed.words).toEqual([expect.stringMatching(/^\[warn\] Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: HTTP 405; the next try is at \d\d:\d\d\.$/)])
+    expect(failed.words).toEqual([expect.stringMatching(/^\[warn\] Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: the receiver refused it \(HTTP 405\); the next try is at \d\d:\d\d\. Nobody has been told\. Tell them yourself, or correct the receiver\.$/)])
     expect(failed.doc.monitor.alerts[0]!.lastNotifiedAt).not.toBeNull() // what the page used to read as "Notified"
-    expect(historyLines(failed.doc, [])[0]).toMatchObject({ mark: 'warn', sentence: 'Could not notify checkout-oncall in #checkout-oncall: HTTP 405.' })
+    expect(historyLines(failed.doc, [])[0]).toMatchObject({ mark: 'warn', sentence: 'Could not notify checkout-oncall in #checkout-oncall: the receiver refused it (HTTP 405).' })
     expect(monitorText(failed.doc, [], NOW, null)).toContain('Could not notify checkout-oncall (Slack #checkout-oncall)')
     expect(monitorText(failed.doc, [], NOW, null)).not.toMatch(/^Notified/m)
     hook('delivery=waiting')
@@ -111,8 +111,18 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     // The ruler with D112 says it beside the alert, so a list's row can say it too.
     hook(`d112=1&delivery=${encodeURIComponent('HTTP 405')}`)
     const said = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!
-    expect(tellingWords(said, telling(said, null), NOW).map(plain)).toEqual([expect.stringMatching(/^Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: HTTP 405; the next try is at \d\d:\d\d\.$/)])
+    expect(tellingWords(said, telling(said, null), NOW).map(plain)).toEqual([expect.stringMatching(/^Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: the receiver refused it \(HTTP 405\); the next try is at \d\d:\d\d\. Nobody has been told\. Tell them yourself, or correct the receiver\.$/)])
     expect((await head()).words).toHaveLength(1)
+    // In its row as well, and in the list's text: "Notifies checkout-oncall" would read as if all were well.
+    const row = 'Could not notify checkout-oncall (Slack #checkout-oncall): the receiver refused it (HTTP 405)'
+    expect(notToldWords(said)).toMatchObject({ mark: 'warn' })
+    expect(plain(notToldWords(said)!)).toBe(row)
+    expect(listText([said], 'all', 1, NOW)).toContain(`${row}.`)
+    expect(listText([said], 'all', 1, NOW)).not.toContain('Notifies')
+    expect(notToldWords({ ...said, alerts: said.alerts.map((a) => ({ ...a, lastFailure: null })) })).toBeNull()
+    // Somebody has it, or somebody else was told: nobody is asked to run.
+    expect(plain(tellingWords({ ...said, acknowledged: { by: 'key:dana', at: NOW } }, telling(said, null), NOW)[0]!)).not.toMatch(/Nobody|Tell them/)
+    expect(plain(tellingWords(said, { ...telling(said, null), arrived: { to: 'pager', at: NOW - 60_000 } }, NOW)[0]!)).not.toMatch(/Nobody|Tell them/)
     expect(roomForNotified(said, NOW)).toBeNull() // what it says now is what it will say
     hook('delivery=ok')
     const well = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!
@@ -155,6 +165,60 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     // Before this firing, of another alert, or that the last one resolved: not about it.
     expect(t(entry(since - 1, { deliveredAt: since }), entry(since + 1, { fingerprints: ['another'], failed: 'x' }), entry(since + 2, { status: 'resolved', failed: 'x' }))).toEqual({ arrived: null, failed: null, waiting: null })
     expect(telling({ ...m, alerts: [{ ...m.alerts[0]!, state: 'pending' }] }, [entry(since + 1000, { failed: 'x' })])).toEqual({ arrived: null, failed: null, waiting: null })
+  })
+
+  it('why a notification did not arrive is said for somebody who does not know the codes', () => {
+    expect(reasonWords('HTTP 405')).toBe('the receiver refused it (HTTP 405)')
+    expect(reasonWords('HTTP 503')).toBe('the receiver failed (HTTP 503)')
+    expect(reasonWords('HTTP 301: the receiver points to another address')).toBe('the receiver points to another address (HTTP 301)')
+    expect(reasonWords('timeout')).toBe('timeout')
+  })
+
+  it('a monitor that cannot be read is said as it was at the last reading, and nothing is counted past it', async () => {
+    const c = client()
+    const list = (await listMonitors(c, 'all')).monitors
+    const at = (ms: number) => when(ms, NOW)
+    const firing = list.find((m) => m.name === 'Checkout 5xx ratio')!
+    const since = firing.firingSince!
+    const seen = since + 37 * 60_000
+    const say = (m: Monitor, later: number, seenAt: number | null = seen) => plain(stateWords(m, seen + later, true, seenAt))
+    // However long ago that was.
+    for (const later of [1000, 20 * 60_000, 3_600_000]) expect(say(firing, later)).toBe(`Was firing at ${at(seen)}, since ${at(since)} (37 min)`)
+    expect(say(firing, 0, null)).toBe(`Firing since ${at(since)} (37 min)`)
+    expect(stateWords(firing, NOW, true, seen).mark).toBe('critical')
+    // Every state: none of them is said of now.
+    const states: Monitor['state'][] = ['firing', 'no_data', 'pending', 'error', 'ok', 'warming', 'unknown']
+    for (const state of states) expect(say({ ...firing, state }, 3_600_000), state).toMatch(new RegExp(`^(Was|Had|Could not) .*at ${at(seen)}`))
+    for (const state of states) expect(say({ ...firing, state }, 3_600_000), state).not.toMatch(/Fires|1 h/)
+    // The text form is the same page.
+    const doc = await getMonitor(c, firing.id)
+    expect(monitorText(doc, [], seen + 3_600_000, null, seen).split('\n')[0]).toBe(`${firing.name}. Was firing at ${at(seen)}, since ${at(since)} (37 min).`)
+    // Of a deleted one nothing is to come: it is not told again, and nobody is asked to do anything about it.
+    const gone = plain(tellingWords(doc.monitor, telling(doc.monitor, doc.history.entries), NOW, true)[0]!)
+    expect(gone).toMatch(/^Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d\.$/)
+    expect(monitorText(doc, [], NOW, null, seen, true)).not.toMatch(/repeats at/)
+    expect(tellingWords({ ...doc.monitor, alerts: [] }, telling({ ...doc.monitor, alerts: [] }, []), NOW, true)).toEqual([])
+  })
+
+  it('what was to come goes when its time has come and nothing has been read: a forecast, a repeat, a silence', async () => {
+    const list = (await listMonitors(client(), 'all')).monitors
+    const pending = list.find((m) => m.state === 'pending')!
+    const fires = pending.alerts[0]!.firesAt!
+    expect(plain(stateWords(pending, fires - 1000))).toMatch(/^Pending since \d\d:\d\d\. Fires at \d\d:\d\d if it holds$/)
+    expect(plain(stateWords(pending, fires))).toMatch(/^Pending since \d\d:\d\d$/)
+    const firing = list.find((m) => m.name === 'Checkout 5xx ratio')!
+    const repeats = firing.alerts[0]!.nextRepeatAt!
+    const told = (nowMs: number) => plain(tellingWords(firing, { arrived: { to: 'x', at: NOW }, failed: null, waiting: null }, nowMs)[0]!)
+    expect(told(repeats - 1)).toMatch(/; repeats at/)
+    expect(told(repeats)).not.toMatch(/repeats/)
+    const until = NOW + 600_000
+    const silenced = { ...firing, silencedUntil: until, alerts: firing.alerts.map((a) => ({ ...a, silencedUntil: until })) }
+    expect(withoutEnded(silenced, until - 1)).toBe(silenced)
+    const open = withoutEnded(silenced, until)
+    expect([open.silencedUntil, open.alerts[0]!.silencedUntil, stateWords(open, until).mark]).toEqual([null, null, 'critical'])
+    // The list is drawn again at the first of these moments.
+    expect(nextTurn([pending, silenced], NOW)).toBe(Math.min(fires, until))
+    expect(nextTurn([pending], fires)).toBeNull()
   })
 
   it('who may act: the key\'s scopes when the API has said them, and nobody is refused before the API has', () => {

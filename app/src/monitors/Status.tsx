@@ -22,6 +22,16 @@ export function Status({ words, testId }: { words: StatusWords; testId?: string 
   )
 }
 
+/** The same inside a sentence: the mark and its words are part of the line, on its baseline. */
+export function InLine({ words, testId }: { words: StatusWords; testId?: string }) {
+  return (
+    <span className="in-line" data-testid={testId}>
+      <span className="vz-mark" data-state={words.mark || undefined} />
+      <Words words={words} />
+    </span>
+  )
+}
+
 /** The words of a status as one run of text with its times in `vz-qty`, for a state line or a sentence (the mark is drawn by the caller). */
 export function Words({ words }: { words: StatusWords }) {
   return (

@@ -45,9 +45,21 @@ async function main() {
       await p.clock.fastForward(20_000)
       await sleep(800)
     }, { show: '[data-panel=requests]' }],
+    // Somebody asks for something else while there is no connection.
+    'dashboard-other-range': ['/dashboards?id=services_overview', answered, async (p) => { await offline(p); await p.click('[data-testid=preset-1h]'); await later(p) }, { show: '[data-panel=requests]' }],
+    'explore-other-query': [`/explore?q=${encodeURIComponent(Q_RATE)}&from=now-3h&to=now`, (p) => p.waitForSelector('[data-testid=chart] svg.vz-plot', { state: 'attached' }), async (p) => {
+      await offline(p)
+      await p.click('.cm-content')
+      await p.keyboard.press('Control+a')
+      await p.keyboard.type('up')
+      await p.keyboard.press('Control+Enter')
+      await later(p)
+    }, { show: '[data-testid=result]' }],
+    'delivery-failed-list': ['/monitors', (p) => p.waitForSelector('[data-testid=monitor-row]'), async () => {}, { before: () => hook(`monitors?d112=1&delivery=${encodeURIComponent('HTTP 405')}`) }],
     'delivery-failed': [monitor, drawn, async () => {}, { before: () => hook(`monitors?delivery=${encodeURIComponent('HTTP 405')}`) }],
     'monitor-deleted': [monitor, drawn, async (p) => { await p.route(`**/api/v1/monitors/${firing}`, refused(404, 'not_found')); await refresh(p); await later(p) }],
     'key-refused': [monitor, drawn, async (p) => { await p.route('**/api/v1/**', refused(401, 'unauthorized')); await refresh(p); await later(p) }],
+    'key-refused-dashboard': ['/dashboards?id=services_overview', answered, async (p) => { await p.route('**/api/v1/**', refused(401, 'unauthorized')); await refresh(p); await later(p) }],
     'empty-range': [`/explore?q=${encodeURIComponent(Q_RATE)}&from=now&to=now-1h`, () => sleep(1500), async () => {}],
     'empty-range-dashboard': ['/dashboards?id=services_overview&from=now&to=now-1h', () => sleep(1500), async () => {}],
     'wrong-clock': [`/explore?q=${encodeURIComponent(Q_RATE)}&from=now-15m&to=now`, (p) => p.waitForSelector('[data-testid=chart] svg.vz-plot', { state: 'attached' }), () => sleep(1500), { ahead: 300_000, before: () => hook('clock?on=1') }],

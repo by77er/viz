@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useWaiting } from '../explore/waiting'
@@ -6,6 +6,7 @@ import { CONNECTION, TRY_EVERY_MS, useConnection } from '../lib/connection'
 import { useDeviceSkew } from '../lib/deviceClock'
 import { installFocusKeeper } from '../lib/focusKeeper'
 import { recording } from '../lib/recording'
+import { useAnyEarlier } from '../shared/earlier'
 import { WaitingLine } from '../shared/Waiting'
 import { ClockBanner, wrongWords } from './ClockBanner'
 import { CommandPalette } from './CommandPalette'
@@ -55,13 +56,32 @@ export function RequireKey({ children }: { children: ReactNode }) {
   )
 }
 
-/** Said once for every page, over whatever each of them last read: viz cannot be reached (lib/connection.ts). */
+/** The browser's word that the device has no network. Its word that there is one says nothing about viz. */
+function useNoNetwork(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      addEventListener('online', fn)
+      addEventListener('offline', fn)
+      return () => {
+        removeEventListener('online', fn)
+        removeEventListener('offline', fn)
+      }
+    },
+    () => !navigator.onLine,
+    () => false,
+  )
+}
+
+/** Said once for every page, over whatever each of them last read: viz cannot be reached (lib/connection.ts), and what may be done about it. */
 function OfflineBanner() {
+  const noNetwork = useNoNetwork()
+  const earlier = useAnyEarlier()
   return (
     <div role="alert" className="vz-banner" data-testid="offline-banner">
       <span className="vz-mark" data-state="critical" />
       <p>
-        viz is not answering. What you see stays on screen; this page tries again every <span className="vz-qty">{TRY_EVERY_MS / 1000} s</span>.
+        {noNetwork ? 'This device has no network.' : 'viz does not answer. Check your connection.'} {earlier ? 'What you see is from before; this page' : 'This page'} tries again every{' '}
+        <span className="vz-qty">{TRY_EVERY_MS / 1000} s</span>.
       </p>
     </div>
   )
@@ -112,7 +132,7 @@ export function AppShell() {
   const page = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.id ?? '' })
   const { setPref } = useTheme()
   const { session, client, signOut } = useSession()
-  const { lost } = useConnection()
+  const { told } = useConnection()
   const { setPaletteOpen } = useCommandsControl()
   const clock = wrongWords(useDeviceSkew())
   const info = useBackendInfo()
@@ -189,14 +209,19 @@ export function AppShell() {
         )}
       </nav>
 
-      {(mock || lost || clock || recorded) && (
+      {(mock || told === 'banner' || clock || recorded) && (
         <div className="vz-page app-notices">
           {recorded && <RecordingBanner recorded={recorded} />}
           {mock && <MockBanner />}
-          {lost && <OfflineBanner />}
-          {clock && <ClockBanner wrong={clock} />}
+          {told === 'banner' && <OfflineBanner />}
+          {clock && <ClockBanner by={clock.by} way={clock.way} />}
         </div>
       )}
+
+      {/* The banner says by itself that it came. That it went is said here, without interrupting anybody. */}
+      <p role="status" className="vz-sr" data-testid="connection-back">
+        {told === 'over' ? 'viz answers again.' : ''}
+      </p>
 
       <main id="main">
         {/* Something that throws in a page (the chart's script on a result it cannot draw) shows what happened, not an empty document. */}

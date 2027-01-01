@@ -74,6 +74,8 @@ interface RangeProps {
   to: TimeSpec
   onChange: (from: TimeSpec, to: TimeSpec) => void
   zone?: Zone
+  /** While nothing is read: when the page last read something, and so the time its "now" was. */
+  heldAt?: number | null
 }
 
 /**
@@ -81,7 +83,7 @@ interface RangeProps {
  * "09:16" for today, "now", "now - 6 h". The help line echoes what was read, with the length
  * and the zone, once. A field that cannot be read keeps its text and says what it takes.
  */
-export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange, zone = LOCAL }: RangeProps) {
+export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange, zone = LOCAL, heldAt = null }: RangeProps) {
   const id = useId()
   const [now, setNow] = useState(() => clockNow())
   // What somebody typed and has not left yet. A field nobody touched shows the range's own time, and is never read back from its words.
@@ -142,7 +144,7 @@ export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange,
       />
     </label>
   )
-  const read = readRange(from, to, now, zone)
+  const read = readRange(from, to, heldAt ?? now, zone, heldAt !== null)
   const held = isFrozen() ? beforeRecording(read.startSec, read.endSec, now, recordingStart(), zone) : null
   return (
     <fieldset className="vz-field" data-span="6" data-testid="time-range">

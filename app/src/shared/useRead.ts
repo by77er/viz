@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { hashKey, keepPreviousData, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { errorKind } from '../api/errors'
 import { fromDevice } from '../lib/clock'
 import { READ_EVERY_MS, useReadAgain } from '../lib/readAgain'
 
@@ -13,15 +14,17 @@ export interface ReadOptions<T> {
   enabled?: boolean
   /** From the end of one read to the start of the next that the page makes by itself; null: it makes none. */
   every?: number | null
-  /** What an earlier key read stays on screen, as `previous`, until this key's own answer. */
+  /** What an earlier key read stays on screen, as `previous`, until this key's own answer; also when this key's read had none at all. */
   keepPrevious?: boolean
 }
 
 /** Something a page reads and shows, and what a person needs to know about it. */
 export interface Reading<T> {
   data: T | undefined
-  /** `data` answers the key before this one. */
+  /** `data` answers an earlier key, `of`. */
   previous: boolean
+  /** The key that `data` answers. What is said about the data is said with this one. */
+  of: QueryKey
   /** When `data` was read, by the app's clock. */
   at: number
   /** Why it could not be read the last time. With `data`, what is on screen is from `at`; without, there is nothing to show. */
@@ -59,9 +62,11 @@ export function useRead<T>({ key, read, enabled = true, every = READ_EVERY_MS, k
   if (q.error && failed?.error !== q.error) setFailed({ name, error: q.error })
   const error = q.error ?? (!own && reading && failed?.name === name ? failed.error : null)
 
-  // Nor does it say when an earlier key's answer was read.
-  const [shown, setShown] = useState(0)
-  if (own && shown !== q.dataUpdatedAt) setShown(q.dataUpdatedAt)
+  // Nor does it say when an earlier key's answer was read, or keep it once this key's read has failed. A refusal is the answer to what is
+  // asked now and takes its place; no answer at all takes nothing (D122).
+  const [last, setLast] = useState<{ key: QueryKey; data: T; at: number } | null>(null)
+  if (own && (last?.at !== q.dataUpdatedAt || last.data !== q.data)) setLast({ key, data: q.data!, at: q.dataUpdatedAt })
+  const kept = keepPrevious && !own && error !== null && errorKind(error) === 'network' ? last : null
 
   const [asked, setAsked] = useState(false)
   if (asked && !reading) setAsked(false)
@@ -82,11 +87,12 @@ export function useRead<T>({ key, read, enabled = true, every = READ_EVERY_MS, k
   latest.current = key
   const cancel = useCallback(() => void queryClient.cancelQueries({ queryKey: latest.current, exact: true }), [queryClient])
 
-  const data = own || !error ? q.data : undefined
+  const data = own || !error ? q.data : kept?.data
   return {
     data,
     previous: data !== undefined && !own,
-    at: fromDevice(own ? q.dataUpdatedAt : shown),
+    of: own || !last ? key : last.key,
+    at: fromDevice(own ? q.dataUpdatedAt : (last?.at ?? 0)),
     error,
     waiting: reading && (asked || (!own && !error)),
     cancelled: enabled && !reading && !own && !error,
