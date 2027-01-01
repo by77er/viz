@@ -8322,9 +8322,21 @@ scroll, and not in a panel somebody is reading (its crosshair, its zoom, the foc
 dashboard is not asked for during a scroll either: a read that is due waits for a pause, and then its requests and their answers go one at a
 time. A request that was sent waits for a pause for 20 s at most, so that its answer is never taken for none.
 
-**A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated. The reason is
-said once for the page. When the API cannot be reached at all, that is one banner at the top of every page; the app then tries it every
-10 s and reads everything again at the first answer. Only what was never read has an error in its place.
+**A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated, and why. When the
+API cannot be reached at all, the reason is one banner at the top of every page and stands nowhere else; the app then tries the API every
+10 s and reads everything again at the first answer. The banner comes a second after the connection is lost and stays for two at least, so
+that a phone that changes its network does not move the page; that it is over is said to a screen reader without interrupting it. A
+failure that time does not repair is said where the figures are, in viz's own words, with "Try again". Only what was never read has an error
+in its place.
+
+**What is asked for without an answer takes nothing away either.** Another range, query, filter or search while the API cannot be reached
+leaves the earlier answer on screen as what it is ("Showing 07:24 to 10:24, the previous range"), and is read by itself when the connection is
+back. A refusal is different: it is an answer to what was asked, and takes the place of the earlier one.
+
+**Nothing is said past the last reading.** A monitor that cannot be read was firing at that time, for as long as it had been firing by then
+("Was firing at 10:24, since 09:47 (37 min)"). The band over its firing ends there, and a range that ends "now" is not read as now. A forecast
+("Fires at 10:30 if it holds") goes when its time has come without a reading. A monitor that was deleted, or that the key may no
+longer read, is not read again, and neither is its chart, so "What you see is from 10:24" is true of the whole page.
 
 **"Now" is viz's.** Each answer's `Date` gives bounds for the difference between the device's clock and viz's. While no difference at all
 is possible, none is assumed. Otherwise every "now" in the app, the end of each range among them, is corrected by the middle of the
@@ -8339,7 +8351,8 @@ be told apart inside an answer. The fee for a request from outside is US$0.30 of
 saves on long dashboards, but a panel scrolled to is then old at the moment it is looked at, and the text of the whole dashboard has
 parts of different ages. (e) Nothing by itself, as it was: a wall display kept its first drawing for ever and said "updated just now" of
 nothing. (f) Emptying a panel whose read failed, as it was: the last known figure is worth more than the message, if its age is beside it.
-For the clock: (g) asking a time service: one more request and one more address in the page's policy for what every answer has already.
+(g) Reading the chart of a deleted monitor on, since its metrics are still there: the page would have parts of two ages and need a sentence for each.
+For the clock: (h) asking a time service: one more request and one more address in the page's policy for what every answer has already.
 
 **What it costs.** Counted, on the mock: a dashboard of twelve panels sends 17 requests each time it is drawn. Measured on Cloudflare on
 1 January 2027, at list prices: US$1.60 a million for a panel's question on a small tenant (1.51 to 1.94 for other queries over an hour or a day), 0.65 to 0.69 for a list. Modelled from the

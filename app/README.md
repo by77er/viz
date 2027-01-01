@@ -735,8 +735,15 @@ Who it is for: somebody on call, and a screen on a wall. What is read how often,
   150 ms of a scroll and not in a panel somebody reads (`Later`). The reading waits in the same way (`Rest`): a read that is due begins in a
   pause, and its requests and answers have their turns. One that was sent waits 20 s at most. A monitor's chart is held back the same way (`src/shared/held.ts`).
 - **Whether viz can be reached** is known once for the page (`src/lib/connection.ts`; every request reports to it). The banner is the shell's.
-- **How old it is, and why it could not be read**: `src/shared/Freshness.tsx` ("Not updated for 2 min", the notice over a page whose subject is
+  What is told of a loss lags behind it (`told`): nothing in the first second, the banner for two at least, then that it is over.
+  `src/shared/earlier.ts` knows whether the page has anything from before, which the banner speaks of.
+- **How old it is, and why it could not be read**: `src/shared/Freshness.tsx` ("Not updated for 2 min: viz is busy"; `saidAbove`, whether the
+  banner gives the reason; `StaysBecause`, for what time does not repair; the notice over a page whose subject is
   gone or whose key no longer works) and `src/shared/Failure.tsx` (what failed, in a reader's words, then the API's).
+- **An answer to an earlier question** stays while there is none to the present one: `isKept` in `src/dashboards/store.ts`, `previous` of
+  `useRead`, `kept` in `src/explore/ExplorePage.tsx`. A refusal takes its place; no answer does not.
+- **Nothing past the last reading**: `stateWords(…, seenAt)` and `withoutEnded` in `src/monitors/model.ts`; the chart's `readAt` in
+  `src/monitors/MonitorPage.tsx`; `heldAt` of the time fields.
 - **The clock.** `src/lib/deviceClock.ts` learns how far the device is from viz, and `now()` of `src/lib/clock.ts` includes it. Nothing else in
   `src/` may ask `Date.now()` for a time that is shown or sent. The mock sends a `Date` only after `/__mock/clock?on=1`, because the suites move a
   page's clock and not the mock's.
