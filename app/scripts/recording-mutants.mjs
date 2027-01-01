@@ -71,7 +71,7 @@ const MUTANTS = [
   ['limit: the seconds are announced too', 'src/shell/Limited.tsx', '<p aria-hidden="true" data-testid="query-limited-left">', '<p role="status" data-testid="query-limited-left">'],
   ['limit: when the query goes again is not said', 'src/shell/Limited.tsx', '${error.message} Asked again ${aboutWords(error.retryAfterMs ?? LIMITED_RETRY_MS)}.', '${error.message}'],
   ['limit: a monitor\'s chart reads it as a failure', 'src/monitors/ChartFailure.tsx', '  if (isLimited(error) && againAt !== null) return <LimitedState error={error} retryAt={againAt} />\n', ''],
-  ['monitor: any refusal of its chart says that it cannot be evaluated', 'src/monitors/ChartFailure.tsx', "${refusedForWhatItAsks(error) ? '", "${true ? '"],
+  ['monitor: any refusal of its chart says that it cannot be evaluated', 'src/monitors/ChartFailure.tsx', '{refusedForWhatItAsks(error) && ', '{true && '],
   ['monitor: a range too long says that it cannot be evaluated', 'src/api/errors.ts', "['query', 'unsupported'].includes", "['query', 'unsupported', 'limit', 'resolution'].includes"],
   ['monitor: that nobody has it goes unsaid', 'src/monitors/MonitorPage.tsx', "!monitor.acknowledged ? 'Not acknowledged. '", "!monitor.acknowledged && !recorded ? 'Not acknowledged. '"],
   ['monitor: who has it goes unsaid', 'src/monitors/MonitorPage.tsx', '{recorded && doneText && (', '{false && ('],

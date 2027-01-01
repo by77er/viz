@@ -402,10 +402,14 @@ same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.
   budget on main misses it here too: a dashboard's slowest panel on screen, counted from the answer's last byte (205 ms
   on main, 195 here, on desktop). Every row is in `e2e/measurements/d97-*.compare.md`.
 
-- *After the three changes*, on 2026-12-31, on the machine this was written on: `npm test` 324 of 324, and with
-  `deploy/ci/browsers.mjs run` (the clock at 21:44 UTC of that day) `app` 159 of 159, `dashboards` 130 of 130, `monitors`
-  88 of 88, `errors` 14 of 14, `prod` 24 of 24, `spacing` 479 of 479. The pixels and the speed were not compared again: on a page
-  without the element the changes add no request, and draw nothing else but in the three cases.
+- *After the three changes*, on 2026-12-31 and 2027-01-01, on the machine this was written on: `npm test` 327 of 327, and with
+  `deploy/ci/browsers.mjs run` `app` 159 of 159, `dashboards` 130 of 130, `monitors`
+  88 of 88, `errors` 14 of 14, `prod` 24 of 24, `spacing` 479 of 479. (`errors`, `prod` and `spacing`
+  ran on 2026-12-31, before the last repairs of the recording's waiting state.) The same 100 pages were compared again, with main at
+  5abba9e8: the words and the requests are the same on all 100, the pixels on 99. The other (Explore on a past range, 1440 px, light)
+  differs in 2 pixels by one step of 255. A first run found a real difference: a sentence on a monitor that cannot be evaluated had
+  become one text node, which moved a few letters by a fraction of a pixel; it is written as on main again. The speed was not
+  measured again.
 
 **A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).

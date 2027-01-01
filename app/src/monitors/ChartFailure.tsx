@@ -15,7 +15,10 @@ export function ChartFailure({ error, againAt }: { error: Error; againAt: number
         The query could not be drawn
       </p>
       <p data-testid="chart-error-message">{error.message}</p>
-      <p>{`${answerLine(error)}${refusedForWhatItAsks(error) ? ' The ruler runs the same query, which is why the monitor cannot be evaluated.' : ''}`}</p>
+      <p>
+        {answerLine(error)}
+        {refusedForWhatItAsks(error) && ' The ruler runs the same query, which is why the monitor cannot be evaluated.'}
+      </p>
     </div>
   )
 }
