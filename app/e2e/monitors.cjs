@@ -672,9 +672,13 @@ async function main() {
       const focus = await page.evaluate(() => document.activeElement?.textContent ?? '')
       check('[again] a monitor and its chart are read again by themselves (APP-F3): the chart\'s range moved on with the clock, and its legend kept the focus', both && ends().at(-1) >= e1.at(-1) + 30 && series !== null && focus === series, JSON.stringify({ both, moved: ends().at(-1) - e1.at(-1), focus, series, age: await age() }))
       const e2 = ends().length
+      const answered = Promise.all([/query_range$/, new RegExp(`/api/v1/monitors/${FIRING.id}$`)].map((u) => page.waitForResponse(u, { timeout: 8000 }).catch(() => {})))
       await page.click('[data-testid=refresh]')
       const pressed = await until(() => ends().length > e2)
       check('[again] Refresh reads the chart as well', pressed, `${ends().length - e2}`)
+      // Its answers are here: the time to the next read runs from them, and the age on screen may still be that of the read before.
+      await answered
+      await sleep(300)
       // Somebody has the crosshair on the chart when the next answer comes.
       await until(async () => /just now| [0-5] s ago/.test(await age()))
       const plot = await page.locator('[data-testid=monitor-chart] svg.vz-plot').boundingBox()
