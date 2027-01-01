@@ -6,7 +6,7 @@ CI-1 to CI-14 are those of `9893267c`, where each finding stood.
 
 ## Verdict at `09604d5b`: approve
 
-No blocker, no open major. CI-1 to CI-13, CI-16 and CI-17 are repaired; CI-14 is half done and CI-15 is a named limit of the app; neither need hold up the
+No blocker, no open major. CI-1 to CI-14, CI-16 and CI-17 are repaired (CI-14 since #75); CI-15 is a named limit of the app; neither need hold up the
 merge. The checks on `09604d5b` had not ended when I did (04:52 UTC: "Browsers" 25 of 29 green and 4 running, CI partly waiting for runners, no failure): merge when they are green. Before the merge of `main`, all 29 jobs of
 "Browsers" were green at `008fb651` and all of CI at `84e78a26`.
 
@@ -25,7 +25,7 @@ merge. The checks on `09604d5b` had not ended when I did (04:52 UTC: "Browsers" 
 | CI-11 | minor | repaired: `80b3a0ba`, `0572002d`, `04cd9d54` | the seven mutants that had survived, and A5, are killed |
 | CI-12 | minor | done | the design review below: **approve** |
 | CI-13 | minor | repaired: `97ca2663` (`deployment: false`) | read, against GitHub's documentation only: the workflow has not run yet |
-| CI-14 | minor | half: it says how far it is | see below |
+| CI-14 | minor | repaired in #75: 1,000 objects with each call | measured on Cloudflare, see below |
 | CI-15 | minor | open; named in `app/README.md` | measured |
 | CI-16, CI-17 | nit | repaired | see below |
 
@@ -188,6 +188,8 @@ settings of the environment cannot be read from here. *Fix:* an environment of i
 same time. The suites write far fewer today; nothing checks it.
 **Half done (D120):** the deletion says how many objects there are, every half minute how many are left and about how long they take, and that it goes
 on when it is run again (`deploy/test/resources.test.mjs`). It is as slow as it was.
+**Repaired in #75 (D113):** objects are deleted 1,000 with each call. Measured on Cloudflare on 1 January 2027: a stage with 2,949 objects, 8 Workers and 9 object namespaces was gone in 16 s; with the code before, one with 2,375 objects took
+17 min 22 s.
 
 ### Found and repaired while this review ran
 
