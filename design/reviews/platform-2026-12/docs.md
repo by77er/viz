@@ -170,6 +170,7 @@ The page asks for this so that the key is not on a command line others can see. 
   number, and a new key gets 201, an id and `"shownOnce":true`.
 - **Fix, small.** Title "Keep logs for 14 days (dry run)", and "remove `dryRun` to do it". In the API, an outcome of
   its own (`would-apply`), or `dryRun` as the first member.
+- **Repaired** (D139): the title says "dry run", the text above says how to make the change, and the answer to every dry run of the control plane begins with `"dryRun": true`.
 
 ### DOC-F4 (major): a client generated from `/openapi.json` cannot read a trace
 
@@ -287,6 +288,8 @@ least one limit is required", `retention` wants `metric_samples_days`, and `DELE
 rate can only raise it. **Reproduce.** DOC-34. **Cause.** `control/src/ops-settings.ts:155,239`. **Fix, small.** Accept
 the empty value: it is what the page promises and what `general` and `notifications` do.
 
+**Repaired** (D139): `{}` is taken for `general`, `retention`, `limits` and `notifications`.
+
 ### DOC-F13 (minor): "a request that names a tenant is refused" holds for two of five APIs
 
 `00-index.md:40`. `?tenant=x` is 400 `tenant-not-accepted` on the control plane and the agent API; ingest, query and
@@ -330,6 +333,9 @@ into `job`, as `shop/checkout`. Not told: dots become underscores; a gauge with 
 the page's own example `sum by (level)` puts every OTLP log under `{}` (the label is `severity_text`). Someone who sends
 `http.server.active_requests` has no way to guess what to query. **Reproduce.** DOC-39. **Fix, small.** A table: what
 you send, what you query.
+
+**Repaired** (D108): the page on sending data says under which names metrics and log records are found, and the example on
+the query page groups by `severity_text`. DOC-39 and DOC-39b hold both.
 
 ### DOC-F18 (minor): the dashboard schema carries an address on somebody else's domain
 

@@ -398,6 +398,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** Nothing calls `Tenant.recordUsage` (CTL-F10), but the answer says `usage: {resolution: "1h"}`, and the page
   turns that into the sentence (`app/src/keys/KeysSection.tsx:397`).
 - **Fix, small.** Until it is reported: "viz does not record yet when a key was last used", and no column.
+- **Now** (D139): control's `usage` is null until something reports, and the page then says "The API does not say where last use comes from, so none is shown". The column is still there.
 
 ### APP-F24 (minor): Help and "Getting started" are behind the app
 

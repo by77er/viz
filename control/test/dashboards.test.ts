@@ -125,6 +125,21 @@ describe('dashboards', () => {
     }
     expect(await ids(`?q=${encodeURIComponent('ECKOUT_A')}`)).toEqual(['checkout_api']) // case-insensitive, _ literal
 
+    // The case of a letter does not matter in any script, nor whether an accent is a character of its own.
+    const spec = example('service_red', 'uebersicht')
+    spec.metadata = { ...spec.metadata, title: 'Ärger mit Zahlungen', intent: 'ПЛАТЕЖИ по регионам', tags: ['groesse'] }
+    expect((await post(t.admin, '/dashboards', { spec, owner: 'Équipe Réseau' })).status).toBe(201)
+    for (const q of ['q=ärger', 'q=ÄRGER MIT', 'q=a\u0308rger', 'q=платежи', 'q=GROESS', 'q=équipe réseau', 'tag=GROESSE', 'tag=groesse&q=zahlungen', 'owner=Équipe Réseau&q=ärger']) {
+      const res = await get(t.admin, `/dashboards?${q.split('&').map((p) => p.replace(/=(.*)$/, (_m, v: string) => `=${encodeURIComponent(v)}`)).join('&')}`)
+      expect(res.body.items.map((d: any) => d.id), q).toEqual(['uebersicht'])
+      expect(res.body.total, q).toBe(1)
+    }
+    expect(await ids(`?tag=${'groe'}`)).toEqual([]) // a tag is whole
+    expect(await ids(`?tag=${'groesse'}&q=checkout`)).toEqual([])
+    expect((await call(t.admin, 'DELETE', '/dashboards/uebersicht')).status).toBe(200)
+    expect(await ids('?q=%C3%A4rger')).toEqual([])
+    expect(await ids('?q=%C3%A4rger&deleted=true')).toEqual(['uebersicht'])
+
     const seen: string[] = []
     let cursor: string | null = null
     let pages = 0
@@ -187,6 +202,10 @@ describe('dashboards', () => {
     const noop = await patch(t.admin, 'red', { ops: [{ op: 'test', path: '/metadata/id', value: 'red' }], baseRevision: p2.body.revision })
     expect(noop.status).toBe(200)
     expect(noop.body).toMatchObject({ outcome: 'unchanged', number: 3 })
+    // The ETag is that of the revision there is, tried as well as done.
+    expect(noop.headers.get('ETag')).toBe(`"${p2.body.revision}"`)
+    const tried = await patch(t.admin, 'red', { ops: [{ op: 'test', path: '/metadata/id', value: 'red' }], baseRevision: p2.body.revision, dryRun: true })
+    expect([tried.body.outcome, tried.headers.get('ETag')]).toEqual(['unchanged', `"${p2.body.revision}"`])
 
     const revs = await get(t.admin, '/dashboards/red/revisions')
     expect(revs.body.items.map((r: any) => [r.number, r.kind, r.message])).toEqual([[3, 'patch', 'tag'], [2, 'patch', 'clearer title'], [1, 'create', 'Created']])
@@ -364,7 +383,7 @@ describe('dashboards', () => {
       expect(real.status).toBe(dry.status)
       expect(real.body.dryRun).toBeUndefined()
       expect(strip(real.body), `${method} ${path}`).toEqual(strip(dry.body))
-      expect(real.headers.get('ETag')).toBe(dry.headers.get('ETag'))
+      expect(dry.headers.get('ETag')).toBeNull() // of a revision that nobody can read
       expect(await snapshot(t.admin)).not.toEqual(before)
       return real.body
     }
@@ -411,6 +430,35 @@ describe('dashboards', () => {
 
     await setCaps({ maxSpecBytes: 1 << 20, maxDashboards: 1 })
     expect((await post(t.admin, '/dashboards', { spec: example('service_red', 'big') })).body.code).toBe('too-many-dashboards')
+  })
+
+  it('a change that needs dashboards:apply is refused with the way to propose it, which works, or with the word that there is none', async () => {
+    const t = await newTenant()
+    const spec = example('service_red', 'red')
+    const first = await createDashboard(t.admin, 'red')
+    const second = await patch(t.admin, 'red', { ops: retitle(spec, 'Second'), baseRevision: first.body.revision })
+    await createDashboard(t.admin, 'gone')
+    await call(t.admin, 'DELETE', '/dashboards/gone')
+    const writer = await makeKey(t.admin, ['dashboards:read', 'dashboards:write'])
+    const agent = await makeKey(t.admin, ['dashboards:read', 'dashboards:apply'], { kind: 'agent' })
+    const direct = [
+      ['POST', '/dashboards', { spec: example('service_red', 'new') }, 'POST /api/v1/control/proposals with the whole "spec"'],
+      ['POST', '/dashboards/red/revisions/1/revert', { baseRevision: second.body.revision }, 'POST /api/v1/control/dashboards/{dashboard}/proposals with the change'],
+      ['DELETE', '/dashboards/red', {}, null],
+      ['POST', '/dashboards/gone/restore', {}, null],
+      ['PUT', '/dashboards/red/owner', { owner: 'x' }, null],
+    ] as const
+    for (const [key, code] of [[writer.key, 'missing-scope'], [agent.key, 'agents-may-not-apply']] as const) {
+      for (const [method, path, body, instead] of direct) {
+        const res = await call(key, method, path, body)
+        expect(res.status, `${method} ${path}: ${res.text}`).toBe(403)
+        expect(res.body.code).toBe(code)
+        expect(res.body.fix).toContain(instead ?? 'cannot be proposed')
+        if (!instead) expect(res.body.fix).not.toContain('POST')
+      }
+    }
+    expect((await post(writer.key, '/proposals', { spec: example('service_red', 'new'), message: 'm' })).status).toBe(202)
+    expect((await post(writer.key, '/dashboards/red/proposals', { ops: retitle(spec, spec.panels[firstPanel(spec)].title), baseRevision: second.body.revision, message: 'as it was' })).status).toBe(202)
   })
 
   it('scopes: read cannot write; write without apply proposes; owner can be set', async () => {

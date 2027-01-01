@@ -190,7 +190,7 @@ never makes one that runs a script, and shows the text among the annotations.
 
 **`dryRun` on every write** (query parameter or body field, a DELETE's too): the answer says what
 would happen (`dryRun: true`) and nothing changes. One function reads it, before any handler runs
-(`dryRunOf`), and which routes are writes follows from their method and scope, so a new one has it
+(`readDryRun` in `contracts/dry-run.ts`, the control API's too: D139), and which routes are writes follows from their method and scope, so a new one has it
 without anybody remembering. It takes `true` and `false` and guesses at nothing: another value, the
 name spelled another way (`dryrun`, `dry_run`), or `true` in one place and `false` in the other is a
 422. A write's JSON body is an object or empty; a rule file sent as YAML takes `dryRun` in the query.
@@ -699,13 +699,18 @@ minEvents?, minCoverage?, maxSeries? }` and no `query` or `condition`; default g
 (kept apart from threshold monitors for the rollback reason of part 8). Problems come back in the
 monitor's own field names (`slo.sli.errorRatio`, `slo.alerts[0].longWindow`).
 
-- **The SLI is written with `$window`**, which the ruler replaces with the bucket width: the group
+- **The SLI is written with `$window`**, which stands for the bucket width: the group
   interval each tick, a coarse width when it reads the compliance window. An expression without
   it is refused (a `[5m]` range evaluated every minute would count events five times). `rate()`
-  works as well as `increase()`; only `min_events` sees the unit. With `{ bad, total }` a missing
+  works as well as `increase()`; only `min_events` sees the unit. Both are counted, not extrapolated:
+  every event is in exactly one bucket, whatever the scrape interval (part 21). With `{ bad, total }` a missing
   bad series means no errors; with `{ good, total }` a missing good series means all bad, and a
   good series without a total one is refused (`invalid_result`: the two aggregate by different
-  labels); `{ error_ratio }` weighs every bucket equally (time, not events).
+  labels). A good count can arrive after its total, so an alert of `{ good, total }` must also hold without the newest
+  bucket, which has been read again by then, and fires one interval later than one of `{ bad, total }` (part 21). `{ error_ratio }` weighs every bucket equally
+  (time, not events), and a bucket without events has no value: with samples about as seldom as buckets, or little
+  traffic, a window lacks more than a tenth of its buckets and the alert stays silent (`warming`). Saving one warns, and
+  recommends `{ bad, total }`.
 - **Defaults are written out at save** (`given` lists what the author chose): the workbook's four
   alerts as `anomaly/` defines them (`SRE_WORKBOOK_RULES`: page 1 h / 5 m at 14.4× and 6 h / 30 m at
   6×, ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×; the task named three, the library's table and the
@@ -721,14 +726,16 @@ monitor's own field names (`slo.sli.errorRatio`, `slo.alerts[0].longWindow`).
 - **One query per rule per tick**, in the group's one batch call: `label_replace(<total>,
   "viz_slo_part", "total", "", "") or label_replace(<bad or good>, "viz_slo_part", "bad", "", "")`
   with `$window` = the interval (the derived expression is `SloRule.expr`, shown in `/api/v1/rules`
-  as the rule's `query`). Each series' bucket goes into a **fine ring** (the longest alert window
+  as the rule's `query`), asked for the bucket that ends at the tick and again for the few before it
+  (part 21). Each series' bucket goes into a **fine ring** (the longest alert window
   in interval buckets: 4,320 at 1 minute) and a **coarse ring** (the compliance window in about
   720 buckets: one hour for 30 days). Window sums are taken backwards from the current bucket in a
   fixed order, whole blocks of 60 buckets from a cache, so equal buckets give equal sums however
   they arrived; `evaluateWindows` from `anomaly/` judges each alert (both windows strictly above,
   `min_events`), a window with less than `min_coverage` of its buckets does not count (the rule
-  is `warming` and says which window), and every series with state is judged every tick, a
-  missing bucket as missing.
+  is `warming` and says which window; the share is rounded down to whole buckets, so that at the
+  default 0.9 one missing minute does not blind a window of five), and every series with state is
+  judged every tick, a missing bucket as missing. A rule with no events to judge is `no_data`, not `ok` (part 21).
 - **Alerts**: one per series and severity (`severity="page"`, `severity="ticket"`), firing while any
   alert of that severity holds; its value is the burn rate; its `slo` annotation the sentence,
   its `slo_detail` annotation the numbers (`SloDetail`, format `annotation.slo-detail` v1), and
@@ -745,7 +752,7 @@ monitor's own field names (`slo.sli.errorRatio`, `slo.alerts[0].longWindow`).
   bucket on record, each series' labels and last outcome, so a replayed tick reproduces its alerts)
   and blocks of 60 fine / 24 coarse buckets for all of its series, format `store.slo-state` v1. A
   tick writes the head and the current block of each ring (**three rows**, measured; a fourth when a
-  block leaves a ring and is deleted), in the transaction that commits the tick's alerts; memory is
+  block leaves a ring and is deleted, or when a bucket of the block before was corrected), in the transaction that commits the tick's alerts; memory is
   a working copy adopted after the commit, rebuilt from these rows in the constructor. Rows a newer
   release wrote are refused (`state_unreadable`), kept, and carried by a shard move; a move carries
   the rings and the warm-up status (`GroupBundle.sloState`, `.warmup`). Bounds, each an explicit
@@ -1315,6 +1322,105 @@ silence made from one of the two silences both. An alert stored by an earlier re
 what was shortened (20 names at most, then how many more), and in the monitor's history, by
 `truncatedAlerts` and `shortened` on the notification's entry.
 
+### 21. SLO buckets that hold every event once (contract version 6, D117a)
+
+**What was wrong.** A tick asked the SLI over one interval: `increase(x[1m])`. PromQL's `increase`
+needs two samples inside its range. With a sample a minute, the default of Prometheus and of the
+OpenTelemetry SDKs, a bucket of one minute holds one, so every bucket was empty and an SLO monitor
+said `ok` through a total outage. With two to twelve samples a bucket nearly every bucket was a few
+percent off: `increase` leaves out what was counted between the last sample of one bucket and the
+first of the next, and scales the rest up to the width of the bucket.
+
+**What is asked now** (`src/sli.ts`, which explains it). A counter's value at a time is its last sample at
+or before it; a bucket is the difference of that value between its two ends, so one bucket begins where
+the one before ended. In PromQL, for a one-minute bucket:
+`sum_over_time(irate(last_over_time(x[5m])[30s:15s])[1m:15s]) * 15`. The cells of 15 s are there for
+restarts: what was counted before one lies in an earlier cell. The selector is shifted by what the
+evaluation time is past a multiple of 15 s, so the bucket ends exactly at the tick. Two samples may be five
+minutes apart, less a little (three buckets, where that is longer); further apart, nobody can say when the events between them
+happened, and they are not counted. Only `increase(<selector>[$window])` and `rate(…)` are
+counted, with or without an `offset`; an SLI that uses `delta`, `irate` or the like is left as it is written, and saving it warns
+that it needs two samples in every bucket. The compliance window's buckets of ten minutes and more
+are read with plain `increase`: what is lost at their ends is less than a sample in ten.
+
+**Measured here** (viz's engine, and Prometheus 3.8.0 as a program over the same samples: the same
+number in every bucket of every case). Three hours of three pods' counters, 42 cases: samples
+steady, 3% of them missed, or eight restarts:
+
+| buckets of | a sample every | `increase(x[I])`, as before | counted |
+|---|---|---|---|
+| 1 min | 5–30 s | 97.0–101.3% of the events; 174 to 180 of 180 buckets wrong | 100% (99.5% with restarts at 5 s: 5 of 180 buckets wrong) |
+| 1 min | 45 s | 31–33%; two buckets of three empty | 100% |
+| 1 min | 60, 90, 120 s | nothing | 100% |
+| 10 s | 5 s | 94.6–101.9%; nearly every bucket wrong | 100% (one bucket of 1,080 wrong, with restarts) |
+| 10 s | 10, 15, 20 s | nothing | 100% |
+| 5 min | 60 s | 97.9–100.9%; every bucket wrong | 100% |
+| 5 min | 5, 10 min | nothing | 100% |
+
+**Late samples and skipped evaluations.** A sample seldom arrives in the second it was taken. Each tick
+therefore reads its own bucket and again those that ended in the last two minutes (three buckets at one
+minute; one range request), and corrects what has changed, in the budget too. While a late sample still turns up
+in the oldest quarter of what a tick reads, the next one reads twice as far back, up to 60 buckets; evaluations
+that were skipped or failed are filled in the same way. If the engine refuses a read as over a limit, the same
+tick asks for the usual ones only, and if that is refused too for its own alone (`askForLess`): at most two requests
+more, one when nothing was owed, and no bucket is lost. How much the rule reads is stored with that tick's rows, no row
+more. Only a rule whose own bucket alone is refused fails, and it stores nothing: after an eviction it asks for
+all it wants once more. `slo.message` then says that samples which
+arrive after their evaluation are not counted. After five answers the rule asks for more again, a step at a time, and
+then for what it had not read again meanwhile (`noteRefusal`, `noteAnswer`): at most 60 buckets back, and not what a refused read
+was for. Events that came later than that are missing from the buckets, and the budget figure can be off for the whole compliance
+window. Where the longer read is refused again it waits for ten answers, then twenty, forty, and sixty from then on: a limit that
+stays costs a refused request at first after 5, 10, 20 and 40 evaluations, and at last at one in sixty. The state after a tick is the one a
+warm-up from history would give at that time, which `test/slo-count.test.ts` checks with samples up to
+110 s late, evaluations skipped for six minutes, and evictions.
+
+**A good count that arrives after its total.** Different series of one scrape can travel in different requests. When a tick
+falls between the total and the good count, the newest bucket reads as failures alone; at a sample a minute that is a
+whole minute of them, enough for the page of a 99.9% objective. The next tick corrects it, but finds the next bucket so. For
+`{ good, total }` an alert therefore must also hold for the windows that end one bucket earlier (`windowsBefore`). It costs
+one interval of delay, for this form only. The budget figure still has the newest bucket as it is, until it is corrected.
+
+That supposes that the bucket before has been read a second time. Where the next evaluation does not read it again (the engine
+refuses, evaluations were skipped and the read does not reach back to it, an evaluator answers one time only), it is taken out and counts
+as missing until a later read has it (`takeOut`). A rule that can read only its own bucket is `warming` after a few
+evaluations and says why; it does not page, for an outage either. `{ bad, total }` has no such limit.
+A good count that comes later than one interval after the total can still page: more than ten seconds at an interval of 10 s, though
+for the default page it takes more than one such bucket (measured here: 30 s behind did not page, 58 s did).
+
+**No events to judge.** `slo.status` is `no_data`, with a sentence that says what is missing, when the SLI
+returns no series; when it has had no value for the shortest alert window; when it has counted no event
+over the longest one; and when a series that had events has had none for at least the shortest window and
+more than twice as long as it ever paused before (measured against its own record, so a service that is
+quiet at night, or a job that runs hourly, is not taken for one that has stopped). A series that is silent like this stays so
+until an event is counted, also when the events it was measured against have left the window. The monitor's
+state is then `no_data`. It raises no alert by itself: that is the no-data policy's work
+(`noData: alerting`), which starts when the SLI returns nothing. After the last sample of a counter that is
+five minutes later (its value is looked for that far back).
+
+**Cost, measured here** (the engine's own count of samples, the median of 15 runs in Node). One tick over 1,000 series
+sampled every 15 s: 4,000 samples and 2.0 ms before, 32,000 and 3.5 ms now; at 60 s, 1,000 and 0.7 ms before,
+8,000 and 2.4 ms now; 100 series at 15 s, 400 samples and 1.1 ms before, 3,200 and 1.0 ms now. A warm-up of three days at one minute over 50 series: 864,000
+samples and 75 ms before, 865,000 and 207 ms now. Rows written: three a tick, and a fourth when a late sample
+changes a bucket of the block before (at most the first two ticks of 60). The query is still split over the engine's leaves.
+The factor of 8 is that of a one-minute group: three buckets and five minutes before them, eight minutes instead of one. A group of 10 s
+reads 13 buckets and five minutes before them, 430 s of samples instead of 10 every ten seconds: 43 times as many
+(worked out, not measured).
+
+**On Cloudflare** (stage `notify`, 2026-12-31, `spikes/s35-notify-stage/`; the tests are in `e2e/suites/monitors.e2e.mjs`): a backtest
+over an hour of samples a minute apart finds the outage in them (MON-34). Live, evaluated every 10 s, a rule fires at the evaluation the
+counts give: the seventh with a sample before each (MON-33), the sixth with one before every second (MON-34b).
+One whose counters do not exist is `no_data`. Not measured there: the time a tick takes, and late samples.
+
+**Rules saved before.** The stored rule is unchanged (its expression is the author's SLI over one interval, as
+`store.slo-rule` v1 has it; the API shows what is evaluated), and so are the rows of its state. Every
+SLO rule is warmed from history once more when this release first loads its object: the ruler's heartbeat says whether the
+buckets are counted (`sloCounted` in the cursor row, and in a bundle that moves a group). Until that is done, and for good if
+history is refused as too large, the rule goes on with the buckets it has, and its alerts with them. A read that fails is tried
+again after 30 s, then after twice as long each time, 15 minutes at most, nine times in about an hour (`nextAttemptAt`): during a deploy the
+services it reads from are replaced too. (A new rule waits for its history and has three attempts, as before.) An earlier release
+that takes over reads everything it reads today and adds its own buckets; its heartbeat carries no such mark, so
+the next one that counts reads history again.
+
 ### Versioned storage and formats (`contracts/COMPATIBILITY.md`)
 
 - **Storage.** `Ruler`, `Notifier` and `RulerIndex` open SQLite in the constructor, inside
@@ -1515,18 +1621,20 @@ data names the tenant.
 
 ## Verification
 
+`dryRun` is read by `contracts/dry-run.ts`, as in control (2026-12-31, D139): `http.test.ts` and `monitors.test.ts` 49 of 49, `tsc` clean, the seven mutants about it (33, 260 to 265, on a copy) killed.
+
 Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
 tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail on the source before; two mutants on a copy (`readCapped`
 comparing only at the end, `nosniff` on success only) are killed.
 
 ```
-npm test                # 633 tests in 33 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, on a copy of this branch with main at 05659f62, in two halves side by side
+npm test                # 699 tests in 34 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, with main at a169d7f5
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
 npx tsc --noEmit        # clean (2026-12-31)
 cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
 node scripts/alertmanager.mjs <binary>   # what the released Alertmanager does with the failing receivers of test/fixtures/outages.json, in real time (about 6 minutes; needs no network): writes test/fixtures/outages.alertmanager-0.29.0.json, which test/alertmanager.test.ts compares with. The binary is the one in alertmanager-0.29.0.linux-amd64.tar.gz of the official release (Apache-2.0; sha256 of the binary 8eb573815ff19c822427b2c8f0028774cef6446501fc64fb18aa4a09ff22a6b4), fetched by hand and never committed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
-npm run mutants         # 404 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review), on a scratch copy; vitest runs with at most 2 workers
+npm run mutants         # 448 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review; + 44 for counted SLO buckets, D117a), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
 VIZ_SCRATCH=<scratch> bash tools/anomaly-default/smd-window.sh        # SMD at window 1,500, post hoc, on a scratch copy of anomaly/ (about 5 minutes; needs anomaly/bench/fetch-smd.sh)
 npm run bench           # the measurements below
@@ -1542,6 +1650,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | File | Tests | What |
 |---|---|---|
 | `unit.test.ts` | 25 | durations, alignment, backoff, templates, classification, validation, routing, the bounds of a receiver and of `delivery` (refused, and stored ones), inhibition (one target and many, against a plain reference on random rules), silences, payloads (a Slack message in which every name, label and annotation tries to be a mention, a link and an entity) |
+| `slo-count.test.ts` | 66 | SLO buckets with viz's own query engine answering (part 21): every event in one bucket at 14 pairs of intervals, outages at one sample a minute, late samples, a good count behind its total, skipped evaluations, refused reads, silence, upgrade |
 | `prometheus.test.ts` | 27 | Prometheus semantics, each test named after the upstream test it encodes |
 | `ruler.test.ts` | 32 | scheduling, replays, write counts, evaluator errors, limits, sink, health, isolation, dead-man's switch |
 | `notifier.test.ts` | 25 | Alertmanager behaviour on a fake clock |
@@ -1668,6 +1777,20 @@ independent`), reads vitest's JSON report, requires a failing test (a file that 
 load is not a kill), and restores the source. A pattern that no longer matches the source
 is reported as a failure: six of the eighteen earlier patterns had gone stale with the code
 changes of this task and were rewritten (3, 4, 5, 6, 13, 14).
+
+**Counted SLO buckets (part 21): mutants 405–421, and 96, 200, 223, 353 and 398, whose patterns or numbers it changed: 22 of 22
+killed** (2026-12-31, main at a169d7f5). `slo-count.test.ts` kills 405–420, `wiring.test.ts` 421, `slo.test.ts` 96, `health.test.ts`
+200 and 223, `sizes.test.ts` 353 and 398. 414 (a source that went silent reads `ok`) first made a loop of its test
+run for ever; the loop has a bound now, and the test fails on it.
+
+**After the review of part 21** (`design/reviews/d117a-slo-buckets.md`): 422 to 441, each killed by `slo-count.test.ts`. 422 to 433 undo the
+repairs; 434 to 441 are the eight of the reviewer's that no test had noticed. All of 405 to 441, with 96, 200, 223, 353 and 398, were run on the
+repaired source: **42 of 42 killed** (2026-12-31, on a copy). On the source before the repairs, 13 of the 59 tests of `slo-count.test.ts` fail; three
+of those only for the wording of a message.
+
+**After its second review** (`design/reviews/d117a-slo-buckets-2.md`): 442 to 448, each killed by `slo-count.test.ts`: a bucket read
+once counts for ever, stays in the budget, is taken out without being stored, is not looked for again; history is taken for such
+reads; a refused read costs the tick its bucket; the refused read is asked for once more.
 
 Mutants 1–18 are the earlier ones; 19–45 are this task's (the ten asked for are 19, 23,
 24, 25, 27, 29, 30, 34, 36 and 38; the rest guard the properties around them); 46–50 break
@@ -2837,6 +2960,11 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
     does not know a value must treat it as a budget it cannot name. viz-mcp's `backtest_monitor`
     reads the field first and keeps its numbers-then-wording reading for a ruler older than it
     (`mcp/src/tools/backtest.ts`; the field is passed through by `mcp/src/clients.ts`).
+21. **SLO buckets are counted: contract version 6 of `contracts/rules.ts`** (part 21, D117a), changed first,
+    additively: the text of `SloSliInput` and `SloRule.expr` (what `$window` stands for and what is evaluated), and the
+    status `no_data` of `SloEvalStatus`. A reader that does not know it must treat it as it treats
+    `unknown`: the app and viz-mcp show an SLO's `status` and `message` as text. `rules.v2.ts` gains `EvalRequest.range` (an
+    evaluator from before it answers the instant, and the ruler then has the tick's own bucket) and `GroupBundle.sloCounted`.
 13. **Design text to update** (not done: outside `ruler/`): DESIGN §7 should say
     "one batch per group per tick, split only before a rule reading a series recorded
     earlier in the same tick", name the `RulerIndex` registry as the sweeper's source,
@@ -2912,12 +3040,18 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
   not done.
 - **The SLI must read one bucket.** `$window` is required, but nothing checks that the expression
   around it is a counter's increase or rate; a gauge in the SLI gives buckets that mean nothing.
-  The interval must be at least about twice the scrape interval, or `increase(x[$window])`
-  extrapolates from too few samples (Prometheus' usual caveat).
+- **What counting cannot see** (part 21). Events between two samples five minutes or more apart (three
+  buckets, where that is longer) are in no bucket. So of samples that come every five minutes, a little early or late, about four events in ten are lost
+  in a group of one minute, and a page comes and goes; an interval of two minutes or more looks back three
+  intervals and counts them all. Samples that always arrive more than about two minutes after their time are never
+  found: later ones are looked for only once something has changed in what a tick reads, as after a collector's
+  pause. The rule is then `no_data`, and its message says how soon samples have to arrive. Two samples in one cell of 15 s can hide a restart
+  between them: what was counted since the first is lost. All events between two samples are put in the bucket
+  of the later one: with a sample every two minutes, a one-minute bucket holds two minutes' events and the next none.
 - **Coverage gates alerting.** With `min_coverage` 0.9, an SLI that returns no series for quiet
-  periods (no requests at all) leaves its windows uncovered, and the rule does not alert until 90%
+  periods (a counter that is not sent at all) leaves its windows uncovered, and the rule does not alert until 90%
   of a window has data again; a rule that could not be warmed (over budget) cannot ticket for
-  most of three days.
+  most of three days. It says so (`warming`, or `no_data`).
 - **A warm-up holds its group's tick** (and, through the one-call gate, every engine call of the
   object) while it reads; a rule whose history is large but within the budget delays the first
   evaluation of the group's other rules by the read's duration (not measured on Cloudflare).

@@ -19,7 +19,9 @@ const seconds = (s) => duration(s * 1000)
 const INGEST_LIMITS = {
   maxBodyBytes: ['One request body, as sent (compressed)', bytes],
   maxDecompressedBytes: ['One body after decompression', bytes],
-  maxDecodedBytes: ['What one body decodes to in memory', bytes],
+  maxDecodedBytes: ['One request decoded: the labels of its series, its spans or its log records', bytes],
+  maxLabelBytes: ["Labels in one OTLP metrics request, a resource's counted again for each data point and each bucket", bytes],
+  maxAppendBytes: ['One request as it is stored, all its batches together', bytes],
   maxJsonTokens: ['Tokens in one JSON body (OTLP/JSON, Loki JSON)', fmt],
   maxSeries: ['Distinct series in one request', fmt],
   maxSamples: ['Samples in one request', fmt],
@@ -84,12 +86,12 @@ const OAUTH_RATE_LIMITS = {
 }
 const TENANT_LIMITS = {
   active_series: 'Active series. Read by ingest: past it, new series are refused (Remote Write 400, OTLP partial_success) and the series the tenant has keep being written',
-  samples_per_second: 'Samples a second. Stored; nothing reads it yet',
-  query_max_series: 'Series one query may touch. Stored; nothing reads it yet',
-  query_max_samples: 'Samples one query may read. Stored; nothing reads it yet',
-  query_timeout_seconds: 'Time one query may run. Stored; nothing reads it yet',
-  query_max_range_days: 'Range one query may cover. Stored; nothing reads it yet',
-  query_concurrency: 'Queries at once. Stored; nothing reads it yet',
+  samples_per_second: 'Samples a second',
+  query_max_series: 'Series one query may touch',
+  query_max_samples: 'Samples one query may read',
+  query_timeout_seconds: 'Time one query may run',
+  query_max_range_days: 'Range one query may cover',
+  query_concurrency: 'Queries at once',
   trace_ingest_bytes_per_second: 'Trace bytes a second. Read by ingest; absent means not limited',
   log_ingest_bytes_per_second: 'Log bytes a second. Read by ingest; absent means not limited',
   trace_query_max_spans: 'Spans one trace query may read (lowers the deployment\'s limit)',
@@ -97,10 +99,23 @@ const TENANT_LIMITS = {
   log_query_max_rows: 'Rows one log query may read (lowers the deployment\'s limit)',
   log_query_max_bytes: 'Bytes one log query may read (lowers the deployment\'s limit)',
 }
+const sized = (n) => (n % (1024 * 1024) === 0 ? `${fmt(n / 1024 / 1024)} MiB` : `${fmt(n / 1024)} KiB`)
+/** What there may be, and what happens past it. Each line names the caps it states. */
+const CAPS = [
+  ['Dashboards', ['maxDashboards'], (c) => fmt(c.maxDashboards), 'One more is refused. A deleted one does not count'],
+  ['Deleted dashboards that can be restored', ['maxDeletedDashboards'], (c) => fmt(c.maxDeletedDashboards), 'Those that had existed for the shortest time go before their 30 days are over'],
+  ['One dashboard, as JSON', ['maxSpecBytes'], (c) => sized(c.maxSpecBytes), 'Refused with 413'],
+  ['Operations in one patch or proposal', ['maxOpsPerRequest'], (c) => fmt(c.maxOpsPerRequest), 'Refused'],
+  ['Revisions of one dashboard', ['maxRevisionsPerDashboard', 'newestRevisions'], (c) => fmt(c.maxRevisionsPerDashboard), (c) => `Older ones go, so that what is left is spread over the whole history; the newest ${fmt(c.newestRevisions)} go last`],
+  ['All revisions of all dashboards', ['maxTenantBytes'], (c) => sized(c.maxTenantBytes), 'Older revisions go. When none may go, the change is refused. Deleted dashboards may hold as much again'],
+  ['Open proposals for one dashboard', ['maxOpenProposalsPerDashboard'], (c) => fmt(c.maxOpenProposalsPerDashboard), 'One more is refused'],
+  ['Open proposals of one key', ['maxOpenProposalsPerKey', 'maxOpenProposalBytesPerKey'], (c) => `${fmt(c.maxOpenProposalsPerKey)}, and ${sized(c.maxOpenProposalBytesPerKey)}`, 'One more is refused'],
+  ['Open proposals', ['maxOpenProposals', 'maxOpenProposalBytes'], (c) => `${fmt(c.maxOpenProposals)}, and ${sized(c.maxOpenProposalBytes)}`, 'One more is refused'],
+  ['Closed proposals', ['maxClosedProposals', 'maxClosedProposalBytes'], (c) => `${fmt(c.maxClosedProposals)}, and ${sized(c.maxClosedProposalBytes)}`, 'Those closed first go before their 30 days are over'],
+  ['Keys, with those of OAuth grants', ['maxKeys'], (c) => fmt(c.maxKeys), 'One more is refused'],
+]
 const RETENTION = {
   metric_samples_days: 'Raw metric samples',
-  metric_5m_days: '5-minute rollups',
-  metric_1h_days: '1-hour rollups',
   log_days: 'Log records',
   trace_days: 'Spans',
 }
@@ -212,11 +227,16 @@ export function blocks(f, live, examples) {
     'tenant-limits': () => {
       described('tenant limits', f.settings.limitRanges, TENANT_LIMITS)
       if (f.limits.tenantFields.join() !== Object.keys(f.settings.limitRanges).join()) throw new Error('contracts/limits.mjs LIMIT_FIELDS and control/src/ops-settings.ts LIMIT_KEYS differ')
-      return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, w]))
+      return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, f.settings.limitsNotApplied.includes(k) ? `${w}. **Stored, and not applied yet**` : w]))
+    },
+    'tenant-caps': () => {
+      const c = f.settings.caps
+      described('tenant caps', c, Object.fromEntries(CAPS.flatMap(([, names]) => names.map((n) => [n, true]))))
+      return table(['What', 'The most', 'Past it'], CAPS.map(([what, , most, past]) => [what, most(c), typeof past === 'function' ? past(c) : past]))
     },
     'retention': () => {
       described('retention', f.settings.retentionWhenAbsent, RETENTION)
-      return table(['Field', 'What it keeps', 'Kept when unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, f.settings.retentionWhenAbsent[k] === null ? 'as long as the next finer tier' : `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
+      return table(['Field', 'What it keeps', 'When unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
     },
     'errors-control': () => errorTable(f.errors.control),
     'errors-mcp': () => errorTable(f.errors.mcp),

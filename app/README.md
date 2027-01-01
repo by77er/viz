@@ -56,10 +56,7 @@ development mock); none on a device or on Cloudflare. 75th percentiles; budget 1
 | Row | Figures | Source | State |
 |---|---|---|---|
 | Explore, "Show 50 more of 200" (table) | **102 ms** desktop, **105 ms** phone (20 runs each, one session) | `../design-system/reviews/app-v9/response.md`; judged a blocker in `rereview.md`, E-B1 | Not met. A second, alternating session would settle a row this close; if it holds, paint the first screen of the 50 rows first |
-| Explore, a result of 37 to 200 series painted (B1) | 110 / 127 ms (median / p75) after the body was read, desktop at 4x CPU (first review's figures) | `../design-system/reviews/chart-speed/second-review.md` (waiver offered), `third-review.md` (waiver stands, R1 and R2 replaced by R1′, R2′ and the session rule, new condition C5) | **Waived on conditions that are not all met, so the waiver has not taken effect.** It lapses on **2026-12-31 unless F1** (the system's owner decides how a many-series result meets the budget) is decided |
-| Explore, desktop, 36 series, paint from the last byte (B1, never waived) | 90, 109, 104, 101 ms over four sessions before the legend change (pooled 105); after it, **92** and **99.7 ms** in two sessions | `third-review.md` §1.6 and C5; `../design-system/reviews/chart-speed/PR.md`, "The third review's conditions" | Met by the session rule in the author's measurement, with no margin; the paired gain is not beyond the noise by C1's rule. Not yet judged by a reviewer |
-| Explore, phone, Chart → Table, 36 series (B1, never waived) | 101, 86, 107 ms in three sessions; **pooled 101.1 ms** (17 of 60 runs over 100) | `chart-speed/PR.md`, "Phone, chart to table: the third session" | **Not met.** Not caused by the chart change; needs a fix in the table's markup or CSS, or a waiver of its own after that is tried (`third-review.md`, C5) |
-| Explore, phone, Chart → Table, 200 series (B1, never waived) | 91, 127, 115 ms in three sessions; **pooled 103.1 ms** (18 of 60 over 100) | as above | **Not met**, as above |
+| Explore, 36 and 200 series: painted after the last byte, and Chart → Table, desktop and phone (B1) | Painted: 36 series 39 and 47 ms desktop, 29 and 32 phone; 200 series **59 and 68** desktop, **40 and 43** phone. Chart → Table at 200: 55 and 61 desktop, 62 and 67 phone (two sessions of 20 runs each, `main` beside them) | `../design-system/reviews/chart-v10/README.md`, "Speed" | **Met since version 10 of the chart (D118c)**, by the session rule. Before it: 86 to 153 ms; the waiver for 37 to 200 series (`chart-speed/second-review.md`) never took effect and lapsed on 2026-12-31 |
 | Dashboards | round 3's misses (slowest panel 144 to 197 ms after its answer; range change 127 to 165 ms) are met since round 4 (`paintWorstOn` 57 to 65, `rangeBusy` 48); a panel jumped to during the load painted by `jumpPaint` 59 to 110 ms desktop, 31 to 69 phone, met by the session rule (round 5's ruling); from the browser's last byte (`paintWorstOnNet`, desktop) about 250 to 260 ms in this build and the round-3 one alike | `rereview-r4.md`, `rereview-r5.md`; "The fourth design review", "The fifth design review" below | Met, but for the `responseEnd` reading, which no reviewer has ruled on (an open owner decision: whether "after it arrives" means the browser's last byte) |
 | Settings, phone, the press to the title (on `main`, before keys) | `main` (`c404c13`) pooled over two jobs a session: 103.0, 88.2 and 86.6 ms in three sessions (round 6). `main` (`861bd22`): 111.0, 97.2, 104.0 in three more (round 7, M1 to M3; **102.0** pooled over 120 runs, 33 over 100), then 96.0, 92.4, 100.8 (F1 to F3; 96.5 pooled) | "Speed (keys)", rounds 6 and 7, the counterfactuals | Missed in four of this author's nine sessions (not in the reviewer's two r6 sessions, 86.4 and 79.6); a finding for the design system's speed work |
 | Settings, phone, the press to the title, with keys (the full keys job, final build `53de647` / `bab26b7`) | This author: **107.0**, **106.4**, 91.1 (F1 to F3; 104.2 pooled). The reviewer (r6): 82.5, 86.6. All five pooled: 95.3. Shell-only jobs of the same build beside `main`: 90.1 against 96.5 pooled (F1 to F3) and 87.4 against 83.5 (the reviewer's S1, S2) | "Speed (keys)", round 7 | **Not settled.** The author's F1 and F2 agree on a miss; the reviewer's two sessions agree on met; the reviewer approved on theirs. Why the full job read higher than the shell-only jobs in F1 and F2 is not explained (G3, crossing the served copy and the mode, did not reproduce it) |
@@ -616,8 +613,8 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 - Renaming a key, or changing its scopes or expiry (control has no route for it: a new key is made).
 - Usage: control reports `lastUsedAt` and `samples24h` only once the data path calls
-  `Tenant.recordUsage`, which nothing calls yet. On a real tenant the column says "Not reported" for
-  every key; the mock reports some, so the images show both.
+  `Tenant.recordUsage`, which nothing calls yet, and says so with `usage: null` (D139). On a real tenant the column says "Not reported" for
+  every key, and the caption that none is shown; the mock with many keys reports some, so the images show both.
 - A separate admin-only sign-in, so that the owner key need never sit in a tab (review d83-keys m-9):
   only the daily-key offer exists.
 - A status mark for "ended". Expired reuses the unknown dash, and Disabled the silenced bars; the reuse
@@ -1973,7 +1970,7 @@ position and shift checks, not by a time budget), the banner of m12.
 
 | Id | What | Why not now |
 |---|---|---|
-| **B1** | A result with many series is painted late | The chart speed change is applied (`../design-system/reviews/chart-speed/`); waived at 37 to 200 series with conditions, not in effect ("Known issues and risks") |
+| **B1** | A result with many series is painted late | Settled by version 10 of the chart (D118c, `../design-system/reviews/chart-v10/`): inside the budget at 36 and 200 series |
 | B2, second part | The legend's "Min" sort head is 43 px wide at 1500 px with a coarse pointer | The design system's chart. Now also counted by `e2e/dashboards.cjs` at 1500 px |
 | m6 | After a failure, Table, Text and JSON show the message alone; the Unit select follows the failed query there | More than a few lines: the previous table kept under the message, one rule for the select |
 | m7 | At 320 px the legend drops the label that tells rows apart; the kept place of "Query the chart's range" leaves an empty band; the tenant's name breaks | The legend is the design system's chart. The kept place: dropping it below `breakpoint-narrow` trades the band for a row that appears and moves the page when the chart is zoomed; not decided here |
@@ -2621,6 +2618,7 @@ behind the gateway.
 - **The app's build needs `dashboard/src`** next to `app/` and `design-system/` (it is
   imported by relative path, with no build step of its own). `deploy/`'s builder had already
   added it to `deploy/workers.json` (`app.needs`) in their working tree when this was written.
+  Since D139 it needs two files of `contracts/` as well (`dry-run.ts`, `time.ts`): the mock reads a request with them.
 - The policy is unchanged: the dashboards views add no inline script and load nothing from
   another origin; they do set style attributes (a reserved table's row count), which the
   policy's existing allowance for inline styles covers.
@@ -2702,8 +2700,8 @@ Entered in `design/DECISIONS.md` as part of D80.
   links stay good. Credentials are never in the URL.
 - Run query: while a query runs the button is `aria-busy`, keeps its pressed fill and ignores
   further presses. Waiting follows the system's table: nothing new under 400 ms; then an
-  unmeasured `vz-progress` line ("Waiting for the query." and the running time) kept at least
-  300 ms; Cancel from 2 s, wired to the request's `AbortSignal`; from 10 s "Still waiting for
+  unmeasured `vz-progress` line ("Waiting for the query." and the running time) until the frame
+  that draws the answer (D118c); Cancel from 2 s, wired to the request's `AbortSignal`; from 10 s "Still waiting for
   the query." and the cheaper range as a control; at 60 s the request is stopped and the line
   says so, with Retry. **The line lies over the strip of words every form of the result starts
   with** (a chart's strip above its plot, right of the value axis; a table's caption): nothing
@@ -3353,7 +3351,7 @@ properties on what replaced them:
 | Flows: a link opens the chart; the four forms; reload keeps the form; empty, error, start | `run.cjs` | section `flow` (18 checks, with a page in which something throws, and the table after a second and a third query) |
 | One blue button; no computed colour outside the tokens, every state, both themes | `design.cjs` | section `colour`: 14 states a theme, SVG paint included |
 | B1: old data keeps its own labels (waiting, cancelled, after an error, 60 s stop) | `fixes.cjs` | section `b1` (9 checks); the 60 s stop under `VIZ_SLOW=1` |
-| The waiting table: 150 ms, 800 ms, held 300 ms (an answer at 480 ms), Cancel at 2 s and its abort, a second press ignored | `design.cjs` | section `waiting` (9 checks), timed in the page from the press |
+| The waiting table: 150 ms, 800 ms, gone in the frame that draws the answer (one at 480 ms; D118c), Cancel at 2 s and its abort, a second press ignored | `design.cjs` | section `waiting` (9 checks), timed in the page from the press |
 | M2: colours in palette order, kept by survivors and by a reload, never more than eight, one Other | `fixes.cjs`, on the app's own assignment | section `chart`: the system's algorithm as rendered, and D73 (offered only when it would change a colour; pressed; withdrawn) |
 | M1, M5, M7: labels, names, units | `fixes.cjs` | section `chart` (12 checks) |
 | Keyboard: reading order, the ring at every stop, focus never on the body | `design.cjs` (27 stops) | section `keyboard`: 28 stops; the plot and the legend are one stop each, with their arrow keys |
@@ -3504,7 +3502,7 @@ design system tests them as properties and runs its own mutants).
 | "Query the chart's range" is always offered | zoom | killed | e2e: “"Query the chart's range" is offered only while the chart is zoomed, in a place kept for it, so nothing moves” |
 | a zoom on the chart is not noticed | zoom | killed | e2e: “"Query the chart's range" is offered only while the chart is zoomed, in a place kept for it, so nothing moves” |
 | the waiting line is shown after 100 ms | waiting | killed | e2e: “a 150 ms wait shows no waiting line; Run query is busy meanwhile”; “an 800 ms wait shows the line only after 400 ms” and 1 more |
-| the waiting line is not held for 300 ms | waiting | killed | e2e: “a line that was shown is kept at least 300 ms, also when the answer comes 80 ms after it appeared” |
+| the waiting line stays for a frame over the answer (since D118c; before it, "is not held for 300 ms") | waiting | killed | e2e: “an answer that comes 80 ms after the line appeared takes the line away in the frame that draws it” |
 | a second press while the query runs sends it again | waiting | killed | e2e: “a second press while the query runs is ignored: one request was sent” |
 | Cancel does not abort the request | waiting | killed | e2e: “Cancel is offered from 2 s and aborts the request” |
 | B2: the editor keeps its own type size in the touch-height well | touch | killed | e2e: “B2: with a coarse pointer the query well is 44 px tall with body-size text, as the system sets a text input” |
@@ -3921,16 +3919,14 @@ The shell's script is 146.0 kB compressed (the limit is 200 kB): 10.6 kB less th
   monitors images were checked against the merged build and not remade (they differ only where the
   page follows the clock). Few were looked at one by one. With "Monitors" in the navigation, the strip
   scrolls with Help and Settings partly out of view at 320 px.
-- **The first paint of a many-series result is over budget, under a waiver that is not in effect**
-  (`../design-system/reviews/chart-speed/second-review.md`, PR.md "C1" and "C2"). At 200 series
-  Explore paints a result 125 / 153 ms (desktop; body read / last byte, 75th percentile) and 101 /
-  122 ms (phone) after it arrives, against 100 ms: waived at more than 36 and up to 200 series **until
-  F1 is decided or 2026-12-31**, whichever comes first, and reopened by R1 to R6. Measured here (CPU
-  4x, Fast 4G, the mock), never on a device. **Not waived and over in a judged session:** the desktop's
-  36-series paint from the last byte (109 ms; 101 ms in a third block: R2), and the phone's chart to
-  table at 200 series (127 ms). Not measured: more than 200 series (F2), the dashboards view (F3). The
-  figures in the next point are from before the change.
-- **Speed.** **A result's first paint is over the 100 ms limit with many series** (from the last byte: 119 ms at 36 series and 244 ms at 200 on the final build, desktop; 96 and 177 ms before), which is the cost of the design system's SVG chart on a result of this size (need 15). **The phone layout of the final build was not measured at all**, and there is no complete before-and-after run of the final build: the last two source changes (the scroll position kept, the table prepared in idle time) were measured only by the desktop tuning run at 36 and 200 series, on a busy machine. Thin margins were not taken again ("Speed").
+- **More than 200 series, and the first paint of a whole dashboard, have no measured session** (F2 and F3 of
+  `../design-system/reviews/chart-speed/second-review.md`); nor has a real phone (R4). At 36 and 200 series Explore
+  paints a result inside the budget (D118c; "Known issues: speed rows not met" has the figures), measured here (CPU 4x,
+  Fast 4G, the mock).
+- **Speed, as it was measured for version 9.** The figures of "Speed" are older than version 10 of the chart: 119 ms at 36
+  series and 244 ms at 200 on the desktop, from the last byte. The phone layout of that build was not measured, and its
+  last two source changes (the scroll position kept, the table prepared in idle time) were measured only by the desktop
+  tuning run, on a busy machine. Thin margins were not taken again.
 - **The key.** `sessionStorage` can be read by any script on the origin; the policy allows
   scripts from the origin only and the build has no inline script, which is what stands
   between a key and an injected script. A tab that holds a key starts signed in: after a key

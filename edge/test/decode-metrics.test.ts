@@ -12,7 +12,7 @@ import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { BUILT, DECODE, checkJsonTokens } from '../src/meter'
 import { decodeOtlpJson, decodeOtlpProto } from '../src/otlp'
 import { validUtf8 } from '../src/pb'
-import { DEFAULT_MAP, decodeVZB1, makeKey, newTenant, postOtlp, tail } from './helpers'
+import { DEFAULT_MAP, decodeVZB1, made, makeKey, newTenant, postOtlp, tail } from './helpers'
 import { NS, SVC, cat, emptyObjects, json, jsonTokens, kvArray, kvs, ld, metricsReq, rep, status, str, te } from './wire'
 
 const N = DECODE.maxValues
@@ -88,11 +88,11 @@ describe('decode limits (metrics): an item with more than 65,536 values', () => 
   it('stores a data point of exactly 65,536 values, and refuses one more', () => {
     // 16 labels, each an array of 4,095 integers (8,191 bytes of JSON), N values in all.
     const pointOf = (extra: number) => metricsReq(SVC, [cat(...Array.from({ length: 16 }, (_, i) => ld(0x3a, cat(str(0x0a, `k${i}`), ld(0x12, ld(0x2a, rep([0x0a, 2, 0x18, 0], 4095 + (i === 0 ? extra : 0))))))))])
-    expect(run(false, pointOf(0))).toMatchObject({ rows: 1, rejected: 0 })
+    expect(run(false, pointOf(0))).toMatchObject({ rows: 1, rejected: 0, reasons: '' })
     // Every value is stored: each label holds all 4,095 elements.
     const c = new Collector(DEFAULT_LIMITS, Date.now())
     decodeOtlpProto(pointOf(0), c)
-    const [batch] = [...buildBatches(c, new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes).values()].flat()
+    const [batch] = made(buildBatches(c, new Int32Array(c.nSeries), DEFAULT_LIMITS.maxBatchBytes))
     const labels = decodeVZB1(batch!.bytes).series[0]!.labels
     const all = `[${Array(4095).fill(0).join(',')}]`
     expect(labels.filter(([n]) => /^k\d+$/.test(n)).map(([n, v]) => [n, v === all])).toEqual(Array.from({ length: 16 }, (_, i) => [`k${i}`, true]).sort())

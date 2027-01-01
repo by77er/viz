@@ -15,6 +15,8 @@ a fix or a second reviewer of its own ("B1, the waiver", below). A third review 
 waiver, replaced R1 and R2 with a session rule, and added C5; since then the desktop's 36-series row is met by that rule
 (with no margin) and the phone's chart to table is not, at 36 or 200 series.
 
+**What became of it (2026-12-31).** The waiver never took effect and lapsed. Version 10 of the chart meets the budget at 36 and 200 series without it (D118c; `../chart-v10/README.md`, "Speed").
+
 Below that, from "The change as first reviewed", is the account the first reviewer read, kept
 as it was except where it described images, waits or states that this round changed (each such
 place says so).

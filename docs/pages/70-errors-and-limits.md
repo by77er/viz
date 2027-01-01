@@ -12,7 +12,7 @@ Each API answers errors in the form its clients expect:
 
 | API | Error body |
 |---|---|
-| Control plane, agent JSON API | `application/problem+json`: `{"type": "https://viz.bitcru.sh/problems/<code>", "title", "status", "code", "detail", "fix"}`. `fix` says what to change |
+| Control plane, agent JSON API | `application/problem+json`: `{"type": "https://viz.bitcru.sh/problems/<code>", "title", "status", "code", "detail", "fix"}`. `fix` says what to change. A tool's refusal over the agent JSON API also has `error` and `text`, as MCP gives them |
 | Prometheus and Loki query APIs | `{"status": "error", "errorType", "error"}` (Loki's errors are plain text) |
 | Tempo API | Plain text |
 | Remote Write, Loki push | Plain text naming what was refused and how much was written |
@@ -53,4 +53,4 @@ viz never acknowledges a write it then drops: a write that is not stored is answ
 | The tenant (active series, ingest rates, query limits, retention) | [Settings](/docs/control#limits) |
 | One MCP tool call | [MCP](/docs/mcp#limits) |
 | OAuth (clients, grants, approvals, request rates) | [MCP sign-in](/docs/mcp#oauth-limits) |
-| Keys | [Keys and scopes](/docs/keys-and-scopes#lifecycle) |
+| Dashboards, revisions, proposals and keys (how many, and how large) | [Settings](/docs/control#amounts) |

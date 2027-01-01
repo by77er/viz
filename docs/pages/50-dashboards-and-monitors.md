@@ -29,7 +29,9 @@ curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/service_red \
   -d '{"baseRevision": "0123456789abcdef0123456789abcdef", "ops": [{"op": "replace", "path": "/panels/p_latency/title", "value": "Latency p99"}], "dryRun": true}'
 ```
 
-Every write takes `"dryRun": true`: it runs every check and reports exactly what would happen, and changes nothing.
+Every write takes `"dryRun": true`, or `?dryRun=true`: it runs every check and reports exactly what would happen, and changes nothing. The answer begins with `"dryRun": true`, and what it would have made has no id and no secret there. Only `true` and `false` are taken; any other value or spelling is refused with 422, and nothing changes.
+
+A write that brings a new or changed PromQL query asks the query service whether it can be read, with the variables at their defaults and the key of the request. A query that cannot be read is a warning in `lint` (`query-invalid` or `query-unsupported`), and the dashboard is stored all the same. `queriesNotChecked` counts the queries nobody could check: a key without the scope `read`, a query service that does not answer, or more than 30 at once. LogQL and TraceQL are not checked, nor is a query that the defaults of its variables do not fill in, for which `lint` has a warning of its own.
 
 ### Proposals {#proposals}
 
@@ -46,7 +48,7 @@ A monitor is one alerting rule with how it is shown and who is told. It is one o
 - a threshold: `query` and `condition` (`op`, `threshold`), firing while the condition holds for `for`;
 - an expression: `expr`, a PromQL comparison whose result series are the breaches;
 - an anomaly: `query` and `anomaly`, scored by a detector (`GET /api/v1/monitors/detectors` says what each is for, with the evidence behind its defaults);
-- an SLO, with no query of its own.
+- an SLO: `slo.objective`, the share of requests that must succeed, and two queries in `slo.sli` that count the failed ones and all of them, such as `{"bad": "sum(increase(http_server_requests_total{status=~\"5..\"}[$window]))", "total": "sum(increase(http_server_requests_total[$window]))"}`. viz puts the window in place of `$window` and fires when failures use up the error budget too fast. Requests are counted exactly, however seldom samples arrive, as long as they are less than five minutes apart and arrive within two minutes; an SLO without data says `no_data`, not `ok`. `{"good": …, "total": …}` counts as exactly and fires one evaluation later, because the good requests can arrive after the total. Avoid `{"errorRatio": …}` where samples come about once a minute or traffic is low: a minute without requests has no ratio, and with more than one such minute in ten the alert stays silent.
 
 Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field, also of a `DELETE`): `true` reports what would happen and changes nothing. Anything but `true` or `false` is refused, and so is another spelling of the name.
 

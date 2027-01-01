@@ -52,10 +52,10 @@ owner's decision, not on an approving design review: the round 3 re-review
 (`design-system/reviews/app-v9/rereview.md`) found everything a person sees in Explore, Help and
 Settings at approve level but rejected it on one speed row ("Show 50 more", 102 / 105 ms against
 100), rejected dashboards and monitors, and approved the waiting-line change. Blocker B1 (a result
-of many series painted late) has a waiver for 37 to 200 series whose conditions are not all met, so
-it has not taken effect (`design-system/reviews/chart-speed/second-review.md`, `third-review.md`);
-the phone's chart to table at 36 and 200 series is not met (101.1 and 103.1 ms pooled over three
-sessions, measured here); the waiver lapses on 2026-12-31 unless F1 is decided. The first release
+of many series painted late) had a waiver for 37 to 200 series that never took effect and lapsed on
+2026-12-31. It is not needed: since version 10 of the chart (D118c) a result of 36 or 200 series is
+painted, and turned into a table, inside the 100 ms on both layouts (measured here,
+`design-system/reviews/chart-v10/README.md`, "Speed"). The first release
 with the app needs a stage run of the same serving code (D74 point 6): stage S16 ran it before the
 merge (`spikes/s16-app-stage/`) with check 8 half made (the rollback to a version without the app
 was not run: the session's permission check refused the release without the app that it needed), so
@@ -221,7 +221,17 @@ until then. No key is ever accepted by two shards.
    array element is counted before it is built and an item of more than 65,536 is refused on its
    own; a request whose JSON structure or decoded size passes its limit, or whose body is over
    8 MiB decompressed, is refused whole with 413 before anything is appended
-   (`contracts/BATCH.md`, "Decode limits").
+   (`contracts/BATCH.md`, "Decode limits"). An OTLP histogram with explicit buckets, or a summary,
+   becomes the classic series Prometheus makes of it (`_bucket` with `le`, or `quantile`, with
+   `_sum` and `_count`), and its point is stored whole or not at all: its rows share one batch, and
+   a point that does not fit the request's limits after the gauges and sums, or that has a series
+   over the active-series limit, is left out and counted. These series carry the library that
+   recorded them (`otel_scope_name`, `otel_scope_version` and so on); gauges and sums do not, and
+   when two libraries send the same one in a request, both are stored in one series and the answer
+   says so. Exponential histograms and delta temporality are refused, and the answer
+   says what the sender should change (D108). What a request makes is bounded too: at most six of its
+   batches are in memory at once, and the bytes of all its batches and the labels read for its points
+   have limits of their own, past which it is refused whole with 413.
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
@@ -236,8 +246,8 @@ until then. No key is ever accepted by two shards.
    are appended under its token, released, refused, or 5 s pass since its last use, and counts
    against the in-flight limits as one append of its largest batch; memory only). The answer says
    "nothing was stored" only when that is so.
-   `partial_success` is used only for rows rejected by validation, which a retry would not
-   fix. Retries are safe in two layers: a batch fingerprint stops a shard storing an
+   `partial_success` is used only for what a retry would not fix: rows rejected by validation and
+   new series over the active-series limit. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
@@ -402,7 +412,7 @@ and time.
 |---|---|---|---|
 | `metric_series` | series per day | `metric_name, series_id` | promoted label columns + full label map |
 | `metric_samples` | sample | `metric_name, series_id, ts` | `series_id` is a plain 64-bit hash of all labels (`contracts/BATCH.md`). Putting hashes of `namespace` and `job` in its top 24 bits was measured on 200,000 series: a `{namespace=…}` query reads 1.3–2.6× fewer bytes by row group (6–17× only with page-level pruning, which the engine does in memory but does not fetch, D41), a full-metric scan is no better, and 40 bits are left to tell series apart, which is not enough (D19). Locality is to come from the sort key instead: a promoted-label column before `series_id` |
-| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control stores `metric_5m_days` and `metric_1h_days` and nothing reads them (S20, D89) |
+| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control refuses to set days for it (D139) |
 | `spans` | span | `service_name` (nulls first), `span_name`, `start_unix_nano` | hour partitions (keys `…/day=D/hour=HH/`); promoted attributes + typed residual maps; bloom filter on `trace_id` (`contracts/TRACES.md`; written by flush through `engine/wasm`, listed by the ledger: stage 2) |
 | `trace_index` | trace per flush unit (a fragment), files per day | `trace_id` | root, start, end, counts, and the **hour partitions** that hold its spans (logical references survive compaction); fragments merge at read and compaction |
 | `logs` | record | `service_name, stream_id, ts, line, metadata` | day partitions; `stream_id` hashes the stream labels as `series_id` does; labels as canonical JSON per row (dictionary-encoded), structured metadata, OTLP severity and trace ids; OTLP stream labels from a fixed list of resource attributes (D58); an advisory per-file token filter written at compaction, inside the Parquet object between the last row group and the footer (`contracts/LOGS.md` §6, D65; built, not yet read by query) |
@@ -424,7 +434,9 @@ rollback that overlaps a deploy turning the switch on is not caught; and only ma
 held to it, so production deploys only from main (an older commit's own tooling predates the
 check; older code goes out again as a new commit on main).
 
-Native histograms share the samples layout and are added after float samples work. Flat
+Histograms are classic series of floats (D108). Native histograms, OTLP's exponential ones among
+them, are to share the samples layout; they need a sample that is not a double, from the batch
+format to the PromQL engine, and nothing of that is built. Flat
 rows are chosen over chunk blobs for openness and simplicity, pending the read-slice spike.
 
 ### 5.2 Compaction, rollups, retention
@@ -479,8 +491,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   and nudge (§5.3) of every tenant in its batch: a merge is what can end an invocation at its CPU limit,
   and then nothing after it runs (D113). The compaction Workflow is built but not
   started.
-- **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
-  fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
+- **Rollups** (not built: no rollup table is written or read; control refuses
+  days for the tiers, D139) are to be written when an hour closes, so the trailing day already has them. An hour
   closes when the accept window has passed *and* every stream's watermark is past the end
   of the hour, so no row for it is still in a tail. Nothing later can change it.
 - **Retention** is per tenant, per signal and per tier (raw, 5-minute, 1-hour). Expiry
@@ -507,8 +519,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   copy expires nothing with it and is retried; after five deliveries (about six minutes after the
   change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
   storage and sent apart from its KV outbox, so a queue outage holds back no other
-  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
-  `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
+  publication (review of D89). The tiers are not built: only the raw tables exist, and control
+  refuses to set `metric_5m_days` and `metric_1h_days` (D139). On Cloudflare (S20, 2026-12-05) this path ran
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
   leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
@@ -869,10 +881,14 @@ which it fetches through leaves as a query does; no sample is read and no shard 
 - **SLOs** are a rule kind too (`contracts/rules.ts`, version 4): an objective, a compliance
   window and an SLI (good or bad, and total events, or an error ratio). The ruler raises the SRE
   Workbook's multi-window, multi-burn-rate alerts (page 1 h / 5 m at 14.4× and 6 h / 30 m at 6×,
-  ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×) from **one query per rule per tick**, the last
-  interval's events, and keeps each series' buckets for the longest window and coarser ones for
-  the compliance window as state (D42), so every alert says which windows burned, how fast, and
-  how much budget is left. A new anomaly or SLO rule is **warmed from history** before its first
+  ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×) from **one query per rule per tick**, the events of
+  the last interval and again of those in the two minutes before it, and keeps each series' buckets
+  for the longest window and coarser ones for the compliance window as state (D42), so every alert
+  says which windows burned, how fast, and how much budget is left. A bucket is the difference of a
+  counter's values at its two ends, not PromQL's extrapolated `increase` inside it, so every event is in
+  exactly one, with samples less than five minutes apart that arrive within about two minutes. An alert of good
+  and total events must also hold without the newest bucket, since the good count can arrive after the total, and a bucket seen only once does not count. A
+  rule with no events to judge says so and is not `ok` (D117a). A new anomaly or SLO rule is **warmed from history** before its first
   evaluation: its look-back is read at its interval, its series counted first when the rule's
   bound would cut it into windows, every query it fetches planned first (viz-query's
   `/api/v1/plan`) and the run refused whole over a budget, never fetched in part, then fed through
