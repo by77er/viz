@@ -17,7 +17,7 @@ be able to tell whether what they see is so now, and if it is not, how old it is
 | `explore-other-query` | Explore without a network, and somebody runs another query | the chart stays, and nothing says why there is no newer one | the chart stays, as the previous query's; the reason stands in the banner |
 | `panel-not-updated` | Two of twelve panels are refused, because viz is busy | both lose their figures | both keep them, with their age and why; the line under the title counts them |
 | `delivery-failed` | A monitor fires, and its notification did not arrive | "Notified checkout-oncall" | "Could not notify checkout-oncall", why, when the next try is, and what to do now |
-| `delivery-failed-no-network` | The same, and then no network for an hour, past the next try | "Firing since", and as above | nobody had been told by the last reading; another try was due since; ask them, or tell them yourself |
+| `delivery-failed-no-network` | The same, and then no network for an hour, past the next try | "Firing since", with a time that goes on, and "Notifies checkout-oncall" | nobody had been told by the last reading; another try was due since; ask them, or tell them yourself |
 | `delivery-failed-list` | The same in the list, where the API says it there | "Notifies checkout-oncall" | that it could not be notified, and why, on the monitor's row |
 | `monitor-deleted` | Somebody deletes the monitor that is open | the page as it was, with its actions | that it is gone, the way on, and no actions; nothing on the page is later than the last reading |
 | `key-refused` | The key of the tab is disabled | the same | that the key no longer works, and "Sign in" |

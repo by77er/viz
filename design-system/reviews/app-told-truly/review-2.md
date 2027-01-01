@@ -61,7 +61,7 @@ p2 is not part of this branch and was not looked at.
 - **Instead.** While the monitor is behind, in the head and in the text form: "Nobody had been told by 10:25; another try was due at 10:26. Ask them, or tell them yourself."
   Without a next try: "Nobody had been told by 10:25. Tell them yourself, or correct the receiver." The deleted monitor's "Nobody was told." needs the same limit: "by 10:25".
 - **Picture to add.** `delivery-failed` and then no network, past the next try, at 400.
-- **Repaired**: in the head and in the text form, as proposed, and "Nobody had been told by 10:25." alone for a deleted monitor. When the next try is still to come, "another try is due at". The list and its text do not say who has been told, so nothing changes there. `compare/delivery-failed-no-network-*`.
+- **Repaired**: in the head and in the text form, as proposed, and "Nobody had been told by 10:25." alone for a deleted monitor. When the next try is still to come, "another try is due at". The list and its text never said that nobody has been told, so nothing changes there. `compare/delivery-failed-no-network-*`.
 
 ### N3 (minor). Under "Was firing at 10:24" the same page still says "Firing since 09:47"
 - **Where.** `pics2/mon-off1h-320.png`, `mon-deleted20.png`: the Alerts table and, in the text form, "1 alert: - Firing since 09:47". For a monitor that was deleted this is the wrong tense.
