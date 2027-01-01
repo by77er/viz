@@ -126,7 +126,7 @@ node e2e/measure-keys.cjs [--phone]         # Settings with 50 keys opened, and 
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-keys.cjs                # Keys' mutants, on a copy outside the tree
 node e2e/keys-shots.cjs [out] [before app]  # the design-review images of Keys
 npx tsx mock/server.ts --port 8841 --require-token viz_devKey00000000000_devSecret --admin-token viz_devOwner000000000_ownerSecret   # a mock whose owner key manages keys
-node e2e/connect.cjs [states|behaviour|guard|facts]                   # the approval page alone (VIZ_ONLY=<state,…> with states)
+node e2e/connect.cjs [states|behaviour|waits|guard|facts]             # the approval page alone (VIZ_ONLY=<state,…> with states)
 node e2e/connect-flow.cjs                   # connecting an MCP client whole, on the real control plane (npm run e2e:connect; needs npm ci in ../control, ../mcp and ../query)
 node real/connect/stack.mjs                 # the same stack to click through by hand, on http://127.0.0.1:8861
 node e2e/measure-connect.cjs [--phone]      # the approval page's speed (20 runs)
@@ -324,7 +324,10 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
   its own ("Tell <host>"), since that opens it. Each replaces this page in the tab's history.
 - **A limit of the tenant** is said before the press, in words for a person (`limitWords`), and Approve waits: until "Check again" finds room, or an
   earlier connection is ticked whose end makes some.
-- **Which press counts** (`PressGuard` in `model.ts`): not one that began within half a second of the button or the window
+- **What it waits for** is said after 400 ms, by a line with the time that runs over the row above the two answers, so nothing moves: "Checking your key.", with Decline as the way out,
+  and "Approving.". An approval that was sent cannot be taken back, so Decline cannot be pressed then, and the line under the buttons says that closing the page may not stop it.
+  From 2 s the person can stop waiting: the request is given up, and the page says that it may have gone through and that Approve is safe to repeat. After 60 s it stops by itself.
+- **Which press counts** (`PressGuard` in `model.ts`), on every button and box, the scopes' too: not one that began within half a second of the button or the window
   appearing, not a key held since before, not the second of a double click on the control before, and none before the name and the return address have been on screen. A press that does not count says so.
 - **Everything that ends it** is the same page with a title, a mark for how bad it is, what happened, what to do and at most one button: approved, declined,
   approved before, too old, the nine refusals of `/oauth/authorize`, no answer, an answer for another address,
@@ -349,27 +352,31 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
 
 ### Verification (the approval page)
 
-Measured here on 2026-12-31: `npx tsc --noEmit` clean; `src/connect` 66 of 66 unit tests; `e2e/connect.cjs` 826 of 826; `e2e/connect-flow.cjs` 52 of 52;
-`node ../design-system/tools/check.mjs src/connect` 776 of 776. Both browser suites are jobs of CI (`../deploy/ci/browsers.mjs`: `approval page`, `approval flow`), in Chromium.
+Measured here on 2027-01-01, with `main` at #56 merged: `npx tsc --noEmit` clean; 364 of 364 unit tests, those of `src/connect` among them; `e2e/connect.cjs` 921 of 921; `e2e/connect-flow.cjs` 52 of 52;
+`e2e/errors.cjs` 16 of 16; `e2e/prod.cjs` 32 of 32; `node ../design-system/tools/check.mjs src/connect` 776 of 776. Both suites of the page are jobs of CI (`../deploy/ci/browsers.mjs`: `approval page`, `approval flow`), in Chromium.
 
 | Suite | What it holds |
 |---|---|
 | `src/connect/model.test.ts` | the rules without the page: what each answer of control comes to, half an answer refused, which scopes may be ticked, which address may be opened, the time left, which press counts |
-| `e2e/connect.cjs states` | 46 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
+| `e2e/connect.cjs states` | 50 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
+| `e2e/connect.cjs waits` | what the page says while a key is checked and while an approval is on its way, frame by frame: nothing before 400 ms, nothing that moves, the line gone in the frame that shows the answer; what can be pressed meanwhile and what stopping leads to; that every number in a sentence is a quantity; a tenant of 64 characters on a phone |
 | `e2e/connect.cjs behaviour guard facts` | what is sent and what is not (no key with the question, in storage, in an attribute or in the address), a double click, the address that is opened, an earlier connection that ends only when the person ticks it, a lost answer, an old page, Back, a page of another site as opener and as frame, the keyboard, what does not move while it waits; the presses that do not count |
 | `e2e/connect-flow.cjs` | the whole flow with the official MCP SDK client against the real gateway, control plane and agent surface on one origin (`real/connect/`): connected and reading telemetry, fewer scopes, a published description, a decline, a key that holds less, wrong keys, a signed-in tab, a lost answer, two tabs, an application that signs in again and ends its earlier connections, five refusals, a hostile name, a web page as the client, another site's requests and frames, no JavaScript. It also compares the answers the drawn states use with control's own |
 
 ### Mutants of the approval page
 
-`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs`, on a copy whose unmutated checks passed first, 2026-12-31: **60 of 60 killed**, 59 in the full run and the last (`framed`) once its test was repaired. They break, one at a time: where the key may
+`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs`, on a copy whose unmutated checks passed first. 2027-01-01: the 11 new ones (the scopes' guard, the waits, quantities, a long tenant) and 12 older ones at the lines
+that changed, **23 of 23 killed**. One of the new ones survived at first and was replaced: that the waiting line goes with the answer is held twice in the page, so removing one of the two changed nothing; the one in its
+place lets two waits run together. The other 48 were not run again; on 2026-12-31 they were killed on the version before (60 of 60, `framed` only once its test was repaired).
+They break, one at a time: where the key may
 be, which address is opened and when anything is sent, which press counts, what the page shows and says, what is approved and ended, and how it is served.
 `--check` (CI runs it) finds an edit whose text has moved. `framed` takes the headers against framing away, and survived: the test's page came from an invented host, and Chromium keeps
 such a page from framing this machine by itself. The page around the frame is now served from this machine, beside one that may be framed.
 
 ### Speed (the approval page)
 
-**Not measured since the page was drawn anew** (2026-12-31). The version of 2026-12-24 met every budget; its numbers and the way they were taken are in
-`../design-system/reviews/mcp-approval-page/README.md`, "Speed". To repeat: `node e2e/measure-connect.cjs`, alone on the machine.
+Measured here on 2027-01-01 with `node e2e/measure-connect.cjs [--phone] --runs 25` in a quiet slot: every budget is met at both widths. 75th percentiles at 400 px: who is asking 67 ms after control's answer, a box 40 ms,
+Sign in busy 50 ms, Approve busy 40 ms (budget 100 each), the slowest press 48 ms (200), layout shift 0.0023 (0.05). The whole table, and what else ran meanwhile: `../design-system/reviews/mcp-approval-page/README.md`, "Speed".
 
 ### Known risks (the approval page)
 

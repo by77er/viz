@@ -6947,6 +6947,8 @@ a new id each time. Its name would not do instead, since anyone can take it. `GE
 - *Telling a website that the person declined.* Doing it with the press on Decline is the usual way of OAuth, and it opens a site that the person has just refused, with viz's own link.
   Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
   own device is told at once: nothing opens that was not running already.
+- *Decline while an approval is on its way.* It could end the wait and say "Declined", but the approval was sent and may stand. So Decline cannot be pressed then, and after
+  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat.
 - *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
 - *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
   other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.

@@ -1530,6 +1530,9 @@ the endpoints has a count of its own, and no header a sender writes gives it ano
 Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
 character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
 
+2027-01-01, D107 with `main` at #56 merged (D138, D139): 631 of 631 in 43 files, `tsc` clean; `mcp/` 270 of 270 in 14 files, `tsc` clean. The approval's answer in the OpenAPI document has both sides' fields. The mutants were not run again after this merge;
+all 459 patterns apply (`--check`).
+
 2026-12-31, D107 on the merged tree (what the approval page needs to say who gets access, that a tenant is full, and whether applications may change
 dashboards by themselves; the text form as a page): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 558 of 558 in 40 files; `tsc` clean. **Mutants**: all 66
 in `scripts/mutants.mjs` named "D107:", on a copy, against `authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `oauth`, `oauth-answers`, `oauth-review`, `cimd`,
