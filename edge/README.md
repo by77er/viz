@@ -1542,7 +1542,8 @@ only its length.
 
 Mutants (`node scripts/mutants.mjs "text: " -- test/names.test.ts test/text.test.ts test/logs.test.ts
 test/decode.test.ts test/otlp.test.ts`): 45 of 45 caught, the last eleven with `test/names.test.ts` alone;
-seven of the eleven are mutants of the independent review that the tests of its day let pass. The first
+seven of the eleven are mutants of the independent review that the tests of its day let pass. All 45 again, here, 2027-01-01, with the code
+of D108: 44 caught, the last (a name kept for one of another kind) after its test was widened. The first
 test that failed for each:
 
 | Test | Mutants it catches |
@@ -1597,7 +1598,7 @@ shared with other work):
 | 20,000 records with 2 entries of their own under a resource with 20 | 157.5 | 59.8 |
 | 1,400 records with 1 entry of their own under a resource with 100 | 73.3 | 20.7 |
 
-Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 20 of 20 caught. The first run left three
+Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 19 of 20 caught, here, 2027-01-01. The first run left three
 alive, all about a value that is replaced (counted beside the new one, or still refusing the record);
 the test for that was added then. The first test that failed for each:
 
@@ -1607,7 +1608,9 @@ the test for that was added then. The first test that failed for each:
 | may have 128 entries and 64 KiB together, counted in bytes | one entry more than allowed; one byte less than allowed |
 | is written once for all records, and copied into each | written again for every record |
 | costs a scope only what it brings itself | a scope without attributes writes the resource's again |
-| a metric is named when a point of it is stored, and once for all its data messages of one type | a metric without points is named |
+
+Not caught: a metric without points is refused. A refusal of no points counts nothing and a name is made only for a
+point that is stored, so the check that it takes away saves a little work and changes no answer.
 
 ### Decode throughput
 

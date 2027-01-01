@@ -418,7 +418,7 @@ const mutants = [
   ["levels: a scope without attributes writes the resource's again", 'src/logs.ts', "  if (m.size === 0) return under\n", ""],
   ["levels: a name that breaks the rule is kept", 'src/logs.ts', "    if (!isName(n)) return LogReject.mdName\n", ""],
   ["levels: a scope's attributes in the order they came", 'src/logs.ts', "own.sort((a, b) => cmpUtf8(a[0], b[0]))", "own"],
-  ["levels: a metric without points is named", 'src/otlp.ts', "    if (points === 0) return false\n", "    if (points === 0) this.layName()\n"],
+  ["levels: a metric without points is refused", 'src/otlp.ts', "    if (points === 0) return false\n", ""],
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 

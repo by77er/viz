@@ -211,6 +211,10 @@ describe('metrics', () => {
     // Without a point to store: no points at all, or points without a value or a time.
     const none = send(...times(50, [gauge, empty], [sum, empty], [histogram, empty]))
     expect([none.names, none.c.labelBytes, none.c.rejectedTotal]).toEqual([0, 0, 150])
+    // A message without points has nothing to refuse either.
+    const c = new Collector(DEFAULT_LIMITS, now)
+    decodeOtlpProto(ld(0x0a, ld(0x12, ld(0x12, cat(text(0x0a, name), ld(0x52, empty), ld(0x3a, empty))))), c)
+    expect([c.rejectionSummary(), c.rejectedTotal]).toEqual(['', 0])
     // One type after another of the same.
     const same = send(...times(50, [gauge, point]))
     expect([same.names, same.c.nRows, same.c.nSeries]).toEqual([1, 50, 1])

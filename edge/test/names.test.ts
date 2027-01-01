@@ -259,12 +259,17 @@ describe('metrics: names and values on their way into a series', () => {
     m.resourceAttrs([], false)
     m.scope(NO_SCOPE(), false, 0)
     const sent = [['work', 's', false], ['work', 'By', false], ['work', 'By', true], ['work', 'By', true], ['work', '', true], ['work', '', false], ['rest', '', false]] as const
+    // The same by type alone: a sum that may fall, and one that may not.
+    m.metric('kind', '', 'sum', 1, 2, false)
+    m.point([], now, 0, 1)
+    m.metric('kind', '', 'sum', 1, 2, true)
+    m.point([], now, 0, 1)
     for (const [name, unit, counter] of sent) {
       m.metric(name, unit, counter ? 'sum' : 'gauge', 1, 2, counter)
       m.point([], now, 0, 1)
     }
-    expect(c.nRows).toBe(7)
-    expect(stored(c).map((l) => l.__name__)).toEqual(['work_seconds', 'work_bytes', 'work_bytes_total', 'work_total', 'work', 'rest'])
+    expect(c.nRows).toBe(9)
+    expect(stored(c).map((l) => l.__name__)).toEqual(['kind', 'kind_total', 'work_seconds', 'work_bytes', 'work_bytes_total', 'work_total', 'work', 'rest'])
   })
 
   it('the name of a metric is behind the labels of its own scope and resource', () => {
