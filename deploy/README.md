@@ -2120,7 +2120,7 @@ All measured here unless it says Cloudflare.
   document; the Content-Security-Policy or `X-Frame-Options` lost with it; a list that names something else accepted), all by `gateway/test/app.test.ts`;
   `scripts/mutants-app.mjs`, the eleven new ones ("D107:") and the four whose text this change moved: **15 of 15 killed**, by `test/app.test.mjs` and, for those in
   `smoke.mjs`, by `test/app-http.test.mjs` and `test/smoke.test.mjs`. `--check`: 103 of 103 and 240 of 240 apply. What a stage on Cloudflare
-  showed is in `spikes/s24-consent-page/`.
+  showed is in `spikes/s24-consent-page/`. On 1 January 2027, with `main` at #60 merged: gateway 436 of 436, scripts 496 of 496.
 - **Deploying is safe to repeat (D120, 2026-12-31).** *On Cloudflare*, on a stage (`spikes/s32-operations/README.md`): a first deploy, the same release again with a key, a deploy killed over a broken release and run again (it put the last good
   release back, all seven Workers), eighteen faults one at a time against the plan and the smoke test, and commands of `RUNNING.md`.
   *On GitHub's runners*, with `main` up to #48 (the repairs of its review on the shared machine, below). Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,

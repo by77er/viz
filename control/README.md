@@ -1532,7 +1532,7 @@ the endpoints has a count of its own, and no header a sender writes gives it ano
 Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
 character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
 
-2027-01-01, D107 with `main` at #59 merged, on GitHub's runners: 631 of 631 in 43 files; `mcp/` 271 of 271 in 14 files; `tsc` clean in both. Since the second security review the signs that show as an empty cell are one list (`BLANK_SIGNS`,
+2027-01-01, D107 with `main` at #60 merged: 631 of 631 in 43 files; `mcp/` 271 of 271 in 14 files; `tsc` clean in both. Since the second security review the signs that show as an empty cell are one list (`BLANK_SIGNS`,
 `contracts/text.ts`) for names of applications and names of keys. Mutants of those lines on a copy, against `names` and `client-names`: the four named "D114 names", one of them new (such a sign is taken in a key's name), and of D107 "a sign that shows as
 an empty cell is a letter" (new), "a name of blanks is a name" and "what shows as nothing stays in a name": **7 of 7 killed**. The others were not run again after the merges; all 461 patterns apply (`--check`).
 

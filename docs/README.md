@@ -138,8 +138,8 @@ Run on 2026-12-10, Node 22.23, this checkout (measured here), after the revision
 had a module cache of its own:
 
 - `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today). 25 of 25 since 2026-12-31: which statuses
-  `/openapi.json` gives each ingest path (D116). 26 of 26 since 2027-01-01: the labels of a log stream (D108). 27 of 27 later that day: the
-  app's links into these pages.
+  `/openapi.json` gives each ingest path (D116). 26 of 26 since 2027-01-01: the labels of a log stream (D108). 28 of 28 later that day: the
+  app's links into these pages, and what `/healthz` shows (D120).
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
   the 404).
