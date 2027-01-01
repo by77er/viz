@@ -19,7 +19,8 @@ told in Slack, find out what an error message means. And an AI agent that reads 
 | `/docs/errors-and-limits` (`error-codes`) | the shape of an error, retries, the codes by service, the limits | which requests to send again; the codes, by what one was doing; what an error looks like; a list of where the limits are |
 
 Changed in a sentence or two and not pictured: Getting started ("What next" at its end), Connect an agent, Query, Changes and versions. `old-link` is what somebody sees who opens an old
-address of a part that moved (`/docs/dashboards-and-monitors#delivery`).
+address of a part that moved (`/docs/dashboards-and-monitors#delivery`); `python` and `missing-logs` are the two entries that the review's DT-3 and DT-2 asked for (Send from an application from "If it has no SDK
+yet" on, Troubleshooting from "No error, and a metric is not there" on). `pics/` are the reviewer's own.
 
 `compare/<name>-<theme>-<width>.png`: before (main, f07439bb) at the left, after at the right, both themes, 1440 and 400 px wide, one image pixel per CSS
 pixel; the first 1,000 px of a page (1,200 on the phone). For Dashboards, Monitors and Notifications "before" is the part of the old page with that heading.
