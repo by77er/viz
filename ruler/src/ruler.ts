@@ -1314,7 +1314,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       endsAt: status === 'resolved' ? at : null,
       value: a.value,
       at,
-      generator: rule.monitor ? { group: g.spec.name, rule: rule.name, monitor: rule.monitor.id } : { group: g.spec.name, rule: rule.name },
+      generator: { group: g.spec.name, rule: rule.name, ...(rule.monitor ? { monitor: rule.monitor.id } : {}), key: rule.key },
       expiresAt: heartbeat && status === 'firing' ? at + 2 * Math.max(this.cfg.heartbeatMs, g.spec.intervalMs) + g.spec.intervalMs : null,
     }
   }

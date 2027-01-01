@@ -822,7 +822,8 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   cents, per thousand rules per month.
 - **Notifications** use a transactional outbox with deterministic ids. Grouping, inhibition
   and silences keep Alertmanager's semantics. A sweeper re-arms missed rulers, and a
-  dead-man's-switch alert is built in, which goes only to a receiver that a route names for it. A
+  dead-man's-switch alert is built in, which goes only to a receiver that a route names for it.
+  Rules with the same name and labels share one alert, which fires while one of them does (D112). A
   tenant's default destination is set in the control
   plane (webhook URL, Alertmanager's JSON or viz's plain `viz.notification/v1`, a write-only
   signing secret); the notifier reads it over the `Tenant` binding and offers it as the

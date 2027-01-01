@@ -823,7 +823,7 @@ describe('notifications', { concurrency: true }, () => {
     assert.deepEqual(again, read.json.config)
   })
 
-  test('MON-52 of two monitors with one name, the one that still fires is not reported as resolved when the other recovers', { skip: needsSink, todo: 'MON-F12: monitors with the same name and labels share one alert in the notifier: "resolved" is sent, and nothing after it' }, async () => {
+  test('MON-52 of two monitors with one name, the one that still fires is not reported as resolved when the other recovers', { skip: needsSink }, async () => {
     const g = await group('twin', [])
     for (const threshold of [10, 100]) await made({ name: 'Twin', group: g.name, interval: '10s', query: `e2e_mon_ring{${R},scn="twin"}`, condition: { op: '>', threshold } })
     const f = g.feed((n) => [{ labels: { __name__: 'e2e_mon_ring', run: runId, scn: 'twin', who: 'a' }, value: n < 2.5 ? 200 : 50 }])

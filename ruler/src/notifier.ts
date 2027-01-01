@@ -121,10 +121,27 @@ interface StoredAlert {
   resolvedReceivedAt: number | null
   expiresAt: number | null
   source: string
+  /** The rule whose alert it is; of several with the same name and labels the one that is shown (`others`). */
   generator: AlertGeneratorV2
+  /** The other rules that have had it. It fires while one of them does. An earlier release reads none of this, and ends it with the first that is over. */
+  others?: Holder[]
   /** Who acknowledged the alert and when. Gone when the alert resolves. */
   ack?: Acknowledgement | null
 }
+
+/** One of several rules with the same name and labels, as it was last heard of. */
+interface Holder {
+  generator: AlertGeneratorV2
+  /** As `StoredAlert.at`. */
+  at: number
+  over: boolean
+  value: number
+  /** To be shown when it is the one that is left. */
+  annotations?: Labels
+}
+
+/** So many rules that share an alert have their annotations kept: they have to fit into its row. */
+const MAX_KEPT_ANNOTATIONS = 10
 
 interface StoredSilence {
   input: SilenceInput
@@ -297,7 +314,65 @@ type Answer =
 type Inhibition = (labels: Labels, tick: number) => boolean
 
 /** viz's own alert, which always fires (`deadmanGroup`). A rule of the tenant may have the same name. */
-const isWatchdog = (a: StoredAlert): boolean => a.generator.group === DEADMAN_GROUP
+const isWatchdog = (a: StoredAlert): boolean => [a.generator, ...(a.others ?? []).map((o) => o.generator)].every((g) => g.group === DEADMAN_GROUP)
+
+/** The monitors whose alert it is, or was at its end. */
+const monitorsOf = (a: StoredAlert): string[] =>
+  [...new Set([a.generator, ...(a.others ?? []).filter((o) => !o.over || o.at >= a.startsAt).map((o) => o.generator)].flatMap((g) => g.monitor ?? []))]
+
+const withoutMonitor = (g: AlertGeneratorV2, gone: Set<string>): AlertGeneratorV2 => {
+  const { monitor, ...rest } = g
+  return monitor !== undefined && gone.has(monitor) ? rest : g
+}
+
+/** An alert as if it were one of the `others`. */
+const holderOf = (a: StoredAlert): Holder => ({ generator: a.generator, at: a.at, over: a.status === 'resolved', value: a.value, annotations: a.annotations })
+
+/**
+ * What the alert `cur` is after `u`, null when that changes nothing. Updates come at least once, and
+ * those of different rules in any order, so each rule is held to what was last heard of itself.
+ */
+function applied(cur: StoredAlert | undefined, u: AlertUpdate, now: number, source: string): StoredAlert | null {
+  // An end outlasts whatever an earlier release left of the others.
+  const others = (cur?.others ?? []).map((o) => (cur?.status === 'resolved' ? { ...o, over: true } : o))
+  const all = cur ? [holderOf(cur), ...others] : []
+  const { group, rule, key } = u.generator
+  const me =
+    all.find((o) => o.generator.group === group && o.generator.key !== undefined && o.generator.key === key) ??
+    all.find((o) => o.generator.group === group && o.generator.rule === rule && (o.generator.key === undefined || key === undefined))
+  if (me) {
+    if (u.at < me.at) return null
+    // At the same evaluation time a resolution outranks a firing, so a redelivered
+    // "firing" can never undo the "resolved" that followed it.
+    if (u.at === me.at && (me.over || (u.status === 'firing' && (me !== all[0] || u.expiresAt === cur?.expiresAt)))) return null
+  }
+  const shown = me !== undefined && me === all[0]
+  const rest = others.filter((o) => o !== me)
+  const kept = rest.length > 0 ? { others: rest } : {}
+  if (u.status === 'firing') {
+    const { labels, annotations } = boundAlert(u.labels, u.annotations)
+    if (cur?.status === 'firing') {
+      if (shown) return { ...cur, annotations, value: u.value, at: u.at, expiresAt: u.expiresAt, generator: u.generator }
+      const room = rest.filter((o) => o.annotations).length < MAX_KEPT_ANNOTATIONS
+      return { ...cur, others: [...rest, { generator: u.generator, at: u.at, over: false, value: u.value, ...(room ? { annotations } : {}) }] }
+    }
+    const before = all.filter((o) => o !== me).map(({ annotations: _gone, ...o }) => o)
+    return {
+      fingerprint: u.fingerprint, labels, annotations, status: 'firing', startsAt: u.startsAt, endsAt: null,
+      value: u.value, at: u.at, receivedAt: now, resolvedReceivedAt: null, expiresAt: u.expiresAt, source, generator: u.generator,
+      ...(before.length > 0 ? { others: before } : {}),
+    }
+  }
+  // A resolution of something this notifier never saw firing has nothing to resolve.
+  if (!cur || cur.status !== 'firing' || !me || me.over) return null
+  const ended: Holder = { generator: me.generator, at: u.at, over: true, value: me.value }
+  if (!shown) return { ...cur, others: [...rest, ended] }
+  const next = rest.find((o) => !o.over)
+  if (next) return { ...cur, generator: next.generator, at: next.at, value: next.value, annotations: next.annotations ?? cur.annotations, expiresAt: null, others: [...rest.filter((o) => o !== next), ended] }
+  // The acknowledgement ends with the alert: if it fires again, it pages again.
+  return { ...cur, ...kept, status: 'resolved', endsAt: u.endsAt ?? u.at, at: u.at, resolvedReceivedAt: now, expiresAt: null, ack: null }
+}
+
 
 /** Where an alert goes. The watchdog's goes only to who is named for it: to everybody else it would be a message about nothing, and its group would never end. */
 const routesOf = (cfg: CompiledConfig, a: StoredAlert): Route[] => matchRoutes(cfg.root, a.labels).filter((route) => route.watchdog || !isWatchdog(a))
@@ -722,11 +797,12 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private bySubject(fps: Iterable<string>): Map<string, string[]> {
     const out = new Map<string, string[]>()
     for (const fp of fps) {
-      const m = this.alerts.get(fp)?.generator.monitor
-      if (m === undefined) continue
-      const list = out.get(m)
-      if (list) list.push(fp)
-      else if (out.size < DEFAULT_NOTIFIER_LIMITS.maxLogSubjects) out.set(m, [fp])
+      const a = this.alerts.get(fp)
+      for (const m of a ? monitorsOf(a) : []) {
+        const list = out.get(m)
+        if (list) list.push(fp)
+        else if (out.size < DEFAULT_NOTIFIER_LIMITS.maxLogSubjects) out.set(m, [fp])
+      }
     }
     return out
   }
@@ -1796,28 +1872,10 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     let added = 0
     for (const u of updates) {
       const cur = staged.get(u.fingerprint) ?? this.alerts.get(u.fingerprint)
-      if (cur) {
-        if (u.at < cur.at) continue
-        // At the same evaluation time a resolution outranks a firing, so a redelivered
-        // "firing" can never undo the "resolved" that followed it.
-        if (u.at === cur.at && (cur.status === 'resolved' || (u.status === 'firing' && u.expiresAt === cur.expiresAt))) continue
-      }
-      if (u.status === 'firing') {
-        const { labels, annotations } = boundAlert(u.labels, u.annotations)
-        if (cur && cur.status === 'firing') {
-          staged.set(u.fingerprint, { ...cur, annotations, value: u.value, at: u.at, expiresAt: u.expiresAt })
-        } else {
-          if (!cur) added++
-          staged.set(u.fingerprint, {
-            fingerprint: u.fingerprint, labels, annotations, status: 'firing', startsAt: u.startsAt, endsAt: null,
-            value: u.value, at: u.at, receivedAt: now, resolvedReceivedAt: null, expiresAt: u.expiresAt, source, generator: u.generator,
-          })
-        }
-      } else if (cur && cur.status === 'firing') {
-        // The acknowledgement ends with the alert: if it fires again, it pages again.
-        staged.set(u.fingerprint, { ...cur, status: 'resolved', endsAt: u.endsAt ?? u.at, at: u.at, resolvedReceivedAt: now, expiresAt: null, ack: null })
-      }
-      // A resolution for an alert this notifier never saw firing has nothing to resolve.
+      const next = applied(cur, u, now, source)
+      if (!next) continue
+      if (!cur) added++
+      staged.set(u.fingerprint, next)
     }
     const excess = added > 0 ? this.alerts.size + added - DEFAULT_NOTIFIER_LIMITS.maxAlerts : 0
     let kept: StoredAlert[] = []
@@ -1968,7 +2026,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         startsAt, endsAt: now + durationMs, createdBy: by, comment,
       }
       const id = hash64(`${this.tenant}\n${now}\n${this.silenceCounter++}\n${JSON.stringify(input)}`)
-      made.push({ id, stored: { input, updatedAt: now, undo, subjects: a.generator.monitor ? [a.generator.monitor] : [] } })
+      made.push({ id, stored: { input, updatedAt: now, undo, subjects: monitorsOf(a) } })
     }
     const view = (id: string, s: StoredSilence): Silence => ({ id, ...s.input, updatedAt: s.updatedAt, state: 'active' })
     const result: SilenceAlertsResult = {
@@ -2090,7 +2148,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const gone = new Set(monitorIds)
     // Alerts of a deleted monitor are still held until their resolution has been sent.
     // They stop naming the monitor, so that last notification does not start a new log.
-    const orphans = [...this.alerts.values()].filter((a) => a.generator.monitor !== undefined && gone.has(a.generator.monitor)).map((a): StoredAlert => ({ ...a, generator: { group: a.generator.group, rule: a.generator.rule } }))
+    const orphans = [...this.alerts.values()].filter((a) => monitorsOf(a).some((m) => gone.has(m))).map((a): StoredAlert => ({
+      ...a, generator: withoutMonitor(a.generator, gone), ...(a.others ? { others: a.others.map((o) => ({ ...o, generator: withoutMonitor(o.generator, gone) })) } : {}),
+    }))
     this.ctx.storage.transactionSync(() => {
       for (const id of monitorIds) this.exec(`DELETE FROM notify_log WHERE tenant = ? AND monitor = ?`, this.tenant, id)
       for (const a of orphans) this.putAlert(a)

@@ -73,7 +73,7 @@ there is no test, and says what was run.
 | MON-54 | Be told of a misspelled field in the notifier config | broken for four of six places | MON-F20, `todo` |
 | MON-50 | Save a config that was read, without losing the signing secret or seeing it | works | test |
 | MON-51 | Change one route and leave the others alone | broken | MON-F6, `todo` |
-| MON-52 | Have two monitors with one name | broken | MON-F12, `todo` |
+| MON-52 | Have two monitors with one name | broken | MON-F12, repaired since |
 | MON-53 | See on a monitor who is told | works, with a caveat | not when the route is chosen by a label of the series: MON-F16, `todo` |
 | MON-70 | Set a webhook and nothing else | works, with a caveat | up to five minutes late: MON-F3, `todo` |
 | MON-60 | Acknowledge an alert, take it back; see who did | works | test. "Who" is a key's id, not its name |
@@ -298,6 +298,8 @@ c98a86f.
   well, but Prometheus sends it each firing alert again and again, so the message is soon put right; viz hands over
   changes only.
 - **Fix:** put the monitor's id into the alert's identity. Medium. Until then warn on save. Small.
+- **Repaired** (D112, "Several rules, one alert"): in another way. They stay one alert, which is over when it is over for
+  both.
 
 ### MON-F13, major: a receiver cannot learn how to check a signature
 

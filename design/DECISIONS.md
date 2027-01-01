@@ -7172,6 +7172,31 @@ does not know and tells everything that fires once more. Who got the watchdog's 
 none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
 be named.
 
+### Several rules, one alert
+
+**Decision.** Alerts with the same name and labels are one alert, whichever rules they come from, and it fires while
+one of these rules does. The notifier knows for each rule what it last heard of it, so an end counts for its own
+rule only. What is shown (value, annotations, monitor) is that of the rule that fired first and still does. An
+acknowledgement and a silence belong to the alert. Every monitor that shares it has the messages that are sent from then on in its history.
+
+**Why.** Two people each make a "High error rate" over a `sum(…)`, which has no labels. The first to recover told the
+receiver that it was over, while the other still fired. Alertmanager knows an alert by its labels too. It is put right
+there because Prometheus sends every firing alert again and again, and viz hands over changes only.
+
+**Alternatives.** (a) The monitor's id in the alert's identity: two alerts whose labels are the same, which a receiver
+that goes by labels or fingerprint (most of those made for Alertmanager) takes for one, and the first end ends it there
+all the same. (b) The id as a label of its own: every label of every alert that is grouped, matched, silenced or read
+changes, and a rule file from Prometheus gives other alerts here than there. (c) Warn when the second is saved: the one
+who saves it is not the one who is told at night, and templates can make the labels equal later. (d) Have the rulers
+hand over every firing alert again and again: a request a minute for each shard, to learn nothing new.
+
+**Would change if.** People ask to be told of each of two such monitors (then b, for the monitors that ask for it).
+
+**Storage.** `others` in an alert's row, only while several rules have had it, with the annotations of ten of them at
+most. An earlier release reads none of it and ends the alert with the first end, as it always did; after it this
+release takes the others for ended too, until they fire again. `AlertUpdate.generator.key` is the rule's key. A ruler
+from before it sends none, and the notifier then goes by the group and the name of the rule.
+
 ### What a row holds
 
 **Decision.** Labels and annotations are bounded in bytes before they reach a row, and what does not fit

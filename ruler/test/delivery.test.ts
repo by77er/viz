@@ -776,6 +776,95 @@ describe('what a failing receiver costs, and whom', () => {
   })
 })
 
+describe('several rules with the same name and labels', () => {
+  const hands = (t: Awaited<ReturnType<typeof start>>) => async (at: number, status: 'firing' | 'resolved', key: string | undefined, more: Partial<AlertUpdate['generator']> & { value?: number; evaluated?: number } = {}) => {
+    await t.run(T0 + at * SEC)
+    const { value = 1, evaluated = at, ...rest } = more
+    const u = upd(status, T0 + evaluated * SEC, 'a')
+    return ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [{ ...u, value, annotations: { summary: `of ${key}` }, generator: { group: 'g', rule: 'Down', monitor: `m_${key}`, ...(key ? { key } : {}), ...rest } }])).applied
+  }
+  const heardOf = async (t: Awaited<ReturnType<typeof start>>, monitor: string) => ok(await t.stub.notificationLog(t.tenant, monitor)).entries.flatMap((e) => (e.kind === 'notified' ? [e.status] : []))
+
+  it('one alert: told once, over when it is over for all of them, and in the history of each', async () => {
+    const t = await start()
+    const hand = hands(t)
+    expect(await hand(0, 'firing', '1', { value: 200 })).toBe(1)
+    expect(await hand(0, 'firing', '2', { value: 300 })).toBe(1)
+    await hand(0, 'firing', '3')
+    await t.run(T0 + 10 * SEC)
+    expect(t.taken).toEqual([[0, 'firing:a']])
+    // The one that is shown ends, then another one: the third still fires.
+    expect(await hand(20, 'resolved', '1')).toBe(1)
+    const shown = async () => ok(await t.stub.listAlerts(t.tenant)).alerts.map((a) => [a.status, a.annotations.summary])
+    expect(await shown()).toEqual([['firing', 'of 2']])
+    await evictDurableObject(t.stub)
+    expect(await hand(30, 'resolved', '2')).toBe(1)
+    // Handed over again, and one that was decided earlier and comes late: nothing changes.
+    for (const key of ['1', '2']) {
+      expect(await hand(31, 'firing', key, { evaluated: 0 })).toBe(0)
+      expect(await hand(31, 'resolved', key, { evaluated: 31 })).toBe(0)
+    }
+    expect(await shown()).toEqual([['firing', 'of 3']])
+    await t.run(T0 + 20 * MIN)
+    expect(t.taken).toHaveLength(1)
+    expect(await hand(1210, 'resolved', '3')).toBe(1)
+    await t.run(T0 + 30 * MIN)
+    expect(t.taken.slice(1)).toEqual([[1500, 'resolved:a']])
+    expect(await heardOf(t, 'm_1')).toEqual(['firing', 'resolved'])
+    // It began after the first message.
+    expect(await heardOf(t, 'm_3')).toEqual(['resolved'])
+    await t.nothingLeft()
+  })
+
+  it('rules that are evaluated at different times: an end is held to what was last heard of its own rule', async () => {
+    const t = await start()
+    const hand = hands(t)
+    await hand(0, 'firing', '1')
+    await hand(50, 'firing', '2')
+    // Evaluated before the second began, handed over after it.
+    expect(await hand(51, 'resolved', '1', { evaluated: 40 })).toBe(1)
+    expect(await hand(52, 'resolved', '2')).toBe(1)
+    await t.run(T0 + 10 * MIN)
+    expect(t.taken).toEqual([[0, 'firing:a'], [300, 'resolved:a']])
+    // It begins again with one of them: the end of that one is the end.
+    await hand(700, 'firing', '2')
+    // The end of one that is not known to have had it says nothing of this one.
+    expect(await hand(710, 'resolved', '9')).toBe(0)
+    await hand(720, 'resolved', '2')
+    await t.run(T0 + 30 * MIN)
+    expect(ok(await t.stub.listAlerts(t.tenant)).alerts).toEqual([])
+  })
+
+  it('a ruler before this one says no key: the rule is known by its group and name, and one alert stays one', async () => {
+    const t = await start()
+    const hand = hands(t)
+    await hand(0, 'firing', undefined, { monitor: 'm_1' })
+    // The ruler is a new one now.
+    expect(await hand(10, 'resolved', '1')).toBe(1)
+    await t.run(T0 + 10 * MIN)
+    expect(t.taken).toEqual([[0, 'firing:a'], [300, 'resolved:a']])
+    // And the notifier was an old one in between: it ended the alert with the first end, and forgot the second.
+    await hand(700, 'firing', '1')
+    await hand(701, 'firing', '2')
+    await t.rows(`UPDATE alert SET body = json_set(body, '$.status', 'resolved', '$.endsAt', ${T0 + 710 * SEC}, '$.at', ${T0 + 710 * SEC}, '$.resolvedReceivedAt', ${T0 + 710 * SEC})`)
+    await evictDurableObject(t.stub)
+    await hand(720, 'firing', '1')
+    await hand(730, 'resolved', '1')
+    expect(ok(await t.stub.listAlerts(t.tenant)).alerts.map((a) => a.status)).toEqual(['resolved'])
+  })
+
+  it('a monitor that is deleted is named no more, and the other one still is', async () => {
+    const t = await start(config(undefined, { group_wait: '30s' }))
+    const hand = hands(t)
+    await hand(0, 'firing', '1')
+    await hand(0, 'firing', '2')
+    await t.stub.dropLogs(t.tenant, ['m_1'])
+    await hand(5, 'resolved', '1')
+    await t.run(T0 + MIN)
+    expect([await heardOf(t, 'm_1'), await heardOf(t, 'm_2')]).toEqual([[], ['firing']])
+  })
+})
+
 describe('while a request is out', () => {
   /** `slow` takes every request and answers once it is `free`; `others` answer by the clock. The alarm is at work until then. */
   const slowStart = async (webhooks: string[], others: (r: Received) => 200 | 500 = () => 200, route: Record<string, unknown> = {}) => {

@@ -120,7 +120,7 @@ export const MUTANTS = [
   },
   {
     name: 'a "firing" redelivered after the "resolved" re-opens the alert (drop the ordering check in ingest)',
-    edits: one('src/notifier.ts', '        if (u.at < cur.at) continue\n', ''),
+    edits: one('src/notifier.ts', '    if (u.at < me.at) return null\n', ''),
     tests: ['test/notifier.test.ts', 'test/exactly-once.test.ts'],
   },
   {
@@ -2494,7 +2494,7 @@ export const MUTANTS = [
   },
   {
     name: "default: a rule of the tenant with the watchdog's name is taken for it",
-    edits: one('src/notifier.ts', 'a.generator.group === DEADMAN_GROUP', "a.labels.alertname === 'DeadMansSwitch'"),
+    edits: one('src/notifier.ts', 'every((g) => g.group === DEADMAN_GROUP)', "every(() => a.labels.alertname === 'DeadMansSwitch')"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -2521,6 +2521,41 @@ export const MUTANTS = [
     name: 'default: what waits for the one group of an earlier release counts as told',
     edits: one('src/notifier.ts', 'heard.set(row.integration, {', "heard.set('', {"),
     tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'twins: an alert is over with the first rule that no longer has it',
+    edits: one('src/notifier.ts', 'const next = rest.find((o) => !o.over)', 'const next = undefined as Holder | undefined'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: an end is held to what was last heard of any rule',
+    edits: one('src/notifier.ts', '    if (u.at < me.at) return null\n', '    if (u.at < Math.max(...all.map((o) => o.at))) return null\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: an end that an earlier release decided leaves the other rules firing',
+    edits: one('src/notifier.ts', "(cur?.status === 'resolved' ? { ...o, over: true } : o)", 'o'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: the rule of an alert that an earlier ruler handed over is not known again',
+    edits: one('src/notifier.ts', '(o.generator.key === undefined || key === undefined)', 'false'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: a second rule that fires takes the place of the first',
+    edits: one('src/notifier.ts', 'const shown = me !== undefined && me === all[0]', 'const shown = true'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: only the monitor that is shown has the message in its history',
+    edits: one('src/notifier.ts', '(a.others ?? []).filter((o) => !o.over || o.at >= a.startsAt)', '(a.others ?? []).filter(() => false)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: a monitor that was deleted is still named by an alert that it shared',
+    edits: one('src/notifier.ts', '...(a.others ? { others: a.others.map((o) => ({ ...o, generator: withoutMonitor(o.generator, gone) })) } : {}),', ''),
+    tests: ['test/delivery.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

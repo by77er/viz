@@ -1295,6 +1295,11 @@ of their route in its list, so the groups move to their new keys, with what they
 matchers and the route it is under; of several with the same matchers the one with the same receiver is meant.
 The `groupKey` in a message does not hold the place (`GroupBody.name`).
 
+**Several rules with the same name and labels have one alert** (`applied`, `StoredAlert.others`). It fires while one
+of them does. Each is held to what was last heard of itself, so an end, however late or often it comes, counts for its own
+rule only. What is shown (value, annotations, monitor) is that of the rule that is left. Every
+monitor that shares the alert has the messages sent from then on in its history.
+
 **The watchdog's alert goes only to who is named for it** (`isWatchdog`, `Route.watchdog`): a route that matches
 `alertname` with `DeadMansSwitch`, or one under such a route. A route that takes whatever comes does not get it.
 
@@ -2769,6 +2774,8 @@ at cents for tail-class rules and dollars for the rest.
 - **Delivery:** `Idempotency-Key`, `X-Viz-Signature`, seeded backoff; besides Alertmanager's body, a
   plain JSON form (`format: json`, `viz.notification/v1`) with each alert's value; the receiver
   `viz:default` is the destination set in the control plane.
+- **One alert for several rules** (part 19): Alertmanager ends it with the first end, and is put right by the next time
+  Prometheus sends the other.
 - **viz's own `DeadMansSwitch`** goes only through a route that matches it by name (part 19).
 - **The place of a route in its list** is not in the `groupKey`, and a route that is moved keeps its groups.
 - **A receiver that fails** (part 19) is tried again after seconds, then minutes, whatever it answered but
