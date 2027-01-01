@@ -524,6 +524,10 @@ Grafana, collectors and CI keep using keys, unaffected.
 
 ### 5.4 OAuth consent for MCP clients becomes a signed-in page
 
+> **Note (2026-12-24):** the page `/connect` exists since D107, for approvals with an API key. A browser reaches it by a
+> small page and not by the 303 of step 1, and no handle is in its address; D107 says why. What this section still
+> adds: a session instead of a key, the workspace picker, the fresh verification, and grants that follow a membership.
+
 This is D44's "would change if".
 1. `/oauth/authorize` validates as today, then answers **303 to `/connect#<request handle>`**.
    This is a redirect to viz's own origin, not the client's, so it is not an open redirect.

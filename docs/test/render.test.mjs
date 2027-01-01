@@ -35,6 +35,8 @@ test('structure the renderer does not know is refused, not passed through', () =
   assert.throws(() => render('### Before any section\n'), /### before any ##/)
   assert.throws(() => inline('an `unclosed span'), /unclosed code span/)
   assert.throws(() => inline('an **unclosed strong'), /unclosed \*\*/)
+  for (const t of ['press *Tell*, then', '*x*', 'the **bold** and the *leaning one*']) assert.throws(() => inline(t), /is not rendered/, t)
+  assert.equal(inline('2 * 3 * 4, `*a*`, \\*b\\* and every *'), '2 * 3 * 4, <code>*a*</code>, *b* and every *')
   assert.throws(() => frontMatter('---\nNot A Key\n---\nbody'), /front matter/)
   assert.throws(() => render('# A second title\n'))
 })

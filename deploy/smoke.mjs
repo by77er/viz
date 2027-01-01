@@ -34,8 +34,9 @@
 //    workerd is checked on Cloudflare, at every deploy. Whether the page draws anything takes a browser: that was looked at
 //    when the build was made (lib/drawn.mjs), and what it drew, or that nobody looked, is printed here.
 // 5. The public docs and the agents' way in (D98), without a key: /docs as a page with its Link header, its Markdown twin,
-//    / asked for Markdown, /llms.txt naming the MCP endpoint, /openapi.json as OpenAPI 3.1, and an unauthenticated POST to
-//    /mcp answered 401 with a challenge that names the protected-resource metadata and the scopes. Not with --no-docs.
+//    / asked for Markdown, /llms.txt naming the MCP endpoint, /openapi.json as OpenAPI 3.1, an unauthenticated POST to
+//    /mcp answered 401 with a challenge that names the protected-resource metadata and the scopes, and the page a browser gets
+//    at /oauth/authorize, whose script opens the approval page (D107). Not with --no-docs.
 // Steps 2 to 5 all run whatever the others found, and every result is reported (m-8).
 // --after-rollback: what answers is a release this checkout did not build, so steps 3 to 5, which compare with the manifest or
 // ask for what an older release may not have, are left out; and step 1 expects the releases that rollback.json says were put back.
@@ -47,7 +48,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { underApiRoot, underSiteRoot } from './lib/app.mjs'
+import { documentHeaders, underApiRoot, underSiteRoot } from './lib/app.mjs'
 import { workersSubdomain } from './lib/cf.mjs'
 import { WITHIN_MS, askKey, checkData } from './lib/checks.mjs'
 import { GENERATED_DIR, checkStage, log, parseArgs, readJson, readJsonc, targetName } from './lib/common.mjs'
@@ -55,6 +56,8 @@ import { drawnWords } from './lib/drawn.mjs'
 import { loadManifest } from './release.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** `OAUTH_APPROVAL_PATH` of contracts/oauth.ts (test/smoke.test.mjs compares the two). */
+export const APPROVAL_PAGE = '/connect'
 
 export async function publicUrl(stage) {
   const m = loadManifest(stage)
@@ -262,7 +265,9 @@ export async function checkApp(base, app, { fetchImpl = fetch } = {}) {
         problems.push(`GET ${path}: ${r.status}, not the document`)
         continue
       }
-      expectHeaders(`GET ${path}`, r, serve.headers.document)
+      expectHeaders(`GET ${path}`, r, documentHeaders(serve, path))
+      // A document a web page may open in a window and wait for (D107): the policy must be absent there, not merely different.
+      if ((serve.keepsOpener ?? []).includes(path) && r.headers.get('cross-origin-opener-policy') !== null) problems.push(`GET ${path}: it carries Cross-Origin-Opener-Policy, which cuts off the page that opened it (app/serve.json "keepsOpener")`)
       if (createHash('sha256').update(r.body).digest('hex') !== app.document.sha256) problems.push(`GET ${path}: the body is not the document of build ${app.build.slice(0, 12)} (another version answered, or something between here and the Worker rewrote the page)`)
       else document = r.body.toString()
     }
@@ -381,6 +386,17 @@ export async function checkDocs(base, { fetchImpl = fetch } = {}) {
     if (want('POST /mcp without a credential', mcp, 401)) {
       const challenge = mcp.headers.get('www-authenticate') ?? ''
       if (!/^Bearer /.test(challenge) || !/resource_metadata="[^"]+\/\.well-known\/oauth-protected-resource\/mcp"/.test(challenge) || !/scope="[^"]+"/.test(challenge)) problems.push(`POST /mcp without a credential: WWW-Authenticate ${JSON.stringify(challenge)} does not name the resource metadata and the scopes`)
+    }
+    // What a browser gets when an agent opens the sign-in there (D107): a page of viz-control whose one script opens the approval page, a
+    // document of the app. Its policy allows that script by its hash, compared here as a browser does: rewritten on the way (a
+    // zone feature), it would not run, and nobody could approve anything.
+    const what = 'GET /oauth/authorize (Accept: text/html)'
+    const door = await ask('/oauth/authorize', { headers: { Accept: 'text/html' } })
+    if (want(what, door, 200, 'text/html')) {
+      const script = /<script>([^<]*)<\/script>/.exec(door.text)?.[1] ?? ''
+      const hash = createHash('sha256').update(script).digest('base64')
+      if (!script.includes(`location.replace('${APPROVAL_PAGE}'+location.search)`)) problems.push(`${what}: no script that opens ${APPROVAL_PAGE}`)
+      else if (!(door.headers.get('content-security-policy') ?? '').includes(`script-src 'sha256-${hash}'`)) problems.push(`${what}: its policy does not allow its script, so a browser stays there`)
     }
   } catch (e) {
     problems.push(`no answer: ${e.cause?.code ?? e.message}`)
@@ -532,7 +548,7 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
     if (!docs.ok) {
       log(`smoke: FAILED at the docs, ${docs.problems.length} problem(s):`)
       for (const p of docs.problems.slice(0, 20)) log(`  - ${p}`)
-    } else log(`smoke: the docs, /llms.txt, /openapi.json and the MCP challenge answer as D98 says: ${docs.checked} requests`)
+    } else log(`smoke: the docs, /llms.txt, /openapi.json, the MCP challenge and the way to the approval page answer as D98 and D107 say: ${docs.checked} requests`)
   }
   const docsOk = docs === 'skipped' || docs.ok
   // Step 2's result is reported whatever the others found: a broken page must not hide whether writes and reads work, least of

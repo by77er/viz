@@ -77,7 +77,7 @@ const OAUTH_LIMITS = {
   refreshesPerGrantPerMinute: ['Refreshes of one grant per minute', fmt],
 }
 const OAUTH_RATE_LIMITS = {
-  OAUTH_RL_SOURCE: 'Registration and authorization requests from one network (an IPv4 address or an IPv6 /64)',
+  OAUTH_RL_SOURCE: 'Registrations from one network (an IPv4 address or an IPv6 /64), and authorization requests from it, each by itself',
   OAUTH_RL_SOURCE_48: 'The same, from one IPv6 /48',
   OAUTH_RL_CREDENTIAL: 'Token and revocation requests with one code or refresh token',
   OAUTH_RL_TENANT: 'Token and revocation requests for one tenant',
@@ -193,7 +193,7 @@ const AUTH_PATHS = {
   '/.well-known/oauth-protected-resource': ['GET', 'Answers 404 naming the path form (ending /mcp), the only place the metadata is served (D103)'],
   '/.well-known/oauth-authorization-server': ['GET', 'RFC 8414 metadata of the authorization server'],
   '/oauth/register': ['POST', 'Dynamic client registration (RFC 7591), for a client that does not publish a metadata document'],
-  '/oauth/authorize': ['GET', 'The authorization page; the client id may be the https URL of a client ID metadata document'],
+  '/oauth/authorize': ['GET', 'The authorization request: a page to approve it on in a browser, plain text for any other client. The client id may be the https URL of a client ID metadata document'],
   '/oauth/token': ['POST', 'Codes and refresh tokens for tokens'],
   '/oauth/revoke': ['POST', 'Token revocation (RFC 7009)'],
 }

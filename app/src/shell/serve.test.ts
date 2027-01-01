@@ -1,18 +1,25 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { OAUTH_APPROVAL_PATH } from '../../../contracts/oauth'
 
 /**
  * serve.json tells the gateway which paths are the app's documents. A route the router has
  * and the list lacks would be the gateway's JSON 404 on a reload or a shared link, so the two
- * are compared here: every route in src/router.tsx, and the index, is a document.
+ * are compared here: every route in src/router.tsx, and the index, is a document. So is the
+ * approval page (D107), which main.tsx draws instead of the router.
  */
 describe('what the gateway serves (serve.json)', () => {
-  const serve = JSON.parse(readFileSync(new URL('../../serve.json', import.meta.url), 'utf8')) as { documents: string[]; headers: Record<string, Record<string, string>> }
+  const serve = JSON.parse(readFileSync(new URL('../../serve.json', import.meta.url), 'utf8')) as { documents: string[]; keepsOpener: string[]; headers: Record<string, Record<string, string>> }
   const router = readFileSync(new URL('../router.tsx', import.meta.url), 'utf8')
-  it('lists every route of the router as a document', () => {
+  it('lists every route of the router as a document, and the approval page, which is no route', () => {
     const routes = [...router.matchAll(/path:\s*'([^']+)'/g)].map((m) => m[1]!)
     expect(routes.length).toBeGreaterThanOrEqual(4)
-    expect([...serve.documents].sort()).toEqual([...routes].sort())
+    expect(routes).not.toContain(OAUTH_APPROVAL_PATH)
+    expect([...serve.documents].sort()).toEqual([...routes, OAUTH_APPROVAL_PATH].sort())
+  })
+  it('only the approval page keeps the window that opened it (a client in a web page waits for it there)', () => {
+    expect(serve.keepsOpener).toEqual([OAUTH_APPROVAL_PATH])
+    expect(serve.headers.document!['Cross-Origin-Opener-Policy']).toBe('same-origin')
   })
   it('the policy allows scripts, styles, fonts and requests from the page\'s own origin only, and no inline script', () => {
     const csp = serve.headers.document!['Content-Security-Policy']!
