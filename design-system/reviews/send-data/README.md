@@ -1,5 +1,7 @@
 # "Send data" says what happens to what is sent (2027-01-01)
 
+**Status: the pictures are made, and nobody but the author has reviewed it.**
+
 Text, tables and code blocks only: no token, class or component is new or changed. The answers it describes are D116 in
 `design/DECISIONS.md`.
 
