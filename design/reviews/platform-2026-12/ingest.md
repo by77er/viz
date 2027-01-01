@@ -181,6 +181,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
   nested too deeply`), where every other limit costs one item.
 - **Cause.** `edge/src/pb.ts:127` (fatal) against `edge/src/otel.ts:34` (lossy); `edge/src/otlp.ts:482`, `:703` and
   `edge/src/otel.ts:106`, `:308`. **Fix, small.**
+- **Repaired** (D116): the bytes become U+FFFD in metrics too, and a value nested too deep costs its own item in every signal.
 
 ### ING-F9 (minor): a Loki push without `streams` is acknowledged and stored nowhere
 
@@ -190,12 +191,14 @@ happen. DOC-F8 is the same finding from the documentation's side.
   JSON by hand, as the page invites, gets a success and no logs.
 - **Cause.** `edge/src/logs.ts:949`. **Fix, small:** 400 `no streams in the push`. The old `labels`/`entries` form of Loki's
   JSON is also acknowledged and dropped, by both.
+- **Repaired** (D116): 400 `no streams in the push`. A JSON stream without `values`, as in the old form, is refused and counted.
 
 ### ING-F10 (minor): a dot in a structured metadata name refuses the log line
 
 - **Reproduce.** ING-55: `{"trace.id": "abc"}` as metadata: 400, and the line is lost. Loki stores it as `trace_id`, and viz
   does the same with the attributes of OTLP logs.
 - **Cause.** `edge/src/logs.ts:71`, `:298`. **Fix, small:** make the name legal the way the OTLP path does.
+- **Repaired** (D116): the name is made legal as an OTLP attribute's is.
 
 ### ING-F7 (minor): the instrumentation scope is dropped without a word
 
@@ -209,6 +212,9 @@ happen. DOC-F8 is the same finding from the documentation's side.
   scopes, and the two stay apart only because one of them adds `url.scheme`.
 - **Spans** keep the scope. The dropped count of an event and a link, and a link's flags, are lost.
 - **Fix, medium** for metrics (it changes every series), **small** for logs. At least say it on the page.
+- **Done for logs** (D116): the scope's name and version, the event name and the counts are structured metadata. Histograms and
+  summaries have the scope in their labels (D108); of gauges and sums the sender is told. Left: the dropped counts of a span's events
+  and links, and a link's flags.
 
 ### ING-F6 (minor): one service can use half of a tenant's log or trace rate, and nothing in the settings says so
 

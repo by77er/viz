@@ -12,6 +12,7 @@ The HTTP APIs are under `/api/v1/` and keep their meaning within `v1`: fields an
 
 ## Recent changes {#recent}
 
+- **January 2027.** An OpenTelemetry attribute that is nested too deeply, or text that is not UTF-8, no longer refuses the request it is in. A log record sent over OTLP keeps the name and version of its library (`scope_name`, `scope_version`) and the name of its event (`event_name`). In a Loki push, a metadata name with a dot is stored with an underscore, and a push without any stream is refused with 400. `/api/v1/push` takes Remote Write, as in Mimir and Cortex.
 - **January 2027.** `/healthz` says of each backend which release it runs and which bindings it lacks, with a sentence in `notes` for each thing that is wrong, and is answered 503 when a backend lacks what it cannot work without. The answer has a version (`v`), and its fields are in `/openapi.json`.
 - **January 2027.** Histograms and summaries sent as OTLP metrics are stored, as the Prometheus series `_bucket`, `_sum` and `_count`, so the default metrics of an OpenTelemetry SDK show request latency. Exponential histograms and delta temporality are refused, and the answer says what to change ([Send data](/docs/ingest#otlp-metrics)).
 - **January 2027.** One ingest request has two more limits: 32 MiB of labels read for an OTLP metrics request, where the labels of each series are read once in ordinary requests, and 48 MiB as it is stored. Batches of up to 500 data points stay far below both ([Limits](/docs/ingest#limits)).

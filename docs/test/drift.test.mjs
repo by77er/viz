@@ -89,7 +89,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
-    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name'],
+    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name'],
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
   ])

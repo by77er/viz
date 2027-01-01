@@ -391,9 +391,11 @@ describe('what cannot be read of a histogram, a summary or a scope costs the poi
     // Also where a value is not kept, because the point has too many.
     const dropped = [kv(bad, text(bad)), kv(bytes('m'), ld(0x32, ld(0x0a, kv(bad, text(bad)))))].map((x) => ld(0x4a, x))
     expect(proto(g, h(ld(0x4a, kvArray('a', 65_536)), ...dropped))).toEqual({ rows: ['g 0'], refused: { [LABELS_TOO_LARGE]: 1 } })
-    // As before in what gauges, sums and all metrics have: the whole request.
+    // And in what gauges, sums and all metrics have (D116).
     const point = (attribute: Uint8Array) => ld(0x12, cat(strField(0x0a, 'g'), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n), ld(0x3a, attribute))))))
-    for (const scope of [cat(point(kv(bad, text(bytes('x')))), h()), cat(point(kv(bytes('a'), text(bad))), h()), cat(g, ld(0x12, cat(ld(0x0a, bad), ld(0x4a, new Uint8Array(0)))))]) expect(status(() => proto(scope))).toBe(400)
+    expect(proto(point(kv(bad, text(bytes('x')))), h())).toEqual({ rows: ['g{a_b="x"} 0', 'h_bucket{le="+Inf"} 5', 'h_count 5'], refused: {} })
+    expect(proto(point(kv(bytes('a'), text(bad)))).rows).toEqual(['g{a="a\uFFFDb"} 0'])
+    expect(proto(ld(0x12, cat(ld(0x0a, bad), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n)))))), h()).rows[0]).toBe('a_b 0')
   })
 
   it('a value nested more than 16 deep counts as too many', () => {
@@ -412,7 +414,8 @@ describe('what cannot be read of a histogram, a summary or a scope costs the poi
     const point = (depth: number) => histogram({ count: 1, attributes: a(depth) })
     expect(store(request([gauge('g', 1), point(16), point(17)]))).toMatchObject({ rows: ['g 1', {}, {}].map(() => expect.any(String)), refused: one })
     expect(store({ resourceMetrics: [{ scopeMetrics: [{ scope: { attributes: a(17) }, metrics: [gauge('g', 1), histogram({ count: 1 })] }, { scope: { attributes: a(16) }, metrics: [gauge('g2', 1)] }] }] })).toEqual({ rows: ['g 1', 'g2 1'], refused: one })
-    for (const at of [{ metrics: [{ ...gauge('g', 1, a(17)) }] }]) expect(status(() => store({ resourceMetrics: [{ scopeMetrics: [at] }] }))).toBe(400)
+    // In a gauge's point too (D116).
+    expect(store({ resourceMetrics: [{ scopeMetrics: [{ metrics: [gauge('g', 1, a(17)), gauge('g2', 1)] }] }] })).toEqual({ rows: ['g2 1'], refused: one })
   })
 
   it('a JSON field of the wrong type is named', () => {

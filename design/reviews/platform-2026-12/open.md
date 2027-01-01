@@ -9,6 +9,7 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 
 | Finding | In | What is wrong |
 |---|---|---|
+| ING-F7 | [ingest](ingest.md) | The dropped counts of a span's events and links, and a link's flags, are not stored (logs and metrics are done) |
 | ING-F11 | [ingest](ingest.md) | What the pages leave out for somebody who sends from a program |
 | ING-F12 | [ingest](ingest.md) | Small disagreements between the pages and what viz does |
 | QRY-F5 (major) | [query](query.md) | The documentation gives no number for any query limit |
@@ -45,7 +46,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 |---|---|---|
 | OPS-F3 (major) | [ops](ops.md) | When flushing stops, logs are refused after a minute and metrics after three |
 | OPS-F5 (major) | [ops](ops.md) | At a small company's rate, logs and traces can be looked at for seconds, not hours |
-| OPS-F12 | [ops](ops.md) | Log streams without a `job` or `instance` label all go to one shard |
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
 | ING-F6 | [ingest](ingest.md) | One service can use half of a tenant's log or trace rate, and nothing in the settings says so |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |

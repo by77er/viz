@@ -208,9 +208,9 @@ as it is: `design/DECISIONS.md` D108. That the rows of a point stay together: `c
   summaries, which take what is left of `maxSeries`, `maxSamples`, `maxDecodedBytes` and `maxLabelBytes`. Those that do
   not fit are refused one by one. Only what is counted for the whole request makes a histogram part of a 413:
   `maxAppendBytes`, and series compared in vain.
-- **What cannot be read costs its points, not the request.** In a histogram, a summary or a scope, bytes that are
-  not UTF-8 become U+FFFD; a value nested more than 16 deep, or a JSON field of the wrong type, refuses the points
-  it belongs to. The gauges and sums beside them are stored.
+- **What cannot be read costs its points, not the request.** Bytes that are not UTF-8 become U+FFFD, and a value nested
+  more than 16 deep refuses the points it belongs to (for gauges, sums and resources too since D116). In a histogram, a summary
+  or a scope a JSON field of the wrong type does as well. The gauges and sums beside them are stored.
 - **Two metrics in one series.** Gauges and sums have no scope in their labels, as before, so that their series
   stay the ones they were. Where two metrics of a request (another scope, name, unit or type) send the same series,
   the points of both are stored in it, of two at one time readers take the last, and the answer says so: a
@@ -316,10 +316,18 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
 - **OTLP logs.** Stream labels from the default resource attributes of D58 (`service_name =
   "unknown_service"` when absent), metadata from everything else (flattened, named, joined),
   timestamp `time_unix_nano` else `observed_time_unix_nano`, line = string body or plain
-  JSON. Routed per resource, as spans, to `{pool}/logs`.
+  JSON. Routed per resource, as spans, to `{pool}/logs`. What a record has beside its attributes
+  becomes metadata too since D116: `scope_name`, `scope_version`, `event_name`,
+  `dropped_attributes_count`, `scope_dropped_attributes_count`, in that order, each only if no
+  attribute has its name and the row has room for it, so none of them can cost a record. What the
+  scope has is written once with the metadata of the scope (`Under.full`), for the records that have room for all of it.
 - **Loki push.** Labels parsed from `{name="value", …}` (Go escapes, `\xHH`, `\u`, octal,
   trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
-  the JSON third element. Routed by the stream's `job` and `instance` labels.
+  the JSON third element, its names made legal as attribute keys are (`trace.id` is stored as
+  `trace_id`; values that meet under a name are joined with `;`). A push without any stream is 400,
+  and a JSON stream without `values` is refused and counted: both were acknowledged until D116, and
+  stored nothing. Routed by the stream's `job` and `instance` labels, or by the stream itself when it
+  has neither.
 - **Batches** of at most `MAX_BATCH_BYTES` per slot in arrival order, fingerprinted with
   SHA-256, appended with the same `appendAll` as metrics (whole-request retry, backpressure,
   overload, `stale_epoch`, `too_large` re-split), without `seriesIds` (not metered).
@@ -358,10 +366,10 @@ decode is 400 (OTLP: a `google.rpc.Status` in the request's encoding); too large
 |---|---|
 | span | `trace_id` not 16 bytes or all zero; `span_id` not 8 bytes or all zero; `parent_span_id` not 0 or 8 bytes; kind not 0–5; status code not 0–2; start or end past 2^63−1 ns; start outside the accept window (24 h back, 5 min ahead); name, trace_state, status message, event name or link trace_state over 8,192 bytes; more than 128 attributes in a list, an empty key, a key over 1,024 bytes, a value over 65,536 bytes; more than 128 events or links; a link id of the wrong length or all zero; an event time past 2^63−1; the span over 256 KiB |
 | all spans of a resource and scope | a resource or scope attribute list breaking the attribute rules; scope name or version over 8,192 bytes; the entry over 256 KiB |
-| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name breaking `[A-Za-z_][A-Za-z0-9_]*` or over 1,024 bytes, a value over 8,192 bytes or with NUL, a repeated name (Loki), more than 128 entries or 64 KiB; an attribute with an empty key |
-| all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse |
-| span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit |
-| all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit |
+| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name that is empty or over 1,024 bytes, a value over 8,192 bytes or with NUL, more than 128 entries or 64 KiB, those of the resource and the scope counted in; an attribute with an empty key |
+| all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse; a JSON stream without `values` (counts as one entry) |
+| span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit. The same for a value nested more than 16 deep (until D116 that refused the whole request) |
+| all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit, or with a value nested more than 16 deep |
 | the request (413) | more than `maxSpans` / `maxLogRecords` (200,000 each), the body limits of metrics, more than `maxDecodedBytes` decoded or `maxJsonTokens` in a JSON body |
 
 New limits (`INGEST_LIMITS` may set them): `maxSpans`, `maxLogRecords`, `spanAcceptBackMs`,
@@ -778,7 +786,7 @@ Conflict risk with the unmerged branches: none in `edge/`.
   them behind `QUERY_SIGNALS` (D62), the gateway routes both (stage 3), and the publisher reads
   them without publishing them (D64; "Needed changes" 2).
 - For traces and logs: OTLP `schema_url`, the span `type` field (OTLP 1.12, development), event
-  and link dropped-attribute counts, link flags, log `event_name`, resource `entity_refs`;
+  and link dropped-attribute counts, link flags, a log resource's count of dropped attributes, resource `entity_refs`;
   Loki's service-name discovery (a Loki stream without `service_name` keeps none); Loki's
   `parsed` field; metering active log streams; truncating over-long values instead of
   refusing the item; a per-tenant choice of OTLP stream labels.
@@ -1049,6 +1057,29 @@ fresh `--fsModuleCachePath`, 2026-12-31: 179 of 179; `tsc` clean. The mutants be
 What the senders themselves do was measured with `scripts/senders/statuses.mjs` ("What senders do with each status"). Not tested: a real
 sender against a viz whose buffer is full, and any of this on Cloudflare.
 
+### One item and not the request (D116, 2027-01-01)
+
+What the tests hold, each of which fails on the sources before the change:
+
+- *What cannot be read costs its item* (`test/decode.test.ts`, `test/decode-metrics.test.ts`): a value nested 17 deep in a point, span, record,
+  resource or scope refuses what it belongs to, in protobuf and JSON, 16 deep is stored, and so is the rest of the request; a byte that is not
+  UTF-8 becomes U+FFFD wherever a string can stand.
+- *What a log record has beside its attributes* (`test/logs.test.ts`) is stored as metadata, an attribute of the same name wins, and with 128 entries, or
+  64 KiB less a few bytes, what fits is added and nothing is refused. `test/levels.test.ts` compares 400 random resources with a model that is written without the lists made once.
+- *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values` refused alone, and streams with neither
+  `job` nor `instance` spread over the tenant's shards.
+
+**Against `main`** (`node bench/differential.mjs origin/main --seeds 1`, 10,254 requests): 9,045 the same, 204 the same but for a reason's words, 1,005 different. To see
+what the differences come from, three parts of the change were taken back in a copy: what stands beside the attributes, the new route, and the words of the
+reason for a name. Then every request for logs and traces over OTLP is the same byte for byte. What is left is 83 Loki pushes with names that are mended (and 7
+with another reason, because the name is no longer one), and 489 damaged metrics requests: 103 that were refused whole are taken, and 386 are refused with another word of what is malformed.
+
+**Decode time**, ordinary bodies of 8,200 items, lower quartile of 30 runs taken by turns with `main` (measured here, load 1 to 3): OTLP logs 25.6 ms and 26.8 ms on `main`, as JSON
+48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
+8,200 entries.
+
+Not tested: any of this on Cloudflare, and real senders against it.
+
 ### When a secret ends, and how long a changed key is taken as it was (D114, 2026-12-24)
 
 Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: 175 of 175 in 16
@@ -1229,8 +1260,7 @@ apart so it carries over to a tree with metrics only), bodies written by hand in
   more is refused; a span of exactly 128 events and 128 links is stored with every one; a resource
   and its scope are counted together; exactly `maxDecodedBytes` is accepted and a byte less is 413
   (metrics, spans, logs); exactly `maxJsonTokens` is accepted and one less is 413 (each endpoint).
-- **The rest is still read**: past the limit a body nested 18 deep, a truncated field or invalid
-  UTF-8 (metrics) is still 400; JSON still checks every value's type.
+- **The rest is still read**: past the limit a truncated field is still 400; JSON still checks every value's type.
 - **Through the Worker**: each endpoint answers with its status (OTLP `partial_success`, Loki 400)
   and stores the rest; a resource copied into more series or entries than `maxDecodedBytes` is
   413 and nothing is stored.
@@ -1283,9 +1313,8 @@ Remote Write 204; 12). The other subsets do not touch the decoders.
 | off by one: events past the 128th built (a span of 128 events loses one) | stores a span of exactly 128 events and 128 links, every one … (**survived** the first run; the test was added for it) |
 | off by one: links past the 128th built | the same |
 | a value past the limit not read (a malformed body accepted) | still reads the rest of an item it has stopped building: a malformed body is 400 |
-| invalid UTF-8 in a key not built goes unchecked (metrics) | still reads the rest of a point it has stopped building: a malformed body is 400 |
 | overlong three-byte UTF-8 accepted | `validUtf8` agrees with a fatal TextDecoder … (its first pattern deleted a line and broke the syntax, a kill that proved nothing; re-anchored to change the bound) |
-| UTF-8 surrogates accepted | still reads the rest of a point …; `validUtf8` agrees … |
+| UTF-8 surrogates accepted | `validUtf8` agrees … |
 | JSON tokens off by one (a body of exactly the limit refused) | JSON bodies: more than maxJsonTokens … is 413 before parsing, as many is accepted |
 | JSON structure inside strings counted | the same |
 | series labels past maxDecodedBytes accepted (metrics) | metrics: a resource copied into more series bytes than maxDecodedBytes is refused whole (413), nothing stored |
@@ -1462,9 +1491,6 @@ metrics anew, and the order in which replaced labels get their own values back, 
 | N2 | the metrics of the first series forgotten when the array grows | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
 | N19 | the stale flag seen only when it is the only one | ends every series the metric may have, the sum included, without needing counts |
 | N21 | counts past 2^64 do not wrap | adds counts as 64-bit integers, and rounds only the result to a double |
-| U1 | a scope that is not UTF-8 refuses the request | bytes that are not UTF-8 become U+FFFD |
-| U2 | a histogram that is not UTF-8 refuses the request | bytes that are not UTF-8 become U+FFFD |
-| U3 | a value nested too deep is stored | a value nested more than 16 deep counts as too many |
 | U4 | a JSON field of the wrong type is not reported | a JSON field of the wrong type is named |
 | U5 | a JSON scope that cannot be read refuses the request | a JSON field of the wrong type is named |
 | U6 | the flags of a JSON point that are not a number ignored | the flags of a JSON point may be a decimal string |
@@ -1856,9 +1882,6 @@ typed, and every request's resource is hashed over its canonical JSON.
   change loses the same histograms every time. `docs/pages/30-ingest.md` asks for batches of 500.
   One that repeats the same histograms, as a sender does that catches up, is stored whole as long as its series fit: 512 histograms
   in 16 exports (8,192 points, 3.6 MiB, a resource of 18 attributes) read 12 MiB of labels for 7.4 MiB of series (measured here).
-- **One string that is not UTF-8 in a gauge, a sum, a resource, or a metric's name or unit costs the whole
-  metrics request** (400, nothing stored), where traces and logs replace the bytes, as metrics do in what D108 added
-  (histograms, summaries and scopes).
 - **At the active-series limit a histogram that can never fit keeps smaller ones out** (D108). A shard names what does
   not fit after the series before it in the batch, and `edge` does not ask again about a series that was named. So with room for
   36 series, a histogram of 53 before one of 17 has both refused, in every export.

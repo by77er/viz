@@ -4089,7 +4089,7 @@ attribute names were matched with `indexOf` (quadratic: 0.5 s for 229 KiB).
   log scope, a log record, a Loki entry or label set, a metric resource, a data point. At 65,536
   the item is refused on its own (OTLP `partial_success`, Loki 400; a metric point as "label set
   too large to fit one batch"), its remainder is read only to check the wire (lengths, wire
-  types, nesting, UTF-8 for metrics), and the rest of the request is decoded as before. Events and
+  types; until D116 nesting and UTF-8 for metrics too), and the rest of the request is decoded as before. Events and
   links past the 128th are read and not built. Remote Write needs no count: its labels are read
   into a fixed scratch as byte ranges. Contract: `contracts/BATCH.md`, "Decode limits".
 - **Per request: 413, nothing appended**, when the decoded series table (metrics) or entries and
@@ -7627,6 +7627,25 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
 
 - **`/api/v1/push` is Remote Write**, as `/api/v1/write` is. It is the path Mimir and Cortex document, so it is in the files of people who
   come from there; it answered 404, which Prometheus drops. To take it off viz's own lists instead would have left them that.
+- **What viz cannot read costs the item it is in.** Bytes that are not UTF-8 in an OTLP request are stored as U+FFFD, in metrics as in
+  traces and logs; a value nested more than 16 deep refuses its own point, span or record. A sender drops a request answered 400, all of it,
+  so one bad byte cost a whole batch, and U+FFFD is what the OTLP specification recommends. To refuse the item with bad bytes: traces and
+  logs already mend them, and the rest of the item is what somebody wants.
+- **A Loki push is mended or refused, and not acknowledged and lost.** Names of structured metadata are made legal and joined as OTLP
+  attributes are; a push without a stream is 400, and a JSON stream without `values` is refused on its own. Loki refuses the first and
+  acknowledges the second. A stream *label* that breaks the rule is still refused: it names the stream.
+- **What a log record has beside its attributes is structured metadata**: the event name, the scope's name and version, the counts of
+  dropped attributes, which viz dropped. The names are those Loki gives them, so that queries written for Loki find them, and not
+  `otel_scope_name`, which is right for Prometheus. An attribute of the same name wins, which Loki does the other way: a sender that sets
+  `scope_name` today would see its value change. They never cost a record: what has no room, or is of the wrong type, is left out.
+- **A pushed stream with neither `job` nor `instance`** is routed by its `stream_id`. All of a tenant's such streams went to one of its
+  shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
+  sender's streams in one batch, and each further shard that a push touches is billed again.
+
+What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
+count towards the rate and the storage. Metadata is part of a row's key, so a log request answered by the release before and sent again to
+this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
+push with several jobs always was.
 
 ## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
 
