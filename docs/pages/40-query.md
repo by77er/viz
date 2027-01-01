@@ -99,7 +99,7 @@ sum by (severity_text) (count_over_time({service_name="checkout"} |= "timed out"
 
 A chart that adds lines up has one series for each group, whatever else the lines carry: a trace id beside each line, or a field that `| json` finds, makes none. That holds for `sum` directly around `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` or `sum_over_time`, for `min` around `min_over_time`, and for `max` around `max_over_time`.
 
-A chart that is refused for too many series (the message says `maximum of series`, or `more than` a number of `series`) makes one of every distinct set of labels: of nearly every line, where each carries a value of its own. That is what a range without an aggregation does, and any other aggregation directly around it, such as `avg` or `topk`. Put a `sum by (<labels>)` between them, as in `topk(5, sum by (path) (count_over_time(…)))`. Or put `| keep <labels>` before the range, with the labels that the chart needs and the one that it unwraps.
+A chart that is refused for too many series (the message says `maximum of series` or `more than … series`) makes one of every distinct set of labels: of nearly every line, where each carries a value of its own. That is what a range without an aggregation does, and any other aggregation directly around it, such as `avg` or `topk`. Put a `sum by (<labels>)` between them, as in `topk(5, sum by (path) (count_over_time(…)))`. Or put `| keep <labels>` before the range, with the labels that the chart needs and the one that it unwraps.
 
 A chart over lines that a parser cannot read is refused, even for one such line, so that a count never leaves them out silently. Name `__error__` to count them, or leave them out with `| __error__=""`.
 
