@@ -43,7 +43,7 @@ export const D = {
 export const board = (rows, pods = true, o = {}) => `<div class="vz-dashboard vz-stack">
     <div class="vz-grid">${rows}</div>${pods ? `
     <section class="vz-group"><h2 class="vz-group-title">Pods</h2><div class="vz-grid">${D.cpu({ level: 3, ...o.cpu })}${D.memory({ level: 3, ...o.memory })}</div></section>
-    <div class="vz-grid">${panel({ title: 'Routes', span: 12, busy: o.routes === '', body: o.routes ?? routes(), desc: `Every route of checkout-api, the slowest first. They add up to ${q('1,284 req/s')} and 1.69% errors.`, facts: `Over the last ${q('5 min')}.` })}</div>` : ''}
+    <div class="vz-grid">${panel({ title: 'Routes', span: 12, busy: !!o.routes?.waits, body: o.routes?.waits ? `<div style="visibility: hidden" aria-hidden="true">${routes()}</div>` : routes(), desc: `Every route of checkout-api, the slowest first. They add up to ${q('1,284 req/s')} and 1.69% errors.`, facts: `Over the last ${q('5 min')}.` })}</div>` : ''}
   </div>`
 /** One panel open alone: the head stays as it is, and in the grid's place stands the one, as large as the window leaves, its series beside it. */
 export const alone = (o = {}) => `<div class="vz-dashboard"><div class="vz-grid">${D.latency({ span: 12, body: `<div class="vz-beside">${chart('latency', { plot: 'view', legend: 'none', view: 'alone', shade: 'none' })}${seriesTable}</div>`, aside: button('All 11 panels', 'data-size="sm" data-quiet'), acts: [['Open in Explore'], ['Show as text'], ['Copy link']], ...o })}</div></div>`

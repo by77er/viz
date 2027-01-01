@@ -54,8 +54,7 @@ export function places() {
   const at = (e, name) => { const r = e.getBoundingClientRect(); return { name: name.trim().replace(/\s+/g, ' ').slice(0, 40), x: r.left, y: r.top + scrollY, w: r.width, h: r.height } }
   return {
     acts: [...document.querySelectorAll(':is(.vz-head-vars, .vz-head-acts, .vz-explore-row, .vz-entry-main) :is(button, input, select, a.vz-button)')].filter((e) => e.getClientRects().length && !e.closest('.vz-menu, .vz-head-line, .vz-help, p')).map((e) => at(e, e.getAttribute('aria-label') ?? e.innerText ?? '')),
-    // a table has the room of its rows, which nobody knows before they are read: it stands where nothing is under it
-    panels: [...document.querySelectorAll('.vz-panel[aria-label]')].filter((e) => e.getClientRects().length && !(e.getAttribute('aria-busy') === 'true' && !e.querySelector('.vz-chart, .vz-number'))).map((e) => at(e, e.getAttribute('aria-label'))),
+    panels: [...document.querySelectorAll('.vz-panel[aria-label]')].filter((e) => e.getClientRects().length).map((e) => at(e, e.getAttribute('aria-label'))),
   }
 }
 

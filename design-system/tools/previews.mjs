@@ -24,8 +24,9 @@ const demo = (name, rows, notes = 1) => `<div class="vz-chart" data-demo="${name
 const previews = {}
 const add = (name, make) => { fresh(name.toLowerCase()); previews[name] = make() }
 
-add('Bar', () => doc('Navigation', 330, `<div class="vz-stack">
-${[bar({ at: 'Dashboards', skip: false }), bar({ at: 'Monitors', nobody: 0, skip: false }), bar({ at: 'Explore', firing: 0, blind: 1, skip: false }), bar({ at: '', firing: 0, skip: false })].join('\n')}
+// the last one has the longest name a tenant may have (64 characters): the name gives way, not what stands beside it
+add('Bar', () => doc('Navigation', 380, `<div class="vz-stack">
+${[bar({ at: 'Dashboards', skip: false }), bar({ at: 'Monitors', nobody: 0, skip: false }), bar({ at: 'Explore', firing: 0, blind: 1, skip: false }), bar({ at: '', firing: 0, skip: false }), bar({ at: 'Dashboards', tenant: 'northwind-payments-production-eu-central-checkout-and-refunds-01', skip: false })].join('\n')}
 <header class="vz-bar"><a class="vz-bar-home" href="#" aria-label="viz, home">${icon('viz', 'vz-logo')}<span>viz</span></a><nav class="vz-bar-nav" aria-label="Sections, before sign-in"><a href="#">Explore</a><a href="#">Dashboards</a><a href="#">Monitors</a></nav></header>
 </div>`, { pad: false }))
 

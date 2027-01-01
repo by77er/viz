@@ -7,7 +7,7 @@ A titled region that holds one chart, one table or one number: `vz-panel`. Chart
 
 | | In the row | In the plot's place |
 |---|---|---|
-| it failed | "No answer", the critical mark | `vz-panel-missing`, at the plot's height: what happened, what answers sooner, *Try again*, *Open in Explore* |
+| it failed | "No answer", the critical mark | `vz-panel-missing`, as tall as the chart with its line of names: what happened, what answers sooner, *Try again*, *Open in Explore* |
 | it is older than the view says | "Not updated for 5 min", the mark of a warning; since when and why is in its menu | the plot as it was |
 | it still shows another range after 2 s | "Previous range" | the plot as it was |
 | another author than the view's | "incident-agent made this" | |
@@ -20,7 +20,7 @@ A titled region that holds one chart, one table or one number: `vz-panel`. Chart
 - **While a dashboard is changed** a strip of acts stands above the row (Arrange).
 - Dashboards put panels in `vz-grid` inside `vz-dashboard`: twelve columns from `breakpoint-wide` of dashboard width, six from `breakpoint-narrow`, one below, where numbers stay two to a row. The titles of a row stand on one line and its plots begin and end level, because no panel has a line that another has not.
 - `vz-group` puts a title in `label` over some of a dashboard's panels.
-- **Waiting.** A panel reserves its final height before its data arrives (a chart from its tokens, Chart; a table from its row count; a missing plot `plot`), on every pointer, so nothing below it moves when the result lands. When a whole dashboard waits every panel stands there with its title and its room, what has answered is drawn, and the view's line counts, once ("Reading 11 panels. 4 have answered."). Where one region waits by itself `vz-progress` is the first child of `vz-panel-body` and lies over the strip above the plot or the first row (`--strip`: `space-4`, `control-touch` with a coarse pointer), on `ground`: it never covers data, a unit, a tick or a column head.
+- **Waiting.** A panel reserves its final height before its data arrives (a chart from its tokens, Chart; a table from its row count; a message in a chart's place the chart's whole height), on every pointer, so nothing below it moves when the result lands, comes late or does not come. It is `aria-busy` until then. Only a state that takes a line of its own makes it taller, by that line (`tools/audit.mjs`, `still`). When a whole dashboard waits every panel stands there with its title and its room, what has answered is drawn, and the view's line counts, once ("Reading 11 panels. 4 have answered."). Where one region waits by itself `vz-progress` is the first child of `vz-panel-body` and lies over the strip above the plot or the first row (`--strip`: `space-4`, `control-touch` with a coarse pointer), on `ground`: it never covers data, a unit, a tick or a column head.
 - If a read fails, what is on screen stays, and from the first failure the place that says its age says "Not updated for 5 min" with the warning mark: the head of the view, or the note at this panel's title when it is late alone. The reason is said once on the page.
 - **Keyboard**: the menu, then the plot (one tab stop, Chart), then what the panel holds.
 - **Touch**: `⋯` is drawn 24 px and takes 44 px round its centre, which reaches into the space above the title and the strip over the plot, where nothing else is pressed.

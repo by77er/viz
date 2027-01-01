@@ -1,6 +1,7 @@
 # Version 10: a view is a row, a line and then the data (D119)
 
-**Status: awaiting the independent design review.** Nobody but the authors has judged these screens.
+**Status: reviewed once.** `review.md` approved part A, what changes on today's pages, and rejected part B, the composed screens, for seven majors. `response.md` says what became of each finding.
+The second look at part B is still to come.
 
 **Who looks, and to do what.** Somebody on call who opens a dashboard, a monitor or Explore and wants to see the data at once: what is wrong,
 since when, how bad. And everybody who reads the same screens on an ordinary day, on a desk, in half a screen, on a phone, or from across a room.
@@ -9,7 +10,7 @@ what the page had already said.
 
 ## What to look at
 
-- **The screens**: `compositions/<name>.html`, 34 of them, all of one moment and one incident. `../../project/views.md` says for each view what stands on it
+- **The screens**: `compositions/<name>.html`, 39 of them, all of one moment and one incident. `../../project/views.md` says for each view what stands on it
   from top to bottom, what leaves first when there is less room, and the words. Where a screen and that page differ, the page is right.
 - **The rules**: `../../project/README.md`, and `../../project/review.md` for the rubric, which has three new rows (First screen, Once,
   Way through).
@@ -77,5 +78,5 @@ From `design-system/`, with Playwright on `NODE_PATH`:
 ```
 npm run build && npm test            # the rules, the previews and screens as built, the mutants of the quick checks
 node tools/first-screen.mjs          # what each screen shows first, at 1440x900, 720x900 and 400x800
-node tools/audit.mjs --quick <page>  # overflow, contrast, hit areas, names, focus, first screen, things said twice
+node tools/audit.mjs --quick <page>  # overflow, contrast, hit areas, names, focus, first screen, things said twice, what moves after an act
 ```

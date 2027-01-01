@@ -1194,7 +1194,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
    the same on every screen. What does not fit is on the next page of it, never below. */
 .vz-wall-frame { container-type: size; aspect-ratio: 16 / 9; overflow: hidden; border: var(--hairline) solid var(--rule); } /* a wall shown as a picture: in a preview, or where a person chooses what the wall shows */
 .vz-wall-frame > .vz-wall { height: 100%; }
-.vz-wall { display: flex; flex-direction: column; gap: calc(3 * var(--wall-space)); height: var(--viewport-block); padding: calc(3 * var(--wall-space)) calc(5 * var(--wall-space)); overflow: hidden; font-size: var(--wall-label); line-height: var(--wall-leading); }
+.vz-wall { position: relative; display: flex; flex-direction: column; gap: calc(3 * var(--wall-space)); height: var(--viewport-block); padding: calc(3 * var(--wall-space)) calc(5 * var(--wall-space)); overflow: hidden; font-size: var(--wall-label); line-height: var(--wall-leading); }
 .vz-wall-head { display: flex; align-items: baseline; justify-content: space-between; gap: calc(4 * var(--wall-space)); }
 .vz-wall-title, .vz-wall-clock { margin: 0; font-size: var(--wall-title); font-weight: var(--text-display-weight); letter-spacing: var(--text-display-track); }
 .vz-wall-band { --mark-size: calc(2 * var(--wall-space)); display: flex; align-items: center; gap: calc(2 * var(--wall-space)) calc(5 * var(--wall-space)); min-height: var(--wall-band); padding-inline: calc(3 * var(--wall-space)); font-size: var(--wall-words); background: var(--sunken); border: var(--hairline) solid var(--rule); }
@@ -1230,6 +1230,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
 @media (forced-colors: active) {
   .vz-plot, .vz-swatch, .vz-mark, .vz-status::before, .vz-states { forced-color-adjust: none; } /* a line and its key keep the one colour that ties them together */
   .vz-wall-band .vz-mark { color: CanvasText; } /* token-lint-ignore: the system's own colour of text. The band's red is gone there, and the words' white with it */
+  .vz-wall-numbers :is(.vz-wall-figure, .vz-wall-figure ~ p), .vz-wall-figure > span { color: CanvasText; forced-color-adjust: none; } /* token-lint-ignore: the system's own colour of text, without the ground it paints behind every line: as tall as the face, the figure's cut the tails of the name above it */
   .vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current], .vz-search-list [role="option"][aria-selected="true"], .vz-table tbody tr[aria-selected="true"] td { color: HighlightText; background: Highlight; forced-color-adjust: none; } /* token-lint-ignore: the system's own colours for what is chosen, only while it replaces ours */
   .vz-bar-nav > a[aria-current] { outline: var(--hairline) solid; }
 }

@@ -24,7 +24,7 @@
 //           interface broken: its words, its zone, what it tells the page, whose the colours are, an error's element, a chart taken away
 //   F1-F48  figures, the scale and the value axis (chart-v10, D118b): each rule of the Chart README's "Unit", "Value axis" and "Numbers"
 //           broken, what a page may set from outside, the widths that keep points in line, and what gives way in the readout
-//   P13-P46 version 10: what its checks are for, and the repairs of its design review (P40 on)
+//   P13-P49 version 10: what its checks are for, and the repairs of its design review (P40 on)
 //   P1-P9   the words round the plot (chart-v10): their size, the unit's place over the top tick, what is said and what is not, the zone of
 //           a text that is read elsewhere, an interval's words, no unit after "+Inf", and the colours that stay when the system replaces the page's
 //   H1-H6   harmless edits (everything must pass)
@@ -217,6 +217,8 @@ export const corpus = [
   { id: 'P44', what: 'on a phone what is wrong with a query stands between the query and the button that runs it', run: 'audit', edit: css('  .vz-explore-row > .vz-field > .vz-help { flex: 1 0 100%; order: 1; }', '  .vz-explore-row > .vz-field > .vz-help { flex: 1 0 100%; }'), args: ['reviews/system-v10/compositions/explore-error.html'], all: [/still +\d+ after explore/] },
   { id: 'P45', what: 'a refused key is said between the field and the button', run: 'audit', edit: css('.vz-help[data-error] { color: var(--ink); }', '.vz-help[data-error] { order: -1; color: var(--ink); }'), args: ['reviews/system-v10/compositions/entry-refused.html'], all: [/still +\d+ after entry/] },
   { id: 'P47', what: "a panel whose query failed is as tall as its plot, not as its chart: what is under it jumps up", run: 'audit', edit: css('min-height: calc(var(--plot) + var(--space-4) + var(--space-1) + var(--text-ui-lh)); padding-left: var(--axis); }', 'min-height: var(--plot); padding-left: var(--axis); }'), args: ['reviews/system-v10/compositions/dashboard-trouble.html'], all: [/the panel "Errors by route" is \d+ px shorter/] },
+  { id: 'P48', what: "with forced colours the wall's figures cover the tails of the names above them", run: 'audit', edit: css('  .vz-wall-numbers :is(.vz-wall-figure, .vz-wall-figure ~ p), .vz-wall-figure > span { color: CanvasText; forced-color-adjust: none; }', ''), args: ['reviews/system-v10/compositions/wall.html'], all: [/covered +1920 forced colours/] },
+  { id: 'P49', what: "a tenant's long name that does not give way: it is drawn over the search and the sections", run: 'audit', edit: css('.vz-bar-end > .vz-menu-anchor { flex: 0 1 auto; min-width: 0; }', '.vz-bar-end > .vz-menu-anchor { flex: none; }'), args: ['dist/preview/Bar.html'], all: [/overlap/] },
   { id: 'P46', what: "the yellow of the wall's band, on a banner", edit: append('.vz-banner { background: var(--warn-fill); }'), all: [/warn-fill/] },
   { id: 'P26', what: 'a folded log line that opens from its time alone', run: 'audit', edit: css('.vz-log-open::after { content: ""; position: absolute; inset: 0; }\n', ''), args: ['reviews/system-v10/compositions/explore-logs.html'], all: [/hit-area/] },
   { id: 'P10', what: 'the mono draws >= and != as one sign again', run: 'built', edit: file('tools/css.mjs', "'$1; font-variant-ligatures: none;'", "'$1;'") },

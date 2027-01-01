@@ -31,7 +31,7 @@ add('dashboard-trouble', 'Checkout overview, some panels not answered', () => ({
 // the first read: the panels' names, and the room each will take. What has answered stands; the line counts, and says it in words that can be stopped
 const waits = { waits: true }
 add('dashboard-loading', 'Checkout overview, while it is read', () => ({ after: 'dashboard', charts: true, body: dashboard({ age: '', said: 'Reading 11 panels.', line: `Reading 11 panels. 4 have answered.&ensp;${button('Cancel', 'data-size="sm"')}`,
-  board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d(waits)).join(''), true, { cpu: waits, memory: waits, routes: '' }) }) }))
+  board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d(waits)).join(''), true, { cpu: waits, memory: waits, routes: waits }) }) }))
 
 // the machine in front of the person has no connection: said once, over the view. Everything on it is equally old, and only the head says how old
 add('dashboard-offline', 'Checkout overview, no connection', () => ({ charts: true, body: dashboard({ age: `Not updated for ${q('5 min')}`, old: true,

@@ -134,7 +134,7 @@ how each point is made ("Each point is the highest of 6 min."), then its acts, *
 
 | A panel that | shows |
 |---|---|
-| failed | in the plot's place, at its height, `vz-panel-missing`: "The query was stopped after 10 s. A shorter range, or one route instead of all, answers sooner." *Try again* *Open in Explore*. In its row "■ No answer" |
+| failed | in the chart's place, at its whole height, `vz-panel-missing`: "The query was stopped after 10 s. A shorter range, or one route instead of all, answers sooner." *Try again* *Open in Explore*. In its row "■ No answer" |
 | is old | its plot as it was, and in its row "◆ Not updated for 5 min" |
 | has nothing in this range | "Nothing arrived in this range. It was last received on 17 Nov 23:40." *Show the last 24 h* |
 | waits after a change of range | the previous plot; after 2 s in its row "Previous range" |
@@ -174,7 +174,7 @@ page with three forms, each an address of its own, sharing range, field and answ
 There is no title on the screen: the page's place is marked in the bar and in the first row. The `h1` is for a screen reader ("Explore metrics").
 
 - **The answer line** counts, then says the one thing: "3 series. Highest: POST /v2/orders, 926 ms at 14:46." "138,582 lines, 1,300 a minute now. They rose at
-  13:05." "3,412 of 17,046 traces. 1 request in 100 is traced."
+  13:05." "3,412 of 45,870 traces, nearly all since 13:02. 1 request in 100 is traced."
 - **The table of series** is the legend: swatch, name, Last, Max, with the unit in the heads ("Last, ms"). A press on a row shows that series alone or puts it back. While the pointer or a
   finger is on the plot the head "Last" is the time under it ("14:04, ms") and its column that time's values; the heads have room for both, so nothing else moves.
 - **Under the field**, on a phone under *Run query*, stands only a mistake: the word it is about, and what was probably meant as a button that ends the sentence: "There is no function
@@ -185,7 +185,7 @@ There is no title on the screen: the page's place is marked in the bar and in th
 - **Logs**: a small chart (`plot-sm`) with its name over it, "Lines, per minute", then the lines, newest first: time, message, pod, trace. A line opens in place from its time (on a
   phone from anywhere on it): every label it has, its trace, *Copy this line*. While a person reads, new lines wait, in one line over them (`vz-log-tail`): "Paused while you read. *Show 214
   newer lines*".
-- **Traces**: how long they took (`plot-sm`), the slowest first; beside them, from 1200 px, the open trace: a sentence that says where
+- **Traces**: how long they took (`plot-sm`), with its name over it, "How long these 3,412 took, ms", then the traces, the slowest first; beside them, from 1200 px, the open trace: a sentence that says where
   the time went, then its spans. Below 1200 px an open trace takes the list's place, with *‹ The 3,412 traces* above it.
 
 On a phone, from the top: the three forms and the range; the query in at most `clamp-query` lines until it is pressed; *Run query* and `⋯`, which holds the
@@ -242,7 +242,7 @@ Screens: `monitors`, `dashboards`. The head, then the table: `data-fit`, `data-f
 - State words: "Firing 2 h 9 min, nobody has it", "Firing 36 min, Sam has it", "Not watching: unknown function rate_over_time", "Above for 4 min of 10",
   "Silenced until 16:00 by Sam", "Quiet".
 - Values of one unit are a column of figures at the right of their cell. *Now* holds a unit of its own in each row, so it stands at the left, in words. On a
-  phone the one value a row keeps stands at the right edge and is never broken or cut.
+  phone the one value a row keeps stands at the right edge and is never broken or cut, and the state, or what a dashboard answers, has the line under it to itself.
 - On a phone the field leaves: the bar's search finds both kinds. The three segments stay.
 
 ## 6. Search

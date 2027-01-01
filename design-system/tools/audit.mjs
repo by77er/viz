@@ -9,6 +9,7 @@
 // in Blink by a command-line switch, with no touch emulation, because touch emulation does not survive a navigation (reload-shift, below).
 // Each page in each configuration fails on:
 //   overflow      the page scrolls sideways (the elements that stick out are named);
+//   covered       with forced colours: words whose lowest pixels are covered by the ground the browser paints behind the next, larger text;
 //   escape        something absolutely placed inside a scrolling or clipping box whose containing block is outside it, so the box cannot
 //                 clip it and it widens the page (v5's hidden "Actions" head);
 //   cell          a table head or cell outside its own table's box;
@@ -560,6 +561,20 @@ function stillness() {
   return out
 }
 
+// With forced colours the browser paints the system's ground behind every line of text, as tall as the face is (1.2 of its size, whatever the
+// line is). Large figures on a tight line then cut the tails of the words above them (v10: the walls' names). What is painted later covers, so
+// only text that comes before in the page and is not lifted out of the flow can be cut; what lies over the page on purpose (a menu) is left out.
+function covered() {
+  const runs = [], out = [], lifted = (e, other) => { for (let x = e; x && !x.contains(other); x = x.parentElement) if (getComputedStyle(x).position !== 'static') return true; return false }
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let n; (n = w.nextNode());) { const e = n.parentElement, s = getComputedStyle(e); if (!n.data.trim() || !e.getClientRects().length || s.visibility !== 'visible' || e.closest('svg, .vz-sr, .vz-menu, .vz-tooltip, dialog')) continue
+    const r = document.createRange(); r.selectNodeContents(n)
+    for (const b of r.getClientRects()) if (b.width > 1 && b.height > 1) runs.push({ e, words: n.data.trim().slice(0, 32), x0: b.left, x1: b.right, y0: b.top, y1: b.bottom, plate: s.forcedColorAdjust !== 'none' }) }
+  runs.forEach((a, i) => { for (const b of runs.slice(i + 1)) { if (!b.plate || a.e === b.e || b.y0 <= a.y0) continue
+    const by = Math.min(a.y1, b.y1) - b.y0; if (by > 2 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && !lifted(a.e, b.e)) { out.push(['covered', `with forced colours the ground behind "${b.words}" covers the lowest ${Math.round(by)} px of "${a.words}"`]); break } } })
+  return out.slice(0, 6)
+}
+
 const types = { '.html': 'text/html; charset=utf-8', '.json': 'application/json', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' }
 const server = createServer((req, res) => { const p = join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname)); if (!p.startsWith(root) || !existsSync(p) || statSync(p).isDirectory()) { res.writeHead(404); res.end(); return } res.writeHead(200, { 'content-type': types[extname(p)] ?? 'application/octet-stream' }); res.end(readFileSync(p)) })
 const port = await new Promise((ok) => server.listen(0, '127.0.0.1', () => ok(server.address().port))), urlOf = (p) => `http://127.0.0.1:${port}/${relative(root, p)}`
@@ -597,6 +612,11 @@ for (const c of reloadOnly ? [] : configs) {
   await ctx.close()
   process.stdout.write(`\r${label(c).padEnd(16)} done, ${results.length} finding(s) so far, ${Math.round((Date.now() - started) / 1000)} s`)
 }
+for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 400, h: 800, coarse: true }, { w: 1920, h: 1080, wall: true }]) { // forced colours
+  const ctx = await browser.newContext({ viewport: { width: f.w, height: f.h }, forcedColors: 'active', ...(f.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()
+  for (const p of pages.filter((x) => onWall(x) === !!f.wall)) { try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready) } catch { continue } // reported above
+    for (const [kind, msg] of await page.evaluate(covered)) results.push({ page: p, config: `${f.w}${f.coarse ? ' coarse' : ''} forced colours`, kind, msg }) }
+  await ctx.close() }
 for (const rm of reloadOnly ? [] : [{ w: 1500 }, { w: 400, coarse: true }]) { // reduced motion: one more pass at each pointer, in both themes
   const ctx = await browser.newContext({ viewport: { width: rm.w, height: 900 }, reducedMotion: 'reduce', ...(rm.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()
   for (const p of pages.filter((x) => !onWall(x))) { try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.waitForTimeout(/fixture/.test(p) ? 600 : 0); await page.evaluate(onScreen) } catch { continue }
@@ -650,7 +670,7 @@ for (const L of reloadPass ? [{ w: 1500 }, { w: 400, coarse: true }] : []) {
   const lay = `${L.w}${L.coarse ? ' coarse' : ''}`, noJs = await browser.newContext({ javaScriptEnabled: false, viewport: { width: L.w, height: 900 }, ...(L.coarse ? { isMobile: true } : {}) })
   for (const p of pages.filter((x) => !/\/flows\//.test(x) && !onWall(x))) {
     let n = 0, drawn = []; try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await settle(p, 200); if (L.coarse && !(await isCoarse(page))) results.push({ page: p, config: lay, kind: 'pointer', msg: notCoarse }); n = await page.evaluate(() => [...document.querySelectorAll('.vz-chart')].filter((c) => c.getClientRects().length).length)
-      drawn = await page.evaluate(() => [...document.querySelectorAll('.vz-chart')].map((c) => { if (!c.getClientRects().length) return null; c.style.setProperty('content-visibility', 'visible', 'important'); c.style.setProperty('min-height', '0px', 'important'); const h = c.getBoundingClientRect().height; c.style.removeProperty('min-height'); c.style.removeProperty('content-visibility'); return [h, (c.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? c.id ?? '').trim().replace(/\s+/g, ' ').slice(0, 48)] })) } catch { continue }
+      drawn = await page.evaluate(() => [...document.querySelectorAll('.vz-chart')].map((c) => { if (!c.getClientRects().length || c.closest('[aria-busy="true"]')) return null; c.style.setProperty('content-visibility', 'visible', 'important'); c.style.setProperty('min-height', '0px', 'important'); const h = c.getBoundingClientRect().height; c.style.removeProperty('min-height'); c.style.removeProperty('content-visibility'); return [h, (c.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? c.id ?? '').trim().replace(/\s+/g, ' ').slice(0, 48)] })) } catch { continue }
     if (!n) continue
     // the first frame of a load can come before any script has run (a parser-blocking script loading, a slow link): every chart's
     // reservation in the page as served, with no script run, is what it draws. Deterministic, where the reloads below depend on when the
