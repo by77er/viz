@@ -160,6 +160,10 @@ describe('decode limits: an item with more than 65,536 values', () => {
     // A length past the end in an attribute it no longer builds.
     expect(status(() => run('traces', false, request(SVC, ld(0x12, span(0, cat(rep([0x4a, 0], N + 10), Uint8Array.of(0x4a, 5, 0x0a)))))))).toBe(400)
     expect(status(() => run('logs', false, request(SVC, record(cat(rep([0x32, 0], N + 10), ld(0x32, Uint8Array.of(0x0a, 5)))))))).toBe(400)
+    // The same in the value of one.
+    const broken = cat(str(0x0a, 'k'), ld(0x12, Uint8Array.of(0x0a, 5)))
+    expect(status(() => run('traces', false, request(SVC, ld(0x12, span(0, cat(rep([0x4a, 0], N + 10), ld(0x4a, broken)))))))).toBe(400)
+    expect(status(() => run('logs', false, request(SVC, record(cat(rep([0x32, 0], N + 10), ld(0x32, broken))))))).toBe(400)
     // JSON keeps checking every value's type.
     expect(status(() => run('traces', true, json(`{"resourceSpans":[{"resource":{"attributes":[${emptyObjects(N + 10)},{"key":5}]}}]}`)))).toBe(400)
   })

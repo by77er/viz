@@ -100,8 +100,8 @@ describe('decode limits (metrics): an item with more than 65,536 values', () => 
   })
 
   it('still reads the rest of a point it has stopped building: a malformed body is 400', () => {
-    // A length past the end, and a wire type that is no longer used, in an attribute it no longer builds.
-    for (const broken of [Uint8Array.of(0x0a, 5, 0x61), Uint8Array.of(0x0b)]) expect(status(() => run(false, metricsReq(SVC, [cat(rep([0x3a, 0], N + 10), ld(0x3a, broken))])))).toBe(400)
+    // A length past the end, a wire type that is no longer used, and a length past the end in the value, in an attribute it no longer builds.
+    for (const broken of [Uint8Array.of(0x0a, 5, 0x61), Uint8Array.of(0x0b), cat(str(0x0a, 'k'), ld(0x12, Uint8Array.of(0x0a, 5)))]) expect(status(() => run(false, metricsReq(SVC, [cat(rep([0x3a, 0], N + 10), ld(0x3a, broken))])))).toBe(400)
     // JSON keeps checking every value's type.
     expect(status(() => run(true, json(`{"resourceMetrics":[{"resource":{"attributes":[${emptyObjects(N + 10)},{"key":"a","value":{"intValue":"x"}}]}}]}`)))).toBe(400)
   })

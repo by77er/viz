@@ -1078,7 +1078,59 @@ with another reason, because the name is no longer one), and 489 damaged metrics
 48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
 8,200 entries.
 
-Not tested: any of this on Cloudflare, and real senders against it.
+**Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): 45 of 45 of this change are killed, and so are the six of
+"A refusal keeps the data" again. Of the 20 named `levels:`, which the change touches, 19: "a metric without points is refused" lives, as below. One older mutant lived
+at first, "a value past the limit not read": the tests had shown it with a value nested too deep, which is no longer a malformed body. They now have a value cut short, and it is killed.
+
+| Mutant | Killed by, among others |
+|---|---|
+| deep: a value nested too deep refuses the request (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (traces and logs, JSON) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (metrics, protobuf) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (traces and logs, JSON) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (metrics, protobuf) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: off by one, 16 deep is refused (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: off by one, 16 deep is refused (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| utf8: a byte that is not UTF-8 refuses the request (metrics) | bytes that are not UTF-8 are stored as U+FFFD, in a metric's name and in the key and value of an attribute, as in traces and logs |
+| utf8: a byte that is not UTF-8 refuses the request (traces and logs) | bytes that are not UTF-8 are stored as U+FFFD, and cost nothing else |
+| push: a metadata name that breaks the rule is stored as it came | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: an empty metadata name is stored | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: the last of the metadata values that meet under a name is kept, not all | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: values that are joined are not measured together | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: an entry keeps the metadata of the one before it (JSON) | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: an entry keeps the metadata of the one before it (protobuf) | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: JSON without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: protobuf without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream without values is passed over in silence | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream without values refuses the push | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| beside: the scope name is dropped | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
+| beside: the scope version is dropped | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
+| beside: the event name is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: the record's dropped count is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: the scope's dropped count is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: an event name is read from protobuf only | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: an event name is read from JSON only | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: a record keeps the event name of the one before it | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: a record keeps the dropped count of the one before it | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: a JSON count of the wrong type refuses the request | of the wrong type in JSON, it is as if it were not there |
+| beside: the scope wins over an attribute of its name | an attribute of the same name wins, whether it is the resource's, the scope's or the record's |
+| beside: the event name wins over the record's attribute | an attribute of the same name wins, whether it is the resource's, the scope's or the record's |
+| beside: the event name wins over the scope's or resource's attribute | an attribute of the same name wins, whether it is the resource's, the scope's or the record's |
+| beside: a full row is refused for what stands beside its attributes | never costs a record: what does not fit in the row's limits is left out |
+| beside: what does not fit takes the rest with it | never costs a record: what does not fit in the row's limits is left out |
+| beside: what does not fit ends the list, though the next entry would | never costs a record: what does not fit in the row's limits is left out |
+| beside: what stands beside is added in another order | never costs a record: what does not fit in the row's limits is left out |
+| beside: a scope name with a NUL byte or too long is stored | never costs a record: what does not fit in the row's limits is left out |
+| route: Loki streams with neither job nor instance all go to one shard | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
+| route: a stream with an instance and no job is routed by itself | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
+| route: a stream without a sender is routed by its place in the push | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
+| push: /api/v1/push is not served | /api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does |
+| push: /api/v1/push is taken for OTLP | /api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does |
+
+Not tested: any of this on Cloudflare.
 
 ### When a secret ends, and how long a changed key is taken as it was (D114, 2026-12-24)
 
