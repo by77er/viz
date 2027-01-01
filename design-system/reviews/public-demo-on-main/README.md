@@ -15,16 +15,16 @@ leads on.
 **The first review rejected it** (`review-1.md`, images in `review-1-images/`): two blockers, three majors, five minors. **The
 second look** (`review-2.md`, `review-2-images/`) found all ten repaired and rejected it for two findings in the new waiting state,
 with three minors. All five are repaired too; the line "Disposition" under each finding says how. **The images here show
-the last repairs, and are not reviewed yet**: nothing here is a verdict.
+the last repairs, with main's chart as it is since D118 on both sides, and are not reviewed yet**: nothing here is a verdict.
 
 ## How the images were taken
 
-On 1 January 2027, until 02:47 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
+On 1 January 2027, between 03:38 and 03:53 UTC, all on one machine (4 cores, Chromium of Playwright 1.63), with
 `design-system/tools/shots.mjs`, from the recording that the demo serves (its instant is 31 December 2026, 21:31 UTC).
 `tools/all-images.sh` takes them all.
 
 - *After*, *states* and *dashboards*: the frozen Worker of `demo/frozen/` on `wrangler dev`.
-- *Before*: main's app (5abba9e8) over the same Worker's answers, signed in with a key that may read and
+- *Before*: main's app (c8cff613) over the same Worker's answers, signed in with a key that may read and
   acknowledge, its clock at the recording's instant. So both sides ask for the same data. The notes' links are given to it as whole
   addresses, as main draws no other as a link.
 - `states/limited`: a copy of the Worker that answers four metric queries a minute to one address (the demo: 120).
@@ -66,6 +66,6 @@ colours without dithering: text reads the same, but judge a colour on the live p
 
 ## Checks
 
-- `node design-system/tools/check.mjs`: no literal values, contrast and structure hold (890 of 890 checks).
-- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 1113 of 1113 checks.
+- `node design-system/tools/check.mjs`: no literal values, contrast and structure hold (895 of 895 checks).
+- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 1125 of 1125 checks.
 - A page without the `meta` element is main's page, and as fast: `app/README.md`, "Verification (recording)".

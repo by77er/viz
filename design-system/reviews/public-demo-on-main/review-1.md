@@ -66,7 +66,7 @@ Two blockers and three majors. The base is sound and each fix is small. The rubr
 - **Do instead:** on "Orders and stock", use a fixed 5 min window for "Orders a minute", or say in the panel's description that each point is an average over 20 min. Say in the waiting-orders panel that the count rises by about 25 a minute, or give the instant beside the value.
 - **Cause:** the window rule is `main`'s. The choice of panels and their words are the demo's, and a frozen instant makes the difference permanent.
 
-**Disposition:** Fixed. Orders a minute, checkouts failing and the card provider's answers are taken over 5 minutes on every page and range: one value at the same instant. The three panels of waiting orders say that about 25 more wait each minute, and that a page read a minute earlier shows fewer.
+**Disposition:** Fixed. Orders a minute, checkouts failing and the card provider's answers are taken over 5 minutes on every page and range: one value at the same instant. The three panels of waiting orders say that about 25 more wait each minute, and that a page read a minute earlier shows fewer. Since the chart writes three digits (D118), orders a minute is asked for in whole orders, or it would read 62.4 on two pages and 61.7 on the one whose last point is a minute earlier.
 
 ## Minors caused by the recording
 
