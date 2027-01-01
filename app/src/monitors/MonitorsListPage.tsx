@@ -142,7 +142,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
             </h2>
             <p>A monitor watches one query against a threshold and tells its receiver when the query stays past it. Once one exists it is listed here with its state, owner and receiver.</p>
             <p>
-              This app cannot make a monitor yet. Create one through the monitors API (<span className="vz-qty">POST /api/v1/monitors</span>, with a key that has the <span className="vz-qty">monitors:write</span> scope), or import a Prometheus rule file.
+              This app cannot make a monitor yet. Create one through the monitors API (<span className="vz-code">POST /api/v1/monitors</span>, with a key that has the <span className="vz-code">monitors:write</span> scope), or import a Prometheus rule file.
             </p>
           </section>
         ) : data && rows.length === 0 ? (

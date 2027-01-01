@@ -91,7 +91,7 @@ const LIST = [
   m('B1: the head does not say "Showing the previous query"', ['unit', 'b1'], 'src/lib/describe.ts', "staleText: stale === 'query' ? 'Showing the previous query'", "staleText: stale === 'query' ? null"),
   m('B1: after an error nothing of the result that was drawn is kept', ['b1'], 'src/explore/ExplorePage.tsx', '(query.data ?? (query.isError ? lastResult.current : undefined))', '(query.data ?? undefined)'),
   m('B1: the chart is not told of the error (the plot stays as if current)', ['b1'], 'src/explore/ExplorePage.tsx', "error={view === 'chart' ? chartError : null}", 'error={null}'),
-  m('nothing reserved for the query line: the chart moves when a result lands', ['shift'], 'src/explore/ExplorePage.tsx', '<p className="vz-panel-desc result-query is-reserved" aria-hidden="true">\n              <span className="vz-qty">{\'\\u00a0\'}</span>\n            </p>', '<></>'),
+  m('nothing reserved for the query line: the chart moves when a result lands', ['shift'], 'src/explore/ExplorePage.tsx', '<p className="vz-panel-desc result-query is-reserved" aria-hidden="true">\n              <span className="vz-code">{\'\\u00a0\'}</span>\n            </p>', '<></>'),
   m('the chart\'s height is not remembered for the next load', ['shift'], 'src/charts/Chart.tsx', "sessionStorage.setItem(RESERVE + view, JSON.stringify({ rows, notes }))", 'void rows'),
   m('"Query the chart\'s range" is always offered', ['zoom'], 'src/explore/TimeRangeField.tsx', "className={shown ? 'vz-button' : 'vz-button is-reserved'}", "className=\"vz-button\""),
   m('a zoom on the chart is not noticed', ['zoom'], 'src/charts/Chart.tsx', 'onRange: (r) => onRange.current?.(r && { fromMs: r.from, toMs: r.to }),', ''),

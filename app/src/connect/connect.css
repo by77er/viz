@@ -3,8 +3,8 @@
  * (node ../design-system/tools/check.mjs src).
  */
 
-/* One column of facts and a form, no wider than a line is read. */
-.connect { max-width: calc(var(--measure) + 2 * var(--space-6)); }
+/* One column of facts and a form, as wide as an address needs; its sentences keep the measure. */
+.connect { max-width: calc(var(--measure-steps) + 2 * var(--space-6)); }
 
 /* What decides stands in the full ink: the rule and who gets access, and that nobody has checked the name. The page's title is the place the
    focus goes to after signing in and at the end: a place to read from, not a control. */
@@ -26,11 +26,10 @@
 /* A host is read letter by letter: no two characters are drawn as one sign (the mono face joins "://", "--" and "->"), and each of
    its pieces (model.ts, hostParts) moves to the next line as a whole. One longer than a line, or on a screen with larger text, is
    broken inside its own box and never pushes the page sideways. */
-.connect :is(.vz-num, .vz-qty) { font-variant-ligatures: none; }
+.connect :is(.vz-num, .vz-code) { font-variant-ligatures: none; }
 .connect-whole { display: inline-block; }
-/* A host or an address in a sentence is as long as its owner made it: it may take a second line, which a quantity may not. */
-.connect .connect-breaks { white-space: normal; overflow-wrap: anywhere; }
-.connect-address { color: var(--ink-muted); }
+/* An address is as long as its owner made it. */
+.connect-address { color: var(--ink-muted); overflow-wrap: anywhere; }
 .connect-host { color: var(--ink); }
 
 /* A choice with a line under it: its box is on the first line of its words. Padded, two lines are a finger tall, so the scopes, read

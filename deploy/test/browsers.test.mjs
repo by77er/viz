@@ -33,6 +33,7 @@ test('every suite that needs a browser is run by a job, or is of a kind that is 
     [/^design-system\/tools\/(css|chart-script|build|reference|mutants|mutants-corpus)\.mjs$/, 'builds, or breaks, what the checks read'],
     [/^design-system\/tools\/shots\.mjs$/, 'takes the images of a design review'],
     [/^design-system\/tools\/speed\.mjs$/, 'measures speed'],
+    [/^design-system\/tools\/first-screen\.mjs$/, 'prints and pictures first screens by hand; audit.mjs judges the same counts in its job'],
   ]
   const run = ALL.flatMap((j) => j.commands.flatMap((c) => [...c.line.matchAll(/^node (\S+)/g)].map((m) => `${j.dir}/${m[1]}`)))
   for (const f of files.filter((x) => /^app\/e2e\/[^/]+\.cjs$|^design-system\/tools\/[^/]+\.mjs$/.test(x))) {

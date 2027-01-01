@@ -372,7 +372,7 @@ async function waits(browser) {
         return { ctx, page }
       })()
       if (!s) check('that viz answered the check of a key with an error is said with its number', /\(HTTP 503\), so the key was not checked/.test(await text(at.page, 'key-error')), await text(at.page, 'key-error'))
-      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty:not(.connect-breaks)')) if (new Set([...q.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
+      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, .vz-code, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty')) if (new Set([...q.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
       await at.ctx.close()
     }
     check('every number in a sentence of the page is a quantity, on one line with its unit', loose.length === 0, loose.join(' | '))

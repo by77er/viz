@@ -37,20 +37,20 @@ const Pieces = ({ of }: { of: readonly string[] }) =>
 /** A host name in a sentence. */
 function Host({ name }: { name: string }) {
   return (
-    <span className="vz-qty connect-breaks">
+    <span className="vz-code">
       <Pieces of={hostParts(name)} />
     </span>
   )
 }
 
 /**
- * An address, which may break anywhere after its host: it is read letter by letter, in the face that tells l, I and 1 apart. Its host, which
- * is what a person decides by, stands out from the rest, as in a browser's address bar.
+ * An address as a fact, which may break anywhere after its host: it is read letter by letter, in the face that tells l, I and 1 apart. Its
+ * host, which is what a person decides by, stands out from the rest, as in a browser's address bar.
  */
 function Address({ uri, id, fact }: { uri: string; id?: string; fact?: boolean }) {
   const { before, host, after } = addressParts(uri)
   return (
-    <span className="vz-qty connect-breaks connect-address" data-testid="address">
+    <span className="vz-num connect-address" data-testid="address">
       {before}
       <span className="connect-host" id={id} data-fact={fact ? '' : undefined} data-testid="host">
         <Pieces of={host} />
@@ -176,7 +176,7 @@ interface Ending {
 /** Why, in control's words: for whoever makes the application, who can mend it. */
 const Reason = ({ children }: { children: ReactNode }) => (
   <p className="vz-help" data-testid="reason">
-    To pass on to whoever makes the application: <span className="vz-qty connect-breaks">{children}</span>
+    To pass on to whoever makes the application: <span className="vz-code">{children}</span>
   </p>
 )
 
@@ -265,7 +265,7 @@ function Strip({ over, children }: { over: ReactNode; children: ReactNode }) {
 
 /** A key by its owner's name for it and its public part. */
 function KeyName({ name, prefix }: { name: string | null; prefix: string }) {
-  const id = <span className="vz-qty connect-breaks">{prefix}</span>
+  const id = <span className="vz-code">{prefix}</span>
   return name === null ? id : (
     <>
       {name} ({id})
@@ -514,7 +514,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
           </>
         ) : (
           <>
-            This key was not accepted. Check that you pasted all of it: it starts with <span className="vz-qty">viz_</span> and has two parts after that, joined by an underscore. It may also be disabled or expired.
+            This key was not accepted. Check that you pasted all of it: it starts with <span className="vz-code">viz_</span> and has two parts after that, joined by an underscore. It may also be disabled or expired.
           </>
         ),
       })
@@ -529,7 +529,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
             'viz did not answer'
           ) : (
             <>
-              viz answered with an error (<span className="vz-qty">HTTP {out.status}</span>)
+              viz answered with an error (<span className="vz-code">HTTP {out.status}</span>)
             </>
           )}
           , so the key was not checked.{!unanswered && ' Nothing was approved.'} Try again.
@@ -623,7 +623,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     if (checking || !view || !field.current) return
     const candidate = field.current.value.trim()
     if (!/^[\x21-\x7e]+$/.test(candidate)) {
-      setKeyProblem({ tone: 'critical', message: candidate === '' ? 'Paste a key first.' : <>This is not a whole key. Copy it again: it starts with <span className="vz-qty">viz_</span> and has letters, digits and two underscores.</> })
+      setKeyProblem({ tone: 'critical', message: candidate === '' ? 'Paste a key first.' : <>This is not a whole key. Copy it again: it starts with <span className="vz-code">viz_</span> and has letters, digits and two underscores.</> })
       field.current.focus()
       return
     }
@@ -804,7 +804,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       body: (
         <p>
           An application opens this page when it wants to use your viz. Start from the application: add viz to it as an MCP server, at{' '}
-          <span className="vz-qty connect-breaks">{`${window.location.origin}/mcp`}</span>. <Doc to="mcp#clients">How to set up yours</Doc>
+          <span className="vz-code">{`${window.location.origin}/mcp`}</span>. <Doc to="mcp#clients">How to set up yours</Doc>
         </p>
       ),
     }
@@ -821,7 +821,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
               <>{nothing} Check your connection and try again.</>
             ) : (
               <>
-                viz answered with an error (<span className="vz-qty">HTTP {reading.status}</span>). {nothing} Try again. If it keeps failing, tell whoever runs your viz the time.
+                viz answered with an error (<span className="vz-code">HTTP {reading.status}</span>). {nothing} Try again. If it keeps failing, tell whoever runs your viz the time.
               </>
             )}
           </p>
@@ -983,7 +983,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                             Signed in as {approver.name}
                             <span className="connect-handle">
                               {' '}
-                              (<span className="vz-qty">{approver.prefix}</span>)
+                              (<span className="vz-code">{approver.prefix}</span>)
                             </span>
                           </>
                         )}

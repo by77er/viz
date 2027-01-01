@@ -460,7 +460,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             )}
             {allowed === false && firing.length > 0 && (
               <p className="vz-help" id="act-why" data-testid="act-why">
-                To acknowledge or silence, sign in with a key that has the <span className="vz-qty">{ACK_SCOPE}</span> scope.
+                To acknowledge or silence, sign in with a key that has the <span className="vz-code">{ACK_SCOPE}</span> scope.
               </p>
             )}
             {undo && undoShown && (
