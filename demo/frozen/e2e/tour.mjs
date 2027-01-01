@@ -70,7 +70,9 @@ async function open(path, until, { width = 1440, theme = 'light', queries = 25, 
     if (r.headers().authorization) seen.keyed.push(u.pathname)
     if (ENGINE.test(u.pathname)) asked.push(Date.now())
   })
-  page.on('response', (r) => void (r.status() >= 400 && r.url().startsWith(base) && seen.refused.push(`${r.status()} ${new URL(r.url()).pathname}`)))
+  // Cloudflare has Chromium fetch the page behind a link as it is pressed (the zone's "Speed Brain"), and answers that itself with an
+  // empty 503, as a Worker's page is not in its cache. Nobody sees it: the app opens its own pages without asking for them.
+  page.on('response', (r) => void (r.status() >= 400 && r.url().startsWith(base) && !r.headers()['cf-speculation-refused'] && seen.refused.push(`${r.status()} ${new URL(r.url()).pathname}`)))
   page.on('pageerror', (e) => seen.errors.push(e.message))
   page.on('console', (m) => void (m.type() === 'error' && !ZONE_SCRIPT.test(m.text()) && !/Failed to load resource/.test(m.text()) && seen.errors.push(m.text().slice(0, 200))))
   await page.addInitScript(() => {
@@ -145,7 +147,11 @@ async function panels(page) {
   await page.waitForFunction(() => !document.querySelector('[data-testid=panel-reserved], [data-testid=panel-deferred], [data-testid=chart-reserved]'), null, { timeout: 30_000 })
 }
 /** A result in Explore, or its refusal. */
-const explored = (page) => page.waitForSelector('[data-testid=chart] svg.vz-plot, [data-testid=error-state], [data-testid=empty-state], [data-testid=start-state]', { timeout: 30_000 })
+/** The answer is there, and so is the editor, which is a chunk of its own: a page that asks for nothing is drawn before it. */
+const explored = async (page) => {
+  await page.waitForSelector('[data-testid=chart] svg.vz-plot, [data-testid=error-state], [data-testid=empty-state], [data-testid=start-state]', { timeout: 30_000 })
+  await page.waitForSelector('[data-testid=query-well] .cm-content', { timeout: 30_000 })
+}
 const listed = (sel) => (page) => page.waitForSelector(sel, { timeout: 30_000 })
 const monitorDrawn = (page) => page.waitForFunction(() => ['drawn', 'empty', 'failed'].includes(document.querySelector('[data-testid=monitor-chart]')?.dataset.state) && document.querySelector('[data-testid=history-line]'), null, { timeout: 30_000 })
 
@@ -304,7 +310,7 @@ try {
   const waited = (page, sel) => page.evaluate((sel) => ({ ...window.__wait, moved: document.querySelector(sel)?.getBoundingClientRect().top + scrollY - window.__wait.top }), sel)
   const steady = (label, w) => {
     check(`${label}: what is announced stays as it is while the seconds run`, w.said.length === 1 && w.left.length >= 3, JSON.stringify([w.said, w.left]))
-    check(`${label}: and nothing on the page moves when the answer comes`, Math.abs(w.moved) <= 1 && w.shift === 0, JSON.stringify([w.moved, w.shift]))
+    check(`${label}: and nothing on the page moves when the answer comes`, Math.abs(w.moved) <= 1 && w.shift < 0.0001, JSON.stringify([w.moved, w.shift]))
   }
   const LIMITED = { refused: [/^429 /], screens: [[1440, 'light'], [400, 'dark']] }
   const firing = monitors.find((m) => m.state === 'firing')

@@ -343,7 +343,8 @@ const atRest = (page, selector) => page.evaluate(async (s) => {
  */
 const hitAreas = (page) => page.evaluate((least) => {
   const sel = 'a[href], button, input, select, textarea, summary, [role^="menuitem"], label.vz-check, [tabindex="0"]'
-  const owner = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.closest(sel) }
+  // The well round the query editor gives it the focus (explore/ExplorePage.tsx): a tap beside its one line of text is one on the editor.
+  const owner = (x, y) => { const e = document.elementFromPoint(x, y); return e && (e.closest(sel) ?? e.closest('[data-testid="query-well"]')?.querySelector('[tabindex="0"]')) }
   const name = (el) => (el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent || el.value || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 32)
   const out = { count: 0, small: [], covered: [], coarse: matchMedia('(pointer: coarse)').matches }
   const modal = document.querySelector('dialog:modal')
