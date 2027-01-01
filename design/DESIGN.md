@@ -445,8 +445,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   when it holds four flush files or has been quiet for ten minutes, so that a
   tenant-table-hour never has more than a small fixed number of files. Hours merge into
   days once the accept window has passed. Small merges run in Workers; large ones in a
-  Container. As built, a merge in a Worker reads at most 16 MB in at most eight file pairs
-  (measured: 70 MB of WASM memory), so a day file is at most about 16 MB and a busy day has
+  Container. As built, a merge in a Worker reads at most 10 MiB in at most eight file pairs
+  (D113; measured here over ordinary data: at most 45 MiB of WASM memory, 67 with its files
+  beside it), so a day file is mostly at most about 10 MiB and a busy day has
   several, not the one 128 MB file a Container merge will produce; the Container is not
   built. A compaction is a ledger transaction that succeeds only if every input is still
   live, so it cannot resurrect files that retention removed, and it swaps the samples and
@@ -459,9 +460,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   go to level 2 per hour, keyed under the hour, as many files at once as their price allows, so an
   hour of much data keeps several level-2 files), `trace_index` and logs per day. Spans and log
   rows keep the later input's version of a row key; a trace's `trace_index` rows merge into one.
-  Every logs output carries its token filter (D65). Those merges stream their inputs and cut row
-  groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
-  memory (measured locally).
+  Every logs output carries its token filter (D65). Those merges stream their inputs, as the metric ones do, and cut row
+  groups at 2 MiB of data, so that what a merge holds is bounded by the size of its files.
 - **CPU (D82, D113).** A Worker cannot read its own CPU, and an invocation that passes its limit is
   stopped where it stands, so every merge is priced before it starts: so much for each value and each
   MiB before compression that its files hold, which their Parquet footers say. Its inputs are chosen to

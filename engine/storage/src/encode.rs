@@ -3,7 +3,7 @@ use crate::batch::{self, Batch};
 use crate::day::{day_number, format_day};
 use crate::error::{Error, Result};
 use crate::json::labels_to_json;
-use crate::pq::{EncodedFile, FileWriter, Group, Table, WriteOptions};
+use crate::pq::{EncodedFile, FileWriter, Group, Table, WriteOptions, LABELS_BYTES, PIECE_ROWS};
 use crate::util::IdMap;
 use parquet::data_type::ByteArray;
 
@@ -111,7 +111,7 @@ pub fn encode_segment_with(batches: &[&[u8]], opts: &WriteOptions) -> Result<Vec
         out.push(w.finish(day_str.clone())?);
 
         // One series row per run of equal rank; rows are in ts order within the run.
-        let (mut sn, mut ssid, mut slabels, mut smin, mut smax) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut sn, mut ssid, mut of, mut smin, mut smax) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut i = 0;
         while i < day_rows.len() {
             let mut j = i;
@@ -121,7 +121,7 @@ pub fn encode_segment_with(batches: &[&[u8]], opts: &WriteOptions) -> Result<Vec
             let s = series[order[day_rows[i].rank as usize] as usize];
             sn.push(names[day_rows[i].rank as usize].clone());
             ssid.push(s.series_id);
-            slabels.push(ByteArray::from(labels_to_json(&s.labels).into_bytes()));
+            of.push(s);
             smin.push(day_rows[i].ts);
             smax.push(day_rows[j - 1].ts);
             i = j;
@@ -130,10 +130,23 @@ pub fn encode_segment_with(batches: &[&[u8]], opts: &WriteOptions) -> Result<Vec
         let mut at = 0;
         while at < sn.len() {
             let to = (at + cap).min(sn.len());
+            // As JSON labels can be six times as long as in the batch: they are written out a piece at a time.
+            let mut next = at;
+            let mut piece = |out: &mut Vec<ByteArray>| -> Result<()> {
+                let end = (next + PIECE_ROWS).min(to);
+                let mut bytes = 0;
+                while next < end && bytes < LABELS_BYTES {
+                    let l = labels_to_json(&of[next].labels);
+                    bytes += l.len();
+                    out.push(ByteArray::from(l.into_bytes()));
+                    next += 1;
+                }
+                Ok(())
+            };
             w.write_group(Group::Series {
                 names: &sn[at..to],
                 series_id: &ssid[at..to],
-                labels: &slabels[at..to],
+                labels: &mut piece,
                 min_ts: &smin[at..to],
                 max_ts: &smax[at..to],
             })?;

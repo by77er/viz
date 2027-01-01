@@ -22,11 +22,13 @@ export const PRICES: Readonly<Record<LedgerTable, { nsPerValue: number; msPerRaw
   trace_index: { nsPerValue: 900, msPerRawMiB: 10 },
   logs: { nsPerValue: 700, msPerRawMiB: 45 },
 }
+/** The same for a MiB of `Held.sharedBytes`, in any table: a long name is compared, hashed and written for every row that has it. */
+export const MS_PER_SHARED_MIB = 6
 /** What a merge costs besides its files: plans, footers, hashing, the ledger's answer. */
 export const STEP_CPU_MS = 100
 
 /** Modelled CPU that a file brings to a merge, by what it holds. */
-export const fileMs = (table: LedgerTable, h: Held): number => (h.values * PRICES[table].nsPerValue) / 1e6 + (h.rawBytes / 1048576) * PRICES[table].msPerRawMiB
+export const fileMs = (table: LedgerTable, h: Held): number => (h.values * PRICES[table].nsPerValue) / 1e6 + (h.rawBytes / 1048576) * PRICES[table].msPerRawMiB + ((h.sharedBytes ?? 0) / 1048576) * MS_PER_SHARED_MIB
 
 /**
  * What the same is guessed to be from a file's size and rows, which the ledger knows: whichever of the
