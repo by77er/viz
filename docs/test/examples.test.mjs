@@ -53,6 +53,11 @@ test('there are curl examples to check, and each one is marked', () => {
   for (const p of pages) for (const b of parse(p.body)) if (b.type === 'code' && /^curl\s/m.test(b.text) && b.attrs.check !== 'curl') assert.fail(`${p.file}: a curl example without check=curl`)
 })
 
+test('every example says above it what it is, or what opens it', () => {
+  // Without either, a page has the language's name there, which its Markdown does not say (DOC-03 of the end-to-end tests).
+  for (const p of pages) for (const b of parse(p.body)) if (b.type === 'code') assert.ok(b.attrs.title || b.attrs.fold, `${p.file}: an example without a title: ${b.text.slice(0, 60)}`)
+})
+
 test('every curl example calls a path viz answers, with a body that parses', () => {
   for (const c of curls) {
     for (const cmd of c.text.split(/\n(?=curl )/)) {

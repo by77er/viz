@@ -113,7 +113,7 @@ With `?dryRun=true` the settings are checked and nothing is saved; without it th
 
 viz adds one alert of its own, `DeadMansSwitch`. It always fires, and it goes only to a receiver that you name for it, so that a service that expects a message every so often can warn you when none comes. Name it in a route, with a `repeat_interval` shorter than that service waits:
 
-```json check=watchdog-route
+```json title=A_route_for_DeadMansSwitch check=watchdog-route
 {
   "receiver": "heartbeat",
   "matchers": ["alertname=\"DeadMansSwitch\""],
@@ -138,7 +138,7 @@ Very long labels and annotations are shortened, and a message holds at most 500 
 
 viz sends a `POST` with a JSON body. With the format `json` it looks like this; `alertmanager` is version 4 of Alertmanager's webhook. Every field of both, and of the configuration, is in [/openapi.json](/openapi.json).
 
-```json check=notification
+```json title=What_viz_sends check=notification
 {
   "version": "viz.notification/v1",
   "idempotencyKey": "5b1f0c2e9a7d4f38c6e0b9a1d2f34857",

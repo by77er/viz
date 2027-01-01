@@ -67,6 +67,7 @@ const MUTANTS = [
   ['D36 /openapi.json leaves out what viz sends to a webhook', 'docs/lib/openapi.mjs', '    webhooks: r.webhooks,\n', '', R],
   ['D40 the example for two receivers sends the warnings to the second one', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["severity=\\"critical\\""]', '"matchers": ["severity!=\\"critical\\""]', { tests: ['test/examples.test.mjs'] }],
   ['D41 the route for `DeadMansSwitch` is one that does not get it', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["alertname=\\"DeadMansSwitch\\""]', '"matchers": ["severity=\\"none\\""]', { tests: ['test/examples.test.mjs'] }],
+  ['D42 an example has no title', 'docs/pages/50-dashboards-and-monitors.md', '```json title=What_viz_sends check=notification', '```json check=notification', { tests: ['test/examples.test.mjs'] }],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 
