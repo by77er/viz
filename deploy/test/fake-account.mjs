@@ -10,10 +10,10 @@ import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJsonc, targetName } from '../
 
 /**
  * The switches the component configs set today that the releases before them did not: D91's signals
- * (viz-ingest's INGEST_SIGNALS, viz-query's QUERY_SIGNALS) and D111's registration before writes
- * (viz-ingest's SHARD_REGISTRATION).
+ * (viz-ingest's INGEST_SIGNALS, viz-query's QUERY_SIGNALS), D111's registration before writes
+ * (viz-ingest's SHARD_REGISTRATION) and D116's long log values (viz-ingest's INGEST_LOG_VALUE_BYTES).
  */
-export const SWITCHES = Object.freeze({ 'viz-ingest': ['INGEST_SIGNALS', 'SHARD_REGISTRATION'], 'viz-query': ['QUERY_SIGNALS'] })
+export const SWITCHES = Object.freeze({ 'viz-ingest': ['INGEST_SIGNALS', 'INGEST_LOG_VALUE_BYTES', 'SHARD_REGISTRATION'], 'viz-query': ['QUERY_SIGNALS'] })
 
 /**
  * Makes a configured release the release before D91's switch: removes the switches of `SWITCHES`
