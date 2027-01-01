@@ -118,3 +118,14 @@ Unmutated first: 84 tests of `engine/storage` passed in the copy.
 ## Not checked
 
 The TypeScript suites and types, anything on Cloudflare, files of an actual older release (PyArrow's stood in for them), the compaction Workflow, and the published Iceberg tables beyond what the unchanged schema and keys say.
+
+## A second look, at the repairs (2027-01-01)
+
+By the one who merges, who wrote neither the change nor the review: the difference between the reviewed version and the one that is merged, read, and one kind of data that
+came after the review. Since #71 viz stores an attribute of a log record of up to 65,535 bytes, such as a stack trace.
+
+- **Read**: every place that the review names counts what it holds now, and each repair has a test, which failed on the reviewed version in its author's run. `read_batch` (`sigmerge.rs`) reads a column
+  once more than before, and only one whose writer gave up its dictionary for `DELTA_BYTE_ARRAY`.
+- **Measured here**, each engine instance new, 48 files of a flush each, merged as the policy picks them: stack traces of 28 KB beside ordinary lines; the longest value in every row, of one letter, of
+  random words, of characters that JSON escapes, and each in a stream of its own. 86 merges: the same bytes as `main`'s engine in all of them, at most 45 MiB of WebAssembly memory and 62 with the
+  files, in 1.0 to 1.2 times its time.
