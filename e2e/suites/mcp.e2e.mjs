@@ -398,7 +398,7 @@ test('MCP-40 the tools reach the logs and traces this deployment serves, or say 
   for (const [lang, expr] of [['logql', selector], ['traceql', `{ resource.service.name = "${service}" }`]]) {
     const r = await tool(reader.key, 'query', { lang, expr })
     assert.equal(r.failed, false, `${lang}: ${r.text.split('\n')[0]}`)
-    assert.ok(r.s.matched > 0, `${lang}: ${r.text.split('\n')[0]}`)
+    assert.ok((lang === 'traceql' ? r.s.found : r.s.matched) > 0, `${lang}: ${r.text.split('\n')[0]}`)
   }
 })
 

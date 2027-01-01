@@ -328,7 +328,7 @@ test('MCP-116 read_dashboard gives the numbers of trace and log panels, and says
     },
     layout: { kind: 'rows', rows: [{ title: 'All', items: ['p_failed', 'p_errors', 'p_list'] }] },
   }
-  onCleanup(`dashboard ${id}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${id}`, { key: mine, query: { confirmName: spec.metadata.title } }), 200, 204, 404))
+  onCleanup(`dashboard ${id}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${id}`, { key: mine }), 200, 204, 404))
   ok(await http('POST', '/api/v1/control/dashboards', { key: person.key, json: { spec, message: 'e2e' } }), 201)
   const { value: r } = await eventually('the dashboard', () => call('read_dashboard', { id, from: range.from, to: range.to }))
   const panels = Object.fromEntries(r.s.data.panels.map((p) => [p.id, p]))
