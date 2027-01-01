@@ -39,7 +39,7 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
     else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs', 'tools/test/chart-figures.test.mjs', 'tools/test/chart-module.test.mjs'])
     else if (run === 'page') { env.VIZ_SLOW = '1'; r = node(['--test', 'tools/test/chart-page.test.mjs']) }
     else if (run === 'built') { for (const s of WRITES) node([s]); r = node(['--test', 'tools/test/built.test.mjs']) }
-    else if (run === 'audit') { for (const s of WRITES) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
+    else if (run === 'audit') { for (const s of WRITES) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', m.whole ? '--no-reload' : '--quick', ...(m.args ?? [])]) } // whole: at every width, for what the quick audit's five do not show
     const out = (r.stdout ?? '') + (r.stderr ?? ''), got = r.status === 0 ? 'pass' : 'fail', expect = m.expect ?? 'fail'
     const missing = got === 'fail' ? (m.all ?? []).filter((re) => !re.test(out)) : []
     const ok = got === expect && missing.length === 0
@@ -55,7 +55,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
   const base = args.find((a, i) => !a.startsWith('--') && !['--only', '--json'].includes(args[i - 1])), only = opt('--only')?.split(',')
   const list = corpus.filter((m) => !only || only.includes(m.id)), rows = [], load = loadavg().map((x) => x.toFixed(2)).join(' ')
-  for (const c of new Set(list.map(({ run, args, render }) => JSON.stringify({ run, args, render })))) {
+  for (const c of new Set(list.map(({ run, args, render, whole }) => JSON.stringify({ run, args, render, whole })))) {
     const r = runMutant({ ...JSON.parse(c), id: 'unmutated', what: 'nothing', expect: 'pass', edit: { file: 'package.json', edit: (s) => s } }, base)
     if (!r.ok) { console.error(`the unmutated tests fail (${[r.run, ...(JSON.parse(c).args ?? [])].join(' ')}):\n${[r.error, r.first].filter(Boolean).join('\n')}`); process.exit(2) }
   }

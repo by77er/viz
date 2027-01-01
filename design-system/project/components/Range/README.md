@@ -17,7 +17,7 @@ The time a view shows, in one control for every view: `vz-range-control`. It say
 | To in the future | read as now: "Reads as 18 Nov 12:00 to now, 3 h 16 min, in UTC." |
 | From before the oldest data | shown as it is, and said: "Reads as 1 Oct 09:00 to now, 48 d, in UTC. viz keeps the last 30 d." |
 
-- **A phone.** Where the control has the row to itself it is whole. Where it shares the row (`data-arrows="wide"`: Explore, or a range of two typed times), its arrows leave the row and stand in the panel as *Earlier: …* and *Later: …*; the clock leaves too. The words are never cut. The panel is a sheet across the bottom of the screen, its fields `control-touch` tall.
+- **A phone.** Where the control has the row to itself it is whole. Where it shares the row (`data-arrows="wide"`: Explore, or a range of two typed times), its arrows leave the row and stand in the panel as *Earlier: …* and *Later: …*; the clock leaves too. The words are never cut. The panel is a sheet across the bottom of the screen, its fields `control-touch` tall. In a window as narrow as a phone, with a mouse, it opens under the row the control stands in and against the row's edge, not the control's: it is nearly as wide as the page, and never leaves it.
 - **States**: rest, hover, pressed, focused, open; "Later" disabled; a typed time refused; waiting is not the control's: it shows the range that was asked for, and the view's line says which one is drawn.
 - **Keyboard**: three tab stops. Enter, Space or Down opens the panel with focus on the ticked preset; arrows move and choose among the presets (one tab stop); Tab goes on to the fields; Escape closes it and returns focus to the words.
 - It is drawn `control-md` tall with either pointer, its hit area 44 px.

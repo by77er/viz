@@ -71,6 +71,19 @@ Measured here on 1 January 2027: today's app on both style sheets, run by run in
   the audit's finding `running` (mutant P39).
 - The style sheet is 98 KB (17 KB compressed) where it was 67 KB (12 KB); the scripts are as large as before.
 
+## What the whole check found before the second look
+
+On 1 January 2027 every check ran on this version as it does for a pull request and once a week (every page at every width, every suite of the application, every deliberate fault). What it found is repaired:
+
+| Found | Repaired |
+|---|---|
+| With a mouse at 320 and 400 px the range's panel opened against its button and left the page at the left | It opens against the edge of the row the control stands in (Range; mutant P53) |
+| On a tablet (768 px, a finger) the buttons beside a dashboard's name, and a button in the line under it, lost a part of their 44 px to the row of acts | Rows of controls stand 12 px apart at every width, and 8 px from that line (mutants P50 and P51) |
+| There, too, a query of one line was 32 px tall | As tall as any field for a finger (mutant P52). The first lines of a long query stay in reach |
+| In today's app the words before a panel's age moved by 4 to 7 px as it counted | The age has the room of its first minute (`app/src/explore/waiting.tsx`; held by `app/e2e/dashboards.cjs`, section `again`) |
+| The quick audit looked at no tablet | It does now |
+| Two tests expected what version 9 drew: a field's text of 15 px under a finger (it is 16 px, so that a phone does not zoom), and the seconds dropped from a chart's readout at 320 px (its figures are narrower now and leave them room) | They expect what is drawn, and the readout has a case with a longer figure, where the time does give way |
+
 ## How to check it
 
 From `design-system/`, with Playwright on `NODE_PATH`:

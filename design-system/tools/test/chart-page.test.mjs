@@ -175,7 +175,7 @@ test('a step under a minute: the time under the crosshair has its seconds', { sk
 })
 test('the readout on a phone: the time and the figure with its unit are whole, whatever gives way, and no letter is past its edge', { skip }, async () => {
   // the chart's own width in the application on a screen of 400 px and of 320 px; a step of 30 s, so the time has its seconds
-  const MiB = 2 ** 20, cases = [['s', [2.194, 0.06, 0.07], '2,194 ms'], ['/s', [45266, 31000, 9000], '45,266/s'], ['B/s', [1256 * MiB, 50 * MiB, 40 * MiB], '1,256 MiB/s'], ['', [11.0e9, 3.1e9, 2.4e9], '11.0G'], ['cores', [1.42, 0.6, 0.5], '1.42 cores']]
+  const MiB = 2 ** 20, cases = [['s', [2.194, 0.06, 0.07], '2,194 ms'], ['/s', [45266, 31000, 9000], '45,266/s'], ['B/s', [1256 * MiB, 50 * MiB, 40 * MiB], '1,256 MiB/s'], ['', [11.0e9, 3.1e9, 2.4e9], '11.0G'], ['cores', [1.42, 0.6, 0.5], '1.42 cores'], ['connections', [1256, 600, 500], '1,256 connections']]
   const p = await open(), look = (days) => p.page.evaluate(async () => { await new Promise((r) => requestAnimationFrame(r)); const box = document.querySelector('.vz-readout'), right = box.getBoundingClientRect().right
     return { over: Math.max(...[...box.querySelectorAll('.vz-qty')].map((e) => e.getBoundingClientRect().right - right)), wide: box.scrollWidth - box.clientWidth, time: box.querySelector('b')?.textContent ?? '', figure: box.querySelector('span .vz-qty')?.textContent, words: box.querySelector('b + span')?.firstChild?.data ?? '' } })
   const seen = {}
@@ -184,10 +184,10 @@ test('the readout on a phone: the time and the figure with its unit are whole, w
     await p.page.waitForTimeout(60); const [x] = await p.at(21), box = await p.plot.boundingBox(); await p.page.mouse.move(x, box.y + 40)
     const now = await look(), what = `${figure} in ${width} px, a step of ${step / 1000} s: ${JSON.stringify(now)}`
     assert.equal(now.figure, figure, what); assert.ok(now.over <= 0.5 && now.wide <= 0, what); (seen[width] ??= []).push(now.time + '|' + now.words) }
-  // At 400 px the name is there beside a time with seconds; a date leaves it less. At 320 px the seconds and the date give way, and with the longest figure the time.
-  // A letter is a pixel or so wider in one version of a browser than in the next. Where that decides, both answers are written here.
-  const expected = { 368: ['09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', /^18 Nov 20:00\|cat?…og $/, '09:40:30|catalog ', '18 Nov 20:00|', '09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', '18 Nov 20:00|'],
-    288: ['09:40|', '20:00|', '09:40|', '20:00|', '|', '|', '09:40:30|', '20:00|', /^(09:40)?\|$/, /^(20:00)?\|$/] }
+  // At 400 px the name is there beside the time and its seconds or its date, until the figure needs the room. At 320 px the name gives way first, then the seconds or the
+  // date, and with the longest figure the time. A letter is a pixel or so wider in one version of a browser than in the next: where less than 8 px decide, both answers are written here.
+  const expected = { 368: ['09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', /^18 Nov 20:00\|(cat?…og )?$/, '09:40:30|nearest: catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', /^18 Nov 20:00\|cat(alog|…og) $/, '09:40:30|', /^(18 Nov )?20:00\|$/],
+    288: [/^09:40(:30)?\|$/, '20:00|', /^09:40(:30)?\|$/, '20:00|', '09:40|', '20:00|', '09:40:30|', /^(18 Nov )?20:00\|$/, '09:40|', '20:00|', '|', '|'] }
   for (const [width, all] of Object.entries(expected)) all.forEach((want, i) => assert.ok(want.test?.(seen[width][i]) ?? want === seen[width][i], `${width} px, ${i}: ${JSON.stringify(seen[width][i])}, not ${want}`))
   await p.close()
 })
