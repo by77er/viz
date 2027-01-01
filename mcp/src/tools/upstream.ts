@@ -1,4 +1,4 @@
-import type { QueryOptions, Result } from '../clients'
+import { NOT_APPROVED, type QueryOptions, type Result } from '../clients'
 import { PromQLSyntaxError, parsePromQL } from '../promql'
 import { type Session, addCost, allowSignalTime } from '../session'
 import { LANG_NAME, type Lang, type SignalLang, limitName, otherLanguage, rangeArgs, shorterRange } from '../signals'
@@ -34,7 +34,7 @@ export async function ask<T>(s: Session, call: (o: QueryOptions) => Promise<Resu
 export const isLimit = (r: Result<unknown>): r is Extract<Result<unknown>, { ok: false }> => !r.ok && r.errorType === 'execution' && limitName(r.error) !== null
 
 /** Whether an engine refused for the number of series the query makes, in the words of either. */
-const tooManySeries = (r: { errorType: string; error: string }): boolean => r.errorType === 'execution' && /\bmore than \d+ series\b|\bmaximum of series\b/.test(r.error)
+export const tooManySeries = (r: { errorType: string; error: string }): boolean => r.errorType === 'execution' && /\bmore than \d+ series\b|\bmaximum of series\b/.test(r.error)
 
 /**
  * `call` over `r`, or, when that is more than the limits allow, over a shorter range at the end of
@@ -44,7 +44,8 @@ export async function fitting<T>(s: Session, r: TimeRange, call: (w: TimeRange, 
   let w = r
   for (let left = how.tries ?? 3; ; left--) {
     const res = await ask(s, (o) => call(w, o), how)
-    const shorter = isLimit(res) && left > 1 ? shorterRange(res.error, w) : null
+    // So many series when names hold ids: a shorter range has fewer of them.
+    const shorter = !res.ok && (isLimit(res) || tooManySeries(res)) && left > 1 ? shorterRange(res.error, w) : null
     if (!shorter) return { res, w }
     w = { ...w, ...shorter }
   }
@@ -131,6 +132,7 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
   const name = LANG_NAME[q.lang]
   const what = q.what ?? 'the query'
   const detail = `error (${clean(res.errorType, { max: 40 })}): ${clean(res.error, { kind: 'expr', max: 700 })}\n`
+  if (res.errorType === NOT_APPROVED) return new ToolError('approval-needed', 'This application may read metrics only: when a person approved it, "read" meant metrics.', 'Ask the person to connect the application to viz again and approve it: the page then names logs and traces. Until then, ask about metrics.', { status: 403 })
   if (res.status === 401 || res.status === 403) return new ToolError('query-failed', `The query service did not accept the credential (HTTP ${res.status}).`, 'Use a key with the read scope.', { status: res.status, detail })
   if (res.errorType === 'bad_data') {
     const at = placeOf(res.error)
@@ -151,6 +153,7 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
       ...(w ? { meta: { suggestedRange: { from: w.start, to: w.end } } } : {}),
     })
   }
+  if (tooManySeries(res) && !q.expr) return new ToolError('query-failed', 'There are more names here than one query may return, also in a short range: some hold an id or another value.', 'Ask for a much shorter range with "from" and "to", or query one service by name.', { status: 422, detail })
   if (tooManySeries(res)) return new ToolError('query-failed', 'The query gives more series than one query may.', `Group by fewer labels, or select less: a series counts before topk() or a comparison leaves it out.${q.lang === 'logql' ? ' After | json or | logfmt every field is a label: name the ones to group by.' : ''}`, { status: 422, detail })
   if (res.errorType === 'timeout') {
     const w = shorterRange('', q.r)

@@ -40,6 +40,9 @@ import type { ControlClient } from './clients'
 export const SCOPES = ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'] as const
 export type Scope = (typeof SCOPES)[number]
 
+/** The first wording of the scopes (contracts/oauth.ts, `OAUTH_WORDS_VERSION`) in which `read` is logs and traces too. */
+const WORDS_WITH_SIGNALS = 2
+
 /** Edge's verifier insists on one scope; asking for these in turn verifies any viz key. */
 const VERIFY_AS = [...SCOPES, 'admin', 'write', 'monitors:write', 'monitors:ack']
 
@@ -57,6 +60,8 @@ export interface Identity {
   /** OAuth only: the grant, and the client's own (unverified) name for itself. */
   grant?: string
   client?: string
+  /** OAuth only: a person approved the grant when `read` was said to be metrics, so it reads no logs and no traces. */
+  metricsOnly?: boolean
 }
 
 /** Who is calling, and the Authorization header value every downstream call carries for them. */
@@ -143,7 +148,7 @@ export async function identifyOAuth(presented: { token: string; kind: string; te
   const key = /^viz_([A-Za-z0-9]{1,64})_[A-Za-z0-9]{8,256}$/.exec(r.credential)
   if (r.tenant !== presented.tenant || !TENANT_ID.test(r.tenant) || !key) throw invalidToken(INACTIVE.unknown!)
   return {
-    id: { tenant: r.tenant, keyId: key[1]!, subject: r.subject, kind: 'agent', name: r.name, scopes: [...r.scopes], mayApply: r.mayApply, source: 'oauth', grant: r.grant, client: r.clientName },
+    id: { tenant: r.tenant, keyId: key[1]!, subject: r.subject, kind: 'agent', name: r.name, scopes: [...r.scopes], mayApply: r.mayApply, source: 'oauth', grant: r.grant, client: r.clientName, metricsOnly: !((r.wordsVersion ?? 1) >= WORDS_WITH_SIGNALS) },
     downstream: `Bearer ${r.credential}`,
   }
 }

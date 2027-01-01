@@ -14,7 +14,7 @@ import { hasScopes, retryAfterSeconds } from '../src/auth'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
 import { readCapped } from '../../contracts/body'
 import { STEP_UP_MAX_BYTES } from '../src/index'
-import { BASE, type Harness, NOW, controlCall, controlFetcher, env, harness, makeKey, newTenant, rest, rpc, stubOf, telemetry } from './helpers'
+import { BASE, type Harness, NOW, controlCall, controlFetcher, createDashboard, env, example, harness, makeKey, newTenant, rest, rpc, stubOf, telemetry } from './helpers'
 
 const ORIGIN = 'https://viz.bitcru.sh'
 const SERVER = `${ORIGIN}/mcp`
@@ -335,10 +335,83 @@ describe('scopes, audience and tenancy at the resource', () => {
 })
 
 describe('the wording a grant was approved under (D107, point 9)', () => {
-  it('has one version, so there is nothing that an older grant may not reach', () => {
-    // It fails when the version is raised. Then a grant under an older one (`IntrospectionResult.wordsVersion`; absent: 1) is to be served no more than the
-    // words of its version said, and the tests of that stand here in place of this one.
-    expect(OAUTH_WORDS_VERSION).toBe(1)
+  const traceId = 'ab'.repeat(16)
+  /** A tenant with a trace, a log line and a dashboard that reads both, and an application connected to it. */
+  async function approved(version: number | null) {
+    const t = await newTenant('words')
+    telemetry(h, t.tenant)
+    h.prom.signals.set(t.tenant, {
+      spans: [{ traceId, spanId: 'cd'.repeat(8), service: 'web', name: 'GET /', start: NOW * 1000 - 60_000, ms: 12 }],
+      lines: [{ at: NOW * 1000 - 60_000, stream: { service_name: 'web' }, meta: { severity_text: 'INFO', trace_id: traceId }, line: 'GET / 200' }],
+    })
+    const board = example('service_red', 'words_board')
+    const panel = Object.keys(board.panels).find((p) => board.panels[p].kind === 'timeseries')!
+    board.queries[board.panels[panel].queries[0]] = { lang: 'logql', expr: 'sum(count_over_time({service_name="web"}[5m]))' }
+    await createDashboard(t.admin, board)
+    const c = await connect(await personKey(t.admin), 'read dashboards:read')
+    if (version !== null) await runInDurableObject(stubOf(t.tenant), (_i, x) => void x.storage.sql.exec('UPDATE oauth_grants SET words_version = ? WHERE tenant = ?', version, t.tenant))
+    return { t, c }
+  }
+  const SIGNAL_CALLS: [string, Record<string, unknown>][] = [
+    ['query', { lang: 'traceql', expr: '{ }' }],
+    ['query', { lang: 'traceql', expr: '{ } | rate()' }],
+    ['query', { lang: 'logql', expr: '{service_name="web"}' }],
+    ['query', { lang: 'logql', expr: 'sum by (service_name) (count_over_time({service_name="web"}[5m]))', instant: true }],
+    ['validate_query', { lang: 'traceql', expr: '{ }' }],
+    ['validate_query', { lang: 'logql', expr: '{service_name="web"}' }],
+    ['search_telemetry', { q: 'web', signal: 'traces' }],
+    ['search_telemetry', { q: 'web', signal: 'logs' }],
+    ['get_trace', { trace_id: traceId }],
+    ['get_trace', { trace_id: traceId, view: 'logs' }],
+  ]
+  const textOf = (r: { body: any }): string => r.body.result.content[0].text
+
+  it('one approved when "read" meant metrics reads metrics, and is told how to get logs and traces; nothing is asked of the query service for them', async () => {
+    const { c } = await approved(1)
+    const before = h.prom.calls.length
+    for (const [tool, args] of SIGNAL_CALLS) {
+      const r = await callTool(c.access, tool, args)
+      expect(r.body.result.isError, tool).toBe(true)
+      expect(textOf(r), `${tool} ${JSON.stringify(args)}`).toMatch(/^Error approval-needed: This application may read metrics only.*\nFix: Ask the person to connect the application to viz again and approve it/)
+    }
+    expect(h.prom.calls.slice(before)).toEqual([])
+    for (const [tool, args] of [['query', { expr: 'up' }], ['validate_query', { expr: 'up' }], ['search_telemetry', { q: 'http' }]] as const) expect((await callTool(c.access, tool, args)).body.result.isError ?? false, tool).toBe(false)
+    // A dashboard is shown with its metrics; the panel that reads logs says what it lacks.
+    const shown = textOf(await callTool(c.access, 'read_dashboard', { id: 'words_board', max_tokens: 8000 }))
+    expect(shown).toMatch(/QUERY FAILED[^]*failed \(not_approved\): This application was approved to read metrics only\. To read logs and traces it has to be connected to viz again and approved\./)
+    expect(shown.match(/not_approved/g)!.length).toBeLessThan(shown.match(/^## /gm)!.length)
+  })
+
+  it('one approved under the present words reads all three, and so does one whose words a newer release wrote; an API key has no such words', async () => {
+    for (const version of [null, OAUTH_WORDS_VERSION + 1]) {
+      const { c } = await approved(version)
+      for (const [tool, args] of SIGNAL_CALLS) expect((await callTool(c.access, tool, args)).body.result.isError ?? false, `${version} ${tool} ${JSON.stringify(args)}`).toBe(false)
+    }
+    const { t } = await approved(1)
+    const key = (await makeKey(t.admin, ['read'], { kind: 'agent' })).key
+    for (const [tool, args] of SIGNAL_CALLS) expect((await callTool(key, tool, args)).body.result.isError ?? false, tool).toBe(false)
+  })
+
+  it('a control plane that does not say under which words is one from before they had a version: metrics', async () => {
+    const { c } = await approved(null)
+    const silent = harness({
+      env: {
+        OAUTH: {
+          introspectAccessToken: async (token: string, resource: string) => {
+            const { wordsVersion: _, ...rest } = { ...(await env.OAUTH!.introspectAccessToken(token, resource)) } as Record<string, unknown>
+            return rest as never
+          },
+        } as never,
+      },
+    })
+    const r = await rpc(silent, c.access, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_trace', arguments: { trace_id: traceId } } }, L)
+    expect(textOf(r)).toMatch(/^Error approval-needed:/)
+  })
+
+  it('has the versions that this Worker knows', () => {
+    // It fails when the version is raised. Then a grant under an older one is to be served no more than the words of its version said
+    // (`identifyOAuth`, `metricsOnly`), and the tests of that stand here beside these.
+    expect(OAUTH_WORDS_VERSION).toBe(2)
   })
 })
 

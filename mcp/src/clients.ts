@@ -108,6 +108,38 @@ export interface QueryClient {
   logStreams(selectors: string[], w: WindowNs, opts?: QueryOptions): Promise<Result<Record<string, string>[]>>
 }
 
+/** What `metricsOnly` answers in place of the query service (`signalError` in tools/upstream.ts says what to do about it). */
+export const NOT_APPROVED = 'not_approved'
+
+/**
+ * `q` for an application that a person approved for metrics (D110, point 8): what reads logs or
+ * traces is refused here, before anything is asked, in whatever tool it is. Each method is named, so
+ * that one added to `QueryClient` does not compile until somebody says on which side it is.
+ */
+export function metricsOnly(q: QueryClient): QueryClient {
+  const no = async () => ({ ok: false as const, status: 403, errorType: NOT_APPROVED, error: 'This application was approved to read metrics only. To read logs and traces it has to be connected to viz again and approved.' })
+  return {
+    instant: q.instant,
+    range: q.range,
+    labelNames: q.labelNames,
+    labelValues: q.labelValues,
+    series: q.series,
+    metadata: q.metadata,
+    plan: q.plan,
+    signalPlan: no,
+    searchTraces: no,
+    traceMetrics: no,
+    trace: no,
+    traceTags: no,
+    traceTagValues: no,
+    logs: no,
+    logsAt: no,
+    logLabels: no,
+    logLabelValues: no,
+    logStreams: no,
+  }
+}
+
 /** Bytes of a downstream response this Worker will read before giving up. */
 export const MAX_RESPONSE_BYTES = 16 << 20
 

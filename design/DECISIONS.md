@@ -7345,18 +7345,25 @@ it, one trace, its logs, and back.
 
 1. **Tools.** `query`, `validate_query` and `search_telemetry` take traces and logs through the
    arguments they already had (`lang`: `promql`, `traceql`, `logql`; `signal`: `metrics`, `traces`,
-   `logs`). One tool is new: `get_trace`. `annotate`, which could only refuse, is no longer listed;
-   a call to it says why and where to put a note. The list stays at sixteen tools.
+   `logs`). One tool is new: `get_trace`. `annotate`, which could only refuse, is no longer listed.
+   A call to it from an old list says why and where to put a note over the JSON API; over MCP it is
+   the protocol's own error for a tool that does not exist. The list stays at sixteen tools.
 2. **What each returns.** `query` answers by what the expression returns. Numbers (PromQL, TraceQL
    metrics, LogQL metric queries): the same digest, table and series as before. Traces (a TraceQL
    search): one row a trace, with its id, start, duration, root, spans and errors by service.
    Log lines (a LogQL log query): exact counts by level and over time, then the lines grouped into
    patterns, errors first, each with one line as it was sent and with the filter that finds the
-   others (twenty lines or fewer are listed as they are); `format: "lines"` lists every line.
+   others (twenty lines or fewer are listed as they are); `format: "lines"` lists every line. A
+   pattern stands at the worst level one of its lines has, with the count of each. A number is read as
+   a level where it says one: in `severity_number` as OpenTelemetry has it, elsewhere 10 to 60 as pino
+   writes them; any other number is shown and not interpreted.
    `get_trace` has three views: `summary` (errors with their messages, the critical path, then the
    tree with like spans grouped), `spans` (every span) and `logs` (what was logged in the trace);
-   `span_id` shows one span whole. `read_dashboard` runs trace and log panels that return numbers;
-   one that lists traces or lines is marked `NOT NUMBERS`, with the `query` call that shows it.
+   `span_id` shows one span whole. The logs of a trace are the lines that carry its id as a label and
+   those that only print it, in one list. `search_telemetry` gives the mean and the longest duration of
+   an operation, which are exact, and no percentile: TraceQL's are estimates. `read_dashboard` runs trace and log panels that return numbers;
+   one that lists traces or lines is marked `NOT NUMBERS`, with the `query` call that shows it. A
+   panel's mark says first what its numbers say, then what is missing (`CRIT, QUERY FAILED`).
 3. **How it is kept small.** Every answer fits `max_tokens` and pages without loss, as before. The
    summary of a trace shows at most 60 spans one by one (the roots, where errors start, the critical
    path, the longest; three of many alike, none that took under half a percent of the time) and
@@ -7366,10 +7373,12 @@ it, one trace, its logs, and back.
 4. **How an answer leads to the next call.** A last line outside the data block names the next call
    with its arguments. It holds only what cannot carry a sentence: hexadecimal ids, times, numbers
    and this server's own words. Trace ids are always 32 digits, the same in a trace row, a log line
-   and `get_trace`. An empty answer says which services have data in the range, and near spellings.
+   and `get_trace`; a log line says its span too. A pattern is printed as the filter `|>` takes it. An empty answer says which services have data in the range, and near spellings.
 5. **Cost.** Before: `validate_query` gives the query service's own plan for all three languages
    (`/api/v1/plan` takes `lang`): what the query returns, files, bytes and rows, and the refusal it
-   would get. Its verdict on the expression is the engine's too; this server's own PromQL parser only
+   would get. Of the names in a query it says what is certain (this range has no data for one, the
+   braces match no stream), and never what the query would find. Its verdict on the expression is the
+   engine's too; this server's own PromQL parser only
    finds the place of an error and what to suggest. After: an answer about traces or logs ends with
    the bytes and rows that were read, and `usage` in the structured copy counts them for every call.
    A query over a limit is refused whole, and the refusal names a shorter range that should fit.
@@ -7383,10 +7392,16 @@ it, one trace, its logs, and back.
    for it.
 7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
    `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
-   worked before gives the same text. `resultType` gains `traces` and `logs`. A program that reads
+   worked before gives the same answer, with some sentences and warnings worded anew. `resultType` gains `traces` and `logs`. A program that reads
    `structuredContent` over MCP now has to ask for it (point 10); the JSON agent API is unchanged.
-8. **Scopes are unchanged**: `read`, because the same key already reads both signals from the Tempo
-   and Loki APIs. What a person approves says so: the consent text for `read` names traces and logs.
+8. **Scopes are unchanged**: `read`. For an API key that is no news: the same key already reads both
+   signals from the Tempo and Loki APIs. For an application signed in with OAuth it is, because neither
+   of those APIs takes its token. So the words a person approves now say "read your metrics, logs and
+   traces" (`OAUTH_WORDS_VERSION` 2, D107 point 9), and an application approved under the first wording
+   reads metrics only. TraceQL and LogQL in `query` and `validate_query`, `get_trace`,
+   `search_telemetry` for traces or logs, and the panels of a dashboard that read them answer
+   `approval-needed`: the person connects the application again and approves it. This is decided at the
+   one place where the tools reach the query service, so a tool added later is held to it as well.
 9. **The tool list changes only with a deployment**, so the server no longer declares `listChanged`,
    and says instead how long a list may be kept (`ttlMs`, five minutes, `private`). A
    `subscriptions/listen` request is acknowledged with an empty set and ended at once with its
@@ -7438,8 +7453,8 @@ read. (k) The structured form as the main one, with an `outputSchema`: the longe
 for every client. (l) Text alone only for the clients known to need it, by the name they give: a list
 to keep up, and wrong for the next client.
 
-**Cost of it.** An application approved for `read` before this release was shown "metrics" and now
-also reads traces and logs. One call of `query` may make two log queries (the lines, then counts
+**Cost of it.** A person who wants an application that was approved before this release to read traces
+and logs has to approve it once more. One call of `query` may make two log queries (the lines, then counts
 over time when the lines were cut by `limit`), and one more when nothing matched. Traces and logs
 wait up to 25 s, not 8 s: searches at volume took 5 to 10 s (S17). A program over MCP that wants
 values has one more thing to know.

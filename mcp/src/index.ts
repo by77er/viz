@@ -1,6 +1,6 @@
 import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { AuthError, type Caller, type Identity, hasScopes, identify, identifyOAuth, presentedOAuth } from './auth'
-import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient, noQueryClient } from './clients'
+import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient, metricsOnly, noQueryClient } from './clients'
 import { readCapped } from '../../contracts/body'
 import type { OAuthIntrospectionRpc } from '../../contracts/oauth'
 import { BINDINGS } from './bindings'
@@ -163,7 +163,8 @@ export function createWorker(deps: Deps = {}): ExportedHandler<Env> {
         const now = deps.now?.() ?? Date.now()
         const usage = newUsage()
         const started = performance.now()
-        const partial = { id, query: make.query(env, authorization), limits, now, usage }
+        const query = make.query(env, authorization)
+        const partial = { id, query: id.metricsOnly ? metricsOnly(query) : query, limits, now, usage }
         session = {
           ...partial,
           control,
