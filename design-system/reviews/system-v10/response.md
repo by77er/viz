@@ -39,9 +39,32 @@ Six of the seven majors were rules that the README or `views.md` already had and
 
 ## From the seven tasks
 
-- **Reading 14:02 (4).** The head "Last" becomes the time under the pointer and the column its values: the system's chart does it, the stand-in does not.
+- **Reading 14:02 (4).** The head "Last" becomes the time under the pointer and the column its values: the system's chart does it, and so does the stand-in on these screens.
 - **An hour earlier (2).** The arrow moves by half the range, so that the end of what was seen stays in sight; an hour is in the range's menu.
 - **A monitor on checkout's errors (5).** The example has none. Left as it is: a dashboard may show what nobody watches.
 
 ## The second look
 
+`review-2.md`, 1 January 2027: part A, what changes on today's pages, is approved; part B, the composed screens, is approved with changes. Of the 21 findings above all are repaired but V-10, which waits for the chart.
+What became of the nine new ones:
+
+| Finding | |
+|---|---|
+| **W-1** (major) With forced colours every choice has a tick, and an open menu has no edge | Repaired. The tick of what is not chosen is hidden, no longer drawn in a transparent line. The same cause was then looked for in every part; what it had done is under this table |
+| **W-2** (major) "Remove acknowledgement" runs out of its button at 320 px with a finger | Repaired: the button gives way down to its words and no further. From 360 px on the three acts stand in one row; under that the act has a row of its own and the two others the next, in every state, so nothing moves when it is pressed. The audit reports a button narrower than its words (`cut`; mutant P65) and a menu that stands alone on a row (`menu`; P67) or over the act beside it, where that is a plain button (`overlap`; P69). That found the monitors list too: its three segments left no room for the menu at 320 px, and take 8 px less beside each word on a phone now (P68) |
+| **W-3** The pictures of part A are older than the repairs | Taken again, all 29 |
+| **W-4** Without a connection the dashboard speaks in the present | Repaired: "Firing at 15:11: ... Nobody had it.", the wall's words. `views.md` says so in the row "No connection" |
+| **W-5** Panels move when the first read ends, in windows under 1,000 px | Said where it was denied (View's README). Two rows from the start would leave an empty one on most days |
+| **W-6** At 320 px "Max" is behind a sideways scroll | Left: a table of figures may scroll, and its edge says that there is more. From 360 px on it fits |
+| **W-7** A line that ends in *Undo* is taller for a finger | The texts say it now: with a mouse it is no taller, for a finger it is as tall as a control |
+| **W-8** "Last , ms" | Repaired: the room of an element's longest words is measured with digits of one width, the words themselves are not set in them (a comma has that width too) |
+| **W-9** With forced colours every table has the edge that says there is more | Repaired with W-1 |
+
+**What forced colours had done.** They replace fills, leave out shadows, and paint every line, also a transparent one. So, besides W-1 and W-9: every tab had the chosen one's line; the triangles of a sorted column, of a tree and of a log line were
+blocks; the quieter words of the search's chosen row were dark on the system's dark fill; a trace had no bars and a measured progress no bar; menus, dialogs, the search and tooltips had no edge; and a row of a chart's legend or a span of a trace
+that has the focus showed nothing at all, because their ring is a shadow. Most of it is in version 9 too, so in today's app, and ends with this change. `tools/audit.mjs` looks at each of these on every page (`forced`; mutants P56 to P64), and
+`../../project/README.md` has the rule (Colour, "High contrast").
+
+**What else was found on the way.** In a window under about 400 px wide with a mouse (a usual screen at 400 %, half of one at 200 %), eleven composed screens had a menu that left the page at the left: 234 of 2,941 openings at all widths. Which
+edge a menu opens at is measured now when it opens (Menu's README, "Where it opens"), as today's app does; none of 2,815 openings leaves the page. The audit presses every control that opens one, at every width and with a mouse also at
+320 to 560 px (`menu`; mutant P55). A rule of the style sheet that had put the range's panel against the edge of its row is gone: nothing needs it now. On a phone a range of two typed times is never cut, and the audit says when one is (P66).

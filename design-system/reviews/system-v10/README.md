@@ -1,7 +1,7 @@
 # Version 10: a view is a row, a line and then the data (D119)
 
-**Status: reviewed once.** `review.md` approved part A, what changes on today's pages, and rejected part B, the composed screens, for seven majors. `response.md` says what became of each finding.
-The second look at part B is still to come.
+**Status: approved.** The first review (`review.md`) approved part A, what changes on today's pages, and rejected part B, the composed screens, for seven majors. The second (`review-2.md`) approved part B with two changes, which are made.
+`response.md` says what became of each finding of both.
 
 **Who looks, and to do what.** Somebody on call who opens a dashboard, a monitor or Explore and wants to see the data at once: what is wrong,
 since when, how bad. And everybody who reads the same screens on an ordinary day, on a desk, in half a screen, on a phone, or from across a room.
@@ -77,7 +77,7 @@ On 1 January 2027 every check ran on this version as it does for a pull request 
 
 | Found | Repaired |
 |---|---|
-| With a mouse at 320 and 400 px the range's panel opened against its button and left the page at the left | It opens against the edge of the row the control stands in (Range; mutant P53) |
+| With a mouse at 320 and 400 px the range's panel opened against its button and left the page at the left | Where a menu opens is measured when it opens, so it stays in the page (Menu, "Where it opens"; mutant P55) |
 | On a tablet (768 px, a finger) the buttons beside a dashboard's name, and a button in the line under it, lost a part of their 44 px to the row of acts | Rows of controls stand 12 px apart at every width, and 8 px from that line (mutants P50 and P51) |
 | There, too, a query of one line was 32 px tall | As tall as any field for a finger (mutant P52). The first lines of a long query stay in reach |
 | In today's app the words before a panel's age moved by 4 to 7 px as it counted | The age has the room of its first minute (`app/src/explore/waiting.tsx`; held by `app/e2e/dashboards.cjs`, section `again`) |
@@ -92,5 +92,5 @@ From `design-system/`, with Playwright on `NODE_PATH`:
 ```
 npm run build && npm test            # the rules, the previews and screens as built, the mutants of the quick checks
 node tools/first-screen.mjs          # what each screen shows first, at 1440x900, 720x900 and 400x800
-node tools/audit.mjs --quick <page>  # overflow, contrast, hit areas, names, focus, first screen, things said twice, what moves after an act
+node tools/audit.mjs --quick <page>  # overflow, contrast, hit areas, names, focus, first screen, things said twice, what moves after an act, menus that leave the page, high contrast
 ```

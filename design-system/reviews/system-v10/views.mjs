@@ -9,6 +9,8 @@ export const view = (body, attrs = '') => `<main class="vz-view${attrs ? ' ' + a
 // ---- what is said more than once is written once ----
 export const PURPOSE = 'Is checkout healthy, and if not, is it traffic, errors, latency or a dependency?'
 export const FIRING = statement(`${mark('critical')}Firing: ${link('checkout p99 latency', 'monitor.html')} is ${q('912 ms')}, above ${q('500 ms')} since 13:02. Nobody has it.`) + ' ' + statement(`${mark('ack')}${link('ingest lag')} is ${q('4 min 10 s')}. Sam has it.`)
+/** The same when viz cannot be asked: what was true at the last reading, said of that time. */
+export const FIRED_THEN = statement(`${mark('critical')}Firing at 15:11: ${link('checkout p99 latency', 'monitor.html')}, ${q('912 ms')}, above ${q('500 ms')}. Nobody had it.`) + ' ' + statement(`${mark('ack')}${link('ingest lag')}, ${q('4 min 10 s')}. Sam had it.`)
 /** A query as text: it may break after what opens or parts it, so a name is broken last. */
 export const broken = (s) => s.replace(/([({[,|])/g, '$1<wbr>')
 export const fullScreen = `<span class="vz-wide">${act('full-screen', 'Full screen')}</span>`

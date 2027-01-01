@@ -51,7 +51,7 @@
     for (const row of rows) { const f = of(row), s = row.querySelector('.vz-swatch'); if (f && s) s.dataset.series = f.slot }
     const head = list?.querySelector('[data-reads]'); if (!head) return () => {}
     const was = head.textContent, last = rows.map((r) => r.cells[1].textContent)
-    return (at) => { const i = at == null ? -1 : Math.round((at - spec.t0) / spec.step); head.textContent = i < 0 ? was : `${new Date(at).toISOString().slice(11, 16)}, ${head.dataset.reads}`
+    return (at) => { const i = at == null ? -1 : Math.round((at - spec.t0) / spec.step); if (i < 0) head.textContent = was; else head.innerHTML = `<span><span class="vz-qty" data-running>${new Date(at).toISOString().slice(11, 16)}</span>, ${head.dataset.reads}</span>`
       rows.forEach((r, k) => { const v = spec.series.find((s) => s.labels && seriesKey(s.labels) === of(r)?.key)?.values[i]; r.cells[1].textContent = i < 0 ? last[k] : v == null ? '' : v.toLocaleString('en-US') }) } }
 
   // what is past the threshold, the highest point, and the state under the axis

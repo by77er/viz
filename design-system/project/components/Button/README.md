@@ -7,7 +7,7 @@ A control that does something now. Class `vz-button`; you provide a verb label.
 - `data-size="sm"` inside toolbars, chart feet, banners and table rows, so the tools never outrank the data.
 - `data-icon`: a button that is an icon, for the few acts that are on every view (Icon). It has its words in `aria-label` and shows them (`data-tip`).
 - `data-lead`: the act a view is opened for, first in the head's row, with the tone it needs. On a phone it takes the room the others leave.
-- **At the end of a sentence** (a head's line, a help line, a banner) a small button is the act that helps: "Not acknowledged: viz did not answer in 10 s. *Try again*". It stands in the sentence's own line and makes it no taller.
+- **At the end of a sentence** (a head's line, a help line, a banner) a small button is the act that helps: "Not acknowledged: viz did not answer in 10 s. *Try again*". It stands in the sentence's own line and makes it no taller; for a finger that line is as tall as a control (`control-touch`).
 - **What a control sets, then to what**: "Step *6 min*", "Region *eu-west-1*", with a chevron, for a button that opens a choice (`vz-button-name` round the first part).
 - Lay buttons out with `vz-controls` (see Controls): it keeps wrapped rows apart and toned buttons `space-6` from each other. A yellow button carries a `yellow-edge` border.
 - An `a` may carry `vz-button` when it navigates and must look like a button (a first-run step); it is never underlined.

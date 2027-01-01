@@ -3,6 +3,8 @@
      a control with aria-haspopup opens what it names: focus goes to the chosen or the first item, arrows move, Escape and a press outside
        close it and focus returns to the control; choosing a preset or a command closes it, typing a time does not, nor does a choice in a
        menu with a button that confirms: that button and the note over it take the choice's words, and only that button acts
+     it opens at the edge of its control that the markup asks for, at the other one where it would leave the page, and against the page's edge
+       where neither fits; above the control where there is no room below
      segments and presets (radiogroup) are one Tab stop: arrows move and choose
      the search opens from the bar, or with Ctrl or Command and K; arrows move the choice while the focus stays in the field
      a button that shows only its icon here shows its name after the pointer rests on it, at once on keyboard focus; Escape takes it away */
@@ -20,9 +22,23 @@
     b?.setAttribute('aria-expanded', 'false')
     if (back) b?.focus()
   }
+  function place(b, p) {
+    p.dataset.asked ??= p.dataset.align ?? 'start'
+    const at = (edge) => { if (edge === 'end') p.dataset.align = edge; else delete p.dataset.align }
+    p.style.translate = ''
+    p.removeAttribute('data-flip')
+    at(p.dataset.asked)
+    if (getComputedStyle(p).position !== 'absolute') return // the sheet across the bottom of a phone
+    const gap = parseFloat(getComputedStyle(p).getPropertyValue('--space-1')) || 0, box = () => p.getBoundingClientRect()
+    const out = () => { const r = box(); return Math.min(0, r.left - gap) || Math.max(0, r.right + gap - document.documentElement.clientWidth) }
+    if (out()) at(p.dataset.asked === 'end' ? 'start' : 'end')
+    if (out()) { at(p.dataset.asked); p.style.translate = `${-out()}px` }
+    if (box().bottom > innerHeight && b.getBoundingClientRect().top - gap >= box().height) p.setAttribute('data-flip', '')
+  }
   function show(b, p) {
     for (const o of all('.vz-menu[data-open]')) if (o !== p) shut(o)
     p.setAttribute('data-open', '')
+    place(b, p)
     b.setAttribute('aria-expanded', 'true')
     hideTip()
     const first = all('[aria-checked="true"]', p).find(shown) ?? all('[role^="menuitem"], .vz-choice, .vz-input', p).find(shown)

@@ -10,11 +10,18 @@
 // Each page in each configuration fails on:
 //   overflow      the page scrolls sideways (the elements that stick out are named);
 //   covered       with forced colours: words whose lowest pixels are covered by the ground the browser paints behind the next, larger text;
+//   forced        with forced colours, where every line is painted and no fill or shadow is: a choice drawn like the chosen one, a triangle that
+//                 is a block, a strip that fits with the edge that says there is more, words on the system's fill under 3:1, a bar or a
+//                 raised surface that is not there (v10, second review);
+//   menu          a control that opens a menu, pressed, and the menu leaves the page at a side: at every width, and with a mouse also in
+//                 windows of 320 to 560 px (v10: eleven screens had one); or the control that opens the rest stands alone on a row under the
+//                 other acts;
 //   escape        something absolutely placed inside a scrolling or clipping box whose containing block is outside it, so the box cannot
 //                 clip it and it widens the page (v5's hidden "Actions" head);
 //   cell          a table head or cell outside its own table's box;
 //   fold-scroll   a folding table (data-fold) that scrolls sideways: a fold table folds instead (data-fold="wide" when its columns need it);
-//   cut           a word cut by the edge of a box that clips it, or out of view, or outside its own table cell (lying over the next one),
+//   cut           a word cut by the edge of a box that clips it, or out of view, or outside its own table cell (lying over the next one)
+//                 or its own button (v10, second review),
 //                 outside a strip that scrolls on purpose (a wide table in its scroll form, the navigation, tabs) and outside text cut on
 //                 purpose with an ellipsis (vz-cut, a legend name);
 //   tiny          text below micro (12 px);
@@ -24,7 +31,8 @@
 //                 whose hit area is under 44 px. A link is inside a sentence when its block holds other words; standing alone otherwise.
 //   overlap       a word whose centre, hit-tested with the page scrolled to it, belongs to another element (drawn over a neighbour, or a
 //                 neighbour drawn over it), a control's hit area over another control's words, or two words of different elements
-//                 drawn over each other (v6 review, B1: pod names drawn over the CPU figures);
+//                 drawn over each other (v6 review, B1: pod names drawn over the CPU figures); and a waiting line anywhere but at the top of
+//                 its region, whose strip is all that it may cover;
 //   key-width     a key in a folded table narrower than key-min of its row (v6 review, B1: 87 px of a 368 px row);
 //   align         a table column of bare numbers (one unit, in its head) whose figures or head do not end at the cell's right edge, as
 //                 rendered (v7 review, M2: "Memory, MiB" and "Restarts" left-aligned);
@@ -208,6 +216,11 @@ function audit({ coarse, words }) {
         if (drawn) say(name(el) + '|' + name(hit), `"${w.word}" in ${name(el)} lies under or over ${name(hit)} at ${Math.round(cx)}, ${Math.round(cy + scrollY)}: one is drawn over the other's words`)
         else if (control(el) && control(el) !== control(hit)) say(name(el) + '|' + name(hit), `"${w.word}" in ${name(control(el))} is under the hit area of ${name(control(hit))}: a tap on it goes to the other control`) } }
     scrollTo(x0, y0)
+    for (const b of document.querySelectorAll('.vz-button')) { if (!shown(b) || cs(b).overflowX !== 'visible') continue; const r = b.getBoundingClientRect(), texts = document.createTreeWalker(b, NodeFilter.SHOW_TEXT); let by = 0
+      for (let n; (n = texts.nextNode());) { let p = n.parentElement; while (p !== b && cs(p).overflowX === 'visible') p = p.parentElement; if (p !== b || !n.data.trim()) continue; const g = document.createRange(); g.selectNodeContents(n); const w = g.getBoundingClientRect(); by = Math.max(by, r.left - w.left, w.right - r.right) }
+      if (by > 0.75) { out.push(['cut', `${name(b)} is narrower than its words by ${Math.round(by)} px at a side: they lie over what is beside it`]); break } }
+    for (const w of document.querySelectorAll('.vz-range-words')) if (shown(w) && w.scrollWidth > w.clientWidth + 1) { out.push(['cut', `the range "${w.textContent}" is cut: a value is never cut to make room, its arrows go first`]); break }
+    for (const g of document.querySelectorAll('.vz-panel-body > .vz-progress')) { const d = g.getBoundingClientRect().top - g.parentElement.getBoundingClientRect().top; if (shown(g) && d > 1) say(name(g), `${name(g)} stands ${Math.round(d)} px below the top of its region: it lies over what the last answer says, not over the strip that is kept for it`) }
     // the same words, by their boxes: a grid of 64 px cells, each word against the words of other elements in its cells
     const grid = new Map(), cell = (x, y) => Math.floor(x / 64) + ':' + Math.floor(y / 64)
     for (const w of list) for (let gx = Math.floor(w.x0 / 64); gx <= Math.floor(w.x1 / 64); gx++) for (let gy = Math.floor(w.y0 / 64); gy <= Math.floor(w.y1 / 64); gy++) { const k = gx + ':' + gy; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(w) }
@@ -563,6 +576,19 @@ function stillness() {
   return out
 }
 
+// Every menu, opened as a person opens it, lies within the page. Run last: it moves the focus.
+function menus() {
+  const out = [], wide = document.documentElement.clientWidth
+  for (const b of document.querySelectorAll('.vz-menu-anchor > [aria-haspopup][aria-controls]')) { const m = b.parentElement.querySelector(':scope > .vz-menu'); if (!m || !b.getClientRects().length || !b.checkVisibility()) continue
+    const was = m.hasAttribute('data-open'); if (!was) b.click()
+    const r = m.getBoundingClientRect(), by = Math.round(Math.max(-r.left, r.right - wide)); if (!was && m.hasAttribute('data-open')) b.click()
+    if (r.width && by > 0) out.push(['menu', `"${m.getAttribute('aria-label') ?? b.textContent.trim()}", opened, leaves the page by ${by} px at the ${r.left < 0 ? 'left' : 'right'}`])
+    const at = b.getBoundingClientRect(), acts = b.closest('.vz-head-acts'), beside = acts && b.matches('[data-icon]') ? [...acts.children].filter((e) => !e.contains(b) && !e.matches('.vz-head-age') && e.getClientRects().length).map((e) => e.getBoundingClientRect()) : []
+    if (beside.length && !beside.some((q) => q.top < at.bottom && q.bottom > at.top)) out.push(['menu', `the control of "${m.getAttribute('aria-label') ?? b.textContent.trim()}" stands alone on a row, under the other acts`])
+    if (out.length >= 4) break }
+  return out
+}
+
 // With forced colours the browser paints the system's ground behind every line of text, as tall as the face is (1.2 of its size, whatever the
 // line is). Large figures on a tight line then cut the tails of the words above them (v10: the walls' names). What is painted later covers, so
 // only text that comes before in the page and is not lifted out of the flow can be cut; what lies over the page on purpose (a menu) is left out,
@@ -581,6 +607,26 @@ function covered() {
   runs.forEach((a, i) => { for (const b of runs.slice(i + 1)) { if (!b.plate || a.e === b.e || b.y0 <= a.y0) continue
     const by = Math.min(a.y1, b.y1) - b.y0; if (by > 2 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && !lifted(a.e, b.e)) { out.push(['covered', `with forced colours the ground behind "${b.words}" covers the lowest ${Math.round(by)} px of "${a.words}"`]); break } } })
   return out.slice(0, 6)
+}
+
+// Every line is painted there, also a transparent one, and fills and shadows are gone. What a menu holds is looked at whether or not it is open.
+function forced() {
+  const out = [], cs = getComputedStyle, say = (m) => { if (out.length < 8) out.push(['forced', `with forced colours ${m}`]) }, word = (e) => `"${(e.getAttribute('aria-label') ?? e.textContent).trim().replace(/\s+/g, ' ').slice(0, 28)}"`
+  const probe = document.body.appendChild(document.createElement('i')); probe.style.cssText = 'color: Canvas; position: absolute'; const ground = cs(probe).color; probe.remove()
+  const none = (c) => /^rgba\(.*, 0\)$/.test(c), seen = (c) => !none(c) && c !== ground, SIDES = ['Top', 'Right', 'Bottom', 'Left'], lines = (s) => SIDES.map((x) => parseFloat(s[`border${x}Width`]) > 0 && s[`border${x}Style`] !== 'none' && seen(s[`border${x}Color`]) ? s[`border${x}Width`] + s[`border${x}Color`] : '-')
+  const drawn = (e) => JSON.stringify([cs(e).backgroundColor, parseFloat(cs(e).outlineWidth) > 0 && cs(e).outlineStyle !== 'none', lines(cs(e)), ...['::before', '::after'].map((p) => { const s = cs(e, p); return s.content === 'none' || s.visibility === 'hidden' || s.display === 'none' ? '' : [s.backgroundColor, lines(s)] })])
+  for (const c of document.querySelectorAll(':is([role^="menuitem"], [role="radio"])[aria-checked="true"], :is([role="tab"], [role="option"])[aria-selected="true"]')) { const other = [...(c.closest('[role="menu"], [role="radiogroup"], [role="tablist"], [role="listbox"], .vz-menu')?.querySelectorAll(c.hasAttribute('aria-checked') ? '[aria-checked="false"]' : '[aria-selected="false"]') ?? [])].find((e) => !e.matches(':focus') && drawn(e) === drawn(c)); if (other) say(`${word(other)}, not chosen, is drawn like ${word(c)}, which is`) }
+  for (const c of document.querySelectorAll('tbody tr:is([aria-selected="true"], [aria-current])')) { const row = (r) => JSON.stringify([drawn(r), drawn(r.cells[0]), r.cells.length > 1 ? drawn(r.cells[1]) : '']), other = c.cells.length && [...c.parentElement.rows].find((r) => r.cells.length === c.cells.length && !r.matches('[aria-selected="true"], [aria-current]')); if (other && row(other) === row(c)) { say(`the row ${word(c.cells[0])}, chosen, is drawn like ${word(other.cells[0])}, which is not`); break } }
+  const tried = new Set(); for (const e of document.querySelectorAll('.vz :is(a[href], button, input, select, textarea, summary, [tabindex="0"])')) { const key = e.tagName + e.className + (e.closest('[class]:not(a, button, input, select, textarea, summary)')?.className ?? ''); if (tried.has(key) || e.disabled || !e.getClientRects().length || !e.checkVisibility() || e.closest('[inert]')) continue; tried.add(key)
+    e.focus({ focusVisible: true, preventScroll: true }); if (document.activeElement !== e || !e.matches(':focus-visible')) continue; if (![e, e.closest('label'), e.closest('td, th'), e.closest('tr'), e.parentElement].some((x) => x && parseFloat(cs(x).outlineWidth) > 0 && cs(x).outlineStyle !== 'none' && seen(cs(x).outlineColor))) say(`${word(e)} has no focus ring`) } document.activeElement?.blur?.()
+  const up = (e) => { for (let x = e; x; x = x.parentElement) { const b = cs(x).backgroundColor; if (!none(b)) return b } return ground }, light = (c) => { const [r, g, b] = c.match(/[\d.]+/g).map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
+  for (const e of document.querySelectorAll('.vz *')) { if (!e.getClientRects().length || !e.checkVisibility() || e.closest('svg, .vz-sr')) continue
+    const s = cs(e); for (const p of ['::before', '::after']) { const t = cs(e, p); const px = (x) => parseFloat(t[x]) || 0, across = px('borderLeftWidth') + px('borderRightWidth'), down = px('borderTopWidth') + px('borderBottomWidth'); if (t.content === '""' && t.visibility === 'visible' && across && down && px('width') <= across && px('height') <= down && lines(t).filter((l) => l !== '-').length > 1) say(`the triangle of ${word(e)} is a block`) }
+    if (s.forcedColorAdjust === 'none' && s.visibility === 'visible' && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) { const [a, b] = [light(s.color), light(up(e))].sort((x, y) => y - x); if ((a + 0.05) / (b + 0.05) < 3) say(`${word(e)} is ${((a + 0.05) / (b + 0.05)).toFixed(1)}:1 on the fill behind it`) } }
+  for (const e of document.querySelectorAll('.vz-table-wrap, .vz-nav, .vz-tabs')) if (e.getClientRects().length && e.scrollWidth <= e.clientWidth + 1 && lines(cs(e))[1] !== '-') { say(`${word(e)} fits and has the edge that says there is more`); break }
+  for (const e of document.querySelectorAll('.vz-waterfall-bar, .vz-progress-bar')) if (e.getBoundingClientRect().width > 0 && !seen(cs(e).backgroundColor)) { say(`a bar (${e.className}) is not there`); break }
+  for (const e of document.querySelectorAll('.vz-menu, .vz-tooltip, .vz-dialog, dialog.vz-search, .vz-notice[data-floating]')) if (e.getClientRects().length && !(parseFloat(cs(e).outlineWidth) > 0 && cs(e).outlineStyle !== 'none') && lines(cs(e)).includes('-')) { say(`${e.className.split(' ')[0]} lies over the page without a line round it`); break }
+  return out
 }
 
 const types = { '.html': 'text/html; charset=utf-8', '.json': 'application/json', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' }
@@ -614,6 +660,9 @@ for (const c of reloadOnly ? [] : configs) {
     // the sans face preloaded in the head (project/README.md, Type), so text is drawn in it from the first frame and nothing rewraps when it
     // arrives (v9: the previews and the reference did not preload it, and a reload moved their charts by 0.01 to 0.02 when it came)
     if (c.w === 1500 && !c.zoom && !c.coarse && !(await page.evaluate(() => !!document.querySelector('head link[rel="preload"][as="font"][href*="SchibstedGrotesk"]')))) found.push(['font', 'the page does not preload the sans face (link rel="preload" as="font" in its head): its text rewraps when the face arrives'])
+    found.push(...(await page.evaluate(menus)))
+    if (c.w === 1500 && !c.zoom && !c.coarse) { for (const w of [320, 360, 400, 560]) { await page.setViewportSize({ width: w, height: 800 }); await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); found.push(...(await page.evaluate(menus)).map(([k, m]) => [k, `in a window of ${w} px: ${m}`])) }
+      await page.setViewportSize({ width: c.w, height: c.h ?? 900 }) }
     for (const e of errors) found.push(['script', e])
     for (const [kind, msg] of found) results.push({ page: p, config: label(c), kind, msg })
   }
@@ -623,7 +672,7 @@ for (const c of reloadOnly ? [] : configs) {
 for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 400, h: 800, coarse: true }, { w: 1920, h: 1080, wall: true }]) { // forced colours
   const ctx = await browser.newContext({ viewport: { width: f.w, height: f.h }, forcedColors: 'active', ...(f.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()
   for (const p of pages.filter((x) => onWall(x) === !!f.wall)) { try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready) } catch { continue } // reported above
-    for (const [kind, msg] of await page.evaluate(covered)) results.push({ page: p, config: `${f.w}${f.coarse ? ' coarse' : ''} forced colours`, kind, msg }) }
+    for (const [kind, msg] of [...await page.evaluate(covered), ...await page.evaluate(forced)]) results.push({ page: p, config: `${f.w}${f.coarse ? ' coarse' : ''} forced colours`, kind, msg }) }
   await ctx.close() }
 for (const rm of reloadOnly ? [] : [{ w: 1500 }, { w: 400, coarse: true }]) { // reduced motion: one more pass at each pointer, in both themes
   const ctx = await browser.newContext({ viewport: { width: rm.w, height: 900 }, reducedMotion: 'reduce', ...(rm.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()

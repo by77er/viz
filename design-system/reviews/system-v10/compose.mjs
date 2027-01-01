@@ -2,7 +2,7 @@
    is not what it writes. The clock, the tenant and the incident are those of views.mjs. */
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { bar, head, statement, panel, chart, page, fresh, icon, mark, status, q, code, time, link, out, button, menu, range, missing, found, searchBox, entry as wayIn, wall as onWall, wallNumber, wallChart, esc } from '../../src/parts.mjs'
-import { view, PURPOSE, broken, variable, D, board, alone, dashboard, nm, field, explore, stepMenu, P99, exploreResult, logs, slowest, trace, causes, happened, watches, monitor, NOW912, acknowledge, acknowledged, FIRED, FIRING, monitors, dashboards, settings, start } from './views.mjs'
+import { view, PURPOSE, broken, variable, D, board, alone, dashboard, nm, field, explore, stepMenu, P99, exploreResult, logs, slowest, trace, causes, happened, watches, monitor, NOW912, acknowledge, acknowledged, FIRED, FIRED_THEN, FIRING, monitors, dashboards, settings, start } from './views.mjs'
 const here = new URL('.', import.meta.url).pathname, check = process.argv.includes('--check')
 const pages = {}
 const add = (name, title, o) => { fresh(); const { body, ...rest } = o(); pages[name] = page({ title: `${title} · viz`, body, ...rest }) }
@@ -33,8 +33,9 @@ const waits = { waits: true }
 add('dashboard-loading', 'Checkout overview, while it is read', () => ({ after: 'dashboard', charts: true, body: dashboard({ age: '', said: 'Reading 11 panels.', line: `Reading 11 panels. 4 have answered.&ensp;${button('Cancel', 'data-size="sm"')}`,
   board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d(waits)).join(''), true, { cpu: waits, memory: waits, routes: waits }) }) }))
 
-// the machine in front of the person has no connection: said once, over the view. Everything on it is equally old, and only the head says how old
-add('dashboard-offline', 'Checkout overview, no connection', () => ({ charts: true, body: dashboard({ age: `Not updated for ${q('5 min')}`, old: true,
+// the machine in front of the person has no connection: said once, over the view. Everything on it is equally old, the head says how old, and what fired
+// at the last reading is said of that time, as on the wall: somebody may have it since
+add('dashboard-offline', 'Checkout overview, no connection', () => ({ charts: true, body: dashboard({ age: `Not updated for ${q('5 min')}`, old: true, line: FIRED_THEN,
   above: `<div class="vz-banner" role="status">${mark('warn')}<p><b>No connection since 15:11.</b> What is on screen stays, and viz tries again by itself.</p>${button('Try now', 'data-size="sm"')}</div>`,
   board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d({ old: true })).join(''), true, { cpu: { old: true }, memory: { old: true } }) }) }))
 

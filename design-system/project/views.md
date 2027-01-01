@@ -51,7 +51,7 @@ is true:
 4. What the view is for (a dashboard's purpose), or how many there are and in what order (a list).
 
 If 2 and 3 are both true both stand, each in a `vz-statement` with its mark; on a phone one under the other. So does what was not done: beside what is still true, not in its place ("Nobody has it yet."
-"■ **Not acknowledged:** …"). An act that ends a sentence is a `control-sm` button in the sentence's own line and does not make it taller; a link inside a sentence is text. The same holds under a field and in a banner.
+"■ **Not acknowledged:** …"). An act that ends a sentence is a `control-sm` button in the sentence's own line and does not make it taller (for a finger that line is as tall as a control, `control-touch`); a link inside a sentence is text. The same holds under a field and in a banner.
 
 The line is not live: it holds figures that run, and a reader would hear them with every reading. What has become true since the view opened is said once in the head's own region, which nobody sees (`vz-sr`, `role="status"`,
 last in the head, empty when the view opens), in words without those figures: "You have it since 15:16. Nobody is told again while you do." What failed is `role="alert"` where it stands.
@@ -101,7 +101,7 @@ An age that is old never leaves: "Not updated for 5 min" stands on a phone too, 
 | Read less than a minute ago | the age, `ink-muted` | "Updated just now"; a range in the past, which nothing reads again: "Read just now" |
 | Some panels are late | the age counts; each late panel says it in its row | "8 of 11 panels updated just now" |
 | A read failed, from the first time | the age, with ◆; the reason once in the line. What is on screen stays | "Not updated for 5 min" |
-| No connection | `vz-banner` above the head, once; the age says the same as above; nothing else changes | "No connection since 15:11. What is on screen stays, and viz tries again by itself." *Try now* |
+| No connection | `vz-banner` above the head, once; the age says the same as above. What fires is said of the last reading, as on a wall ("Firing at 15:11: … Nobody had it."): somebody may have it since. Nothing else changes | "No connection since 15:11. What is on screen stays, and viz tries again by itself." *Try now* |
 | The first read takes over 400 ms | the head with its name; every panel with its title and the room it will take, empty; what has answered is drawn at once; the line counts. The age's room stands empty | "Reading 11 panels. 4 have answered."; after 2 s with *Cancel* |
 | The key does not work any more | `vz-notice` above the head; what is on screen stays | "Your key does not work any more. *Use another key*" |
 | The key may not see this | the head, and the line. No empty table | "Your key may not read dashboards. Ask your viz administrator for one with the scope `dashboards:read`." *Use another key* |

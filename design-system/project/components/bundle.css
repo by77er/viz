@@ -156,8 +156,8 @@ button.vz-link:active, button.vz-link[data-pressed] { background: var(--pressed)
 .vz-button[data-tone="yellow"][aria-busy="true"] { background: var(--yellow-pressed); }
 /* A button whose word changes when it is pressed (Acknowledge, Remove acknowledgement) is as wide as its longest word from the start, and a
    text that counts up as wide as its longest: a row that fits before fits after, so nothing in it moves. */
-[data-room] { display: inline-flex; flex-direction: column; gap: 0; font-variant-numeric: tabular-nums; } /* digits of one width, or 14:04 is wider than 15:16 */
-[data-room]::before { content: attr(data-room); content: attr(data-room) / ""; height: 0; overflow: hidden; visibility: hidden; font-weight: var(--text-ui-strong-weight); }
+[data-room] { display: inline-flex; flex-direction: column; gap: 0; }
+[data-room]::before { content: attr(data-room); content: attr(data-room) / ""; height: 0; overflow: hidden; visibility: hidden; font-weight: var(--text-ui-strong-weight); font-variant-numeric: tabular-nums; } /* the room alone is measured with digits of one width, or 14:04 is wider than 15:16: in the words the commas would have that width too */
 .vz-skip:focus { position: absolute; left: var(--space-4); top: var(--space-2); z-index: var(--layer-skip); } /* after .vz-button, so the hidden skip link takes no height above the nav */
 /* Done, with undo: an action that has been taken replaces its button in place with what is now true and Undo. Same height, so nothing moves. */
 .vz-done { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); min-height: var(--control-md); }
@@ -242,7 +242,7 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-table tbody tr[aria-selected="true"] td, .vz-table tbody tr[aria-current] td, .vz-table tbody tr:target td { background: var(--rule); } /* the row whose detail is shown, or that the address names: chosen, like a segment */
 .vz-table tbody tr:target { scroll-margin-top: calc(4 * var(--row)); } /* the rows above it stay in view, so it is read as a row of its table */
 .vz-table tbody tr[aria-selected="true"] td[data-key], .vz-table tbody tr[aria-current] td[data-key], .vz-table tbody tr:target td[data-key] { box-shadow: inset var(--stroke) 0 0 var(--ink); }
-@media (forced-colors: active) { .vz-table tbody tr:is([aria-selected="true"], [aria-current], :target) td[data-key] { outline: var(--stroke) solid var(--ink); outline-offset: calc(-1 * var(--stroke)); } } /* fills and shadows are gone there */
+@media (forced-colors: active) { .vz-table tbody tr:is([aria-selected="true"], [aria-current], :target) td[data-key], .vz-table.vz-legend-table tr[aria-selected="true"] td:first-child { outline: var(--stroke) solid var(--ink); outline-offset: calc(-1 * var(--stroke)); } } /* fills and shadows are gone there */
 .vz-table th:first-child, .vz-table td:first-child { position: sticky; left: 0; z-index: var(--layer-sticky); box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--rule); }
 .vz-table .vz-right { text-align: right; }
 .vz-series-key { display: inline-flex; align-items: center; gap: var(--space-2); } /* a series' swatch and its name, in a table that is not the chart's own legend */
@@ -643,9 +643,9 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-menu [role^="menuitem"]:where(:not(.vz-button)):active, .vz-menu [role^="menuitem"]:where(:not(.vz-button))[data-pressed] { background: var(--pressed); }
 /* Rows that hold a choice (menuitemradio, menuitemcheckbox): a tick column is reserved in every such row; the chosen one is ticked and strong. */
 .vz-menu [aria-checked] { justify-content: flex-start; gap: var(--space-2); }
-.vz-menu [aria-checked]::before { content: ""; flex: none; width: var(--space-1); height: var(--space-2); margin: calc(-1 * var(--space-half)) calc((var(--icon) - var(--space-1)) / 2) 0; border: solid transparent; border-width: 0 var(--stroke) var(--stroke) 0; transform: rotate(var(--diagonal)); }
+.vz-menu [aria-checked]::before { content: ""; flex: none; width: var(--space-1); height: var(--space-2); margin: calc(-1 * var(--space-half)) calc((var(--icon) - var(--space-1)) / 2) 0; border: solid var(--ink); border-width: 0 var(--stroke) var(--stroke) 0; transform: rotate(var(--diagonal)); }
+.vz-menu [aria-checked]:not([aria-checked="true"])::before { visibility: hidden; } /* its room stays. Not a transparent line: forced colours paint that one, and every row would be ticked (v10, second review, W-1) */
 .vz-menu [aria-checked="true"] { font: var(--text-ui-strong); }
-.vz-menu [aria-checked="true"]::before { border-color: var(--ink); }
 .vz-menu [aria-checked] .vz-kbd { margin-left: auto; }
 .vz-menu [role="separator"] { height: var(--hairline); margin: var(--space-1) 0; background: var(--rule); }
 /* A menu that confirms a cautionary choice: a sentence that says what will happen, then the confirming button (yellow for caution). */
@@ -1023,6 +1023,11 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   .vz-head:not(:has(> .vz-head-acts > :not(.vz-wide, :last-child))) > .vz-head-title { grid-column: 1; }
   .vz-head-acts:not(:has(> :not(.vz-wide, :last-child))) { grid-area: 1 / 2; } /* its menu alone needs no row */
   .vz-head-acts > :is(.vz-range-control, .vz-button[data-lead]) { flex: 1 1 0; } /* the range, and the act a view is opened for, take the room the others leave */
+  .vz-head-acts > .vz-button[data-lead] { padding-inline: var(--space-1); } /* the least beside its words: with it three acts stand in one row from 360 px on */
+  .vz-head-acts > .vz-button[data-lead] ~ .vz-button:not([data-icon]), .vz-head-acts > .vz-button[data-lead] ~ .vz-menu-anchor > .vz-button:not([data-icon]), .vz-head-acts > .vz-segmented > :is(button, a) { padding-inline: var(--space-2); } /* and a list's three segments stand beside its menu at 320 px */
+  /* Under that the lead act has a row of its own and the two others the next, so that none stands alone: the last counts nothing for its row, and the one before it counts for both. */
+  .vz-head-acts > .vz-button[data-lead] + :has(+ .vz-menu-anchor:last-child) { margin-right: calc(var(--control-touch) + var(--space-2)); }
+  .vz-head-acts > .vz-button[data-lead] + * + .vz-menu-anchor:last-child { margin-left: calc(-1 * (var(--control-touch) + var(--space-2))); }
   .vz-head-acts > .vz-head-age { flex: 1 0 100%; align-items: flex-start; height: auto; order: 1; } /* not updated: under the acts as well, so a connection that goes moves no button by it */
   .vz-statement { display: block; }
   .vz-statement:not(:last-child) { margin-right: 0; }
@@ -1043,10 +1048,6 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   /* where the control shares a phone's row with another act or with variables its words need the room: the arrows move into its panel */
   .vz-range-control[data-arrows="wide"] > .vz-button, .vz-range-control[data-arrows="wide"] > .vz-menu-anchor > .vz-button > .vz-icon:first-child { display: none; }
   .vz-range-control[data-arrows="wide"] .vz-range-moves { display: block; }
-  /* The panel is nearly as wide as the view: it opens under the row the control stands in and against the row's edge, not the control's, or it would leave the page. */
-  .vz-head > .vz-head-acts, .vz-explore-row, .vz-panel-row:has(.vz-range-control) { position: relative; }
-  .vz-range-control > .vz-menu-anchor { position: static; }
-  .vz-head .vz-range-control > .vz-menu-anchor > .vz-menu[data-align="end"] { left: 0; right: auto; }
 }
 .vz-range-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--space-2); }
 .vz-range-typed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); padding-top: var(--space-3); border-top: var(--hairline) solid var(--rule); }
@@ -1230,13 +1231,27 @@ dialog.vz-search::backdrop { background: var(--scrim); }
 .vz-wall-foot { display: flex; justify-content: space-between; gap: calc(4 * var(--wall-space)); margin: 0; font-size: var(--wall-axis); color: var(--ink-secondary); }
 
 /* Forced colours: the system's own palette replaces ours, so what carries a meaning by its fill keeps it (series keys, state marks), and what is
-   chosen takes the system's word for chosen. */
+   chosen takes the system's word for chosen. Fills and shadows are gone there, and every line is painted, a transparent one too: so what lies
+   over the page gets a line round it, and what a transparent line leaves out (the other tabs' mark, a triangle's two sides, the edge of a strip
+   that fits) is left out in the system's own colours. tools/audit.mjs (`forced`) looks at each. */
 @media (forced-colors: active) {
   .vz-plot, .vz-swatch, .vz-mark, .vz-status::before, .vz-states { forced-color-adjust: none; } /* a line and its key keep the one colour that ties them together */
   .vz-wall-band .vz-mark { color: CanvasText; } /* token-lint-ignore: the system's own colour of text. The band's red is gone there, and the words' white with it */
   .vz-wall-numbers :is(.vz-wall-figure, .vz-wall-figure ~ p), .vz-wall-figure > span { color: CanvasText; forced-color-adjust: none; } /* token-lint-ignore: the system's own colour of text, without the ground it paints behind every line: as tall as the face, the figure's cut the tails of the name above it */
-  .vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current], .vz-search-list [role="option"][aria-selected="true"], .vz-table tbody tr[aria-selected="true"] td { color: HighlightText; background: Highlight; forced-color-adjust: none; } /* token-lint-ignore: the system's own colours for what is chosen, only while it replaces ours */
+  .vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current], .vz-search-list [role="option"][aria-selected="true"] { color: HighlightText; background: Highlight; forced-color-adjust: none; } /* token-lint-ignore: the system's own colours for what is chosen, only while it replaces ours */
+  .vz-search-list [role="option"][aria-selected="true"] > * { color: inherit; } /* the quieter words of a chosen row too: they stand on the system's fill */
+  .vz-table.vz-legend-table tr:has(.vz-series:focus-visible), .vz-waterfall tr:has(.vz-waterfall-span:focus-visible) { outline: var(--stroke) solid; outline-offset: calc(-1 * var(--stroke)); } /* their ring is a shadow on the row's cells, and there are no shadows here */
   .vz-bar-nav > a[aria-current] { outline: var(--hairline) solid; }
+  .vz-menu, .vz-tooltip, .vz-dialog, dialog.vz-search, .vz-notice[data-floating] { outline: var(--hairline) solid; }
+  .vz-tabs button:not([aria-selected="true"]) { border-bottom-color: Canvas; } /* token-lint-ignore: the system's own ground: a line that is not there */
+  .vz-table-wrap, .vz-nav, .vz-tabs { forced-color-adjust: none; } /* the edge that says there is more, and only then */
+  :is(.vz-table-wrap, .vz-nav, .vz-tabs) > * { forced-color-adjust: auto; }
+  .vz-nav, .vz-tabs { border-bottom-color: CanvasText; } /* token-lint-ignore: the system's own colour of text, as every other line there */
+  .vz-sort::after, .vz-tree-toggle::before, .vz-log-open::before { color: CanvasText; forced-color-adjust: none; } /* token-lint-ignore: the system's own colour of text: a triangle is two sides that are not painted */
+  .vz-log-open::before { border-left-color: currentColor; }
+  .vz-log-open[aria-expanded="true"]::before { border-color: currentColor transparent transparent; }
+  .vz-waterfall-bar { background: GrayText; } /* token-lint-ignore: two of the system's own colours, for a span and for one where the time went */
+  .vz-waterfall tr[data-heavy] .vz-waterfall-bar, .vz-progress-bar { background: CanvasText; } /* token-lint-ignore: the system's own colour of text */
 }
 
 /* Touch: a 44px hit area on every control without changing how it is drawn, except where a hit area cannot reach past its own box. */
@@ -1248,6 +1263,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   }
   .vz-check { min-height: var(--control-touch); } /* real height: a checkbox in a form stack cannot overlap its neighbours */
   .vz-button, .vz-segmented :is(button, a), .vz-nav a { min-width: var(--control-touch); justify-content: center; }
+  .vz-head-acts > .vz-button[data-lead] { min-width: auto; } /* it gives way down to its words and no further: where they do not fit beside the other acts the row breaks, as it does for a mouse (v10, second review, W-2) */
   .vz-done { min-height: var(--control-touch); }
   /* A link that stands alone is a control. A link inside running text (a paragraph, a list item, a help line, prose) is text and keeps its
      line; it is never the main path (v5 review, m1). In a list of links and in a timeline line, a link that is the item's own child stands
