@@ -263,6 +263,7 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `e2e/spacing.cjs`, `mutants-spacing.cjs`, `spacing-shots.cjs` | The page layout rule as rendered on every page and state (gutter, regions `space-6` apart, head lines, loads that do not move, the same heights across pages and between the two lists); its mutants on a copy; the page-spacing review's images |
 | `e2e/measure-review2.cjs` | One timing of "Show 50 more" and "Copy link" at both layouts (the second review's fixes) |
 | `src/lib/scrollKeeper.ts` | A reload lands where the page was scrolled to |
+| `src/lib/recording.ts`, `clock.ts`, `src/shell/Recording*.tsx`, `scripts/recording-mutants.mjs` | A recording, the public demo (D97): whether this is one, the app's "now", what it says and how it refuses; its mutants on a copy |
 | `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
 | `mock/keys.ts` | control's key routes over keys kept in memory (the mock's own keys and those made through it), with test hooks (`/__mock/keys`) |
 | `e2e/keys.cjs`, `measure-keys.cjs`, `mutants-keys.cjs`, `keys-shots.cjs` | Keys end to end; their speed; their mutants on a copy; their review images |
@@ -388,6 +389,163 @@ Sign in busy 50 ms, Approve busy 40 ms (budget 100 each), the slowest press 48 m
   still counts them as seen.
 - Its suites run against a local `workerd` with the headers of `serve.json`. What a stage on Cloudflare showed, with a published
   description of a real client and over a real network, is in `../spikes/s24-consent-page/`.
+
+## A recording: the public demo (D97)
+
+The public demo (`demo/frozen/`) serves this app, unchanged, over answers recorded at one instant. The app
+behaves as a recording's when the document it starts from says so: a `meta` element `viz-recording`
+holding the descriptor of `contracts/public.ts`. **Without that element nothing here applies**: the app
+makes the same requests, draws the same pages and says the same words as if this section did not exist.
+The gateway never writes the element.
+
+Four things did change on every deployment, on purpose, after the design reviews of the demo
+(`design-system/reviews/public-demo-on-main/`, `review-1.md` and, for the last, `review-3.md`):
+
+1. A monitor's page says "The ruler runs the same query, which is why the monitor cannot be evaluated" only when the query
+   is refused for what it says (400, 422), and not for an answer that has nothing to do with the ruler
+   (`src/monitors/ChartFailure.tsx`; APP-F20 of the platform review).
+2. A list in a note whose every item begins with a link is drawn as the system's list of links (`vz-links`): 44 px
+   each for a finger (`src/dashboards/Note.tsx`).
+3. A link in a note, and a monitor's runbook, that leads to a page of this app opens in the same tab, and a note may
+   write it as a path (`/monitors`). Everything else opens a new tab, which has no key: other sites as before, and what else this
+   origin serves, such as the documentation (`src/shell/AppLink.tsx`, whose list of pages a test holds to the router's).
+4. Help no longer says that a text note is not drawn (`src/shell/HelpPage.tsx`): it has been since the third design review of
+   dashboards.
+
+### What is implemented (recording)
+
+- **What it is** (`src/lib/recording.ts`): the descriptor is read from the document once, before anything
+  is drawn, and nothing is asked for. A descriptor that cannot be read counts as none. The page it names
+  for `/` is taken only when it is a path of this app.
+- **The clock** (`src/lib/clock.ts`): `now()` is the recording's instant, and `Date.now()` on every other
+  deployment. Every range that ends "now" and every age goes through it. Code that shows data uses `now()`;
+  code that measures how long something took uses the real clock.
+- **Who is in** (`src/shell/session.tsx`): every tab, as the recording's tenant, with the scopes to read
+  and no others. `whoami` is not asked, and a key the tab held is forgotten. So no page offers signing in or
+  out, acknowledging or silencing. Whether somebody had acknowledged an alert is a fact of the incident and stays: "Not
+  acknowledged", "Nobody yet", and at the head of the page "Acknowledged by ana at" the time.
+- **What it says** (`src/shell/RecordingBanner.tsx`): "A made-up shop in a payments outage, recorded 31 Dec
+  21:31 UTC. Not live, read-only." under the bar on every page, in the reader's zone: two lines at 400 px. The first phrase is
+  the recording's (`notice`), the rest is the app's. Help opens with "This demo" and leaves out
+  keys and actions; Settings shows when it was recorded and until when it is shown, in place of the key.
+- **Time ranges**: "Show later" stops at the instant, "Show earlier" where the metrics begin, and no preset
+  is longer than the recording. A link may still ask for more: the range is drawn with what there is, and
+  its line says from when to when the recording goes. A date is said with its year when the reader's year is another
+  one, or when it is more than half a year from the instant (`src/lib/timeInput.ts`). The head of a result
+  says the day of the recording's last hours too, because today is the reader's. Nothing refreshes, and there is no Refresh.
+- **Where to begin** (`src/explore/ExplorePage.tsx`): before the first query, Explore lists the queries the
+  recording offers, as it lists the mock's. A live deployment's data is not known to the app, so it lists none.
+- **Refusals** (`src/shell/RecordingRefusal.tsx`): `not_recorded`, `read_only` and `recording_ended` are an
+  empty state with a way back ("Not in this recording"), never a fault, and never asked again.
+- **The limit for each address** (`src/shell/Limited.tsx`, `src/dashboards/store.ts`, `LoadSummary.tsx`): a query it
+  refuses is not a failure. The page says what the limit is and in how many seconds it asks again, and asks by itself: a
+  dashboard once for all its panels (as text too) and for a variable's values, a monitor's page for its chart, Explore for its
+  result. On any other deployment a 429 is an error with a Retry, as before.
+  A screen reader is told once, with about how long the wait is; the running seconds are for the eye. The waiting state stands at the
+  chart's height, so nothing moves when the chart comes, and the text form says that it waits.
+
+A new view works in the demo when it takes the time from `now()`, shows `RecordingRefusal` for an error
+whose kind is `recording`, and has its requests recorded (`demo/README.md`, "Add a view's answers").
+
+### Not implemented (recording)
+
+- The app cannot tell which queries were recorded: it asks, and the recording refuses.
+- One recording for each deployment. There is no choosing between instants.
+
+### Verification (recording)
+
+Main is c98a86f1, the commit this was built on. Both trees were run the same way on GitHub's runners (Ubuntu
+24.04, 4 cores, Chromium of Playwright 1.63), on 2026-12-24, each with its own production build.
+
+**A page that is not a recording is main's page**, but for the four things above. What follows was measured before they
+were made, and holds for everything else; the mock's notes, monitors and refusals show none of the three (its suites count the
+same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.ts`).
+
+- *The same pages.* Main's build and this one were served behind one address over the same mock, at the same
+  instant, and 25 pages (sign-in, every view, an empty, a wrong and an outdated query, a dashboard and a monitor
+  that do not exist, each dashboard and four monitors) were opened in each, at 1440 and 400 px, light and
+  dark: **all 100 have the same pixels, the same words and the same requests**. A pair that differed was taken again,
+  twice at most, because the mock's own clock may pass a minute between two loads and because a rounded
+  corner's pixel is now and then one step off; a real difference stays. It found two: a sentence that a
+  recording leaves out had become a text node of its own, on Help and in Explore's empty state, and moved the
+  letters beside it by a fraction of a pixel. Both are one string again.
+- *The same suites.*
+
+  | Suite | main | this change |
+  |---|---|---|
+  | `npm test` | 297 of 297 | 317 of 317 (20 new) |
+  | `e2e/app.cjs` | 158 of 159 | 158 of 159 |
+  | `e2e/errors.cjs` | 14 of 14 | 14 of 14 |
+  | `e2e/dashboards.cjs` | 125 of 129 | 125 of 129 |
+  | `e2e/monitors.cjs` | 87 of 88 | 88 of 88, 88 and 87 (three runs) |
+  | `e2e/keys.cjs` | 135 of 135 | 135 of 135 |
+  | `e2e/prod.cjs` | 22 of 23 | 22 of 23 |
+  | `e2e/spacing.cjs` | 479 of 479 | 479 of 479 |
+  | `e2e/layers.cjs` | 212 of 212 | 212 of 212 |
+
+  The checks that fail are the same on both, with the same words. `app.cjs` expects Help's sections without
+  "Documentation", and `prod.cjs` the document without its links to the documentation: both are main's since the
+  public docs. In `dashboards.cjs` three expect a 43 px column that is 44 px wide on that runner, and one a
+  reload without a shift; all four pass on the machine this was written on (129 of 129, main). In `monitors.cjs` the
+  check that a monitor's page shows the list's values "at once" failed in main's one run there and in one of this
+  change's three; on the machine this was written on, main passes it (88 of 88). `layers.cjs` needs
+  `VIZ_E2E_MOCK_PORT` set apart from `VIZ_E2E_APP_PORT`: on neighbouring ports it takes one of its own twice.
+
+- *The same speed.* The app's own scripts on one runner (4x CPU, Fast 4G, 20 runs a side, main's build and this one
+  in turn, load below 2 on 4 cores): `measure-dashboards.cjs` and `measure-monitors.cjs` with `--compare`, and
+  `measure.cjs` in batches of five. 75th percentiles in milliseconds, desktop and phone:
+
+  | What | Budget | main | this change |
+  |---|---|---|---|
+  | a dashboard opened from the list: its page shown | 100 | 51, 66 | 51, 65 |
+  | the slowest panel on screen, from its answer | 100 | 59, 27 | 69, 29 |
+  | a new range pressed: every panel marked as waiting | 100 | 32, 40 | 32, 40 |
+  | a monitor opened from the list: its page shown | 100 | 56, 72 | 64, 72 |
+  | Explore: "Run query" pressed, 36 series | 50 | 10, 11 | 9, 12 |
+  | Explore: the result drawn, 36 series | 100 | 43, 33 | 41, 34 |
+  | Explore: the slowest interaction, 36 series | 200 | 48, 48 | 48, 56 |
+  | layout shift, a new range on a dashboard | 0.05 | 0.009, 0 | 0.009, 0 |
+
+  Paired run by run, the slowest panel's median difference is -2 ms. Interactions are read in steps of 8 ms, and three of
+  them are one step higher here; the monitor page's own timing of the same press differs by 2 ms. What misses its
+  budget on main misses it here too: a dashboard's slowest panel on screen, counted from the answer's last byte (205 ms
+  on main, 195 here, on desktop). Every row is in `e2e/measurements/d97-*.compare.md`.
+
+- *After the first three changes, and with the chart as a module (D118)*, on 2027-01-01, on the machine this was written on, against main at
+  c8cff613: **the same 100 pages have the same pixels, words and requests, all 100**. `npm test` 326 of 326, and with
+  `deploy/ci/browsers.mjs run` `app` 159 of 159, `dashboards` 130 of 130, `monitors` 88 of 88, `errors` 14 of 14, `prod` 24 of 24,
+  `spacing` 479 of 479, `layers` 212 of 212, `keys` 135 of 135. The speed was not measured again. With main at #62 merged and the
+  words of Help changed, the same day: `npx tsc --noEmit` clean, `npm test` 397 of 397.
+
+**A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts`, `src/router.test.ts` and `src/dashboards/store.test.ts` hold
+the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
+`scripts/recording-mutants.mjs` breaks the rules one at a time on a copy, after the unmutated suite has passed there:
+**67 of 67 are caught**. Four are ways in which a page that is no recording would change.
+
+| What is broken | Mutants | Caught by |
+|---|---|---|
+| a live page: a 429 asked again by itself; a date far away with its year; any error read as a refusal; `/` opening elsewhere | 4 | `store.test.ts`, `shell/recording.test.ts`, `router.test.ts` |
+| the clock: "now" is the browser's; nothing is a recording | 2 | `lib/recording.test.ts`, `store.test.ts` |
+| the descriptor: no examples, or half ones; a page to open that is not this app's; an instant that is not one; not read-only; metrics that begin after the instant | 6 | `lib/recording.test.ts` |
+| landing, session, who is in: Explore, empty; a key that was held is kept; nothing shown until `whoami`; may acknowledge | 4 | `router.test.ts`, `shell/recording.test.ts` |
+| the notice: without its instant, or without "Not live"; the instant broken over two lines; an alert | 4 | `shell/recording.test.ts` |
+| refusals: read as faults, in the API's words, with a critical mark, guessing why, without the count, in two forms of words | 8 | `shell/recording.test.ts` |
+| ages and facts: "updated just now", "… ago", "all answered" | 3 | `shell/recording.test.ts` |
+| time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
+| dates: another year than the reader's, or far from the instant, without the year; the recording's last hours without their day | 3 | `shell/recording.test.ts` |
+| the limit for each address: never asked again, too soon, or after the page has moved on; taken for a busy API or a failed chart; said in every panel, as a small line, with a mark, or without when; the running seconds announced | 12 | `store.test.ts`, `shell/recording.test.ts`, `ChartFailure.test.ts` |
+| a monitor: "cannot be evaluated" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
+| a note: a list of links as prose; one link that makes a list of sentences a list of links; the words after a link not one block | 3 | `Note.test.ts` |
+| links: a page of the app in a new tab; another site's address, `//elsewhere`, something else of this origin, or what only begins like a page, in the same one | 5 | `Note.test.ts` |
+
+Not done: the browser suites do not know recordings (no mock serves one); the tour takes their place.
+
+### Known risks (recording)
+
+- No test here opens a document that says it is a recording: the app's name for the element and the descriptor's fields are the
+  contract's (`contracts/public.ts`), and the demo's tests read what its Worker serves with the app's own reader.
+- A view that reads `Date.now()` where it should read `now()` shows ages of weeks on the demo. The unit
+  tests hold the views that exist; the demo's tour looks for such words on every page.
 
 ## Layers: the editor's suggestions and every overlay (D96)
 

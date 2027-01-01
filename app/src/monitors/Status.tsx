@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { formatAge } from '../explore/waiting'
 import type { StatusWords } from './model'
+import { isFrozen, now as clockNow } from '../lib/clock'
 
 /** The system's status component: the mark (shape, then colour), and the words in `ink`, times as `vz-qty`. One run of text. */
 export function Status({ words, testId }: { words: StatusWords; testId?: string }) {
@@ -38,15 +39,25 @@ export function Words({ words }: { words: StatusWords }) {
   )
 }
 
+/** An age as `Ago` says it; on a recording it is counted back from the recording's instant, and says so. */
+export function agoWords(seconds: number, atEpochSec: number, nowMs: number, frozen: boolean): { n: string; rest: string } {
+  const age = formatAge(seconds, atEpochSec, nowMs)
+  if (!frozen) return age
+  if (age.n === '') return { n: '', rest: 'at the recording\'s instant' }
+  return age.rest === ' ago' ? { n: age.n, rest: ' before the recording' } : { n: age.n, rest: age.rest }
+}
+
 /** "12 s ago", "just now", "14 min ago": how old a time the API gave is, kept current every second. */
 export function Ago({ ms }: { ms: number }) {
-  const [now, setNow] = useState(() => Date.now())
+  const [now, setNow] = useState(() => clockNow())
+  const frozen = isFrozen()
   useEffect(() => {
-    setNow(Date.now())
-    const tick = setInterval(() => setNow(Date.now()), 1000)
+    setNow(clockNow())
+    if (frozen) return
+    const tick = setInterval(() => setNow(clockNow()), 1000)
     return () => clearInterval(tick)
-  }, [ms])
-  const age = formatAge(Math.max(0, (now - ms) / 1000), ms / 1000, now)
+  }, [ms, frozen])
+  const age = agoWords(Math.max(0, (now - ms) / 1000), ms / 1000, now, frozen)
   return (
     <span data-testid="ago">
       {age.n === '' ? age.rest : <span className="vz-qty">{age.n}</span>}
