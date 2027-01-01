@@ -451,7 +451,7 @@ describe('routes and documentation agree (openapi.json)', () => {
     const fields = (name: string) => Object.keys(schemas[name]!.properties)
     const url = 'https://hooks.example.com/x'
     const all: Record<string, Record<string, unknown>> = {
-      NotifierConfig: { route: {}, receivers: [], inhibit_rules: [], external_url: 'https://x.example.com', delivery: {} },
+      NotifierConfig: { route: {}, receivers: [], inhibit_rules: [], external_url: 'https://x.example.com', delivery: {}, dryRun: true },
       NotifierRoute: { receiver: 'a', group_by: ['x'], match: { a: 'b' }, match_re: { a: 'b' }, matchers: ['a="b"'], continue: true, group_wait: '1s', group_interval: '1m', repeat_interval: '1h', routes: [] },
       NotifierReceiver: { name: 'a', webhook_configs: [], slack_configs: [] },
       WebhookConfig: { url, send_resolved: true, max_alerts: 1, format: 'json', secret: 'x'.repeat(16), has_secret: true },
@@ -465,7 +465,7 @@ describe('routes and documentation agree (openapi.json)', () => {
       return { ...a.NotifierConfig, route: { receiver: 'a', routes: [a.NotifierRoute] }, receivers: [{ ...a.NotifierReceiver, webhook_configs: [a.WebhookConfig], slack_configs: [a.SlackConfig] }], inhibit_rules: [a.InhibitRule], delivery: a.NotifierDelivery }
     }
     const key = await apiKey(newTenant('ncfg'))
-    const put = async (body: unknown) => call(key.auth, 'PUT', '/api/v1/monitors/notifier?dryRun=true', body)
+    const put = async (body: unknown) => call(key.auth, 'PUT', '/api/v1/monitors/notifier', body)
     const taken = await put(build())
     expect(taken.status, taken.text).toBe(200)
     for (const name of Object.keys(all)) expect((await put(build(name, { more: 1 }))).status, name).toBe(422)
@@ -673,7 +673,7 @@ describe('tenant isolation on every route', () => {
           fc.constantFrom(...ids), fc.constantFrom(...groupNames), fc.constantFrom(...silenceIds), fc.constantFrom(...queries), fc.constantFrom(...headers), fc.constantFrom(...bodies), fc.constantFrom(...prefixes),
           async (id, group, silenceId, query, header, body, prefix) => {
             const path = prefix + route.path.replace('{id}', id).replace('{name}', group).replace('{silenceId}', silenceId) + query
-            const res = await call(a.key.auth, route.method, path, route.method === 'GET' || route.method === 'DELETE' ? undefined : body, header)
+            const res = await call(a.key.auth, route.method, path, route.method === 'GET' || route.method === 'DELETE' ? undefined : body, header, 'answer')
             expect(res.status).toBeLessThan(500)
             if (prefix === '') exercised.set(`${route.method} ${route.path}`, (exercised.get(`${route.method} ${route.path}`) ?? 0) + 1)
             else expect(res.status, `${route.method} ${path}`).toBe(404) // a tenant in the path is not a route

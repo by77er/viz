@@ -211,6 +211,12 @@ impl<'a> Req<'a> {
         // Text that is not UTF-8 is the request's fault (a query, a label name).
         std::str::from_utf8(self.item(what)?).map_err(|_| Fail::Query(QueryError::bad_data(format!("{what} is not valid UTF-8"))))
     }
+    /// The text of a LogQL or TraceQL query: as long as a PromQL one may be by default.
+    fn query(&mut self, what: &str) -> Res<&'a str> {
+        let q = self.str(what)?;
+        Limits::default().check_length(q).map_err(Fail::Query)?;
+        Ok(q)
+    }
     /// `count` items, without trusting `count` for the allocation size.
     fn items(&mut self, count: u32, what: &str) -> Res<Vec<&'a [u8]>> {
         let mut v = Vec::with_capacity((count as usize).min(self.b.len() / 4));

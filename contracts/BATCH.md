@@ -440,9 +440,17 @@ whose entry would be over 256 KiB is refused; so is a span, and every span of a 
 scope, over the decode limits ("Decode limits"). A span whose end is before its start is
 stored with `end = start` and the span attribute `viz.clamped_end = true` (bool).
 
+An event or a link whose `dropped_attributes_count` is not 0 is stored with the attribute
+`otel.dropped_attributes_count` (int), the name that OpenTelemetry gives it for formats without a
+field of their own (since 2027-01-01, D116; before, the count was lost). It never refuses a span: it
+is left out of an event or link that has an attribute of that name or 128 attributes already, and of
+all of them when the span is over 256 KiB with them. In JSON, a count of the wrong type is as if it
+were not there. It does count, as all of a row does, towards what one request may decode into (16 MiB,
+"Decode limits"): a request just below it is refused whole with 413 for the counts of its events and
+links. A count of 1 takes about 65 bytes more in the row than in the request.
+
 Not carried (not in `contracts/TRACES.md`'s tables): `schema_url`, the span's
-`type` (OTLP 1.12, development), event and link `dropped_attributes_count`, link `flags`,
-`entity_refs`, the resource's `dropped_attributes_count`.
+`type` (OTLP 1.12, development), link `flags` (they have no name as an attribute), `entity_refs`, the resource's `dropped_attributes_count`.
 
 **Row key and duplicates.** A span is identified by `(trace_id, span_id)`. If one tenant's
 data holds two rows with the same key, the **later row wins**, everywhere: within a batch the
@@ -478,9 +486,26 @@ Labels are sorted by name in UTF-8 byte order, names unique, values non-empty; n
 | 7 | `severity_number` | u8[n] | 1 to 24; 0 when absent |
 | 8 | `line` | variable | UTF-8, at most 262,144 bytes (256 KiB); may be empty |
 | 9 | `severity_text` | variable | UTF-8, at most 1,024 bytes; empty when absent |
-| 10 | `metadata` | variable | per row: `n u16` (at most 128), then `name_len u16, name, value_len u16, value` per entry, sorted by name in UTF-8 byte order, names unique and following the label-name rule, values non-empty, at most 8,192 bytes and without NUL, names and values together at most 65,536 bytes |
+| 10 | `metadata` | variable | per row: `n u16` (at most 128), then `name_len u16, name, value_len u16, value` per entry, sorted by name in UTF-8 byte order, names unique and following the label-name rule, values non-empty, at most 65,535 bytes and without NUL, names and values together at most 65,536 bytes ("Longer metadata values" below) |
 
 With these limits a row and its stream entry always fit one batch.
+
+**Longer metadata values** (added 2026-12-24, D116). A metadata value's limit was a stream label's,
+8,192 bytes, and `edge` refused the whole record for one attribute over it: a stack trace, a query
+or a request body, and with it the line that said what had happened. The limit is now what the
+`u16` length can say, 65,535 bytes, so one value may take nearly all of the 65,536 a row's metadata
+has together. A stream label's stays at 8,192: it is repeated in every batch, in every index
+fragment that names the stream and in every query answer.
+
+The layout does not change, so nothing in the header says that a batch holds such a value, and a
+decoder of a release from before refuses the **whole batch** for it. In `flush` the segment would be
+tried again, then go to the dead letters, and hold back its stream; in `viz-query` every query that
+reads the shard's tail would fail. So the readers come first (`COMPATIBILITY.md` §3.3): this release
+reads such values and does not write them. `edge` stores a value of more than 8,192 bytes only when
+`INGEST_LOG_VALUE_BYTES` on viz-ingest says so (a whole number, 8,192 to 65,535; unset, 8,192), and
+the release tool refuses a release that sets it, or a rollback once one has, unless viz-query and
+viz-ingest read them (`log-metadata-values` in `deploy/workers.json`, D69). Files need no such step:
+no release's reader of `logs` files checks how long a value is.
 
 **Row key and duplicates** (`contracts/LOGS.md` §4): `(stream_id, ts, line, metadata)`.
 Rows equal on all four are one row; the later row wins for the other columns.

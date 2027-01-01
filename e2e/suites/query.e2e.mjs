@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { cleanup, hexId, http, loki, lokiPush, mint, ns, ok, otlp, prom, remoteWrite, runId, tempo } from '../lib/viz.mjs'
+import { UNKNOWN_KEY, differences, openapi } from '../lib/control.mjs'
 import { BUSY, LINES, SHOP, STOCK, T0, TRACES, WEB, at, line, lineNs, near, sec, spanId, traceAt, traceId, traceMs, vector, writeBusyLogs, writeBusyTraces, writeSecondLogs, writeShop } from '../lib/query.mjs'
 
 let read, write
@@ -285,7 +286,7 @@ test('QRY-28 the last lines, and the count, of an hour of a service that logs te
 const panel = async (query) => (await loki.range(read, query, { start: T0 / 1000, end: T0 / 1000 + 2400, step: 5 })).result.map((s) => [Object.values(s.metric)[0], s.values.reduce((n, [, v]) => n + Number(v), 0)]).sort()
 const SECOND = `{app="qry-second",${R}}`, LEVELS = [['error', 240], ['info', 1920], ['warn', 240]]
 
-test('QRY-29 lines by app and lines by level, over 40 minutes of a service that logs one line a second', { todo: 'QRY-F3: a line with a trace id, or parsed, is a series of its own until the sum, and about 670,000 lines × steps are refused' }, async () => {
+test('QRY-29 lines by app and lines by level, over 40 minutes of a service that logs one line a second', async () => {
   assert.deepEqual(await panel(`sum by (app) (count_over_time(${SECOND} [5s]))`), [['qry-second', 2400]])
   assert.deepEqual(await panel(`sum by (level) (count_over_time(${SECOND} | json [5s]))`), LEVELS)
 })
@@ -295,12 +296,12 @@ test('QRY-46 the same two panels are answered when the query names the label it 
   assert.deepEqual(await panel(`sum by (level) (count_over_time(${SECOND} | json | keep level [5s]))`), LEVELS)
 })
 
-test('QRY-47 the lines that did not parse can be counted by their error, as in Loki', { todo: 'QRY-F11: 422 "pipeline error", although the query asks for these lines; counted once their marks are dropped (QRY-22)' }, async () => {
+test('QRY-47 the lines that did not parse can be counted by their error, as in Loki', async () => {
   const { result } = await loki.get(read, 'query', { query: `sum by (__error__) (count_over_time({app="qry-raw",${R}} | json | __error__!="" [5m]))`, time: T0 / 1000 + 60 })
   assert.deepEqual(result.map((s) => [s.metric, s.value[1]]), [[{ __error__: 'JSONParserErr' }, '2']])
 })
 
-test('QRY-48 a bad regular expression in a line filter is 400 with its place, as it is everywhere else in a query', { todo: 'QRY-F11: 422 without the place' }, async () => {
+test('QRY-48 a bad regular expression in a line filter is 400 with its place, as it is everywhere else in a query', async () => {
   const no = async (query) => { const res = await http('GET', '/loki/api/v1/query_range', { key: read, query: { ...window, query } }); return [res.status, /line 1, col \d+/.test(res.text)] }
   assert.deepEqual(await no(`{app=~"("}`), [400, true])
   assert.deepEqual(await no(`{${L}} | json | level =~ "("`), [400, true])
@@ -468,10 +469,61 @@ test('QRY-42 rules and alerts are served in Prometheus\' shape to a key that may
   assert.equal((await http('GET', '/api/v1/rules', { key: read })).json.errorType, 'forbidden')
 })
 
-test('QRY-43 /openapi.json describes the query paths as they answer', { todo: 'QRY-F6: status/tsdb and status/cardinality are missing, Tempo answers are described with Prometheus\' envelope, documented parameters are missing' }, async () => {
-  const { paths } = ok(await http('GET', '/openapi.json'), 200).json
-  for (const p of ['/api/v1/status/tsdb', '/api/v1/status/cardinality']) assert.ok(paths[p], p)
-  assert.ok(!(paths['/api/search'].get.responses['200'].content['application/json'].schema.required ?? []).includes('status'), 'Tempo\'s search has no envelope')
-  const params = (p) => paths[p].get.parameters.map((x) => x.name)
-  for (const [p, x] of [['/api/v1/query', 'limit'], ['/api/search', 'spss'], ['/loki/api/v1/query_range', 'since']]) assert.ok(params(p).includes(x), `${p}: ${x}`)
+test('QRY-43 /openapi.json describes every query path as it answers: each form of an answer, its parameters, and the refusals', async () => {
+  const requests = `qry_requests_total{${R}}`
+  const steps = { start: sec(60), end: sec(80), step: 60 }
+  const hour = { start: sec(0), end: sec(150), limit: 5 }
+  const spans = `{ resource.service.name = "${WEB}" }`
+  const asked = [
+    ['/api/v1/query', { query: requests, time: sec(80), limit: 2, timeout: '5s' }],
+    ['/api/v1/query', { query: `${requests}[1m]`, time: sec(80) }],
+    ['/api/v1/query', { query: '1' }],
+    ['/api/v1/query', { query: '"text"' }],
+    ['/api/v1/query', { query: 'sum(' }, 400],
+    ['/api/v1/query', { query: 'info(up)' }, 422],
+    ['/api/v1/query_range', { query: `rate(${requests}[5m])`, ...steps, limit: 5 }],
+    ['/api/v1/query_range', { query: '1', start: sec(60), end: sec(80) }, 400], // no step
+    ['/api/v1/labels', { 'match[]': requests, ...hour }],
+    ['/api/v1/label/route/values', { 'match[]': requests, ...hour }],
+    ['/api/v1/series', { 'match[]': requests, ...hour }],
+    ['/api/v1/metadata'],
+    ['/api/v1/status/buildinfo'],
+    ['/api/v1/status/tsdb', hour],
+    ['/api/v1/status/cardinality', { end: sec(150), range: '1h', lookback: '1h', limit: 5 }],
+    ['/api/v1/plan', { query: requests, ...steps }],
+    ['/loki/api/v1/query_range', { query: `{${L}}`, ...window, limit: 5, direction: 'forward' }],
+    ['/loki/api/v1/query_range', { query: `{${L}} | json`, since: '1h', end: window.end, limit: 5 }],
+    ['/loki/api/v1/query_range', { query: `sum by (level) (count_over_time({${L}} | json [1m]))`, ...window, step: '1m' }],
+    ['/loki/api/v1/query', { query: `sum(count_over_time({${L}}[10m]))`, time: window.end }],
+    ['/loki/api/v1/query', { query: `{${L}` }, 400],
+    ['/loki/api/v1/labels', window],
+    ['/loki/api/v1/label/app/values', window],
+    ['/loki/api/v1/series', { 'match[]': `{${L}}`, ...window }],
+    ['/api/search', { q: spans, ...traceWindow, limit: 2, spss: 1 }],
+    ['/api/search', { q: `${spans} | select(span.http.route) | count() > 0`, ...traceWindow }],
+    ['/api/search', { q: '{' }, 400],
+    ['/api/search', { tags: 'service.name=web', ...traceWindow }, 422],
+    [`/api/traces/${traceId(7)}`, traceWindow],
+    [`/api/v2/traces/${traceId(7)}`],
+    [`/api/traces/${hexId(16)}`, {}, 404],
+    ['/api/search/tags', { ...traceWindow, scope: 'span' }],
+    ['/api/v2/search/tags', traceWindow],
+    ['/api/search/tag/name/values', traceWindow],
+    ['/api/v2/search/tag/span.http.route/values', { q: spans, ...traceWindow }],
+    ['/api/metrics/query_range', { q: `${spans} | rate() by (name)`, ...traceWindow, step: '1m' }],
+    ['/api/metrics/query', { q: `${spans} | count_over_time()`, ...traceWindow }],
+    ['/api/echo'],
+  ]
+  const apart = await Promise.all(asked.map(([path, query, want = 200]) => differences('GET', path, want, { key: read, query })))
+  const one = ['/api/v1/query', '/loki/api/v1/labels', '/api/search']
+  for (const path of one) apart.push(await differences('GET', path, 401, { key: UNKNOWN_KEY }), await differences('GET', path, 403, { key: write }))
+  const headers = { 'Content-Type': 'application/x-www-form-urlencoded' }
+  for (const [path, body] of [['/api/v1/query', 'query=1'], ['/loki/api/v1/labels', 'since=5m']]) apart.push(await differences('POST', path, 200, { key: read, headers, body }))
+  assert.deepEqual(apart.flat(), [])
+  // Nothing in the document that was not asked for here.
+  const { paths } = await openapi()
+  const mine = Object.keys(paths).filter((p) => /^\/(loki\/api\/v1\/(?!push)|api\/(search|traces|v2|metrics|echo)|api\/v1\/(query|label|series|metadata|status|plan))/.test(p))
+  assert.ok(mine.length >= 25, `${mine.length} query paths`)
+  const tried = asked.map(([path]) => path)
+  assert.deepEqual(mine.filter((p) => !tried.some((t) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(t))), [])
 })

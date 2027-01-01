@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url'
 
 /** The shared tree: read, never written. */
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../..')
-const COPIED = ['query', 'shard', 'engine/query', 'engine/wasm-query']
+const COPIED = ['query', 'shard', 'engine/query', 'engine/wasm-query', 'docs']
 const SKIP = /(^|\/)(node_modules|target|\.wrangler)(\/|$)/
 
 /** A scratch tree: COPIED are copies, everything else is a link into the shared tree. */
@@ -1010,6 +1010,35 @@ const MUTANTS = [
     file: 'src/coordinator.ts',
     find: `if (a.status === 'refused' && a.reads) {`,
     replace: `if (a.status === 'refused' && a.reads && !a.labels) {`,
+  },
+  // /openapi.json says something else than the service does (docs/test/document.mjs, D124).
+  {
+    name: "D124: the document gives the trace paths Prometheus' errors",
+    tests: ['test/routes.test.ts', 'test/signals.test.ts'],
+    file: '../docs/lib/routes.mjs',
+    find: `query('traces', textErrors,`,
+    replace: `query('traces', metricErrors,`,
+  },
+  {
+    name: 'D124: the document leaves out a parameter that a path reads',
+    tests: ['test/routes.test.ts'],
+    file: '../docs/lib/routes.mjs',
+    find: `atMost('20', 'At most this many traces.'), p('spss',`,
+    replace: `p('spss',`,
+  },
+  {
+    name: 'D124: the document lists a parameter that a path does not read',
+    tests: ['test/routes.test.ts'],
+    file: '../docs/lib/routes.mjs',
+    find: `[need('query'), p('time', { gives: 'now' }), p('start',`,
+    replace: `[need('query'), p('limit'), p('time', { gives: 'now' }), p('start',`,
+  },
+  {
+    name: 'D124: the document leaves out a field of an answer',
+    tests: ['test/cardinality.test.ts'],
+    file: '../docs/lib/routes.mjs',
+    find: `      numLabelPairs: INT,\n      seriesCreated:`,
+    replace: `      seriesCreated:`,
   },
   {
     name: 'D110: the plan of a trace or log query leaves out the refusal the query would get',

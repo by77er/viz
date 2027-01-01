@@ -422,7 +422,13 @@ export interface SignalFilePlan {
   foot?: [number, number]
 }
 
-/** What a TraceQL query reads (`tqPlan`). Nanosecond times as decimal strings. */
+/**
+ * What a TraceQL query reads (`tqPlan`). Nanosecond times as decimal strings.
+ *
+ * The text of a TraceQL or LogQL query has the limit of a PromQL one, `maxQueryBytes` (16 KiB unless
+ * set lower): past it, every operation that takes one refuses with `execution` and the limit
+ * `max_query_bytes`, before it parses it. 16 KiB is the most for these two whatever is set.
+ */
 export interface TraceReadPlan {
   /** Every span of each candidate trace must be read (search; metrics that are not span-local). */
   complete: boolean

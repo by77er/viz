@@ -41,6 +41,19 @@ test('each keyword accepts what it allows and names the place of what it does no
   assert.match(errors({ oneOf: [{ type: 'number' }, { type: 'integer' }] }, 5)[0], /fits 2 alternatives/)
 })
 
+test('a member of a list with fixed places is held to the schema of its place, and one past them to that of the rest', () => {
+  const pair = { type: 'array', prefixItems: [{ type: 'number' }, { $ref: '#/components/schemas/Thing' }], minItems: 2 }
+  assert.deepEqual(errors(pair, [1, { id: 'x' }]), [])
+  assert.deepEqual(errors(pair, ['1', { id: 5 }]), ['/0: not number', '/1/id: not string'])
+  assert.deepEqual(errors(pair, [1]), ['/: against minItems 2'])
+  const more = { ...pair, items: { type: 'string' } }
+  assert.deepEqual([errors(more, [1, { id: 'x' }, 'a']), errors(more, [1, { id: 'x' }, 2])], [[], ['/2: not string']])
+  assert.deepEqual(undescribed(doc, pair, [1, { id: 'x', extra: 1 }]), ['/[]/extra'])
+  assert.deepEqual(undescribed(doc, more, [1, { id: 'x' }, 'a']), [])
+  const told = { oneOf: [{ properties: { kind: { const: 'a' } } }, { properties: { kind: { const: 'b' } } }], discriminator: { propertyName: 'kind' } }
+  assert.deepEqual(errors(told, { kind: 'b' }), [], 'a discriminator is for generators: the alternatives decide')
+})
+
 test('a keyword or a format it does not know is an error, not a pass', () => {
   assert.throws(() => errors({ type: 'number', multipleOf: 3 }, 4), /does not know: multipleOf/)
   assert.throws(() => errors({ type: 'string', format: 'ipv4' }, 'x'), /does not know: ipv4/)
@@ -48,7 +61,7 @@ test('a keyword or a format it does not know is an error, not a pass', () => {
 
 test('a size, a form and a name that a rule does not allow are found, and a rule speaks of its own type only', () => {
   const cases = [
-    [{ maxLength: 3 }, 'abcd', 'abc'], [{ minLength: 1 }, '', 'a'], [{ pattern: '^[a-z]+$' }, 'A', 'a'], [{ minimum: 1 }, 0, 1], [{ maximum: 9 }, 10, 9],
+    [{ maxLength: 3 }, 'abcd', 'abc'], [{ minLength: 1 }, '', 'a'], [{ pattern: '^[a-z]+$' }, 'A', 'a'], [{ minimum: 1 }, 0, 1], [{ maximum: 9 }, 10, 9], [{ exclusiveMinimum: 0 }, 0, 1], [{ exclusiveMaximum: 1 }, 1, 0],
     [{ minItems: 1 }, [], [1]], [{ maxItems: 1 }, [1, 2], [1]], [{ uniqueItems: true }, [{ a: 1 }, { a: 1 }], [{ a: 1 }, { a: 2 }]], [{ maxProperties: 1 }, { a: 1, b: 1 }, { a: 1 }],
     [{ propertyNames: { pattern: '^[a-z]$' } }, { A: 1 }, { a: 1 }],
   ]
@@ -92,4 +105,7 @@ test('an exchange is held against the document: status, media type, body, and th
   assert.deepEqual(post({ json: { name: 5, more: 1 } }, answer(201, { id: 'x' })), ['the request that was accepted: /name: not string', 'the request that was accepted: /more is not described'])
   assert.deepEqual(post({}, answer(201, { id: 'x' })), ['a request without a body was accepted; the document requires one'])
   assert.deepEqual(post({ json: { name: 5 } }, answer(422, {})), ['422 is not listed'], 'a refused request may be anything')
+  const bare = { paths: { '/x': { post: { responses: { 204: { description: 'Taken.' } } } } } }
+  const taken = (json, type) => contractProblems(bare, 'POST', '/x', {}, answer(204, json, type))
+  assert.deepEqual([taken(undefined), taken(''), taken({ id: 'x' }), taken('text', 'text/plain')], [[], [], ['204: a body, and none is listed'], ['204: a body, and none is listed']])
 })

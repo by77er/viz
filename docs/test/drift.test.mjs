@@ -2,7 +2,7 @@
 // code defines (lib/sources.mjs, the MCP server's own tools/list) and what the pages say (their Markdown, as built).
 //   - every route, tool, scope and limit the code has is documented;
 //   - every path, scope, tool, field and error code the pages name exists in the code;
-//   - /openapi.json is the services' own documents plus the gateway's paths, not a copy that can diverge.
+// /openapi.json and the tables made from it: openapi.test.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -16,7 +16,6 @@ const live = await liveMcp()
 const md = Object.fromEntries(Object.entries(site.files).filter(([p, x]) => x.kind === 'markdown').map(([p, x]) => [p, x.text]))
 const all = Object.values(md).join('\n')
 const spans = (text) => [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1])
-const openapi = JSON.parse(site.files['/openapi.json'].text)
 
 /** A documented path as routeOf would see it: parameters filled, no query, no trailing ellipsis. */
 const concrete = (p) => p.replace(/\{[^}]+\}/g, 'x').replace(/<[^>]+>/g, 'x').replace(/[?#].*$/, '').replace(/…$/, '')
@@ -82,7 +81,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.errors.query.map((e) => e.errorType),
     ...f.errors.monitors.map((e) => e.code),
     'remote_write', // Prometheus's name for it
-    ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
+    ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts', 'max_query_bytes'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'client_id', 'client_id_metadata_document_supported', 'histogram_quantile', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval', 'group_wait'],
     // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions, now and before.
@@ -90,10 +89,14 @@ test('every tool is documented, and every tool a page names exists', () => {
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
-    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name'],
+    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name', 'dropped_attributes_count'],
     'forward_to', // Alloy's
+    ...['jobs_per_second', 'jobs_1_per_second'], // the changelog's metric in `1/s`, now and before
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
+    // The query languages' own functions, and those of Prometheus and Loki that the query page says viz does not have.
+    ...['count_over_time', 'bytes_over_time', 'bytes_rate', 'sum_over_time', 'min_over_time', 'max_over_time'],
+    ...['limit_ratio', 'histogram_avg', 'histogram_count', 'histogram_sum', 'histogram_stddev', 'histogram_stdvar', 'histogram_fraction', 'histogram_quantiles', 'approx_topk', 'lookback_delta'],
   ])
   const unknown = new Set()
   for (const text of Object.values(md)) for (const s of spans(text).filter((x) => !x.includes('/'))) for (const m of s.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) if (!known.has(m[0]) && !/^[a-z]+_(total|seconds|bytes|celsius)$/.test(m[0])) unknown.add(m[0])
@@ -214,44 +217,6 @@ test('every link of the app into the documentation leads to a page, and to a par
   assert.deepEqual(links.filter(([, l]) => !leads(l)), [])
 })
 
-test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {
-  for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
-  const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
-  for (const [p, v] of Object.entries(f.ruler.openapi.paths)) assert.deepEqual(openapi.paths[p], rename(v), p)
-  assert.deepEqual(openapi.webhooks, rename(f.ruler.openapi.webhooks), 'what viz sends')
-  const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
-  const gatewayPaths = [...f.gateway.controlOauthPaths, ...f.mcp.prmPaths, ...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
-  for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
-  assert.deepEqual(Object.keys(openapi.components.securitySchemes.oauth2.flows.authorizationCode.scopes), f.oauth.scopes)
-  // and nothing the gateway does not route
-  for (const p of Object.keys(openapi.paths)) assert.ok(f.gateway.routeOf(concrete(p)) !== null, `/openapi.json describes ${p}, which is not routed`)
-})
-
-test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
-  const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
-  const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
-  assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
-  for (const [p, got] of Object.entries(statuses)) {
-    assert.deepEqual(got.filter((s) => s < '300'), [p.startsWith('/v1/') ? '200' : '204'], p)
-    assert.equal(got.includes('429'), f.gateway.signalIngestPaths.includes(p), `${p}: only traces and logs have a rate (contracts/BATCH.md)`)
-    assert.ok(got.includes('503'), p)
-  }
-})
-
-test('/openapi.json describes the answer of /healthz as contracts/health.ts does: every field of the deployment and of a backend', () => {
-  const contract = readFileSync(join(HERE, '../contracts/health.ts'), 'utf8')
-  const fields = (name) => [...contract.split(`export interface ${name} {`)[1].split('\n}')[0].replace(/\/\*\*.*?\*\//gs, '').matchAll(/^  (\w+)(\??):/gm)].map(([, k, optional]) => [k, optional === ''])
-  const { responses } = openapi.paths['/healthz'].get
-  for (const status of ['200', '503']) {
-    const whole = responses[status].content['application/json'].schema, backend = whole.properties.backends.additionalProperties
-    for (const [name, schema] of [['DeploymentHealth', whole], ['BackendHealth', backend]]) {
-      assert.ok(fields(name).length > 5, `${name} is read from the contract`)
-      assert.deepEqual(Object.keys(schema.properties).sort(), fields(name).map(([k]) => k).sort(), name)
-      assert.deepEqual([...schema.required].sort(), fields(name).filter(([, always]) => always).map(([k]) => k).sort(), name)
-    }
-  }
-})
-
 test('the server card and the catalog name the endpoints as they are', () => {
   const card = JSON.parse(site.files['/mcp/server-card'].text)
   assert.equal(card.remotes[0].url, `${site.origin}${f.mcp.path}`)
@@ -260,4 +225,19 @@ test('the server card and the catalog name the endpoints as they are', () => {
   const tools = JSON.parse(site.files['/docs/mcp/tools.json'].text)
   assert.deepEqual(tools.tools.map((t) => t.name), live.tools.map((t) => t.name))
   for (const t of tools.tools) assert.deepEqual(t.annotations, live.tools.find((x) => x.name === t.name).annotations, t.name)
+})
+
+test('every $id a JSON Schema of viz carries is an address of this site, and that schema is what the address answers', () => {
+  const kinds = f.dashboard.schemaKinds
+  assert.ok(kinds.length > 10, 'the whole schema and its parts')
+  for (const kind of kinds) {
+    const { schema } = f.dashboard.getSchema(kind)
+    assert.ok(schema.$id.startsWith(`${site.origin}/`), `${kind}: ${schema.$id} is not on ${site.origin}`)
+    const file = site.files[new URL(schema.$id).pathname]
+    assert.ok(file, `${kind}: nothing at ${schema.$id}`)
+    assert.equal(file.type, 'application/schema+json')
+    assert.deepEqual(JSON.parse(file.text), schema, kind)
+  }
+  // An `$id` that has been handed out keeps answering (contracts/site.json): this one is in dashboards people have saved.
+  assert.ok(site.files['/schema/dashboard/v1.json'], 'the address of viz.dashboard/v1')
 })

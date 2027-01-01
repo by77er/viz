@@ -58,8 +58,9 @@ KNOWN = [
      "LogfmtParserErr, TemplateFormatErr) instead of failing, apparently because an optimisation "
      "removes the labels, `__error__` included, before its check (observed: "
      "`sum(count_over_time({app=\"b\"} | json [10s]))` succeeds while `count_over_time({app=\"b\"} | json [10s])` "
-     "and `sum by (app) (...)` fail). Which shapes Loki exempts was not fully determined. viz fails the "
-     "query, as the documentation says metric queries do when samples carry errors",
+     "and `sum by (app) (...)` fail; README, \"Lines that did not parse\", has the rule). viz counts such "
+     "lines only when the query names `__error__`, and fails otherwise, as the documentation says metric "
+     "queries do when samples carry errors",
      lambda c, l, d: d is not None and d.startswith('viz error: pipeline error')
      and re.search(r"'(JSONParserErr|LogfmtParserErr|TemplateFormatErr)'", d) is not None
      and re.search(r'\bsum\b', c['query']) is not None),

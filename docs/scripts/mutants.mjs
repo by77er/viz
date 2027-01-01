@@ -19,8 +19,9 @@ import { join } from 'node:path'
 const DOCS = new URL('..', import.meta.url).pathname
 const ROOT = join(DOCS, '..')
 const NODE = ['--experimental-transform-types', '--no-warnings', '--import', './lib/hooks.mjs']
-const ALL = ['test/drift.test.mjs', 'test/render.test.mjs', 'test/examples.test.mjs']
+const ALL = ['test/drift.test.mjs', 'test/openapi.test.mjs', 'test/render.test.mjs', 'test/examples.test.mjs']
 const R = { rebuild: true, tests: ALL }
+const API = { tests: ['test/openapi.test.mjs'] }
 
 /** [name, file (from the repository's root), text, replacement, { rebuild?, tests? }] */
 const MUTANTS = [
@@ -30,16 +31,16 @@ const MUTANTS = [
   ['D3 a javascript: link is rendered', 'docs/lib/markdown.mjs', 'if (!/^(https?:\\/\\/|\\/|#|mailto:)/.test(href)) throw', 'if (false) throw', { tests: ['test/render.test.mjs'] }],
   ['D4 < is not escaped', 'docs/lib/markdown.mjs', "const ESC = { '&': '&amp;', '<': '&lt;',", "const ESC = { '&': '&amp;', '<': '<',", { tests: ['test/render.test.mjs'] }],
   // What the pages say, against the code (drift).
-  ['D5 a page names a path viz does not answer', 'docs/pages/40-query.md', '| `/api/v1/query_range` |', '| `/api/v1/query_ranges` |', R],
-  ['D6 the Reference drops the control routes table', 'docs/pages/80-reference.md', '{{block:control-routes}}', '', R],
+  ['D5 a page names a path viz does not answer', 'docs/pages/00-index.md', '`/api/v1/query_range`, Tempo', '`/api/v1/query_ranges`, Tempo', R],
+  ['D6 the Reference drops the control routes table', 'docs/pages/80-reference.md', '{{block:routes-control}}', '', R],
   ['D7 a page names a scope that does not exist', 'docs/pages/60-keys-and-scopes.md', '`dashboards:read`', '`dashboards:view`', R],
   ['D8 the tool catalog drops the last tool', 'docs/lib/generate.mjs', 'function toolCatalog(f, live, examples) {', 'function toolCatalog(f, live0, examples) {\n  const live = { ...live0, tools: live0.tools.slice(0, -1) }', R],
   ['D9 a curl example asks a path viz does not route', 'docs/pages/40-query.md', 'curl -sS https://viz.bitcru.sh/api/v1/query_range \\', 'curl -sS https://viz.bitcru.sh/api/v1/query_rangez \\', { tests: ['test/examples.test.mjs'] }],
   ['D10 a tool example with an argument its schema does not have', 'docs/examples/tools.json', '"arguments": { "q": "checkout latency", "limit": 10 }', '"arguments": { "q": "checkout latency", "limit": 10, "no_such_argument": 1 }', { tests: ['test/examples.test.mjs'] }],
   ['D11 a page changed and site.json not rebuilt', 'docs/pages/90-changelog.md', 'Public documentation at', 'Public docs at', { tests: ['test/render.test.mjs'] }],
   ['D12 the server card names another endpoint', 'docs/build.mjs', 'url: `${origin}${f.mcp.path}`', 'url: `${origin}/mcp/`', R],
-  ['D13 the Reference drops the query paths', 'docs/pages/80-reference.md', '{{block:query-paths}}', '', R],
-  ['D14 the sign-in table leaves out the paths control routes', 'docs/lib/generate.mjs', 'const paths = [...f.gateway.mcpOauthPaths, ...f.gateway.controlOauthPaths]', 'const paths = [...f.gateway.mcpOauthPaths]', R],
+  ['D13 the Reference drops the query paths', 'docs/pages/80-reference.md', '{{block:routes-metrics}}', '', R],
+  ['D14 a sign-in path is listed under another name', 'docs/lib/routes.mjs', "signIn('revoke', 'POST', '/oauth/revoke',", "signIn('revoke', 'POST', '/oauth/revoked',", R],
   ['D15 an example for a tool the server does not have (a tool renamed or split)', 'docs/examples/tools.json', '  "tools": {', '  "tools": {\n    "no_such_tool": { "why": "a tool that is gone", "arguments": {} },', { tests: ['test/examples.test.mjs'] }],
   // The forms the design review asked for (review of D98, R1, R7, R8, R13, R16).
   ['D16 a reference table does not fold', 'docs/lib/markdown.mjs', '<table class="vz-table vz-docs-table" data-fold>', '<table class="vz-table vz-docs-table">', R],
@@ -74,7 +75,7 @@ const MUTANTS = [
   ['D33 the receiver in Python leaves the key out of what is signed', 'docs/pages/50-dashboards-and-monitors.md', `f"{signature[1]}.{headers.get('Idempotency-Key')}."`, 'f"{signature[1]}."', { tests: ['test/examples.test.mjs'] }],
   ['D34 the receiver in Node acts on a copy', 'docs/pages/50-dashboards-and-monitors.md', 'if (!done.has(key)) {', 'if (true) {', { tests: ['test/examples.test.mjs'] }],
   ['D35 the notification on the page has a field that viz does not send', 'docs/pages/50-dashboards-and-monitors.md', '  "truncatedAlerts": 0,\n', '  "truncated": 0,\n', { tests: ['test/examples.test.mjs'] }],
-  ['D36 /openapi.json leaves out what viz sends to a webhook', 'docs/lib/openapi.mjs', '    webhooks: r.webhooks,\n', '', R],
+  ['D36 /openapi.json leaves out what viz sends to a webhook', 'docs/lib/openapi.mjs', '    webhooks: services[1].webhooks,\n', '', R],
   ['D40 the example for two receivers sends the tickets to the second one', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["severity=\\"page\\""]', '"matchers": ["severity!=\\"page\\""]', { tests: ['test/examples.test.mjs'] }],
   ['D41 the route for `DeadMansSwitch` is one that does not get it', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["alertname=\\"DeadMansSwitch\\""]', '"matchers": ["severity=\\"none\\""]', { tests: ['test/examples.test.mjs'] }],
   ['D42 an example has no title', 'docs/pages/50-dashboards-and-monitors.md', '```json title=What_viz_sends check=notification', '```json check=notification', { tests: ['test/examples.test.mjs'] }],
@@ -92,9 +93,32 @@ const MUTANTS = [
   // What Send data says of the senders' files, the paths and the limits (D116).
   ['D56 the printed prometheus.yml loses what is answered 429', 'docs/pages/30-ingest.md', '    queue_config:\n      retry_on_http_429: true\n', '', R],
   ['D57 the printed Collector file has no receivers', 'docs/pages/30-ingest.md', 'receivers:\n  otlp:\n    protocols:\n      grpc:\n      http:\n\n', '', R],
-  ['D58 an ingest path the page has no words for', 'docs/lib/generate.mjs', "  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],\n", '', R],
+  ['D58 an ingest path the list does not have', 'docs/lib/routes.mjs', "takes('remoteWritePush', '/api/v1/push',", "takes('remoteWritePush', '/api/v1/pushed',", R],
   ['D59 a limit of a log record the page has no words for', 'docs/lib/generate.mjs', "  maxSeverityText: ['The severity text of an OTLP record', bytes],\n", '', R],
   ['D60 the page divides a limit otherwise than the configuration does', 'docs/pages/30-ingest.md', 'in two parts, each with half the limit', 'in three parts, each with a third of the limit', R],
+  ['D61 a longer metadata value is not said beside a label\'s', 'docs/lib/generate.mjs', 'if (maxMetadataValue === values.maxValueBytes) return', 'return', { tests: ['test/render.test.mjs'] }],
+  ['D62 the row of a metadata entry is named after a label', 'docs/lib/generate.mjs', "['The value of a metadata entry', bytes]", "['The value of a label', bytes]", { tests: ['test/render.test.mjs'] }],
+  // /openapi.json, the list of the routes that no service describes, and the tables made from both (D124).
+  ['D77 a route of the agent API has another method in the list', 'docs/lib/routes.mjs', "agent('getPrompt', 'POST',", "agent('getPrompt', 'GET',", R],
+  ['D78 a query path is listed with the scope that writes', 'docs/lib/routes.mjs', "return { id, tag, path, methods, scope: 'read',", "return { id, tag, path, methods, scope: 'write',", R],
+  ['D79 sending metrics is answered 429, says the list', 'docs/lib/routes.mjs', "{ otlp: 'OtlpMetricsAnswer' }", "{ otlp: 'OtlpMetricsAnswer', rated: true }", R],
+  ['D80 a field of /healthz is not in the document', 'docs/lib/routes.mjs', "    notes: list(S),\n    checkedMsAgo", '    checkedMsAgo', R],
+  ["D81 two services' schemas of one name: the second replaces the first", 'docs/lib/openapi.mjs', "renameSchema(ruler, 'Problem', 'RulerProblem')", 'ruler', R],
+  ['D82 a path that two parts describe is taken from the last', 'docs/lib/openapi.mjs', 'if (paths[k]) throw', 'if (false) throw', API],
+  ['D83 an operation without a name of its own is let through', 'docs/lib/openapi.mjs', 'if (unnamed.length) throw', 'if (false) throw', API],
+  ['D84 an operation that no group has is let through', 'docs/lib/openapi.mjs', 'if (lost.length) throw', 'if (false) throw', API],
+  ["D85 a description may cite viz's own records", 'docs/lib/openapi.mjs', 'if (cited) throw', 'if (false) throw', API],
+  ['D86 the POST form of a query has its parameters in the address', 'docs/lib/openapi.mjs', "const inUrl = form ? params.filter((x) => x.in === 'path') : params", 'const inUrl = params', R],
+  ['D87 the Reference says that a route without a key needs any key', 'docs/lib/generate.mjs', "(scopes === null ? 'no key' :", "(scopes === null ? 'any' :", R],
+  ['D88 a table on the Query page leaves out what a path needs', 'docs/lib/generate.mjs', '(x.needs === true) === needed', 'needed === false', R],
+  ['D63 the Query page does not say what viz lacks of an API', 'docs/lib/generate.mjs', 'return lacks.length ? ', 'return false ? ', R],
+  ['D64 words for the parameters that belong together may leave one out', 'docs/lib/generate.mjs', 'if (words.sort().join() !== have.sort().join()) throw', 'if (false) throw', R],
+  ["D65 the row of a resource does not name the parameter it needs", 'docs/lib/routes.mjs', "'Read one resource, named by the parameter `uri`, such as `viz://catalog/panels`'", "'Read one resource'", R],
+  ['D66 a call of a tool needs any key, says the Reference', 'docs/lib/generate.mjs', 'r.as ?? scope(r)', 'scope(r)', R],
+  ['D89 the Query page does not say that every path takes a timeout', 'docs/pages/40-query.md', ', and a `timeout`, which can only shorten the time a query may take.', '.', R],
+  ["D90 the check of the services' answers passes whatever it finds", 'docs/test/document.mjs', 'if (problems.length) throw', 'if (false) throw', API],
+  ["D91 the check of the services' answers takes no notice of an unknown parameter", 'docs/test/document.mjs', '{ ...sent, query }', '{ ...sent, query: {} }', API],
+  ['D92 an answer is not looked at when it is an error', 'docs/test/document.mjs', 'const ANYWHERE = [405, 500, 502]', 'const ANYWHERE = [404, 405, 418, 500, 502]', API],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 

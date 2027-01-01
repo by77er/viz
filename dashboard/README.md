@@ -76,8 +76,9 @@ npx tsc --noEmit  # clean
 Sizes: the three examples are 9–15 panels and about 1.6–2.4 K tokens each (chars/4). The full schema is 13.8 K
 chars; the `stat` slice from `getSchema('stat')` is 2.0 K.
 
-The schema is published at `schema/viz.dashboard.v1.schema.json` (generated from `src/schema.ts` by
-`npm run gen:schema`; a test fails if they differ).
+The schema is in `schema/viz.dashboard.v1.schema.json` (generated from `src/schema.ts` by
+`npm run gen:schema`; a test fails if they differ). Its `$id`, `https://viz.bitcru.sh/schema/dashboard/v1.json`, is an
+address that viz answers with the schema, and so is the `$id` of each slice of `getSchema` (`docs/build.mjs` publishes them).
 
 ## API
 

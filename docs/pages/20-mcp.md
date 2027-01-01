@@ -268,7 +268,9 @@ When the control plane refuses what a tool asked of it, the tool passes its code
 
 The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with an API key and the same results; an OAuth access token is for `/mcp` alone and is refused there (401 `wrong-audience`). One implementation answers both: every route calls the dispatcher the MCP surface calls. Here the answer also holds the values as fields, which over MCP a call has to ask for ([What every tool returns](/docs/mcp/tools#results)).
 
-{{block:agent-routes}}
+{{block:routes-agent}}
+
+Every key may ask for the lists (`any`). A tool or a prompt needs the scopes that it needs on MCP ([the tool catalog](/docs/mcp/tools)).
 
 ```sh title=Call_a_tool_over_HTTP check=curl
 curl -sS https://viz.bitcru.sh/api/v1/agent/tools/search_telemetry \

@@ -2678,6 +2678,17 @@ export const MUTANTS = [
     edits: one('src/amconfig.ts', 'cfg.secret.length < MIN_SECRET_CHARS)', 'cfg.secret.length < MIN_SECRET_CHARS - 1)'),
     tests: ['test/http.test.ts'],
   },
+  // openapi.json says something else than the service does (docs/test/document.mjs, D124).
+  {
+    name: 'document: a body over the limit is answered with a status that is nowhere in it',
+    edits: one('src/http.ts', "throw new ApiError(413, 'too_large',", "throw new ApiError(414, 'too_large',"),
+    tests: ['test/http.test.ts', 'test/monitors.test.ts'],
+  },
+  {
+    name: "document: Prometheus' two paths refuse in the form of the others",
+    edits: one('openapi.json', `   "PromForbidden": {\n    "description": "The key lacks the scope this operation needs",\n    "content": {\n     "application/json": {\n      "schema": {\n       "$ref": "#/components/schemas/PromError"`, `   "PromForbidden": {\n    "description": "The key lacks the scope this operation needs",\n    "content": {\n     "application/json": {\n      "schema": {\n       "$ref": "#/components/schemas/Error"`),
+    tests: ['test/http.test.ts', 'test/monitors.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 
@@ -2693,8 +2704,8 @@ function makeCopy() {
   const dir = mkdtempSync(join(base, 'ruler-mutants-'))
   // control/src and dashboard/src: the tests bind control's real Tenant object (test/harness.ts), which imports the dashboard
   // package and shard/src (its ops settings import `DERIVED_SIGNALS` from shard/src/pool.ts).
-  // engine/: the module and the block writer behind `test/metrics.ts`. Without one of these the unmutated tests fail, and say so.
-  for (const d of ['contracts', 'edge/src', 'anomaly/src', 'control/src', 'control/openapi.json', 'dashboard/src', 'shard/src', 'engine/wasm-query/js', 'engine/wasm/test/vzb1.ts']) if (existsSync(join(repo, d))) cpSync(join(repo, d), join(dir, d), { recursive: true })
+  // engine/: the module and the block writer behind `test/metrics.ts`. docs/ and e2e/: /openapi.json, which `test/api.ts` holds every answer to. Without one of these the unmutated tests fail, and say so.
+  for (const d of ['contracts', 'edge/src', 'anomaly/src', 'control/src', 'control/openapi.json', 'dashboard/src', 'shard/src', 'engine/wasm-query/js', 'engine/wasm/test/vzb1.ts', 'docs/lib', 'docs/test/document.mjs', 'e2e/lib']) if (existsSync(join(repo, d))) cpSync(join(repo, d), join(dir, d), { recursive: true })
   const skip = new Set(['node_modules', '.capture', '.wrangler'].map((d) => join(source, d)))
   cpSync(source, join(dir, 'ruler'), { recursive: true, filter: (p) => ![...skip].some((s) => p === s || p.startsWith(`${s}/`)) })
   symlinkSync(join(source, 'node_modules'), join(dir, 'ruler', 'node_modules'), 'dir')

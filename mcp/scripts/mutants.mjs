@@ -18,8 +18,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 // It edits sources in place: run it in a copy outside any git work tree (AGENTS.md: a mutant
 // caught in a commit ships). The copy needs mcp/ (with node_modules), control/{src,openapi.json},
-// dashboard/{src,examples,schema,package.json}, edge/src, shard/src, ledger/src, contracts/ and
-// ruler/openapi.json, which the tests import (directly or through control/src and edge/src).
+// dashboard/{src,examples,schema,package.json}, edge/src, shard/src, ledger/src, contracts/,
+// ruler/openapi.json, docs/{lib,test} and e2e/lib, which the tests import (directly or through
+// control/src, edge/src and docs/test/document.mjs).
 const CHECK = process.argv.includes('--check')
 if (!CHECK) {
   try {
@@ -270,6 +271,10 @@ const MUTANTS = [
   {
     name: 'D139: a refused body of the JSON API is answered as a result, not as problem details',
     changes: [['src/rest.ts', `      return refused(r.structured, r.text)\n    }\n    throw e`, `      return json(e.opts.status ?? 400, { ...r.structured, text: r.text })\n    }\n    throw e`]],
+  },
+  {
+    name: "D124: /openapi.json has the problems of /mcp as the protocol's messages only",
+    changes: [['../docs/lib/routes.mjs', "'application/json': { schema: ref('JsonRpcMessage') }, 'application/problem+json': { schema: ref('Problem') }", "'application/json': { schema: ref('JsonRpcMessage') }"]],
   },
   // D110: traces and logs. First what marks text from telemetry.
   {

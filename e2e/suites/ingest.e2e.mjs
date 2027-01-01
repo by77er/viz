@@ -251,6 +251,7 @@ describe('OTLP metrics', () => {
       [gauge('e2e.cache', 'KiBy'), 'e2e_cache_kibibytes'],
       [gauge('e2e.io', 'By/s'), 'e2e_io_bytes_per_second'],
       [gauge('e2e.speed', 'm/s'), 'e2e_speed_meters_per_second'],
+      [gauge('e2e.restarts', '1/s'), 'e2e_restarts_per_second'],
       [gauge('e2e.fill', '%'), 'e2e_fill_percent'],
       [gauge('e2e.queue', '{message}'), 'e2e_queue'],
       [gauge('e2e.latency', 'ms'), 'e2e_latency_milliseconds'],

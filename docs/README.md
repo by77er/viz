@@ -14,8 +14,9 @@ its own. Everything here is generated into one file, `site.json`, which viz-gate
 | `/` and `/docs/*` with `Accept: text/markdown` | `text/markdown` | The Markdown twin (`/` answers `/index.md`), with `Vary: Accept` and `Content-Location` |
 | `/index.md` | `text/markdown` | What viz is and where to start, for an agent given only the origin |
 | `/llms.txt` | `text/markdown` | llmstxt.org form: a summary that names the MCP endpoint, then every page and the machine-readable files. No `llms-full.txt` |
-| `/openapi.json` | `application/json` | OpenAPI 3.1 of every HTTP API: control's and the ruler's own documents unchanged, plus the gateway's ingest, query, Tempo, Loki, `/mcp` and agent paths |
+| `/openapi.json` | `application/json` | OpenAPI 3.1 of every HTTP API: control's and the ruler's own documents unchanged, plus every other route from `lib/routes.mjs` (D124) |
 | `/docs/mcp/tools.json` | `application/json` | The MCP server's own `tools/list` answer, with each tool's scopes and an example |
+| `/schema/dashboard/v1.json`, `/schema/dashboard/v1/<Part>.json` | `application/schema+json` | The JSON Schema of a dashboard and of each part `get_schema` can name, each at the address its own `$id` gives |
 | `/mcp/server-card` | `application/mcp-server-card+json` | The MCP server card (SEP-2127), experimental |
 | `/.well-known/api-catalog` | `application/linkset+json` (RFC 9727 profile) | The API catalog, linking the OpenAPI document, the docs and the MCP endpoint |
 | `/robots.txt`, `/sitemap.xml` | `text/plain`, `application/xml` | Crawlers may read the docs and the files above, not the API or the app; `Content-Signal: search=yes, ai-input=yes, ai-train=no` (the owner's decision, D98) |
@@ -60,6 +61,11 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
   annotations, input schemas and descriptions are that answer, not a copy;
 - the design system's CSS (`design-system/tools/css.mjs`) and fonts, hashed into `/docs/assets/`.
 
+`/openapi.json` is made by `lib/openapi.mjs` from three parts: `control/openapi.json`, `ruler/openapi.json`, and `lib/routes.mjs`, the one list of
+the routes that no service describes itself (ingest, query, the agent API, `/mcp`, the sign-in, `/healthz`), each with its parameters, its scope, its
+answers and its refusals. The route tables on the pages are read back from the finished document. The build stops at an operation without a name of
+its own, a group or a one-line summary, at a path that two parts describe, and at a description that cites viz's own records.
+
 A page names a generated table as `{{block:name}}` and a number as `{{n:path.to.fact}}` (also `bytes`, `duration`, `seconds`,
 and `codes` for a list of names: "every tool except {{codes:mcp.writeTools}} only reads" is the registry's `readOnly` flag,
 not a list typed here).
@@ -103,9 +109,16 @@ Every example on the pages is run through the code that would receive it (`test/
 - the address that an error gives as its `type` leads to the row of its code, for every code of the control plane and the agents' tools
   (`problems` in `site.json`, `contracts/site.json`);
 - the numbers in the limit and rate-limit tables, the default scopes and the protocol revisions are the code's;
-- `/openapi.json` holds control's and the ruler's documents path for path, has an operation for every gateway path, and
-  describes nothing the gateway does not route;
 - the server card and `tools.json` name the live endpoint, revisions, tools and annotations.
+
+`test/openapi.test.mjs` holds `/openapi.json` to the code and the pages to `/openapi.json`: control's and the ruler's documents path for path; an
+operation for every path that the gateway or the agent API routes and for none else; the scopes the services ask for; the statuses of ingest; `/healthz`
+as `contracts/health.ts` has it; what the build stops at; and the tables of the Reference and the Query page, row by row.
+
+Whether an answer is as the document says is held where answers are made. `test/document.mjs` compares one exchange with the document, and the
+helpers that send the requests of the tests in `query/`, `edge/`, `mcp/`, `ruler/` and `control/` (its OAuth part; the rest has done so with its own document since D139) pass what they
+get through it. `query/test/routes.test.ts` sends every parameter of the list to every query path and sees which ones it reads. On a deployment the
+suites `query` (QRY-43) and `docs` (DOC-51 to DOC-54) do the same (`e2e/README.md`).
 
 `test/render.test.mjs`: escaping, the refusals above, the generated-block checks, freshness of `site.json`, and that every
 page has one stylesheet, one deferred script, no inline style, script or handler, and only `vz-` classes.
@@ -120,10 +133,10 @@ Run `npm run build` and commit `site.json`. What is generated follows by itself:
 (from `tools/list`), the scopes, the route tables, the limits, the error codes, the sign-in paths and the list of tools that
 write. What does not follow, and fails until a person writes it:
 
-- **Words for a new limit, scope or sign-in path.** The sign-in table (`{{block:auth-routes}}` on the Reference) lists `POST
-  /mcp` and every path in mcp's `MCP_OAUTH_PATHS` and control's `CONTROL_OAUTH_PATHS`; each path's method and one line of words
-  are in `AUTH_PATHS` in `lib/generate.mjs`. A path with no words stops the build and names itself; words for a path the code no
-  longer has are ignored, so a removed path leaves the table by itself.
+- **Words for a new limit or scope.**
+- **A new route, parameter, answer or refusal of ingest, query, the agent API, `/mcp` or the sign-in**: its entry in `lib/routes.mjs`. A route
+  without one fails `openapi.test.mjs`, and an answer that is not described fails the test of the service that got it. One of the control plane or the
+  monitors belongs in that service's own document.
 - **Words for a new code of the monitors API** (`MONITOR_CODES` in `lib/generate.mjs`): its table says what to do about each code that `ruler/src/http.ts`
   and the routes behind it answer. A code without words stops the build, and so do words for a code that is gone.
 - **A new code of the control plane that a tool may pass on.** `PASSED_ON` in `lib/generate.mjs` lists those an agent can meet, `NO_TOOL_MEETS` the others with the
@@ -134,13 +147,8 @@ write. What does not follow, and fails until a person writes it:
 - **Prose that names a tool, argument or mode.** `drift.test.mjs` fails on a code span that is no longer a tool or argument,
   but it cannot rewrite the sentence.
 
-The MCP authorization branch (`…-mcpauth`, D99–D105) merged after this one, and did what the list above asks: its
-`write_dashboard` example became one each for `preview_dashboard_change`, `propose_dashboard_change` and
-`apply_dashboard_change`; "Plan, then apply" in `pages/20-mcp.md` and the proposals paragraph in
-`pages/50-dashboards-and-monitors.md` name the new tools; client ID metadata documents add no sign-in path, so the
-`/oauth/authorize` and `/oauth/register` lines in `AUTH_PATHS` only say what each is for now. The bare
-`/.well-known/oauth-protected-resource` stays in the gateway's `MCP_OAUTH_PATHS`, so that mcp's 404 naming the path form
-(D103) reaches the client, and its line in `AUTH_PATHS` says that it answers 404.
+The bare `/.well-known/oauth-protected-resource` stays in the gateway's `MCP_OAUTH_PATHS`, so that mcp's 404 naming the path form (D103) reaches the
+client. It is in no table and not in `/openapi.json` (`NOT_SERVED` in `lib/routes.mjs`).
 
 ## Verification
 
@@ -156,6 +164,10 @@ had a module cache of its own:
   test that compares a page with its Markdown found missing on a stage. 36 of 36 the same day, with Send data (D116): how the page says a tenant's limits are
   divided, and that its configuration files are whole. 39 of 39 the same day, with the first steps: the scopes named above a command, the key of Getting
   started and its one line, and the codes of the monitors API. 41 of 41 the same day, with the address of an error: it leads to the row of its code.
+  51 of 51 the same day, with the rows of a long metadata value (D116) and `/openapi.json` as the one description of every route (D124). Generated from it that day and read by what viz did not write:
+  `redocly lint` finds it valid (nine warnings: four paths that a parameter could stand for, three operations without an error, two nullable types written as it does not like), `openapi-typescript` and
+  `tsc --strict` take it, and a client from `openapi-python-client` made 24 calls of the query, trace, log and agent APIs to a stage, each answer read into its class.
+  It leaves out the two Remote Write operations and the protobuf bodies, for which it has no support.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
   the 404).
@@ -179,7 +191,7 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60 and D70 to D76, the generator, the pages and the examples. **D1 to D31: 31 of 31
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D66 and D70 to D92, the generator, the pages and the examples. **D1 to D31: 31 of 31
   killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
@@ -189,7 +201,7 @@ what catches them (D11 is the exception: it tests freshness).
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
   other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D56 to D60 (2027-01-01) are of Send data: a sender's
   file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a tenant's limit divided otherwise
-  than the configuration does. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
+  than the configuration does. 5 of 5 killed, two of them by the build. D61 and D62 (the same day): the rows of a label's value and of a metadata entry's while they have one limit, and when they do not; both killed by the render test. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
   part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
   D43 to D50, D54 and D55 (the same day): a command that no longer says which scope it needs, names one that
@@ -197,6 +209,10 @@ what catches them (D11 is the exception: it tests freshness).
   without their table; a code of the control plane in neither list, and one in a list though it is gone; a code without words. **10 of 10 killed**: six by the tests, four by the build.
   D70 to D76 (the same day) are of the address that an error gives: a code without words, words for one that is gone, rows without an id,
   two rows with one id, every address to one row, a table that the page leaves out, a row with its placeholder left in. **7 of 7 killed**, three of them by the build.
+  D63 to D66 and D77 to D92 (the same day) are of `/openapi.json` and the tables of routes made from it: a route with another method or scope, or sent an answer it never has; a field,
+  a name, a group or a parameter that is missing; two services' schemas of one name; a path described twice; a description that cites viz's records; a table without what a path needs, without
+  what viz lacks, or with words that leave a parameter out; and three ways for the check of the services' answers to pass whatever it finds. **20 of 20 killed**, two of them by the build (D81, D88); D86
+  (a query's parameters in the address and in the body) survived its first run and has a test since.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight
@@ -237,8 +253,8 @@ that four of its mutants survived (S2); both are fixed above.
 
 ## Risks
 
-- **Bundle size.** `site.json` is about 0.98 MB (250 KB gzipped) and is bundled into viz-gateway; the fonts (129 KB as
-  WOFF2, about 172 KB as base64) and `/openapi.json` (224 KB) are most of it. The Worker size limit is far above this; startup
+- **Bundle size.** `site.json` is about 1.5 MB (330 KB gzipped) and is bundled into viz-gateway; `/openapi.json` (350 KB, 44 KB gzipped) and the fonts (129 KB as
+  WOFF2, about 172 KB as base64) are the largest parts. The Worker size limit is far above this; startup
   parses the JSON once per isolate. If the docs grow by an order of magnitude, serve them from static assets instead (D98,
   "would change if").
 - **The zone's robots.txt preamble.** On 2026-12-10 production's `/robots.txt` (before this change was deployed) was 1,248
