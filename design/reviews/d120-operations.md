@@ -123,9 +123,9 @@ behind; a Worker that does not say its release; a broken check that passes; empt
 - How long after the last promotion one gateway sees the new release in all six Workers (180 s are allowed), and how often `storage` and `rules` need more than 90 s while Durable Objects take on new code.
 - The shapes the played account assumes: bindings in the version API (rate limits above all), and the field that names a queue's consumer.
 
-> *Answered* on a stage on 31 December (`spikes/s32-operations/README.md`), but for the second. The token wrote the record and read it at the next deploy. A version id that is none, or that does not exist, is
-> answered 404 with code 100146. One gateway saw the new release in all six Workers at the first to the third question, three seconds apart. `storage` took 5 to 8 s and `rules` less than a minute, right after a deploy too. A
-> release planned over itself loses nothing, with rate limits among its bindings, and a queue's consumer is named by the field `script`. **Still open:** Cloudflare did not answer 10007, so the second deploy after it is known from a played wrangler only.
+> *Answered* on a stage on 31 December (`spikes/s32-operations/README.md`), but for the second. The token wrote the record and read it at the next deploy. The run saw a version id that is none, or that does not exist,
+> answered 404 with code 100146; the output was not kept. One gateway saw the new release in all six Workers at the first to the third question, three seconds apart. `storage` took 5 to 8 s and `rules` less than a minute, right after a deploy too. A
+> release planned over itself loses nothing, with rate limits among its bindings, and a queue's consumer was seen named by the field `script`; that output was not kept either. **Still open:** Cloudflare did not answer 10007, so the second deploy after it is known from a played wrangler only.
 
 ## Not checked
 
