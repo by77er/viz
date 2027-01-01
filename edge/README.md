@@ -55,9 +55,17 @@ And two RPC entrypoints, reachable only through a service binding (never over HT
 
 Bindings: `SHARD` (Durable Object namespace), `CONFIG` (KV), `DEFAULT_POOL` (JSON `PoolMap`
 for tenants without their own), optionally `INGEST_LIMITS` (JSON overriding any field
-of `Limits`), and optionally `INGEST_SIGNALS` (`traces`, `logs` or `traces,logs`; unset in
+of `Limits`), optionally `INGEST_LOG_VALUE_BYTES` (below), and optionally `INGEST_SIGNALS` (`traces`, `logs` or `traces,logs`; unset in
 every deployment: stage 2 drains those shards and stage 3 routes their paths through the
 gateway, but the flag goes on only as "Needed changes" 2 says).
+
+`INGEST_LOG_VALUE_BYTES` is the longest structured metadata value of a log record to store, a whole
+number from 8,192 to 65,535. Unset it is 8,192, because a release from before D116 cannot read a
+longer one from a shard (`contracts/BATCH.md`, "Longer metadata values"); the release tool refuses
+to set it, or to roll back once it was set, while a reader of that kind is about
+(`log-metadata-values` in `deploy/workers.json`). A value outside the range answers 503 to every
+request for logs, and touches nothing else. **Set in no deployment yet**: one release has to serve
+with the readers first.
 
 KV layout:
 
@@ -367,7 +375,7 @@ decode is 400 (OTLP: a `google.rpc.Status` in the request's encoding); too large
 |---|---|
 | span | `trace_id` not 16 bytes or all zero; `span_id` not 8 bytes or all zero; `parent_span_id` not 0 or 8 bytes; kind not 0–5; status code not 0–2; start or end past 2^63−1 ns; start outside the accept window (24 h back, 5 min ahead); name, trace_state, status message, event name or link trace_state over 8,192 bytes; more than 128 attributes in a list, an empty key, a key over 1,024 bytes, a value over 65,536 bytes; more than 128 events or links; a link id of the wrong length or all zero; an event time past 2^63−1; the span over 256 KiB |
 | all spans of a resource and scope | a resource or scope attribute list breaking the attribute rules; scope name or version over 8,192 bytes; the entry over 256 KiB |
-| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name that is empty or over 1,024 bytes, a value over 8,192 bytes or with NUL, more than 128 entries or 64 KiB, those of the resource and the scope counted in; an attribute with an empty key |
+| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name that is empty or over 1,024 bytes, a value over 8,192 bytes (or `INGEST_LOG_VALUE_BYTES`) or with NUL, more than 128 entries or 64 KiB, those of the resource and the scope counted in; an attribute with an empty key |
 | all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse; a JSON stream without `values` (counts as one entry) |
 | span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit. The same for a value nested more than 16 deep (until D116 that refused the whole request) |
 | all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit, or with a value nested more than 16 deep |
@@ -502,7 +510,7 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   record is named, checked and measured once, and put in order and written once, when the first record
   that is stored needs it. A record is refused or measured by what it brings itself; when it is stored,
   the written entries are copied and its own put in their places. A scope without attributes uses
-  its resource's.
+  its resource's. What stands beside a scope's attributes is checked once for each scope.
 - **JSON** is refused (413) above `maxJsonTokens` structural characters before `JSON.parse`, which
   builds every value at once; realistic OTLP and Loki JSON has one per 10 to 35 bytes (measured
   on the bodies below), hostile JSON one per 1.5.
@@ -1067,6 +1075,11 @@ What the tests hold, each of which fails on the sources before the change:
   UTF-8 becomes U+FFFD wherever a string can stand.
 - *What a log record has beside its attributes* (`test/logs.test.ts`) is stored as metadata, an attribute of the same name wins, and with 128 entries, or
   64 KiB less a few bytes, what fits is added and nothing is refused. `test/levels.test.ts` compares 400 random resources with a model that is written without the lists made once.
+- *A long value* (`test/logs.test.ts`): refused past 8,192 bytes while nothing is set, stored whole up to 65,535 when `INGEST_LOG_VALUE_BYTES`
+  says so (OTLP and Loki, protobuf and JSON), with the limits beside it unchanged; a setting out of range refuses the logs and nothing else.
+- *What an event or a link left out* (`test/traces.test.ts`) is stored as its attribute `otel.dropped_attributes_count`, unless it has one of that
+  name or 128 already, and a span that is over 256 KiB only with these counts is stored without them.
+- *The unit `1/s`* (`test/otlp.test.ts`) is `_per_second`, as a unit in braces over `s` is.
 - *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values`, or with `null`, refused alone, exactly 128 names stored and 129 refused, and streams with neither
   `job` nor `instance` spread over the tenant's shards.
 

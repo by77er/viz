@@ -596,12 +596,12 @@ interface Under {
   attrs: Level
   /** The same with what the scope has beside its attributes, which a record has if it has room for it. */
   full: Level
-  /** What that is, in the order that it is stored in. */
-  scope: Beside
+  /** What that is, checked: `first` comes before what a record has beside its attributes, and `last` after it. */
+  first: readonly Pair[]
+  last: readonly Pair[]
 }
-const NO_SCOPE: Beside = { name: '', version: '', dropped: 0 }
 /** Above an entry of a Loki push. */
-const PUSHED: Under = { attrs: NOTHING, full: NOTHING, scope: NO_SCOPE }
+const PUSHED: Under = { attrs: NOTHING, full: NOTHING, first: [], last: [] }
 
 /** What an instrumentation scope has beside its attributes. */
 interface Beside {
@@ -610,43 +610,42 @@ interface Beside {
   dropped: number
 }
 
-/** What a record has beside its attributes, as metadata, in the order that it is stored in (contracts/LOGS.md §1). */
-function beside(scope: Beside, eventName: string, dropped: number, max: number): Pair[] {
-  const count = (n: number): string => (n === 0 ? '' : String(n))
-  const all: Pair[] = [
-    ['scope_name', scope.name],
-    ['scope_version', scope.version],
-    ['event_name', eventName],
-    ['dropped_attributes_count', count(dropped)],
-    ['scope_dropped_attributes_count', count(scope.dropped)],
-  ]
-  return all.filter(([, v]) => v !== '' && isValue(v, max))
-}
+const countText = (n: number): string => (n === 0 ? '' : String(n))
 
+/** With what a scope has beside its attributes, which is checked here, once for all of its records (contracts/LOGS.md §1). */
 function underScope(attrs: Level, scope: Beside, max: number): Under {
-  const own = beside(scope, '', 0, max).filter(([n]) => attrs.size(n) === undefined)
-  return { attrs, full: own.length === 0 ? attrs : new Level(attrs, own.sort(byName)), scope }
+  const mayHave = ([n, v]: Pair): boolean => v !== '' && isValue(v, max) && attrs.size(n) === undefined
+  const first = ([['scope_name', scope.name], ['scope_version', scope.version]] as Pair[]).filter(mayHave)
+  const last = ([['scope_dropped_attributes_count', countText(scope.dropped)]] as Pair[]).filter(mayHave)
+  return { attrs, full: first.length + last.length === 0 ? attrs : new Level(attrs, [...first, ...last].sort(byName)), first, last }
 }
 
 /**
  * A record's metadata, as what it has of its own (`own`: checked, in order) over a level; or why it is refused. That is never because of
  * what stands beside the attributes: an entry of it is left out if an attribute has its name, or if the record has no room for it.
  */
-function withBeside({ attrs, full, scope }: Under, own: Pair[], eventName: string, dropped: number, max: number): { under: Level; own: Pair[]; count: number } | string {
-  const add = (to: Pair[], e: Pair): Pair[] => (attrs.size(e[0]) !== undefined || to.some(([n]) => n === e[0]) ? to : [...to, e].sort(byName))
+function withBeside({ attrs, full, first, last }: Under, own: Pair[], eventName: string, dropped: number, max: number): { under: Level; own: Pair[]; count: number } | string {
+  const isNew = ([name]: Pair): boolean => !own.some(([n]) => n === name)
+  const mayHave = (e: Pair): boolean => e[1] !== '' && isValue(e[1], max) && attrs.size(e[0]) === undefined && isNew(e)
   // Nearly every record has room for all of it, and nothing but its attributes of its own.
-  const whole = eventName === '' && dropped === 0 ? own : beside(NO_SCOPE, eventName, dropped, max).reduce(add, own)
-  const count = together(full, whole)
-  if (typeof count === 'number') return { under: full, own: whole, count }
-  let some = own
-  let n = together(attrs, some)
-  if (typeof n === 'string') return n
-  for (const e of beside(scope, eventName, dropped, max)) {
-    const more = add(some, e)
-    const k = together(attrs, more)
-    if (typeof k === 'number') [some, n] = [more, k]
+  const beside = eventName === '' && dropped === 0 ? [] : ([['event_name', eventName], ['dropped_attributes_count', countText(dropped)]] as Pair[]).filter(mayHave)
+  const whole = beside.length === 0 ? own : [...own, ...beside].sort(byName)
+  const all = together(full, whole)
+  if (typeof all === 'number') return { under: full, own: whole, count: all }
+  let count = together(attrs, own)
+  if (typeof count === 'string') return count
+  if (count === LOG.maxMetadata) return { under: attrs, own, count }
+  let text = attrs.text
+  for (const [n, v] of own) text += n.length + utf8(v).length - (attrs.size(n) ?? 0)
+  const some = [...own]
+  for (const e of [...first.filter(isNew), ...beside, ...last.filter(isNew)]) {
+    const bytes = full.size(e[0]) ?? e[0].length + utf8(e[1]).length
+    if (count === LOG.maxMetadata || text + bytes > LOG.maxMetadataBytes) continue
+    some.push(e)
+    text += bytes
+    count++
   }
-  return { under: attrs, own: some, count: n }
+  return { under: attrs, own: some.sort(byName), count }
 }
 
 /** How many entries `own` (checked, in order) and what it stands under have together, or why a record of them is refused. */
