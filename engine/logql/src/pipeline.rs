@@ -2,6 +2,7 @@
 //! stages, applied to one entry at a time.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
@@ -275,6 +276,15 @@ impl CLabelFilter {
         })
     }
 
+    /// Whether the filter names `__error__`.
+    fn on_error(&self) -> bool {
+        match self {
+            CLabelFilter::Str(m) => m.name == ERROR,
+            CLabelFilter::Num(n, ..) | CLabelFilter::Dur(n, ..) | CLabelFilter::Bytes(n, ..) | CLabelFilter::Ip(n, ..) => n == ERROR,
+            CLabelFilter::And(a, b) | CLabelFilter::Or(a, b) => a.on_error() || b.on_error(),
+        }
+    }
+
     /// Does the entry pass? A value that does not convert passes with `LabelFilterErr`.
     fn eval(&self, labels: &mut LabelSet) -> bool {
         fn typed<T>(labels: &mut LabelSet, name: &str, conv: impl Fn(&str) -> Result<T, String>, test: impl Fn(T) -> bool) -> bool {
@@ -319,16 +329,37 @@ enum LabelFmtC {
     Template { dst: String, t: Template },
 }
 
-#[derive(Debug, Clone)]
-enum NameM {
-    Name(String),
-    M(StrMatcher),
+/// The labels that `drop` or `keep` lists: by name, or by name and value.
+#[derive(Debug, Clone, Default)]
+struct Named {
+    names: HashSet<String>,
+    matchers: HashMap<String, Vec<StrMatcher>>,
+}
+
+impl Named {
+    fn compile(items: &[NameOrMatcher]) -> Result<Named, Error> {
+        let mut out = Named::default();
+        for i in items {
+            match i {
+                NameOrMatcher::Name(n) => {
+                    out.names.insert(n.clone());
+                }
+                NameOrMatcher::Matcher(m) => out.matchers.entry(m.name.clone()).or_default().push(StrMatcher::compile(m)?),
+            }
+        }
+        Ok(out)
+    }
+
+    fn has(&self, name: &str, value: &str) -> bool {
+        self.names.contains(name) || self.matchers.get(name).is_some_and(|ms| ms.iter().any(|m| m.matches(value)))
+    }
 }
 
 #[derive(Debug, Clone)]
 enum CStage {
     Line(CLineFilter),
-    Label(CLabelFilter),
+    /// A label filter, and whether it names `__error__`.
+    Label(CLabelFilter, bool),
     Json(Option<Vec<(String, JsonPath)>>),
     Logfmt { strict: bool, keep_empty: bool, params: Vec<(String, String)> },
     Regexp(Regex, Vec<String>),
@@ -337,8 +368,8 @@ enum CStage {
     LineFormat(Template),
     LabelFormat(Vec<LabelFmtC>),
     Decolorize,
-    Drop(Vec<NameM>),
-    Keep(Vec<NameM>),
+    Drop(Named),
+    Keep(Named),
 }
 
 /// A compiled pipeline.
@@ -353,16 +384,6 @@ fn template(t: &str) -> Result<Template, Error> {
         crate::template::TemplateError::Unsupported(m) => Error::Unsupported(m),
         crate::template::TemplateError::Parse(m) => Error::Eval(m),
     })
-}
-
-fn names(items: &[NameOrMatcher]) -> Result<Vec<NameM>, Error> {
-    items
-        .iter()
-        .map(|i| match i {
-            NameOrMatcher::Name(n) => Ok(NameM::Name(n.clone())),
-            NameOrMatcher::Matcher(m) => Ok(NameM::M(StrMatcher::compile(m)?)),
-        })
-        .collect()
 }
 
 fn is_error_filter(s: &Stage) -> bool {
@@ -419,7 +440,11 @@ impl Pipeline {
         for s in order_stages(stages) {
             out.push(match s {
                 Stage::LineFilter(f) => CStage::Line(CLineFilter::compile(f)?),
-                Stage::LabelFilter(f) => CStage::Label(CLabelFilter::compile(f)?),
+                Stage::LabelFilter(f) => {
+                    let f = CLabelFilter::compile(f)?;
+                    let on_error = f.on_error();
+                    CStage::Label(f, on_error)
+                }
                 Stage::Json(params) => {
                     if params.is_empty() {
                         CStage::Json(None)
@@ -451,8 +476,8 @@ impl Pipeline {
                     CStage::LabelFormat(c)
                 }
                 Stage::Decolorize => CStage::Decolorize,
-                Stage::Drop(items) => CStage::Drop(names(items)?),
-                Stage::Keep(items) => CStage::Keep(names(items)?),
+                Stage::Drop(items) => CStage::Drop(Named::compile(items)?),
+                Stage::Keep(items) => CStage::Keep(Named::compile(items)?),
             });
         }
         Ok(Pipeline { stages: out, now_ns: None })
@@ -482,7 +507,10 @@ impl Pipeline {
                         return None;
                     }
                 }
-                CStage::Label(f) => {
+                CStage::Label(f, on_error) => {
+                    if *on_error {
+                        labels.ask_error();
+                    }
                     if !f.eval(labels) {
                         return None;
                     }
@@ -542,9 +570,13 @@ impl Pipeline {
                     } else {
                         // Requested keys that are absent become empty labels, unless a label of
                         // that name already exists.
+                        let mut first: HashMap<&str, &str> = HashMap::new();
+                        for p in &pairs {
+                            first.entry(p.key).or_insert(&p.value);
+                        }
                         for (name, key) in params {
-                            match pairs.iter().find(|p| p.key == key) {
-                                Some(p) => labels.add_parsed(name, &p.value),
+                            match first.get(key.as_str()) {
+                                Some(v) => labels.add_parsed(name, v),
                                 None => {
                                     if !labels.has(name) {
                                         labels.add_parsed(name, "");
@@ -629,24 +661,8 @@ impl Pipeline {
                         line = Cow::Owned(s);
                     }
                 }
-                CStage::Drop(items) => {
-                    labels.retain(|n, v| {
-                        !items.iter().any(|i| match i {
-                            NameM::Name(x) => x == n,
-                            NameM::M(m) => m.name == n && m.matches(v),
-                        })
-                    });
-                }
-                CStage::Keep(items) => {
-                    labels.retain(|n, v| {
-                        n == ERROR
-                            || n == ERROR_DETAILS
-                            || items.iter().any(|i| match i {
-                                NameM::Name(x) => x == n,
-                                NameM::M(m) => m.name == n && m.matches(v),
-                            })
-                    });
-                }
+                CStage::Drop(list) => labels.retain(|n, v| !list.has(n, v)),
+                CStage::Keep(list) => labels.retain(|n, v| n == ERROR || n == ERROR_DETAILS || list.has(n, v)),
             }
         }
         Some(line)

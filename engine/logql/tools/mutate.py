@@ -6,7 +6,7 @@ scratch directory (never to the shared tree), run the suites, and report which c
     python3 -I tools/mutate.py --check   runs nothing: every mutant's text still occurs exactly once
 
 Suites: `unit` (cargo test --lib), `api` (tests/api.rs), `semantics` (tests/semantics.rs),
-`limits` (tests/limits.rs), `conformance` (tests/conformance.rs,
+`limits` (tests/limits.rs), `feed` (tests/feed.rs), `conformance` (tests/conformance.rs,
 needs testdata/loki-oracle/cases.json), `props` (tests/props.rs, PROPTEST_CASES=32) and, with
 --loki-cases/--loki, `differential`: the case file is re-exported from the mutant with the
 same generator seed and rounds and compared with the Loki outputs already recorded for it
@@ -45,11 +45,11 @@ MUTANTS = [
     (10, 'unwrapped label kept in the series labels', 'src/eval.rs',
      'ls.remove(&u.label);\n                        v', 'v'),
     (11, 'offset sign flipped', 'src/eval.rs',
-     'let t = grid.t(i).saturating_sub(r.offset_ns);\n            let a = samples', 'let t = grid.t(i).saturating_add(r.offset_ns);\n            let a = samples'),
+     'let t = grid.t(i).saturating_sub(r.offset_ns);\n                    let a = samples', 'let t = grid.t(i).saturating_add(r.offset_ns);\n                    let a = samples'),
     (12, 'log query end inclusive', 'src/eval.rs',
-     'if err.is_some() || row.ts_ns < start || row.ts_ns >= end {', 'if err.is_some() || row.ts_ns < start || row.ts_ns > end {'),
+     'self.matched && ts >= self.start && ts < self.end\n', 'self.matched && ts >= self.start && ts <= self.end\n'),
     (13, 'direction ignored (always forward)', 'src/eval.rs',
-     'let fwd = opts.direction == Direction::Forward;', 'let fwd = true;'),
+     'fwd: opts.direction == Direction::Forward,', 'fwd: true,'),
     (14, '__error__ filters not moved after the other label filters', 'src/pipeline.rs',
      'out.extend(stages[i..j].iter().filter(|s| !is_error_filter(s)));\n                out.extend(stages[i..j].iter().filter(|s| is_error_filter(s)));',
      'out.extend(stages[i..j].iter());'),
@@ -58,8 +58,7 @@ MUTANTS = [
     (16, 'missing label in a template prints <no value>', 'src/template/mod.rs',
      'None => V::Str(String::new()),\n                };\n                rest = r;', 'None => V::NoValue,\n                };\n                rest = r;'),
     (17, 'by and without swapped in range-aggregation grouping', 'src/eval.rs',
-     'Some(Grouping { without: false, labels: keep }) => labels.into_iter().filter(|(n, _)| keep.contains(n)).collect(),',
-     'Some(Grouping { without: false, labels: keep }) => labels.into_iter().filter(|(n, _)| !keep.contains(n)).collect(),'),
+     'self.names.contains(name) != self.without', 'self.names.contains(name) == self.without'),
     (18, 'absent_over_time takes labels from regex matchers too', 'src/eval.rs',
      'if m.op == MatchOp::Eq && !labels', 'if m.op != MatchOp::Ne && !labels'),
     (19, 'line filters after decolorize see the decolorized line', 'src/pipeline.rs',
@@ -86,8 +85,8 @@ MUTANTS = [
     (30, 'regex nesting limit lifted', '../goregex/src/lib.rs',
      '.nest_limit(limits.nest)', '.nest_limit(u32::MAX)'),
     (22, 'equal timestamps in a backward log query tie-broken by descending stream labels', 'src/eval.rs',
-     'b.0.cmp(&a.0).then_with(|| key_list[a.2].cmp(&key_list[b.2])).then(b.1.cmp(&a.1))',
-     'b.0.cmp(&a.0).then_with(|| key_list[b.2].cmp(&key_list[a.2])).then(b.1.cmp(&a.1))'),
+     '.then_with(|| if a.slot == b.slot { std::cmp::Ordering::Equal } else { keys[a.slot].cmp(&keys[b.slot]) })',
+     '.then_with(|| if a.slot == b.slot { std::cmp::Ordering::Equal } else { way(keys[a.slot].cmp(&keys[b.slot])) })'),
     # Group names Go accepts and the regex crate cannot hold (`(?P<1>…)`, a repeat; engine/goregex).
     (31, 'regexp stage: a group name the regex crate cannot hold is a parse error, not Unsupported', 'src/parser.rs',
      'crate::goregex::translate(&re, true)', 'crate::goregex::translate("", true)'),
@@ -96,6 +95,55 @@ MUTANTS = [
      'crate::goregex::compile(&regex, crate::goregex::Wrap::Anchored, false,'),
     (33, 'matchers keep group names (a name Go accepts is refused)', '../goregex/src/lib.rs',
      'Ok(compile(p, Wrap::Anchored, false, &Limits::default())?)', 'Ok(compile(p, Wrap::Anchored, true, &Limits::default())?)'),
+    # Series made for the aggregation above them, and rows given one at a time (tests/feed.rs).
+    (34, 'an average over averages made as one', 'src/eval.rs',
+     '        _ => false,\n    }\n}\n\n/// What the series of a range', '        VecOp::Avg => range == RangeOp::AvgOverTime,\n        _ => false,\n    }\n}\n\n/// What the series of a range'),
+    (35, 'the greatest of k series taken from one', 'src/eval.rs',
+     'VecOp::Max => range == RangeOp::MaxOverTime,', 'VecOp::Max | VecOp::Topk => range == RangeOp::MaxOverTime,'),
+    (36, "a range aggregation's own grouping forgotten where the one above it merges", 'src/eval.rs',
+     '            keep.push(g.as_ref().map_or_else(nothing, Names::of));', '            keep = vec![g.as_ref().map_or_else(nothing, Names::of)];'),
+    (37, "an error seen only where its label is kept", 'src/eval.rs',
+     'if let Some(e) = ls.get(ERROR) {', 'if let Some(e) = ls.get(ERROR).filter(|_| self.keeps(ERROR)) {'),
+    (38, 'absent_over_time looks at one of its series', 'src/eval.rs', '            keep = vec![nothing()];', '            drop(nothing());'),
+    (39, 'counts per point: a sample stays one point too long', 'src/eval.rs',
+     '            lines[at.1] -= 1;', '            lines[(at.1 + 1).min(lines.len() - 1)] -= 1;'),
+    (40, 'counts per point: the samples held so far are dropped, not carried over', 'src/eval.rs',
+     '        for (ts, value) in &v {', '        for (ts, value) in v.iter().skip(1) {'),
+    (41, 'a row between two windows is read', 'src/eval.rs',
+     '            let (first, end) = self.windows(ts);\n            first < end', '            let (first, end) = self.windows(ts);\n            first <= end'),
+    (42, 'lines that did not parse counted without being asked for', 'src/eval.rs',
+     'Unparsed::IfAsked => ls.error_asked(),', 'Unparsed::IfAsked => true,'),
+    (43, 'a line whose label filter failed counted too', 'src/eval.rs',
+     'let counted = matches!(e, ERR_JSON | ERR_LOGFMT)', 'let counted = (true || matches!(e, ERR_JSON | ERR_LOGFMT))'),
+    (44, 'entries of one time and stream in order of arrival, whatever is asked', 'src/eval.rs',
+     'way(if by_line { a.line.cmp(&b.line) }', 'way(if by_line && a.seq == b.seq { a.line.cmp(&b.line) }'),
+    (45, 'a full answer passes over a row at the time of its last entry', 'src/eval.rs',
+     'if self.fwd { ts > w } else { ts < w }', 'if self.fwd { ts >= w } else { ts <= w }'),
+    (46, 'an instant answer in the order its series were made', 'src/eval.rs',
+     'if !sorted(e) {', 'if false && !sorted(e) {'),
+    (47, 'a bad regular expression of a line filter found only when it runs', 'src/parser.rs',
+     'LineFilterOp::Match | LineFilterOp::NotMatch if self.compile => {', 'LineFilterOp::Match | LineFilterOp::NotMatch if false && self.compile => {'),
+    (48, 'a range of exactly max_steps steps refused', 'src/lib.rs', 'if steps > opts.max_steps as u128 {', 'if steps >= opts.max_steps as u128 {'),
+    (49, 'a full answer settles one entry early', 'src/eval.rs',
+     '.filter(|_| self.entries.len() == self.limit)', '.filter(|_| self.entries.len() + 1 >= self.limit)'),
+    (50, 'the slot of a stream kept when the slots move', 'src/eval.rs',
+     "        // Slots moved: the current stream's is looked up again.\n        self.slot = None;\n", ''),
+    (51, 'a row with an __error__ beside it counted as any other', 'src/eval.rs', 'all(|(n, _)| n != ERROR && (!self.keeps(n)', 'all(|(n, _)| (!self.keeps(n)'),
+    (52, 'a line that did not parse counted where a value is unwrapped', 'src/eval.rs', 'if r.unwrap.is_some() || !matches!(op,', 'if !matches!(op,'),
+    (53, 'samples that became points not given back', 'src/eval.rs', '        meter.release(SAMPLE * v.len() as u64);\n', ''),
+    (54, 'what a series held not given back at the end', 'src/eval.rs', '            meter.release(held);\n', '            let _ = held;\n'),
+    (55, 'a filter on __error__ before the parser counts as asking', 'src/labels.rs', 'self.asked |= self.has_error();', 'self.asked = true;'),
+    (56, 'an error passed over under two groupings', 'src/eval.rs', '            if !counted {', '            if !counted && self.keep.len() < 2 {'),
+    (57, 'the order of a sort lost through an operator', 'src/eval.rs', 'sorted(if right { rhs } else { lhs })', 'false && sorted(if right { rhs } else { lhs })'),
+    (58, 'the order of a sort lost through topk and label_replace', 'src/eval.rs', 'MetricExpr::LabelReplace { inner, .. } => sorted(inner),', 'MetricExpr::LabelReplace { inner, .. } => false && sorted(inner),'),
+    (59, 'the order of a sort taken from the left under group_right', 'src/eval.rs', 'let right = lhs.is_scalar() || matches!(matching.group, Some((false, _)));', 'let right = lhs.is_scalar();'),
+    (60, 'the order of a sort on either side of an operator kept', 'src/eval.rs', 'sorted(if right { rhs } else { lhs })', 'sorted(if right { rhs } else { lhs }) || sorted(rhs)'),
+    (61, 'the names of a grouping compared one by one', 'src/eval.rs', 'self.names.contains(name) != self.without', 'self.names.iter().any(|n| n == name) != self.without'),
+    (62, 'the names of drop and keep compared one by one', 'src/pipeline.rs', 'self.names.contains(name) ||', 'self.names.iter().any(|n| n == name) ||'),
+    (63, "a line's labels never indexed", 'src/labels.rs', 'const FEW: usize = 24;', 'const FEW: usize = usize::MAX;'),
+    (64, 'a stream with an __error__ of its own counted', 'src/eval.rs', 'if self.line_only && !self.stream_error && row', 'if self.line_only && row'),
+    (65, 'unwrapped values added series by series', 'src/eval.rs', 'RangeOp::BytesRate | RangeOp::SumOverTime),\n        VecOp::Min', 'RangeOp::BytesRate),\n        VecOp::Min'),
+    (66, 'the index of a label not moved with it', 'src/labels.rs', '                self.index.insert(n.clone(), i);\n', '                let _ = n;\n'),
 ]
 
 
@@ -143,6 +191,7 @@ def main():
     suites = [('unit', ['cargo', 'test', '-q', '--lib']), ('api', ['cargo', 'test', '-q', '--test', 'api']),
               ('semantics', ['cargo', 'test', '-q', '--test', 'semantics']),
               ('limits', ['cargo', 'test', '-q', '--test', 'limits']),
+              ('feed', ['cargo', 'test', '-q', '--test', 'feed', '--', '--test-threads', '2']),
               ('conformance', ['cargo', 'test', '-q', '--test', 'conformance']),
               ('props', ['cargo', 'test', '-q', '--test', 'props', '--', '--test-threads', '2'])]
     if pick:
@@ -193,6 +242,9 @@ def main():
     for mid, desc, r in rows:
         print(f'| {mid} | {desc} | ' + ' | '.join(r.get(n, r.get('build', r.get('error', '')))
                                                     for n in names) + ' |')
+    left = [m for m, _, r in rows if 'caught' not in r.values()]
+    print(f'{len(rows) - len(left)} of {len(rows)} mutants caught; not caught: {left}')
+    sys.exit(1 if left else 0)
 
 
 main()

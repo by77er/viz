@@ -128,7 +128,7 @@ bounds that tree and nothing else needs a guard. A query past a limit gets
 
 | Limit | Value | What counts |
 |---|---|---|
-| `MAX_QUERY_BYTES` | 128 KiB | query text |
+| `MAX_QUERY_BYTES` | 128 KiB | query text (the query service allows 16 KiB, as for PromQL) |
 | `MAX_DEPTH`, parser recursion | 100 | counted on the way down: braces, unary operators, the right side of `^`, each precedence level entered, parentheses two levels each |
 | `MAX_DEPTH`, tree height | 100 | counted on the way up: a chain `a && b && c`, `x + y + z` or `{ } >> { } >> { }` is parsed by a loop but builds a tree one level deeper per operator |
 | `REGEX_NEST_LIMIT` | 64 | nesting in the translated pattern as the regex parser counts it (each group, repetition, alternation, concatenation, bracketed class; a Go `\d` or `\b` becomes a class or group, one level); the regex compiler recurses over it |

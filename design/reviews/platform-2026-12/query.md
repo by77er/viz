@@ -172,6 +172,9 @@ query is at the 300 ms median, and a trace by id is inside one second without th
   (`engine/wasm-query/src/logs.rs:309`, refusal at 331).
 - **Fix:** keep only the labels that the aggregation names before series are made, which is what `keep` does by hand:
   medium, in one place. Meanwhile name `keep` in the refusal and on the query page: small.
+- **Repaired** (D115), that way: where the aggregation directly above a range is unchanged by it (a sum of counts, sizes, rates or sums;
+  the least of the least, the greatest of the greatest), only the labels it keeps make a series. Other aggregations still need `keep`, and
+  the refusal and the query page say so. The 30,000 lines of QRY-F2 hold as before.
 
 ### QRY-F4 (major): the plan does not say that a query will be refused
 
@@ -295,7 +298,10 @@ The query page does not say:
 - that "Browsers can read them" (the cost headers) holds only for origins that the operator lists: a request from
   another origin gets no cross-origin headers at all.
 
-`query/README.md` says "No Grafana data source has been pointed at viz" at line 1222 and reports such a run at 646 and
+**Repaired** (D115): both of the first list, and the query page says what the second list names. A range of 11,000 steps is answered since
+D138. The other three small differences stay; the division by zero is on the query page.
+
+`query/README.md` said "No Grafana data source has been pointed at viz" at line 1222 and reported such a run at 646 and
 820.
 
 ### Where viz is right and the original is not

@@ -61,12 +61,20 @@ impl Limits {
     /// The complexity guard: checks the query text against `max_query_bytes` and
     /// `max_depth`. Runs before the parser sees the query.
     pub fn check_query(&self, query: &str) -> Result<(), QueryError> {
-        if query.len() as u64 > self.max_query_bytes {
-            return Err(QueryError::limit(Limit::MaxQueryBytes, self.max_query_bytes, query.len() as u64, "bytes of query text"));
-        }
+        self.check_length(query)?;
         let depth = estimate_depth(query, self.max_depth);
         if depth > self.max_depth {
             return Err(QueryError::limit(Limit::MaxDepth, self.max_depth, depth, "levels of nesting (brackets and operators)"));
+        }
+        Ok(())
+    }
+}
+
+impl Limits {
+    /// `max_query_bytes` alone: for a language whose parser bounds its own depth (LogQL, TraceQL).
+    pub fn check_length(&self, query: &str) -> Result<(), QueryError> {
+        if query.len() as u64 > self.max_query_bytes {
+            return Err(QueryError::limit(Limit::MaxQueryBytes, self.max_query_bytes, query.len() as u64, "bytes of query text"));
         }
         Ok(())
     }
