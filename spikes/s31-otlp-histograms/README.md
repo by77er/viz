@@ -222,9 +222,28 @@ namespace, queue, domain or Durable Object namespace named `viz-hist-`, and the 
 A review of the branch changed the code: a gauge or sum of a second scope is stored and noted instead of refused (the row in the
 table above is from the tests, `edge/test/histograms.test.ts`), what cannot be read of a histogram costs its points only, one batch is
 settled with a shard before the next at the active-series limit, and what a request may cost has bounds of its own (D108, items 4, 10, 12
-and 13). None of that ran on Cloudflare. `edge/README.md` has what was measured here. A second review
+and 13). None of that ran on this first stage; it ran on the second one, below. `edge/README.md` has what was measured here. A second review
 changed the code once more (the name of a metric, the flags of a JSON point). The comparison of 1,000 random requests with Prometheus
 3.17.0 was made again after it, here: 17,707 points, 93,740 samples, none different.
 
-**To be measured on the next stage:** the suites `ingest`, `histograms`, `docs` and `ingest-senders`; the memory of an isolate with six and
-with ten default Collector batches at once; the CPU time of a request at `maxLabelBytes`, which is 0.45 to 1.1 s here (Node 22).
+## The second stage, 2027-01-01
+
+`viz-hist-*` again, without the web app, deployed 00:50 to 00:52 UTC from `14f9b3ed`, with an expiry of five hours and a worst case of US$2
+stated first. `deploy/e2e.sh up --stage hist` made it, with two tenants.
+
+**End-to-end suites** `ingest`, `histograms`, `docs` and `ingest-senders` (Prometheus, the Collector, Alloy and Promtail as programs): 77 passed, 4
+failed, 23 known defects, 1 skipped. The four are of `docs` and ask for the web app. The skipped one, the limits test (`HIS-09`), passed in a run of its own.
+`DOC-39` passed although it was marked as a known defect: the page says what it asks, so the mark is gone.
+
+**Ten default Collector batches at once** (`stage/ten.sh after`; each 8,192 points of histograms, 1.6 MiB, 20 KiB with gzip; four rounds, each at a full
+minute, from one client outside Cloudflare):
+
+| At once | Stored | Refused, to be sent again (503, "ingest buffer is full") | Any other answer | Client time, median of a round |
+|---|---|---|---|---|
+| 6 | 24 of 24 | 0 | 0 | 2.7 to 3.5 s |
+| 10 | 28 of 40 | 12 | 0 | 2.6 to 3.1 s |
+
+It was 28 of 40 before the review's changes as well.
+
+**Still to be read from Cloudflare's analytics:** the memory of the isolates in those minutes, and the CPU time of a request at `maxLabelBytes`, which is 0.45 to
+1.1 s here (Node 22). Ten such requests of three shapes, and ten at a tenth of the bound, were sent between 01:06 and 01:13 UTC.
