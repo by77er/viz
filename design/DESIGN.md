@@ -180,9 +180,9 @@ The read path therefore never evaluates "per shard"; it groups rows by key range
 every shard's contribution (§6.2).
 
 Spans and log records route by the same sender key (for OTLP, the resource's service name,
-namespace and instance id; for Loki push, the stream's `job` and `instance`), to shards of
-their own: the pools `{pool}/traces` and `{pool}/logs`, so a shard stream holds one signal
-(`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
+namespace and instance id; for Loki push, the stream's `job` and `instance`, or the stream by itself
+when it has neither), to shards of their own: the pools `{pool}/traces` and `{pool}/logs`, so a
+shard stream holds one signal (`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
 default, on in production from #21, D91; stage 2, 2026-11-19): edge appends there, those shards seal, register (D61) and are
 flushed and recorded like any other, and their files are listed by the ledger (§4.3, §5.1).
 A tail read names the signals it wants by the batches' header byte (`signals: [1]` for a
@@ -1037,8 +1037,9 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   catalog from the MCP server's own `tools/list` answer, into one `docs/site.json` that the gateway
   bundles; tests fail when the pages and the code disagree or when an example does not pass the code
   that would receive it (`docs/README.md`). The site's paths are a contract (`contracts/site.json`): none
-  is routed to a backend, and the app may claim none. A mistyped `/docs/` address is a 404 page for a
-  browser and the JSON 404 for anything else; a gateway that is not on the canonical origin (a stage)
+  is routed to a backend, and the app may claim none. The address that an error gives as its `type`
+  (`/problems/<code>`) is a redirect to the row that says what to do about the code. A mistyped `/docs/`
+  address is a 404 page for a browser and the JSON 404 for anything else; a gateway that is not on the canonical origin (a stage)
   tells crawlers not to index it and keeps the canonical link on `viz.bitcru.sh`; answers chosen by
   `Accept` are `private`, so no shared cache may sit in front of the gateway (`deploy/README.md`).
 

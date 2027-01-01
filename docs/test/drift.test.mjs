@@ -80,6 +80,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.limits.tenantFields,
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
+    ...f.errors.monitors.map((e) => e.code),
     'remote_write', // Prometheus's name for it
     ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts', 'max_query_bytes'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
@@ -124,11 +125,29 @@ test('every scope a page names is a scope, and every scope is explained', () => 
   for (const s of f.oauth.scopes) assert.ok(f.control.scopes.includes(s), `OAuth offers ${s}, which control does not have`)
 })
 
+test('no error of the monitors API escapes the scan of its source', () => {
+  const codes = f.errors.monitors.map((e) => e.code)
+  const src = join(HERE, '../ruler/src')
+  let seen = 0
+  for (const file of readdirSync(src).filter((n) => n.endsWith('.ts'))) {
+    const text = readFileSync(join(src, file), 'utf8')
+    for (const m of text.matchAll(/new ApiError\(([^,]*),([^,]*),/g)) {
+      assert.match(`${m[1]},${m[2]}`, /^\d{3}, '[a-z_]+'$/, `ruler/src/${file}: an error whose status or code the scan cannot read`)
+      seen++
+    }
+    for (const [, code] of text.matchAll(/\bcode(?:: | = )'([a-z_]+)'/g)) assert.ok(codes.includes(code), `ruler/src/${file}: ${code}`)
+  }
+  assert.ok(seen >= 12, `only ${seen}`)
+  // What a key that is refused gets, which no ApiError carries.
+  for (const [status, code] of [[401, 'unauthorized'], [403, 'forbidden']]) assert.deepEqual(f.errors.monitors.find((e) => e.code === code)?.statuses, [status], code)
+})
+
 test('every error code a page names is one the code raises, and every one is listed', () => {
   const codes = new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))
   const prompts = new Set(live.prompts.map((p) => p.name))
   for (const c of codes) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${c}\``), `errors-and-limits does not list ${c}`)
   for (const e of f.errors.query) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${e.errorType}\``), `no ${e.errorType}`)
+  for (const e of f.errors.monitors) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${e.code}\` | \`${e.statuses.join('`, `')}\``), `no ${e.code} of the monitors API`)
   // A kebab-case code span is an error code, or one of these words that are not.
   const words = new Set(['streamable-http', 'server-card', 'api-catalog', 'claude-readonly', 'viz-data', 'viz-key', 'service-doc', 'service-desc', 'getting-started', 'insufficient-scope', 'x-www-form-urlencoded', 'x-protobuf', 'mcp-server-card', 'linkset-json'])
   // The rules a warning in `lint` can name for a query (control/src/querycheck.ts).
@@ -140,6 +159,25 @@ test('every error code a page names is one the code raises, and every one is lis
     }
   }
   assert.deepEqual([...bad], [], 'kebab-case names on the pages that are not error codes')
+})
+
+test('the address that an error gives as its type leads to the row of its code, for every code that the services raise', () => {
+  const { prefix, page } = f.site.problems
+  // what the services write into `type` is the address that the contract gives
+  for (const file of ['control/src/errors.ts', 'mcp/src/index.ts', 'mcp/src/rest.ts']) {
+    const types = [...readFileSync(join(ROOT, file), 'utf8').matchAll(/\btype: (`[^`]*`|'[^']*')/g)].map((m) => m[1]).filter((t) => t.includes('http'))
+    assert.ok(types.length >= 1, `${file} writes no type`)
+    for (const t of types) assert.match(t, new RegExp(`^\`${site.origin}${prefix}\\$\\{[a-z.]+\\}\`$`), `${file}: ${t}`)
+  }
+  const codes = [...new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))].sort()
+  assert.deepEqual(Object.keys(site.problems), codes)
+  for (const code of codes) {
+    assert.equal(site.problems[code], `${page}#code-${code}`)
+    const row = site.files[page].text.split(`<tr id="code-${code}">`)
+    assert.equal(row.length, 2, `${page} has one row with the id code-${code}`)
+    assert.match(row[1].split('</tr>')[0], new RegExp(`^<td data-key><code>${code}</code></td>.*<td data-label="What to do">[A-Z].{15,}</td>$`), code)
+    assert.doesNotMatch(row[1].split('</tr>')[0], /\{message\}/, `${code}: what the error says is named as it is called there`)
+  }
 })
 
 test('the numbers on the pages are the code\'s: limits, lifetimes and rate limits come from tables generated from it', () => {

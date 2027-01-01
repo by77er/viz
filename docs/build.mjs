@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { ROOT, loadFacts, liveMcp } from './lib/sources.mjs'
-import { frontMatter, render, plain } from './lib/markdown.mjs'
+import { codeId, frontMatter, render, plain } from './lib/markdown.mjs'
 import { blocks, expand } from './lib/generate.mjs'
 import { pageHtml } from './lib/page.mjs'
 import { combinedOpenApi } from './lib/openapi.mjs'
@@ -170,6 +170,14 @@ export async function build() {
   }
   add('/.well-known/api-catalog', 'catalog', 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"', JSON.stringify(catalog, null, 1))
 
+  // Where the address leads that an error gives as its `type` (contracts/site.json `problems`): to the row of its code.
+  const { prefix, page } = f.site.problems
+  const explained = pages.find((p) => p.path === page)
+  const problems = Object.fromEntries([...new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))].sort().map((code) => {
+    if (!explained?.ids.has(codeId(code))) throw new Error(`${page} has no row for the code ${code}, and an error names ${prefix}${code}`)
+    return [code, `${page}#${codeId(code)}`]
+  }))
+
   checkLinks(pages, files)
   const site = f.site
   const inside = (p) => site.prefixes.some((x) => p.startsWith(x) || `${p}/` === x) || site.exact.includes(p)
@@ -183,6 +191,7 @@ export async function build() {
     pages: pages.map((p) => p.path),
     files: Object.fromEntries([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     notFound,
+    problems,
   }
 }
 

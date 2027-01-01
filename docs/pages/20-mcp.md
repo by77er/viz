@@ -213,7 +213,7 @@ A client asks for `read dashboards:read monitors:read` unless it asks for more. 
 
 {{block:oauth-scopes}}
 
-With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key the same call is a tool error, `missing-scope`.
+With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key, a tool that the key may not call is answered as one that does not exist: `Tool … not found`.
 
 ## API keys {#api-keys}
 
@@ -238,6 +238,10 @@ Every tool returns compact text within `max_tokens` (each tool has its own defau
 A tool that refuses returns a tool result with `isError: true` and an error with a `code`, a `message`, and a `fix` that says what to change; the protocol call itself succeeds. Errors of the request itself (no credential, a bad token, a refused origin) are HTTP errors. Every code:
 
 {{block:errors-mcp}}
+
+When the control plane refuses what a tool asked of it, the tool passes its code on:
+
+{{block:errors-mcp-passed-on}}
 
 ## The JSON mirror {#rest-mirror}
 
