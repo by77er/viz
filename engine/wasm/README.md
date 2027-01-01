@@ -18,7 +18,8 @@ and a TypeScript binding (`js/`) that implements the storage half of `contracts/
 ```
 ./build.sh                 # release, fat LTO, +simd128,+bulk-memory → js/viz_engine.wasm
 CARGO_TARGET_DIR=$PWD/target cargo test -j 2   # 7 native ABI tests
-npm install && npm test    # 19 tests in workerd
+node ../../deploy/ci/component.mjs engine/wasm --setup   # the packages, here and in bench/
+npm test                   # 19 tests in workerd
 node tools/same_metrics.mjs OLD_DIR              # metrics identical to an older build
 npx tsc --noEmit
 node tools/measure.mjs     # Node figures

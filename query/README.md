@@ -58,10 +58,7 @@ and Loki's HTTP APIs over the tenant's span and log tables and shards, behind
 | `tools/mutants.mjs` | The mutation check |
 
 ```
-(cd ../engine/wasm && ./build.sh)         # the write path's module (flush needs it; owned by engine/wasm)
-(cd ../engine/wasm-query && ./build.sh)   # the read path's module
-npm install
-tools/gen-signal-fixtures.sh               # the trace and log fixtures (test/fixtures/signals/, git-ignored; builds a native example)
+node ../deploy/ci/component.mjs query --setup   # what is not in git: the packages, here and in edge/; both engines, if they are not built yet; the trace and log fixtures
 npx vitest run --maxWorkers=2              # 163 tests in workerd, 19 files, 2 to 6 minutes on a loaded machine (`npm test` uses every core)
 npx tsc --noEmit                           # clean
 npm run measure                            # both local measurements (split execution about 2 minutes, cardinality about 3)

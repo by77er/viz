@@ -308,8 +308,7 @@ segments of one run go in sequence, because each unit must extend the watermark.
 ## How it was verified
 
 ```
-(cd ../engine/wasm && ./build.sh)       # the tests import ../engine/wasm/js/viz_engine.wasm
-npm install
+node ../deploy/ci/component.mjs flush --setup   # what is not in git: the packages, here and in bench/; the engines, if they are not built yet
 npx vitest run --maxWorkers=2 --fsModuleCachePath <a dir of this tree's own>   # 85 tests (2026-12-05, after the review of D90: all pass)
 npm run profile                 # D82's profile, prints PROFILE lines (not a pass/fail suite)
 npx tsc --noEmit                # clean

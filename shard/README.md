@@ -908,7 +908,7 @@ changes flush, compaction, stack and design; the keys branch control and the app
 ## How it was verified
 
 ```
-npm install
+node ../deploy/ci/component.mjs shard --setup   # what is not in git: the packages; the engines, if they are not built yet
 npx vitest run --maxWorkers=2   # 120 tests in workerd, 13 files (2026-11-26, after the re-check of D72)
 npx tsc --noEmit                # clean
 node scripts/mutants.mjs        # on a copy outside the git checkout (see the script)

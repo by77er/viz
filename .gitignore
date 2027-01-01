@@ -15,3 +15,4 @@ engine/traceql/tools/godiff/.work/
 app/dist-new/
 __pycache__/
 e2e/results/
+tsconfig.ci.json

@@ -34,7 +34,8 @@ changes no component: everything it needs from one is under "Needed changes".
 | `gateway/src/site.ts`, `gateway/test/site.test.ts` | The public docs and discovery files (D98): `docs/site.json` served by path with its headers, the Markdown answer to `Accept: text/markdown`, the origin of a stage; held to `contracts/site.json` (see "The public docs") |
 | `stage/` | The one shim a staged deployment needs (queue names, see "Needed changes" 1) |
 | `trial/` | Trial 2: `sink/index.ts`, a webhook receiver Worker for a stage, and `trial2.mjs`, which drives a stage end to end (monitors, alerting, MCP) and reports. Trial 3: `probe/index.ts`, a stand-in for the ruler's `SINK` binding |
-| `ci/matrix.mjs` | Which components CI checks in this checkout |
+| `ci/matrix.mjs` | Which components CI checks in this checkout, and what each of them needs for it |
+| `ci/component.mjs` | The same for one component on your machine: `node deploy/ci/component.mjs <component>` installs what its tests need, builds the engines if they are not there, and runs the type check, the tests and the further checks that CI runs. `--setup` stops after the first part, `--print` only says what it would do (`test/component.test.mjs`) |
 | `ci/browsers.mjs`, `ci/browsers/` | The suites that need a browser: the jobs, what each runs and reads, which a pull request's files start, and running one by hand; and the lockfile that pins Playwright for them ("In a browser", D109) |
 | `ci/passed.mjs` | The verdict of the check "CI passed": every job that had something to do ran and passed |
 | `ci/mutants-check.cjs` | What a mutation harness's `--check` does: each mutant's text still occurs in its file, once; nothing is run or written. `test/mutants-check.test.mjs` runs it for every harness in the repository. It also runs each harness in a copy where no test can start: a harness must first show that the tests pass without a mutant, and otherwise say so and exit with 2, because a run whose tests could not start proves nothing |
@@ -2125,6 +2126,9 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **One component, checked as CI does (`ci/component.mjs`, D143, 2027-01-01).** `test/component.test.mjs`, seven tests: what the command does for each component is what
+  `ci.yml` does; in a small pretended checkout it really runs, in order, stops at the first failure and ends with its status; and the two lists of directories, in the root README and in
+  `spikes/README.md`, are those that are there. `scripts/mutants-app.mjs "component:"` on a copy of the tree: **10 of 10 killed**.
 - **The longer metadata values of log records (D116, 2027-01-01).** The rule `log-metadata-values` came with #69: `scripts/mutants-release.mjs log-metadata-values`, on a copy of the tree, **7 of 7 killed**. #71 set the variable in
   production, and with it the mutant "the release with the readers writes such values too" lost its aim. In its place are "production stores less than a row can hold" and "production no longer stores them":
   **2 of 2 killed**, by `test/configure.test.mjs`. With the variable set four tests failed at first, because they build the release before every switch and did not know this one: `SWITCHES` in `test/fake-account.mjs` lists it now.
