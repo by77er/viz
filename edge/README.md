@@ -1078,6 +1078,12 @@ with another reason, because the name is no longer one), and 489 damaged metrics
 48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
 8,200 entries.
 
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, after the merge with main (#62): 320 of 320; `tsc` clean. Real senders with the files of "Send data" as printed
+(Prometheus, the Collector, Alloy, Promtail; `e2e/suites/ingest-senders.e2e.mjs`) against a whole viz on this machine: 5 of 5.
+
+**Other readers.** `scripts/otel-corpus.mjs` now sends scopes, event names, counts of dropped attributes and metadata names to be mended. Seeds 1 and 2, scale 2 (3,949 spans, 11,576 log entries):
+flushed and read back by `engine/storage/readback`, and by PyArrow 27.0.0 and DuckDB 2.0.1 (549,225 checks), without a difference from what the generator expects.
+
 **Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): 45 of 45 of this change are killed, and so are the six of
 "A refusal keeps the data" again. Of the 20 named `levels:`, which the change touches, 19: "a metric without points is refused" lives, as below. Two older mutants lived
 at first, because the tests that caught them had shown something that is no longer refused: "a value past the limit not read" (they now have a value cut short) and

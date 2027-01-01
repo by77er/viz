@@ -174,7 +174,9 @@ what catches them (D11 is the exception: it tests freshness).
   tools that write; D29 to D31 review 2's (a break inside a host name, a date that breaks at its hyphens, the 404's ways
   forward as a sentence). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
-  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D37 (2027-01-01): emphasis with one
+  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D32 to D36 (2027-01-01) are of Send data: a sender's
+  file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a number of shards
+  that is not the configuration's. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
   asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
   part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
