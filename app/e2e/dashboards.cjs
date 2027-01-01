@@ -730,6 +730,26 @@ async function main() {
       check('[again] a dashboard that asks to be refreshed every 2 min is read every 2 min', early === 0 && (await until(() => sent() >= n5 + 14)), JSON.stringify({ early, then: sent() - n5 }))
       check('no script error', errors.length === 0, errors.join(' | '))
       await ctx.close()
+      {
+        // Somebody scrolls when the next read is due: nothing is asked until they stop.
+        const { ctx, page } = await newPage()
+        await page.clock.install({ time: Date.now() })
+        const w = watch(page)
+        await page.goto(`${APP}/dashboards?id=services_overview`)
+        await settled(page, 12)
+        await page.mouse.move(400, 500)
+        const n = queries(w.sent).length
+        await page.clock.fastForward(28_000)
+        for (const end = process.hrtime.bigint() + 4_000_000_000n, step = { by: 60, n: 0 }; process.hrtime.bigint() < end; ) {
+          if (++step.n % 8 === 0) step.by = -step.by
+          await page.mouse.wheel(0, step.by)
+          await sleep(30)
+        }
+        const during = queries(w.sent).length - n
+        for (let i = 0; i < 160 && queries(w.sent).length < n + 14; i++) await sleep(50)
+        check('[again] a read that is due while somebody scrolls waits until they stop, and is made then', during === 0 && queries(w.sent).length === n + 14, JSON.stringify({ during, after: queries(w.sent).length - n }))
+        await ctx.close()
+      }
     }
 
     // ------------------------------------------------ the network goes (APP-F2)

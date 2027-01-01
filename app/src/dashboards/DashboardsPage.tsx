@@ -379,7 +379,7 @@ function ReadsAgain({ store, every, read }: { store: DashboardStore; every: numb
     () => store.reading(),
   )
   // Not before the first load has ended.
-  useReadAgain(read, turn.reading, { every: turn.endedAt ? every : null, endedAt: turn.endedAt, error: turn.error })
+  useReadAgain(() => store.whenAtRest(read), turn.reading, { every: turn.endedAt ? every : null, endedAt: turn.endedAt, error: turn.error })
   return null
 }
 

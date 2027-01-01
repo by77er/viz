@@ -110,6 +110,8 @@ export interface RequestOptions {
   signal?: AbortSignal
   /** Give up when the whole answer is not here this long after it was asked for (ms), the time it waited for its turn included. */
   within?: number
+  /** Awaited between the answer's head and its body: a read nobody waits for is taken in when the page has time for it. */
+  beforeReading?: () => Promise<void>
 }
 
 /** A range query read into typed arrays (`queryRangeMatrix`). */
@@ -380,6 +382,7 @@ export class PromClient {
     }
     // What the headers say is read now: they came long before the last byte, after which only the picture should be left to do.
     const cost = costOf(res.headers)
+    await opts?.beforeReading?.()
     // Each series is put on the grid as it is read (lib/series `placeOnGrid`), while the rest of the body downloads.
     const parser = new MatrixParser({ start, end, step })
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -423,6 +426,7 @@ export class PromClient {
   private request<T>(path: string, init: RequestInit, opts?: RequestOptions): Promise<ApiResult<T>> {
     return this.limited(opts, async (opts) => {
       const res = await this.send(path, init, opts)
+      await opts?.beforeReading?.()
       return this.read<T>(res, await bodyOf(res))
     })
   }

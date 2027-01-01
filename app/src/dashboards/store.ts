@@ -20,7 +20,7 @@ import { errorKind, isLimited, LIMITED_RETRY_MS, whyNotRead, type ErrorKind } fr
 import type { PromQueryData } from '../api/types'
 import type { SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
-import { Later } from './later'
+import { Later, Rest } from './later'
 import type { ResolvedDashboard } from './model'
 import { Limiter, Loader, type PanelOutcome, type PanelRequest } from './scheduler'
 import { now as clockNow } from '../lib/clock'
@@ -137,6 +137,9 @@ export class DashboardStore {
   /** What panels will show, once it can be drawn unnoticed. */
   private readonly coming = new Map<string, PanelState>()
   private readonly later = new Later()
+  private readonly rest = new Rest()
+  /** Withdraws the read that is due and waits for the page to rest. */
+  private due: (() => void) | null = null
   private readonly readers = new Map<string, () => boolean>()
   private current: { resolved: ResolvedDashboard; window: QueryWindow; question: Question } | null = null
   private summaryNow: LoadSummary = { total: 0, answered: 0, failed: 0, waiting: 0 }
@@ -188,6 +191,15 @@ export class DashboardStore {
     this.summarise()
   }
 
+  /** A read the page makes by itself is due: `read` is called once the page rests, unless somebody asks for something before. */
+  whenAtRest(read: () => void): void {
+    if (this.due) return
+    this.due = this.rest.due(() => {
+      this.due = null
+      read()
+    })
+  }
+
   /**
    * Reads the panels again for the same question, by itself: over `window`, a later one, or, without it, over the same one only what
    * had no answer. `resolved` when the later window changes what is asked (a longer range has a larger step).
@@ -202,6 +214,7 @@ export class DashboardStore {
         const { error } = this.newest(id)
         return panel.kind !== 'text' && panel.queries.length > 0 && !isFinal(error) && (window !== undefined || error !== null)
       }),
+      true,
     )
   }
 
@@ -274,6 +287,8 @@ export class DashboardStore {
 
   /** The requests in flight are ended, and what has arrived and is not drawn yet is dropped. */
   private end(): void {
+    this.due?.()
+    this.due = null
     this.loader.cancel()
     for (const id of [...this.open.keys()]) this.close(id)
     this.later.clear()
@@ -288,13 +303,14 @@ export class DashboardStore {
     request.controller.abort()
   }
 
-  private send(ids: string[]): void {
-    this.loader.load(ids.map((id) => this.request(id)))
+  /** `unasked`: the page reads by itself, and each request and each answer waits until the page rests. */
+  private send(ids: string[], unasked = false): void {
+    this.loader.load(ids.map((id) => this.request(id, unasked)))
     this.turn()
     this.summarise()
   }
 
-  private request(id: string): PanelRequest<readonly SampleColumns[]> {
+  private request(id: string, unasked = false): PanelRequest<readonly SampleColumns[]> {
     const { resolved, window: w } = this.current!
     const panel = resolved.panels[id]!
     const controller = new AbortController()
@@ -310,8 +326,10 @@ export class DashboardStore {
           if (!q) throw new NotSent(`The panel names the query "${qid}", which the dashboard does not define.`)
           if (q.error) throw new NotSent(q.error)
           if (q.lang !== 'promql') throw new NotSent(`The query is written in ${q.lang}. viz runs PromQL queries only.`)
-          if (q.instant) return columnsOf((await this.client.query(q.expr, w.end, { signal })).data)
-          return (await this.client.queryRangeMatrix(q.expr, w.start, w.end, w.step, { signal })).matrix.series
+          const opts = unasked ? { signal, beforeReading: () => this.rest.turn(signal) } : { signal }
+          if (unasked) await this.rest.turn(signal)
+          if (q.instant) return columnsOf((await this.client.query(q.expr, w.end, opts)).data)
+          return (await this.client.queryRangeMatrix(q.expr, w.start, w.end, w.step, opts)).matrix.series
         },
       })),
     }

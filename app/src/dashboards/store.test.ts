@@ -299,7 +299,12 @@ async function loaded(id = 'checkout_path') {
   store.load(resolveFor(spec(id), {}, W), W, Q('A'))
   await settle(store)
   h.bodies.length = 0
-  return { h, store, release: () => h.gates.splice(0).forEach((g) => g()) }
+  // The requests of a read nobody asked for go out one by one: those still to come are not held either.
+  const release = () => {
+    h.hold = false
+    h.gates.splice(0).forEach((g) => g())
+  }
+  return { h, store, release }
 }
 const refusal = (status: number, errorType: string, headers: Record<string, string> = {}) => new Response(JSON.stringify({ status: 'error', errorType, error: 'no' }), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 const later = (s: number) => ({ start: W.start + s, end: W.end + s, step: W.step })
@@ -451,6 +456,24 @@ describe('a dashboard reads again by itself (D122)', () => {
     await settle(store)
     expect(store.get('orders.rate')).toMatchObject({ waiting: false, stale: null })
     expect(store.get('orders.rate').result!.window).toEqual(later(9000))
+  })
+
+  it('a read that is due begins once, and not when somebody asked for something else before', async () => {
+    const { store } = await loaded()
+    const read = vi.fn()
+    store.whenAtRest(read)
+    store.whenAtRest(read)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(read).toHaveBeenCalledTimes(1)
+    store.whenAtRest(read)
+    store.load(resolveFor(spec('checkout_path'), {}, later(9000)), later(9000), Q('B'))
+    await settle(store)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(read).toHaveBeenCalledTimes(1)
+    // The next one is not held up by the one that was withdrawn.
+    store.whenAtRest(read)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(read).toHaveBeenCalledTimes(2)
   })
 
   it('after leaving, nothing that was read is drawn', async () => {
