@@ -164,7 +164,7 @@ had a module cache of its own:
   test that compares a page with its Markdown found missing on a stage. 36 of 36 the same day, with Send data (D116): how the page says a tenant's limits are
   divided, and that its configuration files are whole. 39 of 39 the same day, with the first steps: the scopes named above a command, the key of Getting
   started and its one line, and the codes of the monitors API. 41 of 41 the same day, with the address of an error: it leads to the row of its code.
-  50 of 50 the same day, with `/openapi.json` as the one description of every route (D124). Generated from it that day and read by what viz did not write:
+  51 of 51 the same day, with the rows of a long metadata value (D116) and `/openapi.json` as the one description of every route (D124). Generated from it that day and read by what viz did not write:
   `redocly lint` finds it valid (nine warnings: four paths that a parameter could stand for, three operations without an error, two nullable types written as it does not like), `openapi-typescript` and
   `tsc --strict` take it, and a client from `openapi-python-client` made 24 calls of the query, trace, log and agent APIs to a stage, each answer read into its class.
   It leaves out the two Remote Write operations and the protobuf bodies, for which it has no support.
@@ -211,7 +211,7 @@ what catches them (D11 is the exception: it tests freshness).
   two rows with one id, every address to one row, a table that the page leaves out, a row with its placeholder left in. **7 of 7 killed**, three of them by the build.
   D63 to D66 and D77 to D92 (the same day) are of `/openapi.json` and the tables of routes made from it: a route with another method or scope, or sent an answer it never has; a field,
   a name, a group or a parameter that is missing; two services' schemas of one name; a path described twice; a description that cites viz's records; a table without what a path needs, without
-  what viz lacks, or with words that leave a parameter out; and three ways for the check of the services' answers to pass whatever it finds. **20 of 20 killed**, three by the build; D86
+  what viz lacks, or with words that leave a parameter out; and three ways for the check of the services' answers to pass whatever it finds. **20 of 20 killed**, two of them by the build (D81, D88); D86
   (a query's parameters in the address and in the body) survived its first run and has a test since.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
