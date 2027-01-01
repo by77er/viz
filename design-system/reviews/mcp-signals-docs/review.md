@@ -69,6 +69,15 @@ Code in blocks is drawn in the browser's own monospace font, code inside text in
 
 No tool was called, and no application was connected again. Whether each client shows the message of `approval-needed` to the person, and not only to its model, is not known to me.
 
+## Settings, the list of keys (looked at later, the same day)
+
+Settings names what a key may do in the same words as the approval page, so its rows changed too: `settings-keys`, four pictures.
+
+**Verdict: approve.** Nothing in the four pairs is worse: same rows, columns and order, and the same row heights at 1440. At 400 the owner's "Can" takes one more line; nothing is cut off. I did not run the page. Found in the code, not in any picture:
+
+- **MD-10, minor.** The list also holds the keys of connected applications (`oauth:…`). One approved under the old words still reads metrics only, but its row now says "Read your metrics, logs and traces", against `/docs/mcp#connected-before`. It lasts 90 days at most. For such a key show "Read your metrics", for which the key list would have to carry the grant's `words_version`; or say it in that section of the documentation.
+- **MD-11, nit.** The detail of "Manage this tenant" still says "It does not read metrics by itself." Write: "It does not read metrics, logs or traces by itself."
+
 ---
 
 ## What became of it (the lead, 1 January 2027, before the merge)
@@ -84,5 +93,7 @@ No tool was called, and no application was connected again. Whether each client 
 | MD-7 | Repaired in `mcp/src/args.ts`, for every tool that takes a time. Where a dashboard has a range of its own the text says now that it comes first; it named two defaults before. |
 | MD-8 | Repaired: order and words. |
 | MD-9 | Repaired: "metrics, logs and traces" in the pages changed here. |
+| MD-10 | Said on the MCP page, under "Connected before logs and traces". The list would need the version of the words a person approved, for connections that end within 90 days. |
+| MD-11 | Repaired. |
 
 The pictures in `compare/` were taken again after these repairs. The page's own code font in blocks ("Older than this change") is repaired in version 10.

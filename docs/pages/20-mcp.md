@@ -242,6 +242,8 @@ An application that you approved when the page still said "read your metrics" go
 2. [Connect it](#clients) as you did the first time. viz's page opens, and now names all three.
 3. Tick the box that ends the earlier connection, if the page shows it.
 
+Until then the list of keys in Settings says for that application, too, that it reads metrics, logs and traces. It reads metrics only.
+
 An API key with `read` needs nothing.
 
 ## API keys {#api-keys}
