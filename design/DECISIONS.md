@@ -8276,8 +8276,10 @@ slow API is not asked faster than it answers.
 | What a busy API refused | after the wait it asked for |
 | What needs another key, or a query that cannot run as it is written | not by itself |
 
-What nobody asked for, nobody may notice being drawn. A panel's newer answer is drawn when the page is idle, one panel at a time, never
-during a scroll, and not in a panel somebody is reading (its crosshair, its zoom, the focus in its legend). It waits until they are done.
+What nobody asked for, nobody may notice. A panel's newer answer is drawn when the page is idle, one panel at a time, never during a
+scroll, and not in a panel somebody is reading (its crosshair, its zoom, the focus in its legend). It waits until they are done. A
+dashboard is not asked for during a scroll either: a read that is due waits for a pause, and then its requests and their answers go one at a
+time. A request that was sent waits for a pause for 20 s at most, so that its answer is never taken for none.
 
 **A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated. The reason is
 said once for the page. When the API cannot be reached at all, that is one banner at the top of every page; the app then tries it every

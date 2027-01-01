@@ -1,7 +1,7 @@
 /* eslint-disable */
 // Images of what the app says when it cannot read, when somebody could not be told, and on a device whose clock is wrong (design/DECISIONS.md D122).
 //
-//   node e2e/told-truly-shots.cjs <app dir with a dist/> <out dir> [only,names]
+//   node e2e/told-shots.cjs <app dir with a dist/> <out dir> [only,names]
 //
 // Run once for the app before and once for the app after: the mock is this checkout's both times, the time is VIZ_E2E_NOW, and a state is what
 // happened (the network went, the key was refused), then a minute and a half, never what a build does about it. Then, from design-system/:
