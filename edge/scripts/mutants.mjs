@@ -10,7 +10,8 @@
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
 // shared checkout. The script refuses to run inside a git checkout: copy the repository without
 // `.git` elsewhere, with a link to `edge/node_modules`, and run it there. Of the others, the tests
-// need `contracts/`, `shard/src/` and `ledger/src/`.
+// need `contracts/`, `shard/src/` and `ledger/src/`, and for /openapi.json (docs/test/document.mjs)
+// `docs/`, `e2e/lib/`, `control/openapi.json` and `ruler/openapi.json`.
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -496,6 +497,10 @@ const mutants = [
   ["levels: a name that breaks the rule is kept", 'src/logs.ts', "  for (const [n, v] of m) {\n    if (!isName(n)) return LogReject.mdName\n", "  for (const [n, v] of m) {\n"],
   ["levels: a scope's attributes in the order they came", 'src/logs.ts', "own.sort((a, b) => cmpUtf8(a[0], b[0]))", "own"],
   ["levels: a metric without points is refused", 'src/otlp.ts', "    if (points === 0) return false\n", ""],
+  // ── /openapi.json says something else than the service does (docs/test/document.mjs, D124) ──
+  ['document (D124): 429 is for nobody', '../docs/lib/routes.mjs', '...(rated ? { 429: ', '...(false ? { 429: '],
+  ['document (D124): the answers of OTLP are JSON only', '../docs/lib/routes.mjs', "content: { 'application/json': { schema: ref(otlp) }, [PROTOBUF]: { schema: BINARY } }", "content: { 'application/json': { schema: ref(otlp) } }"],
+  ['document (D124): Remote Write is answered 200', '../docs/lib/routes.mjs', "{ 204: empty('Stored.') }", "{ 200: empty('Stored.') }"],
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
