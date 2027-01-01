@@ -383,7 +383,7 @@ const withoutComments = (text) => text.replace(/^\s*#.*$/gm, '')
 test('every workflow: actions pinned to one commit each, a read-only token left on no disk, a time limit, nothing written into a script, no trigger that gives a fork\'s code this repository\'s rights', () => {
   const pins = {}
   const all = everyWorkflow()
-  assert.deepEqual(all.map((w) => w.name).sort(), ['browser-suites.yml', 'browsers.yml', 'ci.yml', 'deploy.yml', 'e2e.yml'], 'a new workflow: read these rules, then add it here')
+  assert.deepEqual(all.map((w) => w.name).sort(), ['browser-suites.yml', 'browsers.yml', 'ci.yml', 'deploy.yml', 'e2e.yml', 'front-page.yml'], 'a new workflow: read these rules, then add it here')
   for (const { name, yml } of all) {
     const text = withoutComments(yml)
     assert.match(text, /^permissions:\n {2}contents: read\n\n/m, `${name}: the workflow's token reads contents and nothing else`)

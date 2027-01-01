@@ -1,6 +1,7 @@
 // node --test deploy/test/: what deploy/ci/component.mjs runs is what CI runs, and what the front page tells a newcomer is there.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:net'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -53,7 +54,7 @@ test('the component whose tests need most, and a name that is none', () => {
 function checkout(files, use) {
   const root = mkdtempSync(join(tmpdir(), 'viz-component-'))
   try {
-    for (const f of ['deploy/ci/component.mjs', 'deploy/ci/matrix.mjs', 'deploy/lib/common.mjs']) {
+    for (const f of ['deploy/ci/component.mjs', 'deploy/ci/front-page.mjs', 'deploy/ci/matrix.mjs', 'deploy/lib/common.mjs']) {
       mkdirSync(dirname(join(root, f)), { recursive: true })
       copyFileSync(join(REPO_ROOT, f), join(root, f))
     }
@@ -61,7 +62,7 @@ function checkout(files, use) {
       mkdirSync(dirname(join(root, f)), { recursive: true })
       writeFileSync(join(root, f), typeof text === 'string' ? text : JSON.stringify(text))
     }
-    use(root, (...args) => spawnSync(process.execPath, [join(root, 'deploy/ci/component.mjs'), ...args], { encoding: 'utf8' }))
+    use(root, (...args) => spawnSync(process.execPath, [join(root, 'deploy/ci/component.mjs'), ...args], { encoding: 'utf8' }), () => spawnSync(process.execPath, [join(root, 'deploy/ci/front-page.mjs')], { encoding: 'utf8' }))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -92,6 +93,57 @@ test('the command runs what it says, stops at the first failure, and ends with i
     assert.equal(run('no-such-component').status, 2)
     assert.match(run().stdout, /^Components: design-system\nRust: \n$/)
   })
+})
+
+/** A port that was free a moment ago. */
+const freePort = () => new Promise((done) => {
+  const s = createServer().listen(0, '127.0.0.1', () => {
+    const { port } = s.address()
+    s.close(() => done(port))
+  })
+})
+
+test('the front page is tried as it is printed: in its order, with what it promises asked for, and nothing left running', async () => {
+  const port = await freePort()
+  const app = `http://127.0.0.1:${port}`
+  const page = (build = 'node did.js built') => ['# viz', '## Run it on your machine', 'Needs nothing.', '```sh', '# First.', build, 'node did.js packages', '', `# A key, and the app on ${app}.`, `node -p 'require("./app/real/.wrangler/keys.json").admin'`, '(node app.js vite preview)', '', 'node app/real/stack.mjs stop', '```', '```sh', 'node did.js another-block', '```', ''].join('\n')
+  // What is served: the dashboards and half hours that there are, to whoever has the key. An app that nobody ends says so after five seconds.
+  const serve = (boards, halfHours) => `require('http').createServer((q, s) => {
+    if (q.url === '/') return s.end('<title>viz</title>')
+    if (q.headers.authorization !== 'Bearer a-key') { s.statusCode = 401; return s.end('{}') }
+    const range = /^\\/api\\/v1\\/query_range\\?query=count\\(up\\)&start=(\\d+)&end=(\\d+)&step=1800$/.exec(q.url)
+    s.end(JSON.stringify(range ? { data: { result: [{ values: Array(Math.min(${halfHours}, (range[2] - range[1]) / 1800 + 1)).fill([0, '1']) }] } } : { items: Array(${boards}).fill({}) }))
+  }).listen(${port}, '127.0.0.1'); setTimeout(() => { require('fs').appendFileSync('did', 'left-running '); process.exit() }, 5000)`
+  const files = { 'README.md': page(), 'did.js': "require('fs').appendFileSync('did', process.argv[2] + ' ')", 'app/real/.wrangler/keys.json': { admin: 'a-key' }, 'app/real/stack.mjs': "import fs from 'node:fs'; fs.appendFileSync('did', process.argv[2] + ' ')", 'app.js': serve(4, 12) }
+  let tried
+  checkout(files, (root, _, front) => {
+    tried = (more = {}) => {
+      for (const [f, text] of Object.entries({ ...files, ...more, did: '' })) writeFileSync(join(root, f), typeof text === 'string' ? text : JSON.stringify(text))
+      const r = front()
+      return { ...r, did: readFileSync(join(root, 'did'), 'utf8').trim() }
+    }
+    const good = tried()
+    assert.deepEqual([good.status, good.did, good.stderr], [0, 'built packages stop', ''])
+    assert.match(good.stdout, new RegExp(`the app is at ${app}, with four dashboards and six hours of data`))
+    assert.doesNotMatch(good.stdout, /a-key/, 'a key is not printed')
+    for (const [what, more, why] of [
+      ['a command that fails', { 'README.md': page('node did.js built && exit 3') }, /built && exit 3\n {2}it ended with 3/],
+      ['an app that does not start', { 'app.js': '' }, new RegExp(`the app is not at ${app}`)],
+      ['an app at another address', { 'app.js': `${serve(4, 12)}; setTimeout(() => process.exit(), 1500)`.replace(`listen(${port}`, 'listen(0') }, new RegExp(`the app is not at ${app}`)],
+      ['a dashboard too few', { 'app.js': serve(3, 12) }, /four dashboards, and there are 3/],
+      ['a day without data', { 'app.js': serve(4, 1) }, /1 of twelve half hours/],
+      ['a key that does not work', { 'app/real/.wrangler/keys.json': { admin: 'another' } }, /answers 401/],
+      ['a page without the address', { 'README.md': page().replace(`on ${app}`, 'here') }, /names no address/],
+    ]) {
+      const r = tried(more)
+      assert.equal(r.status, 1, what)
+      assert.match(r.stderr, why, what)
+      const did = { 'a command that fails': 'built stop', 'a page without the address': '' }[what] ?? 'built packages stop'
+      assert.equal(r.did, did, `${what}: nothing more is run, and what was started is ended`)
+    }
+  })
+  await assert.rejects(fetch(app), 'the app was ended with the run')
+  assert.match(read('.github/workflows/front-page.yml'), /^ +- run: node deploy\/ci\/front-page\.mjs$/m)
 })
 
 const PAGES = ['README.md', 'STATUS.md']

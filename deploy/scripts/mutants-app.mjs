@@ -148,6 +148,15 @@ const MUTANTS = [
   ['component: --setup runs the tests', 'ci/component.mjs', ".filter((x) => x.setup || !args.includes('--setup'))", '', ['test/component.test.mjs']],
   ['component: a name that is none is no error', 'ci/component.mjs', 'return out.length ? out : null', 'return out', ['test/component.test.mjs']],
   ['component: the front page has a directory that is gone', '../README.md', '| `anomaly/`', '| `anomalies/`', ['test/component.test.mjs']],
+  // ── the front page's commands, tried ──
+  ['front page: what fails does not end the run', 'ci/front-page.mjs', '  if (failed && command !== STOP) continue\n', '', ['test/component.test.mjs']],
+  ['front page: after a failure, what was started is left running', 'ci/front-page.mjs', 'if (failed && command !== STOP) continue', 'if (failed) continue', ['test/component.test.mjs']],
+  ['front page: the app is left running', 'ci/front-page.mjs', 'process.kill(-server.pid)', 'void 0', ['test/component.test.mjs']],
+  ['front page: an app that is not at the address it gives is no failure of its own', 'ci/front-page.mjs', "if (!page?.includes('<title>viz'))", 'if (false)', ['test/component.test.mjs']],
+  ['front page: nobody counts the dashboards', 'ci/front-page.mjs', 'if (boards !== 4)', 'if (false)', ['test/component.test.mjs']],
+  ['front page: hours without data are not noticed', 'ci/front-page.mjs', 'if (points !== 12)', 'if (false)', ['test/component.test.mjs']],
+  ['front page: the key it prints is not used', 'ci/front-page.mjs', 'headers: { authorization: `Bearer ${key}` }', 'headers: {}', ['test/component.test.mjs']],
+  ['front page: a run that failed ends like one that did not', 'ci/front-page.mjs', '  process.exitCode = 1\n', '', ['test/component.test.mjs']],
   // ── the review of D74: who can read the token (M-1) ──
   ['M-1: the build command keeps the credentials in its environment', L, "  for (const k of Object.keys(out)) if (CREDENTIAL_NAME.test(k)) delete out[k]\n", '', ['test/app.test.mjs']],
   ['M-1: the build\'s environment loses Cloudflare\'s names only (another token, a secret, a key stay)', L, "const CREDENTIAL_NAME = /^(CLOUDFLARE_|CF_API|WRANGLER_|ACTIONS_)|TOKEN|SECRET|PASSWORD|CREDENTIAL|(^|_)KEY($|_)/i", 'const CREDENTIAL_NAME = /^(CLOUDFLARE_|CF_API|WRANGLER_|ACTIONS_)/i', ['test/app.test.mjs']],

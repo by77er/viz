@@ -264,11 +264,49 @@ the first command's log, in the line `smoke: https://…`. If it stops with `run
    with the names that the refusal lists.
 5. Then the tenant and the smoke key as above, without `--stage`.
 
-To take a stage away: `node deploy/resources.mjs destroy --stage mine`. It deletes the data too, one object at a time, about seven
-minutes for each thousand; it says how far it is, and can be run again where it stopped.
+To take a stage away: `node deploy/resources.mjs destroy --stage mine`. It deletes the data too. It can be run again where it stopped.
+(Measured on Cloudflare: 16 s for a stage with 2,949 objects.)
 
 **Tried** on Cloudflare: the way without a domain, all three commands in this order (83 s, some seconds, 152 s). The way with a domain was never tried
 from an empty account; its steps are read from the scripts.
+
+## Reading the tables with other programs
+
+Metrics, logs and traces stand in the bucket as Iceberg tables too: `metric_samples`, `metric_series`, `logs`, `spans` and `trace_index`,
+each under `cell-0/iceberg/`. Any program that reads Iceberg can read them, for whoever holds access to the bucket. Every tenant's rows are
+in the same tables, so a tenant cannot be given that access, and viz has none of its own to give (`design/DESIGN.md`, §3.3).
+
+Make an R2 token that may only read this bucket (Cloudflare's dashboard, R2, "Manage API tokens"). In DuckDB:
+
+```sql
+INSTALL iceberg; LOAD iceberg;
+CREATE SECRET viz (TYPE s3, KEY_ID '<access key id>', SECRET '<secret access key>', REGION 'auto',
+  ENDPOINT '<account id>.r2.cloudflarestorage.com', URL_STYLE 'path');
+
+-- A metric: the samples, and the labels of their series.
+SELECT to_timestamp(s.ts / 1000) AS time, l.labels->>'job' AS job, s.value
+FROM iceberg_scan('s3://viz-lake/cell-0/iceberg/metric_samples') s
+JOIN iceberg_scan('s3://viz-lake/cell-0/iceberg/metric_series') l USING (tenant, day, metric_name, series_id)
+WHERE tenant = '<tenant>' AND day = current_date AND metric_name = 'up' ORDER BY time DESC LIMIT 20;
+
+-- Which service logged errors today.
+SELECT service_name, count(*) AS errors FROM iceberg_scan('s3://viz-lake/cell-0/iceberg/logs')
+WHERE tenant = '<tenant>' AND day = current_date AND severity_number >= 17 GROUP BY service_name ORDER BY errors DESC;
+
+-- The slowest operations of the last day.
+SELECT service_name, span_name, count(*) AS spans, quantile_cont(duration_nano / 1e6, 0.95) AS p95_ms
+FROM iceberg_scan('s3://viz-lake/cell-0/iceberg/spans')
+WHERE tenant = '<tenant>' AND start_time >= now() - INTERVAL 1 DAY GROUP BY ALL ORDER BY p95_ms DESC LIMIT 20;
+```
+
+- Name the tenant and a day or a time in every query. The files are laid out by them, and without them all of them are read.
+- It has to be `TYPE s3` with the endpoint. With DuckDB's own `TYPE r2` the answer is `NoSuchBucket`, because the tables name their files
+  by `s3://` addresses.
+- The newest rows are missing. They reach a file within ten minutes at most, and the tables about two minutes after that.
+- A row that a sender repeated can stand there twice until the files are merged (`publisher/README.md`, "What is implemented").
+- The columns are described in `contracts/TRACES.md` and `contracts/LOGS.md`. `lower(hex(trace_id))` is a trace's id as viz shows it.
+
+**Tried** on Cloudflare, 1 January 2027: DuckDB 2.0.1, from outside, on a stage's bucket with some 36,000 spans and 39,000 log records: these three, 1 to 3 s each.
 
 ## What is missing here
 

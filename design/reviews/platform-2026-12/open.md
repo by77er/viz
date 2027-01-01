@@ -13,7 +13,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | QRY-F5 (major) | [query](query.md) | The documentation gives no number for any query limit |
 | QRY-F10 | [query](query.md) | What Grafana shows beside the query page's instructions |
 | STO-F4 (major) | [storage](storage.md) | No tool that can be called when storage needs a person (what can be done without one is in `deploy/RUNNING.md`) |
-| STO-F12 | [storage](storage.md) | Texts that describe storage as it is not |
 | MCP-F17 | [mcp](mcp.md) | `validate_query` says that a metric older than a day does not exist: a stage refuses samples that old |
 | MCP-F19 | [mcp](mcp.md) | What the documents leave out or have wrong |
 | MCP-F20 | [mcp](mcp.md) | `get_schema` is larger than it says |
