@@ -238,6 +238,7 @@ const PROBLEM_CODES = {
   'approver-not-a-key': "Approve with a person's key that has the scope `admin`",
   'approver-not-a-person': "Approve with a person's key that has the scope `admin`: an agent's key may not",
   'backtest-failed': 'Change the query, shorten the range, or try again later: the message gives the reason',
+  'approval-needed': 'Connect the application to viz again and approve it; until then ask about metrics only',
   'bad-cursor': 'Start again without a cursor, and then send only the one that the last page gave',
   'bad-if-match': 'Send `If-Match` with one revision in quotes: the `ETag` of your last read',
   'bad-json': 'Send a JSON object: the body is not valid JSON',

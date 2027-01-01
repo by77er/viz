@@ -134,14 +134,14 @@ An investigation usually goes from an alert to a metric, to the traces behind it
 
 | Question | Tool | What comes back |
 |---|---|---|
-| What is there to look at? | `search_telemetry` with `signal` `metrics`, `traces` or `logs` | The metrics that match; the operations with their failed spans; the log sources with their lines by level. Each with an example query |
+| What is there to look at? | `search_telemetry` with `signal` `metrics`, `traces` or `logs` | The metrics that match; the operations with their failed spans, their mean and their longest duration; the log sources with their lines by level. Each with an example query |
 | How much, how often, since when? | `query` with `lang` `promql`, `traceql` or `logql` | Numbers as a digest per series |
 | Which requests failed? | `query` with `lang` `traceql`, such as `{ resource.service.name = "checkout" && status = error }` | One row a trace, newest first, with its errors by service |
 | What happened in this one? | `get_trace` | Where its errors start, with their messages, where its time went, and its spans; `view` `logs` gives what was logged in it |
 | What do the logs say? | `query` with `lang` `logql`, such as `{service_name="checkout"} \|= "timeout"` | How many lines of each level over time, then the lines grouped into patterns with an example of each; `format` `lines` lists every line |
 | Will this query work, and what would it read? | `validate_query` with `lang` | The place of an error, names that no data has, and the files, bytes and rows it would read |
 
-Answers stay small whatever the size of the data: a trace of 5,000 spans or 100,000 log lines come back as a page of text, with counts of what is not shown and a way to the rest. A query over the store's limits is refused whole, never cut short, and the refusal names a shorter range that should fit.
+Answers stay small whatever the size of the data: a trace of 5,000 spans comes back as a page of text, and so do the thousands of log lines that one query may read, with counts of what is not shown and a way to the rest. A query over the store's limits is refused whole, never cut short, and the refusal names a shorter range that should fit.
 
 ## Sign-in with OAuth {#sign-in}
 
@@ -231,6 +231,10 @@ A client asks for `read dashboards:read monitors:read` unless it asks for more. 
 `read` covers metrics, traces and logs alike, as it does in the query APIs.
 
 With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key, a tool that the key may not call is answered as one that does not exist: `Tool … not found`.
+
+### Connected before traces and logs {#connected-before}
+
+An application that you approved when the page still said "read your metrics" goes on reading metrics, and nothing else. Asked for traces or logs, its tools answer `approval-needed`. Connect it again and approve it: the page now names all three. An API key with `read` needs nothing.
 
 ## API keys {#api-keys}
 

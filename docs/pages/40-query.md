@@ -47,7 +47,7 @@ curl -sS https://viz.bitcru.sh/api/v1/plan \
   --data-urlencode 'step=300'
 ```
 
-`lang=traceql` or `lang=logql` plans a trace or log query instead (`query` holds its text). The answer says whether the query returns traces, log lines or numbers (`returns`), the files and bytes it would read, how many rows it is sure to hold (`rowsAtLeast`) and at most would hold (`rowsAtMost`), and the refusal its limits would give. A search reads whole traces, so its numbers are marked `partial`: spans of its traces outside the range come on top.
+`lang=traceql` or `lang=logql` plans a trace or log query instead (`query` holds its text). The answer says whether the query returns traces, log lines or numbers (`returns`), the files and bytes it would read, how many rows it is sure to hold (`rowsAtLeast`) and would hold at most of what is in files (`rowsAtMost`), how many it may hold (`rowsLimit`), and the refusal when a limit is passed for certain. Data of the last minutes may not be in files yet and is not counted, so a query without a `refusal` in its plan can still be refused when it runs. A search reads whole traces, so its numbers are marked `partial`: spans of its traces outside the range come on top.
 
 ```sh title=Plan_a_log_query check=curl
 curl -sS https://viz.bitcru.sh/api/v1/plan \
@@ -109,5 +109,5 @@ sum by (severity_text) (count_over_time({service_name="checkout"} |= "timed out"
 ## Not supported {#unsupported}
 
 - Prometheus: native histograms, exemplars (`/api/v1/query_exemplars`), metric metadata, remote read, deleting series, `/api/v1/targets`, and query statistics (`stats`). Alerting and recording rules are [monitors](/docs/dashboards-and-monitors#monitors); `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' shape.
-- Queries are never answered in part: a query over a limit is refused with the limit named, and `/api/v1/plan` says so beforehand.
+- Queries are never answered in part: a query over a limit is refused with the limit named. `/api/v1/plan` says so beforehand where the list of files shows it.
 - Results are not cached; only the stored files are.
