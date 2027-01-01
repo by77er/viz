@@ -342,6 +342,20 @@ pub(crate) type Pieces<'a> = dyn FnMut(&mut Vec<ByteArray>) -> Result<()> + 'a;
 /// Labels held at once while a row group of `metric_series` is written, and what its last one adds.
 pub(crate) const LABELS_BYTES: usize = 4 << 20;
 
+/// Puts the next piece of a row group's labels in `out`, from row `next` on, which it moves: up to the next multiple
+/// of [`PIECE_ROWS`], or the row with which the piece has [`LABELS_BYTES`]. `label` gives those of one row.
+pub(crate) fn piece_of_labels(next: &mut usize, rows: usize, out: &mut Vec<ByteArray>, mut label: impl FnMut(usize) -> Result<ByteArray>) -> Result<()> {
+    let end = (*next - *next % PIECE_ROWS + PIECE_ROWS).min(rows);
+    let mut bytes = 0;
+    while *next < end && bytes < LABELS_BYTES {
+        let l = label(*next)?;
+        bytes += l.len();
+        out.push(l);
+        *next += 1;
+    }
+    Ok(())
+}
+
 /// Writes one file row group by row group and builds its index fragment.
 /// Callers pass rows already in the table's sort order.
 pub(crate) struct FileWriter {

@@ -3,7 +3,7 @@ use crate::batch::{self, Batch};
 use crate::day::{day_number, format_day};
 use crate::error::{Error, Result};
 use crate::json::labels_to_json;
-use crate::pq::{EncodedFile, FileWriter, Group, Table, WriteOptions, LABELS_BYTES, PIECE_ROWS};
+use crate::pq::{self, EncodedFile, FileWriter, Group, Table, WriteOptions};
 use crate::util::IdMap;
 use parquet::data_type::ByteArray;
 
@@ -131,17 +131,10 @@ pub fn encode_segment_with(batches: &[&[u8]], opts: &WriteOptions) -> Result<Vec
         while at < sn.len() {
             let to = (at + cap).min(sn.len());
             // As JSON labels can be six times as long as in the batch: they are written out a piece at a time.
-            let mut next = at;
-            let mut piece = |out: &mut Vec<ByteArray>| -> Result<()> {
-                let end = (next + PIECE_ROWS).min(to);
-                let mut bytes = 0;
-                while next < end && bytes < LABELS_BYTES {
-                    let l = labels_to_json(&of[next].labels);
-                    bytes += l.len();
-                    out.push(ByteArray::from(l.into_bytes()));
-                    next += 1;
-                }
-                Ok(())
+            let group = &of[at..to];
+            let mut next = 0;
+            let mut piece = |out: &mut Vec<ByteArray>| {
+                pq::piece_of_labels(&mut next, group.len(), out, |i| Ok(ByteArray::from(labels_to_json(&group[i].labels).into_bytes())))
             };
             w.write_group(Group::Series {
                 names: &sn[at..to],

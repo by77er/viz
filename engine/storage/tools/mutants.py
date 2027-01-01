@@ -33,8 +33,8 @@ OTEL = ["--test", "otel"]
 SIGMERGE = ["--test", "sigmerge"]
 MEMORY = ["--test", "merge_memory", "--test", "merge"]
 MUTANTS = [
-    ("memory: a row group's labels are all held", "src/merge.rs",
-     "while at < from.len() && bytes < LABELS_BYTES {", "while at < from.len() {", MEMORY),
+    ("memory: a row group's labels are all held", "src/pq.rs",
+     "while *next < end && bytes < LABELS_BYTES {", "while *next < end {", MEMORY),
     ("memory: names never end a row group", "src/merge.rs", "self.0 >= NAMES_BYTES", "false", MEMORY),
     ("memory: all streams of a file are held", "src/logs.rs",
      "if listed.len() > FRAGMENT_MAX_STREAMS || self.label_total > FRAGMENT_MAX_LABEL_BYTES {", "if false {", MEMORY),

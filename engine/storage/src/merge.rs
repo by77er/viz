@@ -1,7 +1,7 @@
 //! Compaction: merge the files of one tenant-day into one sorted, de-duplicated file.
 use crate::day::{day_number, format_day};
 use crate::error::{Error, Result};
-use crate::pq::{self, Column, EncodedFile, FileWriter, Group, Reader, Table, WriteOptions, LABELS_BYTES, PIECE_ROWS};
+use crate::pq::{self, Column, EncodedFile, FileWriter, Group, Reader, Table, WriteOptions};
 use bytes::Bytes;
 use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int64Type};
 use parquet::file::reader::{FileReader, RowGroupReader};
@@ -251,7 +251,7 @@ fn merge_samples(inputs: &[Bytes], cap: usize, opts: &WriteOptions) -> Result<En
 }
 
 /// The row groups of one `metric_series` file, one after another, for the columns in `cols`.
-struct Pieces<T> {
+struct RowGroups<T> {
     index: usize,
     reader: Reader,
     next_group: usize,
@@ -260,10 +260,10 @@ struct Pieces<T> {
     open: Option<T>,
 }
 
-impl<T> Pieces<T> {
-    fn new(f: &Bytes, index: usize) -> Result<Pieces<T>> {
+impl<T> RowGroups<T> {
+    fn new(f: &Bytes, index: usize) -> Result<RowGroups<T>> {
         let (reader, _) = pq::open_shared(f.clone(), Table::MetricSeries, index)?;
-        Ok(Pieces { index, reader, next_group: 0, left: 0, open: None })
+        Ok(RowGroups { index, reader, next_group: 0, left: 0, open: None })
     }
 
     /// Open the next row group that has rows, if the one in hand has none left. False at end of file.
@@ -285,7 +285,7 @@ impl<T> Pieces<T> {
 /// One input's keys and times: name, series id, min and max.
 type KeyCols = (Column<ByteArrayType>, Column<Int64Type>, Column<Int64Type>, Column<Int64Type>);
 struct Keys {
-    file: Pieces<KeyCols>,
+    file: RowGroups<KeyCols>,
     len: usize,
     pos: usize,
     row: u64,
@@ -347,7 +347,7 @@ impl Ord for Key {
 
 /// One input's labels, asked for by row in ascending order.
 struct LabelsOf {
-    file: Pieces<Column<ByteArrayType>>,
+    file: RowGroups<Column<ByteArrayType>>,
     /// The first row not read or passed.
     row: u64,
 }
@@ -377,17 +377,17 @@ impl LabelsOf {
 }
 
 /// The keys are merged first, a row group of them at a time, noting the input and row whose labels each
-/// series takes; then those labels are read and written [`PIECE_ROWS`] or [`LABELS_BYTES`] at a time. Labels are most of what
+/// series takes; then those labels are read and written [a piece](pq::piece_of_labels) at a time. Labels are most of what
 /// a series file holds, and compress many times over, so they are never held decoded together.
 fn merge_series(inputs: &[Bytes], cap: usize, opts: &WriteOptions) -> Result<EncodedFile> {
     let mut keys = Vec::with_capacity(inputs.len());
     let mut labels = Vec::with_capacity(inputs.len());
     let mut heap = BinaryHeap::with_capacity(inputs.len());
     for (index, f) in inputs.iter().enumerate() {
-        let mut k = Keys { file: Pieces::new(f, index)?, len: 0, pos: 0, row: 0 };
+        let mut k = Keys { file: RowGroups::new(f, index)?, len: 0, pos: 0, row: 0 };
         heap.extend(k.next(None)?);
         keys.push(k);
-        labels.push(LabelsOf { file: Pieces::new(f, index)?, row: 0 });
+        labels.push(LabelsOf { file: RowGroups::new(f, index)?, row: 0 });
     }
     let mut w = FileWriter::with_capacity(Table::MetricSeries, inputs.iter().map(|f| f.len()).sum::<usize>() + (64 << 10), opts)?;
     let mut days = DayCheck(None);
@@ -410,19 +410,11 @@ fn merge_series(inputs: &[Bytes], cap: usize, opts: &WriteOptions) -> Result<Enc
         }
         if !names.is_empty() && (next.is_none() || names.len() == cap || held.full()) {
             let mut at = 0;
-            let mut piece = |out: &mut Vec<ByteArray>| -> Result<()> {
-                let mut bytes = 0;
-                while at < from.len() && bytes < LABELS_BYTES {
-                    let (input, row) = from[at];
-                    let l = labels[input].at(row)?;
-                    bytes += l.len();
-                    out.push(l);
-                    at += 1;
-                    if at % PIECE_ROWS == 0 {
-                        break;
-                    }
-                }
-                Ok(())
+            let mut piece = |out: &mut Vec<ByteArray>| {
+                pq::piece_of_labels(&mut at, from.len(), out, |i| {
+                    let (input, row) = from[i];
+                    labels[input].at(row)
+                })
             };
             w.write_group(Group::Series { names: &names, series_id: &sids, labels: &mut piece, min_ts: &mins, max_ts: &maxs })?;
             names.clear();
