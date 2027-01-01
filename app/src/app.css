@@ -17,6 +17,8 @@ body { margin: 0; }
 /* Words that are not the app's own (a server's, an error's) may hold an address or a name wider than the page. */
 .wrap-anywhere { overflow-wrap: anywhere; }
 /* A dashboard's line of facts: on a phone what its panels come to is a second line, whose place is kept, so nothing moves when it is said. */
+/* On a wide screen it is one line, as wide as it needs. */
+.vz-secondary.facts { max-width: none; }
 @media (max-width: 639px) { .facts { min-height: calc(2 * 1lh); } }
 /* A state's words as a part of a sentence: the mark stands on the line like a letter, so the words keep the line's baseline and its full stop. */
 .in-line .vz-mark:first-child { margin-right: var(--space-2); vertical-align: middle; }
