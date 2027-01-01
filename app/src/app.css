@@ -19,9 +19,10 @@ body { margin: 0; }
 /* A dashboard's line of facts: on a phone what its panels come to is a second line, whose place is kept, so nothing moves when it is said. */
 @media (max-width: 639px) { .facts { min-height: calc(2 * 1lh); } }
 /* A state's words as a part of a sentence: the mark stands on the line like a letter, so the words keep the line's baseline and its full stop. */
-.in-line > .vz-mark:first-child { margin-right: var(--space-2); vertical-align: middle; }
+.in-line .vz-mark:first-child { margin-right: var(--space-2); vertical-align: middle; }
 /* How old the page is, after another sentence of the head: a mark that begins it is set off from the full stop before it. */
-.freshness > .in-line { margin-left: var(--space-1); }
+/* As is the count of panels that are not updated. */
+.freshness > .in-line, .facts .in-line { margin-left: var(--space-1); }
 /* A name somebody else gave (a receiver, a monitor, a label's value) may have no place to break and be wider than a phone. */
 .vz-page-state, .vz-page-sub, .vz-timeline p, .vz-banner p, .vz-table td.cell-wrap, .vz-table-caption, .vz-secondary { overflow-wrap: anywhere; }
 /* What keeps its place while it has nothing to show: a control offered only while it would change something, the panel's meta and query line before a result. */

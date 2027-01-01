@@ -270,7 +270,7 @@ export function tellingWords(m: Monitor, t: Telling, nowMs: number, gone = false
   if (t.arrived) {
     out.push(words('', `Notified ${t.arrived.to}`, ...sinceNotified(m, t.arrived.at, nowMs, gone), '.'))
   }
-  if (!t.arrived && !t.failed && !t.waiting && !everywhere && !gone) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${((lost) => (lost ? plain(lost) : notifiesWords(m)))(notToldWords(m))}.`))
+  if (!t.arrived && !t.failed && !t.waiting && !everywhere && !gone) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${notifiesWords(m)}.`))
   return out
 }
 
@@ -565,7 +565,10 @@ export class ReadGuard {
 /** The list as text: the same facts as its rows. */
 export function listText(list: readonly Monitor[], filter: MonitorFilter, total: number, nowMs: number): string {
   const head = filter === 'all' ? `${total} monitors, attention first.` : filter === 'attention' ? `${list.length} of ${total} monitors need attention, firing first.` : `${list.length} of ${total} monitors are silenced.`
-  const rows = list.map((m) => `${m.name}: ${plain(stateWords(m, nowMs))}. Threshold ${thresholdWords(m) ?? 'in the query'}. Owner ${m.owner || 'nobody'}. ${notifiesWords(m)}.`)
+  const rows = list.map((m) => {
+    const lost = notToldWords(m)
+    return `${m.name}: ${plain(stateWords(m, nowMs))}. Threshold ${thresholdWords(m) ?? 'in the query'}. Owner ${m.owner || 'nobody'}. ${lost ? plain(lost) : notifiesWords(m)}.`
+  })
   return [head, ...rows].join('\n')
 }
 

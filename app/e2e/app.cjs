@@ -1099,7 +1099,7 @@ async function main() {
         const [right, ahead, behind, late] = [await at(0), await at(120_000), await at(-120_000), await at(120_000, true)]
         await hook(0)
         const near = (r) => Math.abs(r.off) <= 31 && r.reload.length === 1 && Math.abs(r.reload[0]) <= 31
-        check('APP-F21: on a device 2 min ahead or behind a range that ends now ends at viz\'s now, after a reload from the first query on, and a banner says by how much the device is wrong', near(ahead) && near(behind) && ahead.said === 'This device\'s clock is 2 min ahead. The times on this page are by viz\'s clock instead.' && behind.said === 'This device\'s clock is 2 min behind. The times on this page are by viz\'s clock instead.', JSON.stringify({ ahead, behind }))
+        check('APP-F21: on a device 2 min ahead or behind a range that ends now ends at viz\'s now, after a reload from the first query on, and a banner says by how much the device is wrong', near(ahead) && near(behind) && ahead.said === 'This device\'s clock is 2 min ahead. This page uses viz\'s time. Set the device\'s clock to correct it.' && behind.said === 'This device\'s clock is 2 min behind. This page uses viz\'s time. Set the device\'s clock to correct it.', JSON.stringify({ ahead, behind }))
         check('… and a query that was asked before any answer said the time is asked again', late.asked.length === 2 && late.asked[0] >= 89 && Math.abs(late.asked[1]) <= 31, JSON.stringify(late))
         check('… and on one that is right nothing is said or kept', right.said === null && !right.kept && near(right), JSON.stringify(right))
       }

@@ -25,7 +25,7 @@ export function Status({ words, testId }: { words: StatusWords; testId?: string 
 /** The same inside a sentence: the mark and its words are part of the line, on its baseline. */
 export function InLine({ words, testId }: { words: StatusWords; testId?: string }) {
   return (
-    <span className="in-line" data-testid={testId}>
+    <span className="in-line" data-state={words.mark || undefined} data-testid={testId}>
       <span className="vz-mark" data-state={words.mark || undefined} />
       <Words words={words} />
     </span>

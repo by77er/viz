@@ -31,8 +31,10 @@ export function NotUpdated({ since, why = null }: { since: number; why?: string 
   const { lead, time } = behindWords(since, now)
   return (
     <span className="in-line" data-testid="not-updated">
-      <span className="vz-mark" data-state="warn" />
-      Not updated {lead} <span className="vz-qty">{time}</span>
+      <span className="vz-phrase">
+        <span className="vz-mark" data-state="warn" />
+        Not updated {lead} <span className="vz-qty">{time}</span>
+      </span>
       {why ? `: ${why}` : ''}
     </span>
   )

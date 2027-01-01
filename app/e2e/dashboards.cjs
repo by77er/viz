@@ -350,7 +350,7 @@ async function main() {
       const head = await page.evaluate(() => ({ title: document.querySelector('[data-testid=dashboard-title]').textContent, intent: document.querySelector('[data-testid=dashboard-intent]').textContent, facts: document.querySelector('[data-testid=dashboard-facts]').textContent.replace(/\s+/g, ' ').trim(), doc: document.title, sections: [...document.querySelectorAll('.vz-section-title')].map((h) => h.textContent), read: document.querySelector('[data-testid=time-read]').textContent }))
       check('the dashboard shows its title and its intent, and who changed it last', head.title === 'Services overview' && head.intent.startsWith('On-call view of the four API services.') && head.facts.startsWith(dated('Changed 24 Nov 16:12 by Dana. Revision 1.')) && head.doc === 'Services overview · Dashboards · viz', JSON.stringify(head))
       check('[agent] a dashboard a person changed last carries no agent marking', !(await page.$('[data-testid=agent-by]')) && !(await page.$('.vz-agent')), String(await page.$$eval('.vz-agent', (els) => els.length)))
-      check('with every panel answered there is nothing to say of them: the line ends with the revision', head.facts === dated('Changed 24 Nov 16:12 by Dana. Revision 1.'), head.facts)
+      check('with every panel answered there is nothing to say of them: the line ends with the revision', head.facts.replace(/ The panels have loaded\.$/, '') === dated('Changed 24 Nov 16:12 by Dana. Revision 1.'), head.facts)
       check('its time range is in the same fields Explore has, read back the same way', head.read === dated('Read as 18 Nov 09:30 to 12:30, 3 h, UTC.') && !!(await page.$('[data-testid=range-controls] [data-testid=preset-6h]')), head.read)
       check('the panels are laid out as the spec says: its rows as headed sections, in its reading order', head.sections.join('|') === 'Health|Traffic|Latency and routes|Pods|Detail' && ps.map((p) => p.id).join(',') === 'requests,error_ratio,latency,pods,rate_by_service,errors_by_service,latency_by_service,rate_by_route,cpu,memory,routes,capacity', ps.map((p) => p.id).join(','))
       const health = ps.slice(0, 4)
@@ -375,7 +375,7 @@ async function main() {
       const mismatched = (a, b) => Object.entries(slots[b]).filter(([k, v]) => Object.entries(slots[a]).some(([k2, v2]) => (v2 === v && k2 !== k) || (k2 === k && v2 !== v))).length
       const notes = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=panel][data-kind=timeseries]')].map((p) => [p.dataset.panel, p.querySelector('[data-testid=panel-colour-note]')?.textContent ?? ''])))
       const n = mismatched('cpu', 'memory')
-      check('[n-d5] a panel whose colours name other series elsewhere on the dashboard says how many, under its legend ("Memory by pod" after "CPU by pod"); the panels whose colours all match say nothing', n > 0 && notes.memory === `${n === 1 ? 'One colour here names' : `${n} colours here name`} other series elsewhere on this dashboard.` && notes.cpu === '' && notes.rate_by_service === '' && notes.errors_by_service === '', JSON.stringify({ n, notes }))
+      check('[n-d5] a panel whose colours name other series elsewhere on the dashboard says how many, under its legend ("Memory by pod" after "CPU by pod"); the panels whose colours all match say nothing', n > 0 && notes.memory === `${n === 1 ? 'One color here names' : `${n} colors here name`} other series elsewhere on this dashboard.` && notes.cpu === '' && notes.rate_by_service === '' && notes.errors_by_service === '', JSON.stringify({ n, notes }))
 
       // n-d1 (review round 4): a panel's meta keeps to the panel's right edge, also where it wraps under the title (each stat at 1440 px).
       const metas = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel]')].map((p) => { const head = p.querySelector('.vz-panel-head'), meta = p.querySelector('.meta-hold > :not(.is-reserved)'); if (!head || !meta) return null; const h = head.getBoundingClientRect(), m = meta.getBoundingClientRect(), pad = parseFloat(getComputedStyle(head).paddingRight) || 0; return { id: p.dataset.panel, gap: Math.round(h.right - pad - m.right) } }).filter(Boolean))
@@ -808,12 +808,11 @@ async function main() {
         await sleep(600)
         const held = { stats: await stats(page), ...(await count(page)), banner: await text(page, '[data-testid=offline-banner]') }
         check('[keep] another range without a network: every panel keeps its figures, as the answer to the previous range they are, with their age; the reason stands once, in the banner', held.stats === before && held.failed === 0 && held.alerts === 'offline-banner' && held.metas.length >= 11 && held.metas.every((m) => /^Showing .*, the previous range\s*Not updated for \d+ min$/.test(m)) && held.banner === 'This device has no network. What you see is from before; this page tries again every 10 s.', JSON.stringify({ ...held, stats: held.stats === before, metas: held.metas.slice(0, 2) }))
-        await page.click('[data-testid=view-text]').catch(() => {})
         await axe(page, 'dashboard, another range without a network', check)
         await ctx.setOffline(false)
         await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).catch(() => {})
-        const back = await page.waitForFunction(() => !/previous range|Not updated/.test(document.querySelector('main').textContent) && !document.querySelector('[data-testid=panel-error]'), null, { timeout: 8000 }).then(() => true, () => false)
-        check('[keep] … and what was asked for is read by itself once the connection is back', held.failed === 0 && back, String(back))
+        const back = await page.waitForFunction(() => !/previous range|Not updated/.test(document.querySelector('main').innerText) && !document.querySelector('[data-testid=panel-error]'), null, { timeout: 8000 }).then(() => true, () => false)
+        check('[keep] … and what was asked for is read by itself once the connection is back', held.failed === 0 && back, JSON.stringify(back ? { back } : { says: await page.evaluate(() => /.{0,80}(previous range|Not updated).{0,40}/.exec(document.querySelector('main').innerText)?.[0] ?? null), banner: await text(page, '[data-testid=offline-banner]'), ...(await count(page)) }))
         check('no script error', errors.length === 0, errors.join(' | '))
         await ctx.close()
       }

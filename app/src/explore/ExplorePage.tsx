@@ -588,7 +588,7 @@ export function ExplorePage() {
         <RangeControls from={search.from} to={search.to} onChange={onRange} shown={shownRange} />
         <div className="vz-dashboard">
           <div className="vz-grid">
-            <TimeRangeField from={search.from} to={search.to} onChange={onRange} />
+            <TimeRangeField from={search.from} to={search.to} onChange={onRange} heldAt={told === 'banner' && result ? result.receivedAt : null} />
             <StepField value={search.step} auto={window_ && search.step === 'auto' ? window_.step : null} onChange={onStep} />
             <div className="vz-field" data-span="3">
               <label className="vz-label" htmlFor="unit">

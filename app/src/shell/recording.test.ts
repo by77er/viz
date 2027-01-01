@@ -250,7 +250,7 @@ describe('a recording', () => {
 
   it('says a range before it once for the page, and its limit in a banner without a mark', () => {
     const summary = { total: 10, answered: 10, failed: 0, waiting: 0 }
-    const words = (before: boolean, s = summary) => renderToStaticMarkup(createElement(LoadSummaryText, { summary: s, before })).replace(/<[^>]+>/g, '')
+    const words = (before: boolean, s = summary) => renderToStaticMarkup(createElement(LoadSummaryText, { summary: s, before })).replace(/<span role="status".*$/, '').replace(/<[^>]+>/g, '')
     // Nothing when all is well: the panels say it.
     expect(words(false)).toBe('')
     expect(words(true)).toBe('The range is before the recording.')

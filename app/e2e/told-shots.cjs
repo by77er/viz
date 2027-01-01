@@ -52,6 +52,7 @@ async function main() {
       await p.click('.cm-content')
       await p.keyboard.press('Control+a')
       await p.keyboard.type('up')
+      await p.keyboard.press('Escape') // the completion, not the query
       await p.keyboard.press('Control+Enter')
       await later(p)
     }, { show: '[data-testid=result]' }],

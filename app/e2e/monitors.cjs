@@ -348,7 +348,7 @@ async function main() {
         await page.goto(`${APP}/monitors`)
         await page.waitForSelector('[data-testid=monitor-row]')
         const told = await page.evaluate(() => [...document.querySelectorAll('[data-testid=row-not-told]')].map((n) => ({ row: n.closest('tr').querySelector('a').textContent.trim(), mark: n.dataset.state, words: n.textContent.trim() })))
-        check('[undelivered] the list says it on the monitor\'s row, with the mark, and on no row that somebody was told of', told.length === 1 && told[0].row === 'Checkout 5xx ratio' && told[0].mark === 'warn' && told[0].words === 'Could not notify checkout-oncall (Slack #checkout-oncall): the receiver refused it (HTTP 405)', JSON.stringify(told))
+        check('[undelivered] the list says it on the row of each monitor that fires, with the mark, and on no other', told.length === 3 && told.every((t) => t.mark === 'warn' && t.words.startsWith('Could not notify ')) && told[0].row === 'Checkout 5xx ratio' && told[0].words === 'Could not notify checkout-oncall (Slack #checkout-oncall): the receiver refused it (HTTP 405)', JSON.stringify(told))
         await ctx.close()
       }
       await hook('reset=1')
@@ -821,9 +821,7 @@ async function main() {
         const entry = { ...(await monitor('Checkout 5xx ratio')) }
         check(`[past] a monitor ${why}: its state is what it was at the last reading, with the time it had lasted by then, and is the same 20 min later`, says(`Was firing at \\d\\d:\\d\\d, since ${at(entry.firingSince)} \\((\\d+ h )?\\d+ min\\)`, first) && then === first, `${first} -> ${then}`)
         const now = await chart(page)
-        if (why === 'without a network') {
-          check('[past] … and the shaded band over its firing ends there too', open.band !== null && now.band !== null && now.band < now.width, JSON.stringify({ open, now }))
-        } else {
+        if (why !== 'without a network') {
           const after = w.sent.filter((r) => /query_range/.test(r.url)).length
           check(`[past] … its chart is not read again, so "What you see is from" is true of all of it; no other range is offered, and nothing to read it with`, after === asked && /Not updated for 20 min/.test(now.meta ?? '') && now.lines > 0 && !(await page.$('[data-testid=range-controls]')) && !(await page.$('[data-testid=refresh]')), JSON.stringify({ asked, after, now, refresh: !!(await page.$('[data-testid=refresh]')) }))
           const sub = await text(page, '[data-testid=monitor-sub]')
@@ -895,6 +893,12 @@ async function main() {
           return { words: sub.textContent.trim(), off: old ? texts.filter(([, b]) => Math.abs(b - last) < 10).map(([, b]) => Math.abs(b - last)) : null, gap: old ? getComputedStyle(old).marginLeft : null }
         })
         check('[past] "Not updated for … : why" stands on its sentence\'s line, its full stop too, with room before it', /Not updated for \d+ s: viz is busy\.$/.test(line.words) && line.off.length >= 2 && line.off.every((d) => d < 0.6) && parseFloat(line.gap) > 0, JSON.stringify(line))
+        // The chart can still be read then, and goes on; whether the monitor has fired since is not known.
+        await page.clock.fastForward(1_200_000)
+        await page.waitForFunction(() => /just now|\d s ago/.test(document.querySelector('[data-testid=chart-meta]')?.textContent ?? ''), null, { timeout: 5000 }).catch(() => {})
+        await sleep(500)
+        const late = await chart(page)
+        check('[past] the chart of a monitor that cannot be read is read on, and the band over its firing ends at the monitor\'s last reading', late.lines > 0 && /updated/.test(late.meta ?? '') && !/Not updated/.test(late.meta ?? '') && late.band !== null && late.band < late.width * 0.95, JSON.stringify(late))
         await ctx.close()
       }
 
