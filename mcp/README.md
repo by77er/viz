@@ -836,6 +836,13 @@ with a deadline and partial results; the budget hook.
 
 ## Verification
 
+2027-01-01, on Cloudflare, and after the design review of the documentation (D110): the descriptions of times in `src/args.ts` name what they
+bound, and a dashboard's range says its default. `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 424 of 424 in 19 files with `main`
+as of #75, and 79 of 79 in 5 files against the real query service; `tsc` clean. `tools/list` as text: 41,682 characters. **On a stage**
+(15:50 to 15:54 UTC, commit `a70ff24a`, every component but the app): the end-to-end suite `mcp-signals` 18 of 18; `mcp` 47 passed, and the eight
+that are marked as known defects failed as their marks say; `docs` 56 of 56. An agent's investigation over the stage, and signing
+out and in again with a real client: `spikes/s26-mcp-signals/`. Not tested: on production; how models other than the one of S26 use the tools.
+
 2027-01-01, what an answer says of what it did not read (D110, point 11; `design/reviews/d110-agent-tools-2.md`): `npx vitest run --maxWorkers=2` with a fresh
 `--fsModuleCachePath`, 424 of 424 in 19 files with `main` as of #73, and 79 of 79 in 5 files against the real query service; `tsc` clean. New: eleven tests in
 `reading.test.ts`, `traces.test.ts`, `injection.test.ts` and `clients.test.ts`, and one in `test/real/answers.test.ts` that asks the same questions before and after the
