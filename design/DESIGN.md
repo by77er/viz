@@ -52,10 +52,10 @@ owner's decision, not on an approving design review: the round 3 re-review
 (`design-system/reviews/app-v9/rereview.md`) found everything a person sees in Explore, Help and
 Settings at approve level but rejected it on one speed row ("Show 50 more", 102 / 105 ms against
 100), rejected dashboards and monitors, and approved the waiting-line change. Blocker B1 (a result
-of many series painted late) has a waiver for 37 to 200 series whose conditions are not all met, so
-it has not taken effect (`design-system/reviews/chart-speed/second-review.md`, `third-review.md`);
-the phone's chart to table at 36 and 200 series is not met (101.1 and 103.1 ms pooled over three
-sessions, measured here); the waiver lapses on 2026-12-31 unless F1 is decided. The first release
+of many series painted late) had a waiver for 37 to 200 series that never took effect and lapsed on
+2026-12-31. It is not needed: since version 10 of the chart (D118c) a result of 36 or 200 series is
+painted, and turned into a table, inside the 100 ms on both layouts (measured here,
+`design-system/reviews/chart-v10/README.md`, "Speed"). The first release
 with the app needs a stage run of the same serving code (D74 point 6): stage S16 ran it before the
 merge (`spikes/s16-app-stage/`) with check 8 half made (the rollback to a version without the app
 was not run: the session's permission check refused the release without the app that it needed), so

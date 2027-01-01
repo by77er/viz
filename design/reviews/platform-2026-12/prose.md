@@ -81,7 +81,7 @@ configuration:
 
 | Open | Recorded at | Who should know |
 |---|---|---|
-| **A design waiver lapses on 2026-12-31** unless the owner decides how a chart of 37 to 200 series is to meet its 100 ms budget. Its conditions are not all met, so it is not in effect either | `design/DESIGN.md:54`, `app/README.md:3869`, two design reviews | owner, this week |
+| **A design waiver lapses on 2026-12-31** unless the owner decides how a chart of 37 to 200 series is to meet its 100 ms budget. Its conditions are not all met, so it is not in effect either. (Repaired: version 10 of the chart meets the budget without it, D118c) | `design/DESIGN.md:54`, `app/README.md:3869`, two design reviews | owner, this week |
 | **A fix is built and switched off.** `SHARD_REGISTRATION=logged` closes a rare silent wrong answer (a query that plans before a shard's first flush, when that shard then loses its storage, can miss rows that are safe in a file). What it waited for, edge answering such a refusal with 503, merged on 2026-11-28 and is in the code production runs. No configuration sets it, while `design/DESIGN.md:330` says "production turns this on in the release after". Check the rollback floor first ("Rollout", `shard/README.md:440`) | `shard/README.md:1482` | owner, operator |
 | MCP's `query` and `validate_query` refuse TraceQL and LogQL as "not available yet"; production has answered both since December | `mcp/README.md:677` | users |
 | E-mail notifications are accepted and stored, and never sent | `control/README.md:1130`, `ruler/README.md:1202` | users |

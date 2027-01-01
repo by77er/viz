@@ -7466,6 +7466,38 @@ answers without a sign that something is missing.
 **Would change if** results whose series share nothing but a query become common (a rate beside a count), where
 one unit for the column is a fiction: then a unit for each row, (d), with the points in line.
 
+
+**D118c. A result of many series is painted inside the 100 ms, and nothing says that an answer is awaited once it
+is there. The exception for 37 to 200 series lapses.**
+
+**Decision.** (1) What stands between the last byte and the picture is less. While the rest of an answer downloads,
+the app already works out each series' key and name; a line's path is written as bytes, in whole tenths and relative to the
+point before, and handed to the browser in one piece; the lowest and highest value of a window are read in one loop; a figure
+of the legend is written only where it changed; the colours of a view are saved when the page is idle. The drawing stays
+SVG and stays the same picture, but for places rounded to a tenth of a pixel. (2) `vz-progress` goes in the frame that shows
+what was waited for. The rule that it stays at least 300 ms once shown is taken out of the system. (3) The exception that
+would have let a result of 37 to 200 series miss the budget (`design-system/reviews/chart-speed/second-review.md`) never took effect,
+since its conditions were never all met. It lapses on 2026-12-31, as it was written to, and is not prolonged: with 200 series the
+chart stands still 59 and 68 ms after the last byte on a desktop (`main` 69 and 77) and 40 and 43 ms on a phone (`main` 130 and 131), at the 75th percentile of 20 runs, in two sessions each.
+That was measured on a quicker machine than the one the exception was written on; there, in the same proportion, a desktop would be at the limit (97 to 107 ms, modelled).
+
+**Alternatives.** For (1): (a) a canvas for the lines: it is drawn on the main thread all the same, and loses the style
+sheet, forced colours and the marks a test or a person's own style can reach; (b) a worker that reads and draws: the matrix
+is read as it arrives already, and what is left is the browser's own work with the picture; (c) coarse lines first and the rest a frame later: the system allows it,
+and it was not needed. For (2): (d) keep the line its 300 ms and count only the result in the tool: the figure would be right
+and the page wrong, with "Waiting for the query." over a drawn chart and over its unit; (e) keep the line and change
+its words ("Answered in 0.6 s"): true, and a second change after the one the person waited for; (f) hold the answer back
+until the line has had its time: a wait made for the sake of its indicator. For (3): (g) another date.
+
+**Why.** On a phone with 200 series the chart was painted 41 ms after the last byte, and "Waiting for the query." left it 80 to 100 ms
+later: the budget counts until the panel is still, so two thirds of what looked like slow drawing was that line. The
+minimum was there so that the line never flashes. But a wait always ends in a change of the region, the answer, an error or "Stopped", and that
+change is what the eye follows.
+
+**Would change if** a session of the budget on the machine it is judged on reads over 100 ms again (`third-review.md`, the
+session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
+than 400 ms, not its end.
+
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 
 **Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is

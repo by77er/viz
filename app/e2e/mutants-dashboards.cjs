@@ -39,7 +39,7 @@ function makeCopy() {
   fs.mkdirSync(ROOT, { recursive: true })
   for (const f of ['src', 'mock', 'e2e', 'public', 'scripts', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'serve.json']) fs.cpSync(path.join(SOURCE, f), path.join(ROOT, f), { recursive: true })
   fs.symlinkSync(path.join(SOURCE, 'node_modules'), path.join(ROOT, 'node_modules'))
-  for (const sibling of ['design-system', 'dashboard', 'ruler']) {
+  for (const sibling of ['design-system', 'dashboard', 'ruler', 'contracts']) {
     const link = path.join(ROOT, '..', sibling)
     if (!fs.existsSync(link)) fs.symlinkSync(path.resolve(SOURCE, '..', sibling), link)
   }
