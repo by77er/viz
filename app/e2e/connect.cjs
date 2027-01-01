@@ -432,7 +432,7 @@ async function behaviour(browser) {
     const { page, ctx, asked } = await openState(browser, ORIGIN, 'request')
     const seen = []
     for (let i = 0; i < 10; i++) { await page.keyboard.press('Tab'); seen.push(await page.evaluate(() => { const e = document.activeElement; return e.dataset.scope || e.dataset.testid || e.getAttribute('href') || e.type || e.tagName })) }
-    check('Tab goes down the page: the way for another computer, the scopes, how to end it, the key, showing it, Sign in, Decline', seen.join(' ') === '/docs/mcp#approve read monitors:read dashboards:read dashboards:write /docs/mcp#tokens key-field checkbox sign-in decline', seen.join(' '))
+    check('Tab goes down the page: the way for another computer, the scopes, how to end it, the key, showing it, Sign in, Decline', seen.join(' ') === '/docs/mcp#approve-remote read monitors:read dashboards:read dashboards:write /docs/mcp#tokens key-field checkbox sign-in decline', seen.join(' '))
     await page.focus('[data-scope="monitors:read"]')
     await page.keyboard.press('Space')
     await page.focus('[data-testid=key-field]')

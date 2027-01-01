@@ -155,7 +155,7 @@ function Facts({ id, view, onSeen, onGrow, began, counts }: { id: string; view: 
         )}
         {to.loopback && (
           <Said>
-            If the application runs on another computer: <Doc to="mcp#approve">what to do</Doc>
+            If the application runs on another computer: <Doc to="mcp#approve-remote">what to do</Doc>
           </Said>
         )}
       </dd>
