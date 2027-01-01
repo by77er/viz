@@ -275,6 +275,12 @@ export function jsonU32(v: unknown, what: string): number {
   return bad(`${what} is not an unsigned 32-bit integer`)
 }
 
+/** A count of what a sender left out. It costs nothing that is stored: of the wrong type, it is as if it were not there. */
+export function droppedCount(v: unknown): number {
+  const n = typeof v === 'string' && /^\d{1,10}$/.test(v) ? Number(v) : v
+  return typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 0xffffffff ? n : 0
+}
+
 function jsonDouble(v: unknown, what: string): number {
   if (typeof v === 'number') return v
   if (v === 'NaN') return NaN

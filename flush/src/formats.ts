@@ -12,6 +12,15 @@ export const FORMATS = {
   'key.flush-file': 1,
 } as const
 
+/**
+ * The longest structured metadata value of a log batch that flush reads: what the engine it is
+ * built with decodes (contracts/BATCH.md, "Longer metadata values"). A longer one refuses the
+ * segment, so `edge` may write none before every flush that could run reads them: this export is
+ * the evidence of the floor `log-metadata-values` (deploy/workers.json), and test/signals.test.ts
+ * holds it against the engine.
+ */
+export const LOG_METADATA_VALUE_BYTES = 65_535
+
 /** Formats this component reads and the versions it reads (refusing any other). */
 export const READS = {
   'queue.flush': [1],

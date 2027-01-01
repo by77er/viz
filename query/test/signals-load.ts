@@ -45,11 +45,11 @@ const hexOf = (b: ArrayBuffer): string => [...new Uint8Array(b)].map((x) => x.to
 const sha = async (b: Uint8Array): Promise<string> => hexOf(await crypto.subtle.digest('SHA-256', b as Uint8Array<ArrayBuffer>))
 const NS_PER_MS = 1_000_000n
 
-/** Batches (base64) appended to one shard for the tenant, in order, as edge would. */
-export async function appendBatches(w: World, t: Tenant, shard: string, batches: string[]): Promise<void> {
+/** Batches (bytes, or base64) appended to one shard for the tenant, in order, as edge would. */
+export async function appendBatches(w: World, t: Tenant, shard: string, batches: (string | Uint8Array<ArrayBuffer>)[]): Promise<void> {
   const stub = shardOf(shard)
-  for (const b64 of batches) {
-    const payload = unb64(b64)
+  for (const b of batches) {
+    const payload = typeof b === 'string' ? unb64(b) : b
     const r = await stub.append({ tenant: t.name, epoch: w.map.epoch, fingerprint: await sha(payload), payload, rows: 1 })
     if (r.status !== 'ok') throw new Error(`append to ${shard}: ${JSON.stringify(r)}`)
   }

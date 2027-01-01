@@ -95,6 +95,8 @@ const MUTANTS = [
   ['D58 an ingest path the page has no words for', 'docs/lib/generate.mjs', "  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],\n", '', R],
   ['D59 a limit of a log record the page has no words for', 'docs/lib/generate.mjs', "  maxSeverityText: ['The severity text of an OTLP record', bytes],\n", '', R],
   ['D60 the page divides a limit otherwise than the configuration does', 'docs/pages/30-ingest.md', 'in two parts, each with half the limit', 'in three parts, each with a third of the limit', R],
+  ['D61 a longer metadata value is not said beside a label\'s', 'docs/lib/generate.mjs', 'if (maxMetadataValue === values.maxValueBytes) return', 'return', { tests: ['test/render.test.mjs'] }],
+  ['D62 the row of a metadata entry is named after a label', 'docs/lib/generate.mjs', "['The value of a metadata entry', bytes]", "['The value of a label', bytes]", { tests: ['test/render.test.mjs'] }],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 
