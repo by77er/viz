@@ -196,7 +196,8 @@ for (const where of ['in the shards', 'in files'] as const) {
       const charge = items(traces).find((x) => x.service === 'payments' && x.operation === 'POST /charge')
       const sent = spans.filter((x) => x.service === 'payments' && x.name === 'POST /charge')
       expect([charge.spans, charge.errors]).toEqual([sent.length, sent.filter((x) => x.failed).length])
-      expect(charge.p95Ms).toBeGreaterThan(1500)
+      expect(charge.longestMs).toBeCloseTo(Math.max(...sent.map((x) => x.ms)), 3)
+      expect(charge.meanMs).toBeCloseTo(sent.reduce((a, x) => a + x.ms, 0) / sent.length, 3)
       const example = await ask('traceql', traces.structured.data.example)
       expect(items(example).length).toBeGreaterThan(0)
 
