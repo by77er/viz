@@ -10,8 +10,8 @@ it does not judge the page. The decision and its threat model are D107 in `../..
 
 ## The images
 
-`compare/` holds the 11 requests that the text page answered too, before and after side by side. `states/` holds the page's other 35 states, and what a browser
-without JavaScript is shown: `no-script`, and `no-script-text` one link further. Every one is there four ways, `<state>-<theme>-<width>.png`: light and dark, 1440 px and 400 px (44 and 148 images). The
+`compare/` holds the 11 requests that the text page answered too, before and after side by side. `states/` holds the page's other 39 states, and what a browser
+without JavaScript is shown: `no-script`, and `no-script-text` one link further. Every one is there four ways, `<state>-<theme>-<width>.png`: light and dark, 1440 px and 400 px (44 and 164 images). The
 comparisons at 400 px have two image pixels for a CSS pixel, all others one.
 
 To begin with:
@@ -23,6 +23,7 @@ To begin with:
 - what cannot be approved now: `states/limit-light-1440.png`, `states/limit-earlier-light-400.png`, `states/limit-hour-dark-400.png`;
 - what the page cannot approve at all: `compare/unknown-app-light-400.png`, `compare/not-offered-light-1440.png`, `states/expired-light-400.png`;
 - no: `states/declined-light-400.png` for a program on this device, `states/declined-site-light-1440.png` for a website;
+- waiting: `states/signing-in-long-light-400.png`, `states/approving-long-light-400.png`, `states/stopped-light-1440.png`;
 - the key: `states/key-refused-light-400.png`, `states/key-agent-dark-400.png`, `states/fewer-light-1440.png`.
 
 One set of numbers and times is used everywhere: the clock is 2026-12-24 22:50 UTC, the tenant `acme-prod`, the person Dana, the application
@@ -87,7 +88,7 @@ who has just said no may not want to go there.
 
 ## States
 
-The page has 46 drawn states (`app/e2e/connect-states.cjs`, where the answers behind each are written).
+The page has 50 drawn states (`app/e2e/connect-states.cjs`, where the answers behind each are written).
 
 | State | What it shows | Images |
 |---|---|---|
@@ -116,6 +117,10 @@ The page has 46 drawn states (`app/e2e/connect-states.cjs`, where the answers be
 | `nothing-chosen` | Nothing left ticked | `states/` |
 | `unread` | A press before who is asking has been on screen | `states/` |
 | `not-counted` | A press that came as the page came up | `states/` |
+| `signing-in-long` | The key has been checked for more than 2 s: said with the time that runs; Decline is the way out | `states/` |
+| `long-tenant` | A tenant of 64 characters | `states/` |
+| `approving-long` | The approval has been on its way for more than 2 s: "Stop waiting", and Decline waits | `states/` |
+| `stopped` | The person stopped waiting: the approval may have gone through | `states/` |
 | `approving` | The approval is on its way: Approve is busy | `states/` |
 | `limit` | The tenant has no room for another connection | `states/` |
 | `limit-earlier` | No room, and the application has an earlier connection that could make some | `states/` |
@@ -151,6 +156,8 @@ No new token, and no new component in the system. The page uses `vz-page`, `vz-p
 - a host that fits a line is never broken, so no line ends in "claude." with "ai could have written it" under it; a longer one is broken after a dot and never at a hyphen inside a
   part, where a browser would break it and `login.acme-corp.example` would read as another host. Its end (`acme-corp.example`) stays together. The host inside an address keeps the same rule;
 - no ligatures in hosts and addresses: the mono face draws `://` as one sign with a gap, and an address is read letter by letter;
+- a waiting line lies over the row above the two answers ("Show the key", then "Signed in as …"), which keeps its place: in the window where the press was, and nothing moves when it comes or goes;
+- the tenant in the bar takes a second line on a phone when it is long;
 - the scopes are one column, each box on the first line of its words, the rows as tall whether the words take one line or two;
 - the line about the key keeps its height while the key is checked, so nothing under it moves when the answer comes. One thing cannot be known before the key's answer: in a tab that was signed in already, the
   offer to end an earlier connection pushes the two buttons down when it comes (within the budget for layout shift; `e2e/connect.cjs` holds it);
@@ -166,10 +173,10 @@ this page because they would change other views, which this change neither draws
 
 ## Checks
 
-Measured here on 2026-12-31, on the build the images show:
+Measured here on 2027-01-01, on the build the images show:
 
 - `node design-system/tools/check.mjs app/src/connect`: 776 of 776, no literal value.
-- `app/e2e/connect.cjs`: 826 of 826. Each of the 46 states in both themes at 1440 px with a mouse and 400 px with touch, and once at 720 px (what a 1440 px window holds at 200 % zoom) and
+- `app/e2e/connect.cjs`: 921 of 921. Each of the 50 states in both themes at 1440 px with a mouse and 400 px with touch, and once at 720 px (what a 1440 px window holds at 200 % zoom) and
   at 320 px: no sideways scroll, every control within reach and large enough for a finger, at most one blue button, one `h1`, only colours of the tokens, the gutter and the gaps between regions as on every page, and
   no serious or critical finding of axe. Then what the page does: the order of reading and of Tab, that both answers are on the first screen, where the focus is and is not, what is sent and where, what is not
   counted as a press, what stays of a key, the sentences a person decides by, what each refusal says, that a host is never broken at a hyphen, that an address is copied in one piece.
@@ -180,9 +187,39 @@ Measured here on 2026-12-31, on the build the images show:
 
 ## Speed
 
-**Not measured on this version.** The page before it (2026-12-24: the same requests, other words and layout; `app/e2e/measure-connect.cjs`, alone on the machine, 20 runs at each width with the processor slowed 4 times and the
-network as Fast 4G) met every budget of the design system: who is asking 52 ms after control's answer at the 75th percentile (budget 100), a box unticked 37 ms, Approve busy 38 ms, the slowest press 48 ms
-(200), layout shift 0.0019 (0.05). `e2e/connect.cjs` holds what may move while the page waits.
+Measured here on 2027-01-01 (01:23 to 01:27 UTC) with `app/e2e/measure-connect.cjs`, in a quiet slot of the machine: 25 runs each at 1440 px with a mouse and at 400 px with touch, every run a new browser with
+nothing in its cache, the processor slowed 4 times, the network as Fast 4G (165 ms a round trip). 75th percentile, and the worst run in brackets. Every budget of the design system is met.
+From 01:24:50 to 01:26:35 somebody else ran a small test suite and one browser on the machine. The load average stayed between 0.85 and 1.71 on 4 cores and the runs of that time are like the others, so none was taken again.
+
+| What the person waits for | Budget | 1440 px | 400 px |
+|---|---|---|---|
+| Who is asking, once control answered | 100 ms | 49.4 ms (61.1) | 66.5 ms (76.2) |
+| A box unticked | 100 ms | 32.4 ms (43.4) | 39.6 ms (52.5) |
+| Sign in is busy | 100 ms | 29.1 ms (37.2) | 49.9 ms (63.3) |
+| The tenant and Approve, once the key was checked | 100 ms | 19.7 ms (29.3) | 21.4 ms (31.6) |
+| Approve is busy | 100 ms | 22.2 ms (24.6) | 40.1 ms (49.2) |
+| "Approved", once control answered | 100 ms | 23.7 ms (27.2) | 25.2 ms (28.3) |
+| The slowest press of a run, as the browser reports it | 200 ms | 32 ms (40) | 48 ms (64) |
+| Layout shift, first frame to last | 0.05 | 0.0014 (0.0014) | 0.0023 (0.0023) |
+
+Opening it costs more than the text did: who is asking is on screen 1.4 s after the address is opened (1.2 s for the title), where the text took 0.2 s. That is four round trips one after another
+at 165 ms and the scripts' work on a slowed processor; there is no budget for it.
+
+## Reviews
+
+`review-1.md` (24 December, reject) and `review-2.md` (31 December, reject, narrowly), each with its images beside it. Neither reviewer has seen what was done after the second.
+What became of the first one's findings is a table in the second. The second one's:
+
+| Finding | What became of it |
+|---|---|
+| N1, a second press on "Sign in" changes a permission | Every scope has the guard of the other controls, and so have "Show the whole name" and the button that tells an application of a refusal. A press on the words of a box is counted from where it began. `connect.cjs` presses twice at 390 x 664, 390 x 760 and 1280 x 600, with `dashboards:apply`, and compares every box |
+| N2, waiting is not told | "Checking your key." and "Approving." after 400 ms with the time that runs. While an approval is on its way Decline cannot be pressed, the closing line says that closing may not stop it, and "Stop waiting" comes at 2 s |
+| N3, quantities as prose | `limitWords` gives a sentence in parts and the page draws its quantities; "HTTP 503" at the key's field too. `connect.cjs` looks for a number in prose in twelve states |
+| N4, speed not measured | "Speed", above |
+| N5, a long tenant on a phone | It takes a second line of the bar |
+| N6, the mark of a notice | Not done: the system's (`vz-notice`) |
+| N7, "Try again" over a button that works at once | "This ends in about 10 min." |
+| N8, unticking a box moves the buttons | Nothing: the reviewer's remark only |
 
 ## How the images were made
 
@@ -206,4 +243,5 @@ node ../design-system/tools/shots.mjs compare <out>/before <out>/after compare "
 - Under forced colours (Windows' high-contrast themes) the system's marks lose their shape, here as everywhere: `.vz-mark` is drawn with a background. It is the system's to
   change, with every view that has a mark; the words beside each mark say the same.
 - A box that is ticked and cannot be changed is drawn faintly, as everywhere. This page has none; Settings has.
+- The mark of a notice stands at the middle of its text and not at its first line: the system's `vz-notice`, with every view that has one.
 - Settings still names the scopes in its own words and by their ids.
