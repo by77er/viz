@@ -762,8 +762,8 @@ All of this ran on GitHub's runners on 1 January 2027 against the mock, or the l
 
 | Suite | Result |
 |---|---|
-| Unit tests, `tsc`, tokens | 507 of 507; no type error; 781 of 781, no literal value |
-| `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 153, 168, 140 and 184, all pass |
+| Unit tests, `tsc`, tokens | 508 of 508; no type error; 781 of 781, no literal value |
+| `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 161, 168, 140 and 184, all pass |
 | `e2e/layers.cjs`; `errors.cjs`, `prod.cjs` and `spacing.cjs` | 212; 14, 32 and 479, all pass |
 | `e2e/connect.cjs` and `connect-flow.cjs` (the consent page) | 955 and 52, all pass |
 | The design system's checks and its quick audit | 895 and 180, all pass |
@@ -771,8 +771,8 @@ All of this ran on GitHub's runners on 1 January 2027 against the mock, or the l
 | `docs`; `deploy` with its gateway, and `e2e`'s `findings.test.mjs` (both here) | 51; 505 and 439, and 1, all pass |
 
 Firefox and WebKit were not run for this change; the run of every Monday has them. Not run again after the repairs of the design review: the consent
-page, the design system's checks, `docs`, the gateway and `findings.test.mjs`. After the browser suites and the budgets below only one rule of CSS, comments and mutants
-changed, and the suites ran again with that rule; the budgets did not.
+page, the design system's checks, the tests of `docs` and `findings.test.mjs`. After its second look the unit tests, `tsc`, tokens, `monitors`, `dashboards`, `app`, `errors`,
+`prod`, `spacing`, the local stack, `deploy` and its gateway ran again; `keys`, `layers` and the budgets below did not.
 
 **The checks fail without the change.** The four suites were run over the `src/` of `main` (92ef60f9): 104 checks fail there (monitors 44,
 dashboards 28, app 19, keys 13). Thirteen parts of the suites ended early there, at something that `main` does not have, so the checks after that
@@ -785,17 +785,20 @@ After the design review the parts of its repairs were run over the app as the re
 added then pass there too, and hold what was right: names of 60 characters in the list, at 320 and 400 px, and Explore's query that runs by itself
 when the connection is back.
 
+After the second look its 8 new checks were run over the app as that had it (540a0eeb): 7 fail there. The eighth, one alert and one polite sentence after
+an outage of viz, holds what was right.
+
 **Mutants**, each on a copy, run once after the last change to what it breaks:
 
 | List | Mutants | First run | Now |
 |---|---|---|---|
-| `mutants-monitors.cjs` | 36 | 33 killed | 36 killed |
+| `mutants-monitors.cjs` | 43 | 40 killed | 43 killed |
 | `mutants-dashboards.cjs` (`SET=d122`, `SET=told`) and one of its `reload` mutants | 28 | 26 killed | 28 killed |
 | `mutants-keys.cjs` | 7 | 7 killed | 7 killed |
 | `mutants.cjs`: the findings, and older ones whose text changed | 25 | 22 killed | 25 killed |
 | `scripts/recording-mutants.mjs`: the five of a recording's refusal, whose words changed | 5 | 5 killed | 5 killed |
 
-After the design review the 20 new ones ran, and 19 older ones whose text or words had changed: 39, all killed now.
+After the design review the 20 new ones ran, and 19 older ones whose text or words had changed: 39, all killed now. After its second look the 7 new ones ran, and 6 older ones beside them: all killed.
 
 What survived its first run, and why:
 - **"chart-of-a-deleted"**: the check moved the page's clock while the chart's answer was on its way, which ended it as one without an answer. It waits for it now.
