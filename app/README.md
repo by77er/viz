@@ -321,7 +321,8 @@ Three things did change on every deployment, on purpose, after the design review
 - **Time ranges**: "Show later" stops at the instant, "Show earlier" where the metrics begin, and no preset
   is longer than the recording. A link may still ask for more: the range is drawn with what there is, and
   its line says from when to when the recording goes. A date is said with its year when the reader's year is another
-  one, or when it is more than half a year from the instant (`src/lib/timeInput.ts`). Nothing refreshes, and there is no Refresh.
+  one, or when it is more than half a year from the instant (`src/lib/timeInput.ts`). The head of a result
+  says the day of the recording's last hours too, because today is the reader's. Nothing refreshes, and there is no Refresh.
 - **Where to begin** (`src/explore/ExplorePage.tsx`): before the first query, Explore lists the queries the
   recording offers, as it lists the mock's. A live deployment's data is not known to the app, so it lists none.
 - **Refusals** (`src/shell/RecordingRefusal.tsx`): `not_recorded`, `read_only` and `recording_ended` are an
@@ -400,14 +401,10 @@ same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.
   budget on main misses it here too: a dashboard's slowest panel on screen, counted from the answer's last byte (205 ms
   on main, 195 here, on desktop). Every row is in `e2e/measurements/d97-*.compare.md`.
 
-- *After the three changes*, on 2026-12-31 and 2027-01-01, on the machine this was written on: `npm test` 327 of 327, and with
-  `deploy/ci/browsers.mjs run` `app` 159 of 159, `dashboards` 130 of 130, `monitors`
-  88 of 88, `errors` 14 of 14, `prod` 24 of 24, `spacing` 479 of 479. (`errors`, `prod` and `spacing`
-  ran on 2026-12-31, before the last repairs of the recording's waiting state.) The same 100 pages were compared again, with main at
-  5abba9e8: the words and the requests are the same on all 100, the pixels on 99. The other (Explore on a past range, 1440 px, light)
-  differs in 2 pixels by one step of 255. A first run found a real difference: a sentence on a monitor that cannot be evaluated had
-  become one text node, which moved a few letters by a fraction of a pixel; it is written as on main again. The speed was not
-  measured again.
+- *After the three changes, and with the chart as a module (D118)*, on 2027-01-01, on the machine this was written on, against main at
+  c8cff613: **the same 100 pages have the same pixels, words and requests, all 100**. `npm test` 326 of 326, and with
+  `deploy/ci/browsers.mjs run` `app` 159 of 159, `dashboards` 130 of 130, `monitors` 88 of 88, `errors` 14 of 14, `prod` 24 of 24,
+  `spacing` 479 of 479, `layers` 212 of 212, `keys` 135 of 135. The speed was not measured again.
 
 **A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).

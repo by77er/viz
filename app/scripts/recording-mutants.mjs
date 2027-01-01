@@ -5,7 +5,7 @@
 //   node scripts/recording-mutants.mjs [name filter]
 //   node scripts/recording-mutants.mjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
-// It edits the app it is part of in place, so run it from a copy outside any git work tree, with dashboard/, design-system/ (its
+// It edits the app it is part of in place, so run it from a copy outside any git work tree, with contracts/, dashboard/, design-system/ (its
 // dist/ generated) and ruler/openapi.json beside it; its node_modules may be a link to a directory of that name. The unmutated
 // suite runs first and has to pass: in a copy that lacks something, every mutant would seem caught. Each run gets a module cache
 // of its own, so none is served the previous mutant's code.
