@@ -269,7 +269,7 @@ a step never deletes its outputs), with these differences (D68):
   between retries is the only way to get there (a retried OTLP request carries the same start).
 
 The per-step limits are the metric ones (`compact/`, `DEFAULT_POLICY`): at most 8 inputs and
-16 MB of input bytes, and the same step deadline.
+10 MiB of input bytes, and the same step deadline.
 
 ## Index fragments
 

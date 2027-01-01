@@ -106,9 +106,9 @@ export interface SignalMergeEngine {
    *
    * Limits. Output row groups are cut at 2 MiB of data (flush cuts at 16 MiB; both within the
    * contracts' caps). Inputs and output are held in memory, so the caller bounds the bytes it
-   * passes in: compaction passes at most 8 files and 16 MiB a merge (compact/ `DEFAULT_POLICY`),
-   * which peaked at 62 MB (spans) and 81 MB (logs) of WASM memory, measured locally, not on
-   * Cloudflare (engine/wasm/README.md, "ABI 4: merges of spans, trace_index and logs").
+   * passes in: compaction passes at most 8 files and 10 MiB a merge (compact/ `DEFAULT_POLICY`),
+   * which for ordinary data peaked at 42 MiB (spans) and 45 MiB (logs) of WASM memory, measured locally,
+   * not on Cloudflare (compact/README.md, "Memory"); wider data takes more.
    *
    * Errors. Throws, leaving the engine usable, for no inputs, inputs that hold no rows, a file
    * that is not of `table`, rows of more than one partition (two hours of `spans`, two days
