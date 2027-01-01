@@ -92,6 +92,7 @@ test('every tool is documented, and every tool a page names exists', () => {
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
     ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name', 'dropped_attributes_count'],
     'forward_to', // Alloy's
+    ...['jobs_per_second', 'jobs_1_per_second'], // the changelog's metric in `1/s`, now and before
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
   ])

@@ -100,7 +100,7 @@ Some SDKs, Python's among them, send gRPC unless the third line is there. viz do
 
 ### What metrics become {#otlp-metrics}
 
-Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, a metric in `By` ends in `_bytes`, and a gauge in `1` in `_ratio`. If you do not see what you sent, go to [If a metric does not appear](#otlp-missing).
+Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, a metric in `By` ends in `_bytes`, one in `1/s` in `_per_second`, and a gauge in `1` in `_ratio`. If you do not see what you sent, go to [If a metric does not appear](#otlp-missing).
 
 The resource's `service.name` becomes the label `job`, with `service.namespace` in front of it if there is one (`shop/checkout`), and `service.instance.id` becomes `instance`. Every other attribute of the resource and of the data point becomes a label, with underscores for dots. Set `service.instance.id` when several copies of a service run: without it they write the same series.
 
