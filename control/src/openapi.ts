@@ -382,7 +382,7 @@ const operations: Record<string, OpDoc> = {
     also: [[202, 'It became a proposal', ref('ProposalResult')]],
     errors: [404, 409, 413, 422, 428],
   },
-  'DELETE /dashboards/{dashboard}': { summary: 'Delete a dashboard (restorable for 30 days, or less in a tenant that deletes more than 2,000 or 64 MiB of dashboards)', scopes: D_APPLY, ifMatch: true, body: obj({ baseRevision: str(), dryRun }), ok: [200, 'Deleted', obj({ deleted: str(), restorableUntil: time(), dryRun: TRIED })], errors: [403, 404, 409] },
+  'DELETE /dashboards/{dashboard}': { summary: 'Delete a dashboard', description: 'It can be restored for 30 days, or for less in a tenant that deletes more than 2,000 or 64 MiB of dashboards.', scopes: D_APPLY, ifMatch: true, body: obj({ baseRevision: str(), dryRun }), ok: [200, 'Deleted', obj({ deleted: str(), restorableUntil: time(), dryRun: TRIED })], errors: [403, 404, 409] },
   'POST /dashboards/{dashboard}/restore': { summary: 'Restore a deleted dashboard', scopes: D_APPLY, body: obj({ dryRun }), ok: [200, 'Restored', obj({ dashboard: ref('Dashboard'), dryRun: TRIED })], errors: [403, 404, 409] },
   'PUT /dashboards/{dashboard}/owner': { summary: 'Set a dashboard\'s owner', scopes: D_APPLY, body: obj({ owner: nullable(str()), dryRun }, ['owner']), ok: [200, 'Set (or unchanged)', obj({ outcome: { enum: ['applied', 'unchanged'] }, dashboard: ref('Dashboard'), dryRun: TRIED })], errors: [403, 404, 409] },
   'GET /dashboards/{dashboard}/revisions': { summary: 'List a dashboard\'s revisions', scopes: D_READ, query: PAGING, ok: [200, 'Revisions, newest first', page(ref('Revision'), { current: { type: 'integer' } })], errors: [404] },
@@ -508,6 +508,22 @@ const operations: Record<string, OpDoc> = {
   },
 }
 
+/** The group of an operation, by the first part of its path. A path that is in none fails the build of the document. */
+const TAGS: Record<string, { name: string; description: string }> = {
+  whoami: { name: 'keys', description: 'API keys, and who the credential is' },
+  keys: { name: 'keys', description: 'API keys, and who the credential is' },
+  dashboards: { name: 'dashboards', description: 'Dashboards and their revisions' },
+  proposals: { name: 'proposals', description: 'Changes that wait for a person' },
+  settings: { name: 'settings', description: 'What the tenant has chosen' },
+  audit: { name: 'audit', description: 'Who changed what, and when' },
+  oauth: { name: 'connections', description: 'Applications that a person has let in over OAuth' },
+}
+const tagOf = (path: string): string => {
+  const tag = TAGS[path.split('/')[1]!]
+  if (!tag) throw new Error(`no group for ${path}`)
+  return tag.name
+}
+
 const problem = (description: string): Json => ({ description, content: { 'application/problem+json': { schema: ref('Problem') } } })
 const ERRORS: Record<number, string> = {
   400: 'Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take, a value it cannot have or one sent twice that has one value, or a tenant was named in the request',
@@ -541,6 +557,7 @@ export function buildOpenApi(): Json {
     ;(paths[`/api/v1/control${path}`] ??= {})[method.toLowerCase()] = {
       operationId: key.replace(/[^A-Za-z0-9]+/g, '_').replace(/_$/, ''),
       summary: doc.summary,
+      tags: [tagOf(path)],
       ...(doc.description ? { description: doc.description } : {}),
       security: [{ apiKey: doc.scopes }],
       'x-scopes': doc.scopes,
@@ -558,6 +575,7 @@ export function buildOpenApi(): Json {
         'Keys, dashboards and their revisions, proposed changes, settings and the audit log of one tenant. The tenant is always the one the credential belongs to: no path, query or body takes a tenant, and a request that names one is refused. Errors are problem details with a "code" and a "fix". Every write accepts "dryRun": true in the body or ?dryRun=true in the query, and refuses any other spelling of it. Lists page with an opaque "next" cursor.',
     },
     servers: [{ url: 'https://viz.bitcru.sh' }],
+    tags: [...new Map(Object.values(TAGS).map((t) => [t.name, t])).values()],
     paths,
     components: {
       securitySchemes: { apiKey: { type: 'http', scheme: 'bearer', description: 'Authorization: Bearer viz_<keyId>_<secret>. The scopes listed per operation are alternatives: any one is enough.' } },

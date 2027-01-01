@@ -10,11 +10,40 @@
       "url": "https://viz.bitcru.sh"
     }
   ],
+  "tags": [
+    {
+      "name": "keys",
+      "description": "API keys, and who the credential is"
+    },
+    {
+      "name": "dashboards",
+      "description": "Dashboards and their revisions"
+    },
+    {
+      "name": "proposals",
+      "description": "Changes that wait for a person"
+    },
+    {
+      "name": "settings",
+      "description": "What the tenant has chosen"
+    },
+    {
+      "name": "audit",
+      "description": "Who changed what, and when"
+    },
+    {
+      "name": "connections",
+      "description": "Applications that a person has let in over OAuth"
+    }
+  ],
   "paths": {
     "/api/v1/control/whoami": {
       "get": {
         "operationId": "GET_whoami",
         "summary": "Who the credential is",
+        "tags": [
+          "keys"
+        ],
         "description": "Tenant, subject, kind, name, scopes, and mayApply: whether direct dashboard writes by this caller take effect.",
         "security": [
           {
@@ -110,6 +139,9 @@
       "get": {
         "operationId": "GET_keys",
         "summary": "List API keys",
+        "tags": [
+          "keys"
+        ],
         "description": "Never includes a secret. lastUsedAt and samples24h are null until the data path reports usage.",
         "security": [
           {
@@ -249,6 +281,9 @@
       "post": {
         "operationId": "POST_keys",
         "summary": "Create an API key",
+        "tags": [
+          "keys"
+        ],
         "description": "The full key is in this response and nowhere else, ever. Only the SHA-256 of its secret is stored.",
         "security": [
           {
@@ -424,6 +459,9 @@
       "get": {
         "operationId": "GET_keys_key",
         "summary": "One API key",
+        "tags": [
+          "keys"
+        ],
         "security": [
           {
             "apiKey": [
@@ -525,6 +563,9 @@
       "delete": {
         "operationId": "DELETE_keys_key",
         "summary": "Delete a key",
+        "tags": [
+          "keys"
+        ],
         "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=. Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour), as disable is.",
         "security": [
           {
@@ -721,6 +762,9 @@
       "post": {
         "operationId": "POST_keys_key_disable",
         "summary": "Disable a key",
+        "tags": [
+          "keys"
+        ],
         "description": "Takes effect on this API at once; in the services that take data and answer queries within 60 s. Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour).",
         "security": [
           {
@@ -905,6 +949,9 @@
       "post": {
         "operationId": "POST_keys_key_enable",
         "summary": "Enable a key",
+        "tags": [
+          "keys"
+        ],
         "security": [
           {
             "apiKey": [
@@ -1078,6 +1125,9 @@
       "post": {
         "operationId": "POST_keys_key_rotate",
         "summary": "Rotate a key's secret",
+        "tags": [
+          "keys"
+        ],
         "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now). Refused (409 key-expired) for an expired key. For the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour), the overlap must be at least 3600 (409 last-admin-key, with field overlapSeconds). A rotation keeps the key's expiry.",
         "security": [
           {
@@ -1250,6 +1300,9 @@
       "get": {
         "operationId": "GET_dashboards",
         "summary": "List or search dashboards",
+        "tags": [
+          "dashboards"
+        ],
         "security": [
           {
             "apiKey": [
@@ -1418,6 +1471,9 @@
       "post": {
         "operationId": "POST_dashboards",
         "summary": "Create a dashboard",
+        "tags": [
+          "dashboards"
+        ],
         "description": "The spec is validated and linted. Validation errors refuse the write; lint warnings are returned. Writing needs the right to apply; a dry run needs only dashboards:write.",
         "security": [
           {
@@ -1584,6 +1640,9 @@
       "get": {
         "operationId": "GET_dashboards_dashboard",
         "summary": "Read a dashboard",
+        "tags": [
+          "dashboards"
+        ],
         "description": "The ETag is the revision.",
         "security": [
           {
@@ -1754,6 +1813,9 @@
       "patch": {
         "operationId": "PATCH_dashboards_dashboard",
         "summary": "Patch a dashboard, or propose the patch",
+        "tags": [
+          "dashboards"
+        ],
         "description": "RFC 6902 ops against baseRevision (or If-Match). A stale base is 409 stale-revision with the current revision and what changed underneath. A caller who may not apply directly (no dashboards:apply, or an agent while agentsMayApply is false), or who sends \"propose\": true, gets a proposal instead: 202.",
         "security": [
           {
@@ -1970,7 +2032,11 @@
       },
       "delete": {
         "operationId": "DELETE_dashboards_dashboard",
-        "summary": "Delete a dashboard (restorable for 30 days, or less in a tenant that deletes more than 2,000 or 64 MiB of dashboards)",
+        "summary": "Delete a dashboard",
+        "tags": [
+          "dashboards"
+        ],
+        "description": "It can be restored for 30 days, or for less in a tenant that deletes more than 2,000 or 64 MiB of dashboards.",
         "security": [
           {
             "apiKey": [
@@ -2165,6 +2231,9 @@
       "post": {
         "operationId": "POST_dashboards_dashboard_restore",
         "summary": "Restore a deleted dashboard",
+        "tags": [
+          "dashboards"
+        ],
         "security": [
           {
             "apiKey": [
@@ -2343,6 +2412,9 @@
       "put": {
         "operationId": "PUT_dashboards_dashboard_owner",
         "summary": "Set a dashboard's owner",
+        "tags": [
+          "dashboards"
+        ],
         "security": [
           {
             "apiKey": [
@@ -2540,6 +2612,9 @@
       "get": {
         "operationId": "GET_dashboards_dashboard_revisions",
         "summary": "List a dashboard's revisions",
+        "tags": [
+          "dashboards"
+        ],
         "security": [
           {
             "apiKey": [
@@ -2688,6 +2763,9 @@
       "get": {
         "operationId": "GET_dashboards_dashboard_revisions_number",
         "summary": "One revision, with its spec",
+        "tags": [
+          "dashboards"
+        ],
         "security": [
           {
             "apiKey": [
@@ -2800,6 +2878,9 @@
       "post": {
         "operationId": "POST_dashboards_dashboard_revisions_number_revert",
         "summary": "Revert to a revision",
+        "tags": [
+          "dashboards"
+        ],
         "description": "Creates a new revision whose content is that of {number}; history is never rewritten.",
         "security": [
           {
@@ -3003,6 +3084,9 @@
       "post": {
         "operationId": "POST_dashboards_dashboard_proposals",
         "summary": "Propose a change",
+        "tags": [
+          "dashboards"
+        ],
         "description": "Named changes, each a group of ops with a reason, against baseRevision. Nothing changes until it is applied.",
         "security": [
           {
@@ -3218,6 +3302,9 @@
       "get": {
         "operationId": "GET_proposals",
         "summary": "List proposals",
+        "tags": [
+          "proposals"
+        ],
         "security": [
           {
             "apiKey": [
@@ -3368,6 +3455,9 @@
       "post": {
         "operationId": "POST_proposals",
         "summary": "Propose a new dashboard",
+        "tags": [
+          "proposals"
+        ],
         "description": "A whole viz.dashboard/v1 spec for a person to review and apply. It is validated (422 invalid-dashboard with each error) and its id must be free (409 dashboard-exists or dashboard-deleted). Nothing is created until it is applied, which needs the right to create dashboards directly (see whoami mayApply). The same caller sending the same spec again while its proposal is open gets that proposal back: 200, outcome \"unchanged\", nothing written.",
         "security": [
           {
@@ -3543,6 +3633,9 @@
       "get": {
         "operationId": "GET_proposals_proposal",
         "summary": "One proposal, reviewed against the current revision",
+        "tags": [
+          "proposals"
+        ],
         "description": "For an open proposal, \"review\" is recomputed against the dashboard as it is now.",
         "security": [
           {
@@ -3668,6 +3761,9 @@
       "put": {
         "operationId": "PUT_proposals_proposal",
         "summary": "Edit an open proposal",
+        "tags": [
+          "proposals"
+        ],
         "description": "Replaces its changes with ones that apply to the current revision, which also rebases it; for a proposal of kind create, replaces its spec (same id). The proposer, or anyone who may apply.",
         "security": [
           {
@@ -3862,6 +3958,9 @@
       "post": {
         "operationId": "POST_proposals_proposal_apply",
         "summary": "Apply a proposal, whole or in part",
+        "tags": [
+          "proposals"
+        ],
         "description": "Creates a normal revision attributed to the caller, with the proposer recorded. \"changes\" selects a subset by name. Refused with 409 needs-rebase when the dashboard moved and the changes no longer fit, and with 403 for an agent unless agentsMayApply is true: self-apply for a proposal it wrote or edited, agents-may-not-apply for any other. A proposal of kind create is applied whole (no \"changes\", no base revision) and makes revision 1 of the new dashboard; 409 dashboard-exists when the id was taken meanwhile. An agent is refused with 403 agents-may-not-apply for its own too. Applying twice is 409 proposal-closed, with appliedNumber.",
         "security": [
           {
@@ -4054,6 +4153,9 @@
       "post": {
         "operationId": "POST_proposals_proposal_decline",
         "summary": "Decline a proposal",
+        "tags": [
+          "proposals"
+        ],
         "description": "With a reason. The proposer may withdraw their own.",
         "security": [
           {
@@ -4246,6 +4348,9 @@
       "get": {
         "operationId": "GET_settings",
         "summary": "All settings sections",
+        "tags": [
+          "settings"
+        ],
         "security": [
           {
             "apiKey": [
@@ -4332,6 +4437,9 @@
       "get": {
         "operationId": "GET_settings_section",
         "summary": "One settings section",
+        "tags": [
+          "settings"
+        ],
         "security": [
           {
             "apiKey": [
@@ -4428,6 +4536,9 @@
       "put": {
         "operationId": "PUT_settings_section",
         "summary": "Replace a settings section",
+        "tags": [
+          "settings"
+        ],
         "description": "Read the section, change \"value\", send it back: the value alone, or the whole document as it was read. general: {agentsMayApply, proposalTtlDays}. The value replaces the stored one, and a field left out returns to its default. retention: {metric_samples_days, log_days, trace_days}, each 30 days unless it is set; any change that shortens what is kept needs confirmShorter, including a field left out whose default is shorter. metric_5m_days and metric_1h_days are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and dropped when it is left out. limits: {active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes}; samples_per_second and the five that start with query_ are stored, and nothing applies them yet (notApplied names them, effective leaves them out); the two ingest rates (bytes a second of span or log batches, at least 1024, refused with 429 past them) are not limited when left out, unless the deployment has a ceiling for them, which then applies (edge caps every tenant at it where it reads the rate, and it is stored); the four trace and log query limits only lower the deployment limits. pool: {pool, slots, spread}; the pool is the dedicated pool of the tenant, tenant/<id> with _ written -, or the shared pool, and must be one the data path accepts (no _, at most 120 characters, not ending in /traces or /logs); only a first map or a larger spread is accepted, and the epoch goes up with it (it may be sent as it was read, no other). notifications: {email, webhookUrl, webhookFormat (alertmanager|json), sendResolved, webhookSecret (write-only: never returned; null removes it; left out it is kept while webhookUrl is unchanged)}; the response shows webhookSecretSetAt instead of the secret (viz sets it; another value than the current one is not used, which the answer says under \"ignored\"). The ruler notifier sends to webhookUrl as its receiver viz:default ; email is stored, not acted on.",
         "security": [
           {
@@ -4692,6 +4803,9 @@
       "get": {
         "operationId": "GET_audit",
         "summary": "Query the audit log",
+        "tags": [
+          "audit"
+        ],
         "description": "Every mutation, once: who, when, what, before and after. Also each KV write set aside because it breaks a KV limit (action kv.refused, by system, target outbox <seq>, with the limit). Append-only; there is no route that changes it.",
         "security": [
           {
@@ -4893,6 +5007,9 @@
       "get": {
         "operationId": "GET_audit_entry",
         "summary": "One audit entry",
+        "tags": [
+          "audit"
+        ],
         "security": [
           {
             "apiKey": [
@@ -4991,6 +5108,9 @@
       "post": {
         "operationId": "POST_oauth_approve",
         "summary": "Approve an application's OAuth request (the consent step)",
+        "tags": [
+          "connections"
+        ],
         "description": "An application (an MCP client) opens /oauth/authorize in a browser, and a person approves there, on a page that sends this request for them. Without a browser: asked by any other client, /oauth/authorize answers plain text that says what the application asks for and a \"request\" handle to approve here. It takes a key of kind \"key\" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in \"scopes\") that the approving key itself holds; admin counts for the dashboards scopes. The answer's \"redirect\" is the application's callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. A request is approved once: approving it again before the application used the code ends the first grant and makes another; after that it is 409 already-approved. An application that signs in again keeps the grant it had: \"earlier\" lists its other connections that the same key approved, and \"ends\" takes the ones to end with this approval. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.",
         "security": [
           {
@@ -5336,6 +5456,9 @@
       "get": {
         "operationId": "GET_oauth_grants",
         "summary": "List OAuth grants",
+        "tags": [
+          "connections"
+        ],
         "description": "What applications may act on this tenant, with which scopes, approved by whom. No credential is ever returned.",
         "security": [
           {
@@ -5471,6 +5594,9 @@
       "get": {
         "operationId": "GET_oauth_grants_grant",
         "summary": "One OAuth grant",
+        "tags": [
+          "connections"
+        ],
         "security": [
           {
             "apiKey": [
@@ -5577,6 +5703,9 @@
       "post": {
         "operationId": "POST_oauth_grants_grant_revoke",
         "summary": "Revoke an OAuth grant",
+        "tags": [
+          "connections"
+        ],
         "description": "Ends it now: its tokens and code are deleted and its key removed (from KV too). The resource refuses its tokens from the next request. Revoking an ended grant changes nothing (outcome \"unchanged\").",
         "security": [
           {
