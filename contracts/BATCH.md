@@ -286,7 +286,8 @@ been built. They are `edge`'s; nothing downstream checks them.
 - **Labels read per OTLP metrics request** (added 2026-12-24, D108; changed 2027-01-01). A resource's labels are in the
   body once and are read for every series under it, so they are counted apart from the body. At most
   `maxLabelBytes` (32 MiB by default) are read to find the series of a request's points, each point's
-  with those of its resource, and a histogram's once for each of its series; a label counts its bytes,
+  with those of its resource, and a histogram's for each of its series, but for its second and later buckets only from the
+  label `le` on, in the order of names (for a summary `quantile`), unless the request had that series; a label counts its bytes,
   what it is compared with to put it in order, and one more, also if it has no value. The name of a metric
   counts once more for each data message in which another one, or the same with another type, comes before
   it; one without a point to store counts nothing. When they
