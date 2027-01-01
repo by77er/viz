@@ -92,6 +92,9 @@ export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
  * under, through all its renewals, and the agent surface is told it with every token (`IntrospectionResult.wordsVersion`) and serves
  * no more than those words said. Approving the application again makes a grant under the current version.
  *
+ * With one version there is nothing to hold back, and `mcp/` does not read it yet. Whoever raises it changes `mcp/` in the same release: a
+ * test there fails until they do (`mcp/test/oauth.test.ts`).
+ *
  *   1  (2026-11) `read` is metrics.
  */
 export const OAUTH_WORDS_VERSION = 1
