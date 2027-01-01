@@ -350,22 +350,23 @@ alternatives and the threat model are D107 in `../design/DECISIONS.md`; the imag
 
 ### Verification (the approval page)
 
-Measured here on 2027-01-01, with `main` at #56 merged: `npx tsc --noEmit` clean; 364 of 364 unit tests, those of `src/connect` among them; `e2e/connect.cjs` 921 of 921; `e2e/connect-flow.cjs` 52 of 52;
-`e2e/errors.cjs` 16 of 16; `e2e/prod.cjs` 32 of 32; `node ../design-system/tools/check.mjs src/connect` 776 of 776. Both suites of the page are jobs of CI (`../deploy/ci/browsers.mjs`: `approval page`, `approval flow`), in Chromium.
+2027-01-01, with `main` at #59 merged: `npx tsc --noEmit` clean; 367 of 367 unit tests, those of `src/connect` among them; `e2e/connect.cjs` 955 of 955 (on a GitHub runner); `e2e/connect-flow.cjs` 52 of 52;
+`node ../design-system/tools/check.mjs src/connect` 781 of 781. With `main` at #56: `e2e/errors.cjs` 16 of 16; `e2e/prod.cjs` 32 of 32. Both suites of the page are jobs of CI (`../deploy/ci/browsers.mjs`: `approval page`, `approval flow`), in
+Chromium. On a stage on Cloudflare: `../spikes/s24-consent-page/`.
 
 | Suite | What it holds |
 |---|---|
 | `src/connect/model.test.ts` | the rules without the page: what each answer of control comes to, half an answer refused, which scopes may be ticked, which address may be opened, the time left, which press counts |
-| `e2e/connect.cjs states` | 50 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
+| `e2e/connect.cjs states` | 51 states, each at 1440 px and at 400 px by touch in both themes, at 720 px (a 1440 px window at 200 % zoom) and at 320 px by touch: axe, no sideways scroll, every control 44 px by touch and not covered, one blue button at most, one `h1`, only the system's colours, the page layout rule (its gutter, regions `space-6` apart, nothing indented), nothing sent to the application without a press |
 | `e2e/connect.cjs waits` | what the page says while a key is checked and while an approval is on its way, frame by frame: nothing before 400 ms, nothing that moves, the line gone in the frame that shows the answer; what can be pressed meanwhile and what stopping leads to; that every number in a sentence is a quantity; a tenant of 64 characters on a phone |
 | `e2e/connect.cjs behaviour guard facts` | what is sent and what is not (no key with the question, in storage, in an attribute or in the address), a double click, the address that is opened, an earlier connection that ends only when the person ticks it, a lost answer, an old page, Back, a page of another site as opener and as frame, the keyboard, what does not move while it waits; the presses that do not count |
 | `e2e/connect-flow.cjs` | the whole flow with the official MCP SDK client against the real gateway, control plane and agent surface on one origin (`real/connect/`): connected and reading telemetry, fewer scopes, a published description, a decline, a key that holds less, wrong keys, a signed-in tab, a lost answer, two tabs, an application that signs in again and ends its earlier connections, five refusals, a hostile name, a web page as the client, another site's requests and frames, no JavaScript. It also compares the answers the drawn states use with control's own |
 
 ### Mutants of the approval page
 
-`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs`, on a copy whose unmutated checks passed first. 2027-01-01: the 11 new ones (the scopes' guard, the waits, quantities, a long tenant) and 12 older ones at the lines
-that changed, **23 of 23 killed**. One of the new ones survived at first and was replaced: that the waiting line goes with the answer is held twice in the page, so removing one of the two changed nothing; the one in its
-place lets two waits run together. The other 48 were not run again; on 2026-12-31 they were killed on the version before (60 of 60, `framed` only once its test was repaired).
+`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-connect.cjs [--part=1/5]`, on a copy whose unmutated checks passed first. 2027-01-01, with `main` at #59 merged, in five parts on GitHub's runners: **85 of 85 killed**. Nine of them are new since the
+second security review (what may be said once an approval was sent). One written the same day survived at first and was replaced: that the waiting line goes with the answer is held twice in the page, so removing one of the two changed nothing; the
+one in its place lets two waits run together.
 They break, one at a time: where the key may
 be, which address is opened and when anything is sent, which press counts, what the page shows and says, what is approved and ended, and how it is served.
 `--check` (CI runs it) finds an edit whose text has moved. `framed` takes the headers against framing away, and survived: the test's page came from an invented host, and Chromium keeps
