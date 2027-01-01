@@ -88,37 +88,64 @@ const words = (mark: StatusWords['mark'], ...parts: (string | [string])[]): Stat
 export const plain = (s: StatusWords) => s.parts.map((p) => p.text).join('')
 
 /**
+ * The monitor without the silences that have ended by `nowMs`. The last reading still has them when nothing has been read since, and it
+ * is known since then when they end. The same object when none has.
+ */
+export function withoutEnded(m: Monitor, nowMs: number): Monitor {
+  const ended = (until: number | null) => until !== null && until <= nowMs
+  if (!ended(m.silencedUntil) && !m.alerts.some((a) => ended(a.silencedUntil))) return m
+  const open = (until: number | null) => (ended(until) ? null : until)
+  return { ...m, silencedUntil: open(m.silencedUntil), alerts: m.alerts.map((a) => ({ ...a, silencedUntil: open(a.silencedUntil) })) }
+}
+
+/** The next moment at which something said of these monitors is over without a reading: a silence ends, or one fires if it holds. Null: none does. */
+export function nextTurn(list: readonly Monitor[], nowMs: number): number | null {
+  const times = list.flatMap((m) => [m.silencedUntil, ...m.alerts.flatMap((a) => [a.silencedUntil, a.state === 'pending' ? a.firesAt : null])]).filter((t): t is number => t !== null && t > nowMs)
+  return times.length ? Math.min(...times) : null
+}
+
+/**
  * A monitor's state as the list says it, in its row: the mark and the words. Someone's
  * acknowledgement or silence takes the mark (neutral) and the row says both facts
  * ("Acknowledged, firing since 13:07"); the red marks are exactly the ones nobody has.
  * `page`: the monitor's own state line, which keeps its own words and only takes the mark.
+ * `seenAt`: when the monitor was last read, on a page that cannot read it now. What it does since is not known, so the line says what
+ * it did then, and no time is counted past it. What was to come by now is not said, here or in the list.
  */
-export function stateWords(m: Monitor, nowMs: number, page = false): StatusWords {
+export function stateWords(m: Monitor, nowMs: number, page = false, seenAt: number | null = null): StatusWords {
   const since = m.firingSince ?? m.activeAt
-  const dur: (string | [string])[] = page && since !== null ? [' (', [lasted(nowMs - since)], ')'] : []
+  const then = page && seenAt !== null ? seenAt : null
+  const dur: (string | [string])[] = page && since !== null ? [' (', [lasted((then ?? nowMs) - since)], ')'] : []
+  const at: (string | [string])[] = then === null ? [] : [' at ', [when(then, nowMs)]]
+  /** "Was firing at 10:24, since 09:47". */
+  const was = (words: string): (string | [string])[] => [words, ...at, ', since ']
   const disposition: StatusWords['mark'] = m.silencedUntil !== null ? 'silenced' : m.acknowledged !== null ? 'ack' : ''
   const prefix: (string | [string])[] = page || !disposition ? [] : disposition === 'silenced' ? ['Silenced until ', [when(m.silencedUntil!, nowMs)] as [string], ', '] : ['Acknowledged, ']
   const lower = (s: string) => (prefix.length ? s[0]!.toLowerCase() + s.slice(1) : s)
   switch (m.state) {
     case 'firing':
+      if (then !== null) return words(disposition || 'critical', ...was('Was firing'), [when(since!, nowMs)], ...dur)
       return words(disposition || 'critical', ...prefix, lower('Firing since '), [when(since!, nowMs)], ...dur)
     case 'no_data': {
       const firing = m.alerts.some((a) => a.state === 'firing')
+      if (then !== null) return words(disposition || (firing ? 'critical' : 'warn'), ...was(`Had no data${firing ? ' and was firing' : ''}`), [when(since ?? then, nowMs)], ...dur)
       return words(disposition || (firing ? 'critical' : 'warn'), ...prefix, lower(`No data${firing ? ', firing' : ''} since `), [when(since ?? nowMs, nowMs)], ...dur)
     }
     case 'pending': {
-      const fires = m.alerts.map((a) => a.firesAt).filter((t): t is number => t !== null)
+      const fires = m.alerts.map((a) => a.firesAt).filter((t): t is number => t !== null && t > nowMs)
+      if (then !== null) return words('warn', ...was('Was pending'), [when(since!, nowMs)])
       return words('warn', 'Pending since ', [when(since!, nowMs)], ...(fires.length ? ['. Fires at ', [when(Math.min(...fires), nowMs)] as [string], ' if it holds'] : []))
     }
     case 'error':
       // It is not known to be past its threshold, so it is not critical; and nobody is told while it lasts, so it is not quiet either. The page says the reason among its facts.
+      if (then !== null) return words('warn', 'Could not be checked', ...at)
       return words('warn', page || !m.lastError ? 'Cannot be checked' : `Cannot be checked: ${m.lastError.replace(/[.\s]+$/, '')}`)
     case 'ok':
-      return words('ok', 'Not firing')
+      return then !== null ? words('ok', 'Was not firing', ...at) : words('ok', 'Not firing')
     case 'warming':
-      return words('info', 'Warming up')
+      return then !== null ? words('info', 'Was warming up', ...at) : words('info', 'Warming up')
     default:
-      return words('', 'Not checked yet')
+      return then !== null ? words('', 'Had not been checked', ...at) : words('', 'Not checked yet')
   }
 }
 
@@ -199,10 +226,19 @@ export function telling(m: Monitor, entries: readonly TimelineEntry[] | null): T
   }
 }
 
-/** What follows "Notified somebody": when, and when they are told again. */
-function sinceNotified(m: Monitor, arrivedAt: number, nowMs: number): (string | [string])[] {
+/** Why a notification did not arrive, for somebody who does not know the codes: "the receiver refused it (HTTP 405)". Any other reason is the API's own words. */
+export function reasonWords(reason: string): string {
+  const http = /^HTTP (\d{3})(?:: (.+))?$/.exec(reason)
+  if (!http) return reason
+  const what = http[2] ?? (http[1]! >= '500' ? 'the receiver failed' : 'the receiver refused it')
+  return `${what} (HTTP ${http[1]})`
+}
+
+/** What follows "Notified somebody": when, and when they are told again. A monitor that was deleted (`gone`) repeats nothing. */
+function sinceNotified(m: Monitor, arrivedAt: number, nowMs: number, gone = false): (string | [string])[] {
   const at = (ms: number): [string] => [when(ms, nowMs)]
-  const repeats = m.alerts.map((a) => (a.state === 'firing' ? a.nextRepeatAt : null)).filter((x): x is number => x !== null)
+  if (gone) return [' at ', at(arrivedAt)]
+  const repeats = m.alerts.map((a) => (a.state === 'firing' ? a.nextRepeatAt : null)).filter((x): x is number => x !== null && x > nowMs)
   // Silenced, not acknowledged: nobody has it (review round 4, n-o1).
   const next: (string | [string])[] = m.acknowledged ? ['; no repeats while it is acknowledged'] : m.silencedUntil !== null ? ['; no repeats while it is silenced (until ', at(m.silencedUntil), ')'] : repeats.length ? ['; repeats at ', at(Math.min(...repeats))] : []
   return [' at ', at(arrivedAt), ...next]
@@ -218,21 +254,30 @@ export function roomForNotified(m: Monitor, nowMs: number): StatusWords | null {
   return t.arrived || t.failed || t.waiting || queued.length === 0 || m.state === 'error' ? null : words('', ...sinceNotified(m, Math.max(...queued), nowMs))
 }
 
-/** The head's sentences about who has been told, each with its mark; a page draws them as `Words`, a text form as plain text. */
-export function tellingWords(m: Monitor, t: Telling, nowMs: number): StatusWords[] {
+/**
+ * The head's sentences about who has been told, each with its mark; a page draws them as `Words`, a text form as plain text. `gone`: the
+ * monitor was deleted, so what it was going to do is not said.
+ */
+export function tellingWords(m: Monitor, t: Telling, nowMs: number, gone = false): StatusWords[] {
   const out = troubles(m)
   const everywhere = out.length > 0 && m.notifies.every((r) => r.integrations.every((i) => i.problem))
   const at = (ms: number): [string] => [when(ms, nowMs)]
   if (t.failed) {
     const f = t.failed
-    out.push(words('warn', `Could not notify ${f.to}${f.more ? ` and ${f.more} more` : ''} at `, at(f.at), `: ${f.reason}`, ...(f.nextAt !== null && f.nextAt > nowMs ? ['; the next try is at ', at(f.nextAt)] : []), '.'))
+    out.push(words('warn', `Could not notify ${f.to}${f.more ? ` and ${f.more} more` : ''} at `, at(f.at), `: ${reasonWords(f.reason)}`, ...(!gone && f.nextAt !== null && f.nextAt > nowMs ? ['; the next try is at ', at(f.nextAt)] : []), '.', ...(t.arrived || t.waiting || handled(m) ? [] : [gone ? ' Nobody was told.' : ' Nobody has been told. Tell them yourself, or correct the receiver.'])))
   }
   if (t.waiting) out.push(words('', `Notifying ${t.waiting.to} since `, at(t.waiting.at), '; it has not arrived yet.'))
   if (t.arrived) {
-    out.push(words('', `Notified ${t.arrived.to}`, ...sinceNotified(m, t.arrived.at, nowMs), '.'))
+    out.push(words('', `Notified ${t.arrived.to}`, ...sinceNotified(m, t.arrived.at, nowMs, gone), '.'))
   }
-  if (!t.arrived && !t.failed && !t.waiting && !everywhere) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${notifiesWords(m)}.`))
+  if (!t.arrived && !t.failed && !t.waiting && !everywhere && !gone) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${((lost) => (lost ? plain(lost) : notifiesWords(m)))(notToldWords(m))}.`))
   return out
+}
+
+/** In a list's row, where somebody could not be told: who and why. Null when the API says nothing of it. */
+export function notToldWords(m: Monitor): StatusWords | null {
+  const f = telling(m, null).failed
+  return f && words('warn', `Could not notify ${f.to}${f.more ? ` and ${f.more} more` : ''}: ${reasonWords(f.reason)}`)
 }
 
 /** Two label sets are the same alert's: the same names with the same values. */
@@ -413,7 +458,7 @@ export function historyLines(doc: MonitorDocument, me: readonly string[]): Histo
         const to = `${e.receiver ?? 'a receiver'}${e.channel ? ` in ${e.channel}` : ''}`
         const over = e.status === 'resolved'
         if (e.deliveredAt) line('info', over ? `Told ${to} it resolved.` : `Notified ${to}${e.repeat ? ' again' : ''}.`)
-        else if (e.failed) line('warn', `Could not ${over ? `tell ${to} it resolved` : `notify ${to}${e.repeat ? ' again' : ''}`}: ${e.failed}.`)
+        else if (e.failed) line('warn', `Could not ${over ? `tell ${to} it resolved` : `notify ${to}${e.repeat ? ' again' : ''}`}: ${reasonWords(e.failed)}.`)
         else line('info', `${over ? `Telling ${to} it resolved` : `Notifying ${to}${e.repeat ? ' again' : ''}`}. It has not arrived yet.`)
         break
       }
@@ -524,11 +569,11 @@ export function listText(list: readonly Monitor[], filter: MonitorFilter, total:
   return [head, ...rows].join('\n')
 }
 
-/** One monitor as text: the head, the definition, the alerts and the history, in that order. */
-export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: number, done: string | null): string {
+/** One monitor as text: the head, the definition, the alerts and the history, in that order. `seenAt`, `gone`: as `stateWords` and `tellingWords` take them. */
+export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: number, done: string | null, seenAt: number | null = null, gone = false): string {
   const m = doc.monitor
-  const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true))}.${done ? ` ${done}.` : ''}`]
-  const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs) : troubles(m)
+  const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true, seenAt))}.${done ? ` ${done}.` : ''}`]
+  const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs, gone) : troubles(m)
   if (told.length) lines.push(told.map(plain).join(' '))
   if (m.message) lines.push(`${m.message.includes('{{') ? 'Message template' : 'Message'}: ${m.message}`)
   if (m.description) lines.push(`Description: ${m.description}`)

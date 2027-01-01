@@ -94,7 +94,7 @@ export function HelpPage() {
             <li>{`Share what you see: copy the address. It holds the query, the range, the step, the unit and the form of the result${recorded ? '' : ', never your key'}.`}</li>
             <li>{'Write a time as "18 Nov 09:16", "09:16" for today, "now" or "now - 6 h". It is read in this device\'s time zone.'}</li>
             <li>Look closer: drag across the chart, or press Zoom in. Query the chart's range asks for that range in finer steps.</li>
-            <li>The eight largest series have a colour. The rest are the grey band Other; open it in the legend.</li>
+            <li>The eight largest series have a color. The rest are the gray band Other; open it in the legend.</li>
             <li>A gap in a line means that no samples arrived.</li>
             {!recorded && <li>A result stays as it is until you run the query again. Its age stands above it.</li>}
           </ul>
@@ -106,7 +106,7 @@ export function HelpPage() {
             </h2>
             <ul className="vz-text">
               <li>Share what you see: the address holds the range and the values you chose.</li>
-              <li>Open in Explore shows a panel's query. Text form says the panel in sentences.</li>
+              <li>Open in Explore shows a panel's query. Text form describes the panel in sentences.</li>
               {!recorded && <li>While the range ends now, the figures are read again by themselves, every 30 s or as often as the dashboard says.</li>}
               <li>{recorded ? 'Heatmaps are shown as tables. Dashboards cannot be edited here.' : 'Heatmaps are shown as tables for now. Dashboards cannot be edited here yet.'}</li>
               {!recorded && (

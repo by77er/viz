@@ -15,8 +15,10 @@ import { READ_EVERY_MS, useReadAgain } from '../lib/readAgain'
 import { alignSeries, type SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import { stepWords, type TimeSpec } from '../lib/time'
+import { rangeWords } from '../lib/timeInput'
 import { ReadFailure, serverWords } from '../shared/Failure'
-import { behindFor, Freshness, NotUpdated, OldDataBanner, useBehind } from '../shared/Freshness'
+import { useHasEarlier } from '../shared/earlier'
+import { behindFor, Freshness, NotUpdated, OldDataBanner, saidAbove, StaysBecause, useBehind } from '../shared/Freshness'
 import { useHeld, useLegendFocus, useReadingOf } from '../shared/held'
 import { READ_FOR_MS, useRead } from '../shared/useRead'
 import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
@@ -26,9 +28,9 @@ import { listKey } from './MonitorsListPage'
 import { AppLink, placeOf } from '../shell/AppLink'
 import { LIMITED_TEXT, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type Action, type MonitorsSearch, type Undo } from './model'
+import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, withoutEnded, type Action, type MonitorsSearch, type Undo } from './model'
 import { ChartFailure } from './ChartFailure'
-import { Status, Words } from './Status'
+import { InLine, Status, Words } from './Status'
 
 /** The choices of "Silence…": Prometheus durations, as the API takes them, and as they are read. */
 const DURATIONS: { spec: string; words: string; ms: number }[] = [
@@ -161,9 +163,15 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const allowed = refused !== null ? false : mayAct(identity?.scopes ?? null)
 
   const base = doc?.monitor ?? cached
-  const monitor = useMemo<Monitor | null>(() => (base && override ? { ...base, ...override } : base), [base, override])
-  const firing = monitor ? monitor.alerts.filter((a) => a.state === 'firing') : []
   const now = doc ? doc.nowMs + (tick - doc.receivedAt) : tick
+  // The last silence that has ended since the monitor was read: it is not said of it any more.
+  const ended = Math.max(0, ...[base?.silencedUntil, override?.silencedUntil, ...(base?.alerts.map((a) => a.silencedUntil) ?? [])].filter((t): t is number => typeof t === 'number' && t <= now))
+  const monitor = useMemo<Monitor | null>(() => {
+    const m = base && override ? { ...base, ...override } : base
+    return m && withoutEnded(m, ended)
+  }, [base, override, ended])
+  const firing = monitor ? monitor.alerts.filter((a) => a.state === 'firing') : []
+  useHasEarlier(!!doc)
 
   useEffect(() => {
     document.title = monitor ? `${monitor.name} · Monitors · viz` : 'Monitors · viz'
@@ -256,15 +264,18 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
     [allowed, busy, monitor, undo, client, doc, writing, wrote, queryClient, connectionId],
   )
 
+  // Deleted, or no longer this key's to read: what is on screen is of the past, so nothing can be done to it from here.
+  const past = error !== null && behindFor(error) !== 'time'
+  const behind = useBehind(doc ? error : null)
   useCommands(
     'monitor',
     [
-      ...(!recorded && allowed !== false && firing.length > 0 && !monitor?.acknowledged ? [{ id: 'mon-ack', group: 'View' as const, title: 'Acknowledge this monitor', keywords: 'take ack', run: () => void act('acknowledge') }] : []),
-      ...(!recorded && allowed !== false && firing.length > 0 && monitor?.silencedUntil == null ? [{ id: 'mon-silence', group: 'View' as const, title: 'Silence this monitor for 1 h', keywords: 'mute snooze', run: () => void act('silence', '1h') }] : []),
-      ...(recorded ? [] : [{ id: 'mon-refresh', group: 'View' as const, title: 'Refresh this monitor', keywords: 'read again reload', run: refresh }]),
+      ...(!recorded && !past && allowed !== false && firing.length > 0 && !monitor?.acknowledged ? [{ id: 'mon-ack', group: 'View' as const, title: 'Acknowledge this monitor', keywords: 'take ack', run: () => void act('acknowledge') }] : []),
+      ...(!recorded && !past && allowed !== false && firing.length > 0 && monitor?.silencedUntil == null ? [{ id: 'mon-silence', group: 'View' as const, title: 'Silence this monitor for 1 h', keywords: 'mute snooze', run: () => void act('silence', '1h') }] : []),
+      ...(recorded || past ? [] : [{ id: 'mon-refresh', group: 'View' as const, title: 'Refresh this monitor', keywords: 'read again reload', run: refresh }]),
       { id: 'mon-list', group: 'Navigation', title: 'Go to the list of monitors', run: () => void navigate({ to: '/monitors', search: {} }) },
     ],
-    `${allowed}/${firing.length}/${!!monitor?.acknowledged}/${monitor?.silencedUntil ?? ''}/${busy}`,
+    `${past}/${allowed}/${firing.length}/${!!monitor?.acknowledged}/${monitor?.silencedUntil ?? ''}/${busy}`,
   )
 
   const wait = useWaiting(waiting && !doc && !error)
@@ -301,13 +312,14 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
     )
   }
 
-  // Deleted, or no longer this key's to read: what is on screen is of the past, so nothing can be done to it from here.
-  const past = error !== null && behindFor(error) !== 'time'
-  const stateLine = monitor ? stateWords(monitor, now, true) : null
+  const gone = past && behindFor(error) === 'gone'
+  // When the monitor was last read, by its own clock, while it cannot be read: nothing said of it goes past that.
+  const seenAt = behind ? (doc ? doc.nowMs : (cachedList?.at ?? null)) : null
+  const stateLine = monitor ? stateWords(monitor, now, true, seenAt) : null
   const silencer = doc ? lastSilencer(doc) : null
   const changed = doc ? lastChange(doc.history.entries) : null
   // Who has been told of this firing. Before the monitor's own answer there is no history to say whether a notification arrived.
-  const told = monitor ? tellingWords(monitor, telling(monitor, doc?.history.entries ?? null), now) : []
+  const told = monitor ? tellingWords(monitor, telling(monitor, doc?.history.entries ?? null), now, gone) : []
   const room = monitor && !doc ? roomForNotified(monitor, now) : null
   const doneText = monitor?.acknowledged ? `Acknowledged by ${who(monitor.acknowledged, me)} at ${when(monitor.acknowledged.at, now)}` : null
   const undoShown = !!monitor && undoOpen(undo, monitor.id, tick)
@@ -346,7 +358,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 {/* What went wrong first, with its mark: somebody who should know does not. */}
                 {told.filter((t) => t.mark).map((t, i) => (
                   <Fragment key={i}>
-                    <Status words={t} testId="not-notified" />{' '}
+                    <InLine words={t} testId="not-notified" />{' '}
                   </Fragment>
                 ))}
                 {firing.length > 0 && !monitor.acknowledged ? 'Not acknowledged. ' : ''}
@@ -429,9 +441,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 ) : (
                   <p>
                     <span data-testid="action-failure-words">{actionFailure(failure.action, failure.error, !!doc && doc.receivedAt > failure.at)}</span>
-                    <span className="vz-help wrap-anywhere" data-testid="server-words">
-                      {serverWords(failure.error)}
-                    </span>
+                    {serverWords(failure.error) && (
+                      <span className="vz-help wrap-anywhere" data-testid="server-words">
+                        {serverWords(failure.error)}
+                      </span>
+                    )}
                   </p>
                 )}
                 {!(failure.error instanceof RulerApiError && (failure.error.status === 403 || failure.error.status === 410)) && (
@@ -475,7 +489,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
       ) : (
         <div className="vz-split">
           <div>
-            <MonitorChart monitor={monitor} from={from} to={to} onRange={onRange} refreshes={refreshes} sayWhy={!error} />
+            <MonitorChart monitor={monitor} from={from} to={to} onRange={onRange} refreshes={refreshes} readAt={doc && behind ? doc.receivedAt : null} past={past} />
             <section className="vz-section" aria-labelledby="alerts-title" data-testid="monitor-alerts">
               <h2 className="vz-section-title" id="alerts-title">
                 Alerts
@@ -639,7 +653,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 {/* Written when opened: a closed disclosure holds no well to scroll or focus. */}
                 {textOpen && (
                   <pre className="vz-query code-scroll is-prose" tabIndex={0} aria-label="Text form of this monitor" data-testid="monitor-digest">
-                    {monitorText({ ...doc, monitor }, me, now, doneText)}
+                    {monitorText({ ...doc, monitor }, me, now, doneText, seenAt, gone)}
                   </pre>
                 )}
               </details>
@@ -756,6 +770,12 @@ interface Samples {
 interface Picture extends Samples {
   spec: ChartSpec
 }
+/** A series up to `end` (epoch seconds), without what is later. */
+function before(s: SampleColumns, end: number): SampleColumns {
+  let n = s.times.length
+  while (n > 0 && s.times[n - 1]! > end) n--
+  return { metric: s.metric, times: Array.from(s.times).slice(0, n), values: Array.from(s.values).slice(0, n) }
+}
 const sameRange = (was: Picture | null, next: Picture | null) => was !== null && was.range === next?.range
 
 /** Under the chart, when it draws no threshold: what decides that the monitor fires, and what the chart shows of it. */
@@ -768,19 +788,20 @@ const DECIDES: Record<Exclude<Monitor['decides'], 'threshold'>, string> = {
 
 /**
  * The monitor's query over a range around now, with its threshold, when it went past it and when it fired. It is read again with the
- * page (`refreshes`) and by itself while its range ends now, so that it is as new as what stands above it (APP-F3). `sayWhy`: the page
- * has no failure of its own to say, so the chart says why it could not be read.
+ * page (`refreshes`) and by itself while its range ends now, so that it is as new as what stands above it (APP-F3).
+ * `readAt`: when the monitor was last read, while it cannot be: whether it has fired since is not known, so the band ends there. `past`: it
+ * will not be read again, so the chart is not either, and shows nothing later than the rest of the page.
  */
 // Memoised: the page renders again every second (its clock) and with every read; the chart's section only when the monitor or the range changes.
-const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, refreshes, sayWhy }: { monitor: Monitor; from: TimeSpec; to: TimeSpec; onRange: (f: TimeSpec, t: TimeSpec) => void; refreshes: number; sayWhy: boolean }) {
+const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, refreshes, readAt, past }: { monitor: Monitor; from: TimeSpec; to: TimeSpec; onRange: (f: TimeSpec, t: TimeSpec) => void; refreshes: number; readAt: number | null; past: boolean }) {
   const { client, connectionId, signOut } = useSession()
-  const { lost } = useConnection()
+  const { told } = useConnection()
   const query = monitor.query ?? monitor.expr
   // The step is the range's; "now" is read anew for every read.
   const step = useMemo(() => windowOf(from, to, clockNow() / 1000)?.step ?? null, [from, to])
   const chart = useRead<Samples>({
     key: ['monitor-chart', connectionId, monitor.id, query, from, to],
-    enabled: step !== null,
+    enabled: step !== null && !past,
     keepPrevious: true,
     every: step !== null && to.startsWith('now') ? Math.max(READ_EVERY_MS, step * 1000) : null,
     read: async (opts) => {
@@ -790,7 +811,9 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
     },
   })
   const { data: samples, error, ask } = chart
-  const behind = useBehind(error, to.startsWith('now'))
+  const behind = useBehind(error, to.startsWith('now')) || past
+  /** Nothing later than this is drawn. */
+  const cut = past ? readAt : null
   const wait = useWaiting(chart.waiting)
 
   // The unit of the query, as the list and the history write its values (M-M2): its condition's, its message's, or the query's own.
@@ -804,18 +827,22 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
   const began = passedWord(op)
   const next = useMemo<Picture | null>(() => {
     if (!samples || samples.series.length === 0) return null
-    const { start, end, step } = samples.window
+    const { start, step } = samples.window
+    const end = cut === null ? samples.window.end : Math.max(start, Math.min(samples.window.end, start + Math.floor((cut / 1000 - start) / step) * step))
+    const series = end === samples.window.end ? samples.series : samples.series.map((s) => before(s, end))
+    const firedUntil = Math.min(end * 1000, readAt ?? Infinity)
     const nowMs = clockNow()
     return {
       ...samples,
+      receivedAt: Math.min(samples.receivedAt, cut ?? Infinity),
       spec: {
-        ...toSpec({ data: alignSeries(samples.series, start, end, step), start, step, unit: chartUnit(unit), query: name }),
+        ...toSpec({ data: alignSeries(series, start, end, step), start, step, unit: chartUnit(unit), query: name }),
         ...(threshold !== null ? { threshold: { value: threshold, label: thresholdLabel, below } } : {}),
-        ...(firingSince !== null ? { spans: [{ from: firingSince, to: end * 1000, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
+        ...(firingSince !== null ? { spans: [{ from: firingSince, to: firedUntil, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
         markers: [...(activeAt !== null ? [{ t: activeAt, label: `${began} ${when(activeAt, nowMs)}` }] : []), ...(firingSince !== null ? [{ t: firingSince, label: `Fired ${when(firingSince, nowMs)}` }] : [])],
       },
     }
-  }, [samples, unit, name, activeAt, firingSince, threshold, below, began, thresholdLabel])
+  }, [samples, unit, name, activeAt, firingSince, threshold, below, began, thresholdLabel, readAt, cut])
 
   // A newer picture waits while somebody has the crosshair on this one or has zoomed into it, unless they asked for it.
   const region = useRef<HTMLDivElement>(null)
@@ -841,6 +868,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
   useClockSet(ask)
 
   const shown: Samples | null = drawn ?? samples ?? null
+  const why = error && !past && !saidAbove(error, told) ? whyNotRead(error) : null
   // When a query refused for a recording's limit is asked again; null: it is no such refusal.
   const againAt = useAskAgain(error, ask)
   const failure = error && <ChartFailure error={error} againAt={againAt} asking={chart.waiting} onAgain={ask} onSignIn={() => signOut(errorKind(error) === 'auth' ? 'refused' : 'left')} />
@@ -853,18 +881,20 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
           {monitor.condition ? 'Query and threshold' : 'Query'}
         </h2>
         <span className="vz-panel-meta" data-testid="chart-meta">
-          {chart.previous ? (
-            <span className="vz-panel-note">Showing the previous range</span>
+          {chart.previous && shown ? (
+            <>
+              <span className="vz-panel-note" data-testid="chart-previous">
+                Showing {rangeWords(shown.window.start, shown.window.end, clockNow())}, the previous range
+              </span>
+              {behind && !chart.waiting && <NotUpdated since={shown.receivedAt} why={why} />}
+            </>
           ) : shown ? (
             <>
               <span>
                 every <span className="vz-qty">{stepWords(shown.window.step)}</span>
               </span>
               {behind ? (
-                <span>
-                  <NotUpdated since={shown.receivedAt} />
-                  {error && sayWhy && !lost ? `: ${whyNotRead(error)}` : ''}
-                </span>
+                <NotUpdated since={shown.receivedAt} why={why} />
               ) : (
                 <Age at={shown.receivedAt} />
               )}
@@ -874,18 +904,22 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
           )}
         </span>
       </div>
-      <div className="vz-stack">
-        <RangeControls from={from} to={to} onChange={onRange} shown={null} />
-        <div className="vz-dashboard">
-          <div className="vz-grid">
-            <TimeRangeField from={from} to={to} onChange={onRange} />
+      {/* Another range is not read either once the monitor is gone. */}
+      {!past && (
+        <div className="vz-stack">
+          <RangeControls from={from} to={to} onChange={onRange} shown={null} />
+          <div className="vz-dashboard">
+            <div className="vz-grid">
+              <TimeRangeField from={from} to={to} onChange={onRange} heldAt={behind && shown ? shown.receivedAt : null} />
+            </div>
           </div>
         </div>
-      </div>
+      )}
       {/* The query wraps (o6): nothing of it is behind a sideways scroll that nothing on screen points to. */}
       <pre className="vz-query is-prose" aria-label="The monitor's query" data-testid="monitor-query">
         {query}
       </pre>
+      {shown && !past && !chart.waiting && againAt === null && <StaysBecause error={error} earlier={chart.previous} onAgain={ask} focusAfter="[data-testid=time-from]" />}
       <div className="vz-panel-body" data-view="chart" ref={region}>
         <WaitingLine wait={wait} words="Loading the chart." onCancel={chart.cancel} focusAfter="[data-testid=try-again], [data-testid=time-from]" testId="chart-progress" />
         {chart.cancelled && shown && <StoppedLine words="This is the previous range." onAgain={ask} focusAfter="[data-testid=time-from]" />}
@@ -907,6 +941,8 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
           </div>
         ) : chart.cancelled ? (
           <Stopped onAgain={ask} />
+        ) : past ? (
+          <p className="vz-secondary">The chart had not loaded.</p>
         ) : (
           <div className="vz-chart" style={place} data-testid="chart-reserved" />
         )}

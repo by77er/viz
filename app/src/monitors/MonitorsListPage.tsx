@@ -4,19 +4,23 @@ import { errorKind } from '../api/errors'
 import { listMonitors, type Monitor, type MonitorFilter, type MonitorList } from '../api/monitors'
 import { warmChartWhenIdle } from '../charts/warm'
 import { useWaiting } from '../explore/waiting'
-import { now as clockNow } from '../lib/clock'
+import { isFrozen, now as clockNow } from '../lib/clock'
 import { ReadFailure } from '../shared/Failure'
-import { Freshness, OldDataBanner, useBehind } from '../shared/Freshness'
+import { Freshness, OldDataBanner, StaysBecause, useBehind } from '../shared/Freshness'
+import { useHasEarlier } from '../shared/earlier'
 import { useRead } from '../shared/useRead'
 import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { filterOf, listText, receiverWords, sortMonitors, stateWords, thresholdWords, valueWords, type MonitorsSearch } from './model'
+import { filterOf, listText, nextTurn, notToldWords, receiverWords, sortMonitors, stateWords, thresholdWords, valueWords, withoutEnded, type MonitorsSearch } from './model'
 import { Ago, Status } from './Status'
 
 /** The key of a list as the query cache holds it; a monitor's page reads its name and state from it before its own answer. */
 export const listKey = (connectionId: string, filter: MonitorFilter) => ['monitors', connectionId, filter] as const
+
+/** The filter in such a key. */
+const filterIn = (key: readonly unknown[]) => key[2] as MonitorFilter | undefined
 
 const FILTER_WORDS: Record<MonitorFilter, string> = { attention: 'Needs attention', silenced: 'Silenced', all: 'All' }
 
@@ -29,10 +33,10 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
 
   const list = useRead<MonitorList>({ key: listKey(connectionId, filter), read: (opts) => listMonitors(client, filter, opts), keepPrevious: true })
   // Once the list is drawn: the chart's code is made ready for the monitor a person opens from it (charts/warm.ts, M-B1).
-  const listed = !!list.data
+  const has = !!list.data
   useEffect(() => {
-    if (listed) warmChartWhenIdle()
-  }, [listed])
+    if (has) warmChartWhenIdle()
+  }, [has])
 
   useCommands(
     'monitors',
@@ -47,9 +51,22 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
   const { data, error, waiting } = list
   const behind = useBehind(error)
   const wait = useWaiting(waiting)
-  // The list says what is so at the ruler's own time; on screen it grows older until it is read again.
-  const now = data?.nowMs ?? clockNow()
+  useHasEarlier(!!data)
+  // What the list says of the time to come ("Fires at 10:30 if it holds", "Silenced until …") goes when that time has come, also when
+  // nothing has been read since: the list is drawn again at the next such moment.
+  const skew = data ? data.nowMs - list.at : 0
+  const [turn, setTurn] = useState(0)
+  const now = data ? Math.max(data.nowMs, clockNow() + skew) : clockNow()
+  useEffect(() => {
+    const next = data && !isFrozen() ? nextTurn(data.monitors, clockNow() + skew) : null
+    if (next === null) return
+    const timer = setTimeout(() => setTurn((n) => n + 1), Math.min(next - clockNow() - skew + 50, 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  }, [data, skew, turn])
+  // In the order they were read in: a row does not move because time passes.
   const rows = useMemo(() => (data ? sortMonitors(data.monitors) : []), [data])
+  // While another filter's rows are on screen, what is said of the rows is said of that one.
+  const listed = filterIn(list.of) ?? filter
   const forbidden = !data && error !== null && errorKind(error) === 'scope'
   const firstRun = !!data && data.total === 0
   const firing = data?.counts.firing ?? 0
@@ -130,9 +147,10 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
           </section>
         ) : data && rows.length === 0 ? (
           <div className="vz-empty" role="status" data-testid="monitors-empty">
-            <p className="vz-empty-title">{filter === 'silenced' ? 'No monitor is silenced' : 'Nothing needs attention'}</p>
+            <p className="vz-empty-title">{listed === 'silenced' ? 'No monitor is silenced' : 'Nothing needs attention'}</p>
             <p>
-              {filter === 'silenced' ? 'No monitor has every alert silenced.' : 'No monitor is firing, pending, without data or impossible to check.'}
+              {listed === 'silenced' ? 'No monitor has every alert silenced.' : 'No monitor is firing, pending, without data or impossible to check.'}
+              {list.previous ? ' This is the previous filter.' : ''}
             </p>
             <div className="vz-controls">
               <button className="vz-button" data-size="sm" onClick={() => setFilter('all')} data-focus-after="[data-filter=all]" data-testid="monitors-show-all">
@@ -143,17 +161,18 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
         ) : data ? (
           <>
             <p className="vz-table-caption" data-testid="monitors-caption">
-              {filter === 'all' ? (
+              {listed === 'all' ? (
                 <>
                   <span className="vz-qty">{rows.length}</span> {rows.length === 1 ? 'monitor' : 'monitors, those that need attention first'}
                 </>
               ) : (
                 <>
-                  <span className="vz-qty">{rows.length}</span> of <span className="vz-qty">{data.total}</span> monitors {filter === 'silenced' ? 'are silenced' : 'need attention'}, firing first
+                  <span className="vz-qty">{rows.length}</span> of <span className="vz-qty">{data.total}</span> monitors {listed === 'silenced' ? 'are silenced' : 'need attention'}, firing first
                 </>
               )}
               {list.previous ? '. Showing the previous filter' : ''}.
             </p>
+            {data && !waiting && <StaysBecause error={error} earlier={list.previous} onAgain={list.ask} focusAfter="[data-testid=monitors-filter] button" />}
             <div className="vz-table-wrap">
               <table className="vz-table" data-fold="wide" role="table">
                 <thead>
@@ -189,7 +208,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
               <summary>Text form</summary>
               {textOpen && (
                 <pre className="vz-query code-scroll is-prose" tabIndex={0} aria-label="Text form of the monitors" data-testid="monitors-digest">
-                  {listText(rows, filter, data.total, now)}
+                  {listText(rows.map((m) => withoutEnded(m, now)), listed, data.total, now)}
                 </pre>
               )}
             </details>
@@ -200,7 +219,9 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
   )
 }
 
-function Row({ m, now, onOpen }: { m: Monitor; now: number; onOpen?: (id: string) => void }) {
+function Row({ m: read, now, onOpen }: { m: Monitor; now: number; onOpen?: (id: string) => void }) {
+  const m = withoutEnded(read, now)
+  const notTold = notToldWords(m)
   return (
     <tr role="row" data-testid="monitor-row" data-monitor={m.id} data-state={m.state}>
       <td role="cell" data-key="">
@@ -232,7 +253,7 @@ function Row({ m, now, onOpen }: { m: Monitor; now: number; onOpen?: (id: string
         {m.owner || 'nobody'}
       </td>
       <td role="cell" data-label="Notifies" className="cell-wrap">
-        {receiverWords(m)}
+        {notTold ? <Status words={notTold} testId="row-not-told" /> : receiverWords(m)}
       </td>
     </tr>
   )

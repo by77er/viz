@@ -7,12 +7,14 @@ import type { DashboardDocument, DashboardList, DashboardSummary } from '../api/
 import { CopyButton } from '../explore/CopyButton'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
 import { useWaiting } from '../explore/waiting'
+import { useConnection } from '../lib/connection'
 import { useReadAgain } from '../lib/readAgain'
 import type { QueryWindow } from '../lib/step'
 import type { TimeSpec } from '../lib/time'
 import { momentText } from '../lib/timeInput'
 import { ReadFailure, serverWords } from '../shared/Failure'
 import { behindFor, NotUpdated, OldDataBanner } from '../shared/Freshness'
+import { useHasEarlier } from '../shared/earlier'
 import { useReadingOf } from '../shared/held'
 import { useRead } from '../shared/useRead'
 import { Stopped, WaitingLine } from '../shared/Waiting'
@@ -23,8 +25,8 @@ import { AgainIn, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { builtinsFor, dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, refreshEvery, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
-import { PanelView, usePanelBehind, viewName } from './PanelView'
-import { DashboardStore, isBehind, NotSent, type PanelState, type Question } from './store'
+import { earlierWords, PanelView, usePanelBehind, viewName } from './PanelView'
+import { DashboardStore, isBehind, isKept, NotSent, type PanelState, type Question } from './store'
 import { LimitedBanner, LoadSummaryText } from './LoadSummary'
 import { panelSentences, type AgentName } from './textForm'
 import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
@@ -160,16 +162,20 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   }, [store, spec, every, from, to, window_, variables])
   const [form, setForm] = useState<'panels' | 'text'>('panels')
   const onSignIn = useCallback(() => signOut('refused'), [signOut])
+  // The key is refused, so no panel can be read again: said once, above them.
+  const refusal = summary.behind?.find((r) => r.kind === 'auth' || r.kind === 'scope')
+  // Nothing here is read again until somebody does something else first: the page offers no reading, as a monitor's does not.
+  const past = !!refusal || unreadable
 
   useCommands(
     'dashboard',
     [
       // A recording has nothing newer to show: no Refresh, as on the monitor page.
-      ...(isFrozen() ? [] : [{ id: 'd-refresh', group: 'View' as const, title: 'Refresh this dashboard', keywords: 'reload run again now', run: refresh }]),
+      ...(isFrozen() || past ? [] : [{ id: 'd-refresh', group: 'View' as const, title: 'Refresh this dashboard', keywords: 'reload run again now', run: refresh }]),
       { id: 'd-text', group: 'View', title: 'Switch between the panels and the text form', keywords: 'digest accessible agent', run: () => setForm((f) => (f === 'panels' ? 'text' : 'panels')) },
       { id: 'd-list', group: 'Navigation', title: 'Go to the list of dashboards', run: () => void navigate({ to: '/dashboards', search: {} }) },
     ],
-    'static',
+    past ? 'past' : 'static',
   )
 
   const sections = useMemo(() => (resolved ? sectionsOf(resolved.layout) : []), [resolved])
@@ -180,8 +186,10 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const wait = useWaiting(doc.waiting && !doc.data)
   const now = clockNow()
   const loading = summary.waiting > 0
-  // The key is refused, so no panel can be read again: said once, above them.
-  const refusal = summary.behind?.find((r) => r.kind === 'auth' || r.kind === 'scope')
+  useHasEarlier(!!doc.data)
+  // Nothing is read: the time the range's "now" was stands still with the figures.
+  const { told } = useConnection()
+  const heldAt = told === 'banner' && store.latest() > 0 ? store.latest() : null
   const rangeNow = window_ ? rangeWords(window_.start, window_.end, now) : ''
   // On a recording, a range wholly before it: said once, by the range's line and the facts line, not by each panel.
   const held = isFrozen() ? recordingStart() : null
@@ -218,6 +226,11 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
 
   return (
     <div className="vz-page" data-testid="dashboard-page" data-dashboard={id}>
+      {/* What you see is its figures: from when they were read, not from when the dashboard itself was. */}
+      <OldDataBanner error={doc.error} at={store.latest() || doc.at} what="dashboard">
+        {toList}
+      </OldDataBanner>
+      {refusal && !unreadable && <OldDataBanner error={refusal.error} at={refusal.since} what="metrics" />}
       <header className="vz-page-head">
         <div className={agent ? 'vz-agent' : undefined} data-testid="dashboard-words">
           {agent && <AgentBy name={agent} what="dashboard" />}
@@ -238,7 +251,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
               Text
             </button>
           </div>
-          {isFrozen() ? null : (
+          {isFrozen() || past ? null : (
             <button className="vz-button" onClick={refresh} aria-busy={loading} data-testid="refresh">
               Refresh
             </button>
@@ -269,10 +282,6 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
       ) : (
         <>
           <ReadsAgain store={store} every={every} read={readAgain} />
-          <OldDataBanner error={doc.error} at={doc.at} what="dashboard">
-            {toList}
-          </OldDataBanner>
-          {refusal && !unreadable && <OldDataBanner error={refusal.error} at={refusal.since} what="metrics" />}
           <p className="vz-secondary facts" data-size="sm" data-testid="dashboard-facts">
             {doc.data ? (
               <>
@@ -290,11 +299,15 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
           </p>
           {summary.limited && <LimitedBanner limited={summary.limited} />}
 
+          {past ? (
+            // What was chosen is still what the figures are of; each says its own range.
+            Object.keys(resolved.variables).length > 0 && <p className="vz-secondary" data-testid="variables-said">{variableWords(resolved)}</p>
+          ) : (
           <div className="vz-stack">
             <RangeControls from={from} to={to} onChange={onRange} shown={null} />
             <div className="vz-dashboard">
               <div className="vz-grid">
-                <TimeRangeField from={from} to={to} onChange={onRange} />
+                <TimeRangeField from={from} to={to} onChange={onRange} heldAt={heldAt} />
                 {Object.entries(spec.variables ?? {}).map(([name, def]) => (
                   <VariableField key={name} name={name} def={def} resolved={resolved} from={from} to={to} store={store} onChange={(value) => {
                       if (value === (variables[name] ?? '')) return setSearch({ [`var.${name}`]: value } as DashboardsSearch)
@@ -308,6 +321,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
               </div>
             </div>
           </div>
+          )}
 
           {resolved.issues.length > 0 && (
             <div role="status" className="vz-banner" data-testid="dashboard-issues">
@@ -325,7 +339,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
           {!window_ ? (
             // What is wrong with it stands at the time fields.
             <div className="vz-empty" role="status" data-testid="empty-range">
-              <p className="vz-empty-title">This time range is empty</p>
+              <p className="vz-empty-title">This time range ends before it starts</p>
               <p>Set another range above to see the panels.</p>
             </div>
           ) : form === 'text' ? (
@@ -383,6 +397,15 @@ function ReadsAgain({ store, every, read }: { store: DashboardStore; every: numb
   return null
 }
 
+/** The values the dashboard's variables have, as a sentence. */
+const variableWords = (resolved: ResolvedDashboard): string =>
+  `Variables: ${Object.entries(resolved.variables)
+    .map(([k, v]) => `${k} ${v.all ? 'all' : v.values.join(' or ')}`)
+    .join(', ')}.`
+
+/** What an agent is told of why figures are old. Without an answer there are no words of the server's. */
+const whyWords = (error: unknown): string => serverWords(error) || whyNotRead(error)
+
 /** Why a panel has no figures for what the page asks, as the text form says it. */
 function withoutWords({ waiting, halted, error }: PanelState): string {
   if (halted) return 'Stopped before it finished.'
@@ -403,15 +426,15 @@ function DashboardText({ resolved, store, agent, live, facts }: { resolved: Reso
     let w: QueryWindow | null = null
     for (const id of resolved.order) {
       const s = store.get(id)
-      if (s.result && s.stale === null) {
+      if (s.result && (s.stale === null || isKept(s))) {
         digests.push(digestOf(s.result.resolved, id, s.result.data, s.result.window))
         w = s.result.window
-        if (isBehind(s)) without.push({ id, why: `these figures are from ${new Date(s.result.receivedAt).toISOString().slice(0, 19)}Z and could not be read again since: ${s.halted ? 'no answer within 60 s' : serverWords(s.error)}` })
-      } else without.push({ id, why: isLimited(s.error) ? 'not answered yet' : s.error && !(s.error instanceof NotSent) ? `its query failed (${serverWords(s.error)})` : withoutWords(s).replace(/\.$/, '').toLowerCase() })
+        if (isKept(s)) without.push({ id, why: `these figures answer the previous ${s.stale}, from ${new Date(s.result.receivedAt).toISOString().slice(0, 19)}Z: what is asked now had no answer (${whyWords(s.error)})` })
+        else if (isBehind(s)) without.push({ id, why: `these figures are from ${new Date(s.result.receivedAt).toISOString().slice(0, 19)}Z and could not be read again since: ${s.halted ? 'no answer within 60 s' : whyWords(s.error)}` })
+      } else without.push({ id, why: isLimited(s.error) ? 'not answered yet' : s.error && !(s.error instanceof NotSent) ? `its query failed (${whyWords(s.error)})` : withoutWords(s).replace(/\.$/, '').toLowerCase() })
     }
     return dashboardText(resolved, digests, w, without)
   }
-  const variables = Object.entries(resolved.variables)
   return (
     <section className="vz-stack" data-testid="dashboard-text" aria-label="Text form of the dashboard">
       <div className="vz-text-form" data-testid="dashboard-sentences">
@@ -422,7 +445,7 @@ function DashboardText({ resolved, store, agent, live, facts }: { resolved: Reso
             {agent ? ' Not verified.' : ''}
           </li>
           {facts && <li>{facts}</li>}
-          {variables.length > 0 && <li>Variables: {variables.map(([k, v]) => `${k} ${v.all ? 'all' : v.values.join(' or ')}`).join(', ')}.</li>}
+          {Object.keys(resolved.variables).length > 0 && <li>{variableWords(resolved)}</li>}
         </ul>
       </div>
       {resolved.order.map((id) => (
@@ -441,12 +464,12 @@ const PanelText = memo(function PanelText({ id, resolved, store, agent, live }: 
     (fn) => store.subscribe(id, fn),
     () => store.get(id),
   )
-  const behind = usePanelBehind(state, live)
+  const { behind, why } = usePanelBehind(state, live)
   const ref = useRef<HTMLElement>(null)
   const reading = useReadingOf(ref)
   useEffect(() => store.readBy(id, reading), [store, id, reading])
   const title = resolved.panels[id]!.title
-  const shown = state.stale === null ? state.result : null
+  const shown = state.stale === null || isKept(state) ? state.result : null
   const lines = useMemo(() => {
     if (!shown) return null
     const all = panelSentences(shown.resolved, id, digestOf(shown.resolved, id, shown.data, shown.window, 100_000), shown.window, clockNow(), agent)
@@ -462,9 +485,10 @@ const PanelText = memo(function PanelText({ id, resolved, store, agent, live }: 
         <ul>
           {shown && behind && (
             <li>
-              <NotUpdated since={shown.receivedAt} />
+              <NotUpdated since={shown.receivedAt} why={why} />
             </li>
           )}
+          {shown && state.stale && <li>{earlierWords(state.stale, shown, clockNow())}.</li>}
           {(lines ?? [withoutWords(state)]).map((l, i) => (
             <li key={i} className={l.startsWith('Agent') ? 'vz-agent' : undefined}>
               {l}

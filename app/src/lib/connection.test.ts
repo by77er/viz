@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Connection, TRY_EVERY_MS, TRY_FOR_MS } from './connection'
+import { Connection, SAY_AFTER_MS, SAY_FOR_MS, TRY_EVERY_MS, TRY_FOR_MS, type Told } from './connection'
 
 /** The parts of a page this reads: whether it is visible, and the browser's word about its network. */
 class FakeDocument extends EventTarget {
@@ -55,7 +55,7 @@ describe('whether viz can be reached (Connection)', () => {
     c.failed()
     await pass(10)
     expect(api.tries).toBe(1)
-    expect(c.get()).toEqual({ lost: false, backAt: 0 })
+    expect(c.get()).toMatchObject({ lost: false, backAt: 0 })
     // Nothing is tried again while all is well.
     await pass(60_000)
     expect(api.tries).toBe(1)
@@ -64,7 +64,7 @@ describe('whether viz can be reached (Connection)', () => {
   it('two in a row are: it is then tried every 10 s, and the first answer ends it, with the time it came back', async () => {
     const { c, api } = harness(false)
     const told: boolean[] = []
-    c.subscribe(() => told.push(c.get().lost))
+    c.subscribe(() => told.at(-1) !== c.get().lost && (c.get().lost || told.length > 0) && told.push(c.get().lost))
     c.failed()
     await pass(10)
     expect(c.get().lost).toBe(true)
@@ -73,7 +73,7 @@ describe('whether viz can be reached (Connection)', () => {
     expect(api.tries).toBe(4)
     api.up = true
     await pass(TRY_EVERY_MS)
-    expect(c.get()).toEqual({ lost: false, backAt: expect.any(Number) })
+    expect(c.get()).toMatchObject({ lost: false, backAt: expect.any(Number) })
     expect(c.get().backAt).toBeGreaterThan(Date.now() - TRY_EVERY_MS)
     expect(told).toEqual([true, false])
     const { tries } = api
@@ -165,5 +165,72 @@ describe('whether viz can be reached (Connection)', () => {
     second.end()
     await pass(TRY_FOR_MS + 10)
     expect(second.c.get().lost).toBe(false)
+  })
+
+  /** What is told, and for how long each (ms), from the first failure on. */
+  const timeline = (c: Connection) => {
+    const seen: [Told, number][] = []
+    c.subscribe(() => seen.at(-1)?.[0] !== c.get().told && seen.push([c.get().told, performance.now()]))
+    return () => seen.map(([told, at], i) => [told, i + 1 < seen.length ? Math.round(seen[i + 1]![1] - at) : null] as const)
+  }
+
+  it('a loss that is over within a second is not told: a banner for a moment moves the page twice for nothing', async () => {
+    for (const ms of [150, 600, SAY_AFTER_MS - 20]) {
+      const { c, api } = harness(false)
+      const told = timeline(c)
+      win.dispatchEvent(new Event('offline'))
+      await pass(ms)
+      api.up = true
+      win.dispatchEvent(new Event('online'))
+      await pass(20_000)
+      expect(told().map(([t]) => t), `${ms} ms`).toEqual(['brief', 'no'])
+      expect(c.get().lost).toBe(false)
+    }
+  })
+
+  it('one that lasts is told a second after it began, for at least two seconds, and then that it is over', async () => {
+    const { c, api } = harness(false)
+    const told = timeline(c)
+    c.failed()
+    await pass(SAY_AFTER_MS + 50)
+    expect(c.get().told).toBe('banner')
+    api.up = true
+    win.dispatchEvent(new Event('online'))
+    await pass(20)
+    expect(c.get()).toMatchObject({ lost: false, told: 'banner' })
+    await pass(20_000)
+    expect(told()).toEqual([['brief', SAY_AFTER_MS], ['banner', SAY_FOR_MS], ['over', SAY_FOR_MS], ['no', null]])
+  })
+
+  it('after a long one the banner goes with the first answer', async () => {
+    const { c, api } = harness(false)
+    c.failed()
+    await pass(60_000)
+    api.up = true
+    win.dispatchEvent(new Event('online'))
+    await pass(10)
+    expect(c.get().told).toBe('over')
+  })
+
+  it('a request that failed while viz does answer is for its page to say, a second later; one that hangs too, until it is known', async () => {
+    const { c, api } = harness()
+    api.hang = true
+    c.failed()
+    await pass(SAY_AFTER_MS + 10)
+    expect(c.get()).toMatchObject({ lost: false, told: 'no' })
+    await pass(TRY_FOR_MS)
+    expect(c.get()).toMatchObject({ lost: true, told: 'banner' })
+  })
+
+  it('lost again while it is still told: it goes on being told', async () => {
+    const { c, api } = harness(false)
+    c.failed()
+    await pass(SAY_AFTER_MS + 100)
+    c.answered()
+    await pass(500)
+    api.up = false
+    c.failed()
+    await pass(30_000)
+    expect(c.get()).toMatchObject({ lost: true, told: 'banner' })
   })
 })

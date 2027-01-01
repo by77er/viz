@@ -5,7 +5,7 @@ import { createMockApi } from '../../mock/handler'
 import { PromApiError, PromClient } from '../api/client'
 import { setRecording } from '../lib/recording'
 import { resolveFor } from './model'
-import { DashboardStore, earlierIn, isBehind, isBlocked, NotSent, STOP_AFTER_MS, type Question } from './store'
+import { DashboardStore, earlierIn, isBehind, isBlocked, isKept, NotSent, STOP_AFTER_MS, type Question } from './store'
 
 const T1 = Date.UTC(2026, 10, 18, 12, 30) / 1000
 const W = { start: T1 - 3 * 3600, end: T1, step: 60 }
@@ -511,6 +511,30 @@ describe('a panel whose question changed', () => {
     store.again(later(9060))
     await drawn(store)
     expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
+  })
+
+  it('without a connection, or with a key that is refused, another range takes nothing away: the figures stay as the earlier answer they are', async () => {
+    for (const [kind, how] of [['network', () => { throw new TypeError('Failed to fetch') }], ['auth', () => refusal(401, 'unauthorized')], ['scope', () => refusal(403, 'forbidden')]] as const) {
+      const { h, store } = await loaded()
+      const before = store.get('orders.rate').result!
+      const readAt = store.latest()
+      expect(readAt, kind).toBe(Math.max(...['orders.rate', 'orders.errors'].map((id) => store.get(id).result?.receivedAt ?? 0), before.receivedAt))
+      h.refuse = how as never
+      store.load(resolveFor(spec('checkout_path'), {}, later(9000)), later(9000), Q('B'))
+      await settle(store)
+      const s = store.get('orders.rate')
+      expect(s, kind).toMatchObject({ waiting: false, stale: 'range', result: before })
+      expect([isKept(s), isBlocked(s), isBehind(s)], kind).toEqual([true, false, false])
+      expect(store.summary(), kind).toMatchObject({ total: 4, answered: 0, failed: 0, waiting: 0, behind: [{ kind, panels: 4 }] })
+      expect(store.latest(), kind).toBe(readAt)
+      // The connection is back: what was asked for is read by itself, and drawn at once, also in a panel that somebody is reading.
+      h.refuse = null
+      store.readBy('orders.rate', () => true)
+      store.again(later(9060))
+      for (let i = 0; i < 200 && store.reading().reading; i++) await new Promise((r) => setTimeout(r, 2))
+      expect(store.get('orders.rate'), kind).toMatchObject({ stale: null, error: null, result: { question: { range: 'B' }, window: later(9060) } })
+      store.dispose()
+    }
   })
 
   it('Refresh over figures that could not be read again: they stay, and say so until they have been', async () => {

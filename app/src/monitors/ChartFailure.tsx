@@ -1,3 +1,4 @@
+import { useConnection } from '../lib/connection'
 import { errorKind, isLimited, refusedForWhatItAsks } from '../api/errors'
 import { FailureNotice, queryFailure, serverWords } from '../shared/Failure'
 import { LimitedState } from '../shell/Limited'
@@ -8,8 +9,9 @@ import { LimitedState } from '../shell/Limited'
  * `againAt`: when a query refused for a recording's limit is asked again.
  */
 export function ChartFailure({ error, againAt, asking, onAgain, onSignIn }: { error: Error; againAt: number | null; asking: boolean; onAgain: () => void; onSignIn: () => void }) {
+  const { told } = useConnection()
   if (isLimited(error) && againAt !== null) return <LimitedState error={error} retryAt={againAt} />
-  const words = queryFailure(error)
+  const words = queryFailure(error, { above: told === 'banner' })
   return (
     <FailureNotice
       words={refusedForWhatItAsks(error) ? { ...words, next: <>{words.next} This query fails, so the monitor cannot be checked.</> } : words}

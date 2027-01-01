@@ -863,10 +863,9 @@ async function main() {
       const cut = (route) => { sentWhileDown++; return route.abort('connectionrefused') }
       await page.route('**/api/v1/**', cut)
       await page.click('[data-testid=run]')
-      await page.waitForSelector('[data-testid=error-state][data-kind=network]')
-      await page.waitForSelector('[data-testid=offline-banner]', { timeout: 5000 })
+      await page.waitForSelector('[data-testid=offline-banner]', { timeout: 8000 })
       const down = await page.evaluate(() => ({ banner: document.querySelector('[data-testid=offline-banner]').textContent.replace(/\s+/g, ' ').trim(), legend: document.querySelectorAll('[data-testid=chart] tbody tr[data-key]').length, note: document.querySelector('[data-testid=stale]')?.textContent ?? null }))
-      check('review 2, m12: a query that finds the API unreachable raises the banner at the top of the page; what was on screen stays', down.banner === 'viz is not answering. What you see stays on screen; this page tries again every 10 s.' && down.legend === 4, JSON.stringify(down))
+      check('review 2, m12: a query that finds the API unreachable raises the banner at the top of the page; what was on screen stays', down.banner === 'viz does not answer. Check your connection. What you see is from before; this page tries again every 10 s.' && down.legend === 4 && (await page.locator('[data-testid=error-state]').count()) === 0, JSON.stringify(down))
       await page.unroute('**/api/v1/**', cut)
       const t0 = Date.now()
       await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 15000 })
@@ -889,6 +888,27 @@ async function main() {
         await sleep(4000)
         const banner = await page.locator('[data-testid=offline-banner]').count()
         check('review 2, m12: a query that fails alone, while the API answers its connection check, is not asked again by itself (no banner)', first >= 1 && asked === first && banner === 0, JSON.stringify({ first, after4s: asked, banner }))
+        await ctx.close()
+      }
+      // Another query without a network: the result on screen stays, as the previous query's it is, and what was asked runs by itself later.
+      {
+        const { ctx, page } = await newPage()
+        await page.goto(url(Q_RATE)); await ready(page)
+        const before = await page.locator('[data-testid=chart] tbody tr[data-key]').count()
+        await ctx.setOffline(true)
+        await page.waitForSelector('[data-testid=offline-banner]', { timeout: 3000 }).catch(() => {})
+        await page.click('.cm-content')
+        await page.keyboard.press('Control+a')
+        await page.keyboard.type('up')
+        await page.keyboard.press('Control+Enter')
+        await sleep(1500)
+        const held = await page.evaluate(() => ({ rows: document.querySelectorAll('[data-testid=chart] tbody tr[data-key]').length, main: document.querySelector('main').textContent.replace(/\s+/g, ' '), errors: document.querySelectorAll('[data-testid=error-state]').length, alerts: [...document.querySelectorAll('[role=alert]')].map((a) => a.dataset.testid).join() }))
+        const words = /Showing .{0,90}?the previous query.{0,60}/.exec(held.main)?.[0] ?? null
+        check('D122: another query without a network: the previous query\'s chart stays and is called that; the reason stands once, in the banner; nothing of the browser\'s words', held.rows === before && held.errors === 0 && words !== null && held.alerts === 'offline-banner' && !/Failed to fetch|Cannot reach/.test(held.main), JSON.stringify({ rows: held.rows, before, errors: held.errors, alerts: held.alerts, words }))
+        await ctx.setOffline(false)
+        await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 12000 }).catch(() => {})
+        const back = await page.waitForFunction((n) => !/previous query/.test(document.querySelector('main').textContent) && document.querySelectorAll('[data-testid=chart] tbody tr[data-key]').length > 0 && !document.querySelector('[data-testid=error-state]'), before, { timeout: 8000 }).then(() => true, () => false)
+        check('D122: … and the query that was asked for runs by itself once the connection is back', words !== null && back, String(back))
         await ctx.close()
       }
       // m10: the sign-in form's checkbox is labelled with what it does.
@@ -1014,7 +1034,7 @@ async function main() {
       const empty = { place: await text(page, '[data-testid=empty-range]'), field: await text(page, '[data-testid=time-error]') }
       await page.click('[data-testid=run]')
       await sleep(200)
-      check('APP-F8: a link whose range ends before it starts says so at the time fields and in the result\'s place; nothing is asked', empty.place === 'This time range is emptySet another range above to run the query.' && empty.field === 'To is not after From. Set From earlier, or To later.' && sent.length === 0, JSON.stringify({ ...empty, sent }))
+      check('APP-F8: a link whose range ends before it starts says so at the time fields and in the result\'s place; nothing is asked', empty.place === 'This time range ends before it startsSet another range above to run the query.' && empty.field === 'To is not after From. Set From earlier, or To later.' && sent.length === 0, JSON.stringify({ ...empty, sent }))
       await page.click('[data-testid=preset-1h]')
       check('… and a preset repairs it', empty.place !== null && await page.waitForSelector('[data-testid=chart] svg.vz-plot', { state: 'attached', timeout: 5000 }).then(() => true, () => false))
 

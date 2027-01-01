@@ -132,9 +132,19 @@ const LIST = [
   ['[offline] a read that fails takes the figures off the screen', ['unit', 'offline'], 'src/dashboards/store.ts', 'next = { ...this.newest(id), waiting: false,', 'next = { ...IDLE, waiting: false,', 'd122'],
   ['[offline] figures that could not be read again do not say so', ['again', 'offline'], 'src/dashboards/PanelView.tsx', '{behind ? (\n                <NotUpdated', '{behind && !result ? (\n                <NotUpdated', 'd122'],
   ['[found] APP-F13: of several values of a variable one is shown as chosen', ['found'], 'src/dashboards/DashboardsPage.tsx', 'const chosen = bound?.all ? [ALL] : (bound?.values ?? [])', 'const chosen = bound?.all ? [ALL] : (bound?.values ?? []).slice(0, 1)', 'd122'],
-  ['[found] APP-F16: while a search is answered the list is from 1970', ['found'], 'src/shared/useRead.ts', 'at: fromDevice(own ? q.dataUpdatedAt : shown)', 'at: fromDevice(q.dataUpdatedAt)', 'd122'],
+  ['[found] APP-F16: while a search is answered the list is from 1970', ['found'], 'src/shared/useRead.ts', 'at: fromDevice(own ? q.dataUpdatedAt : (last?.at ?? 0))', 'at: fromDevice(q.dataUpdatedAt)', 'd122'],
   ['[found] APP-F18: the text for an agent leaves out the panels that failed', ['found'], 'src/dashboards/DashboardsPage.tsx', 'return dashboardText(resolved, digests, w, without)', 'return dashboardText(resolved, digests, w)', 'd122'],
   ['[found] APP-F19: a panel does not say what it leaves out', ['unit', 'found'], 'src/dashboards/textForm.ts', 'return parts.length ? `Not drawn yet: ${parts.join(\', \')}.` : null', 'return null', 'd122'],
+  // ---- D122, what stays on screen without an answer, and why (SET=told)
+  ['[keep] another range without an answer takes the figures away', ['unit', 'keep'], 'src/dashboards/store.ts', "const SAID_ABOVE = new Set<ErrorKind>(['network', 'auth', 'scope'])", "const SAID_ABOVE = new Set<ErrorKind>(['auth', 'scope'])", 'told'],
+  ['[keep] figures of the previous range do not say so', ['keep'], 'src/dashboards/PanelView.tsx', "stale === 'range' ? `Showing ${rangeWords(result.window.start, result.window.end, now)}, the previous range`", "stale === 'range' ? `Showing ${rangeWords(result.window.start, result.window.end, now)}`", 'told'],
+  ['[keep] the answer that was asked for waits for the reader to leave the earlier one', ['unit'], 'src/dashboards/store.ts', 'if (drawn.waiting || drawn.stale !== null ||', 'if (drawn.waiting ||', 'told'],
+  ['[keep] why a panel is old stands only above all of them', ['again', 'keep'], 'src/dashboards/PanelView.tsx', 'return { behind, why: behind ? why : null }', 'return { behind, why: behind && !why ? why : null }', 'told'],
+  ['[keep] a failure that time does not repair offers no way to ask again', ['unit', 'keep'], 'src/shared/Freshness.tsx', "new Set<ReturnType<typeof errorKind>>(['query', 'unsupported', 'limit', 'resolution'])", 'new Set<ReturnType<typeof errorKind>>()', 'told'],
+  ['[keep] the reason stands in the banner and in every panel', ['unit', 'keep'], 'src/shared/Freshness.tsx', "told !== 'no' && errorKind(error) === 'network'", "told === 'no' && errorKind(error) === 'network'", 'told'],
+  ['[keep] "now" moves on while nothing is read', ['unit', 'keep'], 'src/dashboards/DashboardsPage.tsx', "const heldAt = told === 'banner' &&", "const heldAt = told === 'over' &&", 'told'],
+  ['[keep] a dashboard offers Refresh with a key that is refused', ['keep'], 'src/dashboards/DashboardsPage.tsx', 'isFrozen() || past ? null', 'isFrozen() ? null', 'told'],
+  ['[keep] every panel of a first load is read out', ['unit', 'keep'], 'src/dashboards/LoadSummary.tsx', "{waiting > 0 ? 'Loading the panels.' :", "{waiting > 0 ? `${answered} of ${total} panels loaded.` :", 'told'],
   // ---- what the gateway serves
   ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings", "/connect"]'],
 ]
@@ -143,7 +153,7 @@ if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, LIST.map(([name,
 const only = process.env.ONLY
 const part = process.env.PART
 // PART=unit: only the mutants a unit test is asked to catch.
-// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's; SET=d122 reading again by itself.
+// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's; SET=d122 reading again by itself; SET=told what stays without an answer.
 const set = process.env.SET
 const list = (only ? LIST.filter(([name]) => name.includes(only)) : LIST).filter(([, checks]) => part !== 'unit' || checks.includes('unit')).filter((m) => !set || m[5] === set)
 // No colours, which vitest adds on a CI machine: the failed tests' names are read from its lines.

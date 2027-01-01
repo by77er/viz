@@ -62,8 +62,12 @@ export interface PanelState {
 
 /** The panel shows figures for what the page asks, and could not read them again: they stay, and it says how old they are. */
 export const isBehind = (s: PanelState): boolean => s.result !== null && s.stale === null && (s.error !== null || s.halted === 'stopped')
+/** No answer, or a key that is refused: nothing of what is asked, so it says nothing about the figures on screen, and the page says it above them. */
+const SAID_ABOVE = new Set<ErrorKind>(['network', 'auth', 'scope'])
+/** What the page asks now was not answered for such a reason: the earlier answer stays, as the earlier answer it is. */
+export const isKept = (s: PanelState): boolean => !s.waiting && s.result !== null && s.stale !== null && s.error !== null && !(s.error instanceof NotSent) && SAID_ABOVE.has(errorKind(s.error))
 /** The panel has nothing to show for what the page asks, because its request failed or was ended: it says so in the figures' place. */
-export const isBlocked = (s: PanelState): boolean => !s.waiting && (s.error !== null || s.halted !== null) && (s.result === null || s.stale !== null)
+export const isBlocked = (s: PanelState): boolean => !s.waiting && (s.error !== null || s.halted !== null) && (s.result === null || s.stale !== null) && !isKept(s)
 
 /** Why panels could not be read again, how many share the reason, the failure itself, and when the oldest of their figures were read. */
 export interface Reason {
@@ -253,6 +257,10 @@ export class DashboardStore {
     set.add(fn)
     return () => void set.delete(fn)
   }
+  /** When the newest of the figures on screen were read, by the app's clock; 0: there are none. */
+  latest(): number {
+    return Math.max(0, ...[...this.states.values()].map((s) => s.result?.receivedAt ?? 0))
+  }
   summary(): LoadSummary {
     return this.summaryNow
   }
@@ -352,8 +360,8 @@ export class DashboardStore {
       next = { ...this.newest(id), waiting: false, since: 0, error: halted ? null : outcome.error, halted }
       if (!halted && isLimited(outcome.error)) this.limited(outcome.error)
     }
-    // Somebody waits for it, or it only changes what the panel's head says: at once. Else when nobody notices.
-    if (drawn.waiting || next.result === drawn.result) {
+    // Somebody waits for it, or has since there was no connection, or it only changes what the panel's head says: at once. Else when nobody notices.
+    if (drawn.waiting || drawn.stale !== null || next.result === drawn.result) {
       this.coming.delete(id)
       this.later.drop(id)
       this.set(id, next)
@@ -428,9 +436,9 @@ export class DashboardStore {
       s.total++
       if (state.waiting) s.waiting++
       else if (isBlocked(state)) s.failed++
-      else s.answered++
+      else if (!isKept(state)) s.answered++
       if (!state.waiting && isLimited(state.error)) limited++
-      if (isBehind(state)) {
+      if (isBehind(state) || isKept(state)) {
         const why = state.halted ? 'viz did not answer within 60 s' : whyNotRead(state.error)
         const at = state.result!.receivedAt
         const same = behind.find((r) => r.why === why)

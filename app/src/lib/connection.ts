@@ -5,7 +5,8 @@ import { useSyncExternalStore } from 'react'
  *
  * Every request says here what became of it (api/client.ts): an answer, whatever it says, or none. One request without an answer may
  * be an accident, so the API is tried once more at once; when that has no answer either, the connection is lost. The shell then says
- * so, once for every page, and what each page shows stays (AppShell.tsx). While it is lost the API is tried every 10 s as long as
+ * so, once for every page, and what each page shows stays (AppShell.tsx): not for a loss that is over within a second, and then long
+ * enough to be read (`told`). While it is lost the API is tried every 10 s as long as
  * somebody looks at the page, and at once when the browser says that the network is back or the page is looked at again. The first
  * answer to anything ends it, and what could not be read is read again (readAgain.ts).
  */
@@ -15,8 +16,21 @@ export const TRY_EVERY_MS = 10_000
 /** A try without an answer for this long has none. */
 export const TRY_FOR_MS = 10_000
 
+/** From the first request without an answer to the banner that says so: what is over by then is not worth moving the page for. */
+export const SAY_AFTER_MS = 1000
+/** The banner stays at least this long, so that it can be read; and a page that was told of the loss has this long to read again. */
+export const SAY_FOR_MS = 2000
+
+/**
+ * What the page has been told. `brief`: something had no answer less than a second ago, and may have one by now: nothing is said, here or
+ * beside what could not be read. `banner`: the shell says it. `over`: it came back a moment ago, and what could not be read is being read
+ * again. `no`: nothing; whatever has no answer now says so itself.
+ */
+export type Told = 'no' | 'brief' | 'banner' | 'over'
+
 export interface ConnectionState {
   lost: boolean
+  told: Told
   /** When it last came back, by the device's clock; 0 when it has not been lost. */
   backAt: number
 }
@@ -25,11 +39,14 @@ export interface ConnectionState {
 type Try = (signal: AbortSignal) => Promise<unknown>
 
 export class Connection {
-  private state: ConnectionState = { lost: false, backAt: 0 }
+  private state: ConnectionState = { lost: false, backAt: 0, told: 'no' }
   private readonly listeners = new Set<() => void>()
   private ask: Try | null = null
   private trying = false
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** Ends what is told now, or changes it. */
+  private next: ReturnType<typeof setTimeout> | null = null
+  private bannerAt = 0
   /** When something last had an answer (`performance.now()`). */
   private answeredAt = -Infinity
 
@@ -43,11 +60,17 @@ export class Connection {
 
   answered(): void {
     this.answeredAt = performance.now()
-    if (this.state.lost) this.set({ lost: false, backAt: Date.now() })
+    if (!this.state.lost) return
+    this.set({ lost: false, backAt: Date.now() })
+    if (this.state.told === 'banner') this.then(Math.max(0, this.bannerAt + SAY_FOR_MS - performance.now()), () => this.settle())
+    // Nothing was said of it, and nothing is while the pages read again.
+    else this.brief()
   }
 
   failed(): void {
-    if (!this.state.lost) void this.attempt()
+    if (this.state.lost || !this.ask) return
+    if (this.state.told === 'no') this.brief()
+    void this.attempt()
   }
 
   /** How the API is tried, for as long as somebody is signed in. Returns what ends it. */
@@ -68,7 +91,8 @@ export class Connection {
       removeEventListener('offline', onNetwork)
       document.removeEventListener('visibilitychange', onVisible)
       if (this.ask === ask) this.ask = null
-      this.set({ lost: false, backAt: this.state.backAt })
+      this.then(null)
+      this.set({ lost: false, told: 'no' })
     }
   }
 
@@ -82,7 +106,11 @@ export class Connection {
     // Signed out, or signed in with another key, while it was tried.
     if (this.ask !== ask) return
     // An answer to this try, or to anything else since it began, has been reported by now.
-    if (this.answeredAt < began) this.set({ lost: true, backAt: this.state.backAt })
+    if (this.answeredAt < began && !this.state.lost) {
+      this.set({ lost: true })
+      if (this.state.told === 'banner') this.then(null)
+      else if (this.state.told !== 'brief') this.say()
+    }
     this.plan()
   }
 
@@ -93,8 +121,28 @@ export class Connection {
     if (this.state.lost && this.ask && document.visibilityState !== 'hidden') this.timer = setTimeout(() => void this.attempt(), TRY_EVERY_MS)
   }
 
-  private set(next: ConnectionState): void {
-    if (next.lost === this.state.lost && next.backAt === this.state.backAt) return
+  /** `what` after `ms`, in place of whatever was to come; null: nothing is. */
+  private then(ms: number | null, what: () => void = () => {}): void {
+    if (this.next !== null) clearTimeout(this.next)
+    this.next = ms === null ? null : setTimeout(what, ms)
+  }
+  private brief(): void {
+    this.set({ told: 'brief' })
+    this.then(SAY_AFTER_MS, () => (this.state.lost ? this.say() : this.set({ told: 'no' })))
+  }
+  private say(): void {
+    this.bannerAt = performance.now()
+    this.then(null)
+    this.set({ told: 'banner' })
+  }
+  private settle(): void {
+    this.set({ told: 'over' })
+    this.then(SAY_FOR_MS, () => this.set({ told: 'no' }))
+  }
+
+  private set(change: Partial<ConnectionState>): void {
+    const next = { ...this.state, ...change }
+    if (next.lost === this.state.lost && next.backAt === this.state.backAt && next.told === this.state.told) return
     this.state = next
     if (!next.lost) this.plan()
     for (const fn of [...this.listeners]) fn()

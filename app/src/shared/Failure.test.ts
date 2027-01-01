@@ -28,6 +28,9 @@ afterEach(() => setRecording(null))
 describe('a page that could not be read says what happened, what to do and the button that does it (R4)', () => {
   it('by kind, in the same words on every page', () => {
     expect(said(readFailure(E.network, 'dashboards'))).toEqual(['viz did not answer', 'Check your connection. This page tries again by itself.', 'again'])
+    // The banner at the top says it: here only what comes next.
+    expect(said(readFailure(E.network, 'dashboards', true))).toEqual(['The dashboards did not load', 'They load by themselves once viz answers.', 'again'])
+    expect(said(readFailure(E.network, 'monitor', true))).toEqual(['The monitor did not load', 'It loads by itself once viz answers.', 'again'])
     expect(said(readFailure(E.auth, 'monitors'))).toEqual(['Your key no longer works', 'It was disabled, rotated or deleted, or it has expired. Sign in with another key.', 'sign-in'])
     expect(said(readFailure(E.busy, 'keys'))).toEqual(['viz is busy', 'This page tries again by itself.', 'again'])
     expect(readFailure(E.timeout, 'keys')).toEqual(readFailure(E.busy, 'keys'))
@@ -59,6 +62,7 @@ describe('a query that could not run (R4)', () => {
   it('does not blame the query for a connection, a key, a busy viz or a fault in viz', () => {
     for (const e of [E.network, E.auth, E.scope, E.busy, E.internal, E.proxy]) expect(queryFailure(e).title, e.errorType).not.toMatch(/^The query/)
     expect(said(queryFailure(E.network))).toEqual(['viz did not answer', 'Check your connection, then try again.', 'again'])
+    expect(said(queryFailure(E.network, { above: true }))).toEqual(['The query has no answer yet', 'It runs by itself once viz answers.', 'again'])
     expect(said(queryFailure(E.internal))).toEqual(['viz failed to run the query', 'The fault is in viz, not in your query. Try again. If it keeps failing, tell your viz administrator the time.', 'again'])
   })
 
@@ -108,7 +112,8 @@ describe('what the server said comes last, for whoever is asked for help', () =>
     expect(serverWords(E.parse, true)).toBe('bad_data, HTTP 400')
     expect(serverWords(new PromApiError('http', 'HTTP 503 Service Unavailable', 503))).toBe('HTTP 503 Service Unavailable')
     expect(serverWords(new PromApiError('http', 'HTTP 404', 404))).toBe('HTTP 404')
-    expect(serverWords(E.network)).toBe('Cannot reach the API: Failed to fetch')
+    // Nobody answered: these are the browser's words, and they help nobody.
+    expect(serverWords(E.network)).toBe('')
     expect(serverWords(new Error('boom'))).toBe('boom')
     expect(serverWords(null)).toBe('')
   })

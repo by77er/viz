@@ -25,7 +25,8 @@ describe('who gets in (session)', () => {
   it('when the API does not answer, a tab with a key carries on and a tab without one is asked for one', () => {
     for (const status of [0, 429, 500, 502, 503]) {
       expect(sessionAfter(true, answered(status))).toEqual({ status: 'in', identity: null, unchecked: 'no-answer' })
-      expect(sessionAfter(false, answered(status, 'no answer'))).toEqual({ status: 'out', reason: 'no-answer', detail: 'no answer' })
+      // Without an answer there are no words of viz's to show.
+      expect(sessionAfter(false, answered(status, 'no answer'))).toEqual({ status: 'out', reason: 'no-answer', ...(status === 0 ? {} : { detail: 'no answer' }) })
     }
   })
 })
@@ -49,7 +50,7 @@ describe('what a typed key comes to (sign-in)', () => {
     expect(signInResult(answered(403))).toMatchObject({ ok: false, where: 'field' })
     for (const status of [0, 404, 429, 500, 503]) expect(signInResult(answered(status, 'Cannot reach the API'))).toMatchObject({ ok: false, where: 'notice' })
     // What happened and what to do; what the browser or the server said is for whoever is asked for help.
-    expect(signInResult(answered(0, 'Cannot reach the API: Failed to fetch'))).toEqual({ ok: false, where: 'notice', status: 0, message: 'viz did not answer, so the key was not checked. Try again.', detail: 'Cannot reach the API: Failed to fetch' })
+    expect(signInResult(answered(0, 'Cannot reach the API: Failed to fetch'))).toEqual({ ok: false, where: 'notice', status: 0, message: 'viz did not answer, so the key was not checked. Try again.' })
     expect(signInResult(answered(503))).toMatchObject({ message: 'viz is busy, so the key was not checked. Try again.', detail: 'HTTP 503' })
     expect(signInResult(answered(500))).toMatchObject({ message: 'viz failed to answer, so the key was not checked. Try again.' })
   })

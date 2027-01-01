@@ -51,7 +51,7 @@ const U = ['unit']
 const LIST = [
   // ---- who gets in (shell/session.tsx)
   m('session: a 401 for a tab with no key is reported as a refused key', U, 'src/shell/session.tsx', "return { status: 'out', reason: hasKey ? 'refused' : 'none' }", "return { status: 'out', reason: 'refused' }"),
-  m('session: when the API does not answer, a tab without a key is let in', U, 'src/shell/session.tsx', "return hasKey ? { status: 'in', identity: null, unchecked: 'no-answer' } : { status: 'out', reason: 'no-answer', detail: message }", "return { status: 'in', identity: null, unchecked: 'no-answer' }"),
+  m('session: when the API does not answer, a tab without a key is let in', U, 'src/shell/session.tsx', "return hasKey ? { status: 'in', identity: null, unchecked: 'no-answer' } : { status: 'out', reason: 'no-answer', ...(status === 0 ? {} : { detail: message }) }", "return { status: 'in', identity: null, unchecked: 'no-answer' }"),
   m('session: an API without a control plane (404) shows the sign-in form', U, 'src/shell/session.tsx', "if (status === 404) return { status: 'in', identity: null, unchecked: 'no-control' }", ''),
   m('sign-in: a key without the read scope is accepted', U, 'src/shell/session.tsx', 'if (outcome.identity.scopes.includes(READ_SCOPE)) return { ok: true }', 'if (outcome.identity.scopes.length >= 0) return { ok: true }'),
   m('sign-in: the admin scope counts as read', U, 'src/shell/session.tsx', 'if (outcome.identity.scopes.includes(READ_SCOPE)) return { ok: true }', "if (outcome.identity.scopes.includes(READ_SCOPE) || outcome.identity.scopes.includes('admin')) return { ok: true }"),

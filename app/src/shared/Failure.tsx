@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { PromApiError } from '../api/client'
 import { errorKind, limitName, recordingAdvice, seconds, sentence } from '../api/errors'
+import { useConnection } from '../lib/connection'
 import { useSession } from '../shell/session'
 
 /**
@@ -37,11 +38,15 @@ const signInWith = (scope: string) => (
 const KEY_GONE: FailureWords = { title: 'Your key no longer works', next: 'It was disabled, rotated or deleted, or it has expired. Sign in with another key.', act: 'sign-in' }
 const NOT_VIZ: FailureWords = { title: 'Something other than viz answered', next: 'A proxy or a network sign-in page may be in the way. Try again.', act: 'again' }
 
-/** A list, a dashboard or a monitor that could not be read. The page that shows this tries again by itself. */
-export function readFailure(error: unknown, what: What): FailureWords {
+/**
+ * A list, a dashboard or a monitor that could not be read. The page that shows this tries again by itself. `above`: the banner at the top
+ * says that there is no connection, and it is said once.
+ */
+export function readFailure(error: unknown, what: What, above = false): FailureWords {
   const one = what === 'dashboard' || what === 'monitor'
   switch (errorKind(error)) {
     case 'network':
+      if (above) return { title: `The ${what} did not load`, next: `${one ? 'It loads by itself' : 'They load by themselves'} once viz answers.`, act: 'again' }
       return { title: 'viz did not answer', next: 'Check your connection. This page tries again by itself.', act: 'again' }
     case 'auth':
       return KEY_GONE
@@ -69,12 +74,15 @@ export interface QueryContext {
   keySet?: boolean
   /** Where in the query the error is, counted from 1. */
   character?: number | null
+  /** The banner at the top says that there is no connection, and it is said once. */
+  above?: boolean
 }
 
 /** A query that could not run. */
-export function queryFailure(error: unknown, { tries = 1, elapsedMs = 0, autoStep = true, keySet = true, character = null }: QueryContext = {}): FailureWords {
+export function queryFailure(error: unknown, { tries = 1, elapsedMs = 0, autoStep = true, keySet = true, character = null, above = false }: QueryContext = {}): FailureWords {
   switch (errorKind(error)) {
     case 'network':
+      if (above) return { title: 'The query has no answer yet', next: 'It runs by itself once viz answers.', act: 'again' }
       return { title: 'viz did not answer', next: 'Check your connection, then try again.', act: 'again' }
     case 'auth':
       return keySet ? KEY_GONE : { title: 'You are not signed in', next: signInWith('read'), act: 'sign-in' }
@@ -116,10 +124,11 @@ export function queryFailure(error: unknown, { tries = 1, elapsedMs = 0, autoSte
   }
 }
 
-/** The server's own words and status; without the words when the notice has them already (`said`). */
+/** The server's own words and status; without the words when the notice has them already (`said`). Without an answer there are none: what the browser calls it helps nobody. */
 export function serverWords(error: unknown, said = false): string {
+  if (errorKind(error) === 'network') return ''
   if (!(error instanceof PromApiError)) return error instanceof Error ? error.message : ''
-  const type = error.errorType === 'http' || error.errorType === 'parse' || error.errorType === 'network' ? '' : error.errorType
+  const type = error.errorType === 'http' || error.errorType === 'parse' ? '' : error.errorType
   const status = error.status ? `HTTP ${error.status}` : ''
   const message = said || error.message === status ? '' : error.message
   return [[type, message.startsWith(status) ? '' : status].filter(Boolean).join(', '), message].filter(Boolean).join(': ')
@@ -171,10 +180,11 @@ export function FailureNotice({ words, server, kind, scopes, asking, onAgain, on
 /** In the place of a list, a dashboard or a monitor that could not be read. `onSignIn`: how the page signs out, when that is not all it does. */
 export function ReadFailure({ error, what, asking, onAgain, onSignIn, testId, children }: { error: unknown; what: What; asking: boolean; onAgain: () => void; onSignIn?: (reason: 'refused' | 'left') => void; testId: string; children?: ReactNode }) {
   const { session, signOut } = useSession()
+  const { told } = useConnection()
   const kind = errorKind(error)
   const scopes = kind === 'scope' && session.status === 'in' ? (session.identity?.scopes ?? null) : null
   return (
-    <FailureNotice words={readFailure(error, what)} server={serverWords(error)} kind={kind} scopes={scopes} asking={asking} onAgain={onAgain} onSignIn={() => (onSignIn ?? signOut)(kind === 'auth' ? 'refused' : 'left')} testId={testId}>
+    <FailureNotice words={readFailure(error, what, told === 'banner')} server={serverWords(error)} kind={kind} scopes={scopes} asking={asking} onAgain={onAgain} onSignIn={() => (onSignIn ?? signOut)(kind === 'auth' ? 'refused' : 'left')} testId={testId}>
       {children}
     </FailureNotice>
   )

@@ -4,7 +4,8 @@ import { errorKind } from '../api/errors'
 import type { Actor, DashboardList, DashboardSummary } from '../api/types'
 import { formatAge, useWaiting } from '../explore/waiting'
 import { ReadFailure } from '../shared/Failure'
-import { Freshness, OldDataBanner } from '../shared/Freshness'
+import { useHasEarlier } from '../shared/earlier'
+import { Freshness, OldDataBanner, StaysBecause } from '../shared/Freshness'
 import { useRead } from '../shared/useRead'
 import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
 import { useSession } from '../shell/session'
@@ -97,8 +98,11 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
   }
 
   const { data, error, waiting } = list
+  useHasEarlier(!!data)
+  // While the rows of another search are on screen, what is said of them is said of that one.
+  const [listedQ = '', listedTag = ''] = list.of.slice(2) as [string?, string?]
   const wait = useWaiting(waiting)
-  const filtered = q !== '' || tag !== ''
+  const filtered = listedQ !== '' || listedTag !== ''
   // Every dashboard is here: in order of name. Some are not: in the API's order (by id), and the caption says so.
   const whole = !!data && data.items.length === data.total
   const rows = useMemo(() => (data ? (data.items.length === data.total ? [...data.items].sort((a, b) => a.name.localeCompare(b.name, 'en')) : data.items) : []), [data])
@@ -196,12 +200,12 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
           <div className="vz-empty" role="status" data-testid="list-empty">
             <p className="vz-empty-title">No dashboard matched</p>
             <p>
-              Nothing has {q !== '' ? <span className="vz-qty">{q}</span> : null}
-              {q !== '' ? ' in its name, id, intent, owner or tags' : ''}
-              {q !== '' && tag !== '' ? ' and ' : ''}
-              {tag !== '' ? (
+              Nothing has {listedQ !== '' ? <span className="vz-qty">{listedQ}</span> : null}
+              {listedQ !== '' ? ' in its name, id, intent, owner or tags' : ''}
+              {listedQ !== '' && listedTag !== '' ? ' and ' : ''}
+              {listedTag !== '' ? (
                 <>
-                  the tag <span className="vz-qty">{tag}</span>
+                  the tag <span className="vz-qty">{listedTag}</span>
                 </>
               ) : null}
               .
@@ -233,6 +237,7 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
               )}
               {list.previous ? '. Showing the previous search' : ''}.
             </p>
+            {!waiting && <StaysBecause error={error} earlier={list.previous} onAgain={list.ask} focusAfter="[data-testid=dashboards-search]" />}
             <div className="vz-table-wrap">
               <table className="vz-table" data-fold="wide" role="table">
                 <thead>
