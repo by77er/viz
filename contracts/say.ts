@@ -35,13 +35,16 @@ export class PlainError extends Error {}
 /** What is left of a `SchemaTooNewError` (schema.ts) on the other side of a call to a Durable Object: its text, of names and numbers. */
 const TOO_NEW = /^schema_too_new: [\w.]+ storage is at version \d+ \(readable from \d+\); this code knows up to \d+\. Retry in \d+ s\.$/
 
+/** The texts of R2's binding: the method, what went wrong, the number in brackets. Any other text may end in a number that a tenant sent. */
+const R2_ERROR = /^(?:head|get|put|delete|list|createMultipartUpload|uploadPart|completeMultipartUpload|abortMultipartUpload): .*\((\d{4,6})\)$/s
+
 /** What a line says of an exception. */
 export interface Fault {
   /** Its class. */
   error: string
   /** Where it was thrown, `function@file:line:column`, if its stack says so. */
   at?: string
-  /** The number in brackets that ends an error of R2, such as 10001. */
+  /** R2's error number, such as 10001, of a text in R2's own form (`R2_ERROR`). */
   code?: number
   /** Marks the runtime sets: thrown by a Durable Object, by an overloaded one, by one whose call may be made again. */
   remote?: true
@@ -59,7 +62,7 @@ export function fault(e: unknown): Fault {
   const header = e.message === '' ? e.name : `${e.name}: ${e.message}`
   const frame = e.stack?.startsWith(header) ? /^\s+at (?:async )?(?:(?:new )?([\w$.#<>]+) .*?)?\(?([^\s()]+:\d+:\d+)\)?$/m.exec(e.stack.slice(header.length)) : null
   if (frame) out.at = `${(frame[1] ?? '').replace(/[^\w.]/g, '')}@${frame[2]!.split('/').pop()}`
-  const code = /\((\d{4,6})\)$/.exec(e.message)
+  const code = R2_ERROR.exec(e.message)
   if (code) out.code = Number(code[1])
   for (const mark of ['remote', 'overloaded', 'retryable'] as const) if ((e as unknown as Record<string, unknown>)[mark] === true) out[mark] = true
   if (e instanceof PlainError || TOO_NEW.test(e.message)) out.text = e.message

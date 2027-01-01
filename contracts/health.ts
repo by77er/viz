@@ -35,7 +35,7 @@ export interface WorkerHealth {
   release: string | null
   /** The bindings it looked for and found, by name. */
   bindings: string[]
-  /** The bindings it needs and did not find. Empty when `ok`. */
+  /** The bindings it needs and did not find, and the settings it refuses to run with, by name. Empty when `ok`. */
   missing: string[]
   /** The bindings it runs without, though a deployment is meant to have them. */
   absent: string[]
