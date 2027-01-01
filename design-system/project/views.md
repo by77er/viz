@@ -154,7 +154,7 @@ page with three forms, each an address of its own, sharing range, field and answ
 | 1. What, and when | Metrics, Logs, Traces (`vz-segmented` of links) · at the right Step, range | `control-md` |
 | 2. The question | the query, `vz-query data-edit`, one line to six · *Run query* (blue), `⋯` | `control-md` at least; the acts stay at the first line |
 | 3. The answer | how many and the one thing to see · Chart, Table, Text, JSON · *Add to dashboard*, *New monitor* | `control-md` |
-| Result | the chart at `plot-view` · beside it the series, `aside` wide | the window less 236 px, 320 to 720 px |
+| Result | the chart at `plot-view` · beside it the series, `aside` wide | the window less 236 px, 320 to 720 px; below 1200 px of view 80 px less, because the question and the answer take more lines there |
 
 There is no title on the screen: the page's place is marked in the bar and in the first row. The `h1` is for a screen reader ("Explore metrics").
 

@@ -246,6 +246,13 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 /* A list of short facts (v10): each column is as wide as its words, so a name and its value stay together, and what is left of the row is empty
    at its right. The head's band and the rows' rules go on to the edge, so the list still reads as one block. */
 @container (min-width: 640px) {
+  .vz-table[data-fit]:not([data-fold="wide"]) :is(th, td) { padding-right: var(--space-4); }
+  .vz-table[data-fit]:not([data-fold="wide"]) tr::after { content: ""; display: table-cell; width: 100%; border-bottom: var(--hairline) solid var(--rule); }
+  .vz-table[data-fit]:not([data-fold="wide"]) thead tr::after { background: var(--sunken); }
+  .vz-table[data-fit]:not([data-fold="wide"]) tbody tr:hover::after { background: var(--hover); }
+  .vz-table[data-fit]:not([data-fold="wide"]) tbody tr:is([aria-selected="true"], [aria-current])::after { background: var(--rule); }
+}
+@container (min-width: 1200px) {
   .vz-table[data-fit] :is(th, td) { padding-right: var(--space-6); }
   .vz-table[data-fit] tr::after { content: ""; display: table-cell; width: 100%; border-bottom: var(--hairline) solid var(--rule); }
   .vz-table[data-fit] thead tr::after { background: var(--sunken); }
@@ -973,7 +980,19 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-head-acts { grid-area: 1 / 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; }
 .vz-head-age { margin-right: var(--space-1); font: var(--text-small); color: var(--ink-muted); white-space: nowrap; }
 .vz-head-age > .vz-status { font: inherit; } /* not updated: the mark of a warning, at every width */
-.vz-head-acts > .vz-input { flex: 0 1 auto; width: var(--search-field); } /* a list's filter stands in the head's row, which counts with its width */
+.vz-head-acts > .vz-input { flex: 0 1 auto; width: var(--search-field); min-width: 0; } /* a list's filter stands in the head's row, which counts with its width */
+/* From breakpoint-narrow on the name, what it is shown for and the acts stand in one row where they fit side by side. Where they do not (half a
+   screen, a window at 200% zoom), the acts stand below the name, still as one row: a name never breaks, and no act stands alone, to make room. */
+@container (min-width: 640px) {
+  .vz-head { display: flex; flex-wrap: wrap; }
+  .vz-head > .vz-head-title { flex: 1 1 auto; }
+  .vz-head > :is(.vz-head-state, .vz-head-line) { flex: 1 0 100%; order: 1; }
+  .vz-head > .vz-head-acts { margin-left: auto; }
+  .vz-head > .vz-head-acts:has(> .vz-input) { flex: 1 1 auto; flex-wrap: nowrap; }
+  .vz-head > .vz-head-acts:has(> .vz-input) > :not(.vz-input) { flex: none; } /* the filter alone gives way */
+  .vz-head:has(> .vz-head-acts > .vz-input) > .vz-head-title { flex-grow: 0; }
+}
+@container (max-width: 1199px) { .vz-head-acts > .vz-input { flex-grow: 1; } } /* the filter takes what its row has left */
 @container (max-width: 639px) {
   .vz-view .vz-wide { display: none; } /* what a narrow view keeps in its menu instead */
   .vz-head { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
@@ -1060,6 +1079,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 /* The line under a query or a chart's title: how many, the answer in a sentence, and at its right what can be done with it. */
 .vz-answer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: var(--control-md); }
 .vz-answer > p { flex: 1 1 var(--overlay-min); min-width: 0; margin: 0; }
+.vz-answer-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; } /* its forms and what can be made of it stay together: beside the sentence, or as one row under it */
 @container (max-width: 639px) { .vz-answer { flex-wrap: nowrap; gap: var(--space-2); min-height: 0; } }
 .vz-view .vz-table-wrap { max-width: calc(100% + var(--stroke)); margin-right: calc(-1 * var(--stroke)); } /* the edge that says "more to the right" stands outside, so a table ends where the view does */
 @container (max-width: 639px) { .vz-table[data-fit][data-fold]:not(:has(th[data-priority="1"] ~ th[data-priority="1"])) [data-priority="1"] { flex-basis: auto; text-align: right; } } /* the one value a folded row keeps stands at the right edge, as wide as it is */
@@ -1077,13 +1097,16 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-list-detail > * { min-width: 0; }
 .vz-detail-back { align-self: flex-start; margin-left: calc(-1 * var(--space-2)); padding-inline: var(--space-2); }
 @container (min-width: 1200px) { .vz-list-detail .vz-detail-back { display: none; } }
-@container (max-width: 1199px) { .vz-list-detail { grid-template-columns: minmax(0, 1fr); } .vz-list-detail:not([data-open]) > :last-child, .vz-list-detail[data-open] > :first-child { display: none; } }
+@container (max-width: 1199px) {
+  .vz-list-detail { grid-template-columns: minmax(0, 1fr); }
+  .vz-list-detail:not([data-open]) > :last-child, .vz-list-detail[data-open] > :first-child { display: none; }
+  .vz-ask:has(~ .vz-list-detail[data-open]), .vz-answer:has(~ .vz-list-detail[data-open]) { display: none; } /* what is open from a list is the page here: the list and its question are one press back */
+}
 @container (max-width: 639px) {
   .vz-explore-row { gap: var(--space-3) var(--space-2); }
   .vz-explore-row > .vz-field { flex-basis: 100%; }
   .vz-explore-row > .vz-head-acts { flex: 1 1 auto; } /* the range beside the three kinds while its words fit there, else a row of its own */
   .vz-query[data-edit]:not(:focus-within) > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-query); line-clamp: var(--clamp-query); overflow: hidden; } /* at rest a long query shows its first lines, and says with its ellipsis that there is more; pressed, it is whole */
-  .vz-ask:has(~ .vz-list-detail[data-open]), .vz-answer:has(~ .vz-list-detail[data-open]) { display: none; } /* what is open from a list is the page on a phone: the list and its question are one press back */
 }
 
 /* Search: finds things before it runs commands. A dialog at one place under the bar, so typing never moves it; its list grows downward. */
@@ -1213,7 +1236,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   .vz-bar .vz-bar-home { justify-content: flex-start; }
   :is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((var(--control-touch) - var(--control-sm)) / 2); } /* its whole hit area lies in its own line */
   .vz-search-list .vz-search-why:has(> .vz-kbd) { display: none; } /* a finger has no use for a key's name */
-  .vz-panel-acts .vz-button[data-icon] { min-width: 0; } /* drawn as small as with a mouse; its 44 px reach into the space above the title, beside the panel and the strip over the plot, where nothing else is pressed */
+  .vz-panel-acts .vz-button[data-icon][data-size="sm"] { min-width: 0; } /* drawn as small as with a mouse; its 44 px reach into the space above the title, beside the panel and the strip over the plot, where nothing else is pressed. Not the arrows of a range that stands there: three controls side by side are each as wide as a finger */
   .vz-panel-strip { min-height: var(--control-touch); }
   .vz-sentence { line-height: calc(var(--control-touch) + var(--space-2)); }
   .vz-details > summary { min-height: var(--control-touch); }

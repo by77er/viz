@@ -10,6 +10,7 @@
 }
 .vz-chart[data-plot="panel"] { --chart-plot: calc(var(--plot) + var(--space-6)); }
 .vz-chart[data-plot="view"] { --chart-plot: var(--plot-view); }
+@container (max-width: 1199px) { .vz-chart[data-plot="view"] { --chart-plot: calc(var(--plot-view) - var(--space-12) - var(--space-8)); } } /* above it the question and the answer take up to two lines more */
 @container (max-width: 639px) { .vz-chart[data-plot="view"] { --chart-plot: var(--plot-watch); } }
 .vz-chart[data-plot="watch"] { --chart-plot: var(--plot-watch); }
 .vz-chart[data-plot="small"] { --chart-plot: var(--plot-sm); }

@@ -59,10 +59,10 @@ export const field = (query, attrs = '') => `<div class="vz-query" data-wrap dat
 /** Three rows: what is looked at and when; the query and what runs it; what came back and what can be done with it. On a phone the third is a
     sentence, and what stood in it is in the menu beside Run query. `says`: what is wrong with the query, under it. `order`: the orders of a list
     whose head folds away, the first chosen. */
-export const explore = ({ mode, step = '', order = [], query, run = 'Run query', answer, forms: f = ['Chart', 'Table', 'Text', 'JSON'], at = f[0], adds = true, add = `${button('Add to dashboard', '', 'vz-wide')}${button('New monitor', '', 'vz-wide')}`, below, says = '', r = {} }) => bar({ at: 'Explore' }) + '\n' + view(`<h1 class="vz-sr">Explore ${mode.toLowerCase()}</h1>
+export const explore = ({ mode, step = '', order = [], query, run = 'Run query', answer, forms: f = ['Chart', 'Table', 'Text', 'JSON'], at = f[0], adds = true, add = `${button('Add to dashboard')}${button('New monitor')}`, below, says = '', r = {} }) => bar({ at: 'Explore' }) + '\n' + view(`<h1 class="vz-sr">Explore ${mode.toLowerCase()}</h1>
   <div class="vz-ask"><div class="vz-explore-row">${modes(mode)}<div class="vz-head-acts">${step}${range({ shares: true, ...r })}</div></div>
     <div class="vz-explore-row"><div class="vz-field">${query}${says}</div><div class="vz-head-acts">${button(run, 'data-tone="blue" data-lead')}${menu(act('more', 'More about this query'), 'This query', [...f.map((x) => [`Show as ${x === 'JSON' ? x : x.toLowerCase()}`, 'radio', x === at, 'vz-narrow']), ...(f.length ? [['-', '', '', 'vz-narrow']] : []), ...order.map((x, i) => [x, 'radio', i === 0, 'vz-narrow']), ...(order.length ? [['-', '', '', 'vz-narrow']] : []), ...(step ? [['Step and unit…', '', '', 'vz-narrow']] : []), ...(adds ? [['Add to dashboard…', '', '', 'vz-narrow'], ['New monitor…', '', '', 'vz-narrow']] : []), ...(step || adds ? [['-', '', '', 'vz-narrow']] : []), ['Copy link'], ['Copy for an agent']])}</div></div></div>
-  ${answer ? `<div class="vz-answer"><p role="status">${answer}</p>${f.length ? `<span class="vz-wide">${segments('Show as', f, at)}</span>` : ''}${adds ? add : ''}</div>` : ''}
+  ${answer ? `<div class="vz-answer"><p role="status">${answer}</p>${f.length || adds ? `<div class="vz-answer-acts vz-wide">${f.length ? segments('Show as', f, at) : ''}${adds ? add : ''}</div>` : ''}</div>` : ''}
   ${below}`)
 export const stepMenu = () => menu(button(`<span class="vz-button-name">Step</span>${q('6 min')}${icon('chevron-down')}`), 'Step and unit', [['One point for each', 'note'], ['Automatic, 6 min here', 'radio', true], ['1 min', 'radio'], ['15 min', 'radio'], ['1 h', 'radio'], ['-'], ['Unit', 'note'], ['Milliseconds, from the metric', 'radio', true], ['None', 'radio']], { cls: 'vz-wide' })
 export const P99 = `${fn('histogram_quantile')}(0.99, ${fn('sum by')} (le, route) (${fn('rate')}(${nm('http_request_duration_seconds_bucket')}{service="checkout-api"}[5m])))`
@@ -120,6 +120,8 @@ export const FIRED = `Firing for ${q('2 h 9 min')}, since 13:07.`
 // ---- the two lists ----
 export const listHead = ({ title, line, field: f, acts = '', more }) => head({ title, line, acts: `${acts}<input class="vz-input vz-wide" type="search" aria-label="${f}" placeholder="${f}">${reading()}${more}` })
 export const listMenu = (name, rows = []) => menu(act('more', 'More about this list'), name, [['Read again', '', 'R'], ['Show as text'], ['Copy for an agent'], ['Copy link'], ...rows])
+// six columns, or a sentence in one of them: more than fits 640 px, so such a list folds below 1200 px
+const LONG = 'data-fit data-fold="wide"'
 const table = (label, heads, rows, attrs = 'data-fit data-fold') => `<div class="vz-table-wrap"><table class="vz-table" ${attrs} role="table" aria-label="${label}"><thead><tr role="row">${heads.map(([w, a = '', cls = '']) => `<th role="columnheader" class="vz-label${cls ? ' ' + cls : ''}"${a ? ' ' + a : ''}>${w}</th>`).join('')}</tr></thead><tbody>${rows}
     </tbody></table></div>`
 /** What needs somebody comes first: firing and nobody has it, not watching, firing and somebody has it, about to fire, silenced. */
@@ -161,7 +163,7 @@ CDN hit ratio|94.8%|below 80% for 30 min|platform-oncall|platform`.split('\n').m
 /** A value with its unit, each row its own unit: not a column of figures to compare, so it stands at the left, where its row is read. */
 export const monitorRow = ([n, s, w, v, t, r, o]) => `
       <tr role="row"><td role="cell" data-key>${link(n, s === 'blind' ? 'monitor-blind.html' : s === 'ok' ? 'monitor-quiet.html' : 'monitor.html')}</td><td role="cell">${status(s, w)}</td><td role="cell" class="vz-num" data-priority="1">${v ? q(v) : ''}</td><td role="cell" data-label="Threshold">${t}</td><td role="cell" data-label="Tells">${r}</td><td role="cell" data-label="Owner">${o}</td></tr>`
-export const monitorTable = (rows = [...FIRST, ...QUIET]) => table('Monitors, what needs attention first', [['Monitor'], ['State'], ['Now', 'data-priority="1"'], ['Threshold'], ['Tells'], ['Owner']], rows.map(monitorRow).join(''))
+export const monitorTable = (rows = [...FIRST, ...QUIET]) => table('Monitors, what needs attention first', [['Monitor'], ['State'], ['Now', 'data-priority="1"'], ['Threshold'], ['Tells'], ['Owner']], rows.map(monitorRow).join(''), LONG)
 /** `acts`: more acts for the head's row; `menu`: more rows for its menu. */
 export const monitors = (o = {}) => bar({ at: 'Monitors', ...o.bar }) + '\n' + view(`${listHead({ title: 'Monitors', line: o.line ?? '34 monitors. 2 firing, 1 not watching, 1 about to fire, 1 silenced, 29 quiet.', field: 'Name, owner or who is told', acts: segments('Show', ['All', 'Need attention', 'Silenced'], 'All'), more: (o.acts ?? '') + listMenu('Monitors', o.menu) })}
   ${o.table ?? monitorTable()}`)
@@ -192,7 +194,7 @@ Synthetic checks|Can a stranger sign in and buy, from five places?|platform|netw
 On-call week|What fired this week, for how long, and who had it?|platform|service|18 Jul by Kim|6`.split('\n').map((l) => l.split('|'))
 export const boardRow = ([n, p, o, t, c, k]) => `
       <tr role="row"><td role="cell" data-key>${link(n, 'dashboard.html')}</td><td role="cell">${p}</td><td role="cell" data-label="Owner">${o}</td><td role="cell" data-label="Tag">${t}</td><td role="cell" data-priority="1">${c.replace(/^(.*?) by (.*)$/, `${q('$1')}<span class="vz-wide"> by $2</span>`)}</td><td role="cell" class="vz-num vz-right" data-label="Panels">${k}</td></tr>`
-export const boardTable = (rows = BOARDS) => table('Dashboards', [['Dashboard'], ['What it answers'], ['Owner'], ['Tag'], ['Changed', 'data-priority="1"'], ['Panels', '', 'vz-right']], rows.map(boardRow).join(''))
+export const boardTable = (rows = BOARDS) => table('Dashboards', [['Dashboard'], ['What it answers'], ['Owner'], ['Tag'], ['Changed', 'data-priority="1"'], ['Panels', '', 'vz-right']], rows.map(boardRow).join(''), LONG)
 export const dashboards = (o = {}) => bar({ at: 'Dashboards', ...o.bar }) + '\n' + view(`${listHead({ title: 'Dashboards', line: o.line ?? '24 dashboards, the last changed first.', field: 'Name, purpose or owner', acts: menu(button(`<span class="vz-button-name">Tag</span>all${icon('chevron-down')}`), 'Tag', ['all', 'business', 'databases', 'hosts', 'network', 'service'].map((t) => [t, 'radio', t === 'all']), { end: false }), more: (o.acts ?? '') + listMenu('Dashboards', o.menu) })}
   ${o.table ?? boardTable()}`)
 
@@ -210,4 +212,4 @@ export const settings = (o = {}) => bar({ at: '', ...o.bar }) + '\n' + view(`${h
 
 // ---- to start from, where there is nothing yet ----
 export const start = (rows) => table('To start from', [['Start from'], ['It shows'], ['Drawn from'], ['<span class="vz-sr">Act</span>', 'data-priority="1"']], rows.map(([n, w, f, a]) => `
-      <tr role="row"><td role="cell" data-key>${n}</td><td role="cell">${w}</td><td role="cell">${f}</td><td role="cell" data-priority="1">${a}</td></tr>`).join(''))
+      <tr role="row"><td role="cell" data-key>${n}</td><td role="cell">${w}</td><td role="cell">${f}</td><td role="cell" data-priority="1">${a}</td></tr>`).join(''), LONG)

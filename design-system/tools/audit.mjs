@@ -59,7 +59,8 @@
 //                 anything that moves;
 //   token         a colour, length, duration, weight or curve that does not move when every token is moved, an opacity other than 1, a
 //                 font-variation-settings, and a token whose value on an element is not its theme's (redefined below the theme).
-// On the composed screens of a view (vz-view, vz-wall), as a person opens them: 1440 by 900 px with a mouse, 400 by 800 px with a finger, a wall
+// On the composed screens of a view (vz-view, vz-wall), as a person opens them: 1440 by 900 px with a mouse, 720 by 900 px (half a screen, and a
+// window at 200%), 400 by 800 px with a finger, a wall
 // at 1920 by 1080 px (v10; counted and judged by tools/lib/first-screen.mjs, the numbers in --json):
 //   first-screen  too little data on the first screen of a view of results, no plot, figure or row whole on it, the answer in its lower
 //                 half, or more rows of controls above the answer than its kind of view needs;
@@ -586,7 +587,7 @@ for (const rm of reloadOnly ? [] : [{ w: 1500 }, { w: 400, coarse: true }]) { //
 // The first screen (v10; project/review.md, "First screen" and "Once"): the composed screens made of vz-view and the walls, as a person
 // opens them at 1440 by 900 with a mouse and at 400 by 800 with a finger, counted and judged by tools/lib/first-screen.mjs.
 const firsts = []
-for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 400, h: 800, coarse: true }, { w: 1920, h: 1080, wall: true }]) {
+for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 720, h: 900 }, { w: 400, h: 800, coarse: true }, { w: 1920, h: 1080, wall: true }]) {
   const ctx = await browser.newContext({ viewport: { width: f.w, height: f.h }, ...(f.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()
   for (const p of pages.filter((x) => /compositions|\/flows\//.test(x) && onWall(x) === !!f.wall)) {
     try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(200) } catch { continue } // reported above

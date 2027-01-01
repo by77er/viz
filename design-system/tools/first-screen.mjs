@@ -1,6 +1,6 @@
 // Counts what a person gets on the first screen of a page, and takes its image: how much of it is data, where the data starts, how many
 // words, boxes and rows of controls stand round it, and which act or line the view repeats (tools/lib/first-screen.mjs).
-//   node tools/first-screen.mjs [page.html | url …] [--sizes 1440x900,400x800] [--themes light,dark] [--images dir] [--full] [--json file]
+//   node tools/first-screen.mjs [page.html | url …] [--sizes 1440x900,720x900,400x800] [--themes light,dark] [--images dir] [--full] [--json file]
 // Without pages: the composed screens of the latest review that has them; a page called wall… at 1920x1080 and 2560x1440. A size below 640 px
 // wide is a phone (a coarse pointer). --full: images of the whole page. Exits 1 if a page misses a limit (project/review.md, First screen and Once).
 import { readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -17,7 +17,7 @@ const parse = (s) => s.split(',').map((x) => x.split('x').map(Number)), images =
 if (images) mkdirSync(images, { recursive: true })
 const browser = await chromium.launch(), rows = [], bad = []
 for (const url of pages) { const name = basename(new URL(url).pathname, '.html') || 'page'
-  for (const [w, h] of parse(opt('--sizes') ?? (/^wall/.test(name) ? '1920x1080,2560x1440' : '1440x900,400x800'))) for (const theme of themes) {
+  for (const [w, h] of parse(opt('--sizes') ?? (/^wall/.test(name) ? '1920x1080,2560x1440' : '1440x900,720x900,400x800'))) for (const theme of themes) {
     const phone = w < 640, page = await browser.newPage({ viewport: { width: w, height: h }, colorScheme: theme, deviceScaleFactor: phone ? 2 : 1, ...(phone ? { hasTouch: true, isMobile: true } : {}) })
     page.on('pageerror', (e) => bad.push(`${name} ${w}: ${e.message}`))
     await page.goto(url, { waitUntil: 'load' }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(250)
