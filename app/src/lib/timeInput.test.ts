@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { dayPrefix, fixedZone, parseSpan, parseTime, rangeWords, readRange, spanSpec, spanWords, timeText, zoneName, zoneShiftMs, type Zone } from './timeInput'
+import { clockOf } from '../../../design-system/dist/viz-chart.mjs'
+import { fixedZone, parseSpan, parseTime, rangeWords, readRange, spanSpec, spanWords, timeText, zoneName, zoneShiftMs, type Zone } from './timeInput'
 
 const UTC = fixedZone(0)
 const BERLIN = fixedZone(60)
@@ -105,11 +106,11 @@ describe('a time field', () => {
 
 describe('what a range was read as', () => {
   it('says the day once, the length, and the zone once', () => {
-    expect(readRange(at(2026, 11, 18, 9, 30), at(2026, 11, 18, 12, 30), NOW, UTC).text).toBe('18 Nov, 09:30 to 12:30, 3 h, UTC')
-    expect(readRange('now-1h', 'now', NOW, UTC).text).toBe('26 Nov, 18:14 to 19:14 (now), 1 h, UTC')
+    expect(readRange(at(2026, 11, 18, 9, 30), at(2026, 11, 18, 12, 30), NOW, UTC).text).toBe('18 Nov 09:30 to 12:30, 3 h, UTC')
+    expect(readRange('now-1h', 'now', NOW, UTC).text).toBe('26 Nov 18:14 to 19:14 (now), 1 h, UTC')
     expect(readRange(at(2026, 11, 17, 22, 0), at(2026, 11, 18, 2, 0), NOW, UTC).text).toBe('17 Nov 22:00 to 18 Nov 02:00, 4 h, UTC')
-    expect(readRange('now-1h', 'now', NOW, BERLIN).text).toBe('26 Nov, 19:14 to 20:14 (now), 1 h, UTC+1')
-    expect(readRange('now-1h', 'now', NOW, NEW_YORK).text).toBe('26 Nov, 13:14 to 14:14 (now), 1 h, UTC−5')
+    expect(readRange('now-1h', 'now', NOW, BERLIN).text).toBe('26 Nov 19:14 to 20:14 (now), 1 h, UTC+1')
+    expect(readRange('now-1h', 'now', NOW, NEW_YORK).text).toBe('26 Nov 13:14 to 14:14 (now), 1 h, UTC−5')
   })
   it('names zones by their offset', () => {
     expect(zoneName(UTC, NOW)).toBe('UTC')
@@ -117,22 +118,26 @@ describe('what a range was read as', () => {
     expect(zoneName(fixedZone(-570), NOW)).toBe('UTC−9:30')
     expect(zoneShiftMs(BERLIN, NOW)).toBe(3_600_000)
   })
-  it('gives a head the day when the window is not today\'s', () => {
-    const s = Date.UTC(2026, 10, 18, 9, 30) / 1000
-    expect(dayPrefix(s, s + 3 * 3600, NOW, UTC)).toBe('18 Nov')
-    expect(dayPrefix(NOW / 1000 - 3600, NOW / 1000, NOW, UTC)).toBe('')
-    expect(dayPrefix(s, s + 3 * 86400, NOW, UTC)).toBe('')
-  })
 })
 
 describe('a range as a head states it where no chart writes it (design review m1)', () => {
   const s = Date.UTC(2026, 10, 18, 9, 30) / 1000
   it('is the chart\'s own form: the day, then clock times; no day for today; both days when they differ', () => {
-    expect(rangeWords(s, s + 3 * 3600, NOW, UTC)).toBe('18 Nov, 09:30 to 12:30')
+    expect(rangeWords(s, s + 3 * 3600, NOW, UTC)).toBe('18 Nov 09:30 to 12:30')
     expect(rangeWords(NOW / 1000 - 3600, NOW / 1000, NOW, UTC)).toBe('18:14 to 19:14')
     expect(rangeWords(s, s + 3 * 86400, NOW, UTC)).toBe('18 Nov 09:30 to 21 Nov 09:30')
     // Across midnight, both days are said (m11, where the page writes the range).
     expect(rangeWords(NOW / 1000 - 20 * 3600, NOW / 1000, NOW, UTC)).toBe('25 Nov 23:14 to 26 Nov 19:14')
-    expect(rangeWords(s, s + 3 * 3600, NOW, NEW_YORK)).toBe('18 Nov, 04:30 to 07:30')
+    expect(rangeWords(s, s + 3 * 3600, NOW, NEW_YORK)).toBe('18 Nov 04:30 to 07:30')
+  })
+  it('is what the chart writes, whatever the range, the zone and the day', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 500 * 1440 }), fc.integer({ min: 0, max: 3 * 1440 }), fc.constantFrom(UTC, BERLIN, NEW_YORK, KOLKATA), (before, length, zone) => {
+        const end = NOW / 1000 - before * 60
+        const start = end - length * 60
+        expect(rangeWords(start, end, NOW, zone)).toBe(clockOf((t) => zone.offsetMin(t), () => NOW).range(start * 1000, end * 1000))
+      }),
+      { numRuns: 500 },
+    )
   })
 })

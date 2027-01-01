@@ -10,8 +10,10 @@ export interface TableRow {
   /** The latest value in the range, and when it was sampled (epoch seconds). */
   last: number | null
   lastAt: number | null
-  /** `last` in the chart's unit and number format (charts/spec.ts, `figureFormat`): the legend's figure. */
+  /** `last` in the chart's unit and words (charts/spec.ts, `figuresOf`): the legend's figure. */
   text: string
+  /** What the figure lacks after its point beside the others, kept free after it (`data-pad`). */
+  pad: string
 }
 
 /** Rows rendered at once; the rest come with "Show more", so a 200-series result costs what a 50-series one does. */
@@ -41,10 +43,11 @@ export function sortRows(rows: readonly TableRow[], sort: Sort): TableRow[] {
   const out = [...rows]
   out.sort((a, b) => {
     if (sort.key === VALUE) {
-      // A series with no value in the range comes last, whichever way the column is sorted.
-      if (a.last == null) return b.last == null ? 0 : 1
-      if (b.last == null) return -1
-      return sort.dir * (a.last - b.last)
+      // A series with no value in the range, or none that is a number, comes last, whichever way the column is sorted.
+      const x = a.last ?? NaN
+      const y = b.last ?? NaN
+      if (Number.isNaN(x) || Number.isNaN(y)) return Number(Number.isNaN(x)) - Number(Number.isNaN(y))
+      return x === y ? 0 : x < y ? -sort.dir : sort.dir
     }
     return sort.dir * (a.labels[sort.key] ?? '').localeCompare(b.labels[sort.key] ?? '', undefined, { numeric: true })
   })
@@ -120,7 +123,9 @@ export const ResultTable = memo(function ResultTable({ rows, unit, columns, comm
                     {r.labels[c] ?? 'none'}
                   </td>
                 ))}
-                <td className="vz-num vz-right">{r.text}</td>
+                <td className="vz-num vz-right" data-pad={r.pad || undefined}>
+                  {r.text}
+                </td>
                 {at === undefined && <td className="vz-num">{r.lastAt == null ? 'no value' : momentText(r.lastAt, nowMs)}</td>}
               </tr>
             ))}

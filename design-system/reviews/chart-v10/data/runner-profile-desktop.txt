@@ -1,0 +1,268 @@
+[36] run 1: load 1.3 bodyRead->paint 2 ms, lastByte->paint 51 ms, lastByte->bodyRead 49, bodyRead->firstChange -13, frames 1
+[36] run 1: chart->table 43 ms
+[36] run 2: load 1.2 bodyRead->paint 1 ms, lastByte->paint 47 ms, lastByte->bodyRead 46, bodyRead->firstChange -13, frames 1
+[36] run 2: chart->table 28 ms
+[36] run 3: load 1.1 bodyRead->paint 11 ms, lastByte->paint 49 ms, lastByte->bodyRead 38, bodyRead->firstChange -2, frames 1
+[36] run 3: chart->table 41 ms
+[36] run 4: load 0.9 bodyRead->paint 12 ms, lastByte->paint 49 ms, lastByte->bodyRead 37, bodyRead->firstChange -2, frames 1
+[36] run 4: chart->table 43 ms
+[36] run 5: load 1.2 bodyRead->paint 11 ms, lastByte->paint 50 ms, lastByte->bodyRead 39, bodyRead->firstChange -3, frames 1
+[36] run 5: chart->table 40 ms
+[36] run 6: load 1.2 bodyRead->paint 11 ms, lastByte->paint 48 ms, lastByte->bodyRead 37, bodyRead->firstChange -2, frames 1
+[36] run 6: chart->table 40 ms
+[36] run 7: load 1.1 bodyRead->paint 11 ms, lastByte->paint 49 ms, lastByte->bodyRead 37, bodyRead->firstChange -2, frames 1
+[36] run 7: chart->table 38 ms
+[36] run 8: load 1.0 bodyRead->paint 11 ms, lastByte->paint 48 ms, lastByte->bodyRead 36, bodyRead->firstChange -2, frames 1
+[36] run 8: chart->table 41 ms
+[36] run 9: load 1.1 bodyRead->paint 11 ms, lastByte->paint 48 ms, lastByte->bodyRead 37, bodyRead->firstChange -3, frames 1
+[36] run 9: chart->table 42 ms
+
+== 36 series, desktop: median of 9 runs; load 1.3 1.2 1.1 0.9 1.2 1.2 1.1 1.0 1.1
+  body read -> painted 11 ms (2, 1, 11, 12, 11, 11, 11, 11, 11); last byte -> painted 49 ms (51, 47, 49, 49, 50, 48, 49, 48, 48); last byte -> body read 37 ms
+  timeline, self time, from body read
+        5.3 ms  Layout
+        1.3 ms  Paint
+        1.0 ms  FunctionCall
+        0.8 ms  RunTask
+        0.8 ms  PrePaint
+        0.7 ms  Layerize
+  timeline, self time, from last byte
+       27.2 ms  FunctionCall
+        6.7 ms  RunTask
+        5.4 ms  Layout
+        2.2 ms  ParseHTML
+        1.4 ms  Paint
+        1.3 ms  V8.GC_SCAVENGER_SCAVENGE_PARALLEL_PHASE
+        0.8 ms  PrePaint
+        0.7 ms  Layerize
+        0.7 ms  v8.callFunction
+        0.6 ms  UpdateLayoutTree
+        0.5 ms  UpdateLayer
+        0.3 ms  (idle: no task)
+  JS self, from body read
+       10.5 ms  (program)
+  JS inclusive, from body read
+       11.4 ms  (root)
+       10.5 ms  (program)
+  JS inclusive, from last byte
+       49.3 ms  (root)
+       25.9 ms  performWorkOnRoot @index.js:7792
+       25.9 ms  flushSyncWorkAcrossRoots_impl @index.js:8530
+       25.9 ms  processRootScheduleInMicrotask @index.js:8556
+       25.9 ms  (anonymous) @index.js:8626
+       25.8 ms  performSyncWorkOnRoot @index.js:8621
+       22.8 ms  commitRoot @index.js:8248
+       22.8 ms  completeRoot @index.js:8231
+       22.8 ms  completeRootWhenReady @index.js:7871
+       21.7 ms  (anonymous) @index.js:26166
+       21.7 ms  commitHookEffectListMount @index.js:6168
+       21.7 ms  commitLayoutEffectOnFiber @index.js:6683
+       21.7 ms  recursivelyTraverseLayoutEffects @index.js:7335
+       21.7 ms  flushLayoutEffects @index.js:8345
+       21.1 ms  draw @index.js:25521
+       21.1 ms  setData @index.js:26075
+       16.8 ms  (program)
+       10.0 ms  drawPlot @index.js:25436
+        4.7 ms  model @index.js:25310
+        4.1 ms  lineMarkup @index.js:25431
+        4.1 ms  (anonymous) @index.js:25458
+        3.9 ms  path @index.js:25412
+        3.7 ms  chartModel @index.js:24886
+        3.2 ms  workLoopSync @index.js:8042
+        3.2 ms  renderRootSync @index.js:7994
+        3.1 ms  beginWork @index.js:5641
+        2.5 ms  legend @index.js:25651
+        2.4 ms  (garbage collector)
+        2.3 ms  renderWithHooks @index.js:3820
+        2.3 ms  updateFunctionComponent @index.js:5219
+  chart -> table 41 ms (43, 28, 41, 43, 40, 40, 38, 41, 42)
+  timeline, self time
+       11.7 ms  FunctionCall
+        9.4 ms  Layout
+        7.2 ms  UpdateLayoutTree
+        3.9 ms  RunTask
+        2.5 ms  Paint
+        2.3 ms  PrePaint
+        0.6 ms  Commit
+        0.5 ms  HitTest
+        0.5 ms  Layerize
+  JS self
+       30.3 ms  (program)
+        1.2 ms  renderWithHooks @index.js:3820
+        0.5 ms  ResultTable @index.js:26732
+        0.4 ms  (idle)
+        0.3 ms  poll
+  JS inclusive
+       41.2 ms  (root)
+       30.3 ms  (program)
+        8.6 ms  performWorkOnRoot @index.js:7792
+        8.6 ms  performSyncWorkOnRoot @index.js:8621
+        8.6 ms  flushSyncWorkAcrossRoots_impl @index.js:8530
+        8.6 ms  processRootScheduleInMicrotask @index.js:8556
+        8.6 ms  (anonymous) @index.js:8626
+        7.3 ms  renderRootSync @index.js:7994
+        7.3 ms  workLoopSync @index.js:8042
+        5.8 ms  beginWork @index.js:5641
+        4.4 ms  renderWithHooks @index.js:3820
+        4.4 ms  updateFunctionComponent @index.js:5219
+        3.5 ms  updateSimpleMemoComponent @index.js:5081
+        2.6 ms  updateMemoComponent @index.js:5059
+        1.6 ms  ResultTable @index.js:26732
+        1.5 ms  completeUnitOfWork @index.js:8190
+        1.2 ms  completeWork @index.js:5830
+        1.1 ms  commitRoot @index.js:8248
+        1.1 ms  completeRoot @index.js:8231
+        1.1 ms  completeRootWhenReady @index.js:7871
+        1.1 ms  reconcileChildFibersImpl @index.js:3458
+        1.1 ms  (anonymous) @index.js:3528
+        1.1 ms  reconcileChildren @index.js:5040
+        1.1 ms  reconcileChildrenArray @index.js:3403
+        1.1 ms  createChild @index.js:3357
+        0.8 ms  ExplorePage @index.js:27302
+        0.8 ms  exports.useMemo @index.js:417
+        0.7 ms  flushMutationEffects @index.js:8286
+        0.7 ms  commitMutationEffectsOnFiber @index.js:7007
+        0.7 ms  useMemo @index.js:4672
+        0.6 ms  poll
+        0.5 ms  recursivelyTraverseMutationEffects @index.js:6971
+        0.5 ms  setInitialProperties @index.js:9289
+        0.4 ms  (idle)
+        0.4 ms  window.addEventListener.capture
+        0.4 ms  updateProperties @index.js:9448
+        0.4 ms  commitHostUpdate @index.js:6321
+        0.4 ms  (anonymous) @index.js:26739
+        0.4 ms  setProp @index.js:9055
+[200] run 1: load 1.1 bodyRead->paint 2 ms, lastByte->paint 63 ms, lastByte->bodyRead 61, bodyRead->firstChange -15, frames 1
+[200] run 1: chart->table 48 ms
+[200] run 2: load 1.0 bodyRead->paint 12 ms, lastByte->paint 63 ms, lastByte->bodyRead 51, bodyRead->firstChange -4, frames 1
+[200] run 2: chart->table 47 ms
+[200] run 3: load 1.0 bodyRead->paint 13 ms, lastByte->paint 65 ms, lastByte->bodyRead 52, bodyRead->firstChange -4, frames 1
+[200] run 3: chart->table 46 ms
+[200] run 4: load 1.1 bodyRead->paint 13 ms, lastByte->paint 65 ms, lastByte->bodyRead 53, bodyRead->firstChange -4, frames 1
+[200] run 4: chart->table 49 ms
+[200] run 5: load 1.0 bodyRead->paint 0 ms, lastByte->paint 62 ms, lastByte->bodyRead 62, bodyRead->firstChange -13, frames 1
+[200] run 5: chart->table 48 ms
+[200] run 6: load 1.0 bodyRead->paint 1 ms, lastByte->paint 63 ms, lastByte->bodyRead 62, bodyRead->firstChange -15, frames 1
+[200] run 6: chart->table 47 ms
+[200] run 7: load 0.9 bodyRead->paint 1 ms, lastByte->paint 66 ms, lastByte->bodyRead 65, bodyRead->firstChange -16, frames 1
+[200] run 7: chart->table 46 ms
+[200] run 8: load 0.9 bodyRead->paint 0 ms, lastByte->paint 58 ms, lastByte->bodyRead 58, bodyRead->firstChange -14, frames 1
+[200] run 8: chart->table 43 ms
+[200] run 9: load 0.9 bodyRead->paint 11 ms, lastByte->paint 63 ms, lastByte->bodyRead 52, bodyRead->firstChange -4, frames 1
+[200] run 9: chart->table 46 ms
+
+== 200 series, desktop: median of 9 runs; load 1.1 1.0 1.0 1.1 1.0 1.0 0.9 0.9 0.9
+  body read -> painted 2 ms (2, 12, 13, 13, 0, 1, 1, 0, 11); last byte -> painted 63 ms (63, 63, 65, 65, 62, 63, 66, 58, 63); last byte -> body read 58 ms
+  timeline, self time, from body read
+        0.8 ms  FunctionCall
+        0.4 ms  RunTask
+  timeline, self time, from last byte
+       32.2 ms  FunctionCall
+       14.1 ms  RunTask
+        5.9 ms  Layout
+        2.2 ms  ParseHTML
+        1.8 ms  V8.GC_SCAVENGER_SCAVENGE_ROOTS
+        1.6 ms  Paint
+        0.9 ms  PrePaint
+        0.7 ms  v8.callFunction
+        0.6 ms  Layerize
+  JS self, from body read
+        1.2 ms  (program)
+  JS inclusive, from body read
+        2.1 ms  (root)
+        1.2 ms  (program)
+  JS inclusive, from last byte
+       64.5 ms  (root)
+       32.4 ms  processRootScheduleInMicrotask @index.js:8556
+       32.4 ms  (anonymous) @index.js:8626
+       32.1 ms  performWorkOnRoot @index.js:7792
+       32.0 ms  performSyncWorkOnRoot @index.js:8621
+       32.0 ms  flushSyncWorkAcrossRoots_impl @index.js:8530
+       28.0 ms  commitRoot @index.js:8248
+       28.0 ms  completeRoot @index.js:8231
+       28.0 ms  completeRootWhenReady @index.js:7871
+       26.2 ms  commitHookEffectListMount @index.js:6168
+       25.6 ms  draw @index.js:25521
+       25.6 ms  setData @index.js:26075
+       25.6 ms  (anonymous) @index.js:26166
+       25.6 ms  commitLayoutEffectOnFiber @index.js:6683
+       25.6 ms  recursivelyTraverseLayoutEffects @index.js:7335
+       25.6 ms  flushLayoutEffects @index.js:8345
+       24.0 ms  (program)
+        8.8 ms  drawPlot @index.js:25436
+        6.9 ms  model @index.js:25310
+        5.5 ms  chartModel @index.js:24886
+        4.3 ms  (garbage collector)
+        4.0 ms  (anonymous) @index.js:25458
+        3.9 ms  workLoopSync @index.js:8042
+        3.9 ms  renderRootSync @index.js:7994
+        3.8 ms  legend @index.js:25651
+        3.8 ms  beginWork @index.js:5641
+        3.7 ms  lineMarkup @index.js:25431
+        3.4 ms  updateFunctionComponent @index.js:5219
+        3.3 ms  ExplorePage @index.js:27302
+        3.3 ms  renderWithHooks @index.js:3820
+  chart -> table 47 ms (48, 47, 46, 49, 48, 47, 46, 43, 46)
+  timeline, self time
+       13.8 ms  FunctionCall
+       12.4 ms  Layout
+        7.1 ms  UpdateLayoutTree
+        3.8 ms  RunTask
+        3.2 ms  Paint
+        2.5 ms  PrePaint
+        0.7 ms  Commit
+        0.6 ms  EventDispatch
+        0.6 ms  HitTest
+        0.5 ms  Layerize
+        0.3 ms  (idle: no task)
+  JS self
+       34.3 ms  (program)
+        1.2 ms  setInitialProperties @index.js:9289
+        0.9 ms  setAttribute
+        0.8 ms  renderWithHooks @index.js:3820
+        0.8 ms  completeWork @index.js:5830
+        0.6 ms  (idle)
+        0.5 ms  appendChild
+        0.4 ms  (anonymous) @index.js:26720
+        0.4 ms  ResultTable @index.js:26732
+  JS inclusive
+       47.6 ms  (root)
+       34.3 ms  (program)
+       10.3 ms  performWorkOnRoot @index.js:7792
+       10.3 ms  performSyncWorkOnRoot @index.js:8621
+       10.3 ms  flushSyncWorkAcrossRoots_impl @index.js:8530
+       10.3 ms  processRootScheduleInMicrotask @index.js:8556
+       10.3 ms  (anonymous) @index.js:8626
+        9.7 ms  workLoopSync @index.js:8042
+        9.7 ms  renderRootSync @index.js:7994
+        5.4 ms  beginWork @index.js:5641
+        4.5 ms  renderWithHooks @index.js:3820
+        4.5 ms  updateFunctionComponent @index.js:5219
+        4.4 ms  completeUnitOfWork @index.js:8190
+        4.2 ms  completeWork @index.js:5830
+        3.3 ms  updateSimpleMemoComponent @index.js:5081
+        3.3 ms  updateMemoComponent @index.js:5059
+        2.6 ms  ResultTable @index.js:26732
+        2.3 ms  setInitialProperties @index.js:9289
+        1.4 ms  exports.useMemo @index.js:417
+        1.3 ms  useMemo @index.js:4672
+        1.0 ms  (anonymous) @index.js:26739
+        0.9 ms  setProp @index.js:9055
+        0.9 ms  ExplorePage @index.js:27302
+        0.9 ms  commitRoot @index.js:8248
+        0.9 ms  completeRoot @index.js:8231
+        0.9 ms  completeRootWhenReady @index.js:7871
+        0.9 ms  setAttribute
+        0.9 ms  setValueForKnownAttribute @index.js:1663
+        0.8 ms  reconcileChildFibersImpl @index.js:3458
+        0.8 ms  (anonymous) @index.js:3528
+        0.8 ms  reconcileChildren @index.js:5040
+        0.6 ms  reconcileChildrenArray @index.js:3403
+        0.6 ms  (idle)
+        0.6 ms  useBaseQuery @index.js:15501
+        0.6 ms  useQuery @index.js:15534
+        0.6 ms  commitMutationEffectsOnFiber @index.js:7007
+        0.6 ms  recursivelyTraverseMutationEffects @index.js:6971
+        0.6 ms  flushMutationEffects @index.js:8286
+        0.5 ms  sortRows @index.js:26718
+        0.5 ms  poll

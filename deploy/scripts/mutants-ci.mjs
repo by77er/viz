@@ -78,6 +78,7 @@ const MUTANTS = [
   ['the end-to-end run deploys from any branch', E, '            echo "::error::This workflow runs from main only, and this run is on ${GITHUB_REF}: it deploys with the account\'s credentials. For a branch, run the same steps by hand: deploy/e2e.sh all --stage <name> (deploy/README.md, End to end)."\n            exit 1\n          fi\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: \'22\'\n          cache: npm\n', '            echo "not main"\n          fi\n', workflow],
   ['a test stage is recorded as a deployment to production', E, "    timeout-minutes: 45\n    environment:\n      name: production\n      deployment: false\n", "    timeout-minutes: 45\n    environment:\n      name: production\n", workflow],
   // The end-to-end stage is always destroyed, and only ours
+  ['a stage is made for a directory that still holds a key', S, '    if [ -e "$STATE/$key" ] || [ -L "$STATE/$key" ]; then', '    if false; then', stage],
   ['a failed or cancelled run leaves the stage', E, 'if: ${{ always() && (', 'if: ${{ (needs.suites.result == \'success\') && (', workflow],
   ['a stage somebody else made is destroyed', E, " && needs.suites.outputs.not_ours != 'true'", '', workflow],
   ['a stage is destroyed although this run built nothing', E, "needs.suites.result != 'skipped' && ", '', workflow],

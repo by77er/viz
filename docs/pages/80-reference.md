@@ -45,4 +45,4 @@ A client uses these to get a token ([how sign-in works](/docs/mcp#sign-in)). `/m
 | `/docs`, `/docs/…` | These pages; each also as Markdown at its address plus `.md` |
 | `/index.md`, `/llms.txt`, `/robots.txt`, `/sitemap.xml` | [For agents and crawlers](/docs/agents) |
 | `/openapi.json`, `/.well-known/api-catalog`, `/mcp/server-card`, `/docs/mcp/tools.json` | Machine-readable descriptions |
-| `/healthz` | Each backend's health; no key |
+| `/healthz` | Whether each backend answers and has what it needs, and its release; no key. Not whether data is stored |

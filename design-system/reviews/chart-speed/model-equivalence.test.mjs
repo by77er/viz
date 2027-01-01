@@ -7,6 +7,8 @@
 // same model, colour map and text form as in its first form (arrays, null for a gap).
 // VIZ_AFTER defaults to this checkout's project/components/Chart/preview.html. The before version is in git:
 //   git show <commit before>:design-system/project/components/Chart/preview.html > /tmp/before.html
+// Give the first test two charts that are meant to say the same: version 10 of the system changed what a model holds and how figures are
+// written (D118b), so a chart from before it is compared with VIZ_AFTER set to one from before it.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -15,6 +17,8 @@ const AFTER = process.env.VIZ_AFTER || new URL('../../project/components/Chart/p
 const BEFORE = process.env.VIZ_BEFORE
 const load = (file) => { const script = readFileSync(file, 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1], win = {}
   vm.runInNewContext(script, { window: win, document: { readyState: 'complete', querySelectorAll: () => [] }, sessionStorage: { getItem: () => null, setItem() {} } }); return win.vzChartRules }
+// the text form of either version: before version 10 the caller gave it the chart's number format, since then the model holds it
+const words = (R, m, spec) => { const vis = R.drawnSet(m, { picked: new Set(), pickOrder: [] }); return [...R.textLines(m, vis, R.chartFacts(m, vis, spec), spec, { title: 'T', ...(R.numberFormat && { fmt: R.numberFormat(0.5, m.unit.suffix, m.unit.div) }) })] }
 const lcg = (seed) => { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296 }
 // every number as itself, including the ones JSON loses
 const plain = (x) => JSON.stringify(x, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : typeof v === 'number' && !Number.isFinite(v) ? 'number:' + String(v) : Object.is(v, -0) ? 'number:-0' : v === undefined ? 'undefined' : v instanceof Map || typeof v === 'function' ? undefined : v))
@@ -44,9 +48,7 @@ test('chartModel and the text form are the same before and after, over random re
     assert.equal(plain(mb), plain(ma), `case ${c}: the models differ`)
     assert.equal(plain(mapB), plain(mapA), `case ${c}: the colour maps differ`)
     if (ma.other.length) withBand++; if (ma.band.lo.includes(null)) withGaps++; if (zoom) zoomed++
-    const va = A.drawnSet(ma, { picked: new Set(), pickOrder: [] }), vb = B.drawnSet(mb, { picked: new Set(), pickOrder: [] })
-    const fa = A.numberFormat(0.5, ma.unit.suffix, ma.unit.div), fb = B.numberFormat(0.5, mb.unit.suffix, mb.unit.div)
-    assert.deepEqual([...B.textLines(mb, vb, B.chartFacts(mb, vb, spec), spec, { title: 'T', fmt: fb })], [...A.textLines(ma, va, A.chartFacts(ma, va, spec), spec, { title: 'T', fmt: fa })], `case ${c}: the text forms differ`)
+    assert.deepEqual(words(B, mb, spec), words(A, ma, spec), `case ${c}: the text forms differ`)
   }
   // the cases must have reached what the change touches
   assert.ok(withBand > 300 && withGaps > 100 && zoomed > 150, `too few cases with a band (${withBand}), a gap in the band (${withGaps}) or a zoom (${zoomed})`)
@@ -67,9 +69,7 @@ test('the typed form gives the same model, colour map and text form as the first
     assert.equal(plain(mb), plain(ma), `case ${c}: the models differ`)
     assert.equal(plain(mapB), plain(mapA), `case ${c}: the colour maps differ`)
     typedViews += mb.result.filter((s) => ArrayBuffer.isView(s.v)).length; if (mb.result.some((s) => Array.isArray(s.v) && s.v.includes(null))) withGaps++
-    const va = B.drawnSet(ma, { picked: new Set(), pickOrder: [] }), vb = B.drawnSet(mb, { picked: new Set(), pickOrder: [] })
-    const f = B.numberFormat(0.5, ma.unit.suffix, ma.unit.div)
-    assert.deepEqual([...B.textLines(mb, vb, B.chartFacts(mb, vb, typed), typed, { title: 'T', fmt: f })], [...B.textLines(ma, va, B.chartFacts(ma, va, first), first, { title: 'T', fmt: f })], `case ${c}: the text forms differ`)
+    assert.deepEqual(words(B, mb, typed), words(B, ma, first), `case ${c}: the text forms differ`)
     // nothing the chart was given was written to
     assert.equal(plain(typed.series.map((s) => Array.from(s.values, (x) => (Number.isNaN(x) ? null : x)))), plain(first.series.map((s) => s.values)), `case ${c}: the input changed`)
   }
