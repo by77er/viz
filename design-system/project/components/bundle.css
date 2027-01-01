@@ -221,8 +221,9 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-table th { text-align: left; padding: var(--space-2); background: var(--sunken); border-bottom: var(--hairline) solid var(--rule); white-space: nowrap; }
 .vz-table td { padding: 0 var(--space-2); height: var(--row); border-bottom: var(--hairline) solid var(--rule); white-space: nowrap; background: var(--ground); }
 .vz-table tbody tr:hover td { background: var(--hover); }
-.vz-table tbody tr[aria-selected="true"] td, .vz-table tbody tr[aria-current] td { background: var(--rule); } /* the row whose detail is shown: chosen, like a segment */
-.vz-table tbody tr[aria-selected="true"] td[data-key], .vz-table tbody tr[aria-current] td[data-key] { box-shadow: inset var(--stroke) 0 0 var(--ink); }
+.vz-table tbody tr[aria-selected="true"] td, .vz-table tbody tr[aria-current] td, .vz-table tbody tr:target td { background: var(--rule); } /* the row whose detail is shown, or that the address names: chosen, like a segment */
+.vz-table tbody tr:target { scroll-margin-top: calc(4 * var(--row)); } /* the rows above it stay in view, so it is read as a row of its table */
+.vz-table tbody tr[aria-selected="true"] td[data-key], .vz-table tbody tr[aria-current] td[data-key], .vz-table tbody tr:target td[data-key] { box-shadow: inset var(--stroke) 0 0 var(--ink); }
 .vz-table th:first-child, .vz-table td:first-child { position: sticky; left: 0; z-index: var(--layer-sticky); box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--rule); }
 .vz-table .vz-right { text-align: right; }
 .vz-table .vz-right + :not(.vz-right) { padding-left: var(--space-6); } /* a gutter after a right-aligned column, so its figures do not run into the words beside them */
@@ -278,12 +279,12 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] tbody tr::after { content: ""; order: 1; flex: 0 0 100%; }
   .vz-table[data-fold] tbody tr { background: var(--ground); }
   .vz-table[data-fold] tbody tr:hover { background: var(--hover); }
-  .vz-table[data-fold] tbody tr[aria-selected="true"], .vz-table[data-fold] tbody tr[aria-current] { background: var(--rule); }
+  .vz-table[data-fold] tbody tr[aria-selected="true"], .vz-table[data-fold] tbody tr[aria-current], .vz-table[data-fold] tbody tr:target { background: var(--rule); }
   .vz-table[data-fold] [data-priority="1"] .vz-status { white-space: normal; }
   .vz-table[data-fold] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto; margin-left: auto; display: flex; align-items: center; align-self: baseline; padding-block: 0; }
   .vz-table[data-fold] .vz-right + :not(.vz-right) { padding-left: var(--space-2); }
   .vz-table[data-fold] tbody tr:has(.vz-waterfall-span:active), .vz-table[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) { background: var(--pressed); }
-  .vz-table[data-fold] tbody tr td, .vz-table[data-fold] tbody tr:hover td, .vz-table[data-fold] tbody tr[aria-selected="true"] td, .vz-table[data-fold] tbody tr[aria-current] td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
+  .vz-table[data-fold] tbody tr td, .vz-table[data-fold] tbody tr:hover td, .vz-table[data-fold] tbody tr[aria-selected="true"] td, .vz-table[data-fold] tbody tr[aria-current] td, .vz-table[data-fold] tbody tr:target td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
 }
 @container (max-width: 1199px) {
   .vz-table[data-fold="wide"], .vz-table[data-fold="wide"] thead, .vz-table[data-fold="wide"] tbody { display: block; }
@@ -306,12 +307,12 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] tbody tr::after { content: ""; order: 1; flex: 0 0 100%; }
   .vz-table[data-fold="wide"] tbody tr { background: var(--ground); }
   .vz-table[data-fold="wide"] tbody tr:hover { background: var(--hover); }
-  .vz-table[data-fold="wide"] tbody tr[aria-selected="true"], .vz-table[data-fold="wide"] tbody tr[aria-current] { background: var(--rule); }
+  .vz-table[data-fold="wide"] tbody tr[aria-selected="true"], .vz-table[data-fold="wide"] tbody tr[aria-current], .vz-table[data-fold="wide"] tbody tr:target { background: var(--rule); }
   .vz-table[data-fold="wide"] [data-priority="1"] .vz-status { white-space: normal; }
   .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto; margin-left: auto; display: flex; align-items: center; align-self: baseline; padding-block: 0; }
   .vz-table[data-fold="wide"] .vz-right + :not(.vz-right) { padding-left: var(--space-2); }
   .vz-table[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active), .vz-table[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) { background: var(--pressed); }
-  .vz-table[data-fold="wide"] tbody tr td, .vz-table[data-fold="wide"] tbody tr:hover td, .vz-table[data-fold="wide"] tbody tr[aria-selected="true"] td, .vz-table[data-fold="wide"] tbody tr[aria-current] td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
+  .vz-table[data-fold="wide"] tbody tr td, .vz-table[data-fold="wide"] tbody tr:hover td, .vz-table[data-fold="wide"] tbody tr[aria-selected="true"] td, .vz-table[data-fold="wide"] tbody tr[aria-current] td, .vz-table[data-fold="wide"] tbody tr:target td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
 }
 /* Below breakpoint-narrow a row cannot hold a readable key beside two kept columns: the key takes the whole first line, and the kept
    columns open the second, under their heads, which fold the same way, with "Actions…" at its right end, where there is room (v6 review,
