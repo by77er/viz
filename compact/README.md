@@ -94,7 +94,7 @@ Stated precisely, for an independent check (the protocol model's owner is modell
 |---|---|
 | Closed day | A UTC day is closed 2 h after it ends (`closeAfterMs`: the one-hour accept window plus time for the last segments to be flushed). Its pairs below level 2, and level-2 pairs under 4 MB (`smallL2Bytes`), are merged in time order into level-2 pairs. The oldest closed day goes first. A late flush file for a closed day is folded in the same way; a single remaining level-0/1 pair is rewritten as level 2 |
 | Open hour | Pairs are bucketed by the UTC hour of their newest sample. A bucket is merged into one level-1 pair when it holds K = 4 level-0 pairs (`minL0Files`), or at least one and its newest sample is M = 10 min old (`maxL0AgeMs`). The bucket's level-1 pairs are merged in too, so an hour converges to one pair |
-| Budget | A merge reads at most 16 MB (`maxInputBytes`, samples + series) in at most 8 pairs (`maxInputPairs`). A larger job is several merges. A pair over the budget on its own is left as it is |
+| Budget | A merge reads at most 10 MiB (`maxInputBytes`, samples + series) in at most 8 pairs (`maxInputPairs`). A larger job is several merges. A pair over the budget on its own is left as it is, and counted (`CompactRun.tooLarge`) |
 | Precedence | Candidates are taken in ascending precedence, and a pair joins a group only if the group still jumps over no live file of the day (paired or not) that overlaps it in time and ranks inside its range (`jumpsOver`): the output would otherwise rank above that file with rows older than its. A closed day's groups are runs in precedence order and never jump; an open hour's may be cut short |
 
 "Age" is data time (the newest sample), not write time: `FileEntry` carries no creation
@@ -199,6 +199,11 @@ ruler prices a warm-up (D51), and starts only if the price fits.
   | `trace_index` | 900 | 10 |
   | `logs` | 700 | 45 |
 
+  Strings of more than 256 bytes on average in a column with statistics (the metric names, and what spans and logs are sorted by) cost 6 ms more for
+  each MiB that they have together, every row counted, beyond those 256 bytes a row and beyond what the file holds: a file stores a name once for all its rows, and a
+  merge compares and writes it for each. The footer says how much that is (`size_statistics`). Fitted here and not on Cloudflare: merges of names of 300 bytes to
+  8 KB took 0.6 to 1.1 times their price, and the largest that the price allows about 8 s.
+
   A file's Parquet footer has both numbers for every column (`src/footer.ts`). The ledger has neither: it
   knows a file's rows and its size, and these say little of the work. A day of 300 constant series is
   9.5 million rows in 3.8 MiB; 30,000 log lines with 128 metadata entries each are eight million values in
@@ -274,25 +279,28 @@ group and a `foot` that ends at the object's size; `engine/wasm/js/viz_engine.wa
 rebuilt from the new `engine/storage` for it (a build artifact; no source of `engine/wasm`
 changed).
 
-## Memory (measured here, Node 22, `engine/wasm/tools/measure_merge.mjs`)
+## Memory
 
-Inputs shaped like flush files of incompressible values (random doubles, jittered
-timestamps), 2,000 series; a fresh WASM instance per merge, so the figure is that merge's peak.
+An isolate has 128 MB, which local workerd does not enforce. A merge holds its inputs and its output in
+WebAssembly memory, which never shrinks, and as fetched and written on the JavaScript side. The engine merges
+every table as a stream (`engine/storage/README.md`) and `maxInputBytes` bounds the files (D113, point 10).
 
-| Samples inputs | Rows | Peak WASM memory | Time |
+Measured here (Node 22, 2027-01-01): files flushed from ordinary shapes of S28 (`spikes/s28-merge-price/probe/shapes.ts`) and
+one more, merged up the levels as the policy picks them, a new engine instance for each merge. The
+largest of each, in MiB; "with files" adds the inputs and the output once more, for the JavaScript side:
+
+| Table | What | WASM | with files |
 |---|---|---|---|
-| 4 files, 7.7 MB | 0.8 M | 39 MB | 0.46 s |
-| **8 files, 15.4 MB (the largest step allowed)** | 1.6 M | **70 MB** | 0.8–1.2 s |
-| 16 files, 30.9 MB | 3.2 M | 132 MB | 1.9 s |
-| 2 files, 67 MB | 8 M | 150 MB | 2.8 s |
+| `metric_samples` | random values at uneven times | 28 | 47 |
+| `metric_samples` | 2,500 series, half constant, half counters | 15 | 19 |
+| `metric_series` | 12,000 new series of a histogram in every file | 39 | 53 |
+| `spans` | 12 short attributes | 42 | 60 |
+| `trace_index` | the same spans | 27 | 37 |
+| `logs` | JSON lines of about 250 bytes | 45 | 67 |
 
-The series merge of the same step peaks at 6 MB. Peak is about inputs + output + 4 MB per
-open input (one decoded row group each). Outside WASM the isolate also holds the inputs as
-fetched (≤ 16 MB) and the copied-out output (≤ 16 MB): about 100 MB in all for the largest
-step, under the 128 MB limit, which local workerd does not enforce. Before the merge was
-changed to read inputs in place and pre-size its output, 15.4 MB of inputs peaked at 113 MB
-and 62 MB at 383 MB; the task's example bound of 64 MB per call does not fit a Worker
-without a streaming merge.
+Wider data takes more. What is decoded at a time is counted by its bytes as well as by its rows: names once for all the
+rows that have them, labels as they are written, the resources and scopes of spans 4 MiB at a time, a row group of logs about
+16 MiB. `engine/storage/tests/merge_memory.rs` holds these bounds with an allocator that counts.
 
 ## R2 operations and time per merge
 
@@ -306,7 +314,7 @@ step's path. A conflict costs nothing more: the step deletes nothing. Locally a 
 Estimated on Cloudflare, modelled from measured parts: reads 0.05 s each (`spikes/s1-fanout-r2/`),
 writes 0.17–0.26 s at the median up to 1 MB and 0.56 s for 8 MB, 0.6 s and 1 s at the tail
 (`spikes/s5-r2-writes/`), and production CPU about twice this sandbox's wall time for the
-engine (`DECISIONS.md` D5). A merge at the budget (8 pairs, 16 MB): reads ⌈16/6⌉ × 0.05 =
+engine (`DECISIONS.md` D5). A merge at the former budget (8 pairs, 16 MB): reads ⌈16/6⌉ × 0.05 =
 0.15 s, merge 1.6–2.4 s, two PUTs in parallel 0.3–0.6 s (outputs up to about 15 MB, more
 at the tail), `replace` one Durable Object round trip and a SQLite commit (tens of
 milliseconds, modelled; the batched log's `addUnit` time on Cloudflare is being re-measured in
@@ -393,7 +401,7 @@ The property test for I8 and the soak are in `stack/` (`test/compaction.property
 `test/soak.test.ts`). Mutants: `stack/scripts/mutants.mjs compaction` and `review` (run on a
 copy, never in the checkout); results in `stack/README.md`.
 
-**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **96 of 96**, 8 files; `npx tsc --noEmit`
+**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **99 of 99**, 8 files; `npx tsc --noEmit`
 clean. The five days of a kind whose every merge fails, on the source before its review: 1,125 to 1,152 merges a
 day at a run a minute and 24 at a run an hour; now 8 to 12 on the first day and 3 or 4 on each other. Beside 32, 128, 320 or 960 files of a
 closed day that no merge can take, a good file every ten minutes for six days: 47 merges of good files on the first
@@ -410,6 +418,13 @@ changed and 12 for the second (`stack/README.md`, last section). One of the 12 (
 those are merged") survived at first; a test was added and the mutant run again. By file: 29 in `compact/src/compact.ts` and `failed.ts` against
 `test/failed.test.ts`, 11 in `price.ts`, `footer.ts` and the choice by price against `test/price.test.ts`,
 `footer.test.ts` and `budget.test.ts`, the others in `stack/`. The run prints which test killed each.
+
+## Mutants of the memory bound
+
+`stack/scripts/mutants.mjs failures memory` on a copy of the tree in a scratch directory, 2027-01-01: **3 of 3 killed**, each by
+`test/budget.test.ts` of compact or of stack: a merge that may read 16 MiB, files too large for a merge that are not
+counted, and a maintenance line that does not say how many there are. Those of the engine are in `engine/storage/README.md`.
+Three more for long strings in the price (`price.ts`, `footer.ts`): **3 of 3 killed** by `test/price.test.ts` and `test/footer.test.ts`.
 
 ## Mutants of the span and log compaction
 
@@ -504,10 +519,21 @@ object (§3.2).
   machine, costs more than they say; the batch's budget of 15 s against a limit of 30 s is the headroom, and
   a merge that ends an invocation all the same is remembered (`stack/README.md`). After a change of the
   engine's merge, S28's part 1 is to be run again.
-- **Memory of a span or log step at the budget** is close to an isolate's: the WASM peak is 62 MB
-  (spans) and 81 MB (logs whose lines carry unique ids, 16 MB in, 22 MB out), and the JS side
-  holds the inputs as fetched and the copied-out output besides, about 119 MB for that logs step
-  (modelled; engine/wasm/README.md). Not measured on Cloudflare.
+- **Memory of a merge beside other work.** A merge, a flush and the Worker's heap share an isolate's 128 MB. Merges of ordinary data
+  leave room for both; for the widest data that ingest accepts that is not shown: of what was tried, one
+  shape takes at most 85 MiB of WebAssembly memory for a merge, all others at most 78 (measured here). Nothing of it was measured on Cloudflare.
+- **A file over `maxInputBytes` stays at its level.** Files of 10 to 16 MiB from before the bound, and a flush file
+  of more than that, are not merged again. A merge can write such a file too: one of `logs` adds the token filter, so that its output can be
+  larger than its inputs (6.6 MiB became 10.9, measured here). They are readable and correct, and `too large to merge` in the maintenance
+  line counts them until they expire; it is no fault.
+- **A busy day keeps up to twice as many files as it did at 16 MiB** (`chooseJob` alone, a flush file a minute, measured here): 72 and not 48 with files of 0.5 MiB,
+  720 and not 360 with files of 4 MiB, 1,440 and not 720 with files of 6 MiB. Two files of more than 5 MiB do not fit in one merge, so each is rewritten alone
+  when the day closes, which makes none fewer. A file that is too large also keeps the files before and after it apart, when what they make would span its time: the
+  ledger refuses an output that ranks above a file that it overlaps, and knows of an output only its first and last time. To pass over such a file would take another
+  rule in the ledger. A query that cannot be split is refused above 2,000 files (`maxFiles`, `query/src/coordinator.ts`): with a
+  file of 0.5 MiB a minute that is after about 13 days of one tenant's data, where it was 20 (computed, not run).
+- **The prices of `metric_series` are of the engine before it merged labels as a stream.** Here the new merge takes half
+  the time of the old one for many series, and as long for few. S28's part 1 has not been run again.
 - **A span id re-sent with a start in another hour** lies in two hours' files, which no merge
   joins; after a merge of one hour, precedence can order the older copy above the newer one
   (contracts/TRACES.md, "Compaction"). A retried OTLP request carries the same start.

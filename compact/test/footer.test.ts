@@ -6,8 +6,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import { parquetMetadata } from '../../bench/node_modules/hyparquet/src/index.js'
-import { footerBytes, held } from '../src/footer'
-import { everyTable, random } from './files'
+import { LONG_VALUE, footerBytes, held } from '../src/footer'
+import { everyTable, longNames, random } from './files'
 
 /** What hyparquet makes of the same file. */
 function independent(bytes: Uint8Array) {
@@ -32,6 +32,23 @@ describe('what a file holds, from its footer', () => {
     expect(held(files['spans with 128 attributes']!.bytes).values).toBeGreaterThan(40 * 256)
     expect(held(files.samples!.bytes).rows).toBe(60_000)
     expect(files.samples!.bytes.byteLength).toBeLessThan(60_000)
+  })
+
+  it('counts long strings for every row that has them, by what the file says they have together', () => {
+    const text = (bytes: Uint8Array) => {
+      const m = parquetMetadata(bytes.slice().buffer) as { row_groups: { columns: { meta_data: { num_values: bigint; total_uncompressed_size: bigint; size_statistics?: { unencoded_byte_array_data_bytes?: bigint } } }[] }[] }
+      return m.row_groups.flatMap((g) => g.columns.map((c) => c.meta_data)).reduce((a, c) => a + Math.max(0, Number(c.size_statistics?.unencoded_byte_array_data_bytes ?? 0) - Math.max(Number(c.total_uncompressed_size), LONG_VALUE * Number(c.num_values))), 0)
+    }
+    const [samples] = longNames(4_000)
+    // 1,000 rows of 4,000 bytes, less 256 a row; the file holds each of the 20 names once.
+    expect(held(samples).sharedBytes).toBe(text(samples))
+    expect(held(samples).sharedBytes).toBe(1_000 * (4_000 - LONG_VALUE))
+    expect(held(samples).rawBytes).toBeLessThan(100_000)
+    // Ordinary names, and every other file here, cost by their values and bytes alone.
+    for (const bytes of [...longNames(200), ...Object.values(everyTable()).map((f) => f.bytes)]) {
+      expect(text(bytes)).toBe(0)
+      expect(held(bytes).sharedBytes).toBeUndefined()
+    }
   })
 
   it('fields it does not know are passed over, whatever their type', () => {

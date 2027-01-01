@@ -14,7 +14,17 @@ export interface Held {
   values: number
   /** Bytes of the columns' pages before compression (`ColumnMetaData.total_uncompressed_size`). */
   rawBytes: number
+  /**
+   * Bytes of long strings that a page holds once for many rows, or by what they share with the row before,
+   * and that a merge handles for each row: of a column whose values are longer than `LONG_VALUE` on average,
+   * what they have together (`SizeStatistics.unencoded_byte_array_data_bytes`) beyond that and beyond its pages. Only
+   * columns with statistics say it: of viz's tables the metric names, and what spans and logs are sorted by.
+   */
+  sharedBytes?: number
 }
+
+/** A string so long costs no more than any other value (src/price.ts). */
+export const LONG_VALUE = 256
 
 /** Bytes at the end of a file that hold its footer: the metadata, its length (4 bytes) and `PAR1`. `tail` is any end of the file of 8 bytes or more. */
 export function footerBytes(tail: Uint8Array): number {
@@ -30,12 +40,20 @@ export function held(tail: Uint8Array): Held {
   const t = new Compact(tail.subarray(start, tail.byteLength - 8))
   const out: Held = { rows: 0, values: 0, rawBytes: 0 }
   // FileMetaData { 3: num_rows, 4: row_groups }; RowGroup { 1: columns }; ColumnChunk { 3: meta_data };
-  // ColumnMetaData { 5: num_values, 6: total_uncompressed_size }.
-  const column = () => t.struct({ 5: () => void (out.values += t.int()), 6: () => void (out.rawBytes += t.int()) })
+  // ColumnMetaData { 5: num_values, 6: total_uncompressed_size, 16: size_statistics }; SizeStatistics { 1: unencoded_byte_array_data_bytes }.
+  let shared = 0
+  const column = () => {
+    let values = 0, raw = 0, text = 0
+    t.struct({ 5: () => void (values = t.int()), 6: () => void (raw = t.int()), 16: () => t.struct({ 1: () => void (text = t.int()) }) })
+    out.values += values
+    out.rawBytes += raw
+    shared += Math.max(0, text - Math.max(raw, LONG_VALUE * values))
+  }
   t.struct({
     3: () => void (out.rows = t.int()),
     4: () => t.list(() => t.struct({ 1: () => t.list(() => t.struct({ 3: column })) })),
   })
+  if (shared > 0) out.sharedBytes = shared
   return out
 }
 

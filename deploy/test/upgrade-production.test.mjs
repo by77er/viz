@@ -131,32 +131,34 @@ test('the first release over the 2026-11-19 production (fb77292): the signals sw
   // No Durable Object migration since fb77292: nothing to acknowledge.
   for (const w of FB.workers) assert.equal(m.workers.find((x) => x.name === w.name).migrationTag, w.migrationTag, w.name)
 
-  // 2a. This checkout sets D91's switch (INGEST_SIGNALS on viz-ingest) and D111's (SHARD_REGISTRATION
-  // on viz-ingest). Over fb77292 both are refused, by the rollback floors and by nothing else once the
-  // web app's stage is vouched for: fb77292's publisher, query and ingest are below the floor of
-  // signal-data (D64, D69), and its ingest, whose edge answers a shard's registering refusal 429, is
-  // below that of registration-before-writes. Nothing is uploaded.
+  // 2a. This checkout sets three switches on viz-ingest: D91's (INGEST_SIGNALS), D116's (INGEST_LOG_VALUE_BYTES)
+  // and D111's (SHARD_REGISTRATION). Over fb77292 all are refused, by the rollback floors and by nothing
+  // else once the web app's stage is vouched for: fb77292's publisher, query and ingest are below the floor of
+  // signal-data (D64, D69), its query and ingest below that of log-metadata-values, and its ingest, whose
+  // edge answers a shard's registering refusal 429, below that of registration-before-writes. Nothing is uploaded.
   const ingestVars = readJsonc(join(REPO_ROOT, m.workers.find((w) => w.name === 'viz-ingest').config)).vars
   assert.equal(ingestVars.INGEST_SIGNALS, 'traces,logs')
+  assert.equal(ingestVars.INGEST_LOG_VALUE_BYTES, '65535')
   assert.equal(ingestVars.SHARD_REGISTRATION, 'logged')
   const FLOOR = (w) => new RegExp(`viz-ingest: this release sets INGEST_SIGNALS=traces,logs, and the ${w} serving now is below its floor`)
   const FLOORS = ['viz-publisher', 'viz-query', 'viz-ingest']
+  const LONG = (w) => new RegExp(`viz-ingest: this release sets INGEST_LOG_VALUE_BYTES=65535, and the ${w} serving now is below its floor`)
+  const READERS = ['viz-query', 'viz-ingest']
   const REGISTRATION = /viz-ingest: this release sets SHARD_REGISTRATION=logged, and the viz-ingest serving now is below its floor \(shard\.Shard schema 1, floor 3;/
   const swPlan = await captured(() => planOnly({ stage: undefined, ackText: ACK, ...FIRST }))
   show('the switch over fb77292: plan', swPlan)
   assert.equal(swPlan.result?.exit, 3, swPlan.log)
-  assert.equal(swPlan.result.problems.length, 4, swPlan.result.problems.join('\n'))
-  for (const [i, w] of FLOORS.entries()) assert.match(swPlan.result.problems[i], FLOOR(w))
-  assert.match(swPlan.result.problems[3], REGISTRATION)
+  const refusals = [...FLOORS.map(FLOOR), ...READERS.map(LONG), REGISTRATION]
+  assert.equal(swPlan.result.problems.length, refusals.length, swPlan.result.problems.join('\n'))
+  for (const [i, says] of refusals.entries()) assert.match(swPlan.result.problems[i], says)
   const swDeploy = await captured(() => deploy({ stage: undefined, ackText: ACK, ...FIRST }))
   show('the switch over fb77292: deploy', swDeploy)
   assert.equal(swDeploy.result?.exit, 3, swDeploy.log)
-  for (const w of FLOORS) assert.match(swDeploy.log, FLOOR(w))
-  assert.match(swDeploy.log, REGISTRATION)
+  for (const says of refusals) assert.match(swDeploy.log, says)
   assert.equal(readState().calls.length, 0, 'the switch over fb77292: refused before anything is uploaded')
   // So the first release over fb77292 was the one before the switches (main at #19): the same configs
-  // without INGEST_SIGNALS, QUERY_SIGNALS and SHARD_REGISTRATION. Steps 3 to 5 are that release; step 6
-  // is the switches (production turned the second on later than the first; the check is the same).
+  // without INGEST_SIGNALS, QUERY_SIGNALS, INGEST_LOG_VALUE_BYTES and SHARD_REGISTRATION. Steps 3 to 5 are that
+  // release; step 6 is the switches (production turned them on one after another; the check is the same).
   assert.deepEqual(releaseBeforeSwitch(m).sort(), ['viz-ingest', 'viz-query'])
 
   // 3a. It is also the first production release with the web app (fb77292's gateway serves none), in a
