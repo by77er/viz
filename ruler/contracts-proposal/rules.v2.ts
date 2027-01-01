@@ -510,6 +510,11 @@ export interface AlertGeneratorV2 {
   group: string
   rule: string
   monitor?: string
+  /**
+   * The rule's own key. Several rules can have one name and one set of labels; their alerts are one alert
+   * to a receiver, which fires while one of them does. Absent from rulers before it: then group and rule say which.
+   */
+  key?: string
 }
 
 export interface AlertUpdateV2 extends Omit<AlertUpdate, 'generator'> {
