@@ -15,10 +15,10 @@ export function random(seed: number) {
   return () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 2 ** 32
 }
 
-const metrics = (series: number, steps: number, value: (id: number, step: number) => number) =>
+const metrics = (series: number, steps: number, value: (id: number, step: number) => number, name = (_: number) => 'm') =>
   engine.encodeSegment([
     encodeBatch(
-      Array.from({ length: series }, (_, k) => ({ __name__: 'm', k: `${k}` })),
+      Array.from({ length: series }, (_, k) => ({ __name__: name(k), k: `${k}` })),
       Array.from({ length: series * steps }, (_, i) => ({ series: i % series, ts: T0 + Math.floor(i / series) * 1000, bits: bits(value(i % series, Math.floor(i / series))) })),
     ),
   ])
@@ -33,6 +33,9 @@ const logs = (seed: number, count: number, words: number) => {
   const r = random(seed)
   return engine.encodeLogs([encodeLogBatch([{ labels: { service_name: 'api' } }], Array.from({ length: count }, (_, i) => ({ entry: 0, ts: BigInt(T0 + seed * 100_000 + i) * NS, line: Array.from({ length: words }, () => r().toString(36).slice(2)).join(' ') })))])
 }
+
+/** Samples and series of 20 names, each `length` long, 50 samples a name. */
+export const longNames = (length: number) => metrics(20, 50, () => 1, (k) => `m${k}`.padEnd(length, 'x')).map((f) => f.bytes) as [Uint8Array, Uint8Array]
 
 /** A file of every table, by name. */
 export function everyTable(): Record<string, { table: LedgerTable; bytes: Uint8Array }> {

@@ -332,8 +332,15 @@ fn props(table: Table, opts: &WriteOptions) -> Arc<WriterProperties> {
 /// The columns of one row group to write.
 pub(crate) enum Group<'a> {
     Samples { names: &'a [ByteArray], series_id: &'a [i64], ts: &'a [i64], value: &'a [f64] },
-    Series { names: &'a [ByteArray], series_id: &'a [i64], labels: &'a [ByteArray], min_ts: &'a [i64], max_ts: &'a [i64] },
+    Series { names: &'a [ByteArray], series_id: &'a [i64], labels: &'a mut Pieces<'a>, min_ts: &'a [i64], max_ts: &'a [i64] },
 }
+
+/// The `labels` column of a row group to write, in pieces as they are asked for (each call
+/// puts the next ones in an empty vector; none are left when it stays empty).
+/// Pieces that end at every [`PIECE_ROWS`]-th row give the same pages as the whole.
+pub(crate) type Pieces<'a> = dyn FnMut(&mut Vec<ByteArray>) -> Result<()> + 'a;
+/// Labels held at once while a row group of `metric_series` is written, and what its last one adds.
+pub(crate) const LABELS_BYTES: usize = 4 << 20;
 
 /// Writes one file row group by row group and builds its index fragment.
 /// Callers pass rows already in the table's sort order.
@@ -364,7 +371,7 @@ impl FileWriter {
     }
 
     /// Write one non-empty row group.
-    pub fn write_group(&mut self, g: Group<'_>) -> Result<()> {
+    pub fn write_group(&mut self, mut g: Group<'_>) -> Result<()> {
         let e = perr(None);
         let (names, lo, hi, sids) = match &g {
             Group::Samples { names, ts, series_id, .. } => (*names, *ts, *ts, *series_id),
@@ -374,16 +381,32 @@ impl FileWriter {
         if n == 0 {
             return Ok(());
         }
-        let (i64_cols, bytes_cols): ([&[i64]; 3], [&[ByteArray]; 2]) = match &g {
-            Group::Samples { names, series_id, ts, .. } => ([series_id, ts, &[]], [names, &[]]),
-            Group::Series { names, series_id, labels, min_ts, max_ts } => ([series_id, min_ts, max_ts], [names, labels]),
+        let i64_cols: [&[i64]; 3] = match &g {
+            Group::Samples { series_id, ts, .. } => [series_id, ts, &[]],
+            Group::Series { series_id, min_ts, max_ts, .. } => [series_id, min_ts, max_ts],
         };
         let mut rg = self.w.next_row_group().map_err(&e)?;
         let (mut ni, mut nb) = (0, 0);
         while let Some(mut cw) = rg.next_column().map_err(&e)? {
             match cw.untyped() {
                 ColumnWriter::ByteArrayColumnWriter(c) => {
-                    c.write_batch(bytes_cols[nb], None, None).map_err(&e)?;
+                    match &mut g {
+                        _ if nb == 0 => {
+                            c.write_batch(names, None, None).map_err(&e)?;
+                        }
+                        Group::Series { labels: next, .. } => {
+                            let mut piece = Vec::new();
+                            loop {
+                                piece.clear();
+                                next(&mut piece)?;
+                                if piece.is_empty() {
+                                    break;
+                                }
+                                c.write_batch(&piece, None, None).map_err(&e)?;
+                            }
+                        }
+                        Group::Samples { .. } => unreachable!("metric_samples has one byte array column"),
+                    }
                     nb += 1;
                 }
                 ColumnWriter::Int64ColumnWriter(c) => {

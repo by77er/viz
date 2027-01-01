@@ -891,6 +891,13 @@ fn fragment_stream_list_is_bounded() {
     assert!(!f.index.contains("\"streams\""));
     let f = &encode_logs(&[&otel::encode_logs(&streams[..256], &rows[..256]).unwrap()]).unwrap()[0];
     assert!(f.index.contains("\"streams\""));
+    // And past so many bytes of labels, as JSON.
+    let most = viz_storage::FRAGMENT_MAX_LABEL_BYTES / 2 - r#"{"name":""}"#.len();
+    for (value, listed) in [(most, true), (most + 1, false)] {
+        let streams: Vec<LogStream<String>> = ["a", "b"].map(|k| vec![("name".to_string(), k.repeat(value))]).map(|labels| LogStream { stream_id: otel::stream_id(&labels), labels }).into();
+        let f = &encode_logs(&[&otel::encode_logs(&streams, &[log_row(0, MIDNIGHT, "x"), log_row(1, MIDNIGHT, "x")]).unwrap()]).unwrap()[0];
+        assert_eq!(f.index.contains("\"streams\""), listed, "{value}");
+    }
 }
 
 #[test]

@@ -95,9 +95,12 @@ export interface CompactPolicy {
   maxL0AgeMs: number
   /** A day is closed this long after it ends. Must exceed the accept window. */
   closeAfterMs: number
-  /** Bytes (samples + series) one merge may read. */
+  /**
+   * Bytes (samples + series) one merge may read. It bounds memory: an isolate (128 MB) holds the inputs and the
+   * output twice, in WASM and as fetched and written, beside what flush holds (README, "Memory").
+   */
   maxInputBytes: number
-  /** Pairs one merge may read: each open input holds a decoded row group in memory. */
+  /** Pairs one merge may read: each open input holds a decoded page per column in memory. */
   maxInputPairs: number
   /** Level-2 pairs smaller than this are merged again with their neighbours. */
   smallL2Bytes: number
@@ -114,7 +117,7 @@ export const DEFAULT_POLICY: CompactPolicy = {
   minL0Files: 4,
   maxL0AgeMs: 10 * 60_000,
   closeAfterMs: 2 * 3_600_000,
-  maxInputBytes: 16 << 20,
+  maxInputBytes: 10 << 20,
   maxInputPairs: 8,
   smallL2Bytes: 4 << 20,
   maxStepMs: 5 * 60_000,
@@ -340,7 +343,7 @@ export function chooseJob<T extends Unit = Pair>(pairs: T[], now: number, policy
 
 export type StepResult =
   /** Nothing to merge now. */
-  | { status: 'idle'; nextDueAt: number | null; unpaired: string[] }
+  | { status: 'idle'; nextDueAt: number | null; unpaired: string[]; tooLarge?: number }
   | { status: 'merged'; job: JobSummary; version: number; outputs: FileEntry[]; put: ('created' | 'exists')[] }
   /**
    * The live set changed since the plan: an input was no longer live (`missing`), or another
@@ -642,6 +645,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
   const prices: Prices = opts.prices ?? new Map()
   let nextDueAt: number | null = null
   let unpaired: string[] = []
+  let tooLarge: number | undefined
   for (const retry of failed.hasRetries(now, opts.skip) ? [false, true] : [false]) {
     const look: Look = { now, retry, failed, cutOff: opts.cutOff, prices, reads: opts.reads, at: 'read' }
     let r: StepResult
@@ -653,9 +657,13 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
     if (r.status !== 'idle') return r
     nextDueAt = earliest(nextDueAt, r.nextDueAt)
     unpaired = r.unpaired
+    tooLarge ??= r.tooLarge
   }
-  return { status: 'idle', nextDueAt: earliest(nextDueAt, failed.nextAt(now)), unpaired }
+  return { status: 'idle', nextDueAt: earliest(nextDueAt, failed.nextAt(now)), unpaired, ...(tooLarge !== undefined ? { tooLarge } : {}) }
 }
+
+/** See `CompactRun.tooLarge`. */
+const overBytes = (units: readonly Unit[], policy: CompactPolicy): number => units.filter((u) => u.level < 2 && u.bytes > policy.maxInputBytes).length
 
 async function lookAndMerge(env: CompactEnv, engine: Engine, tenant: string, started: number, look: Look, opts: StepOptions): Promise<StepResult> {
   const policy = { ...DEFAULT_POLICY, ...opts.policy }
@@ -671,15 +679,17 @@ async function lookAndMerge(env: CompactEnv, engine: Engine, tenant: string, sta
     // Nothing for the metric tables: the span and log tables, each on its own.
     const signals = signalEngine(engine)
     let due = chosen.nextDueAt
+    let tooLarge = opts.skip?.has('metric') ? 0 : overBytes(pairs, policy)
     if (signals) {
       for (const table of SIGNAL_TABLES) {
         if (opts.skip?.has(table)) continue
         const r = await signalStep(env, signals, ledger, tenant, table, cell, policy, started, look, opts)
         if (r.status !== 'idle') return r
         due = earliest(due, r.nextDueAt)
+        tooLarge += r.tooLarge ?? 0
       }
     }
-    return { status: 'idle', nextDueAt: due, unpaired }
+    return { status: 'idle', nextDueAt: due, unpaired, ...(tooLarge > 0 ? { tooLarge } : {}) }
   }
   const { job, summary } = chosen
   await opts.hooks?.afterPlan?.(job)
@@ -778,8 +788,12 @@ async function signalStep(
   opts: StepOptions,
 ): Promise<StepResult> {
   const plan = await ledger.plan({ table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
-  const chosen = await choose(env, plan.files.map(signalUnit), [], policy, table, look)
-  if (!chosen.job) return { status: 'idle', nextDueAt: chosen.nextDueAt, unpaired: [] }
+  const units = plan.files.map(signalUnit)
+  const chosen = await choose(env, units, [], policy, table, look)
+  if (!chosen.job) {
+    const tooLarge = overBytes(units, policy)
+    return { status: 'idle', nextDueAt: chosen.nextDueAt, unpaired: [], ...(tooLarge > 0 ? { tooLarge } : {}) }
+  }
   const { job, summary } = chosen
   await opts.hooks?.afterPlan?.(job)
   const ordered = [...job.inputs].sort(byPrecedence).map((u) => u.files[0]!)
@@ -837,6 +851,11 @@ export interface CompactRun {
   nextDueAt: number | null
   /** D82: modelled CPU of the merges this run started (`JobSummary.modelledCpuMs`), whatever their outcome. */
   modelledCpuMs: number
+  /**
+   * Units (`Unit`) below level 2 that alone are over `maxInputBytes`, of the tables the run looked at to the end:
+   * no merge takes them. They stay live, readable and correct. Absent when there is none.
+   */
+  tooLarge?: number
 }
 
 /**
@@ -876,6 +895,7 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
     }
     run.steps.push(r)
     if (r.status === 'idle') {
+      if (r.tooLarge !== undefined) run.tooLarge = r.tooLarge
       // What a kind that failed still has to do is left to the next run, soon.
       run.nextDueAt = failures > 0 ? earliest(r.nextDueAt, now + RETRY_AFTER_MS[0]!) : r.nextDueAt
       if (opts.reads?.left) {
