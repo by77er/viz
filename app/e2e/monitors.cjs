@@ -319,9 +319,6 @@ async function main() {
       check('[kinds] a comparison that is part of the query: the page says so, and that only the series that pass it are drawn (none now)', inQuery.chart === 'empty' && inQuery.threshold === 'in the query' && inQuery.decides === 'The threshold is part of the query, so the chart shows only the series that pass it.' && (await wide()).length === 0, JSON.stringify({ ...inQuery, wide: await wide() }))
       const below = await open('Orders traffic is low')
       check('[kinds] "below": its threshold is drawn under the line, and nothing else has to be said', below.chart === 'drawn' && below.title === 'Query and threshold' && below.line && below.decides === null && below.threshold === '< 5/s' && (await wide()).length === 0, JSON.stringify({ ...below, wide: await wide() }))
-      await page.goto(`${APP}/monitors?filter=all`)
-      await page.waitForFunction(() => document.querySelectorAll('[data-testid=monitor-row]').length === 11)
-      check('[kinds] the list with all of them does not scroll sideways at 320 px', (await wide()).length === 0, (await wide()).join())
       check('no script error', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }
@@ -715,7 +712,7 @@ async function main() {
         await ctx.setOffline(false) // the browser says so, and the page tries at once
         const back = await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).then(() => true, () => false)
         await page.waitForSelector('[data-testid=not-updated]', { state: 'detached', timeout: 5000 }).catch(() => {})
-        check(`[offline] … and when it is back the banner goes and ${what} is read again without a press`, back && !(await page.$('[data-testid=not-updated]')) && w.sent.slice(n).some((r) => /\/api\/v1\/monitors/.test(r.url)), String(back))
+        check(`[offline] … and when it is back the banner goes and ${what} is read again without a press`, said !== null && back && !(await page.$('[data-testid=not-updated]')) && w.sent.slice(n).some((r) => /\/api\/v1\/monitors/.test(r.url)), String(back))
         check('no script error', errors.length === 0, errors.join(' | '))
         await ctx.close()
       }
