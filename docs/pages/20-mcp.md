@@ -2,7 +2,7 @@
 path: /docs/mcp
 title: Connect an agent over MCP
 description: The MCP server at https://viz.bitcru.sh/mcp: setup for each client, sign-in with OAuth or an API key, scopes, safety, limits and errors.
-order: 20
+order: 56
 group: Connect an agent (MCP)
 ---
 

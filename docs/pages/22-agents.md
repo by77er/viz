@@ -2,7 +2,7 @@
 path: /docs/agents
 title: How viz describes itself to agents
 description: The files and headers an agent or crawler can use to find viz's MCP server, its APIs and these docs without reading the app.
-order: 22
+order: 58
 group: Connect an agent (MCP)
 ---
 

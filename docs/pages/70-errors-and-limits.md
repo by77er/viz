@@ -1,67 +1,64 @@
 ---
 path: /docs/errors-and-limits
-title: Errors, limits and retries
-description: The shape of every error, each error code with its HTTP status, which failures to retry and how, and where each limit is documented.
+title: Error codes and limits
+description: Which failures to send again, what each error code means and what to do about it, what an error looks like, and where each limit stands.
 order: 70
-group: Operate
+group: When something is wrong
 ---
 
-## The shape of an error {#shape}
+Did a message bring you here? The usual ones are in [Troubleshooting](/docs/troubleshooting), in their own words. This page has every code.
 
-Each API answers errors in the form its clients expect:
+## Send it again? {#retries}
 
-| API | Error body |
+| Status | The same request again? |
 |---|---|
-| Control plane, agent JSON API | `application/problem+json`: `{"type": "https://viz.bitcru.sh/problems/<code>", "title", "status", "code", "detail", "fix"}`. `fix` says what to change, and the address in `type` leads to the code's row below. A tool's refusal over the agent JSON API also has `error` and `text`, as MCP gives them |
-| Monitors API | `{"error": {"code", "message"}}`. A monitor or a rule group that is not valid also has `problems`, each with what to change. `/api/v1/rules` and `/api/v1/alerts` answer as the Prometheus API does |
-| Prometheus and Loki query APIs | `{"status": "error", "errorType", "error"}` (Loki's errors are plain text) |
-| Tempo API | Plain text |
-| Remote Write, Loki push | Plain text naming what was refused and how much was written |
-| OTLP | A `google.rpc.Status` in the request's encoding; refused items are counted in `partial_success` of a 200 |
-| MCP | A JSON-RPC error for a bad request; a tool's own refusal is a result with `isError: true` and `{code, message, fix}` |
-| Gateway | 404 for a path that is not viz's, with a JSON list of the entry points. 403 with `errorType` `https_required` for an API request over plain `http://` |
+| `429` | Yes, when the time in `Retry-After` is over |
+| `502`, `503`, `504` | Yes. Wait as long as `Retry-After` says. Without it, wait a few seconds, and longer each time |
+| `500` | Once. If it fails again, the fault is viz's and not yours: tell whoever runs this viz, with the time and the address |
+| `401`, `403` | No. Use another key, or one with the scope that the answer names |
+| `409`, `428` | No. Read it again first: somebody changed it, the name is taken, or you did not say which revision you read |
+| `400`, `404`, `405`, `410`, `413`, `415`, `422` | No. Change what the answer names |
 
-## Retries {#retries}
+A change that was refused changed nothing. What you send as metrics, logs and traces you can always send again: viz does not count twice what it has already.
 
-| Status | Retry? |
-|---|---|
-| `400`, `404`, `405`, `409`, `410`, `413`, `415`, `422` | No: change the request. A 409 says what changed underneath (a stale revision, a name taken) |
-| `401`, `403` | No: change the credential or its scopes |
-| `428` | No: send the precondition it names (a base revision) |
-| `429` | Yes, after `Retry-After`. Nothing was stored or changed |
-| `500` | Once, then report the time of the call |
-| `502`, `503`, `504` | Yes, with backoff, honouring `Retry-After` when present |
-
-viz never acknowledges a write it then drops: a write that is not stored is answered with an error, and a retried write that was stored is not counted twice.
-
-## Control plane codes {#control-codes}
-
-The address that an error gives as its `type` leads to its code's row, here or under [MCP and agent API codes](#mcp-codes). Which scope a request needs is in the table of [Keys and scopes](/docs/keys-and-scopes#scopes).
+## Dashboards, keys, settings and sign-in {#control-codes}
 
 {{block:errors-control}}
 
-## Monitors API codes {#monitors-codes}
+## Monitors {#monitors-codes}
 
 {{block:errors-monitors}}
 
-## MCP and agent API codes {#mcp-codes}
-
-The message of an error is `message` on MCP and `detail` in the agent JSON API.
+## Agents {#mcp-codes}
 
 {{block:errors-mcp}}
 
-When the control plane refuses what a tool asked of it, the tool passes on its code, such as `stale-revision`: see [Control plane codes](#control-codes). The tools are listed in the [tool catalog](/docs/mcp/tools).
+A tool can also pass on a code of the [first table](#control-codes), such as `stale-revision`. [The tools](/docs/mcp/tools) are on a page of their own.
 
-## Query codes {#query-codes}
+## Queries {#query-codes}
 
 {{block:errors-query}}
 
-## Limits {#limits}
+The text beside it says what is wrong. [Troubleshooting](/docs/troubleshooting#queries) has the usual ones in their own words.
 
-| Limits on | Where |
+## What an error looks like {#shape}
+
+| Address | The error |
 |---|---|
-| One ingest request (size, series, labels, age of samples) | [Send data](/docs/ingest#limits) |
-| The tenant (active series, ingest rates, query limits, retention) | [Settings](/docs/control#limits) |
-| One MCP tool call | [MCP](/docs/mcp#limits) |
-| OAuth (clients, grants, approvals, request rates) | [MCP sign-in](/docs/mcp#oauth-limits) |
-| Dashboards, revisions, proposals and keys (how many, and how large) | [Settings](/docs/control#amounts) |
+| `/api/v1/control/…`, `/api/v1/agent/…` | JSON (`application/problem+json`) with `code`, `detail`, which says what is wrong, and `fix`, which says what to change. `type` is an address that leads to the row of the code on this page |
+| `/api/v1/monitors/…` | JSON: `{"error": {"code", "message"}}`. For a monitor that is not valid, `problems` lists each thing to change |
+| `/api/v1/query` and the rest of the Prometheus API | JSON: `{"status": "error", "errorType", "error"}` |
+| `/loki/…`, `/api/search…`, `/api/traces/…`, `/api/v1/write` | Plain text |
+| `/v1/metrics`, `/v1/logs`, `/v1/traces` | `{"code", "message"}`, as JSON or as protobuf, like the request. If viz took a part, the status is 200, and `partialSuccess` counts what it did not take |
+| `/mcp` | A JSON-RPC error. When a tool refuses, a result with `isError: true` and `code`, `message` and `fix` in its text |
+| Any other | 404 as JSON, with a list of viz's addresses. 403 `https_required` for `http://` |
+
+## Where the limits are {#limits}
+
+| A limit on | Is in |
+|---|---|
+| One request that sends data | [Send data](/docs/ingest#limits) |
+| Your tenant: its series, its logs and traces a second, how long it keeps them | [Settings](/docs/control#limits) |
+| The number and size of dashboards, proposals and keys | [Settings](/docs/control#amounts) |
+| One call of an agent's tool | [MCP](/docs/mcp#limits) |
+| Applications that sign in | [MCP](/docs/mcp#oauth-limits) |

@@ -7,7 +7,7 @@ import vm from 'node:vm'
 import { render, inline, parse, frontMatter } from '../lib/markdown.mjs'
 import { blocks, expand } from '../lib/generate.mjs'
 import { loadFacts, liveMcp } from '../lib/sources.mjs'
-import { build } from '../build.mjs'
+import { build, checkLinks } from '../build.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
 
@@ -41,6 +41,12 @@ test('structure the renderer does not know is refused, not passed through', () =
   assert.throws(() => render('# A second title\n'))
 })
 
+test('a numbered list counts from 1, so that a sentence that begins with a status is not read as one', () => {
+  assert.deepEqual(parse('1. One\n2. Two\n').map((b) => [b.type, b.items.length]), [['ol', 2]])
+  for (const md of ['401. The key has a typing error.\n', '1. One\n3. Three\n', '2. Two\n']) assert.throws(() => parse(md), /a numbered list counts 1, 2, 3/, md)
+  assert.equal(render('Status 401. The key has a typing error.\n').html, '<div class="vz-section"><p class="vz-text">Status 401. The key has a typing error.</p></div>')
+})
+
 test('a code block keeps its text byte for byte, and has a label and a Copy button that only the script shows', () => {
   const text = 'curl -sS "https://viz.bitcru.sh/api/v1/query?q=a&b" \\\n  -H \'Authorization: Bearer $VIZ_KEY\''
   const [b] = parse('```sh title=Run_a_query check=curl\n' + text + '\n```\n')
@@ -61,11 +67,14 @@ test('a substitution that names nothing, and a generated block that is not descr
   assert.throws(() => expand('{{n:mcp.limits.noSuchLimit}}', f, all), /no fact at mcp\.limits\.noSuchLimit/)
   assert.throws(() => expand('{{block:no-such-block}}', f, all), /no generated block/)
   assert.throws(() => expand('{{x:mcp}}', f, all), /unknown substitution/)
+  assert.throws(() => expand('{{ n:mcp.limits }}', f, all), /unknown substitution/)
+  assert.equal(expand('It is {{ $value }} degrees at {{ $labels.job }}.', f, all), 'It is {{ $value }} degrees at {{ $labels.job }}.', "a template of Prometheus' is shown as it is")
   // a list of names comes from the code: the tools that write are the registry's, so a tool added, renamed or split needs no edit here
   const writes = f.mcp.tools.filter((t) => !t.readOnly).map((t) => '`' + t.name + '`')
   assert.ok(writes.length >= 2)
   assert.equal(expand('{{codes:mcp.writeTools}}', f, all), `${writes.slice(0, -1).join(', ')} and ${writes.at(-1)}`)
   assert.throws(() => expand('{{codes:mcp.limits}}', f, all), /needs a list/)
+  assert.throws(() => expand('{{v:mcp.writeTools}}', f, all), /needs one value/, 'a list written as one value has no spaces')
   // A limit added to the code with no words for it, or words for a limit the code dropped, stops the build.
   const added = { ...f, mcp: { ...f.mcp, limits: { ...f.mcp.limits, aNewLimit: 1 } } }
   assert.throws(() => blocks(added, live, examples)['mcp-limits'](), /aNewLimit/)
@@ -102,6 +111,33 @@ test('a row that explains a code can be led to: it has an id of its own, the fir
   for (const id of ['code-not-found', 'code-bad_data', 'code-internal']) assert.ok(ids.has(id), `a link to #${id} is held to it`)
 })
 
+test('a link leads to a page, a heading there, a file of the site or a page of the app, and never to a page that has moved', () => {
+  const page = (path, markdown, more) => ({ file: `${path.slice(6)}.md`, path, markdown, ids: new Set(['here']), moved: false, ...more })
+  const check = (href, from = '/docs/a') =>
+    checkLinks([page('/docs/a', from === '/docs/a' ? `[x](${href})` : ''), page('/docs/old', from === '/docs/old' ? `[x](${href})` : '', { moved: true })], new Map(['/docs/a', '/docs/a.md', '/docs/old', '/docs/old.md', '/openapi.json'].map((p) => [p, {}])), ['/', '/dashboards'])
+  for (const href of ['/docs/a', '#here', '/docs/a#here', '/docs/a.md', '/openapi.json', '/', '/dashboards', '/dashboards?id=demo_room', 'https://example.com/x']) check(href)
+  check('#here', '/docs/old')
+  const refused = { '/docs/b': /does not have/, '/dashboard': /does not have/, '/dashboards/x': /does not have/, '#there': /no heading #there/, '/docs/a#there': /no heading #there/, '/docs/old': /has moved/, '/docs/old#here': /has moved/, '/docs/old.md': /has moved/ }
+  for (const [href, why] of Object.entries(refused)) assert.throws(() => check(href), why, href)
+})
+
+test('a page that moved answers at its old address, leads on from each of its headings, and is in no list', () => {
+  const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+  const path = '/docs/dashboards-and-monitors'
+  // The headings that the page had while it was one, until January 2027: others link to them.
+  const was = ['dashboards', 'change', 'proposals', 'dashboard-routes', 'monitors', 'backtest', 'on-call', 'monitor-routes', 'notifications', 'receivers', 'dead-mans-switch', 'delivery', 'receive']
+  const { text } = site.files[path]
+  for (const id of was) {
+    assert.ok(text.includes(` id="${id}"`), `no heading #${id}`)
+    assert.match(text.split(` id="${id}"`)[1].split(/<h[23] /)[0], /<a class="vz-link" href="\/docs\/(dashboards|monitors|notifications|reference)["#]/, `#${id} leads nowhere`)
+  }
+  assert.ok(text.includes('<meta name="robots" content="noindex">') && !text.includes('rel="canonical"'), 'a search engine is to forget it')
+  assert.ok(site.files[`${path}.md`].text.includes('](/docs/notifications#receive)'), 'an agent that kept its address finds the way too')
+  assert.ok(!site.pages.includes(path) && !(path in site.notFound.titles))
+  for (const [file, { text: t = '' }] of Object.entries(site.files)) if (!file.startsWith(path)) assert.ok(!t.includes(path), `${file} names it`)
+  for (const p of site.pages) assert.ok(!site.files[p].text.includes('name="robots"'), `${p} is for a search engine to keep`)
+})
+
 test('docs/site.json is what docs/build.mjs builds from the sources now (run npm run build in docs/ when this fails)', async () => {
   const have = readFileSync(join(HERE, 'site.json'), 'utf8')
   const out = `${JSON.stringify(await build(), null, 1)}\n`
@@ -111,6 +147,15 @@ test('docs/site.json is what docs/build.mjs builds from the sources now (run npm
     const differ = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
     assert.fail(`docs/site.json is stale; these files differ: ${differ.join(', ')}`)
   }
+})
+
+test('a heading that an address names is marked, at each level that has addresses', () => {
+  const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+  const [, css] = Object.entries(site.files).find(([path]) => /^\/docs\/assets\/viz\.[0-9a-f]+\.css$/.test(path))
+  const marked = [...css.text.matchAll(/\.vz-docs-page :is\(([^)]*)\):target ?\{[^}]*(background|outline):/g)].map((m) => m[1].split(/, ?/).map((c) => c.slice(1)).sort().join(' '))
+  const { html } = render('## One {#one}\n\n### Two {#two}\n')
+  const headings = [...html.matchAll(/<h[23] class="([^"]*)" id=/g)].map((m) => m[1]).sort().join(' ')
+  assert.deepEqual(marked, [headings, headings], 'by its fill, and by its outline where colors are forced')
 })
 
 test('every page is the design system and nothing else: one stylesheet, one deferred script, no inline style or script', () => {
@@ -129,6 +174,10 @@ test('every page is the design system and nothing else: one stylesheet, one defe
     assert.equal((html.match(/<script /g) ?? []).length, 1, path)
     assert.match(html, /<script src="\/docs\/assets\/[^"]+\.js" defer><\/script>/, path)
     assert.ok(!/\sstyle=|<style|\son[a-z]+=/.test(html), `${path} has inline style or a handler`)
+    // What the `Link` header says, for who has only the document (docs/pages/22-agents.md; DOC-F19).
+    for (const [rel, href] of [['describedby', '/llms.txt'], ['service-doc', '/docs/mcp'], ['service-desc', '/openapi.json'], ['api-catalog', '/.well-known/api-catalog']]) {
+      assert.match(html, new RegExp(`<link rel="${rel}"[^>]* href="${href}">`), `${path} names ${href}`)
+    }
     for (const m of html.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(' ')) assert.match(c, /^vz($|-)/, `${path}: class ${c}`)
   }
 })
@@ -187,7 +236,7 @@ test('the forms the design review asked for: tables that fold with numbers set a
   assert.equal(url.replace(/<wbr>/g, ''), '<code>https://viz.bitcru.sh/.well-known/oauth-protected-resource/mcp?a=1&amp;b=2</code>', 'the text is unchanged')
   assert.ok(url.includes('/<wbr>mcp?<wbr>a=1&amp;<wbr>b=2'), url)
   assert.ok(!/[a-z]<wbr>[a-z]/.test(url), 'never inside a word')
-  assert.ok(url.includes('viz.bitcru.sh/') && !/\.<wbr>/.test(url), 'never inside a host name (review 2, N9)')
+  assert.ok(url.startsWith('<code>https://viz.bitcru.sh/<wbr>') && !/\.<wbr>/.test(url), 'never inside an origin (review 2, N9)')
   const date = inline('`MCP-Protocol-Version: 2025-06-18`')
   assert.ok(date.includes('<span class="vz-docs-nowrap">2025-06-18</span>'), date)
   assert.equal(date.replace(/<[^>]+>/g, ''), 'MCP-Protocol-Version: 2025-06-18', 'the copied text is unchanged')

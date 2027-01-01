@@ -11,7 +11,7 @@ group: Start
 Every request carries an API key, `viz_<keyId>_<secret>`. For this guide you need one with the scopes `write` and `read`.
 
 - **Somebody in your organization already uses viz:** ask them for it.
-- **You were given the first key of a new tenant,** which is a space of your organization's own: that key has the scope `admin`. Sign in to the app with it, open Settings, then Keys, and make a new key with `write` and `read`. It is shown once.
+- **You were given the first key of a new tenant,** which is a space of your organization's own: that key has the scope `admin`. Sign in to [the app](/) with it, open Settings, then Keys, and make a new key with `write` and `read`. It is shown once.
 - **Neither:** you cannot sign up by yourself. Whoever runs this viz makes a tenant for you and gives you its first key. To look around without a key, open [the demo](https://demo.viz.bitcru.sh), a recording of a small shop.
 
 [Keys and scopes](/docs/keys-and-scopes) explains each scope and how to make keys over the API.
@@ -47,7 +47,7 @@ curl -sS https://viz.bitcru.sh/api/v1/query \
   --data-urlencode 'query=demo_temperature_celsius'
 ```
 
-The answer has `"value":[1798076099,"21.5"]` in it, with the time of your query. If `result` is empty, the sample is more than five minutes old: send it again. To see it drawn, open Explore in the app and enter `demo_temperature_celsius`.
+The answer has `"value":[1798076099,"21.5"]` in it, with the time of your query. If `result` is empty, the sample is more than five minutes old: send it again. To see it drawn, open [Explore](/explore) in the app and enter `demo_temperature_celsius`.
 
 OTLP names become Prometheus names: the unit `Cel` adds the suffix `_celsius`, and the resource attribute `service.name` becomes the label `job`. [Query](/docs/query) has the full API and what is not supported.
 
@@ -60,3 +60,11 @@ claude mcp add --transport http viz https://viz.bitcru.sh/mcp
 ```
 
 Then ask it something about your data: "What does viz have about checkout latency?" The agent finds metrics, traces and logs with `search_telemetry`, checks its query with `validate_query`, and runs it with `query`.
+
+## What next {#next}
+
+The first two need a key that may do more than this one. [Make one](/docs/keys-and-scopes#create) with the scopes `write`, `read`, `dashboards:apply`, `monitors:read` and `monitors:write`, and put it into `VIZ_KEY` as above: it is enough for all three.
+
+- [Put the temperature on a dashboard](/docs/dashboards#create), with one command.
+- [Have a monitor watch it](/docs/monitors#create), and [tell you](/docs/notifications) when it is too warm.
+- Send what [your own application](/docs/from-an-application) measures, or what [your Prometheus or Collector](/docs/ingest) has.

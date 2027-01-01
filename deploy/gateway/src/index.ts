@@ -66,7 +66,7 @@
 import { readCapped } from '../../../contracts/body'
 import API_ROOTS from './api-roots.json'
 import { deploymentHealth } from './health'
-import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
+import { crawlerHeaders, negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
 export interface Env {
   INGEST: Fetcher
@@ -569,8 +569,7 @@ async function answer(req: Request, env: Env, now: number, url: URL, origin: str
     const doc = appDocument(req, env, path)
     if (doc === null) return notFound()
     // `/` answers Markdown to a request that prefers it (contracts/site.json "negotiated"), so its HTML varies by Accept too.
-    const extra = negotiatedDocumentHeaders(path)
-    if (extra) doc.headers.set('Vary', extra.Vary)
+    for (const [name, value] of Object.entries({ ...negotiatedDocumentHeaders(path), ...crawlerHeaders(origin) })) doc.headers.set(name, value)
     return doc
   }
   if (route === 'health') return health(req, env)
