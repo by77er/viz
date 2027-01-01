@@ -76,8 +76,9 @@ interface Operation {
   name: string
   spans: number
   errors: number
-  /** Seconds. */
-  p95: number | null
+  /** Seconds. Exact, both of them: TraceQL's quantiles are estimates, far off when the slow calls are few. */
+  mean: number | null
+  longest: number | null
 }
 
 export async function discoverTraces(tool: string, s: Session, args: Record<string, unknown>, c: CursorState | null, fallbackTokens: number): Promise<ToolResult> {
@@ -86,8 +87,10 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
   const counted = await fitting(s, r, (x, o) => s.query.traceMetrics('{ } | count_over_time() by (resource.service.name, name, status)', x, null, o), { query: true })
   if (!counted.res.ok) throw signalError(counted.res, { lang: 'traceql', expr: '', r: counted.w, what: 'the search' })
   const w = counted.w
-  const [slow, tags] = await Promise.all([
-    ask(s, (o) => s.query.traceMetrics('{ } | quantile_over_time(duration, 0.95) by (resource.service.name, name)', w, null, o), { query: true }),
+  const duration = (f: string) => ask(s, (o) => s.query.traceMetrics(`{ } | ${f}(duration) by (resource.service.name, name)`, w, null, o), { query: true })
+  const [mean, longest, tags] = await Promise.all([
+    duration('avg_over_time'),
+    duration('max_over_time'),
     ask(s, (o) => s.query.traceTags(w, o)),
   ])
   const ops = new Map<string, Operation>()
@@ -96,7 +99,7 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
     const name = m.name ?? ''
     const key = `${service}\u0000${name}`
     let op = ops.get(key)
-    if (!op) ops.set(key, (op = { service, name, spans: 0, errors: 0, p95: null }))
+    if (!op) ops.set(key, (op = { service, name, spans: 0, errors: 0, mean: null, longest: null }))
     return op
   }
   for (const x of matrixOf(counted.res.data, w.end).result) {
@@ -105,7 +108,13 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
     op.spans += n
     if (x.metric.status === 'error') op.errors += n
   }
-  if (slow.ok) for (const x of matrixOf(slow.data, w.end).result) at(x.metric).p95 = Number(x.values[x.values.length - 1]?.[1] ?? NaN)
+  for (const [res, k] of [[mean, 'mean'], [longest, 'longest']] as const) {
+    if (!res.ok) continue
+    for (const x of matrixOf(res.data, w.end).result) {
+      const v = Number(x.values[x.values.length - 1]?.[1] ?? NaN)
+      at(x.metric)[k] = Number.isFinite(v) ? v : null
+    }
+  }
   const all = [...ops.values()].filter((x) => x.spans > 0)
   const scored = all.map((op) => ({ op, score: score(q.words, [op.service, op.name], op.errors > 0) }))
   const hits = scored.filter((x) => x.score > 0)
@@ -122,8 +131,8 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
 
   const items = rows.slice(0, q.limit).map((op, i): Item => ({
     key: `o${i}`,
-    text: `${cell(op.service, 80) || '(no service)'} | ${cell(op.name, 160) || '(no name)'} | ${countText(op.spans)} | ${countText(op.errors)} | ${op.p95 === null || !Number.isFinite(op.p95) ? '-' : durationText(op.p95 * 1e9)}\n`,
-    data: { service: clean(op.service, { max: MAX.label }) || null, operation: clean(op.name, { max: MAX.label }), spans: op.spans, errors: op.errors, p95Ms: op.p95 === null || !Number.isFinite(op.p95) ? null : op.p95 * 1000 },
+    text: `${cell(op.service, 80) || '(no service)'} | ${cell(op.name, 160) || '(no name)'} | ${countText(op.spans)} | ${countText(op.errors)} | ${op.mean === null ? '-' : durationText(op.mean * 1e9)} | ${op.longest === null ? '-' : durationText(op.longest * 1e9)}\n`,
+    data: { service: clean(op.service, { max: MAX.label }) || null, operation: clean(op.name, { max: MAX.label }), spans: op.spans, errors: op.errors, meanMs: op.mean === null ? null : op.mean * 1000, longestMs: op.longest === null ? null : op.longest * 1000 },
   }))
   const first = rows.find((x) => canCopy(x.service) && canCopy(x.name))
   const example = first ? `{ resource.service.name = ${quoted(first.service)}${first.name ? ` && name = ${quoted(first.name)}` : ''}${first.errors ? ' && status = error' : ''} }` : null
@@ -141,7 +150,7 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
     maxTokens: q.maxTokens,
     header:
       `search_telemetry: traces over ${within(r, w)}: ${plural(services.size, 'service')}, ${plural(all.length, 'operation')}, ${plural(total, 'span')}, ${countText(errors)} failed. ` +
-      (all.length === 0 ? 'There are no traces in this range: widen it, or check that traces are sent.\n' : `${hits.length ? `${plural(hits.length, 'operation')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No operation has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most spans, are` : 'all are'} listed`}.\nColumns: service | operation (span name) | spans | errors | p95 duration\n`),
+      (all.length === 0 ? 'There are no traces in this range: widen it, or check that traces are sent.\n' : `${hits.length ? `${plural(hits.length, 'operation')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No operation has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most spans, are` : 'all are'} listed`}.\nColumns: service | operation (span name) | spans | errors | mean duration | longest\n`),
     items,
     offset: c?.o ?? 0,
     pinned: pinRange(w),

@@ -320,7 +320,21 @@ describe('get_trace: the log lines of the trace', () => {
     const r = await trace({ view: 'logs' })
     expect(trusted(r)).toContain('2 log lines have its trace id (from 60 s before the trace to 60 s after it, in the logs of its services), oldest first. Columns: time after the trace\'s start | level | service | span | line')
     expect(items(r).map((x) => [x.offsetMs, x.level, x.service, x.spanId, x.line])).toEqual([[5, 'info', 'web', hex(1, 16), 'GET /checkout'], [35, 'error', 'payments', hex(4, 16), 'connect ECONNREFUSED 10.0.0.7:5432']])
-    expect(r.text).toContain('+35ms | error | payments | SELECT cards | connect ECONNREFUSED')
+    expect(r.text).toContain(`+35ms | error | payments | SELECT cards ${hex(4, 16)} | connect ECONNREFUSED`)
+  })
+
+  it('lines that carry the id and lines that only print it are one list, whatever the label is called', async () => {
+    has(FAILED, [
+      { at: at(5), stream: { service_name: 'web' }, meta: { trace_id: TRACE, severity_text: 'INFO' }, line: 'GET /checkout' },
+      { at: at(20), stream: { service_name: 'payments' }, meta: { traceID: TRACE.toUpperCase(), severity_text: 'ERROR' }, line: 'deadlock detected' },
+      { at: at(35), stream: { service_name: 'payments' }, meta: { severity_text: 'ERROR' }, line: `charge failed trace_id=${TRACE}` },
+      { at: at(36), stream: { service_name: 'payments' }, meta: { trace_id: TRACE, severity_text: 'INFO' }, line: `both trace_id=${TRACE}` },
+      { at: at(37), stream: { service_name: 'payments' }, meta: { traceId: 'ff'.repeat(16) }, line: 'of another trace' },
+    ])
+    const r = await trace({ view: 'logs' })
+    expect(items(r).map((x) => x.offsetMs)).toEqual([5, 20, 35, 36])
+    expect(trusted(r)).toContain('4 log lines have its trace id, 1 of them only in the text (from 60 s')
+    expect(r.structured).toMatchObject({ matched: 4, read: 4 })
   })
 
   it('finds an id written in the text, in capitals or without its zeros, and lines of streams without a service', async () => {
@@ -350,7 +364,7 @@ describe('get_trace: the log lines of the trace', () => {
   it('names the other streams it searched, and those it could not search', async () => {
     const lines: FakeLine[] = [{ at: at(5), stream: { service_name: 'web' }, line: 'no id here' }, { at: at(6), stream: { host: 'h1' }, line: 'none here either' }]
     has(FAILED, lines)
-    expect(trusted(await trace({ view: 'logs' }))).toContain('No line in the logs of its services has its trace id, as a label or in its text, and none in the streams with the label host has it in its text (from 60 s ')
+    expect(trusted(await trace({ view: 'logs' }))).toContain('No line in the logs of its services has its trace id, as a label or in its text, and none in the streams with the label host either (from 60 s ')
     for (const [status, said, why] of [[422, 'query exceeded limit max_log_rows: at least 90000 rows in range, the limit is 30000', 'that is more than one query may read'], [503, 'busy', 'the query service did not answer']] as const) {
       const busy = harness({ prom: { signalErrors: { '{host=~".+"}': [status, said] } } })
       busy.prom.signals.set(t.tenant, { spans: FAILED, lines })

@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { dataRegions } from '../src/untrusted'
+import { httpQueryClient } from '../src/clients'
 import type { FakeLine, FakeSpan } from './fake/signals'
 import { type CallResult, type Harness, type Key, type TestTenant, NOW, NOW_MS, createDashboard, example, harness, makeKey, mcp, mcpClient, newTenant, reset, rest, telemetry } from './helpers'
 
@@ -264,6 +265,25 @@ describe('a refusal says what to do next', () => {
     expect(promql.text).toContain('call again with "lang": "logql"')
   })
 
+  it('empty braces are TraceQL unless what follows is LogQL', async () => {
+    for (const [expr, lang] of [['{} |= "error"', 'logql'], ['{ } | json', 'logql'], ['{} |~ "x"', 'logql'], ['{} | rate()', 'traceql'], ['{ } | select(name)', 'traceql']] as const) {
+      expect((await ask('query', { expr })).text, expr).toContain(`call again with "lang": "${lang}"`)
+    }
+  })
+
+  it('a query service that plans PromQL only is not taken to say that a query is invalid', async () => {
+    const old = other({ prom: { signalErrors: { '/api/v1/plan': [400, 'invalid parameter "query": 1:3: parse error: unexpected character: \'.\''] } } })
+    // It also takes a log selector for PromQL, and answers with a plan that names no language.
+    const silent = other({ deps: { query: (_e, a) => ({ ...httpQueryClient(h.prom.fetcher, a), signalPlan: async () => ({ ok: true, data: { filesListed: 3, filesToRead: 2, returns: 'numbers' } as never, warnings: [], infos: [], headers: {} }) }) } })
+    for (const [lang, expr] of [['traceql', '{ resource.service.name = "web" }'], ['logql', '{service_name="web"}']]) {
+      for (const on of [old, silent]) {
+        const r = await ask('validate_query', { lang, expr }, on)
+        expect([r.status, r.structured.error?.code], r.text).toEqual([501, 'not-available'])
+        expect(r.text).toMatch(/This deployment does not plan (?:TraceQL|LogQL) queries\./)
+      }
+    }
+  })
+
   it('too many series, and a line that cannot be parsed, are told apart: both name series', async () => {
     const said = async (path: string, words: string, f: typeof logql, expr: string) => f(expr, {}, other({ prom: { signalErrors: { [path]: [422, words] } } }))
     const lines = await said('/loki/api/v1/query_range', 'limit exceeded: maximum of series (500) reached for a single query', logql, 'sum by (path) (count_over_time({service_name=~".+"} | json [1m]))')
@@ -376,7 +396,8 @@ describe('search_telemetry', () => {
   it('traces: the operations of each service, with an example that finds some', async () => {
     const r = await ask('search_telemetry', { q: 'checkout error', signal: 'traces' })
     expect(r.status).toBe(200)
-    expect(items(r)[0]).toEqual({ service: 'web', operation: 'POST /checkout', spans: 2, errors: 2, p95Ms: 2300 })
+    expect(items(r)[0]).toEqual({ service: 'web', operation: 'POST /checkout', spans: 2, errors: 2, meanMs: 1320, longestMs: 2300 })
+    expect(r.text).toContain('web | POST /checkout | 2 | 2 | 1.32s | 2.3s')
     expect(r.structured.data.services).toEqual([
       { service: 'web', spans: 4, errors: 2, operations: 3 },
       { service: 'payments', spans: 1, errors: 1, operations: 1 },
@@ -486,6 +507,20 @@ describe('search_telemetry', () => {
       expect(r.structured.range.end - r.structured.range.start).toBeLessThanOrEqual(1500)
       expect(parts(r).trusted).toContain('(the most recent part of ')
     }
+  })
+
+  it('names that hold ids, more than one query may return: a shorter range, and when that is not enough, what to ask for', async () => {
+    const many = other({ prom: { signalMaxSeries: 40 } })
+    const span = (i: number, at: number): FakeSpan => ({ traceId: id(i + 1000), spanId: 'e1'.repeat(8), service: 'web', name: `GET /order/${i}`, start: at, ms: 5 })
+    many.prom.signals.set(t.tenant, { spans: Array.from({ length: 120 }, (_, i) => span(i, NOW_MS - 1000 - i * 30_000)), lines: [] })
+    const r = await ask('search_telemetry', { q: 'order', signal: 'traces' }, many)
+    expect(r.status, r.text).toBe(200)
+    expect(r.structured.shortened).toBe(true)
+    expect(parts(r).trusted).toContain('(the most recent part of ')
+    many.prom.signals.set(t.tenant, { spans: Array.from({ length: 120 }, (_, i) => span(i, NOW_MS - 1000 - i)), lines: [] })
+    const none = await ask('search_telemetry', { q: 'order', signal: 'traces' }, many)
+    expect(none.status).toBe(422)
+    expect(parts(none).trusted).toContain('Fix: Ask for a much shorter range with "from" and "to", or query one service by name.')
   })
 
   it('without a signal it searches metrics, as it always did', async () => {

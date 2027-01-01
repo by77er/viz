@@ -108,6 +108,34 @@ describe('the digest', () => {
     expect(JSON.parse(next![1]!)).toEqual({ trace_id: TRACE.replace(/1$/, '5'), at: '2026-11-18T11:45:00.000Z' })
   })
 
+  it('prints a pattern as the filter takes it, whatever stands in it', async () => {
+    for (const text of ['cannot read C:\\temp\\new after', 'bad expression \\d+ in rule', 'no "such" key']) {
+      has(Array.from({ length: 30 }, (_, i) => line(START + i * 1000, `${text} ${i}`)))
+      const r = await query()
+      expect(trusted(r)).toContain('with |> and the pattern added, as it stands with its quotes')
+      const printed = /^30 \| 100% .* \| ("(?:[^"\\]|\\.)*")$/m.exec(r.text)
+      expect((await query({ expr: `{service_name="checkout"} |> ${printed![1]}` })).structured.matched, text).toBe(30)
+    }
+  })
+
+  it('a text that is logged at two levels stands where its errors do, with how many there are, and an error as the example', async () => {
+    const access = (i: number, code: number, level: string) => line(START + i * 1000, `HTTP GET /cart/${i} responded ${code} in ${i} ms`, { severity_text: level })
+    has([...Array.from({ length: 30 }, (_, i) => access(i, 500, 'ERROR')), ...Array.from({ length: 570 }, (_, i) => access(30 + i, 200, 'INFO')), ...Array.from({ length: 700 }, (_, i) => line(START + i * 1000 + 1, `cache lookup ${i}`, { severity_text: 'INFO' }))])
+    const r = await query({ limit: 5000 })
+    expect(items(r)[0]).toMatchObject({ lines: 600, levels: { error: 30, info: 570 }, example: { level: 'error', line: 'HTTP GET /cart/29 responded 500 in 29 ms' } })
+    expect(r.text).toContain('\n600 | 46% | error 30, info 570 | checkout | ')
+  })
+
+  it('reads and prints a line that is coloured for a terminal without its colours, and its pattern finds it', async () => {
+    const coloured = (i: number, colour: number, level: string, text: string) => line(START + i * 1000, `\u001b[2m2026-11-18T11:00:00Z\u001b[0m \u001b[${colour}m${level}\u001b[0m \u001b[2mshop\u001b[0m: ${text}`)
+    has([...Array.from({ length: 40 }, (_, i) => coloured(i, 32, ' INFO', `served ${i}`)), ...Array.from({ length: 12 }, (_, i) => coloured(i, 31, 'ERROR', `charge ${i} failed`))])
+    const r = await query()
+    const [first] = items(r)
+    expect(first).toMatchObject({ lines: 12, levels: { error: 12 }, example: { line: '2026-11-18T11:00:00Z ERROR shop: charge 11 failed' } })
+    expect(r.text).not.toMatch(/\[\d+m/)
+    expect((await query({ expr: `{service_name="checkout"} ${first.filter}` })).structured.matched).toBe(12)
+  })
+
   it('top_k patterns are shown, the others counted', async () => {
     const words = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta']
     has(words.flatMap((w, i) => Array.from({ length: 10 - i }, (_, j) => line(START + i * 60_000 + j, `${w} ${w} ${w} ${j}`))))
@@ -117,11 +145,11 @@ describe('the digest', () => {
   })
 
   it('lists them all when there are few', async () => {
-    has([line(START + 1000, 'one', { severity_text: 'INFO' }), line(START + 2000, 'two | three', { severity_text: 'ERROR', trace_id: TRACE, 'http.route': '/cart' })])
+    has([line(START + 1000, 'one', { severity_text: 'INFO' }), line(START + 2000, 'two | three', { severity_text: 'ERROR', trace_id: TRACE, span_id: 'd4'.repeat(8), 'http.route': '/cart' })])
     const r = await query()
     expect(r.structured.format).toBe('lines')
-    expect(r.text).toContain('Columns: time | level | service | labels | trace id | line; newest first')
-    expect(r.text).toContain(`2026-11-18T11:00:02.000Z | error | checkout | http.route="/cart" | ${TRACE} | two | three\n2026-11-18T11:00:01.000Z | info | checkout | - | - | one\n`)
+    expect(r.text).toContain('Columns: time | level | service | labels | trace id | span id | line; newest first')
+    expect(r.text).toContain(`2026-11-18T11:00:02.000Z | error | checkout | http.route="/cart" | ${TRACE} | ${'d4'.repeat(8)} | two | three\n2026-11-18T11:00:01.000Z | info | checkout | - | - | - | one\n`)
   })
 
   it('says which levels it knows only from the text of the lines', async () => {

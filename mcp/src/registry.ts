@@ -102,13 +102,15 @@ Pass "lang": "traceql" to query and validate_query. A search returns traces, new
     { resource.service.name = "checkout" } >> { resource.service.name = "payments" && status = error }
 
 - Numbers over time, after a filter: rate(), count_over_time(), avg_over_time(duration), max_over_time(duration), quantile_over_time(duration, 0.95), histogram_over_time(duration), each with by (...). Durations come out in seconds.
+- A quantile is an estimate from buckets that double in width, and far too low or too high when few spans are slow. Ask max_over_time(duration) and avg_over_time(duration) beside it: those two are exact.
 
     { status = error } | rate() by (resource.service.name)
     { resource.service.name = "checkout" && kind = server } | quantile_over_time(duration, 0.5, 0.95) by (name)
     { kind = client && status = error } | count_over_time() by (resource.service.name, name)
 
 - Not supported: compare(), exemplars, parent. and nestedSet names.
-- A search holds every span of the traces it finds: narrow it by service and status, and keep the range short. validate_query says beforehand what it would read.
+- A search reads every span of its range, whatever its conditions are: a shorter range makes it smaller, a condition does not. validate_query says beforehand what it would read.
+- Spans are counted as they were sent: a service that samples one trace in ten shows a tenth of its requests.
 `
 
 export const LOGQL_NOTES = `# LogQL on viz
@@ -134,7 +136,7 @@ Pass "lang": "logql" to query and validate_query. A selector with filters return
     sum by (severity_text) (rate({service_name="checkout"}[5m]))
     quantile_over_time(0.95, {service_name="checkout"} | json | unwrap duration_ms [5m]) by (service_name)
 
-- A pattern that query prints with <_> in it can be used as a filter: |> keeps the lines of that pattern, !> removes them.
+- A pattern that query prints, with <_> in it, can be used as a filter as it stands, quotes included: |> keeps the lines of that pattern, !> removes them.
 
     {service_name="checkout"} !> "<_>GET /healthz<_>"
 

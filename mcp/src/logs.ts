@@ -73,13 +73,18 @@ function numberLevel(label: string, v: string): Level | null {
 }
 const levelIn = (label: string, v: string): Level | null => wordLevel(v) ?? numberLevel(label, v)
 
+/** A line without the colour codes that a program writes for a terminal. */
+export const plain = (line: string): string => line.replace(ANSI, '')
+/** What a terminal reads as colour or style: `ESC [ … m`. */
+export const ANSI = /\u001b\[[0-9;:]{0,40}m/g
+
 /** The level in the text of a line: a `level` field, or a level written in capitals near its start. */
 function levelInText(line: string): Level | null {
-  const head = line.slice(0, 2000)
+  const head = plain(line.slice(0, 2000))
   const field = /["']?\b(?:level|lvl|severity|levelname|log_level|loglevel)["']?\s*[=:]\s*["']?([A-Za-z]{1,13}|\d{2})\b/i.exec(head)
   const level = field ? levelIn('level', field[1]!) : null
   if (level) return level
-  const word = /(?:^|[^A-Za-z0-9_])(FATAL|CRITICAL|PANIC|ERROR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE)(?![A-Za-z0-9_])/.exec(line.slice(0, 80))
+  const word = /(?:^|[^A-Za-z0-9_])(FATAL|CRITICAL|PANIC|ERROR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE)(?![A-Za-z0-9_])/.exec(head.slice(0, 80))
   return word ? wordLevel(word[1]!) : null
 }
 
@@ -220,7 +225,7 @@ export const sumOf = (row: number[]): number => row.reduce((a, x) => a + x, 0)
 
 // ---- labels ----
 
-const TRACE_LABELS = ['trace_id', 'traceID', 'traceId', 'traceid', 'TraceId', 'otelTraceID'] as const
+export const TRACE_LABELS = ['trace_id', 'traceID', 'traceId', 'traceid', 'TraceId', 'otelTraceID'] as const
 const SPAN_LABELS = ['span_id', 'spanID', 'spanId', 'spanid', 'SpanId', 'otelSpanID'] as const
 /**
  * Whether a label need not be shown beside the line: it has a column of its own (level, service,

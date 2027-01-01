@@ -51,6 +51,8 @@ export interface SignalOptions {
   signalDelayMs?: number
   /** A range longer than this many seconds is refused as holding too many rows. */
   signalMaxSeconds?: number
+  /** Series one TraceQL metrics query may make. */
+  signalMaxSeries?: number
   /** A trace asked for without a time is refused: too many index files. */
   signalNoTraceIndex?: boolean
   /** `/api/v1/plan` with `lang` answers this refusal. */
@@ -153,9 +155,11 @@ function select(expr: string, lines: FakeLine[]): Row[] | [error: string] {
       rest = rest.slice(f[0].length)
       continue
     }
-    const l = /^\s*\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|`[^`]*`)/.exec(rest)
+    const ONE = /([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|`[^`]*`)/.source
+    const l = new RegExp(`^\\s*\\|\\s*${ONE}(?:\\s+or\\s+${ONE})*`).exec(rest)
     if (l) {
-      rows = rows.filter((r) => matches(l[2]!, own(r.labels, l[1]!), unquote(l[3]!)))
+      const any = [...l[0].matchAll(new RegExp(ONE, 'g'))]
+      rows = rows.filter((r) => any.some((x) => matches(x[2]!, own(r.labels, x[1]!), unquote(x[3]!))))
       rest = rest.slice(l[0].length)
       continue
     }
@@ -313,9 +317,9 @@ export function answerSignal(path: string, params: URLSearchParams, data: FakeSi
       if (g) g.spans.push(s)
       else groups.set(key, { labels, spans: [s] })
     }
-    const quantile = /quantile_over_time/.test(q)
-    const value = (l: FakeSpan[]): number => (quantile ? [...l].sort((a, b) => a.ms - b.ms)[Math.min(l.length - 1, Math.floor(l.length * 0.95))]!.ms / 1000 : l.length)
-    const endMs = String(end / 1_000_000n)
+    if (o.signalMaxSeries !== undefined && groups.size > o.signalMaxSeries) return text(422, `evaluation error: the query produces more than ${o.signalMaxSeries} series`)
+    const f = /(avg|max)_over_time\(duration\)/.exec(q)?.[1]
+    const value = (l: FakeSpan[]): number => (f === 'max' ? Math.max(...l.map((s) => s.ms)) / 1000 : f === 'avg' ? l.reduce((a, s) => a + s.ms, 0) / l.length / 1000 : l.length)
     return json({ series: [...groups.values()].map((g) => ({ labels: g.labels, value: value(g.spans) })), metrics: { inspectedSpans: String(spans.length) } } satisfies TempoInstantMetricsResponse)
   }
   return text(404, 'not found')

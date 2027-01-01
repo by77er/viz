@@ -359,6 +359,155 @@ const MUTANTS = [
     name: 'validate_query: an aggregation that drops le under histogram_quantile() is not found',
     changes: [['src/tools/validate.ts', 'if (buckets && dropsBuckets(buckets)) findings.push(', 'if (buckets && false) findings.push(']],
   },
+  // D110: what the review of it found.
+  {
+    name: "D110: search_telemetry leaves out log streams that have none of the labels it knows",
+    changes: [["src/logs.ts", "  while (left.length && by.length < max) {\n    const seen", "  while (false) {\n    const seen"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: every line that was read is made into text, not only those the page shows",
+    changes: [["src/page.ts", "  get text() {\n    return text()\n  },", "  text: text(),"]],
+    tests: ["test/logs.test.ts"],
+  },
+  {
+    name: "D110: of calls that overlap by a moment, the one that began first is left out of where the time went",
+    changes: [["src/traces.ts", "if (c.start < f.at) next = c.end <= f.at ? c : { ...c, end: f.at }", "if (c.end <= f.at) next = c"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a number in any label is read as OpenTelemetry numbers levels",
+    changes: [["src/logs.ts", "if (label === 'severity_number') return", "if (n < 25) return"]],
+    tests: ["test/logs.test.ts"],
+  },
+  {
+    name: "D110: two values that make a role prefix only together are not broken",
+    changes: [["src/untrusted.ts", "breakRoles(`${a}: ${b}`)", "`${a}: ${b}`"]],
+  },
+  {
+    name: "D110: the log view of a trace names streams it could not search as searched",
+    changes: [["src/tools/trace.ts", "else unread = { label: other,", "else label = other, unread = null && { label: other,"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a short trace id is looked for in log lines as the few digits it ends with",
+    changes: [["src/tools/trace.ts", "id.replace(/^0{1,16}/, '')", "id.replace(/^0+/, '')"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: the names a query should match are taken for a promise of what it finds: a selector that matches no stream is not said",
+    changes: [["src/tools/names.ts", "if (n.streams === 0) return", "if (false) return"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: validate_query promises that a query fits when what it can hold is over the limit",
+    changes: [["src/tools/validate.ts", "plan.rowsAtMost > plan.rowsLimit ?", "false ?"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: a log line that cannot be parsed is explained as too many series",
+    changes: [["src/tools/upstream.ts", "/\\bmore than \\d+ series\\b|\\bmaximum of series\\b/", "/series/"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: a trace that goes on after what was read around \"at\" is not said to",
+    changes: [["src/tools/trace.ts", "note = 'Note: only the spans that started within", "void 'Note: only the spans that started within"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a panel that breaches is not marked so when another of its queries failed",
+    changes: [["src/tools/common.ts", "return [said, PROBLEM_BADGES[problem.kind]].filter(Boolean).join(', ')", "return PROBLEM_BADGES[problem.kind]"]],
+  },
+  {
+    name: "D110: the lines that only print the trace id are not looked for",
+    changes: [["src/tools/trace.ts", "const lists = some.map(entriesOf)", "const lists = [entriesOf(some[0]!), []]"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: the trace id is looked for in one label only",
+    changes: [["src/tools/trace.ts", "${TRACE_LABELS.map((l) => `${l}=~\"(?i)0*${shortId(id)}\"`).join(' or ')}", "trace_id=~\"(?i)0*${shortId(id)}\""]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a log line does not say its span",
+    changes: [["src/tools/lines.ts", "const span = ids.span && entries.some", "const span = false && entries.some"]],
+    tests: ["test/logs.test.ts", "test/budget.test.ts"],
+  },
+  {
+    name: "D110: a pattern is printed without the quotes the filter needs",
+    changes: [["src/tools/lines.ts", "${isoNs(x.newest.ts)} | ${JSON.stringify(x.text)}", "${isoNs(x.newest.ts)} | \"${x.text}\""]],
+    tests: ["test/logs.test.ts"],
+  },
+  {
+    name: "D110: a pattern is ranked by the level most of its lines have",
+    changes: [["src/tools/lines.ts", "LEVELS.find((l) => levels[l])!", "LEVELS.filter((l) => levels[l]).sort((a, b) => levels[b]! - levels[a]!)[0]!"]],
+    tests: ["test/logs.test.ts"],
+  },
+  {
+    name: "D110: the colour codes of a terminal hide the level of a line",
+    changes: [["src/logs.ts", "const head = plain(line.slice(0, 2000))", "const head = line.slice(0, 2000)"]],
+    tests: ["test/logs.test.ts"],
+  },
+  {
+    name: "D110: the mean duration is shown as the longest too",
+    changes: [["src/tools/discover.ts", "duration('max_over_time')", "duration('avg_over_time')"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: search_telemetry gives up when there are more names than one query may return",
+    changes: [["src/tools/upstream.ts", "(isLimit(res) || tooManySeries(res)) && left", "isLimit(res) && left"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: empty braces are TraceQL whatever follows them",
+    changes: [["src/signals.ts", "  if (/\\|=|\\|~|", "  if (/^\\s*\\{\\s*\\}\\s*\\|/.test(b)) return 'traceql'\n  if (/\\|=|\\|~|"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: a plan that names no language is taken for one of this query",
+    changes: [["src/tools/validate.ts", "if (plan.lang !== lang || plan.returns", "if (plan.returns"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: an error in PromQL is taken for one in the trace or log query",
+    changes: [["src/tools/validate.ts", "if (res.errorType === 'bad_data' && /^(?:invalid", "if (false && /^(?:invalid"]],
+    tests: ["test/signals.test.ts"],
+  },
+  {
+    name: "D110: a prelude that does not fit pushes the cursor out of the answer",
+    changes: [["src/page.ts", "  if (left() < least) {\n    cut = true", "  if (left() < -Infinity) {\n    cut = true"]],
+    tests: ["test/budget.test.ts"],
+  },
+  {
+    name: "D110: the address of a resource that is not there comes back changed",
+    changes: [["src/mcp.ts", "if (typeof uri === 'string' && isAddress(uri))", "if (false)"]],
+    tests: ["test/protocol.test.ts"],
+  },
+  {
+    name: "D110: an error repeats any text as the address of a resource",
+    changes: [["src/mcp.ts", "if (typeof uri === 'string' && isAddress(uri))", "if (typeof uri === 'string')"]],
+    tests: ["test/protocol.test.ts"],
+  },
+  {
+    name: "D110: an application approved for metrics reads logs and traces",
+    changes: [["src/index.ts", "id.metricsOnly ? metricsOnly(query) : query", "query"]],
+    tests: ["test/oauth.test.ts"],
+  },
+  {
+    name: "D110: the wording a grant was approved under is not looked at",
+    changes: [["src/auth.ts", "(r.wordsVersion ?? 1) >= WORDS_WITH_SIGNALS", "(r.wordsVersion ?? 1) >= 1"]],
+    tests: ["test/oauth.test.ts"],
+  },
+  {
+    name: "D110: a control plane that does not say the wording is taken to have said the present one",
+    changes: [["src/auth.ts", "(r.wordsVersion ?? 1) >=", "(r.wordsVersion ?? 2) >="]],
+    tests: ["test/oauth.test.ts"],
+  },
+  {
+    name: "D110: a page takes any range from a cursor",
+    changes: [["src/tools/common.ts", "if (pinned.start < 0 ||", "if (false && pinned.start < 0 ||"]],
+    tests: ["test/injection.test.ts"],
+  },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
 

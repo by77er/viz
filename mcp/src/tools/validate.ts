@@ -260,6 +260,8 @@ interface SignalCheck {
  * query against those of the range. Nothing is run, and no expression is parsed here: a second
  * parser would disagree with the first one some day.
  */
+const noPlan = (name: string): ToolError => new ToolError('not-available', `This deployment does not plan ${name} queries.`, 'Run it with query: a query over the limits is refused, never answered in part.', { status: 501 })
+
 async function validateSignal(q: SignalCheck): Promise<ToolResult> {
   const { s, r, expr, lang } = q
   const name = LANG_NAME[lang]
@@ -268,6 +270,8 @@ async function validateSignal(q: SignalCheck): Promise<ToolResult> {
   const answer = (header: string, prelude: string, more: Record<string, unknown>, data: Record<string, unknown> = {}, items: Item[] = []): ToolResult =>
     pagedResult({ tool: q.tool, s, args: q.args, maxTokens: q.maxTokens, header, items, offset: q.c?.o ?? 0, pinned: pinRange(r), prelude, footer: () => costText(s.usage), meta: { ...meta, ...more }, data })
   if (!res.ok) {
+    // A query service from before D110 reads every plan as PromQL, and says so in PromQL's form of a place.
+    if (res.errorType === 'bad_data' && /^(?:invalid parameter "query": )?\d+:\d+: parse error/.test(res.error)) throw noPlan(name)
     const syntax = res.errorType === 'bad_data' || (res.errorType === 'unsupported' && !/^this deployment/.test(res.error))
     if (!syntax) throw signalError(res, { lang, expr, r })
     const at = placeOf(res.error)
@@ -280,7 +284,7 @@ async function validateSignal(q: SignalCheck): Promise<ToolResult> {
     )
   }
   const plan = res.data
-  if (plan.returns !== 'traces' && plan.returns !== 'lines' && plan.returns !== 'numbers') throw new ToolError('not-available', `This deployment does not plan ${name} queries.`, 'Run it with query: a query over the limits is refused before anything is read.', { status: 501 })
+  if (plan.lang !== lang || plan.returns !== 'traces' && plan.returns !== 'lines' && plan.returns !== 'numbers') throw noPlan(name)
   const names = await checkNames(s, lang, expr, r)
   const returns = plan.returns === 'traces' ? 'traces (read one with get_trace)' : plan.returns === 'lines' ? 'log lines' : 'numbers'
   const rows = lang === 'logql' ? 'line' : 'span'

@@ -87,8 +87,10 @@ export const looksLikeTraceMetrics = (expr: string): boolean => TRACE_METRICS.te
 export function otherLanguage(expr: string): SignalLang | null {
   const b = bare(expr)
   if (/\{[^{}]*(?:&&|\|\||\b(?:span|resource|event|link|instrumentation)\s*\.|\b(?:span|trace|event|link|instrumentation):|\b(?:status|duration|kind|name|traceDuration|rootName|rootServiceName)\s*(?:=|!=|>|<)\s*(?:[a-z0-9]|""))/i.test(b)) return 'traceql'
-  if (/\}\s*(?:>>|>|<<|<|~|&&|\|\|)\s*\{/.test(b) || (/^\s*\{\s*\}/.test(b) && /\|/.test(b))) return 'traceql'
+  if (/\}\s*(?:>>|>|<<|<|~|&&|\|\|)\s*\{/.test(b)) return 'traceql'
   if (/\|=|\|~|\|>|\}\s*!=|\|\s*(?:json|logfmt|regexp|pattern|unpack|unwrap|line_format|label_format|drop|keep|decolorize)\b/.test(b)) return 'logql'
+  // Empty braces select every span in TraceQL; LogQL wants a label in them.
+  if (/^\s*\{\s*\}\s*\|/.test(b)) return 'traceql'
   if (/^\s*\{[^{}]*\}\s*\|/.test(b)) return 'logql'
   return null
 }

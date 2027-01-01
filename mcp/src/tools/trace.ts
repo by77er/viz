@@ -1,7 +1,7 @@
 import type { LokiData } from '../../../contracts/engine'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG, parseTime, ArgError } from '../args'
 import type { Result } from '../clients'
-import { type LogEntry, type LokiStreams, SOURCE_LABELS, entriesOf, levelOf, matchedLines, serviceOfLine, sharedLabels, spanOfLine } from '../logs'
+import { type LogEntry, type LokiStreams, SOURCE_LABELS, TRACE_LABELS, entriesOf, levelOf, matchedLines, plain, serviceOfLine, sharedLabels, spanOfLine } from '../logs'
 import { type CursorState, type Item, budgetOf, lazyItem } from '../page'
 import type { Session } from '../session'
 import { costText, countText, durationText, isoNs, plural, traceIdOf } from '../signals'
@@ -55,7 +55,7 @@ interface Call {
 // ---- spans as text ----
 
 const nameOf = (x: { service: string; name: string }): string => joined(cell(x.service, 80) || '(no service)', cell(x.name, 160) || '(no name)')
-const offsetOf = (t: Trace, at: bigint): string => `+${durationText(Number(at - t.start))}`
+const offsetOf = (t: Trace, at: bigint): string => `${at < t.start ? '' : '+'}${durationText(Number(at - t.start))}`
 
 /** Attributes that say what a span did, most telling first; the first of each group that is present. */
 const TELLING: string[][] = [
@@ -336,14 +336,16 @@ function oneSpan(q: Call, spanId: string): ToolResult {
 
 const regexpText = (s: string): string => s.replace(/[\\.+*?()|[\]{}^$]/g, '\\$&')
 
-/** How a trace's lines were found: by the trace id they were sent with, or by the id in their text; under the trace's services, or any. */
-const LOG_QUERIES = {
-  label: (sel: string, id: string) => `${sel} | trace_id="${id}"`,
-  // Some clients write the id in capitals, or an id of 64 bits without the zeros before it. Never fewer
-  // than its last 16 digits: a line with a 1 in it is not a line of trace 1.
-  text: (sel: string, id: string) => `${sel} |~ "(?i)${id.replace(/^0{1,16}/, '')}"`,
-} as const
-type LogQuery = keyof typeof LOG_QUERIES
+// Some clients write the id in capitals, or an id of 64 bits without the zeros before it. Never fewer
+// than its last 16 digits: a line with a 1 in it is not a line of trace 1.
+const shortId = (id: string): string => id.replace(/^0{1,16}/, '')
+/**
+ * The two ways a line has a trace id: as a label, in any of its spellings, and only in its text.
+ * Services that send the id beside services that print it are common in one trace, so both are
+ * always asked; no line is in both answers.
+ */
+const labelQuery = (sel: string, id: string): string => `${sel} | ${TRACE_LABELS.map((l) => `${l}=~"(?i)0*${shortId(id)}"`).join(' or ')}`
+const textQuery = (sel: string, id: string): string => `${sel} |~ "(?i)${shortId(id)}" | ${TRACE_LABELS.map((l) => `${l}!~"(?i)0*${shortId(id)}"`).join(' | ')}`
 /** Labels that streams without a `service_name` are looked for by. */
 const OTHER_LABELS = SOURCE_LABELS.filter((l) => l !== 'service_name')
 
@@ -353,49 +355,62 @@ async function traceLogs(q: Call): Promise<ToolResult> {
   const bySize = names.slice(0, MAX_SERVICES)
   const own = `{service_name=~${JSON.stringify(bySize.map(regexpText).join('|'))}}`
   const window = (margin: number) => ({ start: t.start - BigInt(margin) * 1_000_000_000n, end: t.end + BigInt(margin) * 1_000_000_000n + 1n })
-  const read = (kind: LogQuery, sel: string, margin: number): Promise<Result<LokiData>> => ask(s, (o) => s.query.logs(LOG_QUERIES[kind](sel, id), window(margin), { limit: MAX_TRACE_LINES, direction: 'forward' }, o), { query: true })
-  const none = (r: Result<LokiData>): boolean => r.ok && (r.data.result as unknown[]).length === 0
+  interface Found {
+    /** Oldest first. */
+    entries: LogEntry[]
+    matched: number
+    /** How many of `entries` have the id only in their text. */
+    inText: number
+  }
+  type Refused = Extract<Result<LokiData>, { ok: false }>
+  const read = async (sel: string, margin: number): Promise<Found | Refused> => {
+    const [label, text] = await Promise.all([labelQuery, textQuery].map((q) => ask(s, (o) => s.query.logs(q(sel, id), window(margin), { limit: MAX_TRACE_LINES, direction: 'forward' }, o), { query: true })))
+    if (!label!.ok) return label!
+    if (!text!.ok) return text!
+    const some = [label!.data as LokiStreams, text!.data as LokiStreams]
+    const lists = some.map(entriesOf)
+    const printed = new Set(lists[1]!)
+    // Each answer is whole up to its last line, so the first lines of both together are the first of the trace.
+    const entries = lists.flat().sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).slice(0, MAX_TRACE_LINES)
+    return { entries, matched: lists.reduce((n, l, i) => n + Math.max(l.length, matchedLines(some[i]!) ?? 0), 0), inText: entries.filter((e) => printed.has(e)).length }
+  }
 
   // A later page asks what the first one found lines with.
-  const p = q.c?.p as { m?: unknown; k?: unknown; l?: unknown } | undefined
+  const p = q.c?.p as { m?: unknown; l?: unknown } | undefined
   let margin = LOG_MARGINS.find((m) => m === p?.m) ?? LOG_MARGINS[0]!
-  let kind: LogQuery = p?.k === 'text' ? 'text' : 'label'
   let label = typeof p?.l === 'string' ? (OTHER_LABELS.find((l) => l === p.l) ?? null) : null
   /** Streams that could not be searched: the label they have, and why. */
   let unread: { label: string; why: string } | null = null
-  let res = await read(kind, label ? `{${label}=~".+"}` : own, margin)
+  let res = await read(label ? `{${label}=~".+"}` : own, margin)
   if (!q.c) {
     for (const m of LOG_MARGINS.slice(1)) {
-      if (!isLimit(res)) break
+      if (!('ok' in res) || !isLimit(res)) break
       margin = m
-      res = await read(kind, own, margin)
+      res = await read(own, margin)
     }
-    if (none(res)) {
-      kind = 'text'
-      res = await read(kind, own, margin)
-    }
-    if (none(res)) {
+    if (!('ok' in res) && res.entries.length === 0) {
       // Lines pushed with labels of their own have no service_name to select them by.
       const labels = await ask(s, (o) => s.query.logLabels(window(margin), undefined, o))
       const other = labels.ok && Array.isArray(labels.data) ? OTHER_LABELS.find((l) => labels.data.includes(l)) : undefined
       if (other) {
-        const more = await read(kind, `{${other}=~".+"}`, margin)
-        if (more.ok) [res, label] = [more, other]
+        const more = await read(`{${other}=~".+"}`, margin)
+        if (!('ok' in more)) [res, label] = [more, other]
         else unread = { label: other, why: isLimit(more) ? 'that is more than one query may read' : 'the query service did not answer' }
       }
     }
   }
-  if (!res.ok) throw signalError(res, { lang: 'logql', expr: LOG_QUERIES[kind](own, id), r: { start: Number(t.start / 1_000_000_000n), end: Number(t.end / 1_000_000_000n) + 1, step: 1 }, what: 'the log query for this trace' })
-  const data = res.data as LokiStreams
-  const entries = entriesOf(data).reverse()
-  const matched = Math.max(entries.length, matchedLines(data) ?? 0)
+  if ('ok' in res) throw signalError(res, { lang: 'logql', expr: labelQuery(own, id), r: { start: Number(t.start / 1_000_000_000n), end: Number(t.end / 1_000_000_000n) + 1, step: 1 }, what: 'the log query for this trace' })
+  const { entries, matched, inText } = res
   const shared = entries.length > 1 ? sharedLabels(entries) : []
   const onEvery = new Set(shared.map(([k]) => k))
   const byId = new Map(t.spans.filter((x) => x.id).map((x) => [x.id, x]))
-  const spanName = (e: LogEntry): string => cell(byId.get(spanOfLine(e) ?? '')?.name ?? '', 80) || '-'
-  const rows = rowsText(entries, onEvery, { columns: "time after the trace's start | level | service | span", of: (e) => `${offsetOf(t, e.ts)} | ${levelAndService(e)} | ${spanName(e)}` }, false)
+  const spanName = (e: LogEntry): string => {
+    const span = spanOfLine(e)
+    return span === null ? '-' : `${cell(byId.get(span)?.name ?? '', 80)} ${span}`.trimStart()
+  }
+  const rows = rowsText(entries, onEvery, { columns: "time after the trace's start | level | service | span", of: (e) => `${offsetOf(t, e.ts)} | ${levelAndService(e)} | ${spanName(e)}` }, { trace: false, span: false })
   const items = entries.map((e, i): Item =>
-    lazyItem(`l${i}`, () => rows.row(e), () => ({ time: isoNs(e.ts), offsetMs: Number(e.ts - t.start) / 1e6, level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, spanId: spanOfLine(e), line: clean(e.line, { max: MAX.long }), labels: cleanLabels(e.labels) })),
+    lazyItem(`l${i}`, () => rows.row(e), () => ({ time: isoNs(e.ts), offsetMs: Number(e.ts - t.start) / 1e6, level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, spanId: spanOfLine(e), line: clean(plain(e.line), { max: MAX.long }), labels: cleanLabels(e.labels) })),
   )
   const services = names.length
   // An agent ends an investigation with "there are no log lines", so it is said which streams that is about.
@@ -409,13 +424,13 @@ async function traceLogs(q: Call): Promise<ToolResult> {
     header:
       `${q.note}get_trace: ${id}: ${about(q, services, errorOrigins(t).length)}` +
       (entries.length
-        ? `${plural(matched, 'log line')} ${matched === 1 ? 'has' : 'have'} its trace id${kind === 'text' ? ' in the text' : ''} (${when}, ${label ? `in the streams with the label ${label}` : ownLogs})${matched > entries.length ? `; the first ${countText(entries.length)} are here, query has the rest` : ''}, oldest first. Columns: ${rows.columns}\n`
-        : `No line ${ownLogs} has its trace id, as a label or in its text${label ? `, and none in the streams with the label ${label} has it in its text` : ''} (${when}). ` +
+        ? `${plural(matched, 'log line')} ${matched === 1 ? 'has' : 'have'} its trace id${inText === entries.length ? ' in the text' : inText ? `, ${countText(inText)} of them only in the text` : ''} (${when}, ${label ? `in the streams with the label ${label}` : ownLogs})${matched > entries.length ? `; the first ${countText(entries.length)} are here, query has the rest` : ''}, oldest first. Columns: ${rows.columns}\n`
+        : `No line ${ownLogs} has its trace id, as a label or in its text${label ? `, and none in the streams with the label ${label} either` : ''} (${when}). ` +
           (unread ? `The streams with the label ${unread.label} were not searched: ${unread.why}. ` : '') +
           'The services may not put the trace id in their logs: query them by time instead, with "lang": "logql".\n'),
     items,
     offset: q.c?.o ?? 0,
-    pinned: { ...pinned(q), m: margin, k: kind, ...(label ? { l: label } : {}) },
+    pinned: { ...pinned(q), m: margin, ...(label ? { l: label } : {}) },
     prelude: shared.length ? `on every line below: ${labelsText(shared, 2 * LABEL_CHARS, ' ')}\n` : '',
     footer: () => costText(s.usage),
     meta: { ...metaOf(q, 'logs', services), matched, read: entries.length },

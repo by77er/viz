@@ -45,7 +45,7 @@ export const searchTelemetry: ToolDef = {
   name: 'search_telemetry',
   title: 'Search telemetry',
   description:
-    'Find what there is to query, by words: a service, an operation, a metric name. Start here. signal "metrics" (default) returns per metric its type (counter, gauge, histogram; inferred from the name when the store has no metadata), unit, help, series count and labels with their number of distinct values, and the entities that match (e.g. service="checkout") with the metrics that carry them; then describe_metric. signal "traces" returns services and their operations with spans, errors and p95 duration, and attribute names. signal "logs" returns what writes logs, with streams, lines by level and labels. Both give an example query. When nothing matches the words, what there is is listed.',
+    'Find what there is to query, by words: a service, an operation, a metric name. Start here. signal "metrics" (default) returns per metric its type (counter, gauge, histogram; inferred from the name when the store has no metadata), unit, help, series count and labels with their number of distinct values, and the entities that match (e.g. service="checkout") with the metrics that carry them; then describe_metric. signal "traces" returns services and their operations with spans, errors, mean and longest duration, and attribute names. signal "logs" returns what writes logs, with streams, lines by level and labels. Both give an example query. When nothing matches the words, what there is is listed.',
   scopes: ['read'],
   defaultTokens: 1000,
   readOnly: true,

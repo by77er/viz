@@ -9,6 +9,11 @@ import { DATA_NOTICE, FENCE_OVERHEAD, fenced } from './untrusted'
  *
  * Items are atomic. An item that is larger than a whole page on its own is shown cut, with
  * a marker, and counted as shown; it is never split across two pages.
+ *
+ * In a budget too small for what stands around the items, that is cut first, in this order: what
+ * comes before the items in the data block, the last lines after it, the header. The data block is
+ * always closed, the line with the cursor is always whole, and an item that counts as shown has
+ * something to show.
  */
 
 export const CHARS_PER_TOKEN = 4
@@ -79,27 +84,48 @@ export interface Page {
 const continueLine = (cursor: string, left: number, total: number): string =>
   `Truncated: ${left} of ${total} items not shown. Call again with cursor "${cursor}" to continue.\n`
 
+/** Characters of the first item that have to fit, or all of it when it is shorter. */
+const LEAST_ITEM = 120
+const CUT = '…[cut to fit max_tokens]\n'
+
+/** `text` in `room` characters: as it is, or cut and marked; nothing when there is no room for more than the mark. */
+function cutTo(text: string, room: number): string {
+  if (text.length <= room) return text
+  const keep = room - CUT.length
+  return keep > 0 ? text.slice(0, keep).replace(/[\uD800-\uDBFF]$/, '') + CUT : ''
+}
+
 /** Lay out one page of items within the character budget. */
 export function page(spec: PageSpec): Page {
   // Items of the list from the first one here on: more than there are in `items` when it is a window.
   const total = spec.of ? Math.max(spec.items.length, spec.of.total - spec.of.before) : spec.items.length
   const all = spec.of ? spec.of.before + total : total
   const offset = Math.max(0, Math.min(spec.offset, spec.items.length))
-  const header = spec.header.endsWith('\n') ? spec.header : spec.header + '\n'
+  let header = spec.header.endsWith('\n') ? spec.header : spec.header + '\n'
   const notice = DATA_NOTICE + '\n'
-  const prelude = spec.prelude ?? ''
+  let prelude = spec.prelude ?? ''
+  let hints = spec.footer
   // The footer is reserved at its largest: with a cursor for the last possible offset.
   const worstCursor = spec.cursorFor(spec.items.length)
   const stopLine = (next: number) => (spec.unpaged ? spec.unpaged(total - next, all) : continueLine(spec.cursorFor(next), total - next, all))
   const footerFor = (next: number | null, shown: number) =>
-    (next !== null ? stopLine(next) : '') + (spec.footer?.({ next, shown, total }) ?? '')
-  const reserve = Math.max(footerFor(null, 0).length, (spec.unpaged ? spec.unpaged(total, all) : continueLine(worstCursor, total, all)).length + (spec.footer?.({ next: total, shown: 0, total }) ?? '').length)
+    (next !== null ? stopLine(next) : '') + (hints?.({ next, shown, total }) ?? '')
+  const reserve = () => Math.max(footerFor(null, 0).length, (spec.unpaged ? spec.unpaged(total, all) : continueLine(worstCursor, total, all)).length + (hints?.({ next: total, shown: 0, total }) ?? '').length)
   // A cursor by time can be a little longer in the middle of the items than after the last one.
-  let room = spec.budgetChars - header.length - notice.length - FENCE_OVERHEAD - reserve - (spec.of ? 12 : 0) - prelude.length
+  const left = () => spec.budgetChars - header.length - notice.length - FENCE_OVERHEAD - reserve() - (spec.of ? 12 : 0) - prelude.length
+  let cut = false
+  // The first item's text is made here only when there may be no room for it.
+  const least = left() >= LEAST_ITEM || offset >= spec.items.length ? 0 : Math.min(LEAST_ITEM, spec.items[offset]!.text.length)
+  if (left() < least) {
+    cut = true
+    prelude = cutTo(prelude, Math.max(0, prelude.length + left() - least))
+    if (left() < least) hints = undefined
+    if (left() < least) header = cutTo(header, Math.max(0, header.length + left() - least))
+  }
+  let room = left()
 
   const shown: Item[] = []
   let body = prelude
-  let cut = false
   let i = offset
   for (; i < spec.items.length; i++) {
     const it = spec.items[i]!

@@ -19,6 +19,8 @@
  * service's own `|>` in test/real/).
  */
 
+import { ANSI } from './logs'
+
 /** Different words in one place that make it a value. */
 export const MIN_WORDS = 3
 /** Characters of a line that are looked at; the rest is a hole. */
@@ -70,6 +72,7 @@ const idOrName = (w: string): string => (/\d{3}/.test(w) || (w.length >= 5 && (w
  */
 function mask(text: string): string {
   return text
+    .replace(ANSI, HOLE)
     .replace(/[\s\u0000-\u001f\u007f]+/g, (run) => (/[\u0000-\u001f\u007f]/.test(run) ? HOLE : run))
     .replace(VALUES, HOLE)
     .replace(/[A-Za-z_][A-Za-z0-9_]*/g, idOrName)

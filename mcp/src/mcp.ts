@@ -224,13 +224,20 @@ async function cleanProtocolErrors(res: Response, ms: number): Promise<Response>
   return new Response(body, { status: res.status, statusText: res.statusText, headers })
 }
 
+const isAddress = (v: string): boolean => v.length <= MAX.long && /^[A-Za-z][A-Za-z0-9+.-]{0,31}:[\x21-\x7e]+$/.test(v)
+
 /** One JSON-RPC message with its error, if it has one, cleaned. */
 function cleanError(json: string): string {
   try {
     const msg = JSON.parse(json) as { error?: { message?: unknown; data?: unknown } }
     if (!msg || typeof msg !== 'object' || !msg.error || typeof msg.error.message !== 'string') return json
     msg.error.message = clean(msg.error.message, { max: MAX.long })
+    const uri = (msg.error.data as { uri?: unknown } | null | undefined)?.uri
     if (msg.error.data !== undefined) msg.error.data = JSON.parse(JSON.stringify(msg.error.data, (_k, v) => (typeof v === 'string' ? clean(v, { max: MAX.long }) : v)))
+    // The address of a resource that is not there, as it was asked for: a client compares it with what it sent
+    // (MCP 2026-07-28, server/resources, "Error Handling"), so it is not changed as other text is. It comes from
+    // the request and not from the store, and it is only taken when it is one address: no space, bounded, nothing unseen.
+    if (typeof uri === 'string' && isAddress(uri)) (msg.error.data as { uri: string }).uri = uri
     return JSON.stringify(msg)
   } catch {
     return json

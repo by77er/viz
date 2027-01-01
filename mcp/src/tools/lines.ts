@@ -1,7 +1,7 @@
 import type { LokiData } from '../../../contracts/engine'
 import { formatDuration } from '../args'
 import type { WindowNs } from '../clients'
-import { type Buckets, LEVELS, type Level, type LevelCounts, type LogEntry, type LokiStreams, bucketsOf, countEntries, countQuery, countSeries, countTimes, entriesOf, levelOf, matchedLines, ownLabels, serviceOfLine, sharedLabels, spanOfLine, sumOf, traceOfLine } from '../logs'
+import { type Buckets, LEVELS, type Level, type LevelCounts, type LogEntry, type LokiStreams, bucketsOf, countEntries, countQuery, countSeries, countTimes, entriesOf, levelOf, matchedLines, ownLabels, plain, serviceOfLine, sharedLabels, spanOfLine, sumOf, traceOfLine } from '../logs'
 import { type CursorState, type Item, charsFor, lazyItem } from '../page'
 import { type Pattern, patternText, patternsOf } from '../patterns'
 import type { Session } from '../session'
@@ -49,14 +49,16 @@ export interface LinesSpec {
 
 /**
  * Lines as rows. The line itself comes last: it can hold any text, a `|` included, and what follows it
- * would be read as columns. Labels and trace are columns only when some line has one to show.
+ * would be read as columns. Labels, trace and span are columns only when some line has one to show; `ids`
+ * says which of the last two may be.
  */
-export function rowsText(entries: LogEntry[], shared: ReadonlySet<string>, first: { columns: string; of: (e: LogEntry) => string }, traces = true): { columns: string; row: (e: LogEntry) => string } {
+export function rowsText(entries: LogEntry[], shared: ReadonlySet<string>, first: { columns: string; of: (e: LogEntry) => string }, ids = { trace: true, span: true }): { columns: string; row: (e: LogEntry) => string } {
   const labels = entries.some((e) => ownLabels(e, shared).length > 0)
-  const trace = traces && entries.some((e) => traceOfLine(e) !== null)
+  const trace = ids.trace && entries.some((e) => traceOfLine(e) !== null)
+  const span = ids.span && entries.some((e) => spanOfLine(e) !== null)
   return {
-    columns: `${first.columns}${labels ? ' | labels' : ''}${trace ? ' | trace id' : ''} | line`,
-    row: (e) => `${first.of(e)}${labels ? ` | ${labelsText(ownLabels(e, shared), LABEL_CHARS, ' ') || '-'}` : ''}${trace ? ` | ${traceOfLine(e) ?? '-'}` : ''} | ${clean(e.line, { max: LINE_CHARS })}\n`,
+    columns: `${first.columns}${labels ? ' | labels' : ''}${trace ? ' | trace id' : ''}${span ? ' | span id' : ''} | line`,
+    row: (e) => `${first.of(e)}${labels ? ` | ${labelsText(ownLabels(e, shared), LABEL_CHARS, ' ') || '-'}` : ''}${trace ? ` | ${traceOfLine(e) ?? '-'}` : ''}${span ? ` | ${spanOfLine(e) ?? '-'}` : ''} | ${clean(plain(e.line), { max: LINE_CHARS })}\n`,
   }
 }
 
@@ -68,7 +70,7 @@ export function levelAndService(e: LogEntry): string {
 const TIMED = { columns: 'time | level | service', of: (e: LogEntry): string => `${isoNs(e.ts)} | ${levelAndService(e)}` }
 
 function lineData(e: LogEntry): Record<string, unknown> {
-  return { time: isoNs(e.ts), timeUnixNano: String(e.ts), level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, traceId: traceOfLine(e), spanId: spanOfLine(e), line: clean(e.line, { max: LINE_CHARS }), labels: cleanLabels(e.labels) }
+  return { time: isoNs(e.ts), timeUnixNano: String(e.ts), level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, traceId: traceOfLine(e), spanId: spanOfLine(e), line: clean(plain(e.line), { max: LINE_CHARS }), labels: cleanLabels(e.labels) }
 }
 
 /** What every one of the lines has in common, said once above them. */
@@ -109,13 +111,14 @@ const RANK: Record<Level, number> = { fatal: 0, error: 0, warn: 1, info: 2, debu
 interface Row {
   p: Pattern
   text: string
+  /** The worst one it has: a text that is logged at two levels stands where its errors do. */
   level: Level
   levels: Partial<Record<Level, number>>
   services: [string, number][]
   /** Entries are newest first: the first one is the newest. */
   newest: LogEntry
   oldest: LogEntry
-  /** The newest line of the pattern that says its trace, else its newest line. */
+  /** The newest line of its worst level that says its trace, else the newest of that level. */
   example: LogEntry
 }
 
@@ -129,7 +132,8 @@ function rowOf(p: Pattern, entries: LogEntry[]): Row {
     const name = serviceOfLine(e)
     services.set(name, (services.get(name) ?? 0) + 1)
   }
-  const level = LEVELS.filter((l) => levels[l]).sort((a, b) => levels[b]! - levels[a]! || LEVELS.indexOf(a) - LEVELS.indexOf(b))[0]!
+  const level = LEVELS.find((l) => levels[l])!
+  const worst = p.lines.filter((i) => levelOf(entries[i]!.labels, entries[i]!.line) === level)
   const newest = entries[p.lines[0]!]!
   return {
     p,
@@ -139,23 +143,25 @@ function rowOf(p: Pattern, entries: LogEntry[]): Row {
     services: [...services].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)),
     newest,
     oldest: entries[p.lines[p.lines.length - 1]!]!,
-    example: entries[p.lines.find((i) => traceOfLine(entries[i]!) !== null) ?? p.lines[0]!] ?? newest,
+    example: entries[worst.find((i) => traceOfLine(entries[i]!) !== null) ?? worst[0]!]!,
   }
 }
 
 function patternItem(x: Row, i: number, read: number, shared: ReadonlySet<string>): Item {
   const n = x.p.lines.length
   const share = n / read
-  const mixed = Object.keys(x.levels).length > 1 ? '*' : ''
+  const names = LEVELS.filter((l) => x.levels[l])
+  const levels = names.length > 1 ? names.map((l) => `${l === 'other' ? 'no level' : l} ${countText(x.levels[l]!)}`).join(', ') : x.level === 'other' ? '-' : x.level
   const service = x.services[0]![0]
   const trace = traceOfLine(x.example)
+  const span = spanOfLine(x.example)
   const own = ownLabels(x.example, shared)
   const same = !x.text.includes('<_>')
   return {
     key: `p${i}`,
     text:
-      `${n} | ${share >= 0.1 ? Math.round(share * 100) : Number((share * 100).toPrecision(1))}% | ${x.level === 'other' ? '-' : x.level}${mixed} | ${cell(service, 80) || '-'}${x.services.length > 1 ? ` (+${x.services.length - 1})` : ''} | ${isoNs(x.oldest.ts)} | ${isoNs(x.newest.ts)} | ${x.text}\n` +
-      `  e.g. ${isoNs(x.example.ts)}${own.length ? ` | ${labelsText(own, LABEL_CHARS, ' ')}` : ''}${trace ? ` | trace ${trace}` : ''}${same ? '' : ` | ${clean(x.example.line, { max: EXAMPLE_CHARS })}`}\n`,
+      `${n} | ${share >= 0.1 ? Math.round(share * 100) : Number((share * 100).toPrecision(1))}% | ${levels} | ${cell(service, 80) || '-'}${x.services.length > 1 ? ` (+${x.services.length - 1})` : ''} | ${isoNs(x.oldest.ts)} | ${isoNs(x.newest.ts)} | ${JSON.stringify(x.text)}\n` +
+      `  e.g. ${isoNs(x.example.ts)}${own.length ? ` | ${labelsText(own, LABEL_CHARS, ' ')}` : ''}${trace ? ` | trace ${trace}` : ''}${span ? ` | span ${span}` : ''}${same ? '' : ` | ${clean(plain(x.example.line), { max: EXAMPLE_CHARS })}`}\n`,
     data: {
       pattern: x.text,
       /** Ready to add to the query: the lines of this pattern. */
@@ -192,7 +198,7 @@ export async function linesDigest(q: LinesSpec, data: LokiStreams): Promise<Tool
   const counts = all ? countEntries(entries, b) : first ? await countAll(q, b) : null
   const few = all && read <= LIST_ALL
   const shared = sharedText(entries)
-  const rows = rowsText(entries, shared.names, TIMED, !shared.trace)
+  const rows = rowsText(entries, shared.names, TIMED, { trace: !shared.trace, span: true })
   const listed = few
     ? entries.map((e, i): Item => lazyItem(`l${i}`, () => rows.row(e), () => lineData(e)))
     : (() => {
@@ -210,7 +216,7 @@ export async function linesDigest(q: LinesSpec, data: LokiStreams): Promise<Tool
     `query: log lines (LogQL) over ${spanText(q.r)}: ${plural(matched, 'line')} matched${all ? '' : `; the newest ${countText(read)} were read, back to ${isoNs(oldest.ts)}: patterns, shares and examples are of those`}.\n` +
     (first && !few ? (counts ? countsText(counts, b) : 'Counts over time are not available for this query.\n') : '') +
     (first && !all && inText * 2 > read ? `Levels above come from labels; most of these lines say theirs only in their text: of the lines read, ${levelsRead(entries)}.\n` : '') +
-    (few ? `Columns: ${rows.columns}; newest first\n` : 'Columns: lines | share | level (* mixed) | service | first | last | pattern (<_> is any text); an example of each below it\n')
+    (few ? `Columns: ${rows.columns}; newest first\n` : 'Columns: lines | share | level | service | first | last | pattern (<_> is any text); an example of each below it, of its worst level\n')
   return pagedResult({
     tool: q.tool,
     s: q.s,
@@ -223,7 +229,7 @@ export async function linesDigest(q: LinesSpec, data: LokiStreams): Promise<Tool
     prelude: shared.text,
     footer: () =>
       nextTrace(entries) +
-      (few ? '' : 'Lines of one pattern: the same query with |> "the pattern" added (\\" for a quote in it). Every line: format "lines".\n') +
+      (few ? '' : 'Lines of one pattern: the same query with |> and the pattern added, as it stands with its quotes. Every line: format "lines".\n') +
       costText(q.s.usage),
     meta: { resultType: 'logs', format: few ? 'lines' : 'digest', matched, read, complete: all, range: { start: q.r.start, end: q.r.end, step: q.r.step }, counts: countsData(counts, b), oldestRead: isoNs(oldest.ts) },
     data: { shared: shared.labels, warnings: [] },
@@ -292,7 +298,7 @@ export async function linesList(q: LinesSpec): Promise<ToolResult | Exclude<Loki
   const total = q.limit !== undefined ? Math.min(matched, Math.max(q.limit, seen)) : matched
   const shown = rest.slice(0, total - seen)
   const shared = sharedText(shown)
-  const rows = rowsText(shown, shared.names, TIMED, !shared.trace)
+  const rows = rowsText(shown, shared.names, TIMED, { trace: !shared.trace, span: true })
   const items = shown.map((e, i): Item => lazyItem(`l${seen + i}`, () => rows.row(e), () => lineData(e)))
   const header =
     (q.note ?? '') +
@@ -314,7 +320,7 @@ export async function linesList(q: LinesSpec): Promise<ToolResult | Exclude<Loki
       return { o: seen + next, p: { ...pinRange(q.r), ts: String(place.ts), n: place.n } }
     },
     footer: () => nextTrace(shown) + costText(q.s.usage),
-    meta: { resultType: 'logs', format: 'lines', matched, complete: true, range: { start: q.r.start, end: q.r.end, step: q.r.step } },
+    meta: { resultType: 'logs', format: 'lines', matched, complete: total === matched, range: { start: q.r.start, end: q.r.end, step: q.r.step } },
     data: { shared: shared.labels, warnings: [] },
   })
 }

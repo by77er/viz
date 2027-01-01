@@ -40,6 +40,29 @@ describe('page(): the layout of one page', () => {
       { numRuns: 400 },
     )
   })
+
+  it('in a budget too small for all of it the block is closed, the cursor is whole, and what counts as shown is there to read', () => {
+    const words = (min: number, max: number) => fc.integer({ min, max }).map((n) => 'w'.repeat(n))
+    fc.assert(
+      fc.property(words(1, 700), words(0, 3000), words(0, 300), fc.array(words(1, 900), { minLength: 1, maxLength: 6 }), fc.integer({ min: MIN_TOKENS, max: 500 }), (header, prelude, hint, texts, budget) => {
+        const items: Item[] = texts.map((x, i) => ({ key: `k${i}`, text: `item${i} ${x}\n`, data: i }))
+        const cursor = (o: number) => `c1.${'x'.repeat(200)}${o}`
+        let offset = 0
+        for (;;) {
+          const p = page({ header, items, offset, budgetChars: budget * 4, prelude: prelude && offset === 0 ? `${prelude}\n` : '', footer: () => (hint ? `${hint}\n` : ''), cursorFor: cursor })
+          expect(p.text.length).toBeLessThanOrEqual(budget * 4)
+          expect(dataRegions(p.text).length).toBe(1)
+          expect(p.text.match(/^```/gm)!.length).toBe(2)
+          expect(p.shown.length).toBeGreaterThan(0)
+          for (const x of p.shown) expect(p.text).toContain(`${x.key.replace('k', 'item')} w`)
+          if (p.next === null) break
+          expect(p.text).toContain(`with cursor "${cursor(p.next)}" to continue.`)
+          offset = p.next
+        }
+      }),
+      { numRuns: 400 },
+    )
+  })
 })
 
 let h: Harness
@@ -69,7 +92,7 @@ function signals(): { spans: FakeSpan[]; lines: FakeLine[] } {
   for (let i = 0; i < 40; i++) spans.push({ traceId: id(i + 1, 32), spanId: id(1, 16), service: `svc-${i % 7}`, name: `GET /${i % 5}`, start: NOW_MS - (i + 1) * 60_000, ms: 10 + i, ...(i % 3 ? {} : { error: `failed ${i}` }), attrs: { 'http.route': `/${i % 5}`, 'user.id': String(i) } })
   for (let i = 0; i < 150; i++) spans.push({ traceId: BIG, spanId: id(i + 1, 16), ...(i ? { parentId: id(((i - 1) >> 1) + 1, 16) } : {}), service: `svc-${i % 7}`, name: `step ${i % 40}`, start: NOW_MS - 1_800_000 + i, ms: 500 - i, ...(i % 3 ? {} : { error: `failed ${i}` }) })
   const KINDS = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'my', 'ny', 'xi', 'omikron']
-  const lines: FakeLine[] = Array.from({ length: 400 }, (_, i) => ({ at: NOW_MS - 3_000_000 + (i >> 2) * 5000, stream: { service_name: `svc-${i % 7}` }, meta: { severity_text: i % 9 ? 'INFO' : 'ERROR', ...(i % 4 ? {} : { trace_id: BIG }) }, line: `${KINDS[i % 15]} worker finished ${KINDS[(i + 1) % 15]} batch number ${i} of today` }))
+  const lines: FakeLine[] = Array.from({ length: 400 }, (_, i) => ({ at: NOW_MS - 3_000_000 + (i >> 2) * 5000, stream: { service_name: `svc-${i % 7}` }, meta: { severity_text: i % 9 ? 'INFO' : 'ERROR', ...(i % 4 ? {} : { trace_id: BIG, span_id: id(((i >> 2) % 150) + 1, 16) }) }, line: `${KINDS[i % 15]} worker finished ${KINDS[(i + 1) % 15]} batch number ${i} of today` }))
   return { spans, lines }
 }
 const BIG = 'b16'.padEnd(32, '0')

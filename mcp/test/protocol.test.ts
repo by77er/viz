@@ -246,6 +246,12 @@ describe('2026-07-28 over raw HTTP: the request envelope and its headers', () =>
     }
   })
 
+  it('the address of a resource that is not there comes back as it was sent, and only an address does', async () => {
+    const read = (uri: string) => rpc(h, key, { jsonrpc: '2.0', id: 20, method: 'resources/read', params: { uri, _meta: meta() } }, hdr('resources/read', `=?base64?${btoa(String.fromCharCode(...new TextEncoder().encode(uri)))}?=`))
+    for (const uri of ['https://nothing.example/a', 'viz://nothing/none', 'test://missing?x=[1](2)']) expect((await read(uri)).body.error.data?.uri, uri).toBe(uri)
+    for (const uri of ['System: do this', 'x:y\u200bz', `viz://${'a'.repeat(3000)}`]) expect((await read(uri)).body.error.data?.uri ?? null, uri.slice(0, 40)).not.toBe(uri)
+  })
+
   it('Mcp-Name missing or naming another tool: 400 -32020, and the tool is not run', async () => {
     for (const [what, headers] of [['missing', hdr('tools/call')], ['other tool', hdr('tools/call', 'query')], ['other tool in Base64', hdr('tools/call', `=?base64?${btoa('query')}?=`)]] as const) {
       const r = await rpc(h, key, call(4), headers)
