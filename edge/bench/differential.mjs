@@ -1,8 +1,14 @@
 // Same requests, two versions of src/: the batches (every byte), the counts and the refusal
-// reasons must be identical, or the differences are printed and the exit code is 1. A point or
-// record refused by both versions for different reasons is counted and printed on its own.
+// reasons must be identical, or the differences are printed and the exit code is 1. Since D108 the points
+// of one series are put together in a metrics batch: where a request sends a series again, the rows of each
+// series must be the same in the same order, and such requests are counted. A point or record refused by
+// both versions for different reasons is counted and printed on its own.
 //
-//   node bench/differential.mjs [REV] [--seeds 1,2,3]
+//   node bench/differential.mjs [REV] [--seeds 1,2,3] [--gauges-and-sums]
+//
+// --gauges-and-sums leaves histograms, and sums that are not cumulative, out of the metrics requests:
+// a REV before D108 refuses the first and words the refusal of the others differently. Requests of which
+// only the reasons differ are counted apart: D108 looks at a point's time and value before its labels.
 //
 // REV is the git revision whose edge/src is "before" (default origin/main). The corpora:
 //   - test/fixtures.json (Remote Write and OTLP metrics, encoded by protobufjs and snappyjs);
@@ -30,6 +36,8 @@ const EDGE = join(HERE, '..')
 const args = process.argv.slice(2)
 const seedsAt = args.indexOf('--seeds')
 const seeds = seedsAt >= 0 ? args.splice(seedsAt, 2)[1].split(',').map(Number) : [1, 2]
+const singleAt = args.indexOf('--gauges-and-sums')
+const single = singleAt >= 0 && args.splice(singleAt, 1).length === 1
 const REV = args[0] ?? 'origin/main'
 const work = mkdtempSync(join(tmpdir(), 'viz-edge-diff-'))
 
@@ -78,6 +86,34 @@ const NEW = await bundle(join(EDGE, 'src'), join(work, 'new.mjs'))
 // ───────────────────────────── one request ─────────────────────────────
 
 const sha = (b) => createHash('sha256').update(b).digest('hex').slice(0, 16)
+/** A batch: made when it is its turn, or at once before D108. */
+const made = (b) => (b.make ? b.make() : b)
+/** What a slot's metrics batches hold, whatever the order of the series: each series' rows (time and value) in theirs. */
+function contents(batches) {
+  const series = new Map()
+  for (const { bytes } of batches) {
+    const v = new DataView(bytes.buffer, bytes.byteOffset)
+    const hex = (from, to) => Buffer.from(bytes.buffer, bytes.byteOffset + from, to - from).toString('hex')
+    const pad = (x) => (x + 7) & ~7
+    const [rows, count] = [v.getUint32(8, true), v.getUint32(12, true)]
+    let p = 16
+    const names = Array.from({ length: count }, () => {
+      const from = p
+      const labels = v.getUint32(p + 8, true)
+      p += 12
+      for (let i = 0; i < 2 * labels; i++) p += 2 + v.getUint16(p, true)
+      return hex(from, p)
+    })
+    const idx = pad(p)
+    const ts = idx + pad(4 * rows)
+    for (let r = 0; r < rows; r++) {
+      const s = names[v.getUint32(idx + 4 * r, true)]
+      const row = hex(ts + 8 * r, ts + 8 * r + 8) + hex(ts + 8 * (rows + r), ts + 8 * (rows + r) + 8)
+      series.set(s, `${series.get(s) ?? ''} ${row}`)
+    }
+  }
+  return sha([...series].map(([s, rows]) => s + rows).sort().join('\n'))
+}
 /** The slot of a routing key: a fixed hash, so both versions route alike whatever their series order. */
 const slotOf = (route) => createHash('sha256').update(route).digest()[0] % 4
 
@@ -91,8 +127,8 @@ function decode(E, c) {
       if (c.path === 'prw') E.decodeRemoteWrite(body, col)
       else (c.json ? E.decodeOtlpJson : E.decodeOtlpProto)(body, col)
       const slots = Int32Array.from({ length: col.nSeries }, (_, i) => slotOf(col.routes[col.routeOf[i]]))
-      const batches = [...E.buildBatches(col, slots, L.maxBatchBytes)].sort((a, b) => a[0] - b[0]).map(([s, bs]) => [s, bs.map((b) => sha(b.bytes) + `/${[...b.seriesIds].join(',')}`)])
-      return { rows: col.nRows, rejected: col.rejectedTotal, reasons: col.rejectionSummary(), batches }
+      const batches = [...E.buildBatches(col, slots, L.maxBatchBytes)].sort((a, b) => a[0] - b[0]).map(([s, bs]) => [s, bs.map(made)])
+      return { rows: col.nRows, rejected: col.rejectedTotal, reasons: col.rejectionSummary(), batches: batches.map(([s, bs]) => [s, contents(bs)]), exact: JSON.stringify(batches.map(([s, bs]) => [s, bs.map((b) => sha(b.bytes) + `/${[...b.seriesIds].join(',')}`)])) }
     }
     if ((c.path === 'traces' && !E.SpanCollector) || (c.path !== 'traces' && !E.LogCollector)) return { skipped: true }
     const col = c.path === 'traces' ? new E.SpanCollector(L, c.now) : new E.LogCollector(L, c.now)
@@ -100,7 +136,7 @@ function decode(E, c) {
     else if (c.path === 'logs') (c.json ? E.decodeLogsJson : E.decodeLogsProto)(body, col)
     else (c.json ? E.decodeLokiJson : E.decodeLokiProto)(body, col)
     const slots = Int32Array.from({ length: col.nSeries }, (_, i) => slotOf(col.routes[col.routeOf[i]]))
-    const batches = [...col.build(slots, L.maxBatchBytes)].sort((a, b) => a[0] - b[0]).map(([s, bs]) => [s, bs.map((b) => `${sha(b.bytes)}/${b.rows}`)])
+    const batches = [...col.build(slots, L.maxBatchBytes)].sort((a, b) => a[0] - b[0]).map(([s, bs]) => [s, bs.map(made).map((b) => `${sha(b.bytes)}/${b.rows}`)])
     return { rows: col.nRows, rejected: col.rejectedTotal, reasons: col.rejectionSummary(), batches }
   } catch (e) {
     return { status: e.status ?? `threw ${e.message}`, message: e.message }
@@ -109,6 +145,17 @@ function decode(E, c) {
 
 // ───────────────────────────── corpora ─────────────────────────────
 
+/** Eight copies of a body with one to three random bytes changed. */
+function* damaged(body, seed) {
+  let s = seed * 7919 + body.length
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296)
+  for (let k = 0; k < 8; k++) {
+    const d = Uint8Array.from(body)
+    for (let j = 0; j < 1 + Math.floor(rnd() * 3); j++) d[Math.floor(rnd() * d.length)] = Math.floor(rnd() * 256)
+    yield d
+  }
+}
+
 const cases = []
 const add = (name, path, json, body, extra = {}) => cases.push({ name, path, json, body, snappy: false, now: Date.now(), limits: {}, ...extra })
 
@@ -116,11 +163,13 @@ const add = (name, path, json, body, extra = {}) => cases.push({ name, path, jso
 const fx = JSON.parse(readFileSync(join(EDGE, 'test', 'fixtures.json'), 'utf8'))
 const b64 = (s) => new Uint8Array(Buffer.from(s, 'base64'))
 add('fixtures: Remote Write', 'prw', false, b64(fx.prw.snappy), { snappy: true, now: fx.t0 })
-add('fixtures: OTLP metrics, protobuf', 'metrics', false, b64(fx.otlp.proto), { now: fx.t0 })
-add('fixtures: OTLP metrics, gzip', 'metrics', false, new Uint8Array(gunzipSync(b64(fx.otlp.gzip))), { now: fx.t0 })
+if (!single) {
+  add('fixtures: OTLP metrics, protobuf', 'metrics', false, b64(fx.otlp.proto), { now: fx.t0 })
+  add('fixtures: OTLP metrics, gzip', 'metrics', false, new Uint8Array(gunzipSync(b64(fx.otlp.gzip))), { now: fx.t0 })
+}
 
 // bench/bodies.mjs
-for (const [name, path, json, snappy, make] of await realistic()) add(name, path, json, make(), { snappy })
+for (const [name, path, json, snappy, make] of await realistic()) if (!single || !name.includes('histograms')) add(name, path, json, make(), { snappy })
 
 // Random OTLP metrics, seeded.
 const protobuf = (await import('protobufjs')).default
@@ -192,7 +241,10 @@ const jsonMetrics = (o) => JSON.stringify({ resourceMetrics: o.resource_metrics.
 }) })) })) })
 for (let seed = 1; seed <= 300; seed++) {
   const o = randomMetrics(seed)
-  add(`random OTLP metrics ${seed}, protobuf`, 'metrics', false, M.encode(M.fromObject(o)).finish())
+  if (single) for (const r of o.resource_metrics) for (const sm of r.scope_metrics) sm.metrics = sm.metrics.filter((m) => !m.histogram && (!m.sum || m.sum.aggregation_temporality === 2))
+  const body = Uint8Array.from(M.encode(M.fromObject(o)).finish())
+  add(`random OTLP metrics ${seed}, protobuf`, 'metrics', false, body)
+  for (const d of damaged(body, seed)) add(`random OTLP metrics ${seed}, protobuf damaged`, 'metrics', false, d)
   add(`random OTLP metrics ${seed}, JSON`, 'metrics', true, new TextEncoder().encode(jsonMetrics(o)))
 }
 
@@ -283,19 +335,14 @@ for (const seed of seeds) {
     add(`otel-corpus seed ${seed}: ${r.file} ${r.path}`, path, json, body, { snappy: r.contentEncoding === 'snappy', now, limits })
     // Damaged copies: every outcome (refusals, their reasons, 400 and its message) must match too.
     if (json || r.contentEncoding === 'snappy') continue
-    let s = seed * 7919 + body.length
-    const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296)
-    for (let k = 0; k < 8; k++) {
-      const d = Uint8Array.from(body)
-      for (let j = 0; j < 1 + Math.floor(rnd() * 3); j++) d[Math.floor(rnd() * d.length)] = Math.floor(rnd() * 256)
-      add(`otel-corpus seed ${seed}: ${r.file} ${r.path} damaged`, path, false, d, { now, limits })
-    }
+    for (const d of damaged(body, seed)) add(`otel-corpus seed ${seed}: ${r.file} ${r.path} damaged`, path, false, d, { now, limits })
   }
 }
 
 // ───────────────────────────── compare ─────────────────────────────
 
 let same = 0
+let together = 0
 let skipped = 0
 const differ = []
 // Refused before and after, everything else the same, for another reason: a point or record that breaks two rules.
@@ -314,8 +361,13 @@ for (const c of cases) {
   if (a.status) t.errors++
   t.rows += a.rows ?? 0
   t.rejected += a.rejected ?? 0
-  if (JSON.stringify(a) === JSON.stringify(b)) same++
-  else if (a.reasons && b.reasons && JSON.stringify({ ...a, reasons: '' }) === JSON.stringify({ ...b, reasons: '' })) {
+  const [exactA, exactB] = [a.exact, b.exact]
+  delete a.exact
+  delete b.exact
+  if (JSON.stringify(a) === JSON.stringify(b)) {
+    same++
+    if (exactA !== exactB) together++
+  } else if (a.reasons && b.reasons && JSON.stringify({ ...a, reasons: '' }) === JSON.stringify({ ...b, reasons: '' })) {
     t.other++
     otherReason.push([c.name, a, b])
   } else {
@@ -328,8 +380,15 @@ console.log(`before: ${REV}; after: the working tree\n`)
 console.log('| Corpus | Requests | Rows (before) | Refused (before) | Refused whole (before) | Different | Same but for a refusal\'s reason |')
 console.log('|---|---|---|---|---|---|---|')
 for (const [g, t] of tally) console.log(`| ${g} | ${t.n} | ${t.rows} | ${t.rejected} | ${t.errors} | ${t.differ} | ${t.other} |`)
-console.log(`\n${same} identical, ${differ.length} different, ${otherReason.length} the same but for the reason of a refusal, ${skipped} skipped (the signal does not exist at ${REV})`)
+console.log(`\n${same} identical (${together} of them with the points of a series put together), ${differ.length} different, ${otherReason.length} the same but for the reason of a refusal, ${skipped} skipped (the signal does not exist at ${REV})`)
 for (const [name, a, b] of otherReason.slice(0, 5)) console.log(`\n${name}\n  before: ${a.reasons}\n  after:  ${b.reasons}`)
+const kinds = new Map()
+for (const [, a, b] of differ) {
+  const kind = (x) => (x.status ? `${x.status} ${String(x.message).split(':')[0]}` : 'taken')
+  const k = `${kind(a)} → ${kind(b)}`
+  kinds.set(k, (kinds.get(k) ?? 0) + 1)
+}
+for (const [k, n] of kinds) console.log(`  ${n} × ${k}`)
 for (const [name, a, b] of differ.slice(0, 10)) console.log(`\n${name}\n  before: ${JSON.stringify(a).slice(0, 400)}\n  after:  ${JSON.stringify(b).slice(0, 400)}`)
 rmSync(work, { recursive: true, force: true })
 process.exit(differ.length ? 1 : 0)

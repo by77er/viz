@@ -161,6 +161,9 @@ c98a86f.
 - **Fix:** let `$window` reach back over one more interval and take the difference, or choose the interval from the
   data's own spacing when a monitor is saved, and refuse one that is too short. An SLO monitor that gets no series must
   say so, not `ok`. Medium.
+- **Repaired** (D117a): a bucket is the difference of the counter's value at its two ends, so it has its events whatever the
+  scrape interval, and neighbouring buckets add up to the true count. One missing minute no longer stops the fast alert, and an SLO
+  without events says `no_data`. MON-34 passes, and MON-34b, new, shows both live.
 
 ### MON-F3, major: with only a webhook set, an alert takes up to five minutes
 

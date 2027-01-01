@@ -172,6 +172,8 @@ series, both layouts, both definitions of "arrives". It takes effect when C1 to 
 in `design/DECISIONS.md`) is decided by then. **Not waived:** anything at 36 series or fewer; chart to
 table at any size; the dashboards view; results above 200 series; the waiting-line change (C4).
 
+**What became of it (2026-12-31).** The waiver never took effect and lapsed. Version 10 of the chart meets the budget at 36 and 200 series without it (D118c; `../chart-v10/README.md`, "Speed").
+
 **What reopens it** (the review's R1 to R6): R1, a judged alternating 20-run measurement at 200 series
 over 140 / 170 ms (desktop, body read / last byte) or 115 / 130 ms (phone) at the 75th percentile; **R2,
 any 36-series result paint over 100 ms at the 75th percentile in a judged session**; R3, once viz is

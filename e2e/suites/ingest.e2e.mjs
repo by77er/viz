@@ -299,7 +299,7 @@ describe('OTLP metrics', () => {
     const t = { startTimeUnixNano: ns(Date.now() - MIN), timeUnixNano: ns(Date.now() - 1_000) }
     const metrics = [
       { name: 'e2e.exp', exponentialHistogram: { aggregationTemporality: 2, dataPoints: [{ ...t, count: 3, sum: 6, zeroCount: 3 }] } },
-      { name: 'e2e.summary', summary: { dataPoints: [{ ...t, count: 3, sum: 6 }] } },
+      { name: 'e2e.delta.histogram', histogram: { aggregationTemporality: 1, dataPoints: [{ ...t, count: 3, sum: 6, bucketCounts: ['1', '2'], explicitBounds: [1] }] } },
       sum('e2e.delta', '', { aggregationTemporality: 1 }),
       gauge('e2e.novalue', '', [{ timeUnixNano: t.timeUnixNano }]),
       gauge('e2e.old', '', [point({ timeUnixNano: ns(Date.now() - 61 * MIN) })]),
@@ -308,21 +308,21 @@ describe('OTLP metrics', () => {
     for (const [how, send] of Object.entries({ json: otlp, proto: otlpProto })) {
       const p = partial(ok(await send(key, 'metrics', metricsOf(attrs({ 'service.name': 'unsupported', run: runId, how }), metrics)), 200))
       assert.equal(p.rejected, 5, how)
-      for (const why of ['1 exponential histograms are not supported', '1 summaries are not supported', '1 delta temporality sums are not supported', '1 data point without a value', '1 timestamp older than the accept window']) assert.ok(p.message.includes(why), `${how}: "${why}" in "${p.message}"`)
+      for (const why of ['1 exponential histogram (not stored: ', '2 data point with delta temporality (cumulative is required: ', '1 data point without a value', '1 timestamp older than the accept window']) assert.ok(p.message.includes(why), `${how}: "${why}" in "${p.message}"`)
       assert.deepEqual((await prom.query(key, `{run="${runId}",job="unsupported",how="${how}"}`)).result.map((r) => r.metric.__name__), ['e2e_kept'])
     }
   })
 
   const histogram = (name) => ({ name, unit: 's', histogram: { aggregationTemporality: 2, dataPoints: [{ startTimeUnixNano: ns(Date.now() - MIN), timeUnixNano: ns(Date.now() - 1_000), count: 3, sum: 6, bucketCounts: ['1', '2'], explicitBounds: [1] }] } })
-  test('ING-24 a histogram is either stored or counted in partial_success, never dropped in silence', async () => {
+  test('ING-24 a histogram is stored whole, and nothing of it is counted as refused', async () => {
     const res = ok(await otlpProto(key, 'metrics', metricsOf(attrs({ 'service.name': 'hist', run: runId }), [histogram('e2e.either')])), 200)
     const stored = (await prom.query(key, `{job="hist",run="${runId}",__name__=~"e2e_either.*"}`)).result.length
-    if (stored === 0) assert.deepEqual(partial(res), { rejected: 1, message: '1 histograms are not supported' })
+    assert.deepEqual([stored, partial(res)], [4, { rejected: 0, message: '' }])
   })
-  test('ING-25 the latency histograms every OpenTelemetry SDK sends are stored, as _bucket, _sum and _count', { todo: 'ING-F1: histograms are refused; a default SDK loses http.server.request.duration' }, async () => {
+  test('ING-25 the latency histograms every OpenTelemetry SDK sends are stored, as _bucket, _sum and _count', async () => {
     ok(await otlpProto(key, 'metrics', metricsOf(attrs({ 'service.name': 'hist', run: runId }), [histogram('http.server.request.duration')])), 200)
     const got = (await prom.query(key, `{job="hist",run="${runId}",__name__=~"http_server.*"}`)).result.map((r) => [r.metric.__name__, r.metric.le, num(r.value[1])]).sort()
-    assert.deepEqual(got, [['http_server_request_duration_seconds_bucket', '+Inf', 3], ['http_server_request_duration_seconds_bucket', '1', 1], ['http_server_request_duration_seconds_count', undefined, 3], ['http_server_request_duration_seconds_sum', undefined, 6]])
+    assert.deepEqual(got, [['http_server_request_duration_seconds_bucket', '+Inf', 3], ['http_server_request_duration_seconds_bucket', '1.0', 1], ['http_server_request_duration_seconds_count', undefined, 3], ['http_server_request_duration_seconds_sum', undefined, 6]])
   })
   test('ING-26 bytes that are not UTF-8 in one attribute do not cost the other metrics of the request', { todo: 'ING-F8: the whole request is refused with 400, where traces and logs replace the bytes as the OTLP specification asks' }, async () => {
     const res = await otlpProto(key, 'metrics', metricsOf(attrs({ 'service.name': 'utf8', run: runId }), [gauge('e2e.good'), gauge('e2e.bad', '', [point({ attributes: [{ key: 'x', value: S(Buffer.from([0x61, 0xff, 0x62])) }] })])]))

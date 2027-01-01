@@ -150,7 +150,7 @@ function run(kind, body) {
   else E.decodeLokiJson(body, c)
   if (c.rejectedTotal) throw new Error(`${kind}: ${c.rejectionSummary()}`)
   let n = 0
-  for (const batches of c.build(new Int32Array(c.nSeries).map((_, i) => i % 4), limits.maxBatchBytes).values()) for (const b of batches) n += sha(b.bytes).length
+  for (const batches of c.build(new Int32Array(c.nSeries).map((_, i) => i % 4), limits.maxBatchBytes).values()) for (const b of batches) n += sha(b.make().bytes).length
   return c.nRows
 }
 

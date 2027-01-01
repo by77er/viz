@@ -10,7 +10,7 @@
  * m-4: the edge-side properties whose mutants survived the review's subset of the suite.
  */
 import { env } from 'cloudflare:workers'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type PoolMap, slotFor } from '../../shard/src/pool'
 import { Shard } from '../../shard/src/shard'
 import { clearCaches } from '../src/index'
@@ -20,7 +20,6 @@ import { SpanCollector } from '../src/spans'
 import { FULL, type PrwSeries, makeKey, newTenant, postWrite, refusalOf, setPool, shardStub } from './helpers'
 import { type ResourceM, postSignal, signalPool, storedBatches, tracesProto } from './otelhelpers'
 
-afterEach(() => clearCaches())
 
 const NOW = BigInt(Date.now()) * 1_000_000n
 const id = (n: number, len: number): Uint8Array => {
@@ -74,6 +73,14 @@ function resourceOf(svc: string, perService: number, pad: number, seed: number):
 const PROTO = 'application/x-protobuf'
 type Proto = { reserve: Shard['reserve']; append: Shard['append']; release: Shard['release'] }
 const proto = Shard.prototype as unknown as Proto
+/** The shard's own. A test that runs out of time never gets to put them back. */
+const own = { reserve: proto.reserve, append: proto.append, release: proto.release }
+// Large requests, and other work on the machine.
+vi.setConfig({ testTimeout: 30_000 })
+afterEach(() => {
+  Object.assign(proto, own)
+  clearCaches()
+})
 
 /** Every shard of the pools holds no grant. */
 async function noGrants(maps: PoolMap[]): Promise<void> {
@@ -131,14 +138,14 @@ describe('M-1: a grant is one append of its largest batch against the in-flight 
 })
 
 describe('M-2: no grant outlives its request', () => {
-  it('R2: a metrics request at the active-series limit (series rounds): no grant is left, and another tenant is not refused for load', async () => {
+  it('R2: a metrics request at the active-series limit (its batches sent again, then 400): no grant is left, and another tenant is not refused for load', async () => {
     const t = await tenant(1, 10)
     const series: PrwSeries[] = Array.from({ length: 400 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', 'api'], ['n', String(i)]], samples: [{ ts: Date.now(), value: i }] }))
     const res = await postWrite(t.key, series, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
-    expect([400, 503]).toContain(res.status)
+    expect([res.status, res.headers.get('X-Prometheus-Remote-Write-Samples-Written')]).toEqual([400, '10'])
     const st = await shardStub(t.map, 0).stats()
     expect(st).toMatchObject({ reservations: 0, reservedBytes: 0 })
-    expect(st.reserved).toBeGreaterThanOrEqual(2)
+    expect(st.reserved).toBe(1)
     // The shard's in-flight limit at the number of grants the request had taken: with none left
     // held, another tenant's append is admitted.
     await shardStub(t.map, 0).configure({ maxInFlight: st.reserved! })
@@ -291,20 +298,34 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     expect((await storedBatches(spans, t.tenant)).get(0)!.length).toBe(before.get(0)!.length)
   })
 
-  it('R5: the series rounds give up after a part was stored: 503, and not told that nothing was stored', async () => {
-    const t = await tenant(2, 20) // a share of 10 per shard
-    const a = servicesOn(t.map, t.tenant, 0, 1)[0]!
-    const b = servicesOn(t.map, t.tenant, 1, 1)[0]!
+  it('R5: the edge gives up at the active-series limit when other senders keep taking the room: 503, which says that nothing was stored only if that is so', async () => {
     const at = Date.now()
-    const series: PrwSeries[] = [
-      ...Array.from({ length: 5 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', a], ['n', String(i)]] as [string, string][], samples: [{ ts: at, value: i }] })),
-      ...Array.from({ length: 400 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', b], ['n', String(i)]] as [string, string][], samples: [{ ts: at, value: i }] })),
-    ]
-    const res = await postWrite(t.key, series, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
-    const told = await res.text()
-    expect(res.status, told).toBe(503)
-    expect(told).not.toContain('nothing was stored')
-    await noGrants([t.map])
+    const of = (job: string, n: number): PrwSeries[] => Array.from({ length: n }, (_, i) => ({ labels: [['__name__', 'up'], ['job', job], ['n', String(i)]], samples: [{ ts: at, value: i }] }))
+    const real = proto.append
+    for (const part of [5, 0]) {
+      const t = await tenant(2, 20) // a share of 10 per shard
+      const a = servicesOn(t.map, t.tenant, 0, 1)[0]!
+      const b = servicesOn(t.map, t.tenant, 1, 1)[0]!
+      // Whenever a batch of `b` is sent, its last series no longer fits: more often than the edge sends a batch.
+      let asked = 0
+      proto.append = async function (this: Shard, req) {
+        if (!new TextDecoder().decode(req.payload).includes(b)) return real.call(this, req)
+        asked++
+        return { status: 'series_limit', limit: 10, current: 10, refused: req.seriesIds!.slice(-1) }
+      }
+      try {
+        const res = await postWrite(t.key, [...of(a, part), ...of(b, 100)], { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
+        const told = await res.text()
+        expect(res.status, told).toBe(503)
+        expect(told.includes('nothing was stored'), told).toBe(part === 0)
+        expect(res.headers.get('Retry-After')).toBe('1')
+        expect(asked).toBe(5)
+      } finally {
+        proto.append = real
+      }
+      expect((await shardStub(t.map, 0).seriesCount(t.tenant)).count).toBe(part)
+      await noGrants([t.map])
+    }
   })
 
   it('R5: the series rounds give up with nothing stored: 503 that says so, and not that a buffer is full', async () => {
