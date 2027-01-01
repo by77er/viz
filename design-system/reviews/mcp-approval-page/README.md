@@ -232,9 +232,12 @@ The third one tried the repairs of N1 to N5 and N7 on the running page and found
 
 ## The documentation pages
 
-`/docs/mcp` ("Approving a connection" describes the page, step by step; what it described before, the approval with `curl`, is now "Approving from a terminal") and `/docs/agents` (a new part, "Signing in"). Text in the components
-that are there. `docs/<page>-<theme>-<width>.png`: before (`main` at c8cff613) at the left, after at the right, both themes, 1440 and 400 px wide, one image pixel per CSS pixel; of `/docs/mcp` the section "Sign-in with OAuth". Looking at the
-images found what the tests had not: three words in single asterisks were shown with their asterisks. The pages' generator refuses that now.
+`/docs/mcp` describes the page step by step ("Approving a connection"), then what to do when the agent runs on another computer, the way from a terminal, and what an approval makes. Before, it had the approval with `curl` only. `/docs/agents` has a
+new part, "Signing in". Text in the components that are there. `docs/<page>-<theme>-<width>.png`: before (`main` at c8cff613) at the left, after at the right, both themes, 1440 and 400 px wide, one image pixel per CSS pixel; of `/docs/mcp` the
+section "Sign-in with OAuth".
+
+An independent review of these pages (`docs-review.md`): approve with changes, two majors and six minors, all repaired. Its reviewer asked for no second look. Looking at the images had found what the tests had not: three words in single
+asterisks were shown with their asterisks. The pages' generator refuses that now.
 
 ## How the images were made
 
