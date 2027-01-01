@@ -269,7 +269,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
           <ul className="vz-text">
             {read.errors.slice(0, 3).map((e) => (
               <li key={e.path + e.code}>
-                <span className="vz-qty">{e.path || '/'}</span> {e.message}
+                <span className="vz-code">{e.path || '/'}</span> {e.message}
               </li>
             ))}
           </ul>

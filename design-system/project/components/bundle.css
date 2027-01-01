@@ -60,13 +60,14 @@
 .vz-text-ui-strong { font: var(--text-ui-strong); }
 .vz-text-small { font: var(--text-small); }
 .vz-text-label { font: var(--text-label); }
-.vz-text-data { font: var(--text-data); }
-.vz-text-data-strong { font: var(--text-data-strong); }
-.vz-text-code { font: var(--text-code); }
-.vz-text-micro { font: var(--text-micro); }
-/* viz components, v8. Source of project/components/bundle.css. Every value is a token; lint: tools/check.mjs.
+.vz-text-data { font: var(--text-data); font-variant-ligatures: none; }
+.vz-text-data-strong { font: var(--text-data-strong); font-variant-ligatures: none; }
+.vz-text-code { font: var(--text-code); font-variant-ligatures: none; }
+.vz-text-micro { font: var(--text-micro); font-variant-ligatures: none; }
+/* viz components, v10. Source of project/components/bundle.css. Every value is a token; lint: tools/check.mjs.
    Media and container conditions cannot read custom properties: they write the breakpoint tokens (breakpoint-narrow 640px,
-   breakpoint-wide 1200px) as 639px and 1199px maximums, and check.mjs fails any other width in a condition. */
+   breakpoint-wide 1200px, and for the bar breakpoint-bar 380px) as 639px, 1199px and 379px maximums, and check.mjs fails any other width
+   in a condition. */
 
 .vz {
   font: var(--text-ui);
@@ -89,15 +90,21 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 .vz-secondary { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 .vz-secondary[data-size="sm"] { font: var(--text-small); }
 .vz-phrase { white-space: nowrap; } /* words that must not break apart: "for 5 min" */
+.vz-whole { display: inline-block; max-width: 100%; } /* a name in a sentence that has a hyphen (#checkout-oncall): it goes to the next line whole, and breaks only where it is longer than a line */
 
-.vz-num { font: var(--text-data); word-spacing: calc(-1 * var(--space-1)); } /* the space before a unit is thin, in cells as in sentences */
-/* A number with its unit inside a sentence: mono figures scaled to the sentence (never below data size) on the sentence's own line height,
-   and a space that cannot break and is tightened so no gap opens. */
-.vz-qty { font-family: var(--font-mono); font-size: max(var(--text-data-size), calc(100% * var(--qty-scale))); font-weight: var(--text-data-weight); line-height: 1; white-space: nowrap; letter-spacing: normal; word-spacing: calc(-1 * var(--space-1)); } /* line-height 1: the mono's taller metrics would otherwise open the line by 2px */
+.vz-num { font: var(--text-data); font-variant-ligatures: none; word-spacing: calc(-1 * var(--space-1)); } /* the space before a unit is thin, in cells as in sentences */
+/* A number with its unit inside a sentence: the sentence's own face and weight, never broken from its unit. The mono is for figures that
+   stand under each other (vz-num), for code, axes and readouts. */
+.vz-qty { white-space: nowrap; }
+.vz-qty[data-running] { font-variant-numeric: tabular-nums; } /* changes while it is read (seconds that pass, a count of what has arrived): digits of one width, so nothing after it moves */
+/* A query, an address, a name of the data or a server's words inside a sentence or alone: it wraps where it must, and is never cut. */
+.vz-code { font-family: var(--font-mono); font-variant-ligatures: none; font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: anywhere; }
 .vz-label { font: var(--text-label); color: var(--ink-secondary); }
 .vz-link { color: inherit; text-decoration: underline; text-underline-offset: var(--space-half); text-decoration-thickness: var(--hairline); }
 .vz-link:hover { text-decoration-thickness: var(--stroke); }
 .vz-link:active, .vz-link[data-pressed] { background: var(--pressed); }
+button.vz-link { padding: 0; font: inherit; background: none; border: 0; cursor: pointer; } /* an act among links, drawn as one of them (v10): never the browser's own button */
+button.vz-link:active, button.vz-link[data-pressed] { background: var(--pressed); }
 .vz b, .vz strong { font-weight: var(--text-ui-strong-weight); } /* strong words in prose take the strong weight of the type scale, not the browser's 700 (v8: the token trace) */
 .vz-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
 .vz-links > li:has(> .vz-link + span) { display: flex; flex-wrap: wrap; align-items: baseline; align-self: stretch; } /* what a link leads to, as one block beside it: its second line stands under its first, whatever the link's own height */
@@ -119,9 +126,9 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
   height: var(--control-md); padding: 0 var(--space-3);
   font: var(--text-ui); white-space: nowrap; cursor: pointer; text-decoration: none;
   color: var(--ink); background: var(--ground);
-  border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2);
+  border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); /* its word or its icon says that it is there (v10); a field, which has none, keeps rule-control */
 }
-.vz-button:hover { background: var(--hover); border-color: var(--ink-secondary); }
+.vz-button:hover { background: var(--hover); border-color: var(--rule-control); }
 .vz-button:active, .vz-button[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* a press is painted in the next frame, never eased */
 .vz-button[data-size="sm"] { height: var(--control-sm); padding: 0 var(--space-2); font: var(--text-small); }
 .vz-button[data-tone] { border-color: transparent; font-weight: var(--text-ui-strong-weight); } /* weight belongs to the toned action, so it outranks the tools beside it */
@@ -147,12 +154,16 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 .vz-button[data-tone="red"][aria-busy="true"] { background: var(--red-pressed); }
 .vz-button[data-tone="green"][aria-busy="true"] { background: var(--green-pressed); }
 .vz-button[data-tone="yellow"][aria-busy="true"] { background: var(--yellow-pressed); }
+/* A button whose word changes when it is pressed (Acknowledge, Remove acknowledgement) is as wide as its longest word from the start, and a
+   text that counts up as wide as its longest: a row that fits before fits after, so nothing in it moves. */
+[data-room] { display: inline-flex; flex-direction: column; gap: 0; }
+[data-room]::before { content: attr(data-room); content: attr(data-room) / ""; height: 0; overflow: hidden; visibility: hidden; font-weight: var(--text-ui-strong-weight); font-variant-numeric: tabular-nums; } /* the room alone is measured with digits of one width, or 14:04 is wider than 15:16: in the words the commas would have that width too */
 .vz-skip:focus { position: absolute; left: var(--space-4); top: var(--space-2); z-index: var(--layer-skip); } /* after .vz-button, so the hidden skip link takes no height above the nav */
 /* Done, with undo: an action that has been taken replaces its button in place with what is now true and Undo. Same height, so nothing moves. */
 .vz-done { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); min-height: var(--control-md); }
 
 /* Keyboard hint: in menus and tooltips, never on a button. */
-.vz-kbd { font: var(--text-micro); padding: 0 var(--space-1); min-width: var(--icon); text-align: center; border-radius: var(--radius-1); border: var(--hairline) solid currentColor; color: inherit; }
+.vz-kbd { font: var(--text-micro); font-variant-ligatures: none; padding: 0 var(--space-1); min-width: var(--icon); text-align: center; border-radius: var(--radius-1); border: var(--hairline) solid currentColor; color: inherit; }
 .vz-menu .vz-kbd { color: var(--ink-secondary); }
 
 /* Field, select, checkbox */
@@ -166,9 +177,10 @@ fieldset.vz-field > legend { padding: 0; margin-bottom: var(--space-1); }
 }
 textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * var(--space-2)); padding-block: var(--space-2); resize: vertical; } /* a message, a description: wraps, grows by hand */
 .vz-input::placeholder { color: var(--ink-muted); }
+.vz-input::-webkit-search-cancel-button { filter: grayscale(1); } /* token-lint-ignore: the browser draws its cross in a blue of its own, which here is the primary action's; this takes the colour away and brings none */
 .vz-input[size] { width: auto; max-width: 100%; } /* a short field in a row of controls: its size attribute is its width in characters (flows G22) */
 .vz-input:hover, .vz-select:hover { border-color: var(--ink-secondary); }
-.vz-input[data-mono] { font: var(--text-data); }
+.vz-input[data-mono] { font: var(--text-data); font-variant-ligatures: none; }
 .vz-input[aria-invalid="true"] { border-color: var(--status-critical); box-shadow: inset 0 0 0 var(--hairline) var(--status-critical); }
 .vz-input:disabled, .vz-select:disabled { color: var(--ink-disabled); background: var(--sunken); border-color: var(--rule); }
 /* The arrow is two hard-stop gradients in currentColor: a select cannot hold an element, and this draws a triangle, not a colour change. The one gradient in the system. */
@@ -184,22 +196,28 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-check input:checked { background: var(--ink); border-color: var(--ink); }
 .vz-check input:checked::before { content: ""; width: var(--space-1); height: var(--space-2); margin-top: calc(-1 * var(--space-half)); border: solid var(--ground); border-width: 0 var(--stroke) var(--stroke) 0; transform: rotate(var(--diagonal)); } /* a tick, so it cannot be mistaken for the hollow healthy mark */
 .vz-check input:disabled { background: var(--sunken); border-color: var(--rule); cursor: not-allowed; }
+/* A sentence with fields in it: "Tell payments-oncall when the error ratio is above 1% for 10 min". The words are what label the fields; it
+   wraps between words, and a field with its unit is one vz-qty. */
+.vz-sentence { margin: 0; font: var(--text-body); line-height: calc(var(--control-md) + var(--space-2)); }
+.vz-sentence :is(.vz-input, .vz-select) { display: inline-block; width: auto; max-width: 100%; margin-inline: var(--space-half); vertical-align: middle; }
 /* Time range: two typed times in the system's own form ("18 Nov 09:16"), never the browser's locale picker. */
 .vz-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); min-width: 0; container-type: inline-size; }
 @container (max-width: 639px) { .vz-range { grid-template-columns: minmax(0, 1fr); } }
 
-/* Segmented control: choosing a view. The chosen segment is marked, not inverted, so it never outranks the primary action. */
-.vz-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2); background: var(--ground); } /* wider than its room (320 px), its segments wrap rather than widen the page */
-.vz-segmented button {
+/* Segmented control: choosing a view. The chosen segment is marked, not inverted, so it never outranks the primary action. Its segments are
+   buttons, or links where each is an address of its own. */
+.vz-segmented a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.vz-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); background: var(--ground); } /* wider than its room (320 px), its segments wrap rather than widen the page */
+.vz-segmented :is(button, a) {
   position: relative; flex: 1 0 auto; height: calc(var(--control-md) - 2 * var(--hairline)); padding: 0 var(--space-3); font: var(--text-ui); color: var(--ink-secondary);
   background: transparent; border: 0; border-left: var(--hairline) solid var(--rule); cursor: pointer; white-space: nowrap;
 }
-.vz-segmented button:first-child { border-left: 0; border-radius: var(--radius-1) 0 0 var(--radius-1); }
-.vz-segmented button:last-child { border-radius: 0 var(--radius-1) var(--radius-1) 0; }
-.vz-segmented button:hover { background: var(--hover); color: var(--ink); }
-.vz-segmented button[aria-pressed="true"] { background: var(--rule); color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
-.vz-segmented button:active, .vz-segmented button[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* after the chosen fill: pressing the chosen segment shows a press too (v7: the rendered press guard found the chosen fill winning) */
-.vz-segmented button:focus-visible { outline-offset: var(--hairline); z-index: var(--layer-raised); }
+.vz-segmented :is(button, a):first-child { border-left: 0; border-radius: var(--radius-1) 0 0 var(--radius-1); }
+.vz-segmented :is(button, a):last-child { border-radius: 0 var(--radius-1) var(--radius-1) 0; }
+.vz-segmented :is(button, a):hover { background: var(--hover); color: var(--ink); }
+.vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current] { background: var(--rule); color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
+.vz-segmented :is(button, a):active, .vz-segmented :is(button, a)[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* after the chosen fill: pressing the chosen segment shows a press too (v7: the rendered press guard found the chosen fill winning) */
+.vz-segmented :is(button, a):focus-visible { outline-offset: var(--hairline); z-index: var(--layer-raised); }
 
 /* Tabs */
 .vz-tabs { display: flex; gap: var(--space-6); border-bottom: var(--hairline) solid var(--rule); overflow-x: auto; scrollbar-width: none; }
@@ -224,16 +242,35 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-table tbody tr[aria-selected="true"] td, .vz-table tbody tr[aria-current] td, .vz-table tbody tr:target td { background: var(--rule); } /* the row whose detail is shown, or that the address names: chosen, like a segment */
 .vz-table tbody tr:target { scroll-margin-top: calc(4 * var(--row)); } /* the rows above it stay in view, so it is read as a row of its table */
 .vz-table tbody tr[aria-selected="true"] td[data-key], .vz-table tbody tr[aria-current] td[data-key], .vz-table tbody tr:target td[data-key] { box-shadow: inset var(--stroke) 0 0 var(--ink); }
-@media (forced-colors: active) { .vz-table tbody tr:is([aria-selected="true"], [aria-current], :target) td[data-key] { outline: var(--stroke) solid var(--ink); outline-offset: calc(-1 * var(--stroke)); } } /* fills and shadows are gone there */
+@media (forced-colors: active) { .vz-table tbody tr:is([aria-selected="true"], [aria-current], :target) td[data-key], .vz-table.vz-legend-table tr[aria-selected="true"] td:first-child { outline: var(--stroke) solid var(--ink); outline-offset: calc(-1 * var(--stroke)); } } /* fills and shadows are gone there */
 .vz-table th:first-child, .vz-table td:first-child { position: sticky; left: 0; z-index: var(--layer-sticky); box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--rule); }
 .vz-table .vz-right { text-align: right; }
+.vz-series-key { display: inline-flex; align-items: center; gap: var(--space-2); } /* a series' swatch and its name, in a table that is not the chart's own legend */
 .vz-table .vz-right + :not(.vz-right) { padding-left: var(--space-6); } /* a gutter after a right-aligned column, so its figures do not run into the words beside them */
 .vz-table td[data-key] { font: var(--text-ui-strong); }
-.vz-table td .vz-cut { max-width: min(100%, calc(var(--measure) / 2)); vertical-align: bottom; } /* a long identifier in a cell is capped and cut in the middle, so the figures beside it stay on screen */
+.vz-table td.vz-num[data-key] { font: var(--text-data); font-variant-ligatures: none; } /* an identifier (a trace) is the key in the face it has everywhere */
+/* A list of short facts (v10): each column is as wide as its words, so a name and its value stay together, and what is left of the row is empty
+   at its right. The head's band and the rows' rules go on to the edge, so the list still reads as one block. */
+@container (min-width: 640px) {
+  .vz-table[data-fit]:not([data-fold="wide"]) :is(th, td) { padding-right: var(--space-4); }
+  .vz-table[data-fit]:not([data-fold="wide"]) tr::after { content: ""; display: table-cell; width: 100%; border-bottom: var(--hairline) solid var(--rule); }
+  .vz-table[data-fit]:not([data-fold="wide"]) thead tr::after { background: var(--sunken); }
+  .vz-table[data-fit]:not([data-fold="wide"]) tbody tr:hover::after { background: var(--hover); }
+  .vz-table[data-fit]:not([data-fold="wide"]) tbody tr:is([aria-selected="true"], [aria-current])::after { background: var(--rule); }
+}
+@container (min-width: 1200px) {
+  .vz-table[data-fit] :is(th, td) { padding-right: var(--space-6); }
+  .vz-table[data-fit] tr::after { content: ""; display: table-cell; width: 100%; border-bottom: var(--hairline) solid var(--rule); }
+  .vz-table[data-fit] thead tr::after { background: var(--sunken); }
+  .vz-table[data-fit] tbody tr:hover::after { background: var(--hover); }
+  .vz-table[data-fit] tbody tr:is([aria-selected="true"], [aria-current])::after { background: var(--rule); }
+}
+.vz-table td .vz-cut { max-width: min(100%, var(--name-max)); vertical-align: bottom; } /* a long identifier in a cell is capped and cut in the middle, so the figures beside it stay on screen */
+.vz-table td[data-key] > .vz-link:has(> wbr) { display: inline-block; width: max-content; max-width: var(--name-max); } /* a name that may break after its parts ("http_requests_total") stands on one line while the table has room, whatever its widest column asks for (v10 review, V-9) */
 .vz-table td[data-key]:not(:first-child) { position: relative; }
 .vz-table td[data-key] .vz-link::after { content: ""; position: absolute; inset: 0; } /* the key link fills its cell */
 .vz-table td:has(> .vz-link:active), .vz-table td:has(> .vz-link[data-pressed]) { background: var(--pressed); }
-.vz-table td.vz-row-actions { width: 0; text-align: right; } /* the last column: "Actions…", a quiet small button that opens the row's menu */
+.vz-table td.vz-row-actions { width: 0; text-align: right; } /* the last column: the row's menu, a quiet small icon button */
 /* Sortable head: a button in the th; the th carries aria-sort. The arrow's space is always reserved. */
 .vz-sort { position: relative; display: inline-flex; align-items: center; gap: var(--space-1); font: inherit; color: inherit; background: none; border: 0; border-radius: var(--radius-1); cursor: pointer; padding: var(--space-half) var(--space-1); margin: calc(-1 * var(--space-half)) calc(-1 * var(--space-1)); }
 .vz-sort::after { content: ""; flex: none; border: var(--space-1) solid transparent; border-top-width: 0; visibility: hidden; }
@@ -246,15 +283,16 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 /* Fold form (v7): below breakpoint-narrow of table width (breakpoint-wide with data-fold="wide") a fold table keeps its key and its
    data-priority="1" columns (one or two) as columns and folds the rest into a line under them. Per row, in order:
    - the whole row is the key link's target (v8: a folded row is read and tapped as one item, so its key's line needs no touch height of its
-     own; other controls in the row, "Actions…", lie above it); the key's line: the key, then the kept columns, each keep wide (a quarter of the row) and never narrower than its longest phrase
+     own; other controls in the row, such as its menu, lie above it); the key's line: the key, then the kept columns, each keep wide (a quarter of the row) and never narrower than its longest phrase
      that cannot break ("for 10 min"), and aligned down the list because their width does not depend on their words; the key takes the
      rest and never less than key-min (half the row). Its link, and a vz-cut in it, shrink with it, so a long identifier is cut in the
      middle and a long name wraps inside the key: nothing in the key is drawn outside it (v6 review, B1). Below breakpoint-narrow a table
      with two kept columns gives the key the whole line (rule after these blocks);
    - the folded cells, label and value, on the next line;
-   - "Actions…" at the right end of the line after the key's (after the folded cells; after the kept columns when the key has its line
-     to itself), never on the key's line, so it never takes the key's room (v6 review, B1); with a coarse pointer its line is
-     control-touch tall, so its hit area stays inside the row (flows G26).
+   - the row's menu ends the line of the kept columns, at the row's right edge: the key's own line, or the next where the key has its line
+     to itself. It is one icon wide, so the key keeps well over key-min; a wider control ("Actions…") that would take the key under it wraps
+     to a line of its own (v6 review, B1: it squeezed the key). The head keeps its width free, so each head stands over its column. With a
+     coarse pointer its hit area reaches into the row's own lines and not past the row: the key's line has space-2 above it.
    A state in a kept column wraps between words (v5 review, B2.2). The row, not its cells, carries the hover, chosen and pressed fill, so
    the fill is whole. No gutter after a right-aligned column once the columns are folded (flows G21). The two forms are one pattern: each
    rule below has its twin in the other block (check.mjs). tools/audit.mjs fails a word whose centre is not its own element's (drawn over
@@ -275,14 +313,15 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] [data-priority="1"] { flex: 0 0 var(--keep); min-width: min-content; order: 1; }
   .vz-table[data-fold] th:not(:first-child):not([data-priority="1"]), .vz-table[data-fold] td:empty { display: none; }
   .vz-table[data-fold] td:not([data-key]):not([data-priority="1"]) { order: 2; font: var(--text-small); color: var(--ink); padding-top: 0; }
-  .vz-table[data-fold] td.vz-num:not([data-key]):not([data-priority="1"]) { font-family: var(--font-mono); }
-  .vz-table[data-fold] td[data-label]:not([data-priority="1"])::before { content: attr(data-label); margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
+  .vz-table[data-fold] td.vz-num:not([data-key]):not([data-priority="1"]) { font-family: var(--font-mono); font-variant-ligatures: none; }
+  .vz-table[data-fold] td[data-label]:not([data-priority="1"])::before { content: attr(data-label) " "; margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
   .vz-table[data-fold] tbody tr::after { content: ""; order: 1; flex: 0 0 100%; }
   .vz-table[data-fold] tbody tr { background: var(--ground); }
   .vz-table[data-fold] tbody tr:hover { background: var(--hover); }
   .vz-table[data-fold] tbody tr[aria-selected="true"], .vz-table[data-fold] tbody tr[aria-current], .vz-table[data-fold] tbody tr:target { background: var(--rule); }
   .vz-table[data-fold] [data-priority="1"] .vz-status { white-space: normal; }
-  .vz-table[data-fold] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto; margin-left: auto; display: flex; align-items: center; align-self: baseline; padding-block: 0; }
+  .vz-table[data-fold] td.vz-row-actions:not([data-key]) { order: 1; flex: none; width: auto; height: calc(var(--text-ui-lh) + 2 * var(--space-1)); margin-left: auto; display: flex; align-items: center; align-self: flex-start; padding-block: 0; }
+  .vz-table[data-fold]:has(td.vz-row-actions) thead tr::after { content: ""; order: 1; flex: none; width: calc(var(--control-sm) + 2 * var(--space-2)); }
   .vz-table[data-fold] .vz-right + :not(.vz-right) { padding-left: var(--space-2); }
   .vz-table[data-fold] tbody tr:has(.vz-waterfall-span:active), .vz-table[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) { background: var(--pressed); }
   .vz-table[data-fold] tbody tr td, .vz-table[data-fold] tbody tr:hover td, .vz-table[data-fold] tbody tr[aria-selected="true"] td, .vz-table[data-fold] tbody tr[aria-current] td, .vz-table[data-fold] tbody tr:target td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
@@ -303,34 +342,34 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] [data-priority="1"] { flex: 0 0 var(--keep); min-width: min-content; order: 1; }
   .vz-table[data-fold="wide"] th:not(:first-child):not([data-priority="1"]), .vz-table[data-fold="wide"] td:empty { display: none; }
   .vz-table[data-fold="wide"] td:not([data-key]):not([data-priority="1"]) { order: 2; font: var(--text-small); color: var(--ink); padding-top: 0; }
-  .vz-table[data-fold="wide"] td.vz-num:not([data-key]):not([data-priority="1"]) { font-family: var(--font-mono); }
-  .vz-table[data-fold="wide"] td[data-label]:not([data-priority="1"])::before { content: attr(data-label); margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
+  .vz-table[data-fold="wide"] td.vz-num:not([data-key]):not([data-priority="1"]) { font-family: var(--font-mono); font-variant-ligatures: none; }
+  .vz-table[data-fold="wide"] td[data-label]:not([data-priority="1"])::before { content: attr(data-label) " "; margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
   .vz-table[data-fold="wide"] tbody tr::after { content: ""; order: 1; flex: 0 0 100%; }
   .vz-table[data-fold="wide"] tbody tr { background: var(--ground); }
   .vz-table[data-fold="wide"] tbody tr:hover { background: var(--hover); }
   .vz-table[data-fold="wide"] tbody tr[aria-selected="true"], .vz-table[data-fold="wide"] tbody tr[aria-current], .vz-table[data-fold="wide"] tbody tr:target { background: var(--rule); }
   .vz-table[data-fold="wide"] [data-priority="1"] .vz-status { white-space: normal; }
-  .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto; margin-left: auto; display: flex; align-items: center; align-self: baseline; padding-block: 0; }
+  .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 1; flex: none; width: auto; height: calc(var(--text-ui-lh) + 2 * var(--space-1)); margin-left: auto; display: flex; align-items: center; align-self: flex-start; padding-block: 0; }
+  .vz-table[data-fold="wide"]:has(td.vz-row-actions) thead tr::after { content: ""; order: 1; flex: none; width: calc(var(--control-sm) + 2 * var(--space-2)); }
   .vz-table[data-fold="wide"] .vz-right + :not(.vz-right) { padding-left: var(--space-2); }
   .vz-table[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active), .vz-table[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) { background: var(--pressed); }
   .vz-table[data-fold="wide"] tbody tr td, .vz-table[data-fold="wide"] tbody tr:hover td, .vz-table[data-fold="wide"] tbody tr[aria-selected="true"] td, .vz-table[data-fold="wide"] tbody tr[aria-current] td, .vz-table[data-fold="wide"] tbody tr:target td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
 }
 /* Below breakpoint-narrow a row cannot hold a readable key beside two kept columns: the key takes the whole first line, and the kept
-   columns open the second, under their heads, which fold the same way, with "Actions…" at its right end, where there is room (v6 review,
-   B1: a pod name was squeezed to 87 px at 400 px). */
+   columns open the second, under their heads, which fold the same way, with the row's menu at its right end (v6 review, B1: a pod name was
+   squeezed to 87 px at 400 px). */
 @container (max-width: 639px) {
   .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) :is(th:first-child, td[data-key]) { flex-basis: 100%; }
-  .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) td.vz-row-actions:not([data-key]) { order: 1; }
+  .vz-table[data-fold] td[data-line] { flex: 0 0 100%; } /* a state, a sentence: a line of its own, so the same fact stands at the same place in every row */
   @media (pointer: coarse) {
-    /* in the middle line "Actions…" is drawn at its own height and its 44 px hit area reaches past it: the line stays as tall as the figures
+    /* in the middle line the menu is drawn at its own height and its 44 px hit area reaches past it: the line stays as tall as the figures
        (v7 review, m1: density). The key's line ends that far above it, so a tap on the key's last words is the key's (audit: hit-area). */
-    .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) td.vz-row-actions:not([data-key]) { min-height: 0; }
     .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) tbody td[data-key] { padding-bottom: calc((var(--control-touch) - var(--control-sm)) / 2); }
   }
 }
 
 /* Status: a mark with its own shape, then a word. Shape and word carry the state; colour reinforces it. */
-.vz-status { display: inline-flex; align-items: flex-start; gap: var(--space-2); color: var(--ink); } /* its words wrap when there is no room (a long state at 320 px, a folded table's kept column), and the mark stays centred on the first line; in a table cell that does not fold they stay on one line, as the cell's words do */
+.vz-status { display: inline-flex; align-items: baseline; gap: var(--space-2); color: var(--ink); } /* its words wrap when there is no room (a long state at 320 px, a folded table's kept column), and the mark stays centred on the first line; in a table cell that does not fold they stay on one line, as the cell's words do */
 .vz-status::before, .vz-mark { content: ""; display: inline-block; flex: none; width: var(--mark-size); height: var(--stroke); background: var(--ink-muted); } /* unknown: a dash */
 .vz-status[data-state="critical"]::before, .vz-mark[data-state="critical"] { height: var(--mark-size); background: var(--status-critical); } /* solid square */
 .vz-status[data-state="warn"]::before, .vz-mark[data-state="warn"] { width: calc(var(--mark-size) - var(--space-half)); height: calc(var(--mark-size) - var(--space-half)); margin-inline: var(--hairline); background: var(--status-warn); transform: rotate(var(--diagonal)); box-shadow: inset 0 0 0 var(--hairline) var(--status-warn-edge); } /* diamond */
@@ -338,11 +377,13 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-status[data-state="info"]::before, .vz-mark[data-state="info"] { height: var(--space-1); background: var(--status-info); } /* bar: a note, a deploy, a notification sent, an escalation */
 /* What a person has done about a state. Neutral: the severity keeps its colour only while nobody has it. */
 .vz-status[data-state="ack"]::before, .vz-mark[data-state="ack"] { height: var(--mark-size); background: transparent; border: var(--hairline) solid var(--ink-secondary); border-left-width: calc(var(--mark-size) / 2); } /* half-filled square: someone has it */
-.vz-status[data-state="silenced"]::before, .vz-mark[data-state="silenced"] { height: var(--mark-size); background: transparent; border: 0 solid var(--ink-secondary); border-inline-width: var(--stroke); } /* two bars: paused */
+.vz-status[data-state="silenced"]::before, .vz-mark[data-state="silenced"] { height: var(--mark-size); background: transparent; border: 0 solid var(--ink-secondary); border-inline-width: calc(3 * var(--mark-size) / 10); } /* two bars: paused. As wide as the gap between them, or they read as two letters */
 .vz-status[data-state="ruled-out"]::before, .vz-mark[data-state="ruled-out"] { width: calc(var(--mark-size) + var(--stroke)); margin-inline: calc(var(--stroke) / -2); background: var(--ink-muted); transform: rotate(calc(-1 * var(--diagonal))); } /* slash: struck out */
+/* Blind: a monitor that cannot be evaluated, so nobody will be told and nobody chose that. The warning diamond with the dash of "unknown" cut out of it. */
+.vz-status[data-state="blind"]::before, .vz-mark[data-state="blind"] { height: var(--mark-size); background: var(--status-warn-edge); clip-path: polygon(50% 0, 100% calc(50% - var(--hairline)), 0 calc(50% - var(--hairline)), 50% 0, 50% 100%, 0 calc(50% + var(--hairline)), 100% calc(50% + var(--hairline)), 50% 100%); }
 .vz-mark[data-state="agent"] { width: var(--stroke); height: 1lh; background: var(--ink-muted); } /* the agent's rule, as the mark of a line an agent wrote (Timeline) */
-.vz-status::before { margin-top: calc((1lh - var(--stroke)) / 2); } /* the dash and the slash */
-.vz-status:is([data-state="critical"], [data-state="ok"], [data-state="ack"], [data-state="silenced"])::before { margin-top: calc((1lh - var(--mark-size)) / 2); }
+.vz-status::before { align-self: flex-start; margin-top: calc((1lh - var(--stroke)) / 2); } /* the dash and the slash. The words alone are on the baseline: a state in a cell stands on its row's line (v10: it was 1 to 2 px low) */
+.vz-status:is([data-state="critical"], [data-state="blind"], [data-state="ok"], [data-state="ack"], [data-state="silenced"])::before { margin-top: calc((1lh - var(--mark-size)) / 2); }
 .vz-status[data-state="warn"]::before { margin-top: calc((1lh - var(--mark-size) + var(--space-half)) / 2); }
 .vz-status[data-state="info"]::before { margin-top: calc((1lh - var(--space-1)) / 2); }
 
@@ -350,19 +391,25 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-dashboard { container-type: inline-size; }
 .vz-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--space-6); }
 .vz-grid > * { grid-column: span 6; min-width: 0; }
+.vz-grid > [data-span="2"] { grid-column: span 2; }
 .vz-grid > [data-span="3"] { grid-column: span 3; }
 .vz-grid > [data-span="4"] { grid-column: span 4; }
+.vz-grid > [data-span="5"] { grid-column: span 5; }
+.vz-grid > [data-span="7"] { grid-column: span 7; }
+.vz-grid > [data-span="8"] { grid-column: span 8; }
+.vz-grid > [data-span="9"] { grid-column: span 9; }
+.vz-grid > [data-span="10"] { grid-column: span 10; }
 .vz-grid > [data-span="12"] { grid-column: span 12; }
-@container (max-width: 1199px) { .vz-grid > [data-span="3"], .vz-grid > [data-span="4"] { grid-column: span 6; } }
+@container (max-width: 1199px) { .vz-grid > :is([data-span="2"], [data-span="3"], [data-span="4"], [data-span="5"]) { grid-column: span 6; } .vz-grid > :is([data-span="7"], [data-span="8"], [data-span="9"], [data-span="10"]) { grid-column: span 12; } }
 @container (max-width: 639px) { .vz-grid { gap: var(--space-4); } .vz-grid > * , .vz-grid > [data-span] { grid-column: span 12; } }
 
 /* Panel */
-.vz-panel { border-top: var(--hairline) solid var(--ink); padding-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.vz-panel { border-top: var(--hairline) solid var(--ink); padding-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .vz-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 .vz-panel-title { font: var(--text-ui-strong); margin: 0; }
 .vz-panel-meta { font: var(--text-small); color: var(--ink-muted); display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
 .vz-panel-meta > * { min-width: 0; } /* each part stays on one line while it fits one; a part longer than the line wraps rather than widen the page (flows 12 at 320 px) */
-.vz-panel-note { color: var(--ink); font-weight: var(--text-ui-strong-weight); } /* "Showing the previous query", "Not updating" */
+.vz-panel-note { color: var(--ink); font-weight: var(--text-ui-strong-weight); } /* "Showing the previous query", "Not updated for 5 min" */
 /* The region under the head. Every view in it starts with a strip of words about the data, never the data: a chart's strip above the plot
    (unit and marker words), a table's caption. The waiting line lies over that strip: it reserves nothing, moves nothing, and never covers
    data, a unit, a tick or a column head. In a chart it starts after the value axis. With a coarse pointer the strip is control-touch tall,
@@ -399,13 +446,13 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-plot[hidden] { display: none; }
 .vz-chart > .vz-empty { height: calc(var(--chart-plot) - var(--space-6) + var(--strip)); padding-top: var(--strip); max-width: none; } /* empty in the plot's place, at its height */
 .vz-chart > .vz-empty > p { max-width: var(--measure); } /* its ground covers the plot; its sentences keep the measure */
-@media (forced-colors: active) { .vz-chart :is(.vz-plot, .vz-swatch) { forced-color-adjust: none; } .vz-plot { background: var(--ground); } } /* a line and its key keep the one colour that ties them together, on the ground they were chosen for */
+@media (forced-colors: active) { .vz-plot { background: var(--ground); } } /* its lines keep their colours there (the rule is at the end, with the other parts that do), on the ground they were chosen for */
 /* An error after a result was drawn: the message lies over the plot (laid out, hidden), the legend keeps the previous result's figures and is inert. */
 .vz-chart[data-error] > .vz-empty { position: absolute; inset: 0 0 auto 0; z-index: var(--layer-raised); background: var(--ground); }
 .vz-chart[data-error] > .vz-plot, .vz-chart[data-error] .vz-chart-foot > .vz-controls { visibility: hidden; }
 .vz-chart[data-error] .vz-legend-table tbody tr[data-key] { cursor: default; }
 .vz-chart[data-error] .vz-legend-table .vz-swatch { background: transparent; box-shadow: inset 0 0 0 var(--hairline) var(--series-other); border: 0; } /* the legend keeps the previous figures; no line is drawn, so no swatch claims a colour (v5 review, m3) */
-.vz-plot text { font: var(--text-micro); fill: var(--ink-muted); }
+.vz-plot text { font: var(--text-micro); font-variant-ligatures: none; fill: var(--ink-muted); }
 .vz-plot line, .vz-plot path, .vz-plot polyline, .vz-plot rect { vector-effect: non-scaling-stroke; }
 .vz-plot .vz-gridline { stroke: var(--rule); stroke-width: var(--hairline); }
 .vz-plot .vz-baseline { stroke: var(--rule-control); stroke-width: var(--hairline); }
@@ -448,7 +495,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-swatch[data-series="other"] { height: var(--mark); background: var(--sunken); border-block: var(--hairline) solid var(--series-other); }
 .vz-table.vz-legend-table th { background: transparent; padding-block: 0; height: var(--legend-head); }
 .vz-table.vz-legend-table td { height: var(--legend-row); font: var(--text-small); } /* in collapsed borders a cell's height holds its rule */
-.vz-table.vz-legend-table td.vz-num { font: var(--text-data); white-space: nowrap; }
+.vz-table.vz-legend-table td.vz-num { font: var(--text-data); font-variant-ligatures: none; white-space: nowrap; }
 .vz-table.vz-legend-table th:first-child, .vz-table.vz-legend-table td:first-child { box-shadow: none; }
 .vz-table.vz-legend-table tbody tr[data-key] { cursor: pointer; }
 .vz-table.vz-legend-table tbody tr[data-key]:active td, .vz-table.vz-legend-table tbody tr[data-key][data-pressed] td { background: var(--pressed); color: var(--ink); }
@@ -481,7 +528,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-legend-note > p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* one line per fact, so the reserved height holds; the script cuts long label sets in the middle */
 @container (max-width: 639px) { .vz-table.vz-legend-table [data-priority="2"] { display: none; } }
 .vz-probe { position: absolute; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; white-space: nowrap; font: var(--text-small); } /* one character of each kind of text the script measures: it reads their real size and spacing here */
-.vz-probe > [data-text="micro"] { font: var(--text-micro); } .vz-probe > [data-text="small"] { font: var(--text-small); } .vz-probe > [data-text="label"] { font: var(--text-label); }
+.vz-probe > [data-text="micro"] { font: var(--text-micro); font-variant-ligatures: none; } .vz-probe > [data-text="small"] { font: var(--text-small); } .vz-probe > [data-text="label"] { font: var(--text-label); }
 .vz-probe > [data-text="strong"] { font: var(--text-small); font-weight: var(--text-ui-strong-weight); }
 /* Text form: the view's digest, the same facts as the picture, in sentences. */
 .vz-text-form ul { margin: 0; padding-left: var(--space-4); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
@@ -548,10 +595,11 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-docs-nowrap { white-space: nowrap; } /* a date in code never breaks at its hyphens (review 2, N9) */
 .vz-docs-list { margin: 0; padding-left: var(--space-6); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
 .vz-docs-list .vz-docs-list { margin-top: var(--space-1); }
-.vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-size: var(--text-code-size); font-variant-ligatures: none; padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: break-word; } /* no ligatures: the font draws |= as one sign, which nobody can type */
-.vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); width: fit-content; min-width: min(100%, var(--measure)); max-width: 100%; } /* as wide as its code, so Copy stays near what it copies (R10) */
+.vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-variant-ligatures: none; font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: break-word; }
+.vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); width: fit-content; min-width: min(100%, var(--measure-steps)); max-width: 100%; } /* as wide as its code, so Copy stays near what it copies (R10) */
 .vz-docs-code-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
-.vz-docs-code pre { margin: 0; font: var(--text-code); padding: var(--space-2) var(--space-3); background: var(--sunken); color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; animation: vz-docs-code-edge linear both; animation-timeline: scroll(self inline); }
+.vz-docs-code pre { margin: 0; font: var(--text-code); font-variant-ligatures: none; padding: var(--space-2) var(--space-3); background: var(--sunken); color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; animation: vz-docs-code-edge linear both; animation-timeline: scroll(self inline); }
+.vz-docs-code pre code { font: inherit; }
 @keyframes vz-docs-code-edge { from { box-shadow: inset calc(-1 * var(--stroke)) 0 0 var(--rule-control); } to { box-shadow: inset calc(-1 * var(--stroke)) 0 0 transparent; } } /* the strip's edge (Table), inside the block's hairline: shown while there is more to the right (R3) */
 .vz-docs-fold > summary { font: var(--text-ui); color: var(--ink); gap: var(--space-2); list-style: none; } /* a disclosure drawn as one: the contents' chevron, its words an action (review 2, N5) */
 .vz-docs-fold > summary::-webkit-details-marker { display: none; }
@@ -590,19 +638,24 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 
 /* Menu and tooltip: raised surfaces */
 .vz-menu { min-width: var(--overlay-min); padding: var(--space-1); background: var(--raised); border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); }
-.vz-menu [role^="menuitem"] { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); width: 100%; height: var(--row); padding: 0 var(--space-2); font: inherit; color: inherit; text-align: left; background: transparent; border: 0; border-radius: var(--radius-2); cursor: pointer; } /* a div or a real button */
-.vz-menu [role^="menuitem"]:hover, .vz-menu [role^="menuitem"][data-active] { background: var(--hover); }
-.vz-menu [role^="menuitem"]:active, .vz-menu [role^="menuitem"][data-pressed] { background: var(--pressed); }
+.vz-menu [role^="menuitem"]:where(:not(.vz-button)) { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); width: 100%; height: var(--row); padding: 0 var(--space-2); font: inherit; color: inherit; text-align: left; background: transparent; border: 0; border-radius: var(--radius-2); cursor: pointer; } /* a div or a real button */
+.vz-menu [role^="menuitem"]:where(:not(.vz-button)):hover, .vz-menu [role^="menuitem"][data-active] { background: var(--hover); }
+.vz-menu [role^="menuitem"]:where(:not(.vz-button)):active, .vz-menu [role^="menuitem"]:where(:not(.vz-button))[data-pressed] { background: var(--pressed); }
 /* Rows that hold a choice (menuitemradio, menuitemcheckbox): a tick column is reserved in every such row; the chosen one is ticked and strong. */
 .vz-menu [aria-checked] { justify-content: flex-start; gap: var(--space-2); }
-.vz-menu [aria-checked]::before { content: ""; flex: none; width: var(--space-1); height: var(--space-2); margin: calc(-1 * var(--space-half)) calc((var(--icon) - var(--space-1)) / 2) 0; border: solid transparent; border-width: 0 var(--stroke) var(--stroke) 0; transform: rotate(var(--diagonal)); }
+.vz-menu [aria-checked]::before { content: ""; flex: none; width: var(--space-1); height: var(--space-2); margin: calc(-1 * var(--space-half)) calc((var(--icon) - var(--space-1)) / 2) 0; border: solid var(--ink); border-width: 0 var(--stroke) var(--stroke) 0; transform: rotate(var(--diagonal)); }
+.vz-menu [aria-checked]:not([aria-checked="true"])::before { visibility: hidden; } /* its room stays. Not a transparent line: forced colours paint that one, and every row would be ticked (v10, second review, W-1) */
 .vz-menu [aria-checked="true"] { font: var(--text-ui-strong); }
-.vz-menu [aria-checked="true"]::before { border-color: var(--ink); }
 .vz-menu [aria-checked] .vz-kbd { margin-left: auto; }
 .vz-menu [role="separator"] { height: var(--hairline); margin: var(--space-1) 0; background: var(--rule); }
 /* A menu that confirms a cautionary choice: a sentence that says what will happen, then the confirming button (yellow for caution). */
 .vz-menu-note { margin: 0; padding: var(--space-2); font: var(--text-small); color: var(--ink-secondary); max-width: calc(var(--overlay-min) + var(--space-12)); }
 .vz-menu > .vz-controls { padding: var(--space-2); }
+/* A small form that opens from its button: the time range, a silence, a variable, what will be saved. The box, the place and the sheet of a
+   menu; its role is dialog, because a menu cannot hold a field. */
+.vz-menu-form { display: flex; flex-direction: column; gap: var(--space-3); width: var(--menu-form); max-width: calc(var(--viewport-inline) - 2 * var(--space-4)); padding: var(--space-3); white-space: normal; }
+.vz-menu-form > p { margin: 0; }
+.vz-menu-form > .vz-controls { padding: 0; }
 /* Where a menu opens: anchored under the control that opened it, its left edge on the control's; flipped above when there is no room below.
    With a coarse pointer below breakpoint-narrow it is a sheet across the bottom of the screen. */
 .vz-menu-anchor { position: relative; display: inline-block; }
@@ -618,6 +671,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 }
 @media (pointer: coarse) and (max-width: 639px) {
   .vz-menu-anchor > .vz-menu, .vz-menu-anchor > .vz-menu[data-align="end"], .vz-menu-anchor > .vz-menu[data-flip] { position: fixed; left: 0; right: 0; top: auto; bottom: 0; padding: var(--space-2) var(--space-2) var(--space-4); border-radius: var(--radius-3) var(--radius-3) 0 0; } /* whatever side it would anchor to: the sheet is the screen's width */
+  .vz-menu-anchor > .vz-menu-form { width: auto; max-width: none; }
 }
 .vz-tooltip { display: inline-block; font: var(--text-small); padding: var(--space-1) var(--space-2); max-width: var(--overlay-min); background: var(--ink); color: var(--ground); border-radius: var(--radius-2); }
 
@@ -680,6 +734,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-section-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: 0; }
 /* A section: its heading and its content, space-3 apart; sections are space-8 apart, so a heading belongs to what is under it. */
 .vz-section { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.vz-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-height: var(--control-md); } /* its title and the one act it is there for */
 .vz-sections, .vz-split > * { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; }
 .vz-split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-8); }
 @container (max-width: 639px) { .vz-split { grid-template-columns: minmax(0, 1fr); gap: var(--space-8); } }
@@ -730,11 +785,12 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-waterfall .vz-waterfall-time { width: 50%; } /* half the table; below breakpoint-narrow the bar has its own full-width line */
 .vz-waterfall-bar { display: block; height: var(--space-2); margin-left: calc(var(--at) * 100%); width: max(var(--stroke), calc(var(--len) * 100%)); background: var(--ink-muted); } /* a 14 ms span in a 7 s trace is still a stroke wide */
 .vz-waterfall tr[data-heavy] .vz-waterfall-bar { background: var(--ink); }
-.vz-waterfall-scale { display: flex; justify-content: space-between; gap: var(--space-2); font: var(--text-micro); font-weight: var(--text-data-weight); color: var(--ink-muted); } /* the column head: the trace's start and end */
+.vz-waterfall-scale { display: flex; justify-content: space-between; gap: var(--space-2); font: var(--text-micro); font-variant-ligatures: none; font-weight: var(--text-data-weight); color: var(--ink-muted); } /* the column head: the trace's start and end */
 @container (max-width: 639px) {
   .vz-waterfall[data-fold] tbody tr { align-items: center; }
   .vz-waterfall[data-fold] td[data-key] { display: flex; align-items: center; padding-left: calc(var(--space-1) + var(--depth, 0) * var(--space-3)); } /* toggle and name on one line */
   .vz-waterfall[data-fold] .vz-waterfall-span { flex-wrap: wrap; column-gap: var(--space-2); }
+  .vz-waterfall[data-fold] .vz-waterfall-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-name); line-clamp: var(--clamp-name); white-space: normal; overflow-wrap: anywhere; } /* the bar has a line of its own, so a name may take two: what a slow span is called is never cut first */
   .vz-waterfall[data-fold] .vz-waterfall-inside { min-width: 0; white-space: normal; } /* "3 spans inside, 1 failed" goes under the name rather than cutting it */
   .vz-waterfall[data-fold] .vz-waterfall-time { flex: 0 0 100%; order: 1; width: auto; min-width: 0; padding-block: var(--space-1); } /* the bars keep one scale: a line of their own, the table's full width */
 }
@@ -742,19 +798,20 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
   .vz-waterfall[data-fold="wide"] tbody tr { align-items: center; }
   .vz-waterfall[data-fold="wide"] td[data-key] { display: flex; align-items: center; padding-left: calc(var(--space-1) + var(--depth, 0) * var(--space-3)); } /* toggle and name on one line */
   .vz-waterfall[data-fold="wide"] .vz-waterfall-span { flex-wrap: wrap; column-gap: var(--space-2); }
+  .vz-waterfall[data-fold="wide"] .vz-waterfall-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-name); line-clamp: var(--clamp-name); white-space: normal; overflow-wrap: anywhere; } /* the bar has a line of its own, so a name may take two: what a slow span is called is never cut first */
   .vz-waterfall[data-fold="wide"] .vz-waterfall-inside { min-width: 0; white-space: normal; } /* "3 spans inside, 1 failed" goes under the name rather than cutting it */
   .vz-waterfall[data-fold="wide"] .vz-waterfall-time { flex: 0 0 100%; order: 1; width: auto; min-width: 0; padding-block: var(--space-1); } /* the bars keep one scale: a line of their own, the table's full width */
 }
-@media (pointer: coarse) { .vz-tree-toggle, .vz-tree-gap { width: var(--control-touch); height: var(--control-touch); margin-right: 0; } .vz-log-tail > .vz-button { margin-block: calc((var(--control-touch) - var(--control-sm)) / 2); } }
+@media (pointer: coarse) { .vz-tree-toggle, .vz-tree-gap { width: var(--control-touch); margin-right: 0; } .vz-tree-toggle { height: var(--control-touch); } .vz-log-tail > .vz-button { margin-block: calc((var(--control-touch) - var(--control-sm)) / 2); } }
 
 /* Log lines: what a program wrote, newest first, read line by line. Time (with milliseconds) is the key; the message wraps (nothing scrolls
    sideways) and is cut after four lines with a button for the rest; a matched search term is marked like an insertion. Error and warn lines
    carry their status mark; info and debug carry the word only. A level every line shares is stated once in the caption, not per line. */
 .vz-log td { vertical-align: baseline; padding-block: calc((var(--row) - var(--text-data-lh)) / 2); height: auto; }
-.vz-log td[data-key] { font: var(--text-data); }
-.vz-log-level { font: var(--text-data); color: var(--ink-secondary); }
+.vz-log td[data-key] { font: var(--text-data); font-variant-ligatures: none; }
+.vz-log-level { font: var(--text-data); font-variant-ligatures: none; color: var(--ink-secondary); }
 .vz-log-level .vz-status { font: inherit; color: var(--ink); gap: var(--space-1); }
-.vz-log-msg { width: 100%; min-width: var(--overlay-min); font: var(--text-data); white-space: pre-wrap; overflow-wrap: anywhere; } /* never narrower than an overlay, so a long pod name cannot squeeze it to a word a line */
+.vz-log-msg { width: 100%; min-width: var(--overlay-min); font: var(--text-data); font-variant-ligatures: none; white-space: pre-wrap; overflow-wrap: anywhere; } /* never narrower than an overlay, so a long pod name cannot squeeze it to a word a line */
 .vz-table td.vz-log-msg { white-space: pre-wrap; }
 .vz-log-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-lines); line-clamp: var(--clamp-lines); overflow: hidden; }
 .vz-log tr[data-open] .vz-log-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
@@ -762,12 +819,33 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-log-msg > .vz-button[data-quiet] { margin-left: calc(-1 * var(--space-2)); } /* its words line up with the message's */
 .vz-log-msg > .vz-button:focus-visible { outline-offset: calc(-1 * var(--stroke)); } /* against the edge of a table that scrolls: the ring is drawn inside (v8) */
 .vz-match { padding: 0; color: var(--ink); background: var(--rule); font-weight: var(--text-data-strong-weight); } /* a matched term: weight and the chosen fill, like an insertion in a diff */
-.vz-log-tail { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-3); min-height: var(--strip); } /* the strip: count and order, and while paused the held lines */
+.vz-log-tail { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); min-height: var(--strip); } /* the strip: count and order, and while paused the held lines */
+/* A line opens (v10): its time is the button, and under the line stand every label it has, its trace and Copy. Folded, they are only there, so
+   a line at rest is its time and its message, and the whole line is the button. */
+.vz-log-open { display: inline-flex; align-items: center; padding: 0; font: inherit; color: inherit; background: none; border: 0; border-radius: var(--radius-1); cursor: pointer; }
+.vz-log-open::before { content: ""; margin-right: var(--space-2); border: var(--space-1) solid transparent; border-right-width: 0; border-left-color: var(--ink-muted); } /* a triangle pointing at what it would open, as in a trace */
+.vz-log-open[aria-expanded="true"]::before { margin-right: var(--space-1); border-width: var(--space-1) var(--space-1) 0; border-color: var(--ink-muted) transparent transparent; }
+.vz-log-open::after { content: ""; position: absolute; inset: 0; }
+.vz-log-open:active, .vz-log-open[data-pressed] { background: var(--pressed); }
+.vz-table .vz-log-detail > td:not([data-key]):not([data-priority]) { position: static; flex: 1 1 100%; height: auto; padding: var(--space-2) var(--space-2) var(--space-3) var(--space-6); white-space: normal; box-shadow: none; }
+.vz-table .vz-log-detail > td, .vz-table tbody .vz-log-detail:hover > td, .vz-log[data-fold] tbody tr.vz-log-detail, .vz-log[data-fold] tbody tr.vz-log-detail:hover { background: var(--sunken); }
+.vz-table .vz-log-detail[hidden] { display: none; }
+.vz-log-detail .vz-controls { margin-top: var(--space-3); } /* so far that a finger on the last label's link does not meet Copy's hit area */
+/* Nor does a folded log have a head: over one column it would say "Time" above times, and take a line's height. The order is in the view's menu. */
+@container (max-width: 1199px) {
+  .vz-log[data-fold="wide"] thead { display: none; }
+  .vz-log[data-fold="wide"] tr:has(> td > .vz-log-open) > td[data-label] { display: none; }
+}
 @container (max-width: 639px) {
-  .vz-log[data-fold] td.vz-log-msg:not([data-key]):not([data-priority]) { flex: 0 0 100%; order: 1; min-width: 0; padding-top: 0; font: var(--text-data); color: var(--ink); white-space: pre-wrap; } /* the message is what the list is for: its full width and size, never folded small */
+  .vz-log[data-fold] thead { display: none; }
+  .vz-log[data-fold] tr:has(> td > .vz-log-open) > td[data-label] { display: none; }
+  .vz-table .vz-log-detail > td:not([data-key]):not([data-priority]) { padding: var(--space-1) var(--space-2) var(--space-2); }
+}
+@container (max-width: 639px) {
+  .vz-log[data-fold] td.vz-log-msg:not([data-key]):not([data-priority]) { flex: 0 0 100%; order: 1; min-width: 0; padding-top: 0; font: var(--text-data); font-variant-ligatures: none; color: var(--ink); white-space: pre-wrap; } /* the message is what the list is for: its full width and size, never folded small */
 }
 @container (max-width: 1199px) {
-  .vz-log[data-fold="wide"] td.vz-log-msg:not([data-key]):not([data-priority]) { flex: 0 0 100%; order: 1; min-width: 0; padding-top: 0; font: var(--text-data); color: var(--ink); white-space: pre-wrap; } /* the message is what the list is for: its full width and size, never folded small */
+  .vz-log[data-fold="wide"] td.vz-log-msg:not([data-key]):not([data-priority]) { flex: 0 0 100%; order: 1; min-width: 0; padding-top: 0; font: var(--text-data); font-variant-ligatures: none; color: var(--ink); white-space: pre-wrap; } /* the message is what the list is for: its full width and size, never folded small */
 }
 
 /* Agent claim: something an agent wrote. A rule down its left edge and a first line that says who wrote it and whether a person has checked it. */
@@ -788,13 +866,18 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-change > :not(.vz-check) { margin-left: calc(var(--icon) + var(--space-2)); }
 .vz-change .vz-check { font: var(--text-ui-strong); align-items: flex-start; }
 .vz-change .vz-check input { margin-top: var(--space-half); }
-.vz-change-sign { font: var(--text-data-strong); color: var(--ink-secondary); }
+.vz-change-sign { font: var(--text-data-strong); font-variant-ligatures: none; color: var(--ink-secondary); }
 .vz-change-why { margin: 0; color: var(--ink-secondary); max-width: var(--measure); }
 .vz-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .vz-diff > * { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .vz-diff del { text-decoration: line-through; color: var(--ink-muted); }
 .vz-diff ins { text-decoration: none; font-weight: var(--text-ui-strong-weight); background: var(--rule); }
 @container (max-width: 639px) { .vz-diff { grid-template-columns: minmax(0, 1fr); } }
+/* Two drawings of one thing, as it is and as it would be: whole panels, a figure each, its caption saying which it is. */
+.vz-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-4) var(--space-6); min-width: 0; }
+.vz-compare > figure { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; }
+.vz-compare > figure > figcaption { font: var(--text-label); color: var(--ink-secondary); }
+@container (max-width: 639px) { .vz-compare { grid-template-columns: minmax(0, 1fr); } }
 
 /* Secret shown once: the well on its own line, its buttons under it. */
 .vz-secret { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
@@ -808,19 +891,28 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-notice-group > :first-child { align-self: flex-start; }
 .vz-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); background: var(--ground); border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2); }
 .vz-notice p { margin: 0; flex: 1 1 var(--overlay-min); min-width: 0; }
+.vz-notice > .vz-mark { align-self: flex-start; margin-top: calc((1lh - var(--mark-size)) / 2); } /* beside the first line, whatever the words' number of lines */
 .vz-notice[data-floating] { position: fixed; left: var(--space-4); bottom: var(--space-4); z-index: var(--layer-notice); width: var(--dialog); max-width: calc(100% - 2 * var(--space-4)); margin: 0; padding: var(--space-3) var(--space-4); background: var(--raised); border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); }
 
 /* First run: no data yet, and how to send some. */
-.vz-start { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--measure); min-width: 0; }
-.vz-start > p { margin: 0; color: var(--ink-secondary); }
+.vz-start { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--measure-steps); min-width: 0; }
+.vz-start > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 .vz-steps { list-style: none; margin: 0; padding: 0; counter-reset: step; display: flex; flex-direction: column; gap: var(--space-4); }
 .vz-steps > li { counter-increment: step; display: grid; grid-template-columns: var(--space-6) minmax(0, 1fr); row-gap: var(--space-2); }
-.vz-steps > li::before { content: counter(step); font: var(--text-data); color: var(--ink-muted); }
+.vz-steps > li::before { content: counter(step); font: var(--text-data); font-variant-ligatures: none; color: var(--ink-muted); }
 .vz-steps > li > * { grid-column: 2; margin: 0; min-width: 0; }
 
 /* Query well */
-.vz-query { font: var(--text-code); padding: var(--space-1) var(--space-3); background: var(--sunken); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; min-width: 0; }
+.vz-query { font: var(--text-code); font-variant-ligatures: none; padding: var(--space-1) var(--space-3); background: var(--sunken); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; min-width: 0; }
+.vz-query[data-edit] { background: var(--ground); border-color: var(--rule-control); } /* a query that is typed is a field, and has a field's line; one that is only shown is text on sunken */
+.vz-query[data-edit]:hover { border-color: var(--ink-secondary); }
+.vz-query[data-wrap] { min-height: var(--control-md); max-height: calc(6 * var(--text-code-lh) + var(--space-3)); padding-block: calc((var(--control-md) - var(--text-code-lh)) / 2 - var(--hairline)); white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; } /* one line to six, then it scrolls */
+.vz-query[aria-invalid="true"] { border-color: var(--status-critical); }
+.vz-query[aria-invalid="true"] .vz-query-error { text-decoration: underline wavy var(--status-critical); text-decoration-skip-ink: none; text-underline-offset: var(--space-half); }
+.vz-query-word { color: var(--ink-secondary); } /* structure by weight and ink, never by colour: what a query reads is strong, what it does to it is quiet */
+.vz-query-hint { color: var(--ink-muted); }
 textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink); }
+.vz-query b { font-weight: var(--text-data-strong-weight); } /* the mono's strong is 500 */
 
 /* Progress: measured work. The bar exists only when its length is a real fraction. */
 .vz-progress { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
@@ -831,21 +923,353 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-progress-text > :first-child { flex: 1; min-width: 0; }
 .vz-progress-action { font: inherit; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: var(--space-half); position: relative; }
 
+/* ---- The parts of a view (v10). project/views.md says which part stands where, what each holds and what leaves first on a narrow screen. ---- */
+
+/* Icon: 16 px, one line in the colour of the words beside it. The drawings are src/icons.svg, one sprite a page holds once; an icon is
+   <svg class="vz-icon" aria-hidden="true"><use href="#i-search"/></svg>. Its name is the control's (aria-label), never the icon's. */
+.vz-icon { display: block; flex: none; width: var(--icon); height: var(--icon); fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+.vz-link > .vz-icon { display: inline-block; vertical-align: text-bottom; }
+.vz-logo { stroke-width: var(--stroke); } /* the product's mark */
+.vz-button[data-icon] { width: var(--control-md); padding: 0; }
+.vz-button[data-icon][data-size="sm"] { width: var(--control-sm); }
+.vz-button[data-icon][data-quiet] { color: var(--ink-secondary); }
+.vz-button[data-icon][data-quiet]:hover { color: var(--ink); }
+.vz-button > .vz-icon:last-child:not(:only-child) { margin-right: calc(-1 * var(--space-1)); } /* a chevron at the end of a button's words stands in from the edge as far as the words do, optically */
+.vz-button-name { color: var(--ink-secondary); } /* "Step 6 min", "Service checkout-api": what it sets, then to what */
+/* The tooltip of an icon button, in the browser's top layer: the control's name again, and its shortcut. Placed by script. */
+.vz-tooltip[popover] { position: fixed; inset: auto; margin: 0; border: 0; }
+.vz-tooltip:not(:popover-open)[popover] { display: none; }
+
+/* Bar: one row at every width. The product, its three sections with what fires, the search, the tenant. */
+.vz-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-6); min-height: calc(var(--control-md) + var(--space-4) + var(--hairline)); padding-inline: var(--space-6); border-bottom: var(--hairline) solid var(--rule); }
+.vz-bar a { position: relative; display: inline-flex; align-items: center; align-self: stretch; gap: var(--space-2); padding-inline: var(--space-1); margin-inline: calc(-1 * var(--space-1)); color: var(--ink-secondary); text-decoration: none; white-space: nowrap; }
+.vz-bar a:hover { color: var(--ink); }
+.vz-bar a:active, .vz-bar a[data-pressed] { background: var(--pressed); color: var(--ink); }
+.vz-bar a:focus-visible { outline-offset: calc(-1 * var(--stroke)); }
+.vz-bar .vz-bar-home { min-height: calc(var(--control-md) + var(--space-4)); color: var(--ink); font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+.vz-bar-nav { display: flex; align-self: stretch; gap: var(--space-6); min-height: calc(var(--control-md) + var(--space-4)); }
+.vz-bar-nav > a[aria-current] { color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
+.vz-bar-count { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink); }
+.vz-bar-end { display: flex; flex: 1 1 0; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
+.vz-bar-search { position: relative; display: inline-flex; flex: 1 1 0; align-items: center; gap: var(--space-2); height: var(--control-md); min-width: min-content; max-width: var(--search-field); padding: 0 var(--space-2); font: var(--text-ui); color: var(--ink-secondary); text-align: left; white-space: nowrap; background: var(--sunken); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); cursor: pointer; }
+.vz-bar-search:hover { color: var(--ink); background: var(--hover); }
+.vz-bar-search:active, .vz-bar-search[data-pressed] { color: var(--ink); background: var(--pressed); }
+.vz-bar-search > .vz-kbd { margin-left: auto; }
+.vz-bar-end > .vz-menu-anchor { flex: 0 1 auto; min-width: 0; } /* a tenant's name has up to 64 letters: the search gives up its empty part first, then the name is cut. It is whole in the button's name and in its menu */
+.vz-bar-end > .vz-menu-anchor > .vz-button { max-width: 100%; }
+.vz-bar-end > .vz-menu-anchor > .vz-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vz-bar-end > .vz-menu-anchor > .vz-button > .vz-icon { flex: none; }
+@media (max-width: 1199px) { .vz-bar-search > .vz-kbd { display: none; } }
+@media (min-width: 640px) { .vz-bar-end .vz-bar-narrow { display: none; } }
+@media (max-width: 639px) {
+  /* Boxes that touch each other, each a finger tall and wide, their words apart by their own padding: the row fits 390 px with the mark and
+     the count of what fires. Where it is short of room the boxes give up padding, never words. */
+  .vz-bar { flex-wrap: nowrap; gap: 0; padding-inline: 0; }
+  .vz-bar a { padding-inline: var(--space-2); margin-inline: 0; justify-content: center; }
+  .vz-bar-nav { flex: 0 1 auto; gap: 0; min-width: 0; }
+  .vz-bar-nav > a { flex: 0 1 auto; min-width: 0; }
+  .vz-bar .vz-bar-home { width: var(--control-touch); padding-inline: var(--space-4) 0; justify-content: flex-start; } /* the mark stands on the page's gutter */
+  .vz-bar-home > :not(.vz-icon), .vz-bar-search > :not(.vz-icon), .vz-bar-wide { display: none; }
+  .vz-bar-end { gap: 0; }
+  .vz-bar-end .vz-button, .vz-bar-search { flex: none; justify-content: center; width: var(--control-touch); padding: 0; }
+  .vz-bar-search { background: transparent; border-color: transparent; }
+}
+@media (max-width: 379px) {
+  .vz-bar .vz-bar-home { display: none; }
+  .vz-bar-end { flex: none; }
+  .vz-bar-nav { flex: 1 1 0; justify-content: space-between; padding-left: calc(var(--space-4) - var(--space-1)); } /* the first word on the page's gutter, the last beside the search */
+  .vz-bar-nav > a, .vz-bar-count { gap: var(--space-half); }
+  .vz-bar-nav > a { padding-inline: var(--space-1); font: var(--text-small); }
+  .vz-bar-nav > a[aria-current] { font: var(--text-small); font-weight: var(--text-ui-strong-weight); }
+}
+
+/* View: a page in v10's form. Its head is a title, what is true now, and one row of acts; then the answer. */
+.vz-view { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-3) var(--space-6) var(--space-6); min-width: 0; container-type: inline-size; }
+@media (max-width: 639px) { .vz-view { gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); } }
+.vz-head { display: grid; grid-template-columns: minmax(min(100%, var(--overlay-min)), 1fr) auto auto; align-items: center; gap: var(--space-1) var(--space-6); min-width: 0; }
+.vz-head-title { margin: 0; font: var(--text-title); letter-spacing: var(--text-title-track); overflow-wrap: anywhere; }
+.vz-head-state { --mark-size: var(--space-3); grid-column: 1 / -1; margin: 0; font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+.vz-head-line { grid-column: 1 / -1; min-height: 1lh; margin: 0; color: var(--ink-secondary); } /* text, always there, so nothing under the head moves when something fires: what the view is for, or what is wrong */
+.vz-statement:not(:last-child) { margin-right: var(--space-4); } /* one of several things that are true, each a sentence with its own mark: apart by space, not by a sign */
+:is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((1lh - var(--control-sm)) / 2); vertical-align: middle; } /* Undo, Try again, Use histogram_quantile: the act that helps ends the sentence, in its line and no taller than it. An en space parts the two: it stays at the line's end when the act wraps, so the act then stands where lines begin */
+:is(.vz-head-state, .vz-head-line, .vz-answer) .vz-mark { margin-right: var(--space-2); vertical-align: middle; }
+.vz-head-line b, .vz-head-line .vz-link { color: var(--ink); }
+.vz-head-vars { grid-area: 1 / 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; } /* what a dashboard is shown for: a menu each, one menu for all of them on a phone, always beside the name */
+.vz-head-acts { grid-area: 1 / 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; }
+.vz-head-age { margin-right: var(--space-1); font: var(--text-small); color: var(--ink-muted); white-space: nowrap; }
+.vz-head-age[data-room] { align-items: flex-end; justify-content: center; height: var(--control-md); }
+@container (max-width: 1199px) { .vz-head-age[data-room] > * { width: 0; min-width: 100%; text-align: right; white-space: normal; } .vz-head-age[data-room] > .vz-status { text-align: left; } } /* words longer than their room take two lines of it, in the height of the acts beside them: they never move the acts, nor send them to another row */
+.vz-head-age > .vz-status { font: inherit; } /* not updated: the mark of a warning, at every width */
+.vz-head-acts > .vz-input { flex: 0 1 auto; width: var(--search-field); min-width: 0; } /* a list's filter stands in the head's row, which counts with its width */
+/* From breakpoint-narrow on the name, what it is shown for and the acts stand in one row where they fit side by side. Where they do not (half a
+   screen, a window at 200% zoom), the acts stand below the name, still as one row: a name never breaks, and no act stands alone, to make room. */
+@container (min-width: 640px) {
+  .vz-head { display: flex; flex-wrap: wrap; }
+  .vz-head > .vz-head-title { flex: 1 1 auto; }
+  .vz-head > :is(.vz-head-state, .vz-head-line) { flex: 1 0 100%; order: 1; }
+  .vz-head > .vz-head-acts { margin-left: auto; }
+  .vz-head > .vz-head-acts:has(> .vz-input) { flex: 1 1 auto; flex-wrap: nowrap; }
+  .vz-head > .vz-head-acts:has(> .vz-input) > :not(.vz-input) { flex: none; } /* the filter alone gives way */
+  .vz-head:has(> .vz-head-acts > .vz-input) > .vz-head-title { flex-grow: 0; }
+}
+@container (max-width: 1199px) { .vz-head-acts > .vz-input { flex-grow: 1; } } /* the filter takes what its row has left */
+@container (max-width: 639px) {
+  .vz-view .vz-wide { display: none; } /* what a narrow view keeps in its menu instead */
+  .vz-head { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+  .vz-head-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+  .vz-head-title:not(:has(+ .vz-head-vars)) { grid-column: 1 / -1; }
+  .vz-head-acts { grid-area: auto / 1 / auto / -1; justify-content: flex-start; }
+  .vz-head-line { order: 1; } /* under the acts: what an act changes never moves the act */
+  .vz-head:not(:has(> .vz-head-acts > :not(.vz-wide, :last-child))) > .vz-head-title { grid-column: 1; }
+  .vz-head-acts:not(:has(> :not(.vz-wide, :last-child))) { grid-area: 1 / 2; } /* its menu alone needs no row */
+  .vz-head-acts > :is(.vz-range-control, .vz-button[data-lead]) { flex: 1 1 0; } /* the range, and the act a view is opened for, take the room the others leave */
+  .vz-head-acts > .vz-button[data-lead] { padding-inline: var(--space-1); } /* the least beside its words: with it three acts stand in one row from 360 px on */
+  .vz-head-acts > .vz-button[data-lead] ~ .vz-button:not([data-icon]), .vz-head-acts > .vz-button[data-lead] ~ .vz-menu-anchor > .vz-button:not([data-icon]), .vz-head-acts > .vz-segmented > :is(button, a) { padding-inline: var(--space-2); } /* and a list's three segments stand beside its menu at 320 px */
+  /* Under that the lead act has a row of its own and the two others the next, so that none stands alone: the last counts nothing for its row, and the one before it counts for both. */
+  .vz-head-acts > .vz-button[data-lead] + :has(+ .vz-menu-anchor:last-child) { margin-right: calc(var(--control-touch) + var(--space-2)); }
+  .vz-head-acts > .vz-button[data-lead] + * + .vz-menu-anchor:last-child { margin-left: calc(-1 * (var(--control-touch) + var(--space-2))); }
+  .vz-head-acts > .vz-head-age { flex: 1 0 100%; align-items: flex-start; height: auto; order: 1; } /* not updated: under the acts as well, so a connection that goes moves no button by it */
+  .vz-statement { display: block; }
+  .vz-statement:not(:last-child) { margin-right: 0; }
+}
+@container (min-width: 640px) { .vz-view .vz-narrow { display: none; } }
+
+/* Range control: the range in words, which opens the panel, and an arrow each way. The arrows stand after the words, so pressing one again
+   and again never moves it: the control ends where it ended, and its words grow to the left. */
+.vz-range-control { display: inline-flex; min-width: 0; border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); }
+.vz-range-control > .vz-menu-anchor { flex: 1 1 auto; min-width: 0; }
+.vz-range-control > .vz-button, .vz-range-control > .vz-menu-anchor > .vz-button { height: calc(var(--control-md) - 2 * var(--hairline)); border: 0; border-radius: var(--radius-1); }
+.vz-range-control > .vz-button { border-left: var(--hairline) solid var(--rule); border-radius: 0; }
+.vz-range-control > .vz-button:last-child { border-radius: 0 var(--radius-1) var(--radius-1) 0; }
+.vz-range-control > .vz-menu-anchor > .vz-button { width: 100%; }
+.vz-range-words { overflow: hidden; text-overflow: ellipsis; }
+.vz-range-moves { display: none; }
+@container (max-width: 639px) {
+  /* where the control shares a phone's row with another act or with variables its words need the room: the arrows move into its panel */
+  .vz-range-control[data-arrows="wide"] > .vz-button, .vz-range-control[data-arrows="wide"] > .vz-menu-anchor > .vz-button > .vz-icon:first-child { display: none; }
+  .vz-range-control[data-arrows="wide"] .vz-range-moves { display: block; }
+}
+.vz-range-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--space-2); }
+.vz-range-typed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); padding-top: var(--space-3); border-top: var(--hairline) solid var(--rule); }
+.vz-range-typed > :not(.vz-field) { grid-column: 1 / -1; }
+/* A choice in a panel or a menu that is not a command: a row with room for its tick. */
+.vz-choice { position: relative; display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--row); padding: 0 var(--space-2); font: var(--text-ui); color: var(--ink); text-align: left; white-space: nowrap; background: transparent; border: 0; border-radius: var(--radius-2); cursor: pointer; }
+.vz-choice:hover { background: var(--hover); }
+.vz-choice:active, .vz-choice[data-pressed] { background: var(--pressed); }
+
+/* Panel in one row: what it measures, its unit, at the right what differs from the page, and the menu that holds the rest. */
+.vz-panel-row { display: flex; align-items: baseline; gap: var(--space-2); min-height: var(--control-sm); }
+.vz-panel-row > .vz-panel-title { min-width: 0; padding-block: calc((var(--control-sm) - var(--text-ui-lh)) / 2); overflow-wrap: anywhere; }
+.vz-panel-row:has(.vz-range-control) { flex-wrap: wrap; align-items: center; } /* where the title and the range do not fit side by side (320 px), the range goes under the title; the title is not broken into three lines beside it */
+/* A panel that says what differs from the view ("Not updated for 5 min"): the words stand at the right of the title, and where both do not fit on
+   a line of their own under it, so neither is broken for the other. The menu keeps its corner. */
+.vz-panel-row:has(> .vz-panel-acts > :is(.vz-status, [role="status"])) { position: relative; flex-wrap: wrap; justify-content: space-between; row-gap: 0; padding-right: calc(var(--control-sm) + var(--space-2)); }
+.vz-panel-row > .vz-panel-acts:has(> :is(.vz-status, [role="status"])) { display: contents; }
+.vz-panel-acts:has(> :is(.vz-status, [role="status"])) > .vz-menu-anchor:last-child { position: absolute; top: 0; right: 0; }
+.vz-panel-unit { font: var(--text-small); color: var(--ink-muted); white-space: nowrap; }
+.vz-panel-acts { display: flex; flex: none; align-items: center; align-self: flex-start; gap: var(--space-2); min-height: var(--control-sm); margin-left: auto; font: var(--text-small); color: var(--ink-secondary); }
+.vz-panel-acts > .vz-status { font: var(--text-small); }
+.vz-panel-acts .vz-button { z-index: var(--layer-raised); } /* its hit area reaches over the empty strip above the plot, and a menu it opens is in its own layer */
+.vz-panel-missing { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); min-height: calc(var(--plot) + var(--space-4) + var(--space-1) + var(--text-ui-lh)); padding-left: var(--axis); } /* in the chart's place, at its whole height (plot, strip, the line of names), so nothing under the panel moves: what happened, and the act that helps */
+.vz-panel-missing > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
+/* While a dashboard is changed: what can be done with a panel stands in a strip above its title. What was picked up stays where it is, on
+   sunken with a dashed edge, and a line shows where it will stand; nothing else moves until it is let go. The same for a row of a list. */
+.vz-panel-strip { display: flex; align-items: center; gap: var(--space-1); min-height: var(--control-md); margin-top: calc(-1 * var(--space-2)); padding-inline: var(--space-1); background: var(--sunken); }
+.vz-panel-strip > :last-child { margin-left: auto; }
+[data-moving] { background: var(--sunken); outline: var(--hairline) dashed var(--rule-control); }
+.vz-table tr[data-moving] td { background: var(--sunken); }
+.vz-panel[data-drop] { position: relative; }
+.vz-panel[data-drop]::after { content: ""; position: absolute; inset-block: 0; left: calc((var(--space-6) + var(--stroke)) / -2); width: var(--stroke); background: var(--ink); }
+.vz-panel[data-drop="after"]::after { left: auto; right: calc((var(--space-6) + var(--stroke)) / -2); }
+@container (max-width: 639px) {
+  .vz-panel[data-drop]::after { inset: calc((var(--space-4) + var(--stroke)) / -2) 0 auto; width: auto; height: var(--stroke); }
+  .vz-panel[data-drop="after"]::after { inset: auto 0 calc((var(--space-4) + var(--stroke)) / -2); }
+}
+:is(li, .vz-table tr)[data-drop="before"], .vz-table tr[data-drop="before"] td { box-shadow: inset 0 var(--stroke) 0 var(--ink); }
+:is(li, .vz-table tr)[data-drop="after"], .vz-table tr[data-drop="after"] td { box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
+.vz-group { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.vz-group-title { margin: 0; font: var(--text-label); color: var(--ink-secondary); }
+
+/* Number: the figure with its unit, its line beside it while there is room, and one line that says its state. */
+.vz-panel:has(> .vz-number) { gap: var(--space-1); }
+.vz-panel:has(> .vz-number) .vz-panel-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line, so the figures of a row stand level; the panel's menu begins with the whole name */
+.vz-number { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); height: var(--text-display-lh); margin: 0; overflow: hidden; } /* a sparkline with no room beside the figure wraps out of sight: the figure is the answer */
+.vz-number > .vz-stat-value { flex: none; white-space: nowrap; }
+.vz-spark { display: block; flex: 1 1 calc(var(--spark) / 2); min-width: calc(var(--spark) / 2); max-width: var(--spark); height: var(--spark-height); overflow: visible; }
+.vz-spark path { fill: none; stroke: var(--ink-muted); stroke-width: var(--icon-stroke); stroke-linejoin: round; stroke-linecap: round; } /* its shape, without a scale: the figure beside it is the value */
+.vz-spark circle { fill: var(--ink); stroke: none; } /* now */
+.vz-table[data-fold] td:has(> .vz-spark) { align-self: center; } /* a line has no baseline: its row is as low as the words beside it */
+.vz-table .vz-spark { width: var(--spark); min-width: 0; max-width: 100%; height: calc(var(--row) - 2 * var(--space-1)); }
+@container (max-width: 639px) {
+  .vz-grid > .vz-panel:has(> .vz-number) { grid-column: span 6; } /* numbers stand two to a row on a phone */
+  .vz-number .vz-stat-unit { font: var(--text-small); } /* 1,284 req/s in half of 288 px */
+}
+.vz-number-state { margin: 0; min-height: 1lh; font: var(--text-small); color: var(--ink-secondary); }
+.vz-number-state > .vz-status { font: inherit; }
+
+/* The line under a query or a chart's title: how many, the answer in a sentence, and at its right what can be done with it. */
+.vz-answer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: var(--control-md); }
+.vz-answer > p { flex: 1 1 var(--overlay-min); min-width: 0; margin: 0; }
+.vz-answer-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; } /* its forms and what can be made of it stay together: beside the sentence, or as one row under it */
+@container (max-width: 639px) { .vz-answer { flex-wrap: nowrap; gap: var(--space-2); min-height: 0; } }
+.vz-view .vz-table-wrap { max-width: calc(100% + var(--stroke)); margin-right: calc(-1 * var(--stroke)); } /* the edge that says "more to the right" stands outside, so a table ends where the view does */
+@container (max-width: 639px) { .vz-table[data-fit][data-fold]:not(:has(th[data-priority="1"] ~ th[data-priority="1"])) [data-priority="1"] { flex-basis: auto; text-align: right; } } /* the one value a folded row keeps stands at the right edge, as wide as it is */
+.vz-beside { display: grid; grid-template-columns: minmax(0, 1fr) var(--aside); align-items: start; gap: var(--space-4) var(--space-6); min-width: 0; }
+.vz-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: var(--space-6); min-width: 0; }
+.vz-beside > *, .vz-columns > * { min-width: 0; }
+@container (max-width: 1199px) { .vz-beside { grid-template-columns: minmax(0, 1fr); } .vz-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 639px) { .vz-columns { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); } }
+
+/* Explore: the question (what to look at, when, and the query), then the answer. Its title is in its address and its tab. */
+.vz-ask { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.vz-explore-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3) var(--space-4); min-width: 0; } /* what is looked at, and when; then the query, and what runs it, which stays at its first line while the query grows */
+.vz-explore-row > .vz-field { flex: 1 1 0; }
+.vz-list-detail { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: var(--space-6); min-width: 0; } /* a list, and what is open from it. Narrower than breakpoint-wide one of the two shows */
+.vz-list-detail > * { min-width: 0; }
+.vz-detail-back { align-self: flex-start; margin-left: calc(-1 * var(--space-2)); padding-inline: var(--space-2); }
+@container (min-width: 1200px) { .vz-list-detail .vz-detail-back { display: none; } }
+@container (max-width: 1199px) {
+  .vz-list-detail { grid-template-columns: minmax(0, 1fr); }
+  .vz-list-detail:not([data-open]) > :last-child, .vz-list-detail[data-open] > :first-child { display: none; }
+  .vz-ask:has(~ .vz-list-detail[data-open]), .vz-answer:has(~ .vz-list-detail[data-open]) { display: none; } /* what is open from a list is the page here: the list and its question are one press back */
+}
+@container (max-width: 639px) {
+  .vz-explore-row { gap: var(--space-3) var(--space-2); }
+  .vz-explore-row > .vz-field { display: contents; } /* its query over the acts, what is wrong with it under them: Run query stays where it was pressed */
+  .vz-explore-row > .vz-field > .vz-query { flex: 1 0 100%; min-width: 0; }
+  .vz-explore-row > .vz-field > .vz-help { flex: 1 0 100%; order: 1; }
+  .vz-explore-row > .vz-head-acts { flex: 1 1 auto; } /* the range beside the three kinds while its words fit there, else a row of its own */
+  .vz-query[data-edit]:not(:focus-within) > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-query); line-clamp: var(--clamp-query); overflow: hidden; } /* at rest a long query shows its first lines, and says with its ellipsis that there is more; pressed, it is whole */
+}
+
+/* Search: finds things before it runs commands. A dialog at one place under the bar, so typing never moves it; its list grows downward. */
+.vz-search { display: flex; flex-direction: column; background: var(--raised); color: var(--ink); }
+dialog.vz-search { width: var(--search); max-width: calc(100% - 2 * var(--space-4)); max-height: calc(100% - 2 * (var(--control-md) + var(--space-4) + var(--space-6))); margin: calc(var(--control-md) + var(--space-4) + var(--space-6)) auto auto; padding: 0; border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); overflow: hidden; }
+dialog.vz-search:not([open]) { display: none; }
+dialog.vz-search::backdrop { background: var(--scrim); }
+.vz-search-head { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-3); border-bottom: var(--hairline) solid var(--rule); color: var(--ink-secondary); }
+.vz-search-head > .vz-icon { position: absolute; left: calc(var(--space-3) + var(--space-2)); pointer-events: none; } /* in the field, which is what it names */
+.vz-search-head > .vz-input { flex: 1 1 0; padding-left: calc(var(--icon) + 2 * var(--space-2)); font: var(--text-body); }
+.vz-search-list { flex: 0 1 auto; min-height: 0; padding: var(--space-1); overflow-y: auto; }
+.vz-search-group { margin: 0; padding: var(--space-2) var(--space-2) var(--space-1); font: var(--text-label); color: var(--ink-secondary); }
+.vz-search-list [role="option"] { display: flex; align-items: center; gap: var(--space-2); min-height: var(--row); padding: 0 var(--space-2); border-radius: var(--radius-2); cursor: pointer; }
+.vz-search-list [role="option"]:hover { background: var(--hover); }
+.vz-search-list [role="option"][aria-selected="true"] { background: var(--rule); box-shadow: inset var(--stroke) 0 0 var(--ink); }
+.vz-search-list [role="option"]:active, .vz-search-list [role="option"][data-pressed] { background: var(--pressed); }
+.vz-search-list [role="option"] > .vz-mark, .vz-search-list [role="option"] > .vz-icon { flex: none; margin-inline: calc((var(--icon) - var(--mark-size)) / 2); }
+.vz-search-list [role="option"] > .vz-icon { margin-inline: 0; color: var(--ink-secondary); }
+.vz-search-gap { flex: none; width: var(--icon); }
+.vz-search-none { margin: 0; padding: var(--space-2); color: var(--ink-secondary); } /* nothing has that name, or not everything has been looked through yet */
+.vz-search-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vz-search-why { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--text-small); color: var(--ink-secondary); }
+.vz-search-why:has(> .vz-kbd) { flex: none; overflow: visible; } /* a key is a few letters in a box of its own: never cut (v10 review, V-13) */
+.vz-search-close { margin-right: calc(-1 * var(--space-2)); }
+@media (min-width: 640px) { .vz-search-close { display: none; } } /* with a keyboard Escape closes it, and a press beside it; full screen, there is no beside */
+.vz-search-foot { flex: none; margin: 0; padding: var(--space-2) var(--space-3); border-top: var(--hairline) solid var(--rule); font: var(--text-small); color: var(--ink-secondary); }
+@media (max-width: 639px) {
+  dialog.vz-search { width: 100%; max-width: 100%; height: 100%; max-height: 100%; margin: 0; border-radius: 0; box-shadow: none; }
+  .vz-search-foot { display: none; }
+  .vz-search-list [role="option"] { flex-wrap: wrap; padding-block: var(--space-1); }
+  .vz-search-list [role="option"] > .vz-search-why { flex: 1 0 100%; margin-left: calc(var(--icon) + var(--space-2)); }
+  .vz-search-list [role="option"].vz-wide { display: none; } /* a command that a small screen cannot carry out is not offered there: Full screen */
+}
+
+/* First page: what stands before a person has shown a key. One column with the way in, and from breakpoint-wide an example at its right. */
+.vz-entry { display: grid; grid-template-columns: minmax(0, 1fr); min-height: var(--viewport-block); }
+.vz-entry-main { display: flex; flex-direction: column; gap: var(--space-6); width: 100%; max-width: calc(var(--entry-content) + 2 * var(--space-4)); min-width: 0; padding: var(--space-6) var(--space-4); }
+.vz-entry-home { display: inline-flex; align-items: center; align-self: flex-start; gap: var(--space-2); font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+.vz-entry-title { margin: var(--space-12) 0 0; font: var(--text-display); letter-spacing: var(--text-display-track); text-wrap: balance; }
+.vz-entry-main > p { margin: 0; }
+.vz-entry-main > .vz-stack > .vz-button { width: 100%; }
+.vz-entry-foot { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); margin-top: auto; }
+.vz-entry-example { display: none; } /* narrower than breakpoint-wide, vz-entry-try is the way into it: one line under the form */
+.vz-input-group { position: relative; display: flex; min-width: 0; } /* a field with one act inside it: Show */
+.vz-input-group > .vz-input { padding-right: calc(2 * var(--control-md)); }
+.vz-input-group > .vz-button { position: absolute; top: calc((100% - var(--control-sm)) / 2); right: var(--space-1); }
+@media (max-width: 639px) { .vz-entry-title { margin-top: var(--space-6); font: var(--text-title); letter-spacing: var(--text-title-track); } }
+@media (min-width: 1200px) {
+  .vz-entry { grid-template-columns: var(--entry) minmax(0, 1fr); }
+  .vz-entry-main { max-width: none; padding: var(--space-8) calc((var(--entry) - var(--entry-content)) / 2) var(--space-8); }
+  .vz-entry-title { margin-top: calc(2 * var(--space-12)); }
+  .vz-entry-try { display: none; }
+  .vz-entry-example { display: flex; flex-direction: column; justify-content: center; gap: var(--space-4); min-width: 0; padding: var(--space-12); background: var(--sunken); }
+}
+
+/* Wall screen: a dashboard read from across a room. No bar, no controls, no pointer. Its sizes are multiples of wall-unit, so the picture is
+   the same on every screen. What does not fit is on the next page of it, never below. */
+.vz-wall-frame { container-type: size; aspect-ratio: 16 / 9; overflow: hidden; border: var(--hairline) solid var(--rule); } /* a wall shown as a picture: in a preview, or where a person chooses what the wall shows */
+.vz-wall-frame > .vz-wall { height: 100%; }
+.vz-wall { position: relative; display: flex; flex-direction: column; gap: calc(3 * var(--wall-space)); height: var(--viewport-block); padding: calc(3 * var(--wall-space)) calc(5 * var(--wall-space)); overflow: hidden; font-size: var(--wall-label); line-height: var(--wall-leading); }
+.vz-wall-head { display: flex; align-items: baseline; justify-content: space-between; gap: calc(4 * var(--wall-space)); }
+.vz-wall-title, .vz-wall-clock { margin: 0; font-size: var(--wall-title); font-weight: var(--text-display-weight); letter-spacing: var(--text-display-track); }
+.vz-wall-band { --mark-size: calc(2 * var(--wall-space)); display: flex; align-items: center; gap: calc(2 * var(--wall-space)) calc(5 * var(--wall-space)); min-height: var(--wall-band); padding-inline: calc(3 * var(--wall-space)); font-size: var(--wall-words); background: var(--sunken); border: var(--hairline) solid var(--rule); }
+.vz-wall-band > * { margin: 0; }
+.vz-wall-band > :last-child:not(:first-child) { margin-left: auto; }
+.vz-wall-band .vz-mark { margin-right: calc(2 * var(--wall-space)); vertical-align: middle; }
+.vz-wall-band[data-state="critical"] { color: var(--on-critical); background: var(--critical-fill); border-color: transparent; }
+.vz-wall-band[data-state="critical"] .vz-mark[data-state="critical"] { background: currentColor; }
+.vz-wall-band[data-state="critical"] .vz-mark[data-state="ack"] { border-color: currentColor; } /* on the red the marks are the words' white: their shapes tell them apart */
+.vz-wall-band[data-state="warn"] { color: var(--on-warn); background: var(--warn-fill); border-color: transparent; } /* viz does not answer: nobody knows, and that must not look like "nothing fires" from across the room */
+.vz-wall-band[data-state] .vz-mark[data-state="warn"] { background: currentColor; box-shadow: none; }
+.vz-wall[data-old] :is(.vz-wall-figure, .vz-wall-figure > span, .vz-wall-names > li > :last-child) { color: var(--ink-muted); } /* what was read before viz stopped answering: still there, and no longer a claim about now */
+.vz-wall-numbers, .vz-wall-charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(3 * var(--wall-space)) calc(5 * var(--wall-space)); min-height: 0; }
+.vz-wall-charts { flex: 1 1 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.vz-wall-panel { --mark-size: calc(3 * var(--wall-space) / 2); display: flex; flex-direction: column; gap: var(--wall-space); min-width: 0; min-height: 0; padding-top: var(--wall-space); border-top: var(--hairline) solid var(--ink); }
+.vz-wall-panel > * { margin: 0; }
+.vz-wall-panel > h2 { font: inherit; font-weight: var(--text-ui-strong-weight); }
+.vz-wall-panel > h2 > span { font-weight: var(--text-ui-weight); color: var(--ink-secondary); }
+.vz-wall-figure { font-size: var(--wall-figure); line-height: 1; letter-spacing: var(--text-display-track); white-space: nowrap; }
+.vz-wall-figure > span { margin-left: var(--wall-space); font-size: var(--wall-words); letter-spacing: normal; color: var(--ink-secondary); }
+.vz-wall-panel .vz-status { gap: calc(3 * var(--wall-space) / 2); }
+.vz-wall-chart { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr) var(--wall-names); gap: calc(3 * var(--wall-space)); min-height: 0; }
+.vz-wall-chart > .vz-plot { height: 100%; }
+.vz-wall-chart > .vz-plot .vz-line { stroke-width: var(--wall-line); }
+.vz-wall-names { display: flex; flex-direction: column; gap: var(--wall-space); margin: 0; padding: 0; list-style: none; }
+.vz-wall-names > li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 var(--wall-space); }
+.vz-wall-names > li > :last-child { grid-column: 2; font-weight: var(--text-ui-strong-weight); color: var(--ink); }
+.vz-wall-names > li { color: var(--ink-secondary); white-space: nowrap; }
+.vz-wall-foot { display: flex; justify-content: space-between; gap: calc(4 * var(--wall-space)); margin: 0; font-size: var(--wall-axis); color: var(--ink-secondary); }
+
+/* Forced colours: the system's own palette replaces ours, so what carries a meaning by its fill keeps it (series keys, state marks), and what is
+   chosen takes the system's word for chosen. Fills and shadows are gone there, and every line is painted, a transparent one too: so what lies
+   over the page gets a line round it, and what a transparent line leaves out (the other tabs' mark, a triangle's two sides, the edge of a strip
+   that fits) is left out in the system's own colours. tools/audit.mjs (`forced`) looks at each. */
+@media (forced-colors: active) {
+  .vz-plot, .vz-swatch, .vz-mark, .vz-status::before, .vz-states { forced-color-adjust: none; } /* a line and its key keep the one colour that ties them together */
+  .vz-wall-band .vz-mark { color: CanvasText; } /* token-lint-ignore: the system's own colour of text. The band's red is gone there, and the words' white with it */
+  .vz-wall-numbers :is(.vz-wall-figure, .vz-wall-figure ~ p), .vz-wall-figure > span { color: CanvasText; forced-color-adjust: none; } /* token-lint-ignore: the system's own colour of text, without the ground it paints behind every line: as tall as the face, the figure's cut the tails of the name above it */
+  .vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current], .vz-search-list [role="option"][aria-selected="true"] { color: HighlightText; background: Highlight; forced-color-adjust: none; } /* token-lint-ignore: the system's own colours for what is chosen, only while it replaces ours */
+  .vz-search-list [role="option"][aria-selected="true"] > * { color: inherit; } /* the quieter words of a chosen row too: they stand on the system's fill */
+  .vz-table.vz-legend-table tr:has(.vz-series:focus-visible), .vz-waterfall tr:has(.vz-waterfall-span:focus-visible) { outline: var(--stroke) solid; outline-offset: calc(-1 * var(--stroke)); } /* their ring is a shadow on the row's cells, and there are no shadows here */
+  .vz-bar-nav > a[aria-current] { outline: var(--hairline) solid; }
+  .vz-menu, .vz-tooltip, .vz-dialog, dialog.vz-search, .vz-notice[data-floating] { outline: var(--hairline) solid; }
+  .vz-tabs button:not([aria-selected="true"]) { border-bottom-color: Canvas; } /* token-lint-ignore: the system's own ground: a line that is not there */
+  .vz-table-wrap, .vz-nav, .vz-tabs { forced-color-adjust: none; } /* the edge that says there is more, and only then */
+  :is(.vz-table-wrap, .vz-nav, .vz-tabs) > * { forced-color-adjust: auto; }
+  .vz-nav, .vz-tabs { border-bottom-color: CanvasText; } /* token-lint-ignore: the system's own colour of text, as every other line there */
+  .vz-sort::after, .vz-tree-toggle::before, .vz-log-open::before { color: CanvasText; forced-color-adjust: none; } /* token-lint-ignore: the system's own colour of text: a triangle is two sides that are not painted */
+  .vz-log-open::before { border-left-color: currentColor; }
+  .vz-log-open[aria-expanded="true"]::before { border-color: currentColor transparent transparent; }
+  .vz-waterfall-bar { background: GrayText; } /* token-lint-ignore: two of the system's own colours, for a span and for one where the time went */
+  .vz-waterfall tr[data-heavy] .vz-waterfall-bar, .vz-progress-bar { background: CanvasText; } /* token-lint-ignore: the system's own colour of text */
+}
+
 /* Touch: a 44px hit area on every control without changing how it is drawn, except where a hit area cannot reach past its own box. */
 @media (pointer: coarse) {
   .vz { --strip: var(--control-touch); }
   .vz-chart { --chart-foot: var(--control-touch); --legend-head: calc(var(--control-touch) + var(--hairline)); --legend-row: calc(var(--control-touch) + var(--hairline)); }
-  .vz-button::after, .vz-segmented button::after, .vz-tabs button::after, .vz-nav a::after, .vz-progress-action::after {
+  .vz-button::after, .vz-segmented button::after, .vz-segmented a::after, .vz-tabs button::after, .vz-nav a::after, .vz-progress-action::after {
     content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--control-touch)); height: var(--control-touch); transform: translate(-50%, -50%);
   }
   .vz-check { min-height: var(--control-touch); } /* real height: a checkbox in a form stack cannot overlap its neighbours */
-  .vz-button, .vz-segmented button, .vz-nav a { min-width: var(--control-touch); justify-content: center; }
+  .vz-button, .vz-segmented :is(button, a), .vz-nav a { min-width: var(--control-touch); justify-content: center; }
+  .vz-head-acts > .vz-button[data-lead] { min-width: auto; } /* it gives way down to its words and no further: where they do not fit beside the other acts the row breaks, as it does for a mouse (v10, second review, W-2) */
   .vz-done { min-height: var(--control-touch); }
   /* A link that stands alone is a control. A link inside running text (a paragraph, a list item, a help line, prose) is text and keeps its
      line; it is never the main path (v5 review, m1). In a list of links and in a timeline line, a link that is the item's own child stands
      alone: a sentence with a link in it goes in a p there. A link in a key-value list stands alone (a dd is a value, not prose). A key link
      fills its cell, which is control-touch tall. */
-  .vz-link:not(:is(p, li, .vz-help, .vz-secondary, .vz-text, .vz-page-sub) .vz-link, .vz-table td[data-key] .vz-link), :is(.vz-links, .vz-timeline) > li > .vz-link, .vz-change > .vz-link { display: inline-flex; align-items: center; min-height: var(--control-touch); min-width: var(--control-touch); } /* a short one ("MCP") is as wide as a finger too; its words stay at its start (docs review 2, N4) */
+  .vz-link:not(:is(p, li, .vz-help, .vz-secondary, .vz-text, .vz-page-sub) .vz-link, .vz-table td[data-key] .vz-link), :is(.vz-links, .vz-timeline) > li > .vz-link, .vz-change > .vz-link { display: inline-flex; align-items: center; column-gap: var(--space-1); min-height: var(--control-touch); min-width: var(--control-touch); } /* a short one ("MCP") is as wide as a finger too; its words stay at its start (docs review 2, N4) */
   .vz-links { gap: 0; }
   .vz-controls, .vz-dialog-actions, .vz-banner, .vz-secret-row, .vz-notice { row-gap: calc(var(--control-touch) - var(--control-sm)); } /* wrapped rows: even two rows of small buttons keep 44px between centres */
   .vz-panel > .vz-controls { margin-block: var(--space-1); } /* a row of controls in a panel keeps a small button's 44 px hit area off the plot or table under it (v7: the rendered hit-area guard found it reaching 2 px into a plot) */
@@ -853,15 +1277,29 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   .vz-table th:has(.vz-sort) { padding-block: 0; }
   .vz-sort { min-height: var(--control-touch); margin-block: 0; }
   .vz-sort:focus-visible { outline-offset: calc(-1 * var(--stroke)); } /* it fills its head, at the top of a table that scrolls: the ring is drawn inside (v8: the rendered focus guard at the coarse pointer) */
-  .vz-table[data-fold] tbody tr, .vz-table[data-fold] td.vz-row-actions { min-height: var(--control-touch); } /* the row is the key's target, at least 44 px; the line "Actions…" ends keeps its 44 px inside the row */
-  .vz-table[data-fold] tbody tr { padding-top: var(--space-2); } /* 22 px from the row's top to the middle of the key's first line: a finger on the name has 44 px of its own row around it */
+  .vz-table[data-fold] tbody tr { min-height: var(--control-touch); } /* the row is the key's target, at least 44 px */
+  .vz-table[data-fold]:has(td.vz-row-actions) thead tr::after { width: calc(var(--control-touch) + 2 * var(--space-2)); } /* as wide as the menu under it */
+  .vz-table[data-fold] tbody tr { padding-top: var(--space-2); } /* 22 px from the row's top to the middle of the key's first line: a finger on the name has 44 px of its own row around it, and so has one on the row's menu beside it */
   .vz-tabs button, .vz-nav a { padding-block: var(--space-3); } /* a scrolling strip clips overflow, so the hit area has to be real height */
   .vz-segmented { row-gap: calc(var(--control-touch) - var(--control-md) + 2 * var(--hairline)); } /* a segmented control that wraps (320 px) keeps its segments' 44 px hit areas apart by space between its rows; they are drawn at their own height (v7 review, m3) */
-  .vz-menu [role^="menuitem"] { height: var(--control-touch); }
+  .vz-menu [role^="menuitem"]:where(:not(.vz-button)) { height: var(--control-touch); }
+  .vz-choice { height: var(--control-touch); }
+  .vz-search-list [role="option"] { min-height: var(--control-touch); }
+  .vz-bar-search::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--control-touch)); height: var(--control-touch); transform: translate(-50%, -50%); }
+  .vz-bar a { min-width: var(--control-touch); justify-content: center; }
+  .vz-bar .vz-bar-home { justify-content: flex-start; }
+  :is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((var(--control-touch) - var(--control-sm)) / 2); } /* its whole hit area lies in its own line */
+  .vz-search-list .vz-search-why:has(> .vz-kbd) { display: none; } /* a finger has no use for a key's name */
+  .vz-panel-acts .vz-button[data-icon][data-size="sm"] { min-width: 0; } /* drawn as small as with a mouse; its 44 px reach into the space above the title, beside the panel and the strip over the plot, where nothing else is pressed. Not the arrows of a range that stands there: three controls side by side are each as wide as a finger */
+  .vz-head { row-gap: var(--space-2); } /* a line with a button in it over or under the row of acts: room for a finger on each */
+  .vz-head:has(> .vz-head-vars) { row-gap: var(--space-3); } /* and a row of buttons, beside the name, over that row */
+  .vz-panel-acts { gap: var(--space-3); } /* the menu's hit area reaches 10 px to the left of what it draws: not into the act beside it */
+  .vz-panel-strip { min-height: var(--control-touch); }
+  .vz-sentence { line-height: calc(var(--control-touch) + var(--space-2)); }
   .vz-details > summary { min-height: var(--control-touch); }
-  .vz-input, .vz-select, .vz-input[data-mono] { height: var(--control-touch); font-size: var(--text-body-size); }
+  .vz-input, .vz-select, .vz-input[data-mono] { height: var(--control-touch); font-size: var(--text-touch); }
   .vz-filters { min-height: calc(var(--text-label-lh) + var(--space-1) + var(--control-touch)); } /* its fields are control-touch tall with a finger: the row reserves that */
   textarea.vz-input { height: auto; }
-  .vz-query { display: flex; align-items: center; min-height: var(--control-touch); font-size: var(--text-body-size); } /* an editor inside it inherits the size */
+  .vz-query, .vz-query[data-wrap] { display: flex; align-items: safe center; min-height: var(--control-touch); font-size: var(--text-touch); } /* an editor inside it inherits the size; safe: the first lines of a query longer than its well stay in reach */
   .vz-query > * { flex: 1; min-width: 0; font-size: inherit; }
 }

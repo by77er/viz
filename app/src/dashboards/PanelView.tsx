@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { errorKind, isLimited, whyNotRead } from '../api/errors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
-import { Age, useWaiting, WAIT } from '../explore/waiting'
+import { Age, Updated, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
 import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
@@ -125,7 +125,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
     <div className="vz-progress" data-unmeasured="" data-testid="panel-progress">
       <div className="vz-progress-text">
         <span role="status">{current.kind !== 'text' && current.queries.length > 1 ? `Waiting for ${current.queries.length} queries.` : 'Waiting for the query.'}</span>
-        <span className="vz-qty" aria-hidden="true">
+        <span className="vz-qty" data-running="" aria-hidden="true">
           {(wait.elapsedMs / 1000).toFixed(1)} s
         </span>
         {wait.elapsedMs >= WAIT.cancelAfter && state.waiting && (
@@ -191,7 +191,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           ) : (
             <span className="vz-panel-meta is-reserved" aria-hidden="true">
               <span>every 30 s</span>
-              <span>· updated just now</span>
+              <Updated />
             </span>
           )}
         </span>

@@ -38,7 +38,7 @@ body { margin: 0; }
 .query-well > * { min-height: var(--text-code-lh); }
 
 /* The query a result answers: one line, so the head is the same height for every result. */
-.result-query { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.result-query { max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* code, not prose: as wide as the panel. One line, which is reserved before the answer comes; the field above has all of it */
 
 /* The chart stays laid out and drawn while another form of the result is shown (its text form is written by it; coming back is a style change): parked, it takes no room (its reserved height included) and is not seen. */
 .is-parked { position: absolute; inset: 0 0 auto 0; height: 0; min-height: 0; overflow: hidden; visibility: hidden; }

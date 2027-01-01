@@ -173,22 +173,25 @@ test('a step under a minute: the time under the crosshair has its seconds', { sk
   const p = await open(); await p.page.evaluate(() => { window.chart.setData({ ...window.make(2), step: 15000 }) }); await p.plot.focus(); await p.page.keyboard.press('Home'); await p.page.keyboard.press('ArrowRight')
   assert.match(await p.page.locator('.vz-legend-table thead').textContent(), /At 09:30:15/); assert.equal(await p.page.locator('.vz-readout b').textContent(), '09:30:15'); await p.close()
 })
-test('the readout on a phone: the time and the figure with its unit are whole, whatever gives way, and no letter is past its edge', { skip }, async () => {
-  // the chart's own width in the application on a screen of 400 px and of 320 px; a step of 30 s, so the time has its seconds
-  const MiB = 2 ** 20, cases = [['s', [2.194, 0.06, 0.07], '2,194 ms'], ['/s', [45266, 31000, 9000], '45,266/s'], ['B/s', [1256 * MiB, 50 * MiB, 40 * MiB], '1,256 MiB/s'], ['', [11.0e9, 3.1e9, 2.4e9], '11.0G'], ['cores', [1.42, 0.6, 0.5], '1.42 cores']]
-  const p = await open(), look = (days) => p.page.evaluate(async () => { await new Promise((r) => requestAnimationFrame(r)); const box = document.querySelector('.vz-readout'), right = box.getBoundingClientRect().right
-    return { over: Math.max(...[...box.querySelectorAll('.vz-qty')].map((e) => e.getBoundingClientRect().right - right)), wide: box.scrollWidth - box.clientWidth, time: box.querySelector('b')?.textContent ?? '', figure: box.querySelector('span .vz-qty')?.textContent, words: box.querySelector('b + span')?.firstChild?.data ?? '' } })
-  const seen = {}
-  for (const width of [368, 288]) for (const [unit, values, figure] of cases) for (const step of [30000, 30 * MIN]) {
+test('the readout on a phone: the time and the figure with its unit are whole, whatever gives way, no letter is past its edge, and what gave way had no room', { skip }, async () => {
+  // the chart's own width in the application on a screen of 400, 360 and 320 px; a step of 30 s, so the time has its seconds, and one of 30 min, so it has its date
+  const MiB = 2 ** 20, cases = [['s', [2.194, 0.06, 0.07], '2,194 ms'], ['/s', [45266, 31000, 9000], '45,266/s'], ['B/s', [1256 * MiB, 50 * MiB, 40 * MiB], '1,256 MiB/s'], ['', [11.0e9, 3.1e9, 2.4e9], '11.0G'], ['cores', [1.42, 0.6, 0.5], '1.42 cores'], ['connections', [1256, 600, 500], '1,256 connections']]
+  const p = await open(), seen = new Set(), look = () => p.page.evaluate(async () => { await new Promise((r) => requestAnimationFrame(r)); const box = document.querySelector('.vz-readout'), right = box.getBoundingClientRect().right
+    return { over: Math.max(...[...box.querySelectorAll('.vz-qty')].map((e) => e.getBoundingClientRect().right - right)), wide: box.scrollWidth - box.clientWidth, time: box.querySelector('b')?.textContent ?? '', figure: box.querySelector('span .vz-qty')?.textContent, words: box.querySelector('b + span, span')?.firstChild?.data ?? '' } })
+  // how far past its edge the readout would reach with these words, drawn by this browser: a letter is a pixel wider in one version than in the next, so no answer is written here
+  const past = (time, words, figure) => p.page.evaluate(([time, words, figure]) => { const box = document.querySelector('.vz-readout'), copy = box.cloneNode(); copy.style.cssText = 'position: absolute; width: max-content; max-width: none'
+    copy.innerHTML = (time && `<b class="vz-qty">${time}</b>`) + `<span>${words}<span class="vz-qty">${figure}</span></span>`; box.after(copy); const w = copy.getBoundingClientRect().width; copy.remove(); return w - box.clientWidth }, [time, words, figure])
+  for (const width of [368, 328, 288]) for (const [unit, values, figure] of cases) for (const [step, times] of [[30000, ['09:40:30', '09:40', '']], [30 * MIN, ['18 Nov 20:00', '20:00', '']]]) {
     await p.page.evaluate(([width, unit, values, step]) => { window.root.style.width = width + 'px'; const s = window.make(3); window.chart.setData({ ...s, unit, step, series: s.series.map((x, i) => ({ labels: { service: ['catalog', 'auth', 'orders'][i] }, values: x.values.map(() => values[i]) })) }) }, [width, unit, values, step])
     await p.page.waitForTimeout(60); const [x] = await p.at(21), box = await p.plot.boundingBox(); await p.page.mouse.move(x, box.y + 40)
     const now = await look(), what = `${figure} in ${width} px, a step of ${step / 1000} s: ${JSON.stringify(now)}`
-    assert.equal(now.figure, figure, what); assert.ok(now.over <= 0.5 && now.wide <= 0, what); (seen[width] ??= []).push(now.time + '|' + now.words) }
-  // At 400 px the name is there beside a time with seconds; a date leaves it less. At 320 px the seconds and the date give way, and with the longest figure the time.
-  // A letter is a pixel or so wider in one version of a browser than in the next. Where that decides, both answers are written here.
-  const expected = { 368: ['09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', /^18 Nov 20:00\|cat?…og $/, '09:40:30|catalog ', '18 Nov 20:00|', '09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', '18 Nov 20:00|'],
-    288: ['09:40|', '20:00|', '09:40|', '20:00|', '|', '|', '09:40:30|', '20:00|', /^(09:40)?\|$/, /^(20:00)?\|$/] }
-  for (const [width, all] of Object.entries(expected)) all.forEach((want, i) => assert.ok(want.test?.(seen[width][i]) ?? want === seen[width][i], `${width} px, ${i}: ${JSON.stringify(seen[width][i])}, not ${want}`))
+    assert.equal(now.figure, figure, what); assert.ok(now.over <= 0.5 && now.wide <= 0, what)
+    // the word goes first, then the name, then the seconds or the date, then the time: each only when it has no room (two pixels for two ways of measuring a letter)
+    const names = ['nearest: catalog ', 'catalog ', 'ca…og ', ''], time = times.indexOf(now.time), name = now.words.includes('…') ? 2 : names.indexOf(now.words); assert.ok(time >= 0 && name >= 0, what)
+    if (time > 0) assert.ok(await past(times[time - 1], '', figure) > -2, `${what}: "${times[time - 1]}" had room`)
+    if (name > 0) assert.ok(await past(now.time, names[name - 1], figure) > -2, `${what}: "${names[name - 1]}" had room`)
+    seen.add('time ' + time).add('name ' + name) }
+  assert.deepEqual([...seen].sort(), ['name 0', 'name 1', 'name 2', 'name 3', 'time 0', 'time 1', 'time 2'], 'every way of giving way was seen')
   await p.close()
 })
 test('a legend shows the labels that fit: none is dropped while its chart is as wide as the names, the swatch and the figures; and it has no edge of its own', { skip }, async () => {

@@ -50,7 +50,7 @@ export function AgainIn({ retryAt }: { retryAt: number }) {
   const left = useLeft(retryAt)
   return left !== null ? (
     <>
-      in <span className="vz-qty">{left}</span>
+      in <span className="vz-qty" data-running="">{left}</span>
     </>
   ) : (
     <>now</>
@@ -81,7 +81,7 @@ export function LimitedState({ error, retryAt }: { error: PromApiError; retryAt:
       <p aria-hidden="true" data-testid="query-limited-left">
         {left !== null ? (
           <>
-            <span className="vz-qty">{left}</span> left
+            <span className="vz-qty" data-running="">{left}</span> left
           </>
         ) : (
           'Asking now'

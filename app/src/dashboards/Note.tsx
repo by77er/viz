@@ -103,7 +103,7 @@ function Inline({ line, parts = inlineParts(line) }: { line: string; parts?: Par
         p.strong ? (
           <b key={i}>{p.text}</b>
         ) : p.code ? (
-          <code key={i} className="vz-qty">
+          <code key={i} className="vz-code">
             {p.text}
           </code>
         ) : p.href ? (
