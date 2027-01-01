@@ -1015,9 +1015,9 @@ shard, no leaf and no R2 object.
 - A query that does not parse is 400 with the place, as for the query. A signal the deployment does not answer
   (`QUERY_SIGNALS`) is 422 `unsupported`, and another `lang` 400.
 
-Verified by `test/sigplan.test.ts` (26 tests; mutants 118 to 125): every query of two fixture tenants is planned and then run, and the files,
+Verified by `test/sigplan.test.ts` (27 tests; mutants 137 to 145): every query of two fixture tenants is planned and then run, and the files,
 bytes and rows compared with the run's cost headers; every limit is lowered until the query is refused and the two refusals
-compared. The whole suite with it on 2026-12-24: 244 of 244 in 24 files; `tsc` reports the two bench fixtures that are not
+compared. The whole suite with it on 2027-01-01, `main` as of #70: 273 of 273 in 28 files; `tsc` reports the two bench fixtures that are not
 committed and nothing else.
 
 ### Which shard holds which signal
@@ -2050,21 +2050,21 @@ unchanged (`3065dd00fc9054f9`).
 | 116 | D72: a trace query sends its window, not its bound | `completeness` › every trace named is whole … |
 | 117 | D72: a span or log read sends no range | `signals` › … the ones outside the query do not; … read inside each query's bound |
 
-**The plan of a trace or log query (D110)**, mutants 118 to 125 of `tools/mutants.mjs` (2026-12-24, on a scratch tree,
-the shared tree's files unchanged): **8 of 8 killed**. 123 and 125 survived the first run: a fixture without a trace near
+**The plan of a trace or log query (D110)**, mutants 137 to 145 of `tools/mutants.mjs` (2027-01-01, on a scratch tree, the shared tree's files unchanged: **9 of 9 killed**). 142 and 144 survived their first run, in December: a fixture without a trace near
 the edge of a range, and one whose row groups all hold several streams, could not tell the difference. The tests that
 kill them now were written for them.
 
 | # | Mutant | Killed by (`sigplan.test.ts`) |
 |---|---|---|
-| 118 | the plan leaves out the refusal the query would get | 14 tests, "log lines: rows" first |
-| 119 | planned under PromQL's limits, not its own signal's | the limits are those of the query's own signal (D85) |
-| 120 | a query of a signal the deployment does not answer is planned | a deployment that does not answer a signal's queries does not plan them either |
-| 121 | the plan of a search does not say that its numbers are partial | for every query of the fixtures …; no refusal is made up … |
-| 122 | a search is planned without the spans of its range | a search: the spans of the range; whole-trace numbers: the spans of the range |
-| 123 | the trace index is planned over the window, not the bound | a search reads the trace index around its range too, as far as a trace may reach |
-| 124 | a log query is planned over the range of its first selector only | a query that reads two ranges is planned over both |
-| 125 | a log plan calls every row it reads certain | rows that are sure to be held are told from those that may be |
+| 137 | the plan leaves out the refusal the query would get | 14 tests, "log lines: rows" first |
+| 138 | planned under PromQL's limits, not its own signal's | the limits are those of the query's own signal (D85) |
+| 139 | a query of a signal the deployment does not answer is planned | a deployment that does not answer a signal's queries does not plan them either |
+| 140 | the plan of a search does not say that its numbers are partial | for every query of the fixtures …; no refusal is made up … |
+| 141 | a search is planned without the spans of its range | a search: the spans of the range; whole-trace numbers: the spans of the range |
+| 142 | the trace index is planned over the window, not the bound | a search reads the trace index around its range too, as far as a trace may reach |
+| 143 | a log query is planned over the range of its first selector only | a query that reads two ranges is planned over both |
+| 144 | a log plan calls every row it reads certain | rows that are sure to be held are told from those that may be |
+| 145 | the plan gives the other signal's limit on rows | says how many rows one query may hold … |
 
 **The review of spans and logs end to end, M-1, M-2, m-3, m-4 (2026-11-19, 12:41 to 13:14 UTC, load
 average 3 to 10, on scratch trees; `node tools/mutants.mjs 98 … 110`): 13 of 13 killed**, the
