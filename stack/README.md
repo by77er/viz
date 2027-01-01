@@ -1364,7 +1364,7 @@ had the adversarial review `AGENTS.md` asks for protocol changes.
 - **Spans and logs in the soak** are checked against a model of what was acknowledged, read
   from files (hyparquet) and tails; `trace_index` is checked only in the end-to-end run (a
   unit's spans and trace_index files may leave on different days, so the soak checks no
-  pairing for them). They are never compacted (not built), so their files stay level 0.
+  pairing for them). They are merged in it like metrics ("Compaction of spans, trace_index and logs").
 - **Files that disagree** are now ordered by the ledger's precedence (D22) and tested with
   rewrites (`test/precedence.property.test.ts`); the soak's model still sends one value per
   `(series, ts)`. Admission order equals write order across streams only once the

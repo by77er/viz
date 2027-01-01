@@ -219,8 +219,6 @@ Not measured on Cloudflare; the experiment is a deployed purge of 10,000 keys
 - **Tiers.** One number per tenant and signal, raw metric samples only. No rollup table exists (no
   writer, reader, ledger table or Iceberg table), so `metric_5m_days` and `metric_1h_days`, which
   control validates and stores, are read by nothing (S20).
-- **Compaction of spans and logs** (not built in `compact/`): their files stay level 0 until
-  retention removes them. The orphan sweep's compaction-output rule never meets them.
 - **Partial days.** Retention removes whole UTC days; a file is never rewritten to trim it.
 - **Tombstones of earlier ledger incarnations.** A ledger rebuilt from its log restores the
   tombstones of that log; removals logged only in an older incarnation are found by the

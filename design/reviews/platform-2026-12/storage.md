@@ -105,6 +105,8 @@ little chance that anybody is told.
   deployment has one shared cell (`deploy/workers.json:33`).
 - **Fix:** say what is true today, for tenants and for operators, with the query above (an hour or two). An export, or
   cells of one tenant, is a project and the owner's decision.
+- **Half done** (2027-01-01): `deploy/RUNNING.md`, "Reading the tables with other programs", tells whoever runs viz how, with queries tried on Cloudflare.
+  A tenant still has no access, and the public documentation does not say so yet.
 
 ### STO-F4, major: when storage needs a person, there is no procedure and no tool that can be called
 
@@ -206,6 +208,7 @@ little chance that anybody is told.
 - `janitor/README.md:223` and `stack/README.md:1186` say that spans and logs are never merged. They are: the stage has
   merged files of both, and I read them back.
 - **Fix:** correct the texts (minutes), and decide about the switch.
+- **Repaired**: the switch is on everywhere since 2026-12-24 (D111), and the three texts say what is so.
 
 ### STO-F13, major, repaired in #36: many small requests make a shard read a tenant's last 15 minutes again and again
 
