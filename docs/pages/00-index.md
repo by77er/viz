@@ -6,7 +6,9 @@ order: 0
 group: Start
 ---
 
-viz stores metrics, traces and logs for one tenant per credential, draws them in dashboards, and watches them with monitors. Everything a person does in the app, a program can do over HTTP. Over the Model Context Protocol (MCP) an agent queries metrics, reads dashboards and monitors, and proposes changes to dashboards or, where the tenant allows it, makes them.
+viz keeps your metrics, logs and traces, and tells you when something is wrong. You send data with what you already run: an OpenTelemetry SDK or Collector, Prometheus or Grafana Alloy. You read all of it in Grafana or over HTTP. viz's own app, and an AI agent that you connect, work with the metrics: in dashboards, monitors and queries. New here? [Send your first metric](/docs/getting-started).
+
+Everything a person does in the app, a program can do over HTTP. Over the Model Context Protocol (MCP) an agent queries metrics, reads dashboards and monitors, and proposes changes to dashboards or, where the tenant allows it, makes them.
 
 ## Connect an agent {#connect-an-agent}
 
@@ -37,4 +39,4 @@ Every page here is also Markdown at the same address plus `.md` (this one is [/d
 
 ## The tenant {#the-tenant}
 
-A credential belongs to exactly one tenant, and every request acts on that tenant only. No header, path or body names a tenant: a request that tries is refused, and a header that merely looks like one (such as Loki's `X-Scope-OrgID`) is ignored.
+Everything you store lives in your **tenant**: a space of your organization's own, with its data, keys, dashboards and settings. A key belongs to one tenant, and the key alone decides whose data a request reads or writes. You never name the tenant. If a tool sends a tenant header, such as Loki's `X-Scope-OrgID`, viz ignores it.

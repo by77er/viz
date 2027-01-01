@@ -15,8 +15,10 @@ const bytes = (n) => (n % 1048576 === 0 ? `${fmt(n / 1048576)} MiB` : n % 1024 =
 const duration = (ms) => (ms % 3600000 === 0 ? `${fmt(ms / 3600000)} h` : ms % 60000 === 0 ? `${fmt(ms / 60000)} min` : ms % 1000 === 0 ? `${fmt(ms / 1000)} s` : `${fmt(ms)} ms`)
 const seconds = (s) => duration(s * 1000)
 
-/** Each limit's meaning, by field. A field missing here, or one here the code lacks, fails the build. */
-/** By what is refused past them: the request, one series, or what is too old or too new. */
+/**
+ * Each limit's meaning, by field, in three groups by what is refused past it: the request, one series, or what is too
+ * old or too new. A field missing here, or one here that the code lacks, fails the build.
+ */
 const INGEST_LIMITS = {
   request: {
     maxBodyBytes: ['One request body, as sent (compressed)', bytes],
@@ -233,6 +235,60 @@ function errorTable(list) {
   return table(['Code', 'HTTP status'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP']))
 }
 
+/**
+ * What to do about each code of the monitors API (ruler/src/http.ts), whose answers have no `fix` as the control plane's do. A code
+ * without words here fails the build, and so do words for a code that is gone.
+ */
+const MONITOR_CODES = {
+  bad_request: 'Change what the message names',
+  evaluation_failed: "The backtest's query failed: the message says why",
+  forbidden: 'Use a key with the scope that the message names',
+  internal: 'Send it once more. If it fails again, report the time of the call',
+  invalid: 'Nothing was saved. Change what `problems` names: each says how',
+  method_not_allowed: 'The path has other methods: see [its routes](/docs/dashboards-and-monitors#monitor-routes)',
+  not_a_monitor: 'The rule was saved as part of a group. Change the group, at `/api/v1/monitors/groups/{name}`',
+  not_found: 'Check the id, the name or the path',
+  over_budget: 'Shorten the range of the backtest, lengthen its step, or narrow the expression',
+  reserved: "The group is viz's own and cannot be deleted",
+  schema_too_new: 'viz is being updated, and nothing was changed. Send it again after `Retry-After`',
+  too_large: 'Send less at once: the message says how much a body may have',
+  unauthorized: 'Check the key: it is missing, wrong, disabled or expired',
+  undo_expired: 'The time to undo is over. End the silence instead, with `DELETE /api/v1/monitors/silences/{silenceId}`',
+}
+function monitorTable(list) {
+  const without = list.filter((e) => !(e.code in MONITOR_CODES)).map((e) => e.code)
+  const gone = Object.keys(MONITOR_CODES).filter((c) => !list.some((e) => e.code === c))
+  if (without.length || gone.length) throw new Error(`docs/lib/generate.mjs, MONITOR_CODES: ${[...without.map((c) => `no words for ${c}`), ...gone.map((c) => `the monitors API has no ${c}`)].join(', ')}`)
+  return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.map(code).join(', '), MONITOR_CODES[e.code]]))
+}
+
+/**
+ * What the control plane may refuse of a dashboard or a proposal: the codes that reach an agent through a tool (mcp/src/tools/common.ts,
+ * controlError), and those that no tool can meet, with why. A code of these files that stands in neither list fails the build.
+ */
+const DASHBOARD_FILES = ['ops-dashboards.ts', 'ops-proposals.ts', 'kept.ts', 'errors.ts'].map((f) => `control/src/${f}`)
+const PASSED_ON = ['agents-may-not-apply', 'dashboard-deleted', 'dashboard-exists', 'invalid', 'proposal-too-large', 'schema-too-new', 'spec-too-large', 'stale-revision', 'tenant-storage-full', 'too-many-dashboards', 'too-many-proposals']
+const NO_TOOL_MEETS = {
+  'bad-status': 'no tool lists proposals',
+  'bad-view': 'a tool asks for a view there is',
+  'base-mismatch': 'a tool names the revision once',
+  'needs-rebase': 'a person applies proposals',
+  'not-deleted': 'no tool restores',
+  'not-yours': 'no tool declines',
+  'nothing-to-apply': 'a person applies proposals',
+  'proposal-closed': 'a person applies proposals',
+  'selection-invalid': 'a person applies proposals',
+  'self-apply': 'a person applies proposals',
+}
+/** The codes a tool passes on, without those the tools' own table has already. */
+export function passedOn(control, own) {
+  const met = control.filter((e) => e.files.some((f) => DASHBOARD_FILES.includes(f)) && !own.some((o) => o.code === e.code))
+  const undecided = met.filter((e) => !PASSED_ON.includes(e.code) && !(e.code in NO_TOOL_MEETS)).map((e) => e.code)
+  const gone = [...PASSED_ON, ...Object.keys(NO_TOOL_MEETS)].filter((c) => !met.some((e) => e.code === c))
+  if (undecided.length || gone.length) throw new Error(`docs/lib/generate.mjs, what a tool passes on: ${undecided.length ? `no word on ${undecided.join(', ')}` : ''}${undecided.length && gone.length ? '; ' : ''}${gone.length ? `the control plane has no ${gone.join(', ')}` : ''}`)
+  return met.filter((e) => PASSED_ON.includes(e.code))
+}
+
 /** What each ingest path takes, and which signal. A path the gateway routes without words here fails the build, and so do words for a path it does not have. */
 const INGEST_PATHS = {
   '/api/v1/write': ['Prometheus Remote Write 1.0', 'metrics'],
@@ -306,6 +362,8 @@ export function blocks(f, live, examples) {
     },
     'errors-control': () => errorTable(f.errors.control),
     'errors-mcp': () => errorTable(f.errors.mcp),
+    'errors-mcp-passed-on': () => errorTable(passedOn(f.errors.control, f.errors.mcp)),
+    'errors-monitors': () => monitorTable(f.errors.monitors),
     'errors-query': () => table(['errorType', 'HTTP status'], f.errors.query.map((e) => [code(e.errorType), e.status])),
     'install-links': () => {
       const url = `${f.mcp.defaultPublicUrl.replace(/\/$/, '')}${f.mcp.path}`
