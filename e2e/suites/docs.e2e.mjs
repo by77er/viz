@@ -433,7 +433,7 @@ test('DOC-38 what the page says of a request refused in part is what happens', a
   assert.ok(!(await markdown('/docs/ingest')).includes('A refused request stores nothing'), 'the page says that nothing was stored')
 })
 
-test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its sender can find it', { todo: 'DOC-F17: nothing on dots, on a unit of 1, or on service.namespace, which is not "a label" but a part of job' }, async () => {
+test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its sender can find it', async () => {
   const resource = { attributes: attrs({ 'service.name': 'pay', 'service.namespace': `docs-${runId}`, 'cloud.region': 'eu' }) }
   const metric = { name: 'e2e.docs.load', unit: '1', gauge: { dataPoints: [{ asDouble: 0.5, timeUnixNano: ns(Date.now()) }] } }
   ok(await otlp(guide, 'metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ metrics: [metric] }] }] }), 200)
@@ -441,6 +441,19 @@ test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its s
   assert.deepEqual(value.metric, { __name__: 'e2e_docs_load_ratio', job: `docs-${runId}/pay`, cloud_region: 'eu' })
   const page = await markdown('/docs/ingest')
   assert.deepEqual(['underscore', '_ratio', 'service.namespace'].filter((told) => !page.includes(told)), [], 'not on the page')
+})
+
+test('DOC-39b an OpenTelemetry log record is found under the labels the page names', async () => {
+  const service = `docs-${runId}`
+  const resource = { attributes: attrs({ 'service.name': service, 'service.namespace': 'shop', 'host.name': 'h1' }) }
+  const record = { timeUnixNano: ns(Date.now()), severityNumber: 17, severityText: 'ERROR', body: { stringValue: 'payment timed out' }, attributes: attrs({ 'http.route': '/pay' }) }
+  ok(await otlp(guide, 'logs', { resourceLogs: [{ resource, scopeLogs: [{ logRecords: [record] }] }] }), 200)
+  const ask = async (query) => ok(await http('GET', '/loki/api/v1/query', { key: guide, query: { query } }), 200).json.data.result
+  // The page's two queries, for this service and its words.
+  const { value: errors } = await eventually('the record', async () => (await ask(`sum by (http_route) (count_over_time({service_name="${service}", service_namespace="shop"} | severity_number >= 17 [5m]))`))[0], { within: 30_000 })
+  assert.deepEqual([errors.metric, errors.value[1]], [{ http_route: '/pay' }, '1'])
+  assert.deepEqual((await ask(`sum by (severity_text) (count_over_time({service_name="${service}"} |= "timed out" [5m]))`)).map((s) => s.metric), [{ severity_text: 'ERROR' }])
+  for (const page of ['/docs/ingest', '/docs/query']) assert.match(await markdown(page), /severity_text/, `${page} does not say where the level of a record is`)
 })
 
 // ───────────────────────── errors ─────────────────────────

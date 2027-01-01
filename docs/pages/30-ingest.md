@@ -73,7 +73,7 @@ otelcol.exporter.otlphttp "viz" {
 
 ### What metrics become {#otlp-metrics}
 
-Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, and a gauge in `1` ends in `_ratio`.
+Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, a metric in `By` ends in `_bytes`, and a gauge in `1` in `_ratio`.
 
 The resource's `service.name` becomes `job`, with `service.namespace` in front of it if there is one (`shop/checkout`), and `service.instance.id` becomes `instance`. Every other resource and point attribute becomes a label, with underscores for dots. Set `service.instance.id` when several copies of a service run: without it they write the same series.
 
@@ -124,6 +124,22 @@ service:
 ```
 
 The answer is 200. What was refused is counted in its `partial_success`, with the reason and what to change, and senders do not retry it. Not every sender shows it: the Collector logs a warning, the Node.js SDK logs it when `OTEL_LOG_LEVEL=warn` is set, and the Python SDK says nothing.
+
+### What log records become {#otlp-logs}
+
+Each record is a line in a stream. You select streams by the labels in the braces, `{service_name="checkout"}`, and lines by what follows them. A dot becomes an underscore here too.
+
+| OpenTelemetry | In viz |
+|---|---|
+| The resource's `service.name`, `service.namespace`, `deployment.environment.name`, `cloud.region`, `cloud.availability_zone`, `k8s.cluster.name`, `k8s.namespace.name`, `k8s.container.name`, `container.name`, and the name of its Kubernetes workload (`k8s.deployment.name` and the like) | Labels of the stream |
+| Every other attribute of the resource, the scope and the record | Structured metadata: for a filter after the braces, or a `by` |
+| The severity, the trace and the span | Structured metadata as well: `severity_text`, `severity_number`, `trace_id`, `span_id` |
+
+There is no label `level`: that is `severity_text`, as the sender wrote it, or `severity_number`, from 17 for an error. A record whose resource has no `service.name` is in `{service_name="unknown_service"}`. The errors of a service by route:
+
+```logql title=Errors_by_route
+sum by (http_route) (count_over_time({service_name="checkout"} | severity_number >= 17 [5m]))
+```
 
 ## Loki push {#loki}
 
