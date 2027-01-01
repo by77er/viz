@@ -77,3 +77,23 @@ Each key was in use three times a second at every service, from 15 s before. Mil
 | expired, two keys | none | none | none | none | none |
 
 The documentation promises 60 s: a service keeps a record for 20 s, and asks KV for one that may be 30 s old. Other Cloudflare locations were not measured.
+
+## Second run: the rest of D112, and a look at trace figures in Grafana (2027-01-01)
+
+**Question.** Does the second part of D112 (points 7 and 8: a slow receiver holds up nobody, a route can be added without everything being sent again, two monitors with one name, a webhook that is heard of within half a minute) do on Cloudflare what its tests show here?
+
+**What was deployed.** Nothing new: the stage of `../s24-consent-page/`, named `consent`, was up already, with the two tenants of the end-to-end suites and the receiver `viz-consent-sink`. At 04:49 UTC it got this branch with `main` at #62 merged in, over the release it had (#59 with the approval page), with
+its data and its notifier's stored groups. The deploy took 119 s and its smoke test passed.
+
+| From (UTC) | What ran (`e2e/run.mjs`) | Result |
+|---|---|---|
+| 04:51 | `monitors` | 41 passed, 5 marked as known defects, none failed. MON-47, 51, 52 and 53 have lost their marks and pass |
+| 04:58 | `monitors-soak`, `docs`, `health` | 43 passed, 16 marked as known defects, one failed: DOC-03, because two examples on the page of the monitors had no title, so that the page showed the language's name where its Markdown shows nothing. Both have one now, and a test of `docs/` asks for it. MON-70 (an alert is there within a minute with nothing set but the webhook), MON-71 and MON-72 passed |
+
+**Trace figures in Grafana** (QRY-F1, repaired with #42 and until now only compared with Tempo). At 04:46, before the deploy, Grafana 13.4.1 with a Tempo data source on the stage, three stat panels with instant TraceQL queries over half an hour: `rate()` by service shows 0.0861 to 0.172, `count_over_time()`
+1,550, the 95th percentile of the duration 0.253 to 0.254. Before the repair each of them read 0.
+
+**Cost, at worst** (modelled, stated before): under US$0.10. **Used** (measured on Cloudflare, 04:49 to 05:09 UTC, read 38 minutes later): 8,818 Worker requests with 13 s of CPU,
+18,232 calls to Durable Objects (104 GB-s), 808,244 rows read and 7,999 written, 532 R2 operations: US$0.02 at list prices.
+
+**Status (2027-01-01): done.** The stage was not made for this run. It stayed up for other measurements of the same day and expires at 09:14 UTC.

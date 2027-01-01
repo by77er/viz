@@ -849,12 +849,14 @@ export function noteRefusal(rt: SloRt, error: string): void {
 export function askForLess(rule: SloRuleV2, rt: SloRt, ts: number, intervalMs: number, error: string): SloRequest | null {
   const asked = sloRequest(rule, rt, ts, intervalMs).range
   if (!asked || !/exceeded limit/.test(error)) return null
-  for (;;) {
+  // Two steps, as `noteRefusal` has: the usual buckets, its own alone.
+  for (let step = 0; step < 2; step++) {
     noteRefusal(rt, error)
     const less = sloRequest(rule, rt, ts, intervalMs)
     // With nothing owed, all it wants is the usual: the same read would be refused again.
     if (!less.range || less.range.startMs > asked.startMs) return less
   }
+  return null
 }
 
 /** A read of a rule that reads less than it wants was answered, `moved` buckets on from the one before. */
@@ -874,14 +876,20 @@ function noteAnswer(rt: SloRt, moved: number, intervalMs: number): void {
 /** How late a sample may arrive and still be counted when nothing else is looked for: the buckets a tick reads again. */
 const inTime = (intervalMs: number): string => `within ${duration(rereadBase(intervalMs) * intervalMs)}`
 
-/** Take bucket `slot` out again: it is missing until a later read fills it in. */
+/** Take bucket `slot`, the newest, out again: it is missing until a later read fills it in. */
 function takeOut(rt: SloRt, g: ReturnType<typeof sloGeometry>, slot: number, intervalMs: number, blocks: SloBlocks): void {
-  const k = Math.ceil(slot / (g.coarseMs / intervalMs))
+  const m = g.coarseMs / intervalMs
+  const k = Math.ceil(slot / m)
+  const first = (k - 1) * m + 1
   for (const s of rt.series.values()) {
     const [bad, tot] = s.fine.get(slot)
     if (bad !== bad) continue
     s.fine.set(slot, NaN, NaN)
     s.coarse.change(k, -bad, -tot)
+    // A coarse bucket that held nothing else is missing too: at 0 of 0 it would count as time the budget covers.
+    let others = slot - first >= g.fineSize
+    for (let i = first; i < slot && !others; i++) others = s.fine.get(i)[1] >= 0
+    if (!others) s.coarse.set(k, NaN, NaN)
     blocks.fine.add(Math.floor(slot / FINE_BLOCK))
     blocks.coarse.add(Math.floor(k / COARSE_BLOCK))
   }

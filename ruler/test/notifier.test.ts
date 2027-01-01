@@ -189,7 +189,7 @@ describe('routing', () => {
     await t.run(T0 + MIN)
     expect(t.w.received.map((r) => [r.url.split('/').pop(), (r.at - T0) / SEC])).toEqual([['slack', 10], ['db', 30]])
     const db = t.w.received[1]!.body as WebhookPayload
-    expect(db).toMatchObject({ receiver: 'db', groupLabels: { alertname: 'Down', service: 'mysql' }, groupKey: '{}/{service=~"mysql|postgres"}/1:{alertname="Down",service="mysql"}' })
+    expect(db).toMatchObject({ receiver: 'db', groupLabels: { alertname: 'Down', service: 'mysql' }, groupKey: '{}/{service=~"mysql|postgres"}:{alertname="Down",service="mysql"}' })
     expect(ok(await t.stub.listAlerts(t.tenant)).alerts[0]!.receivers).toEqual(['chat', 'db'])
   })
 
