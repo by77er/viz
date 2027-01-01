@@ -318,7 +318,7 @@ const DRY_RUN_QUERY = { description: 'The same as "dryRun" in the body: true rep
 const EARLIER = obj({ grant: str('The id of its grant.'), approvedAt: time(), lastUsedAt: nullable(time('When it last got a token, which an application in use does about once an hour.')) }, ['grant', 'approvedAt', 'lastUsedAt'])
 
 const operations: Record<string, OpDoc> = {
-  'GET /whoami': { summary: 'Who the credential is', description: 'Tenant, subject, kind, name, scopes, and mayApply: whether direct dashboard writes by this caller take effect.', scopes: ANY, ok: [200, 'The caller', ref('Identity')] },
+  'GET /whoami': { summary: 'Say who the credential is', description: 'Tenant, subject, kind, name, scopes, and mayApply: whether direct dashboard writes by this caller take effect.', scopes: ANY, ok: [200, 'The caller', ref('Identity')] },
 
   'GET /keys': { summary: 'List API keys', description: 'Never includes a secret. lastUsedAt and samples24h are null until the data path reports usage.', scopes: ADMIN, query: PAGING, ok: [200, 'Keys, oldest first', page(ref('Key'), { usage: { anyOf: [obj({ source: str(), resolution: str() }), { type: 'null' }], description: 'Where lastUsedAt and samples24h come from. Null while nothing has reported use for any key: null in both then says nothing about whether a key is used.' } })] },
   'POST /keys': {
@@ -329,7 +329,7 @@ const operations: Record<string, OpDoc> = {
     ok: [201, 'Created', ref('KeyWithSecret')],
     errors: [409, 422],
   },
-  'GET /keys/{key}': { summary: 'One API key', scopes: ADMIN, ok: [200, 'The key', obj({ key: ref('Key') })], errors: [404] },
+  'GET /keys/{key}': { summary: 'Read one API key', scopes: ADMIN, ok: [200, 'The key', obj({ key: ref('Key') })], errors: [404] },
   'POST /keys/{key}/disable': { summary: 'Disable a key', description: 'Takes effect on this API at once; in the services that take data and answer queries within 60 s. Refused (409 last-admin-key) for the tenant\'s last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour).', scopes: ADMIN, body: obj({ dryRun }), ok: [200, 'Disabled', obj({ key: ref('Key'), ...KV })], errors: [404, 409] },
   'POST /keys/{key}/enable': { summary: 'Enable a key', scopes: ADMIN, body: obj({ dryRun }), ok: [200, 'Enabled', obj({ key: ref('Key'), ...KV })], errors: [404] },
   'POST /keys/{key}/rotate': {
@@ -386,7 +386,7 @@ const operations: Record<string, OpDoc> = {
   'POST /dashboards/{dashboard}/restore': { summary: 'Restore a deleted dashboard', scopes: D_APPLY, body: obj({ dryRun }), ok: [200, 'Restored', obj({ dashboard: ref('Dashboard'), dryRun: TRIED })], errors: [403, 404, 409] },
   'PUT /dashboards/{dashboard}/owner': { summary: 'Set a dashboard\'s owner', scopes: D_APPLY, body: obj({ owner: nullable(str()), dryRun }, ['owner']), ok: [200, 'Set (or unchanged)', obj({ outcome: { enum: ['applied', 'unchanged'] }, dashboard: ref('Dashboard'), dryRun: TRIED })], errors: [403, 404, 409] },
   'GET /dashboards/{dashboard}/revisions': { summary: 'List a dashboard\'s revisions', scopes: D_READ, query: PAGING, ok: [200, 'Revisions, newest first', page(ref('Revision'), { current: { type: 'integer' } })], errors: [404] },
-  'GET /dashboards/{dashboard}/revisions/{number}': { summary: 'One revision, with its spec', scopes: D_READ, ok: [200, 'The revision', ref('Revision')], errors: [404] },
+  'GET /dashboards/{dashboard}/revisions/{number}': { summary: 'Read one revision, with its spec', scopes: D_READ, ok: [200, 'The revision', ref('Revision')], errors: [404] },
   'POST /dashboards/{dashboard}/revisions/{number}/revert': {
     summary: 'Revert to a revision',
     description: 'Creates a new revision whose content is that of {number}; history is never rewritten.',
@@ -417,7 +417,7 @@ const operations: Record<string, OpDoc> = {
     errors: [409, 413, 422],
   },
   'GET /proposals/{proposal}': {
-    summary: 'One proposal, reviewed against the current revision',
+    summary: 'Read one proposal, reviewed against the current revision',
     description: 'For an open proposal, "review" is recomputed against the dashboard as it is now.',
     scopes: D_READ,
     ok: [200, 'The proposal', obj({ proposal: ref('Proposal'), review: nullable(ref('Review')), dashboard: ref('Dashboard') }, ['proposal', 'review'])],
@@ -442,8 +442,8 @@ const operations: Record<string, OpDoc> = {
   },
   'POST /proposals/{proposal}/decline': { summary: 'Decline a proposal', description: 'With a reason. The proposer may withdraw their own.', scopes: D_WRITE, body: obj({ reason: str(), dryRun }, ['reason']), ok: [200, 'Declined', obj({ outcome: { enum: ['declined'] }, proposal: ref('Proposal'), dryRun: TRIED })], errors: [403, 404, 409, 422] },
 
-  'GET /settings': { summary: 'All settings sections', scopes: ADMIN, ok: [200, 'Sections', obj({ items: arr(ref('Setting')) })] },
-  'GET /settings/{section}': { summary: 'One settings section', scopes: ADMIN, ok: [200, 'The section', ref('Setting')], errors: [404] },
+  'GET /settings': { summary: 'Read all settings sections', scopes: ADMIN, ok: [200, 'Sections', obj({ items: arr(ref('Setting')) })] },
+  'GET /settings/{section}': { summary: 'Read one settings section', scopes: ADMIN, ok: [200, 'The section', ref('Setting')], errors: [404] },
   'PUT /settings/{section}': {
     summary: 'Replace a settings section',
     description: 'Read the section, change "value", send it back: the value alone, or the whole document as it was read. general: {agentsMayApply, proposalTtlDays}. The value replaces the stored one, and a field left out returns to its default. retention: {metric_samples_days, log_days, trace_days}, each 30 days unless it is set; any change that shortens what is kept needs confirmShorter, including a field left out whose default is shorter. metric_5m_days and metric_1h_days are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and dropped when it is left out. limits: {active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes}; samples_per_second and the five that start with query_ are stored, and nothing applies them yet (notApplied names them, effective leaves them out); the two ingest rates (bytes a second of span or log batches, at least 1024, refused with 429 past them) are not limited when left out, unless the deployment has a ceiling for them, which then applies (edge caps every tenant at it where it reads the rate, and it is stored); the four trace and log query limits only lower the deployment limits. pool: {pool, slots, spread}; the pool is the dedicated pool of the tenant, tenant/<id> with _ written -, or the shared pool, and must be one the data path accepts (no _, at most 120 characters, not ending in /traces or /logs); only a first map or a larger spread is accepted, and the epoch goes up with it (it may be sent as it was read, no other). notifications: {email, webhookUrl, webhookFormat (alertmanager|json), sendResolved, webhookSecret (write-only: never returned; null removes it; left out it is kept while webhookUrl is unchanged)}; the response shows webhookSecretSetAt instead of the secret (viz sets it; another value than the current one is not used, which the answer says under "ignored"). The ruler notifier sends to webhookUrl as its receiver viz:default ; email is stored, not acted on.',
@@ -478,7 +478,7 @@ const operations: Record<string, OpDoc> = {
     query: { action: 'Exact action.', targetType: { description: 'What the entry is about.', enum: TARGET_TYPES }, targetId: 'Exact id. The id of a dashboard also finds the entries of the proposals for it.', subject: 'Exact subject.', kind: { description: 'Who did it.', enum: ['user', 'agent', 'key', 'system'] }, since: 'RFC 3339, inclusive.', until: 'RFC 3339, exclusive.', ...PAGING },
     ok: [200, 'Entries, newest first', page(ref('AuditEntry'))],
   },
-  'GET /audit/{entry}': { summary: 'One audit entry', scopes: ADMIN, ok: [200, 'The entry', ref('AuditEntry')], errors: [404] },
+  'GET /audit/{entry}': { summary: 'Read one audit entry', scopes: ADMIN, ok: [200, 'The entry', ref('AuditEntry')], errors: [404] },
 
   'POST /oauth/approve': {
     summary: 'Approve an application\'s OAuth request (the consent step)',
@@ -497,7 +497,7 @@ const operations: Record<string, OpDoc> = {
     errors: [403, 409, 422, 429],
   },
   'GET /oauth/grants': { summary: 'List OAuth grants', description: 'What applications may act on this tenant, with which scopes, approved by whom. No credential is ever returned.', scopes: ADMIN, query: { status: { description: 'live is the default, and includes suspended ones.', enum: ['live', 'all'] }, ...PAGING }, ok: [200, 'Grants, oldest first', page(ref('OAuthGrant'))] },
-  'GET /oauth/grants/{grant}': { summary: 'One OAuth grant', scopes: ADMIN, ok: [200, 'The grant', obj({ grant: ref('OAuthGrant') }, ['grant'])], errors: [404] },
+  'GET /oauth/grants/{grant}': { summary: 'Read one OAuth grant', scopes: ADMIN, ok: [200, 'The grant', obj({ grant: ref('OAuthGrant') }, ['grant'])], errors: [404] },
   'POST /oauth/grants/{grant}/revoke': {
     summary: 'Revoke an OAuth grant',
     description: 'Ends it now: its tokens and code are deleted and its key removed (from KV too). The resource refuses its tokens from the next request. Revoking an ended grant changes nothing (outcome "unchanged").',

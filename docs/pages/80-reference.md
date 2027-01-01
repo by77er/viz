@@ -18,19 +18,19 @@ A viz can be set up without traces or without logs. Every path for them then ans
 
 ## Query {#query}
 
-[Query](/docs/query) has the parameters of these paths.
+Their parameters are on the page [Query](/docs/query).
 
 ### Metrics {#metrics}
 
 {{block:routes-metrics}}
 
-### Logs {#logs}
-
-{{block:routes-logs}}
-
 ### Traces {#traces}
 
 {{block:routes-traces}}
+
+### Logs {#logs}
+
+{{block:routes-logs}}
 
 ## Control plane {#control}
 

@@ -6,9 +6,10 @@
 // pass each answer through test/document.mjs, and e2e/suites/docs.e2e.mjs asks a deployment.
 //
 // An entry: `id` is the operation's name for a generated client (the POST form of a route that also has GET is `<id>Post`); `tag` the
-// group; `what` the summary, and the words of the tables; `more` the rest of the description; `not` what the original API has here and
-// viz does not; `params` the parameters; `answers` the responses by status; `scope` the scope a key needs, 'any' for every key that
-// viz knows, null where no key is asked for.
+// group; `what` the summary, a verb first, and the words of the tables; `row` those of the Reference where the summary is too short for
+// them: it begins with it; `more` the rest of the description; `not` what the original API has here and viz does not; `params` the
+// parameters; `also` the optional ones in the words of the Query page, where some belong together; `answers` the responses by status;
+// `scope` the scope a key needs, 'any' for every key that viz knows, null where no key is asked for; `scopeAs` the Reference's words for it.
 import { OAUTH_LIMITS, OAUTH_REQUEST_TYPE } from '../../contracts/oauth.ts'
 
 const S = { type: 'string' }
@@ -344,7 +345,8 @@ const BOTH = ['GET', 'POST']
 const GET = ['GET']
 /** A trace by its id: as JSON or as protobuf, and 404 when there is none. */
 const oneTrace = (answer) => ({
-  not: '`q`, span pruning',
+  not: '`q` and span pruning for one trace',
+  also: '`start`, `end` (a hint, to find it faster)',
   more: 'With `Accept: application/protobuf` the answer is protobuf.',
   answers: { 200: { description: 'The trace.', content: { 'application/json': { schema: ref(answer) }, 'application/protobuf': { schema: BINARY } } }, 404: plain('No such trace in the time asked for.') },
 })
@@ -375,39 +377,39 @@ export const ROUTES = [
   takes('lokiPush', '/loki/api/v1/push', 'logs', 'Loki push', 'JSON, optionally compressed with gzip, or snappy-compressed protobuf.', { 'application/json': ref('LokiPush'), [PROTOBUF]: null }, { rated: true }),
 
   // Prometheus' HTTP API. Where the parameters are read: query/src/index.ts and query/src/params.ts.
-  metrics('query', '/api/v1/query', BOTH, 'PromQL at one time', [need('query'), p('time', { gives: 'now' }), cut('series')], 'MetricAnswer'),
-  metrics('queryRange', '/api/v1/query_range', BOTH, 'PromQL over a time range', [...PROMQL_RANGE, cut('series')], 'MetricAnswer'),
-  metrics('labels', '/api/v1/labels', BOTH, 'The names of labels', [p('match[]'), ...ALL_DATA, cut('names')], 'NamesAnswer'),
-  metrics('labelValues', '/api/v1/label/{name}/values', GET, 'The values of one label; those of `__name__` are the metrics', [inPath('name', 'The label.'), p('match[]'), ...ALL_DATA, cut('values')], 'NamesAnswer'),
-  metrics('series', '/api/v1/series', BOTH, 'The series that match', [need('match[]'), ...ALL_DATA, cut('series')], 'SeriesAnswer'),
-  metrics('metadata', '/api/v1/metadata', GET, 'Always empty: viz keeps no metadata of metrics', [], 'MetadataAnswer'),
-  metrics('buildInfo', '/api/v1/status/buildinfo', GET, 'A version, for a client that checks one', [], 'BuildInfoAnswer'),
-  metrics('tsdbStatus', '/api/v1/status/tsdb', GET, 'How many series there are, by metric and by label', REPORT, 'TsdbStatusAnswer'),
-  metrics('cardinality', '/api/v1/status/cardinality', GET, 'The same in more detail, and which series are new', [...REPORT, p('lookback', { gives: 'as long as the range', description: 'A duration: a series seen this long before start is not new.' })], 'CardinalityAnswer', { more: 'viz\'s own; Prometheus has no such path.' }),
-  metrics('plan', '/api/v1/plan', BOTH, 'What a query would read, without running it', [need('query'), p('time', { gives: 'now' }), p('start', { description: `${TIME} With end and step, in place of time.` }), p('end'), p('step')], 'PlanAnswer', { more: 'viz\'s own; Prometheus has no such path. It takes the parameters of an instant query, or those of a range query.' }),
-
-  // Loki's HTTP API: query/src/sigroutes.ts.
-  logs('queryLogs', '/loki/api/v1/query_range', BOTH, 'LogQL over a time range: lines, or a metric', [need('query', { description: 'LogQL.' }), ...lokiRange('an hour before `end`'), p('step', { gives: 'the range over 250', description: `For a metric. ${DURATION}` }), ...LINES], 'LogAnswer', { not: '`interval`' }),
-  logs('queryLogMetric', '/loki/api/v1/query', BOTH, 'A LogQL metric at one time', [need('query', { description: 'A LogQL metric query such as sum(count_over_time({service_name="checkout"}[5m])).' }), p('time', { gives: 'now', description: LOKI_TIME })], 'LogAnswer', { more: 'A query for lines is refused here with 400, as in Loki.' }),
-  logs('logLabels', '/loki/api/v1/labels', BOTH, 'The names of stream labels', [p('query', { description: 'A stream selector: only the labels of these streams.' }), ...lokiRange('6 hours before `end`')], 'NamesAnswer'),
-  logs('logLabelValues', '/loki/api/v1/label/{name}/values', BOTH, 'The values of one stream label', [inPath('name', 'The label.'), p('query', { description: 'A stream selector: only the values in these streams.' }), ...lokiRange('6 hours before `end`')], 'NamesAnswer'),
-  logs('logStreams', '/loki/api/v1/series', BOTH, 'The streams that match', [need('match[]', { description: 'A stream selector such as {service_name="checkout"}. It may be given several times.' }), ...lokiRange('6 hours before `end`')], 'SeriesAnswer'),
+  metrics('query', '/api/v1/query', BOTH, 'Run PromQL at one time', [need('query'), p('time', { gives: 'now' }), cut('series')], 'MetricAnswer'),
+  metrics('queryRange', '/api/v1/query_range', BOTH, 'Run PromQL over a time range', [...PROMQL_RANGE, cut('series')], 'MetricAnswer'),
+  metrics('labels', '/api/v1/labels', BOTH, 'List the names of labels', [p('match[]'), ...ALL_DATA, cut('names')], 'NamesAnswer'),
+  metrics('labelValues', '/api/v1/label/{name}/values', GET, 'List the values of one label; those of `__name__` are the metrics', [inPath('name', 'The label.'), p('match[]'), ...ALL_DATA, cut('values')], 'NamesAnswer'),
+  metrics('series', '/api/v1/series', BOTH, 'List the series that match', [need('match[]'), ...ALL_DATA, cut('series')], 'SeriesAnswer'),
+  metrics('metadata', '/api/v1/metadata', GET, 'Answer an empty object: viz keeps no metadata of metrics', [], 'MetadataAnswer'),
+  metrics('buildInfo', '/api/v1/status/buildinfo', GET, 'Name a version, for a client that checks one', [], 'BuildInfoAnswer'),
+  metrics('tsdbStatus', '/api/v1/status/tsdb', GET, 'Count the series, by metric and by label', REPORT, 'TsdbStatusAnswer'),
+  metrics('cardinality', '/api/v1/status/cardinality', GET, 'Count the series in more detail, and the new ones', [...REPORT, p('lookback', { gives: 'as long as the range', description: 'A duration: a series seen this long before start is not new.' })], 'CardinalityAnswer', { more: 'viz\'s own; Prometheus has no such path.' }),
+  metrics('plan', '/api/v1/plan', BOTH, 'Say what a query would read, without running it', [need('query'), p('time', { gives: 'now' }), p('start', { description: `${TIME} With end and step, in place of time.` }), p('end'), p('step')], 'PlanAnswer', { more: 'viz\'s own; Prometheus has no such path. It takes the parameters of an instant query, or those of a range query.', also: '`time` (now), or `start`, `end` and `step` together' }),
 
   // Tempo's HTTP API: query/src/sigroutes.ts.
-  traces('searchTraces', '/api/search', GET, 'The traces that match a TraceQL query', [p('q', { gives: 'every trace', description: 'TraceQL.' }), ...TEMPO_RANGE, atMost('20', 'At most this many traces.'), p('spss', { gives: '3', schema: INT, description: 'At most this many spans of each trace.' })], 'TraceSearch', { not: 'search by tags (`tags`, `minDuration`, `maxDuration`)' }),
-  traces('trace', '/api/traces/{id}', GET, 'One trace', TRACE_ID, 'Trace', oneTrace('Trace')),
-  traces('traceV2', '/api/v2/traces/{id}', GET, 'One trace, in the form of version 2', TRACE_ID, 'TraceV2', oneTrace('TraceV2')),
-  traces('traceTags', '/api/search/tags', GET, 'The names of attributes', [TAG_SCOPE, ...TEMPO_RANGE, every], 'TagNames'),
-  traces('traceTagsV2', '/api/v2/search/tags', GET, 'The names of attributes, by scope', [TAG_SCOPE, ...TEMPO_RANGE, every], 'TagNamesByScope'),
-  traces('traceTagValues', '/api/search/tag/{tag}/values', GET, 'The values of one attribute', [inPath('tag', 'The attribute.'), ...TEMPO_RANGE, every], 'TagValues'),
-  traces('traceTagValuesV2', '/api/v2/search/tag/{tag}/values', GET, 'The values of one attribute, with their types', [inPath('tag', 'The attribute with its scope, such as resource.service.name.'), p('q', { gives: 'every trace', description: 'TraceQL: only the values in spans that match.' }), ...TEMPO_RANGE, every], 'TypedTagValues'),
-  traces('traceMetricsRange', '/api/metrics/query_range', GET, 'TraceQL metrics over a time range', [TRACEQL_METRICS, ...TEMPO_METRICS_RANGE, p('step', { gives: 'the range over 250', description: DURATION })], 'TraceMetricsRange', { not: 'exemplars' }),
-  traces('traceMetrics', '/api/metrics/query', GET, 'TraceQL metrics, one value for the whole range', [TRACEQL_METRICS, ...TEMPO_METRICS_RANGE], 'TraceMetricsInstant', { not: 'exemplars' }),
-  { id: 'echo', tag: 'traces', path: '/api/echo', methods: GET, scope: 'read', what: 'Answers `echo`, so that a data source can test its address and its key', params: [TIMEOUT], answers: { 200: plain('echo'), 401: textErrors[401], 403: textErrors[403] } },
+  traces('searchTraces', '/api/search', GET, 'Find the traces that match a TraceQL query', [p('q', { gives: 'every trace', description: 'TraceQL.' }), ...TEMPO_RANGE, atMost('20', 'At most this many traces.'), p('spss', { gives: '3', schema: INT, description: 'At most this many spans of each trace.' })], 'TraceSearch', { not: 'search by tags (`tags`, `minDuration`, `maxDuration`)' }),
+  traces('trace', '/api/traces/{id}', GET, 'Read one trace', TRACE_ID, 'Trace', oneTrace('Trace')),
+  traces('traceV2', '/api/v2/traces/{id}', GET, 'Read one trace, in the form of version 2', TRACE_ID, 'TraceV2', oneTrace('TraceV2')),
+  traces('traceTags', '/api/search/tags', GET, 'List the names of attributes', [TAG_SCOPE, ...TEMPO_RANGE, every], 'TagNames'),
+  traces('traceTagsV2', '/api/v2/search/tags', GET, 'List the names of attributes, by scope', [TAG_SCOPE, ...TEMPO_RANGE, every], 'TagNamesByScope'),
+  traces('traceTagValues', '/api/search/tag/{tag}/values', GET, 'List the values of one attribute', [inPath('tag', 'The attribute.'), ...TEMPO_RANGE, every], 'TagValues'),
+  traces('traceTagValuesV2', '/api/v2/search/tag/{tag}/values', GET, 'List the values of one attribute, with their types', [inPath('tag', 'The attribute with its scope, such as resource.service.name.'), p('q', { gives: 'every trace', description: 'TraceQL: only the values in spans that match.' }), ...TEMPO_RANGE, every], 'TypedTagValues'),
+  traces('traceMetricsRange', '/api/metrics/query_range', GET, 'Run TraceQL metrics over a time range', [TRACEQL_METRICS, ...TEMPO_METRICS_RANGE, p('step', { gives: 'a 250th of the range', description: DURATION })], 'TraceMetricsRange', { not: 'exemplars', also: '`start` and `end` together (the last hour), or `since`; `step` (a 250th of the range)' }),
+  traces('traceMetrics', '/api/metrics/query', GET, 'Run TraceQL metrics, one value for the whole range', [TRACEQL_METRICS, ...TEMPO_METRICS_RANGE], 'TraceMetricsInstant', { not: 'exemplars', also: '`start` and `end` together (the last hour), or `since`' }),
+  { id: 'echo', tag: 'traces', path: '/api/echo', methods: GET, scope: 'read', what: 'Answer `echo`, so that a data source can test its address and its key', params: [TIMEOUT], answers: { 200: plain('echo'), 401: textErrors[401], 403: textErrors[403] } },
+
+  // Loki's HTTP API: query/src/sigroutes.ts.
+  logs('queryLogs', '/loki/api/v1/query_range', BOTH, 'Run LogQL over a time range: lines, or a metric', [need('query', { description: 'LogQL.' }), ...lokiRange('an hour before `end`'), p('step', { gives: 'a 250th of the range', description: `For a metric. ${DURATION}` }), ...LINES], 'LogAnswer', { not: '`interval`' }),
+  logs('queryLogMetric', '/loki/api/v1/query', BOTH, 'Run a LogQL metric at one time', [need('query', { description: 'A LogQL metric query such as sum(count_over_time({service_name="checkout"}[5m])).' }), p('time', { gives: 'now', description: LOKI_TIME })], 'LogAnswer', { not: 'a log query at `/loki/api/v1/query` (400, as in Loki)' }),
+  logs('logLabels', '/loki/api/v1/labels', BOTH, 'List the names of stream labels', [p('query', { description: 'A stream selector: only the labels of these streams.' }), ...lokiRange('6 hours before `end`')], 'NamesAnswer'),
+  logs('logLabelValues', '/loki/api/v1/label/{name}/values', BOTH, 'List the values of one stream label', [inPath('name', 'The label.'), p('query', { description: 'A stream selector: only the values in these streams.' }), ...lokiRange('6 hours before `end`')], 'NamesAnswer'),
+  logs('logStreams', '/loki/api/v1/series', BOTH, 'List the streams that match', [need('match[]', { description: 'A stream selector such as {service_name="checkout"}. It may be given several times.' }), ...lokiRange('6 hours before `end`')], 'SeriesAnswer'),
 
   // The tools of MCP as JSON: mcp/src/rest.ts.
-  agent('agentIndex', 'GET', '/api/v1/agent', 'The tools this key may call, with their arguments, the resources and the prompts', { 200: json('The index.', ref('AgentIndex')) }),
-  agent('listTools', 'GET', '/api/v1/agent/tools', 'The tools alone', { 200: json('The tools.', object({ tools: list(ref('AgentTool')) })) }),
+  agent('agentIndex', 'GET', '/api/v1/agent', 'List the tools this key may call, with their arguments, the resources and the prompts', { 200: json('The index.', ref('AgentIndex')) }),
+  agent('listTools', 'GET', '/api/v1/agent/tools', 'List the tools alone', { 200: json('The tools.', object({ tools: list(ref('AgentTool')) })) }),
   agent('callTool', 'POST', '/api/v1/agent/tools/{name}', 'Call a tool: its arguments are the body, a JSON object', {
     200: json('What the tool answers.', ref('ToolAnswer')),
     400: problem('The arguments are wrong, or the query is; `fix` says what to change.'),
@@ -421,14 +423,14 @@ export const ROUTES = [
     429: problem('The budget of this key is used up.'),
     501: problem('This deployment does not have what the tool needs.'),
     504: problem('The monitors took too long over a backtest: ask for a shorter range, or a longer step.'),
-  }, { more: 'Every tool with its arguments and the scopes it needs: /docs/mcp/tools. A refusal by the tool has the fields of a problem, and beside them those of an answer: `ok` (false), `tool`, `text` and `usage`.', params: [inPath('name', 'The tool, such as query.')], requestBody: ARGUMENTS }),
-  agent('listResources', 'GET', '/api/v1/agent/resources', 'The resources', { 200: json('The resources.', object({ resources: list(ref('AgentResource')), resourceTemplates: list(ref('AgentResourceTemplate')) })) }),
-  agent('readResource', 'GET', '/api/v1/agent/resources/read', 'One resource', { 200: json('The resource.', object({ uri: S, mimeType: S, text: S })), 404: problem('No such resource.') }, { params: [need('uri', { description: 'Such as viz://catalog/panels.' })] }),
-  agent('listPrompts', 'GET', '/api/v1/agent/prompts', 'The prompts', { 200: json('The prompts.', object({ prompts: list(ref('AgentPrompt')) })) }),
-  agent('getPrompt', 'POST', '/api/v1/agent/prompts/{name}', 'Fill in a prompt: its arguments are the body, a JSON object', { 200: json('The prompt.', object({ description: S, messages: list(object({ role: S, content: object({ type: S, text: S }) })) })), 400: problem('An argument is missing or not one of the prompt\'s, or the body is not a JSON object.'), 404: problem('No such prompt.'), 413: problem('The body is over 1 MiB.'), 415: problem('The body is not sent as application/json.') }, { params: [inPath('name', 'The prompt, such as investigate-service.')], requestBody: ARGUMENTS }),
+  }, { row: 'Call a tool: its arguments are the body, a JSON object. The answer has the structured result, and `text`', scopeAs: 'the tool\'s', more: 'Every tool with its arguments and the scopes it needs: /docs/mcp/tools. A refusal by the tool has the fields of a problem, and beside them those of an answer: `ok` (false), `tool`, `text` and `usage`.', params: [inPath('name', 'The tool, such as query.')], requestBody: ARGUMENTS }),
+  agent('listResources', 'GET', '/api/v1/agent/resources', 'List the resources', { 200: json('The resources.', object({ resources: list(ref('AgentResource')), resourceTemplates: list(ref('AgentResourceTemplate')) })) }),
+  agent('readResource', 'GET', '/api/v1/agent/resources/read', 'Read one resource', { 200: json('The resource.', object({ uri: S, mimeType: S, text: S })), 404: problem('No such resource.') }, { row: 'Read one resource, named by the parameter `uri`, such as `viz://catalog/panels`', params: [need('uri', { description: 'Such as viz://catalog/panels.' })] }),
+  agent('listPrompts', 'GET', '/api/v1/agent/prompts', 'List the prompts', { 200: json('The prompts.', object({ prompts: list(ref('AgentPrompt')) })) }),
+  agent('getPrompt', 'POST', '/api/v1/agent/prompts/{name}', 'Fill in a prompt: its arguments are the body, a JSON object', { 200: json('The prompt.', object({ description: S, messages: list(object({ role: S, content: object({ type: S, text: S }) })) })), 400: problem('An argument is missing or not one of the prompt\'s, or the body is not a JSON object.'), 404: problem('No such prompt.'), 413: problem('The body is over 1 MiB.'), 415: problem('The body is not sent as application/json.') }, { row: 'Fill in a prompt: its arguments are the body, a JSON object. The answer has `description` and `messages`', scopeAs: 'the prompt\'s', params: [inPath('name', 'The prompt, such as investigate-service.')], requestBody: ARGUMENTS }),
 
   {
-    id: 'mcp', tag: 'mcp', path: '/mcp', methods: ['POST'], scope: 'any', what: 'The Model Context Protocol: Streamable HTTP, without sessions',
+    id: 'mcp', tag: 'mcp', path: '/mcp', methods: ['POST'], scope: 'any', scopeAs: 'any; each tool has its own', what: 'Take messages of the Model Context Protocol: Streamable HTTP, without sessions',
     more: 'One JSON-RPC message in the body; with revision 2025-03-26 of the protocol also a list of at most 10. The answer is server-sent events, one for each message that asks for an answer, or JSON. The credential is a key, or a token from the sign-in. See /docs/mcp.', params: [],
     requestBody: { required: true, content: { 'application/json': { schema: { oneOf: [ref('JsonRpcMessage'), { type: 'array', items: ref('JsonRpcMessage'), minItems: 1, maxItems: 10 }] } } } },
     answers: {
@@ -446,8 +448,8 @@ export const ROUTES = [
       503: rpcOrProblem('The credential could not be checked; try again after a pause.'),
     },
   },
-  signIn('mcpMetadata', 'GET', '/.well-known/oauth-protected-resource/mcp', 'Where a client of `/mcp` signs in (RFC 9728)', { 200: json('The metadata.', ref('ProtectedResource')) }, { more: 'Without `/mcp` at the end the address answers 404, and names this one.' }),
-  signIn('signInMetadata', 'GET', '/.well-known/oauth-authorization-server', 'What the sign-in offers (RFC 8414)', { 200: json('The metadata.', ref('SignInMetadata')) }),
+  signIn('mcpMetadata', 'GET', '/.well-known/oauth-protected-resource/mcp', 'Say where a client of `/mcp` signs in (RFC 9728)', { 200: json('The metadata.', ref('ProtectedResource')) }, { more: 'Without `/mcp` at the end the address answers 404, and names this one.' }),
+  signIn('signInMetadata', 'GET', '/.well-known/oauth-authorization-server', 'Say what the sign-in offers (RFC 8414)', { 200: json('The metadata.', ref('SignInMetadata')) }),
   signIn('registerClient', 'POST', '/oauth/register', 'Register a client (RFC 7591)', { 201: json('The client, with its `client_id`.', ref('RegisteredClient')), 400: refused('The registration is not valid.'), 429: TOO_MANY, 503: LATER }, { more: 'Only public clients. One whose id is the https address of its metadata document has no need to.', requestBody: { required: true, content: { 'application/json': { schema: ref('ClientMetadata') } } } }),
   signIn('authorize', 'GET', '/oauth/authorize', 'Ask a person to let a client in', {
     200: page('The page for the person: who asks, and for what.', OAUTH_REQUEST_TYPE, ref('SignInRequest')),
@@ -474,7 +476,7 @@ export const ROUTES = [
   }),
   signIn('revoke', 'POST', '/oauth/revoke', 'End a token (RFC 7009)', { 200: empty('It is not valid any more, or never was.'), 400: refused('A field is missing.'), 429: TOO_MANY, 503: LATER }, { more: 'An access token ends by itself; a refresh token ends the connection, with every token of it.', requestBody: form({ token: 'An access token or a refresh token.', client_id: 'The client it was given to.' }, ['token', 'client_id']) }),
 
-  { id: 'health', tag: 'health', path: '/healthz', methods: GET, scope: null, what: 'Whether each part of viz answers and has what it needs', more: 'It does not say that data is stored: send a sample and read it back for that. What a probe may rely on is the HTTP status.', params: [], answers: { 200: json('Every part answers and has the bindings it needs.', ref('DeploymentHealth')), 503: json('One does not; `notes` says which, and what it lacks.', ref('DeploymentHealth')) } },
+  { id: 'health', tag: 'health', path: '/healthz', methods: GET, scope: null, what: 'Say whether each part of viz answers and has what it needs', more: 'It does not say that data is stored: send a sample and read it back for that. What a probe may rely on is the HTTP status.', params: [], answers: { 200: json('Every part answers and has the bindings it needs.', ref('DeploymentHealth')), 503: json('One does not; `notes` says which, and what it lacks.', ref('DeploymentHealth')) } },
 ]
 
 /** Addresses the gateway passes on and that are answered 404, and the address that answers in place of each. In no table and not in the document. */

@@ -40,7 +40,7 @@
     "/api/v1/control/whoami": {
       "get": {
         "operationId": "GET_whoami",
-        "summary": "Who the credential is",
+        "summary": "Say who the credential is",
         "tags": [
           "keys"
         ],
@@ -458,7 +458,7 @@
     "/api/v1/control/keys/{key}": {
       "get": {
         "operationId": "GET_keys_key",
-        "summary": "One API key",
+        "summary": "Read one API key",
         "tags": [
           "keys"
         ],
@@ -2762,7 +2762,7 @@
     "/api/v1/control/dashboards/{dashboard}/revisions/{number}": {
       "get": {
         "operationId": "GET_dashboards_dashboard_revisions_number",
-        "summary": "One revision, with its spec",
+        "summary": "Read one revision, with its spec",
         "tags": [
           "dashboards"
         ],
@@ -3632,7 +3632,7 @@
     "/api/v1/control/proposals/{proposal}": {
       "get": {
         "operationId": "GET_proposals_proposal",
-        "summary": "One proposal, reviewed against the current revision",
+        "summary": "Read one proposal, reviewed against the current revision",
         "tags": [
           "proposals"
         ],
@@ -4347,7 +4347,7 @@
     "/api/v1/control/settings": {
       "get": {
         "operationId": "GET_settings",
-        "summary": "All settings sections",
+        "summary": "Read all settings sections",
         "tags": [
           "settings"
         ],
@@ -4436,7 +4436,7 @@
     "/api/v1/control/settings/{section}": {
       "get": {
         "operationId": "GET_settings_section",
-        "summary": "One settings section",
+        "summary": "Read one settings section",
         "tags": [
           "settings"
         ],
@@ -5006,7 +5006,7 @@
     "/api/v1/control/audit/{entry}": {
       "get": {
         "operationId": "GET_audit_entry",
-        "summary": "One audit entry",
+        "summary": "Read one audit entry",
         "tags": [
           "audit"
         ],
@@ -5593,7 +5593,7 @@
     "/api/v1/control/oauth/grants/{grant}": {
       "get": {
         "operationId": "GET_oauth_grants_grant",
-        "summary": "One OAuth grant",
+        "summary": "Read one OAuth grant",
         "tags": [
           "connections"
         ],

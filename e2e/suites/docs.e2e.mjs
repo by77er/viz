@@ -166,7 +166,7 @@ test('DOC-15 an agent that has only /llms.txt and an API key can read a value', 
   const index = (await file('/llms.txt')).text
   const api = new RegExp(`plain JSON at ${HERE}(\\S+?)\\. `).exec(index)[1]
   const guidePage = new RegExp(`\\(${HERE}(/docs/mcp\\.md)\\)`).exec(index)[1]
-  const [method, path] = table((await file(guidePage)).text, 'rest-mirror').find(([m, p]) => m === 'POST' && codes(p)[0] === `${api}/tools/{name}`) ?? []
+  const [path, method] = table((await file(guidePage)).text, 'rest-mirror').find(([p, m]) => m === 'POST' && codes(p)[0] === `${api}/tools/{name}`) ?? []
   assert.ok(path, `${guidePage} has a row that says how to call a tool under ${api}`)
   ok(await remoteWrite(guide, [{ labels: { __name__: 'e2e_docs_queue_depth', run: runId }, samples: [[Date.now() - 1_000, 7]] }]), 204)
   const call = (name, json) => ask(method, codes(path)[0].replace('{name}', name), { key: guide, json })
@@ -284,7 +284,8 @@ test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
 /** Every route of the Reference's tables: `{ method, path, scopes }`, of which any one scope is enough; null where no key is needed. */
 const listedRoutes = async () => {
   const md = await markdown('/docs/reference')
-  const some = (cell) => (cell === 'any' ? scopes : cell === 'no key' ? null : codes(cell))
+  // "any", "any; each tool has its own", "the tool's" and "the prompt's": every key gets as far as the tool, whose scopes come after that.
+  const some = (cell) => (/^any\b|^the (tool|prompt)'s$/.test(cell) ? scopes : cell === 'no key' ? null : codes(cell))
   return ['ingest', 'metrics', 'logs', 'traces', 'control', 'monitors', 'agent', 'mcp'].flatMap((id) =>
     table(md, id).flatMap(([path, methods, , need]) => methods.split(', ').map((method) => ({ method, path: codes(path)[0], scopes: some(need) }))),
   )

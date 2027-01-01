@@ -249,7 +249,7 @@ The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent
 
 {{block:routes-agent}}
 
-Every key may ask for the lists. A tool or a prompt needs the scopes that it needs on MCP ([the tool catalog](/docs/mcp/tools)).
+Every key may ask for the lists (`any`). A tool or a prompt needs the scopes that it needs on MCP ([the tool catalog](/docs/mcp/tools)).
 
 ```sh title=Call_a_tool_over_HTTP check=curl
 curl -sS https://viz.bitcru.sh/api/v1/agent/tools/search_telemetry \

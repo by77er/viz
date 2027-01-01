@@ -383,17 +383,34 @@ function routeTable(f, ...tags) {
   for (const o of tags.flatMap((t) => operations(f.openapi).filter((x) => x.tag === t))) {
     const key = `${o.path} ${o.summary}`
     if (rows.has(key)) rows.get(key).methods.push(o.method)
-    else rows.set(key, { ...o, methods: [o.method], what: ROUTES.find((r) => r.id === o.id)?.what ?? o.summary })
+    else {
+      const own = ROUTES.find((r) => r.id === o.id)
+      rows.set(key, { ...o, methods: [o.method], what: own?.row ?? own?.what ?? o.summary, as: own?.scopeAs })
+    }
   }
   if (!rows.size) throw new Error(`docs/lib/generate.mjs routeTable: /openapi.json has nothing in the groups ${tags.join(', ')}`)
   const scope = ({ scopes }) => (scopes === null ? 'no key' : !scopes.length || scopes.length === f.control.scopes.length ? 'any' : scopes.map(code).join(', '))
-  return table(['Path', 'Method', 'What it does', 'Scope'], [...rows.values()].map((r) => [code(r.path), r.methods.join(', '), r.what, scope(r)]))
+  return table(['Path', 'Method', 'What it does', 'Scope'], [...rows.values()].map((r) => [code(r.path), r.methods.join(', '), r.what, r.as ?? scope(r)]))
 }
 
-/** One query API on the Query page: what each path answers, what it needs, and what it may also have, in brackets what stands for it when it is left out. */
+/**
+ * One query API on the Query page: what each path does, what it needs, and what it may also have, in brackets what happens without it.
+ * Where some of these belong together, the entry has the words for them (`also`), and they name each one. Below the table stands what
+ * viz does not have of this API.
+ */
 function queryTable(tag) {
-  const names = (r, needed) => r.params.filter((x) => x.in === 'query' && !x.everywhere && (x.needs === true) === needed).map((x) => code(x.name) + (x.gives ? ` (${x.gives})` : '')).join(', ')
-  return table(['Path', 'Method', 'What it answers', 'Needs', 'May also have'], ROUTES.filter((r) => r.tag === tag).map((r) => [code(r.path), r.methods.join(', '), r.not ? `${r.what}. Not supported: ${r.not}` : r.what, names(r, true), names(r, false)]))
+  const list = ROUTES.filter((r) => r.tag === tag)
+  const params = (r, needed) => r.params.filter((x) => x.in === 'query' && !x.everywhere && (x.needs === true) === needed)
+  const names = (r, needed) => params(r, needed).map((x) => code(x.name) + (x.gives ? ` (${x.gives})` : '')).join(', ')
+  const may = (r) => {
+    if (!r.also) return names(r, false)
+    const [words, have] = [[...r.also.replace(/\([^)]*\)/g, '').matchAll(/`([^`]+)`/g)].map((m) => m[1]), params(r, false).map((x) => x.name)]
+    if (words.sort().join() !== have.sort().join()) throw new Error(`docs/lib/routes.mjs, ${r.id}: \`also\` names ${words.join(', ')}, and the route may have ${have.join(', ')}`)
+    return r.also
+  }
+  const lacks = [...new Set(list.map((r) => r.not).filter(Boolean))]
+  const rows = table(['Path', 'Method', 'What it does', 'Needs', 'May also have (if left out)'], list.map((r) => [code(r.path), r.methods.join(', '), r.what, names(r, true), may(r)]))
+  return lacks.length ? `${rows}\n\nNot supported: ${lacks.join('; ')}.` : rows
 }
 
 /** Every block a page may name, built on demand. */

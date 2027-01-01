@@ -12,7 +12,7 @@ Every query path takes an API key with the `read` scope, as `Authorization: Bear
 
 {{block:query-metrics}}
 
-In brackets is what stands for a parameter that is left out. Times are Unix seconds or RFC 3339. `range`, `lookback` and `step` are durations: seconds, or Prometheus' form (`15s`, `1m30s`). `match[]` may be given several times. Answers are Prometheus' envelope, `{"status":"success","data":…}`, with `warnings` when there are some.
+Times are Unix seconds or RFC 3339. `range`, `lookback` and `step` are durations: seconds, or Prometheus' form (`15s`, `1m30s`). `match[]` may be given several times. Answers are Prometheus' envelope, `{"status":"success","data":…}`, with `warnings` when there are some.
 
 ```sh title=A_range_query check=curl
 curl -sS https://viz.bitcru.sh/api/v1/query_range \

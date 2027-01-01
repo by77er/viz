@@ -13,8 +13,8 @@ const METHODS = ['get', 'post', 'put', 'patch', 'delete']
 const FIRST = [
   { name: 'ingest', description: 'Metrics, logs and traces in' },
   { name: 'metrics', description: 'Prometheus\' HTTP API' },
-  { name: 'logs', description: 'Loki\'s HTTP API. Its errors are text. 404 where the deployment does not take logs' },
   { name: 'traces', description: 'Tempo\'s HTTP API. Its answers have no envelope and its errors are text. 404 where the deployment does not take traces' },
+  { name: 'logs', description: 'Loki\'s HTTP API. Its errors are text. 404 where the deployment does not take logs' },
 ]
 const LAST = [
   { name: 'agent', description: 'The tools of the MCP server as JSON' },

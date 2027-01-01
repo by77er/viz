@@ -147,10 +147,17 @@ test('the Reference has every operation of the document once, with the scope it 
   assert.deepEqual([...listed, 'GET /healthz'].sort(), all.map((o) => `${o.method} ${o.path}`).sort())
   assert.ok(site.files['/docs/reference.md'].text.includes('| `/healthz` |'), 'with the site\'s own addresses')
   for (const r of rows) {
-    const { scopes, summary } = all.find((o) => o.path === r.path && o.method === r.methods[0])
-    const want = scopes === null ? 'no key' : !scopes.length || scopes.length === f.control.scopes.length ? 'any' : scopes.map((s) => `\`${s}\``).join(', ')
-    assert.deepEqual([r.path, ...r.cells.map((c, i) => (i ? c : c.replaceAll('`', '')))], [r.path, summary, want])
+    const { id, scopes, summary } = all.find((o) => o.path === r.path && o.method === r.methods[0])
+    const own = ROUTES.find((x) => x.id === id)
+    const want = own?.scopeAs ?? (scopes === null ? 'no key' : !scopes.length || scopes.length === f.control.scopes.length ? 'any' : scopes.map((s) => `\`${s}\``).join(', '))
+    assert.deepEqual(r.cells.slice(1), [want], r.path)
+    // The summary, or more words where it is too short for the page: they begin with it.
+    assert.ok(own?.row ? own.row.startsWith(own.what) && r.cells[0] === own.row : r.cells[0].replaceAll('`', '') === summary, `${r.path}: ${r.cells[0]}`)
   }
+  // Words of its own for a scope are for what every key may ask for: what it then needs depends on the tool.
+  for (const r of ROUTES.filter((x) => x.scopeAs)) assert.equal(r.scope, 'any', r.id)
+  // What a call cannot do without is in the row, since no other page names it.
+  for (const r of ROUTES.filter((x) => x.tag === 'agent')) for (const x of r.params.filter((y) => y.needs)) assert.ok(r.row?.includes(`\`${x.name}\``), `${r.id} needs ${x.name}`)
   assert.throws(() => blocks({ ...f, openapi: { ...openapi, tags: [] } }, { tools: [] }, {})['routes-ingest'](), /nothing in the groups ingest/)
 })
 
@@ -165,7 +172,24 @@ test('the Query page has each query route with what it needs and what it may als
     assert.deepEqual([r.path, names(needs), names(may)], [r.path, inQuery.filter((x) => x.required).map((x) => x.name).sort(), inQuery.filter((x) => !x.required).map((x) => x.name).sort()])
     assert.equal(r.methods.includes('POST'), 'post' in openapi.paths[r.path])
   }
-  assert.match(site.files['/docs/query.md'].text, /Every query path takes .* and a `timeout`/, 'which the tables leave out')
+  const text = site.files['/docs/query.md'].text
+  assert.match(text, /Every query path takes .* and a `timeout`/, 'which the tables leave out')
+  // What viz does not have of an API stands in one sentence below its table.
+  for (const tag of ['metrics', 'logs', 'traces']) {
+    const lacks = ROUTES.filter((r) => r.tag === tag && r.not).map((r) => r.not)
+    const said = /^Not supported: (.+)\.$/m.exec(blocks(f, { tools: [] }, {})[`query-${tag}`]())?.[1].split('; ') ?? []
+    assert.deepEqual(said, [...new Set(lacks)], tag)
+    if (said.length) assert.ok(text.includes(`Not supported: ${said.join('; ')}.`), tag)
+  }
+  // Words for the parameters that belong together name each one that a path may have, or the build stops.
+  const plan = ROUTES.find((r) => r.id === 'plan')
+  const words = plan.also
+  try {
+    plan.also = '`time` (now), or `start` and `end` together'
+    assert.throws(() => blocks(f, { tools: [] }, {})['query-metrics'](), /plan: `also` names end, start, time, and the route may have end, start, step, time/)
+  } finally {
+    plan.also = words
+  }
 })
 
 test('the POST form of a query takes in its body what GET takes in the address, and nothing twice', () => {

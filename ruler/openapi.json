@@ -36,7 +36,7 @@
   "/api/v1/rules": {
    "get": {
     "operationId": "prometheusRules",
-    "summary": "Rules and their alerts, as Prometheus answers them",
+    "summary": "List rules and their alerts, as Prometheus answers them",
     "description": "Rule groups with their health and active alerts, in the shape of Prometheus' /api/v1/rules.",
     "tags": [
      "prometheus"
@@ -165,7 +165,7 @@
   "/api/v1/alerts": {
    "get": {
     "operationId": "prometheusAlerts",
-    "summary": "Pending and firing alerts, as Prometheus answers them",
+    "summary": "List pending and firing alerts, as Prometheus answers them",
     "description": "In the shape of Prometheus' /api/v1/alerts.",
     "tags": [
      "prometheus"
@@ -787,7 +787,7 @@
   "/api/v1/monitors/detectors": {
    "get": {
     "operationId": "listDetectors",
-    "summary": "What each anomaly detector is for",
+    "summary": "Say what each anomaly detector is for",
     "description": "With its defaults and the evidence behind them. Scores are NAB's normalised score in its three cost profiles, from the Numenta Anomaly Benchmark under a held-out protocol (parameters chosen on one half of the files, scored on the other) and from the Server Machine Dataset (SMD), with every parameter frozen on NAB before SMD was fetched. Each line of a detector's evidence says which kind it is: held_out, confirmed or not_confirmed on SMD, or post_hoc (chosen or scored after seeing the results it is compared with). Nothing here was measured on viz's own data.",
     "tags": [
      "monitors"
@@ -825,7 +825,7 @@
   "/api/v1/monitors/notifier": {
    "get": {
     "operationId": "getNotifierConfig",
-    "summary": "The notifier config",
+    "summary": "Read the notifier config",
     "description": "In Alertmanager's shape, with every secret redacted. A webhook's `secret` is shown as `has_secret`. An address is shown as where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`: its path or query can be a credential. The mark is random, and the same wherever the same address stands. A field viz does not use (a config saved by an earlier release can hold one) is shown as `…`.",
     "tags": [
      "notifier"
@@ -1281,7 +1281,7 @@
   "/api/v1/monitors/{id}": {
    "get": {
     "operationId": "getMonitor",
-    "summary": "One monitor, with its history",
+    "summary": "Read one monitor, with its history",
     "description": "Its changes of state and its notifications: who, what and when.",
     "tags": [
      "monitors"
