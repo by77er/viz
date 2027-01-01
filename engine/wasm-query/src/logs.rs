@@ -153,7 +153,7 @@ fn op_name(op: MatchOp) -> &'static str {
 pub(crate) fn do_lq_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
     let kind = r.u8("kind")?;
     let (start, end, step) = (r.i64("start")?, r.i64("end")?, r.i64("step")?);
-    let q = r.str("query")?;
+    let q = r.query("query")?;
     r.end()?;
     let expr = viz_logql::parse(q).map_err(lq_err)?;
     let metric = matches!(expr, viz_logql::Expr::Metric(_));
@@ -298,7 +298,7 @@ pub(crate) fn do_lq_query(mut r: Req<'_>) -> Res<Vec<u8>> {
     let direction = if r.u8("direction")? == 1 { Direction::Forward } else { Direction::Backward };
     let kind = r.u8("kind")?;
     let (start, end, step) = (r.i64("start")?, r.i64("end")?, r.i64("step")?);
-    let q = r.str("query")?;
+    let q = r.query("query")?;
     let files = r.files("logs file")?;
     let tails = r.files("tail batch")?;
     r.end()?;
@@ -389,6 +389,7 @@ fn answer_bytes(d: &viz_logql::Data) -> u64 {
 
 /// A bare stream selector (`{…}`) as matchers; anything else is `bad_data`.
 fn selector(text: &str) -> Res<Vec<Matcher>> {
+    viz_query::Limits::default().check_length(text).map_err(Fail::Query)?;
     match viz_logql::parse(text).map_err(lq_err)? {
         viz_logql::Expr::Log(l) if l.stages.is_empty() => Ok(l.matchers),
         _ => Err(Fail::Query(QueryError::bad_data(format!("not a stream selector: {text:?}")))),

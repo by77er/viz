@@ -58,8 +58,7 @@ MUTANTS = [
     (16, 'missing label in a template prints <no value>', 'src/template/mod.rs',
      'None => V::Str(String::new()),\n                };\n                rest = r;', 'None => V::NoValue,\n                };\n                rest = r;'),
     (17, 'by and without swapped in range-aggregation grouping', 'src/eval.rs',
-     'self.keep.iter().all(|g| g.labels.iter().any(|l| l == name) != g.without)',
-     'self.keep.iter().all(|g| g.labels.iter().any(|l| l == name) == g.without)'),
+     'self.names.contains(name) != self.without', 'self.names.contains(name) == self.without'),
     (18, 'absent_over_time takes labels from regex matchers too', 'src/eval.rs',
      'if m.op == MatchOp::Eq && !labels', 'if m.op != MatchOp::Ne && !labels'),
     (19, 'line filters after decolorize see the decolorized line', 'src/pipeline.rs',
@@ -102,10 +101,10 @@ MUTANTS = [
     (35, 'the greatest of k series taken from one', 'src/eval.rs',
      'VecOp::Max => range == RangeOp::MaxOverTime,', 'VecOp::Max | VecOp::Topk => range == RangeOp::MaxOverTime,'),
     (36, "a range aggregation's own grouping forgotten where the one above it merges", 'src/eval.rs',
-     '            keep.push(g.clone().unwrap_or(nothing));', '            keep = vec![g.clone().unwrap_or(nothing)];'),
+     '            keep.push(g.as_ref().map_or_else(nothing, Names::of));', '            keep = vec![g.as_ref().map_or_else(nothing, Names::of)];'),
     (37, "an error seen only where its label is kept", 'src/eval.rs',
      'if let Some(e) = ls.get(ERROR) {', 'if let Some(e) = ls.get(ERROR).filter(|_| self.keeps(ERROR)) {'),
-    (38, 'absent_over_time looks at one of its series', 'src/eval.rs', '            keep = vec![nothing];', '            drop(nothing);'),
+    (38, 'absent_over_time looks at one of its series', 'src/eval.rs', '            keep = vec![nothing()];', '            drop(nothing());'),
     (39, 'counts per point: a sample stays one point too long', 'src/eval.rs',
      '            lines[at.1] -= 1;', '            lines[(at.1 + 1).min(lines.len() - 1)] -= 1;'),
     (40, 'counts per point: the samples held so far are dropped, not carried over', 'src/eval.rs',
@@ -129,6 +128,10 @@ MUTANTS = [
      '.filter(|_| self.entries.len() == self.limit)', '.filter(|_| self.entries.len() + 1 >= self.limit)'),
     (50, 'the slot of a stream kept when the slots move', 'src/eval.rs',
      "        // Slots moved: the current stream's is looked up again.\n        self.slot = None;\n", ''),
+    (61, 'the names of a grouping compared one by one', 'src/eval.rs', 'self.names.contains(name) != self.without', 'self.names.iter().any(|n| n == name) != self.without'),
+    (62, 'the names of drop and keep compared one by one', 'src/pipeline.rs', 'self.names.contains(name) ||', 'self.names.iter().any(|n| n == name) ||'),
+    (63, "a line's labels never indexed", 'src/labels.rs', 'const FEW: usize = 24;', 'const FEW: usize = usize::MAX;'),
+    (66, 'the index of a label not moved with it', 'src/labels.rs', '                self.index.insert(n.clone(), i);\n', '                let _ = n;\n'),
 ]
 
 

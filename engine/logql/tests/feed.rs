@@ -450,3 +450,40 @@ fn settling_between_rows_changes_no_answer() {
         assert!(got.contains("a, of the time of the last entry"), "{got}");
     }
 }
+
+/// The names that a query lists are looked up, not compared one by one: ten thousand of them take
+/// about as long as one. The times of one process are compared with each other, the least of some runs
+/// each, and the room between them is wide.
+#[test]
+fn a_grouping_s_names_are_looked_up() {
+    let fields = |sep: &str, f: &dyn Fn(usize) -> String| (0..40).map(f).collect::<Vec<_>>().join(sep);
+    let json = format!("{{{}}}", fields(",", &|i| format!(r#""f{i}":"{i}""#)));
+    let logfmt = fields(" ", &|i| format!("f{i}={i}"));
+    let src = |line: &str, n: i64| MemSource::new(vec![LogStream { labels: pairs(&[("app", "web")]), rows: (0..n).map(|i| LogRow { ts_ns: 1_000 * S + i, line: line.into(), metadata: vec![] }).collect() }]);
+    let (json, logfmt) = (src(&json, 2_000), src(&logfmt, 100));
+    let least = |src: &MemSource, q: &str| {
+        (0..5)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                query_instant(src, q, 1_010 * S, &Options::default()).unwrap_or_else(|e| panic!("{e}"));
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let names = |n: usize| (0..n).map(|i| format!("g{i}")).collect::<Vec<_>>().join(",");
+    for (src, q) in [
+        (&json, r#"sum by (N) (count_over_time({app="web"} | json [1m]))"#),
+        (&json, r#"sum without (N) (count_over_time({app="web"} | json [1m]))"#),
+        (&json, r#"min(min_over_time({app="web"} | json | unwrap f1 [1m]) by (N))"#),
+        (&json, r#"sum(count_over_time({app="web"} | json | drop N [1m]))"#),
+        (&json, r#"sum(count_over_time({app="web"} | json | keep N [1m]))"#),
+    ] {
+        let (one, many) = (least(src, &q.replace('N', "g0")), least(src, &q.replace('N', &names(10_000))));
+        assert!(many < one * 5, "{q}: {one:?} for one name, {many:?} for ten thousand");
+    }
+    // Here every name makes a label: the time may grow with their number, not with its square.
+    let q = r#"sum(count_over_time({app="web"} | logfmt N [1m]))"#;
+    let (few, many) = (least(&logfmt, &q.replace('N', &names(500))), least(&logfmt, &q.replace('N', &names(5_000))));
+    assert!(many < few * 30, "{few:?} for 500 names, {many:?} for ten times as many");
+}

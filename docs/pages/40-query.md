@@ -107,5 +107,5 @@ Three small differences from Loki: a number divided by zero is `+Inf`, in Loki `
 - PromQL functions: `info`, `limitk`, `limit_ratio`, `histogram_avg`, `histogram_count`, `histogram_sum`, `histogram_stddev`, `histogram_stdvar`, `histogram_fraction` and `histogram_quantiles`; `start()`, `end()`, `step()` and `range()`; and the modifiers `anchored` and `smoothed`. LogQL: `approx_topk`. TraceQL: `compare()`, `parent` and the `nestedSet…` numbers, except `nestedSetParent < 0`. Each is refused with its name.
 - The parameter `lookback_delta` is ignored: an instant selector looks back five minutes. A subquery without a step (`[1h:]`) has one of a minute.
 - Prometheus' hints about a doubtful query (a `rate` of something that is not a counter, a histogram without `le`) are not given.
-- Queries are never answered in part: a query over a limit is refused with the limit named, and `/api/v1/plan` says so beforehand.
+- Queries are never answered in part: a query over a limit is refused with the limit named, and `/api/v1/plan` says so beforehand. The text of a query, in any of the three languages, is at most 16 KiB (`max_query_bytes`).
 - Results are not cached; only the stored files are.

@@ -1311,13 +1311,14 @@ impl<'a> Evaluator<'a> {
         };
         grouping.sort();
 
+        // `grouping` is sorted: a name is looked up.
         let group_labels = |labels: &[(String, String)], grouping: &[String]| -> Labels {
             if without {
                 Arc::new(
-                    labels.iter().filter(|(k, _)| k != NAME_LABEL && !grouping.iter().any(|g| g == k)).cloned().collect(),
+                    labels.iter().filter(|(k, _)| k != NAME_LABEL && grouping.binary_search(k).is_err()).cloned().collect(),
                 )
             } else {
-                Arc::new(labels.iter().filter(|(k, _)| grouping.iter().any(|g| g == k)).cloned().collect())
+                Arc::new(labels.iter().filter(|(k, _)| grouping.binary_search(k).is_ok()).cloned().collect())
             }
         };
 

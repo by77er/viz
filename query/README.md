@@ -389,7 +389,7 @@ could loosen a limit. Unknown fields are ignored. Records are cached for 30 s pe
 | `maxSeries` | 20,000 | 422 `… max_series: N series loaded, …`, and what loads fewer: another label matcher, a shorter time range, a recording rule |
 | `maxOutputPoints` | 500,000 | 422 `… max_output_points: N points in the result, …` |
 | `maxStepPoints` | 1,000,000 | 422 `… max_step_points: N step points (series x steps) for one selector, …` |
-| `maxQueryBytes` | 16,384 | 422 `… max_query_bytes: N bytes of query text, …` |
+| `maxQueryBytes` | 16,384 | 422 `… max_query_bytes: N bytes of query text, …`. For PromQL, LogQL and TraceQL; the last two are never allowed more than 16,384 |
 | `maxDepth` | 100 | 422 `… max_depth: N levels of nesting (brackets and operators), …` |
 | `maxSteps` | 11,000 | 400 `exceeded maximum resolution of M points per timeseries. Try decreasing the query resolution (?step=XX)` |
 | `maxFetchBytes` | 16 MiB | 422 `query exceeded limit max_fetch_bytes: … is N bytes, the limit is M. Narrow the time range, or select fewer metrics by name.` |

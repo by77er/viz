@@ -21,7 +21,7 @@ MUTS=[
  ("__name__ kept after rate and other range functions", 'src/eval.rs',
   'let keep_name = name == "last_over_time" || name == "first_over_time";', 'let keep_name = true;'),
  ("`without` keeps the listed labels (only drops the name)", 'src/eval.rs',
-  'labels.iter().filter(|(k, _)| k != NAME_LABEL && !grouping.iter().any(|g| g == k)).cloned().collect(),',
+  'labels.iter().filter(|(k, _)| k != NAME_LABEL && grouping.binary_search(k).is_err()).cloned().collect(),',
   'labels.iter().filter(|(k, _)| k != NAME_LABEL).cloned().collect(),'),
  ("counter resets not compensated in rate", 'src/functions.rs',
   '            if v < prev {\n                result += prev;\n            }', '            if v < prev {\n                result += 0.0;\n            }'),

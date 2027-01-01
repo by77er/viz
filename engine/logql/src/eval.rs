@@ -1,7 +1,7 @@
 //! Evaluation: log queries (streams) and metric queries (range aggregations over log
 //! ranges, then vector operations evaluated by viz-promql's evaluator).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use viz_promql::{EvalHooks, EvalOptions, SeriesV};
@@ -608,6 +608,22 @@ enum Samples {
     Points { lines: Vec<i64>, bytes: Vec<i64> },
 }
 
+/// A grouping, whose names are looked up: a line's every label is asked for.
+struct Names {
+    without: bool,
+    names: HashSet<String>,
+}
+
+impl Names {
+    fn of(g: &Grouping) -> Names {
+        Names { without: g.without, names: g.labels.iter().cloned().collect() }
+    }
+
+    fn keeps(&self, name: &str) -> bool {
+        self.names.contains(name) != self.without
+    }
+}
+
 /// A range aggregation while rows are given to it, in any order.
 pub(crate) struct RangeAcc {
     op: RangeOp,
@@ -617,7 +633,7 @@ pub(crate) struct RangeAcc {
     /// that of the aggregation above it where [`merges`] says the series may be made for it.
     /// So a label that ends in no answer (a trace id beside every line, what a parser found)
     /// makes no series.
-    keep: Vec<Grouping>,
+    keep: Vec<Names>,
     unparsed: Unparsed,
     grid: Grid,
     lo: i64,
@@ -643,13 +659,13 @@ impl RangeAcc {
     pub fn new(op: RangeOp, param: Option<f64>, r: &LogRange, own: &Option<Grouping>, above: Option<(VecOp, &Option<Grouping>)>, grid: Grid, opts: &Options) -> Result<RangeAcc, Error> {
         let mut pipeline = Pipeline::compile(&r.log.stages)?;
         pipeline.now_ns = opts.now_ns;
-        let nothing = Grouping { without: false, labels: Vec::new() };
-        let mut keep: Vec<Grouping> = own.iter().cloned().collect();
+        let nothing = || Names { without: false, names: HashSet::new() };
+        let mut keep: Vec<Names> = own.iter().map(Names::of).collect();
         if op == RangeOp::AbsentOverTime {
             // Only whether there is a sample counts; its series has the selector's labels.
-            keep = vec![nothing];
+            keep = vec![nothing()];
         } else if let Some((_, g)) = above.filter(|a| opts.merge && merges(a.0, op)) {
-            keep.push(g.clone().unwrap_or(nothing));
+            keep.push(g.as_ref().map_or_else(nothing, Names::of));
         }
         let (lo, hi) = range_bounds(r, &grid);
         Ok(RangeAcc {
@@ -697,7 +713,7 @@ impl RangeAcc {
     }
 
     fn keeps(&self, name: &str) -> bool {
-        self.keep.iter().all(|g| g.labels.iter().any(|l| l == name) != g.without)
+        self.keep.iter().all(|g| g.keeps(name))
     }
 
     /// The points of the grid whose window `(t - range, t]` (shifted by `offset`) holds `ts`:
