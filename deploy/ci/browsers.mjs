@@ -62,8 +62,8 @@ const step = (line) => ({ line, checks: 0 })
  */
 export const JOBS = [
   { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 180)], clocks: true },
-  { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 163)], clocks: true },
-  { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 150)], clocks: true },
+  { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 165)], clocks: true },
+  { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 152)], clocks: true },
   { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 140)], clocks: true },
   { name: 'layers', ...APP, commands: [suite('node e2e/layers.cjs', 212)] },
   { name: 'errors, prod, spacing', ...APP, commands: [suite('node e2e/errors.cjs', 14), suite('node e2e/prod.cjs', 24), suite('node e2e/spacing.cjs', 479)], clocks: true },
