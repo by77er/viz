@@ -22,7 +22,7 @@ export class Seen {
   /** The node of `buf[from..to)` under `parent`, made if there is none: then its number is 0. -1: there is no room for it, or none for its parent. */
   find(parent: number, buf: Uint8Array, from: number, to: number): number {
     if (parent < 0) return -1
-    // Two hashes of 20 bits. No number here needs more than 30: keep it so, for speed.
+    // Two hashes of 20 bits. No number here needs more than 30: keep it so, as in `addSeries` (src/batch.ts).
     let a = parent & 0xfffff
     let b = (37 * parent + 0x5bd1e) & 0xfffff
     for (let i = from; i < to; i++) {
@@ -68,6 +68,6 @@ export class Seen {
 
   /** Nothing for the node -1. */
   set(node: number, value: number): void {
-    this.nodes[4 * node + 3] = value
+    if (node > 0) this.nodes[4 * node + 3] = value
   }
 }

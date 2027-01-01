@@ -148,6 +148,24 @@ test('bodies go through the code that would receive them', () => {
   assert.ok(checked >= 6, `only ${checked} bodies checked`)
 })
 
+test('the configuration files on Send data are whole: Prometheus sends again after a 429, and each part a pipeline of the Collector names is there', () => {
+  const files = parse(pages.find((p) => p.file === '30-ingest.md').body).filter((b) => b.type === 'code' && b.lang === 'yaml').map((b) => b.text)
+  const one = (what) => {
+    const found = files.filter((t) => what.test(t))
+    assert.equal(found.length, 1, String(what))
+    return found[0]
+  }
+  // Without it Prometheus drops what is answered 429 (edge/README.md, "What senders do with each status").
+  assert.match(one(/^remote_write:/m), /^ {4}queue_config:\n {6}retry_on_http_429: true$/m)
+  const collector = one(/^receivers:/m)
+  const named = [...collector.matchAll(/^ {6}(receivers|processors|exporters): \[(.+)\]$/gm)].flatMap(([, kind, list]) => list.split(', ').map((name) => [kind, name]))
+  assert.ok(named.length >= 6, `${named.length} parts in the pipelines`)
+  for (const [kind, name] of named) {
+    const defined = new RegExp(`^${kind}:\\n((?: .*\\n|\\n)*)`, 'm').exec(collector)?.[1] ?? ''
+    assert.match(defined, new RegExp(`^ {2}${name}:`, 'm'), `a pipeline names ${name}, which is not under ${kind}`)
+  }
+})
+
 test('every example names a tool the server has, and is valid for its input schema', () => {
   const names = live.tools.map((t) => t.name)
   for (const name of Object.keys(examples)) assert.ok(names.includes(name), `docs/examples/tools.json has an example for ${name}, which the server does not have`)

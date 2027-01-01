@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { PromApiError } from '../api/client'
-import { answerLine, busyLine, errorAdvice, errorKind, retryDelayMs, shouldRetry } from '../api/errors'
+import { answerLine, busyLine, errorAdvice, errorKind, isLimited, retryDelayMs, shouldRetry } from '../api/errors'
 import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
 import { Chart, chartUnit, figuresOf, toSpec, type ShownRange } from '../charts'
@@ -20,13 +20,16 @@ import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { useBackendInfo } from '../shell/AppShell'
 import { MOD, useCommands } from '../shell/commands'
+import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
 import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
 import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
-import { PRESETS, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { beforeRecording, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
+import { recording } from '../lib/recording'
 
 const exploreRoute = getRouteApi('/explore')
 const PromqlEditor = lazy(() => import('../editor/PromqlEditor'))
@@ -181,7 +184,7 @@ export function ExplorePage() {
 
   const window_ = useMemo<QueryWindow | null>(() => {
     if (widthBucket === null) return null
-    const now = Date.now() / 1000
+    const now = clockNow() / 1000
     const start = resolveTimeSpec(search.from, now)
     const end = resolveTimeSpec(search.to, now)
     if (!(end > start)) return null
@@ -218,7 +221,7 @@ export function ExplorePage() {
       const t0 = performance.now()
       const res = await client.queryRangeMatrix(request.q, w.start, w.end, w.step, { signal })
       // The result takes its own description with it: the request, the window, the unit, the time.
-      return { ...identify(request, w, Date.now()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
+      return { ...identify(request, w, clockNow()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
     },
     // A result is new every time and never edited: comparing it with the last one, field by
     // field, is work for nothing.
@@ -432,7 +435,7 @@ export function ExplorePage() {
       { id: 'v-text', group: 'View', title: 'Switch between the chart and the text form', shortcut: 'T', keywords: 'toggle digest accessible agent show', run: toggleView },
       { id: 'v-table', group: 'View', title: 'Show the result as a table', run: () => setView('table') },
       { id: 'v-json', group: 'View', title: 'Show the raw JSON', run: () => setView('json') },
-      ...PRESETS.map((p) => ({
+      ...presetsFor(clockNow(), isFrozen() ? recordingStart() : null).map((p) => ({
         id: `t-${p}`,
         group: 'Time range' as const,
         title: `Show the last ${presetWords(p)}`,
@@ -471,11 +474,18 @@ export function ExplorePage() {
     }
   }, [backendDown, backendUp])
   const widest = search.to === 'now' && search.from === 'now-24h'
+  // A recording's range wholly before its metrics: the empty result says where the recording starts.
+  const held = isFrozen() ? recordingStart() : null
+  const outside = result && held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, clockNow(), held) : null
   const alternative = window_ ? shorterRange(window_.end - window_.start) : null
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
   const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
   const shown = drawn ? description : null
-  const errorNode: ReactNode = error ? (
+  // Refused by a recording's limit: nothing is wrong with the query, and it goes again by itself.
+  const againAt = useAskAgain(error, () => void query.refetch())
+  const errorNode: ReactNode = isLimited(error) && againAt !== null ? (
+    <LimitedState error={error} retryAt={againAt} />
+  ) : error ? (
     <ErrorState
       error={error}
       tries={query.failureCount}
@@ -490,7 +500,7 @@ export function ExplorePage() {
     />
   ) : null
   const chartError = useMemo(() => (error && errorNode ? { title: error.message, node: errorNode } : null), [error, errorNode])
-  const now = Date.now()
+  const now = clockNow()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
   const progress =
@@ -602,9 +612,20 @@ export function ExplorePage() {
             ) : (
               // The meta's place while no result is on screen, so the head is the same height when one lands.
               <span className="vz-panel-meta is-reserved" aria-hidden="true">
-                <span>18 Nov 09:30 to 12:30</span>
-                <span>· every 15 s</span>
-                <span>· updated just now</span>
+                {isFrozen() && window_ ? (
+                  // A recording's are known before the answer, and shorter or longer by a year: on a phone that is a line.
+                  <>
+                    <span>{rangeWords(window_.start, window_.end, now)}</span>
+                    <span>· every {stepWords(window_.step)}</span>
+                    <span>· as recorded</span>
+                  </>
+                ) : (
+                  <>
+                    <span>18 Nov 09:30 to 12:30</span>
+                    <span>· every 15 s</span>
+                    <span>· updated just now</span>
+                  </>
+                )}
               </span>
             )}
             <div className="vz-segmented" role="group" aria-label="Show the result as">
@@ -641,17 +662,22 @@ export function ExplorePage() {
               />
             )}
             {error && !(hasData && view === 'chart') ? (
-              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height.
-              <div className="vz-chart">{errorNode}</div>
+              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height. A query that goes again by
+              // itself holds the whole of the chart's, which comes by itself too.
+              <div className="vz-chart" style={againAt !== null ? reservedStyle(CHART_VIEW) : undefined}>
+                {errorNode}
+              </div>
             ) : isEmpty && shown && result ? (
               <div className="vz-chart">
                 <div className="vz-empty" data-testid="empty-state" role="status">
                   <p className="vz-empty-title">No series matched</p>
                   <p>
                     Nothing matched <span className="vz-qty">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
-                    <span className="vz-qty">{momentText(result.window.end, now)}</span>. Check the metric name and the label matchers, or widen the time range.
+                    <span className="vz-qty">{momentText(result.window.end, now)}</span>
+                    {/* A range wholly before a recording is empty because of where it is, not because of the query. */}
+                    {`. ${outside ?? 'Check the metric name and the label matchers, or widen the time range.'}`}
                   </p>
-                  {!widest && (
+                  {(!widest || outside) && (
                     <div className="vz-controls">
                       <button className="vz-button" data-size="sm" onClick={() => onRange('now-24h', 'now')} data-focus-after="[data-testid=time-from]">
                         Show the last 24 h
@@ -780,8 +806,10 @@ function ErrorState({
   )
 }
 
-/** Before any query in this view: what will appear, and how to ask (FirstRun). */
+/** Before any query in this view: what will appear, and how to ask (FirstRun). Examples only where the data is known: the mock's, a recording's. */
 function StartState({ mock }: { mock: boolean }) {
+  const recorded = recording()?.examples ?? []
+  const examples = recorded.length > 0 ? recorded : mock ? MOCK_EXAMPLES : []
   return (
     <section className="vz-start" data-testid="start-state" aria-labelledby="start-title">
       <h2 className="vz-section-title" id="start-title">
@@ -798,11 +826,11 @@ function StartState({ mock }: { mock: boolean }) {
           </p>
         </li>
       </ol>
-      {mock && (
+      {examples.length > 0 && (
         <>
-          <p>Or open one of these on the mock's data:</p>
+          <p>{recorded.length > 0 ? 'Or open one of these on the recorded data:' : "Or open one of these on the mock's data:"}</p>
           <ul className="vz-links">
-            {MOCK_EXAMPLES.map((ex) => (
+            {examples.map((ex) => (
               <li key={ex.q}>
                 <Link to="/explore" search={{ q: ex.q }} className="vz-link" data-focus-after="[data-testid=run]">
                   {ex.title}

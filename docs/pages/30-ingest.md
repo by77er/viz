@@ -10,9 +10,11 @@ Every ingest path takes an API key with the `write` scope, as `Authorization: Be
 
 {{block:ingest-paths}}
 
+Traces and logs are taken only when the deployment enables them.
+
 ## Prometheus Remote Write {#remote-write}
 
-`POST /api/v1/write` takes Remote Write 1.0: a snappy-compressed protobuf `WriteRequest`. Remote Write 2.0 is refused with 415, so leave a sender on 1.0, which is the default.
+`POST /api/v1/write` takes Remote Write 1.0: a snappy-compressed protobuf `WriteRequest`. `POST /api/v1/push`, the path that senders to Mimir and Cortex have in their configuration, is the same endpoint. Remote Write 2.0 is refused with 415, so leave a sender on 1.0, which is the default.
 
 ```yaml title=prometheus.yml
 remote_write:
@@ -23,7 +25,7 @@ remote_write:
       retry_on_http_429: true
 ```
 
-The last two lines are there because Prometheus throws away what is answered with 429 unless it is told to send it again. viz answers 503 when it cannot take metrics for a moment, and Prometheus sends those again by itself, but a proxy on the way may answer 429.
+The file `viz-key` holds the key and nothing else. The last two lines are there because Prometheus throws away what is answered with 429 unless it is told to send it again. viz answers 503 when it cannot take metrics for a moment, and Prometheus sends those again by itself, but a proxy on the way may answer 429.
 
 ```alloy title=Grafana_Alloy
 prometheus.remote_write "viz" {
@@ -34,13 +36,23 @@ prometheus.remote_write "viz" {
 }
 ```
 
-The answer is 204 with `X-Prometheus-Remote-Write-Samples-Written`. If some samples were refused (too old, a bad label, a new series past the tenant's active-series limit), the answer is 400, which senders do not retry: the body names what was refused and how many samples were written. Native histograms, exemplars and metadata are not stored.
+`VIZ_KEY` is an environment variable of the Alloy process. This block only says where to send: point what collects your metrics at it, with `forward_to = [prometheus.remote_write.viz.receiver]`.
+
+The answer is 204 with `X-Prometheus-Remote-Write-Samples-Written`. If some samples were refused (too old, a bad label, a new series past the tenant's active-series limit), the answer is 400: the others are stored, and the body says how many were refused and why. Prometheus writes that to its log and goes on. Native histograms, exemplars and metadata are not stored.
 
 ## OpenTelemetry (OTLP/HTTP) {#otlp}
 
 `/v1/metrics`, `/v1/traces` and `/v1/logs` take OTLP/HTTP as protobuf (`application/x-protobuf`) or JSON (`application/json`), optionally with `Content-Encoding: gzip`. OTLP over gRPC is not served.
 
+With a Collector or Alloy, take the files below. Without one, send [straight from a program](#otlp-sdk). If you sent something and do not see it, go to [If a metric does not appear](#otlp-missing).
+
 ```yaml title=OpenTelemetry_Collector
+receivers:
+  otlp:
+    protocols:
+      grpc:
+      http:
+
 exporters:
   otlp_http/viz:
     endpoint: https://viz.bitcru.sh
@@ -60,7 +72,7 @@ service:
       exporters: [otlp_http/viz]
 ```
 
-An older Collector knows this exporter only as `otlphttp`.
+`VIZ_KEY` is an environment variable of the Collector. This Collector takes data from programs on its own machine, on port 4317 for gRPC and 4318 for HTTP. To take it from other machines, give `grpc` and `http` an `endpoint` each, such as `0.0.0.0:4318`. A Collector older than version 0.144 knows this exporter only as `otlphttp`.
 
 ```alloy title=Grafana_Alloy
 otelcol.exporter.otlphttp "viz" {
@@ -70,6 +82,21 @@ otelcol.exporter.otlphttp "viz" {
   }
 }
 ```
+
+Point a receiver or a processor at it: `otelcol.exporter.otlphttp.viz.input` in the lists of its `output` block.
+
+### Straight from a program {#otlp-sdk}
+
+A program with an OpenTelemetry SDK needs no Collector. It reads where to send from its environment:
+
+```sh title=Environment_of_a_program_with_an_OpenTelemetry_SDK
+export OTEL_SERVICE_NAME=checkout
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://viz.bitcru.sh
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20$VIZ_KEY"
+```
+
+Some SDKs, Python's among them, send gRPC unless the third line is there. viz does not take it, and the error looks like that of a wrong key. In the last line a space is written `%20`.
 
 ### What metrics become {#otlp-metrics}
 
@@ -161,7 +188,7 @@ Each record is a line in a stream. You choose streams by their labels, in the br
 | In viz | How you use it | What is there |
 |---|---|---|
 | Labels of the stream | In the braces: `{service_name="checkout"}` | `service_name`, `service_namespace`, `deployment_environment_name` and the others below |
-| Structured metadata: fields of one line | After the braces: `\| severity_text="ERROR"`. Or in `by (...)` | `severity_text`, `severity_number`, `trace_id`, `span_id`, and every other attribute of the record, its scope and its resource |
+| Structured metadata: fields of one line | After the braces: `\| severity_text="ERROR"`. Or in `by (...)` | `severity_text`, `severity_number`, `trace_id`, `span_id`; `scope_name` and `scope_version`, the library that wrote the record; `event_name`; and every other attribute of the record, its scope and its resource |
 
 The service is `service_name` here and `job` in metrics, where `service.namespace` stands in front of it. A record whose resource has no `service.name` is in `{service_name="unknown_service"}`.
 
@@ -177,11 +204,16 @@ These attributes of the resource become labels: `service.name`, `service.namespa
 
 `POST /loki/api/v1/push` takes Loki's push format: protobuf with a snappy body, or JSON (optionally gzip). Loki's `X-Scope-OrgID` header is ignored: the key decides the tenant.
 
-```yaml title=Promtail_or_Alloy_Loki_client
-clients:
-  - url: https://viz.bitcru.sh/loki/api/v1/push
-    bearer_token_file: /etc/promtail/viz-key
+```alloy title=Grafana_Alloy
+loki.write "viz" {
+  endpoint {
+    url          = "https://viz.bitcru.sh/loki/api/v1/push"
+    bearer_token = sys.env("VIZ_KEY")
+  }
+}
 ```
+
+Point what reads your logs at it: `forward_to = [loki.write.viz.receiver]`.
 
 ```sh title=One_line_as_JSON check=curl
 curl -sS https://viz.bitcru.sh/loki/api/v1/push \
@@ -190,31 +222,62 @@ curl -sS https://viz.bitcru.sh/loki/api/v1/push \
   -d '{"streams":[{"stream":{"service_name":"checkout","level":"error"},"values":[["'"$(date +%s)"'000000000","payment provider timed out after 2500 ms"]]}]}'
 ```
 
-The answer is 204. Entries a retry would not fix are refused with 400, naming why and how many were written.
+The answer is 204. If some lines cannot be stored, it is 400: the others are stored, and the body says how many were refused and why. Sending the same lines again does not help.
+
+Promtail still works with viz, but Grafana ended its support on 2 March 2026 and points to Alloy:
+
+```yaml title=Promtail
+clients:
+  - url: https://viz.bitcru.sh/loki/api/v1/push
+    bearer_token_file: /etc/promtail/viz-key
+```
 
 ## Limits {#limits}
 
-{{block:ingest-limits}}
+A request that is too big is refused as a whole, with 413. One exception: histograms and summaries that do not fit beside the rest are [refused one by one](#otlp-batches). One bad item in a good request is refused alone: the rest is stored, and the answer says how many were refused and which limit they broke.
+
+One request. Over any of these, all of it is refused:
+
+{{block:request-limits}}
+
+One series. Over any of these, the series is refused alone:
+
+{{block:series-limits}}
+
+How old or new data may be. What is outside is refused alone:
+
+{{block:age-limits}}
+
+One span:
+
+{{block:span-limits}}
+
+One log record:
+
+{{block:log-limits}}
 
 Attributes of OTLP traces and logs:
 
 {{block:otel-limits}}
 
-A request over a size limit is refused whole (413, or 400 for a bad item, naming the limit). Only histograms and summaries that do not fit into an OTLP request are [refused one by one](#otlp-batches). The tenant's own limits, such as its active series and its trace and log byte rates, are [settings](/docs/control#limits).
+viz stores a request in batches of at most {{bytes:limits.ingest.maxBatchBytes}} (`maxBatchBytes`), and splits it by itself. Text that is not UTF-8 refuses nothing in OTLP and Loki data: the bad bytes become the character `�`. In Remote Write, a series with such a label is refused.
+
+The tenant's own limits, its active series and its trace and log bytes a second, are [settings](/docs/control#limits). One instance of a service can use at most half of each: viz stores a tenant's data in two parts, each with half the limit, and keeps all that one instance sends of a signal in one part. So a single large sender can be refused before the tenant has reached its limit. The answer names the half.
 
 ## Answers and retries {#retries}
 
 | Status | Meaning | What a sender should do |
 |---|---|---|
-| 204 or 200 | Stored. OTLP's `partial_success` counts what was refused | Nothing; fix what `partial_success` names ([If a metric does not appear](#otlp-missing)) |
-| 400 | Malformed, or partly refused; the body says what and how much was written | Do not retry the same body |
+| 204 or 200 | Stored. OTLP's `partial_success` counts what was refused | Nothing; fix what `partial_success` names ([metrics](#otlp-missing); for spans and log records, the limits above) |
+| 400 | Part of the request was refused and the rest stored: the body says how many and why. Or the body could not be read: then nothing was stored | Do not send the same again |
 | 401, 403 | No key, a key that is not valid, or one without `write` | Fix the key |
-| 413 | Over a size limit | Send smaller requests |
+| 404 | There is no such path. For OTLP the address ends at the host; the others have the whole path | Fix the address |
+| 413 | Over a size limit. Nothing was stored | Send smaller requests |
 | 415 | A content type or encoding the path does not take (Remote Write 2.0, zstd) | Change the sender's format |
 | 429 | Over the tenant's rate for traces or logs. Nothing was stored | Send all of it again after `Retry-After` |
 | 503 | viz cannot take it now: the ingest buffer is full, a part of viz is unavailable, or viz is still making room for data of a kind your tenant has not sent before, which takes about two seconds, once | Send all of it again after `Retry-After` |
 
-Sending a request again is always safe: what viz already has is not counted twice. After a 429 or 503, send all of it again. After a 400, fix what the answer names first; the rest is already stored.
+Sending a request again is always safe: what viz already has is not counted twice. After a 429 or 503, send all of it again. After a 400, fix what the answer names. If it says how many were refused, the rest is stored; if the body could not be read, nothing is, and the repaired request can be sent again.
 
 The senders on this page send again by themselves after a 429 or 503. How long they go on, if you leave their settings alone:
 
@@ -225,3 +288,5 @@ The senders on this page send again by themselves after a 429 or 503. How long t
 | Alloy, `loki.write`; Promtail | 10 times, over about 8 minutes | in memory |
 | OpenTelemetry Collector; Alloy, `otelcol.exporter.otlphttp` | for 5 minutes | in memory, up to 1,000 requests |
 | OpenTelemetry SDK | for 10 seconds, or not again when `Retry-After` is longer | in memory |
+
+Data that waited too long is refused when it arrives: a sample may be {{duration:limits.ingest.acceptBackMs}} old, a span {{duration:limits.ingest.spanAcceptBackMs}} and a log record {{duration:limits.ingest.logAcceptBackMs}}.

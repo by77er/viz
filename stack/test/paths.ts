@@ -86,10 +86,16 @@ const as = <T>(entrypoint: unknown, caller: string): T => (entrypoint as (o: { p
 const ruler = (): RecordedSamplesRpc => as<RecordedSamplesRpc>((exports as unknown as Record<string, unknown>).RecordedSamples, 'viz-ruler')
 export const control = (): TenantStreamsRpc => as<TenantStreamsRpc>((exports as unknown as Record<string, unknown>).TenantStreams, 'viz-control')
 
-/** What control does for a new tenant and before a changed pool map (control/src/streams.ts): its streams registered before anybody writes. */
+/**
+ * What control does for a new tenant and before a changed pool map (control/src/streams.ts): its streams registered before anybody writes.
+ * `pending` is no failure but "ask again", which control does too: on a busy machine the ledger's log can take longer than the four seconds of a call.
+ */
 export async function registerAhead(tenant: string, map: PoolMap): Promise<void> {
-  const r = await control().register(tenant, map)
-  if (r.status !== 'registered') throw new Error(`register ${tenant}: ${JSON.stringify(r)}`)
+  for (let call = 1; ; call++) {
+    const r = await control().register(tenant, map)
+    if (r.status === 'registered') return
+    if (r.status !== 'pending' || call === 5) throw new Error(`register ${tenant}, call ${call}: ${JSON.stringify(r)}`)
+  }
 }
 
 export interface Outcome {

@@ -79,7 +79,7 @@ function routes() {
     control,
     ruler,
     query: [...new Set(query)].flatMap((path) => (both.test(path) ? ['GET', 'POST'] : ['GET']).map((method) => ({ method, path, needs: ['read'] }))),
-    ingest: ['/api/v1/write', '/v1/metrics', '/v1/traces', '/v1/logs', '/loki/api/v1/push'].map((path) => ({ method: 'POST', path, needs: ['write'] })),
+    ingest: ['/api/v1/write', '/api/v1/push', '/v1/metrics', '/v1/traces', '/v1/logs', '/loki/api/v1/push'].map((path) => ({ method: 'POST', path, needs: ['write'] })),
     // Any key gets in; which tools it may call is SEC-22.
     agent: [...['', '/tools', '/resources', '/prompts'].map((p) => ({ method: 'GET', path: `/api/v1/agent${p}`, needs: SCOPES })), { method: 'POST', path: '/mcp', needs: SCOPES }],
   }
