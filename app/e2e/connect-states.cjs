@@ -101,6 +101,7 @@ const STATES = {
   'signing-in-long': { title: 'The key has been checked for more than two seconds: Decline is the way out', facts: view(), who: 'wait', dry: 'wait', at: 'signing-in-long' },
   'approving-long': { title: 'The approval has been on its way for more than two seconds: the wait can be stopped, Decline waits', facts: view(), ...SIGNED, approve: 'wait', at: 'approving-long' },
   stopped: { title: 'The person stopped waiting for the approval', facts: view(), ...SIGNED, approve: 'wait', at: 'stopped' },
+  'stopped-early': { title: 'A press too soon after that: the approval sent before may have gone through', facts: view(), ...SIGNED, approve: 'wait', at: 'stopped-early' },
   'long-tenant': { title: 'A tenant whose name is as long as one may be', facts: view(), ...SIGNED, who: { ...WHO, body: { ...WHO.body, tenant: 'acme-observability-production-eu-central-1-team-checkout-payment' } }, at: 'signed-in' },
   approving: { title: 'The approval is on its way: Approve is busy', facts: view(), ...SIGNED, approve: 'wait', at: 'approving' },
   limit: { title: 'The tenant has no room for another connection', facts: view(), ...SIGNED, dry: full(), at: 'signed-in' },
@@ -174,8 +175,17 @@ async function reach(page, s) {
   if (at === 'signing-in') { await signIn(); await page.waitForSelector('[data-testid=sign-in][aria-busy=true]') }
   const long = () => page.waitForFunction(() => parseFloat(document.querySelector('[data-testid=waiting] .vz-qty')?.textContent) >= 2.1)
   if (at === 'signing-in-long') { await signIn(); await long() }
-  if (at === 'approving-long' || at === 'stopped') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await long() }
+  if (at === 'approving-long' || at === 'stopped' || at === 'stopped-early') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await long() }
   if (at === 'stopped') { await page.click('[data-testid=stop-waiting]'); await page.waitForSelector('[data-testid=notice]') }
+  if (at === 'stopped-early') {
+    // In the page, in the moment the button is there again: as fast as a second click.
+    await page.evaluate(() => new Promise((done) => {
+      document.querySelector('[data-testid=stop-waiting]').click()
+      const look = () => { const b = document.querySelector('[data-testid=approve]:not([disabled]):not([aria-busy=true])'); if (b) { b.click(); done() } else requestAnimationFrame(look) }
+      requestAnimationFrame(look)
+    }))
+    await page.waitForFunction(() => /^That press did not count/.test(document.querySelector('[data-testid=notice]')?.textContent ?? ''), null, { timeout: 2000 }).catch(() => {})
+  }
   if (at === 'focus') { await ready(); await page.waitForFunction(() => document.activeElement.dataset.testid === 'title'); await page.focus('[data-testid=another-key]'); await page.keyboard.press('Tab'); await page.waitForFunction(() => document.activeElement.dataset.testid === 'approve') }
   if (at === 'hover' || at === 'pressed') { await ready(); await page.hover('[data-testid=approve]'); if (at === 'pressed') await page.mouse.down() }
   if (at === 'approving') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=approve][aria-busy=true]') }

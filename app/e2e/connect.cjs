@@ -156,6 +156,7 @@ async function waits(browser) {
   {
     const { page, ctx, asked, state, open } = await openState(browser, ORIGIN, 'stopped')
     check('the person who stopped waiting is told that the approval may have gone through, and the focus goes there', /^You stopped waiting, so the approval may or may not have gone through\. Press Approve again; it is safe to repeat\.$/.test(await text(page, 'notice')) && (await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'notice', null, { timeout: 2000 }).then(() => true, () => false)), await text(page, 'notice'))
+    check('and that is marked as something to mind, not as a failure: the person did it', (await page.locator('[data-testid=notice] .vz-mark').getAttribute('data-state')) === 'warn')
     const held = state.approve
     state.approve = STATES['signed-in'].approve
     await page.waitForTimeout(COUNTS)
@@ -165,6 +166,64 @@ async function waits(browser) {
     state.approve = held
     open()
     await ctx.close()
+  }
+  {
+    // From an approval without an answer on, there may be one: nothing the page says claims that there is none.
+    const unsure = /^That press did not count\. The approval you sent before may or may not have gone through\. Press Approve again; it is safe to repeat\.$/
+    const claims = /nothing (was|is) (approved|allowed)/i
+    const endsItself = /If the approval did go through, it ends by itself after 10 minutes, because the application did not get its code\./
+    const all = async (page) => (await page.locator('.connect').innerText()).replace(/\s+/g, ' ')
+    {
+      const { page, ctx, asked, open } = await openState(browser, ORIGIN, 'stopped-early')
+      const soon = await text(page, 'notice')
+      await page.waitForTimeout(COUNTS)
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await page.evaluate(() => document.querySelector('[data-testid=approve]').click())
+      await page.waitForTimeout(100)
+      const front = await text(page, 'notice')
+      check('a press too soon after "Stop waiting", or as the window comes to the front, does not count, and the page does not say that nothing was approved', approvals(asked).length === 1 && unsure.test(soon) && unsure.test(front) && !claims.test(await all(page)), `${soon} / ${front}`)
+      open()
+      await ctx.close()
+    }
+    for (const [name, answers, where] of [
+      ['a key that stopped working', { approve: problem(401, 'unauthenticated', 'x', 'x') }, 'key-error'],
+      ['a request that is over', { approve: problem(400, 'registration-expired', 'x', 'x') }, 'end'],
+    ]) {
+      const { page, ctx, state, open } = await openState(browser, ORIGIN, 'lost')
+      const held = state.approve
+      state.approve = answers.approve
+      await page.waitForTimeout(COUNTS)
+      await page.click('[data-testid=approve]')
+      await page.waitForSelector(`[data-testid=${where}]`)
+      state.approve = held
+      const said = await all(page)
+      check(`after an approval without an answer, ${name} is not said to have allowed nothing, and what becomes of the approval is said`, !claims.test(said.replace(/Signing in approves nothing yet\./, '')) && endsItself.test(said), said.slice(-420))
+      if (where === 'key-error') {
+        const who = state.who
+        state.who = 'none'
+        await page.fill('[data-testid=key-field]', KEY)
+        await page.click('[data-testid=sign-in]')
+        await page.waitForFunction(() => /was not checked/.test(document.querySelector('[data-testid=key-error]')?.textContent ?? ''))
+        state.who = who
+        check('nor does a key that could not be checked then', !claims.test((await text(page, 'key-error'))), await text(page, 'key-error'))
+      }
+      open()
+      await ctx.close()
+    }
+    {
+      // Opened six seconds before the end of its hour.
+      const ctx = await browser.newContext()
+      const { open } = await serveState(ctx, { ...STATES.lost, facts: { ...view(), approveBefore: '2026-12-24T22:50:06.000Z' } })
+      const page = await ctx.newPage()
+      await page.goto(`${ORIGIN}/connect${SEARCH}`)
+      await reach(page, STATES.lost)
+      const sent = /may or may not have gone through/.test(await text(page, 'notice'))
+      await page.waitForSelector('[data-testid=end]')
+      const said = await all(page)
+      check('nor does a page that got too old after an approval without an answer', sent && (await text(page, 'title')) === 'This page is too old to approve on' && !claims.test(said) && endsItself.test(said), said)
+      open()
+      await ctx.close()
+    }
   }
   {
     // One wait after another, each long enough to be said: the request, then the key that the tab holds.

@@ -290,8 +290,8 @@ interface Began {
 /** What the page says at the key's field, or beside the buttons. */
 interface Problem {
   message: ReactNode
-  /** Marked as something that went wrong, or as a remark. */
-  tone: 'critical' | 'note'
+  /** Marked as something that went wrong, as something to mind, or as a remark. */
+  tone: 'critical' | 'warn' | 'note'
 }
 
 /** A press that does not count (model.ts, `PressGuard`) says so: the page looks the same as before it. */
@@ -300,6 +300,14 @@ const NOT_COUNTED = {
   early: 'Nothing was approved: you pressed as the page was opening. Read who is asking and where the access goes, then press Approve.',
   unread: 'Nothing was approved: who is asking and where the access goes have not been on this screen yet. Scroll up and read them first.',
 } as const
+
+// Once an approval was sent and got no answer, there may be one: from then on nothing here says that nothing was approved or allowed.
+const NOT_COUNTED_UNANSWERED = 'That press did not count. The approval you sent before may or may not have gone through. Press Approve again; it is safe to repeat.'
+const ENDS_BY_ITSELF = (
+  <>
+    If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application did not get its code.
+  </>
+)
 
 /** The offer to end what this key approved for the application before. Not ticked: only the person knows whether another device uses it. */
 function EndEarlier({ of, now, checked, onChange, began }: { of: readonly Earlier[]; now: number; checked: boolean; onChange: (on: boolean) => void; began: Began }) {
@@ -515,7 +523,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
               viz answered with an error (<span className="vz-qty">HTTP {out.status}</span>)
             </>
           )}
-          , so the key was not checked. Nothing was approved. Try again.
+          , so the key was not checked.{!unanswered && ' Nothing was approved.'} Try again.
         </>
       ),
     })
@@ -651,7 +659,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     if (!view || !approver || inFlight.current || checking || chosen.length === 0 || full) return
     const why = guard.current.refuses(from, now)
     if (why) {
-      setProblem({ tone: 'note', message: NOT_COUNTED[why] })
+      setProblem({ tone: 'note', message: unanswered ? NOT_COUNTED_UNANSWERED : NOT_COUNTED[why] })
       return
     }
     inFlight.current = true
@@ -672,10 +680,10 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     } else if (out.kind === 'key') {
       forget()
       setApprover(null)
-      setKeyProblem({ tone: 'critical', message: 'Your key no longer works, and nothing was approved. Paste another key.' })
+      setKeyProblem({ tone: 'critical', message: `Your key no longer works${unanswered ? '' : ', and nothing was approved'}. Paste another key.` })
     } else if (out.kind === 'lost') {
       setUnanswered(true)
-      setProblem({ tone: 'critical', message: `${stopped ? 'You stopped waiting' : 'viz did not answer'}, so the approval may or may not have gone through. Press Approve again; it is safe to repeat.` })
+      setProblem({ tone: stopped ? 'warn' : 'critical', message: `${stopped ? 'You stopped waiting' : 'viz did not answer'}, so the approval may or may not have gone through. Press Approve again; it is safe to repeat.` })
       // The button that was pressed is gone: on to what it led to.
       if (stopped) requestAnimationFrame(() => notice.current?.focus())
     } else {
@@ -701,6 +709,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
 
   // ---- what ends the page ----
 
+  const nothing = unanswered ? ENDS_BY_ITSELF : 'Nothing was allowed.'
   let end: Ending | null = null
   if (left?.how === 'approved') {
     end = {
@@ -737,11 +746,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       focus: true,
       body: (
         <>
-          {unanswered && (
-            <p>
-              If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application did not get its code.
-            </p>
-          )}
+          {unanswered && <p>{ENDS_BY_ITSELF}</p>}
           <p>You can close this page. The application has not been told; telling it opens its site.</p>
           <div className="vz-controls">
             <button type="button" className="vz-button" data-size="sm" {...noteBegan} onClick={() => counts() && leave('told', view.returnsTo, view.decline)} data-testid="tell">
@@ -758,7 +763,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
       focus: true,
       body: (
         <>
-          <p>viz read the application's description more than an hour ago, and it may have changed since. Nothing was allowed. Try again, and viz reads it anew.</p>
+          <p>viz read the application's description more than an hour ago, and it may have changed since. {nothing} Try again, and viz reads it anew.</p>
           {again(null)}
         </>
       ),
@@ -775,7 +780,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
             focus: true,
             body: (
               <>
-                <p>Nothing was allowed. Connect again from the application.</p>
+                <p>{nothing} Connect again from the application.</p>
                 <Reason>{over.detail}</Reason>
               </>
             ),
@@ -1090,7 +1095,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
               )}
               {problem && (
                 <div className="vz-notice" ref={notice} tabIndex={-1} role={problem.tone === 'note' ? 'status' : 'alert'} data-testid="notice">
-                  {problem.tone === 'critical' && <span className="vz-mark" data-state="critical" />}
+                  {problem.tone !== 'note' && <span className="vz-mark" data-state={problem.tone} />}
                   <p>{problem.message}</p>
                 </div>
               )}
@@ -1098,10 +1103,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                 {sending ? (
                   'Closing this page may not stop the approval.'
                 ) : unanswered ? (
-                  <>
-                    Decline, or close this page. If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application
-                    did not get its code.
-                  </>
+                  <>Decline, or close this page. {ENDS_BY_ITSELF}</>
                 ) : (
                   'Decline, or close this page: nothing is allowed.'
                 )}

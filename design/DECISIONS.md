@@ -6948,7 +6948,8 @@ a new id each time. Its name would not do instead, since anyone can take it. `GE
   Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
   own device is told at once: nothing opens that was not running already.
 - *Decline while an approval is on its way.* It could end the wait and say "Declined", but the approval was sent and may stand. So Decline cannot be pressed then, and after
-  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat.
+  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat. From then on no
+  sentence of the page says that nothing was approved or allowed, also not when a press does not count, the key stops working or the request is over.
 - *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
 - *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
   other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.
