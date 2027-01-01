@@ -1628,13 +1628,13 @@ tests in 26 files, `tsc` clean. The two new tests are in `http.test.ts` and fail
 comparing only at the end, `nosniff` on success only) are killed.
 
 ```
-npm test                # 699 tests in 34 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, with main at a169d7f5
+npm test                # 701 tests in 34 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-31, with main at a169d7f5
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
 npx tsc --noEmit        # clean (2026-12-31)
 cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
 node scripts/alertmanager.mjs <binary>   # what the released Alertmanager does with the failing receivers of test/fixtures/outages.json, in real time (about 6 minutes; needs no network): writes test/fixtures/outages.alertmanager-0.29.0.json, which test/alertmanager.test.ts compares with. The binary is the one in alertmanager-0.29.0.linux-amd64.tar.gz of the official release (Apache-2.0; sha256 of the binary 8eb573815ff19c822427b2c8f0028774cef6446501fc64fb18aa4a09ff22a6b4), fetched by hand and never committed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
-npm run mutants         # 448 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review; + 44 for counted SLO buckets, D117a), on a scratch copy; vitest runs with at most 2 workers
+npm run mutants         # 449 mutants (227 before D112: 50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round; + 152 for D112: destinations, answers, delivery, sizes, inhibition; + 23 for its second review; + 45 for counted SLO buckets, D117a), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
 VIZ_SCRATCH=<scratch> bash tools/anomaly-default/smd-window.sh        # SMD at window 1,500, post hoc, on a scratch copy of anomaly/ (about 5 minutes; needs anomaly/bench/fetch-smd.sh)
 npm run bench           # the measurements below
@@ -1650,7 +1650,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | File | Tests | What |
 |---|---|---|
 | `unit.test.ts` | 25 | durations, alignment, backoff, templates, classification, validation, routing, the bounds of a receiver and of `delivery` (refused, and stored ones), inhibition (one target and many, against a plain reference on random rules), silences, payloads (a Slack message in which every name, label and annotation tries to be a mention, a link and an entity) |
-| `slo-count.test.ts` | 66 | SLO buckets with viz's own query engine answering (part 21): every event in one bucket at 14 pairs of intervals, outages at one sample a minute, late samples, a good count behind its total, skipped evaluations, refused reads, silence, upgrade |
+| `slo-count.test.ts` | 68 | SLO buckets with viz's own query engine answering (part 21): every event in one bucket at 14 pairs of intervals, outages at one sample a minute, late samples, a good count behind its total, skipped evaluations, refused reads, silence, upgrade |
 | `prometheus.test.ts` | 27 | Prometheus semantics, each test named after the upstream test it encodes |
 | `ruler.test.ts` | 32 | scheduling, replays, write counts, evaluator errors, limits, sink, health, isolation, dead-man's switch |
 | `notifier.test.ts` | 25 | Alertmanager behaviour on a fake clock |
@@ -1788,9 +1788,13 @@ repairs; 434 to 441 are the eight of the reviewer's that no test had noticed. Al
 repaired source: **42 of 42 killed** (2026-12-31, on a copy). On the source before the repairs, 13 of the 59 tests of `slo-count.test.ts` fail; three
 of those only for the wording of a message.
 
-**After its second review** (`design/reviews/d117a-slo-buckets-2.md`): 442 to 448, each killed by `slo-count.test.ts`: a bucket read
+**After its second review** (`design/reviews/d117a-slo-buckets-2.md`): 442 to 449, each killed by `slo-count.test.ts`: a bucket read
 once counts for ever, stays in the budget, is taken out without being stored, is not looked for again; history is taken for such
-reads; a refused read costs the tick its bucket; the refused read is asked for once more.
+reads; a refused read costs the tick its bucket; the refused read is asked for once more; a bucket of the compliance window that lost all it
+held counts as covered. 445 (not looked for again) survived the first test written for it, which took out a bucket that the usual read
+reaches anyway, and 410 made a loop without an end; both fail an assertion now.
+A mutant whose tests are not through after ten minutes (`MUTANT_TIMEOUT_S`) is stopped with everything it started and is
+NO RESULT, which ends the run with an error, like a survivor.
 
 Mutants 1–18 are the earlier ones; 19–45 are this task's (the ten asked for are 19, 23,
 24, 25, 27, 29, 30, 34, 36 and 38; the rest guard the properties around them); 46–50 break

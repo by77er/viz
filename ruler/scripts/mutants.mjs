@@ -7,6 +7,7 @@
 // one test to fail, and deletes the copy at the end. The shared tree is only read: others commit
 // and snapshot it while this runs (AGENTS.md, Evidence), and the script checks at the end that
 // every file it mutated is byte-identical in the shared tree to what it was at the start.
+// A mutant whose tests do not end within MUTANT_TIMEOUT_S (600 s) is NO RESULT: stopped, and counted as not killed.
 // A mutant that survives, or whose pattern no longer matches the source, is printed and
 // makes the script exit non-zero: a stale pattern is a check that silently stopped running.
 // The scratch directory is $VIZ_SCRATCH if set, else the system temporary directory.
@@ -2383,7 +2384,7 @@ export const MUTANTS = [
   },
   {
     name: 'SLO good counts: that a bucket was taken out is not stored',
-    edits: one('src/slo.ts', '    s.coarse.change(k, -bad, -tot)\n    blocks.fine.add(Math.floor(slot / FINE_BLOCK))\n', '    s.coarse.change(k, -bad, -tot)\n'),
+    edits: one('src/slo.ts', 'if (!others) s.coarse.set(k, NaN, NaN)\n    blocks.fine.add(Math.floor(slot / FINE_BLOCK))\n', 'if (!others) s.coarse.set(k, NaN, NaN)\n'),
     tests: ['test/slo-count.test.ts'],
   },
   {
@@ -2404,6 +2405,11 @@ export const MUTANTS = [
   {
     name: 'SLO ticks: the read that was refused is asked for once more',
     edits: one('src/slo.ts', 'if (!less.range || less.range.startMs > asked.startMs) return less', 'return less'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: a bucket of the compliance window that lost all it held counts as covered',
+    edits: one('src/slo.ts', 'if (!others) s.coarse.set(k, NaN, NaN)', 'if (!others) s.coarse.set(k, 0, 0)'),
     tests: ['test/slo-count.test.ts'],
   },
 ]
@@ -2432,14 +2438,24 @@ const copy = process.argv.includes('--list') ? null : makeCopy()
 /** Where the tests run: the copy. */
 const root = copy ? join(copy, 'ruler') : source
 
+/**
+ * A command under a time limit. coreutils `timeout` signals its whole process group, workerd included, so one that hangs leaves
+ * nothing running; it exits with 124 then, or 137 when it had to use SIGKILL.
+ */
+const LIMIT_S = Number(process.env.MUTANT_TIMEOUT_S ?? 600)
+function limited(cmd, args, env = process.env) {
+  const r = spawnSync('timeout', ['-k', '10', String(LIMIT_S), cmd, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, env })
+  return { ...r, late: r.status === 124 || r.status === 137 }
+}
+
 /** `npm run independent`: killed when a Go check fails (or the capture itself fails). */
 function runIndependent() {
-  const r = spawnSync('npm', ['run', 'independent'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, GOTOOLCHAIN: 'local' } })
+  const r = limited('npm', ['run', 'independent'], { ...process.env, GOTOOLCHAIN: 'local' })
   const out = (r.stdout ?? '') + (r.stderr ?? '')
   const failed = [...new Set([...out.matchAll(/^\s*--- FAIL: (\S+)/gm)].map((m) => `tools/promcheck > ${m[1]}`))]
   const reasons = [...out.matchAll(/^\s+check_test\.go:\d+: (.*)$/gm)].map((m) => m[1]).filter((x) => !/^(read|checked|upstream|.*identical as read)/.test(x))
   const broken = r.status !== 0 && failed.length === 0 ? ['the capture or the build failed before any Go check ran'] : []
-  return { code: r.status, failed: failed.map((f, i) => (i === 0 && reasons[0] ? `${f} (${reasons[0].slice(0, 140)})` : f)), broken, out }
+  return { code: r.status, late: r.late, failed: failed.map((f, i) => (i === 0 && reasons[0] ? `${f} (${reasons[0].slice(0, 140)})` : f)), broken, out }
 }
 
 function run(tests) {
@@ -2448,7 +2464,7 @@ function run(tests) {
   try {
     // A module cache of this run's own (AGENTS.md, Shared machine): node_modules is a link to the
     // shared tree's, whose cache could otherwise serve the previous mutant's transformed code.
-    const r = spawnSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`, ...tests], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
+    const r = limited('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`, ...tests])
     // Only a failing test counts as a kill. A file that did not even load says the mutant
     // broke the build, which proves nothing about the tests: it is reported, not counted.
     let failed = []
@@ -2463,7 +2479,7 @@ function run(tests) {
       failed = []
       broken = ['no JSON report']
     }
-    return { code: r.status, failed, broken, out: (r.stdout ?? '') + (r.stderr ?? '') }
+    return { code: r.status, late: r.late, failed, broken, out: (r.stdout ?? '') + (r.stderr ?? '') }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -2524,10 +2540,10 @@ for (const [i, m] of MUTANTS.entries()) {
   } finally {
     for (const [file, text] of originals) writeFileSync(join(root, file), text)
   }
-  const dead = r.code !== 0 && r.failed.length > 0
+  const dead = r.code !== 0 && !r.late && r.failed.length > 0
   if (dead) killed++
   else bad++
-  console.log(`${i + 1}. ${dead ? 'KILLED  ' : 'SURVIVED'} ${m.name}`)
+  console.log(`${i + 1}. ${dead ? 'KILLED  ' : r.late ? 'NO RESULT' : 'SURVIVED'} ${m.name}${r.late ? ` (stopped after ${LIMIT_S} s)` : ''}`)
   for (const f of r.failed.slice(0, 3)) console.log(`      by: ${f}`)
   if (r.failed.length > 3) console.log(`      ... and ${r.failed.length - 3} more`)
   for (const b of r.broken) console.log(`      did not load: ${b}`)
@@ -2543,5 +2559,5 @@ for (const [file, text] of sharedAtStart) {
     touched++
   }
 }
-console.log(`\n${killed} killed, ${bad} survived or not applied, of ${total}; mutants applied in a scratch copy, deleted; shared tree ${touched === 0 ? 'unchanged' : `changed in ${touched} file(s)`}`)
+console.log(`\n${killed} killed, ${bad} survived, not applied or without a result, of ${total}; mutants applied in a scratch copy, deleted; shared tree ${touched === 0 ? 'unchanged' : `changed in ${touched} file(s)`}`)
 process.exit(bad === 0 && touched === 0 ? 0 : 1)
