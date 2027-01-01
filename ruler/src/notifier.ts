@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { openSchema, refusalOf, type SchemaState } from '../../contracts/schema'
 import {
+  CONTROL_RECEIVER,
   IDEMPOTENCY_HEADER,
   SIGNATURE_HEADER,
   type Acknowledgement,
@@ -51,6 +52,7 @@ import {
   type Route,
 } from './amconfig'
 import { jsonPayload, SLACK_LINES, slackPayload, webhookPayload, type PayloadAlert } from './payload'
+import { DEADMAN_GROUP } from './rules'
 import { NOTIFIER_SCHEMA } from './schema'
 import { signatureHeader } from './signature'
 import { boundAlert, historyBody, shortened } from './sizes'
@@ -294,6 +296,12 @@ type Answer =
 /** Whether alerts that fire at a tick mute one with these labels. */
 type Inhibition = (labels: Labels, tick: number) => boolean
 
+/** viz's own alert, which always fires (`deadmanGroup`). A rule of the tenant may have the same name. */
+const isWatchdog = (a: StoredAlert): boolean => a.generator.group === DEADMAN_GROUP
+
+/** Where an alert goes. The watchdog's goes only to who is named for it: to everybody else it would be a message about nothing, and its group would never end. */
+const routesOf = (cfg: CompiledConfig, a: StoredAlert): Route[] => matchRoutes(cfg.root, a.labels).filter((route) => route.watchdog || !isWatchdog(a))
+
 /** What the destinations of a group know it by. */
 const nameOf = (g: { key: string; body: GroupBody }): string => g.body.name ?? g.key
 const slot = (gkey: string, integration: string): string => `${gkey}\n${integration}`
@@ -359,6 +367,13 @@ export function deliveryError(e: unknown): string {
 
 /** How often the notifier asks control for the tenant's default destination while it has work. */
 export const CONTROL_REFRESH_MS = 60_000
+
+/**
+ * For how long an alert that began makes the notifier ask by itself, each `CONTROL_REFRESH_MS`. Who sets a
+ * webhook because of it hears of it within a minute then. Later it asks when it is handed something, and
+ * the watchdog's alert sees to that every few minutes.
+ */
+export const CONTROL_ASKED_MS = 60 * 60_000
 
 /**
  * While the stored config is one this release cannot use (after a rollback, say), nothing says where
@@ -578,6 +593,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       const s = JSON.parse(r.body) as StoredSilence
       this.silences.set(r.id, { ...s, compiled: { id: r.id, matchers: compileSilenceMatchers(s.input.matchers), startsAt: s.input.startsAt, endsAt: s.input.endsAt } })
     }
+    if (own === null) this.splitDefault()
     this.rebuildGroups(this.storedGroups())
     // An earlier release kept the name that a group's receiver had when the group began.
     for (const g of this.groups.values()) g.body.receiver = g.route.receiver
@@ -617,13 +633,55 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     })
   }
 
+  /**
+   * An earlier release had all alerts that go to the default destination in one group. Each `alertname`
+   * goes on in a group of its own, at the same times, with what that one has told about its alerts;
+   * what waits is decided again. So nobody hears anything twice for it.
+   */
+  private splitDefault(): void {
+    const { cfg } = this
+    const stored = cfg && this.storedGroups()
+    if (!cfg || !stored?.has(`${cfg.root.key}:{}`)) return
+    const key = `${cfg.root.key}:{}`
+    const old = stored.get(key) as GroupBody
+    const members = new Map<string, { labels: Labels; fps: Set<string> }>()
+    for (const a of this.alerts.values()) {
+      if (!routesOf(cfg, a).includes(cfg.root)) continue
+      const labels = groupLabels(cfg.root, a.labels)
+      const to = groupKey(cfg.root, labels)
+      members.set(to, { labels, fps: (members.get(to)?.fps ?? new Set<string>()).add(a.fingerprint) })
+    }
+    const heard = new Map<string, LogEntry>(Object.entries(old.log))
+    this.ctx.storage.transactionSync(() => {
+      const waiting = this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND gkey = ? ORDER BY id`, this.tenant, key)
+      for (const row of waiting) {
+        const word = this.lastWord(row, old)
+        if (!word) continue
+        const { about, last } = word
+        heard.set(row.integration, { ...(about.told ?? { firing: [], resolved: [], ts: last.ts, n: last.n }), maybe: mayHaveHeard(about) })
+      }
+      this.withdraw(waiting, GIVEN_UP.changed)
+      this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, this.tenant, key)
+      const n0 = Math.max(old.n0 ?? 0, ...Object.values(old.log).map((e) => e.n))
+      for (const [to, { labels, fps }] of members) {
+        const of = (x: Heard): Heard => ({ firing: x.firing.filter((fp) => fps.has(fp)), resolved: x.resolved.filter((fp) => fps.has(fp)) })
+        const log: GroupBody['log'] = {}
+        for (const [integration, e] of heard) {
+          const [said, maybe] = [of(e), e.maybe && of(e.maybe)]
+          if ([said, maybe ?? said].some((x) => x.firing.length + x.resolved.length > 0)) log[integration] = { ...e, ...said, ...(maybe ? { maybe } : {}) }
+        }
+        this.putGroup({ key: to, route: cfg.root, body: { ...old, name: old.name ?? key, labels, log, n0 }, members: fps })
+      }
+    })
+  }
+
   /** Derive group membership from the routing tree, attaching the stored group rows. */
   private rebuildGroups(bodies: Map<string, GroupBody>): void {
     this.groups.clear()
     this.ungrouped = false
     if (!this.cfg) return
     for (const a of this.alerts.values()) {
-      for (const route of matchRoutes(this.cfg.root, a.labels)) {
+      for (const route of routesOf(this.cfg, a)) {
         const labels = groupLabels(route, a.labels)
         const key = groupKey(route, labels)
         let g = this.groups.get(key)
@@ -712,6 +770,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       this.fault('control-commit')
     })
     return true
+  }
+
+  /** Whether an alert that began not long ago goes to the default destination, or nowhere because there is none. */
+  private asksControl(now: number): boolean {
+    if (this.unusable || !this.env?.TENANT) return false
+    const fresh = (a: StoredAlert | undefined): boolean => a !== undefined && a.status === 'firing' && a.receivedAt + CONTROL_ASKED_MS > now && !isWatchdog(a)
+    if (!this.cfg) return [...this.alerts.values()].some(fresh)
+    return [...this.groups.values()].some((g) => g.route.receiver === CONTROL_RECEIVER && [...g.members].some((fp) => fresh(this.alerts.get(fp))))
   }
 
   // ───────────────────────── another config ─────────────────────────
@@ -879,7 +945,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     if (![...this.alerts.values()].some((a) => a.status === 'resolved')) return
     const speaksTo = new Map<string, Integration[]>()
     for (const a of this.alerts.values()) {
-      for (const route of matchRoutes(next.root, a.labels)) speaksTo.set(groupKey(route, groupLabels(route, a.labels)), next.receivers.get(route.receiver) ?? [])
+      for (const route of routesOf(next, a)) speaksTo.set(groupKey(route, groupLabels(route, a.labels)), next.receivers.get(route.receiver) ?? [])
     }
     const { open } = this.outboxRows()
     // For one of these a request may be out at this moment.
@@ -919,7 +985,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   /** Inside a transaction: make sure the groups a firing alert belongs to exist, and add it to them. */
   private joinGroups(a: StoredAlert, now: number): void {
     if (!this.cfg) return
-    for (const route of matchRoutes(this.cfg.root, a.labels)) {
+    for (const route of routesOf(this.cfg, a)) {
       const labels = groupLabels(route, a.labels)
       const key = groupKey(route, labels)
       let g = this.groups.get(key)
@@ -1611,6 +1677,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       at = Math.min(at, this.unusable ? Math.max(this.dueAt(row), now + UNUSABLE_CONFIG_RETRY_MS) : this.dueAt(row))
     }
     const inhibited = this.inhibition()
+    if (this.asksControl(now)) at = Math.min(at, Math.max(now, this.controlAskedAt + CONTROL_REFRESH_MS))
     const undecided = this.undecided(now, open, inhibited)
     const owed = this.owed(open, undecided)
     for (const a of this.alerts.values()) {
@@ -2067,7 +2134,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       acknowledged: a.ack ?? null,
       silencedUntil: silencedBy(this.compiledSilences(), a.labels, now).reduce<number | null>((m, id) => Math.max(m ?? 0, this.silences.get(id)?.compiled.endsAt ?? 0), null),
       inhibited: inhibited(a.labels, now),
-      receivers: this.cfg ? [...new Set(matchRoutes(this.cfg.root, a.labels).map((r) => r.receiver))] : [],
+      receivers: this.cfg ? [...new Set(routesOf(this.cfg, a).map((r) => r.receiver))] : [],
     }))
     return { status: 'ok' as const, alerts }
   }

@@ -2477,6 +2477,51 @@ export const MUTANTS = [
     edits: one('src/amconfig.ts', '[(a: Route, b: Route) => a.receiver === b.receiver, () => true]', '[() => true]'),
     tests: ['test/destinations.test.ts'],
   },
+  {
+    name: 'default: the watchdog goes wherever the routes lead',
+    edits: one('src/notifier.ts', 'route.watchdog || !isWatchdog(a)', 'true'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: a route that takes every name gets the watchdog too',
+    edits: one('src/amconfig.ts', 'm.equal && m.value.includes(DEADMAN_ALERT) && matches', 'm.equal && matches'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: a route under the one that is named for the watchdog does not get it',
+    edits: one('src/amconfig.ts', 'watchdog: (parent?.watchdog ?? false) || matchers', 'watchdog: matchers'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: "default: a rule of the tenant with the watchdog's name is taken for it",
+    edits: one('src/notifier.ts', 'a.generator.group === DEADMAN_GROUP', "a.labels.alertname === 'DeadMansSwitch'"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: everything in one group',
+    edits: one('src/amconfig.ts', "route: { receiver: CONTROL_RECEIVER, group_by: ['alertname'] }", 'route: { receiver: CONTROL_RECEIVER }'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: who sets a webhook while an alert fires waits for the next hand-off',
+    edits: one('src/notifier.ts', '    if (this.asksControl(now)) at = Math.min(at, Math.max(now, this.controlAskedAt + CONTROL_REFRESH_MS))\n', ''),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: control is asked each minute for as long as an alert fires',
+    edits: one('src/notifier.ts', 'a.receivedAt + CONTROL_ASKED_MS > now', 'true'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: the one group of an earlier release is not carried over',
+    edits: one('src/notifier.ts', 'if (own === null) this.splitDefault()', ''),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: what waits for the one group of an earlier release counts as told',
+    edits: one('src/notifier.ts', 'heard.set(row.integration, {', "heard.set('', {"),
+    tests: ['test/wiring.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 

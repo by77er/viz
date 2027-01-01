@@ -665,8 +665,11 @@ describe('a route is the same one wherever it stands in its list', () => {
     await s.ingest(down(world.now, 'm_1', { alertname: 'One' }))
     await s.until(0)
     await s.save(tree({ receiver: 'a', match_re: { alertname: 'O.*' }, routes: [none, route('One', 'b')] }))
+    expect(await s.sql(`SELECT gkey FROM outbox`)).toEqual([{ gkey: '{}/{alertname=~"O.*"}/0/{alertname="One"}/1:{alertname="One"}' }])
+    const before = s.w.received.length
     s.w.respond = () => 200
     await s.until(600)
+    expect(s.w.received).toHaveLength(before + 1)
     expect(new Set(s.said())).toEqual(new Set(['b: firing One']))
     // One notification, tried until it was taken: no other took its place.
     expect(new Set(s.w.received.map((r) => `${r.key} ${r.raw}`)).size).toBe(1)
@@ -743,7 +746,8 @@ describe('the alarm is armed only for work it will do', () => {
     // What such storage looks like: the row waits, and no config names its receiver.
     await runInDurableObject(s.stub, (_i, st) => void st.storage.sql.exec(`DELETE FROM meta WHERE k = 'config'`))
     await evictDurableObject(s.stub)
-    world.now += 10 * MIN
+    // The alert is not new any more, so nobody asks control each minute whether there is a destination.
+    world.now += 61 * MIN
     expect(await dueAlarms(s)).toEqual({ ran: 1, nextInMs: null })
     expect(s.sent()).toEqual([])
     expect(await s.outbox()).toEqual([])

@@ -27,7 +27,7 @@ before(async () => { if (owner) ({ api, group, reader } = await tenant(owner)) }
 const sample = (name, who, value) => ({ labels: { __name__: name, run: runId, who }, value })
 
 describe('monitors over minutes', { concurrency: true }, () => {
-  test('MON-70 with nothing set but the webhook in the settings, an alert is there within a minute', { skip: needsBoth, todo: "MON-F3: the watchdog's DeadMansSwitch, always firing, goes to the same webhook and holds its one group open, so an alert waits for the group's next five-minute mark" }, async () => {
+  test('MON-70 with nothing set but the webhook in the settings, an alert is there within a minute', { skip: needsBoth }, async () => {
     const setting = '/api/v1/control/settings/notifications'
     const { value: was } = ok(await http('GET', setting, { key: owner }), 200).json
     assert.equal(was?.webhookUrl ?? null, null, 'the second tenant has a webhook of its own')

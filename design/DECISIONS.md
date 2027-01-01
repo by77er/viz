@@ -7133,6 +7133,45 @@ told, and one that was given up on is tried again if its alert still fires. Afte
 earlier release reads the log as if everything in it had been told, and tries what waits until
 `max_attempts`; what it gives up on then is taken up again by this release.
 
+### With nothing set but a webhook
+
+**Decision.**
+
+1. **The watchdog's alert goes only to who is named for it.** `DeadMansSwitch`, which viz adds to every tenant
+   and which always fires, is sent through a route that matches `alertname` with that name, or one under such a
+   route. A route that takes whatever comes does not get it, the root neither. An alert of the tenant's own
+   rules with that name goes where the routes say.
+2. **The default route groups by `alertname`.** That is the route of a tenant that has no config of its own.
+   One that saves a config gets what it writes: no `group_by` is one group, as in Alertmanager.
+3. **An alert that began less than an hour ago makes the notifier ask control each minute** for the default
+   webhook, if the alert goes there, or nowhere because there is none. After that it asks when something is
+   handed to it, and the watchdog sees to that every five to six minutes.
+
+The first alert of a name so comes after `group_wait`, 30 s, and not at the next `group_interval` of a group that the
+watchdog keeps open. Changes after that keep the rule of point 7 above: a resolution that comes a moment after its
+group's turn is told at the next one, five minutes later at the default.
+
+**Why.** The watchdog proves that alerts arrive, to a service that raises the alarm when it stays away. To anybody
+else it is a message about nothing, every four hours, and the first that a new tenant gets. Somebody who sets a
+webhook because an alert fires looks at the receiver now.
+
+**Alternatives.** (a) Leave the watchdog in the default route, in a group of its own: nothing is late, and everybody
+still gets its messages. (b) Not to evaluate it unless a route names it: its heartbeat is also what makes the
+notifier ask control. (c) Group every tenant's root by `alertname` when `group_by` is not set: a config from
+Alertmanager would mean something else here. (d) Have control tell the notifier when the setting changes: at once,
+and nothing to ask. Control is deployed before the ruler, which calls it, so a binding back would need two rounds for
+each new deployment, for a minute's wait. (e) Ask each minute for as long as an alert fires: at 2026 list prices
+$0.06 to $0.75 a month for each tenant with an alert that stays (modelled; what it turns on is how long an object stays in
+memory after an alarm, which the analytics API would show over a day of a stage with one such alert).
+
+**Would change if.** A new deployment can bind both ways in one round (then d).
+
+**Storage.** An earlier release had one group for all that goes to the default destination. At the first load it
+becomes one for each `alertname`, with the same times and what has been told about its alerts. A rollback finds groups it
+does not know and tells everything that fires once more. Who got the watchdog's messages without naming it gets
+none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
+be named.
+
 ### What a row holds
 
 **Decision.** Labels and annotations are bounded in bytes before they reach a row, and what does not fit

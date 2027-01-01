@@ -633,8 +633,11 @@ webhook (`PUT /api/v1/control/settings/notifications`: URL, `webhookFormat` `ale
 hand-off and at its alarm; `CONTROL_REFRESH_MS`), keeps a copy in `meta` (k `control_target`)
 so a control outage changes no routing, and offers it as the reserved receiver **`viz:default`**
 (`contracts/rules.ts` `CONTROL_RECEIVER`, contract version 3): with no notifier config of the
-tenant's own, everything routes there with Alertmanager's default timers; with one, routes and
-monitors (`notify`) may name it; a tenant config may not define it (422). When control's
+tenant's own, everything routes there, grouped by `alertname`, with Alertmanager's default timers; with one,
+routes may name it; a tenant config may not define it (422). A monitor may name it (`notify`) with or without
+one. While an alert that began less than an hour ago would go there, the notifier asks every minute, also when
+there is no destination yet (`asksControl`): somebody who sets a webhook because an alert fires hears of it
+within about a minute. When control's
 destination changes, groups are re-derived as on `setConfig`, and waiting notifications follow it
 (part 17).
 
@@ -1286,6 +1289,14 @@ being asked already, and a pause ends when it ends. What is out is not decided a
 answered. An alarm handler may run for 15 minutes; after ten it begins no more requests, ends when those that are out have,
 and another goes on. A call that comes while requests are out sets the stored alarm to now: that one counts only if the
 object stops, and then whoever was being told is asked again at once (`sending`).
+
+**A route keeps its groups when its place changes** (`carryGroups`): the stored keys of groups hold the place
+of their route in its list, so the groups move to their new keys, with what they have told and what waits. A route is known by its
+matchers and the route it is under; of several with the same matchers the one with the same receiver is meant.
+The `groupKey` in a message does not hold the place (`GroupBody.name`).
+
+**The watchdog's alert goes only to who is named for it** (`isWatchdog`, `Route.watchdog`): a route that matches
+`alertname` with `DeadMansSwitch`, or one under such a route. A route that takes whatever comes does not get it.
 
 **What the history says.** A notification counts as failed, with the reason, once the receiver has
 refused it or `max_attempts` tries at its address were in vain; everything that waits for the same
@@ -2758,6 +2769,8 @@ at cents for tail-class rules and dollars for the rest.
 - **Delivery:** `Idempotency-Key`, `X-Viz-Signature`, seeded backoff; besides Alertmanager's body, a
   plain JSON form (`format: json`, `viz.notification/v1`) with each alert's value; the receiver
   `viz:default` is the destination set in the control plane.
+- **viz's own `DeadMansSwitch`** goes only through a route that matches it by name (part 19).
+- **The place of a route in its list** is not in the `groupKey`, and a route that is moved keeps its groups.
 - **A receiver that fails** (part 19) is tried again after seconds, then minutes, whatever it answered but
   a redirect;
   Alertmanager waits for the next `group_interval` after a 4xx. While a destination is away, alerts that

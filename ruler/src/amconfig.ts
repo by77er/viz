@@ -5,6 +5,7 @@
 import type { NotificationTarget, WebhookFormat } from '../../contracts/control'
 import { SHORTENED, webhookUrlProblem, type WebhookUrlProblem } from '../../contracts/webhook'
 import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
+import { DEADMAN_ALERT } from './rules'
 import { formatDuration, LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
 
 export interface Matcher {
@@ -21,6 +22,8 @@ export interface Route {
   key: string
   /** The same without the places, as far as it stays unique: what a receiver sees of it, `{}/{team="db"}`. */
   name: string
+  /** It, or one that it is under, names the watchdog's alert. */
+  watchdog: boolean
   receiver: string
   /** Label names, or 'all' for Alertmanager's `group_by: ['...']`. */
   groupBy: string[] | 'all'
@@ -243,6 +246,7 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
   const route: Route = {
     key: parent ? `${parent.key}/${set}/${index}` : '{}',
     name: parent ? `${parent.name}/${set}${nth > 0 ? `/${nth}` : ''}` : '{}',
+    watchdog: (parent?.watchdog ?? false) || matchers.some((m) => m.name === 'alertname' && m.equal && m.value.includes(DEADMAN_ALERT) && matches(m, { alertname: DEADMAN_ALERT })),
     receiver,
     groupBy,
     matchers,
@@ -297,14 +301,14 @@ export function controlIntegrations(target: NotificationTarget | null): Integrat
 /**
  * Compile the tenant's notifier config, with the destination set in control
  * (`control`, contracts/control.ts) added as the receiver `CONTROL_RECEIVER`. No own config:
- * the whole config is `route: { receiver: CONTROL_RECEIVER }` with Alertmanager's default
+ * the whole config is one route to `CONTROL_RECEIVER`, grouped by `alertname`, with Alertmanager's default
  * timers, or nothing at all when control has no destination either (`null`). `own` is what is
  * stored, so it is held to the rules it was saved under (`Ctx.stored`).
  */
 export function effectiveConfig(own: unknown | null, control: NotificationTarget | null): CompiledConfig | null {
   if (own === null || own === undefined) {
     if (!control) return null
-    const compiled = compileConfig({ route: { receiver: CONTROL_RECEIVER }, receivers: [] }, control)
+    const compiled = compileConfig({ route: { receiver: CONTROL_RECEIVER, group_by: ['alertname'] }, receivers: [] }, control)
     return compiled.ok ? compiled.config : null
   }
   const compiled = compileConfig(own, control, true)
@@ -402,6 +406,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
   const direct: Route[] = [...receivers.keys()].map((name) => ({
     key: `{}/{${RECEIVER_LABEL}=${JSON.stringify(name)}}/viz`,
     name: `{}/{${RECEIVER_LABEL}=${JSON.stringify(name)}}/viz`,
+    watchdog: false,
     receiver: name,
     groupBy: root.groupBy,
     matchers: [{ name: RECEIVER_LABEL, value: name, re: null, equal: true }],

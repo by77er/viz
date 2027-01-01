@@ -837,7 +837,7 @@ describe('while a request is out', () => {
     await t.nothingLeft()
   })
 
-  it('an alert that ends meanwhile does not keep the alarm busy', async () => {
+  it('what changes meanwhile for the one that is being told does not keep the alarm busy', async () => {
     const { t, ingest, alarm, free } = await slowStart(['slow'])
     await ingest('firing', T0, 'a')
     let passes = 0
@@ -850,11 +850,12 @@ describe('while a request is out', () => {
     await expect.poll(() => t.w.received.length).toBe(1)
     await ingest('firing', T0 + MIN, 'b')
     await ingest('resolved', T0 + 2 * MIN, 'b')
-    world.now = T0 + 6 * MIN
+    await ingest('firing', T0 + 3 * MIN, 'd')
+    // Its group has a turn at five minutes, and something to say then, once the answer is there.
     await ingest('firing', T0 + 6 * MIN, 'c')
     await new Promise((done) => setTimeout(done, 100))
-    // One to begin with, and one for each of the three changes.
-    expect(passes).toBeLessThanOrEqual(4)
+    // One to begin with, and one for each of the four changes.
+    expect(passes).toBeLessThanOrEqual(5)
     await free(work)
     await t.run(T0 + HOUR)
     await t.nothingLeft()

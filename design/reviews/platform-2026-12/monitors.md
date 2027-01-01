@@ -181,6 +181,8 @@ c98a86f.
   to six minutes.
 - **Fix:** give the watchdog a route of its own, off unless a receiver is named for it, and group the default route by
   `alertname`. Small. Describe it. Have control tell the notifier when the setting changes.
+- **Repaired** (D112, "With nothing set but a webhook"): as proposed, except that the notifier asks for the setting, each
+  minute for an hour after an alert began.
 
 ### MON-F4, major: editing a firing monitor tells everybody that it has resolved
 
@@ -422,7 +424,7 @@ c98a86f.
 | "answers when it would have been pending and firing" | the same | not when one step of the range fails |
 | `webhookSecret` "write-only" | the same | it signs every message, which neither says |
 | | "alert state follows rules whose name, expression and labels are unchanged" | so it does, and a longer `for` ends it as well: MON-F4 |
-| | | `DeadMansSwitch`, the watchdog that is added to every tenant, is on no page: MON-F3 |
+| | | `DeadMansSwitch`, the watchdog that is added to every tenant, was on no page: MON-F3 |
 
 ## Not tested
 
