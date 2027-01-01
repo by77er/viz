@@ -176,8 +176,8 @@ this page because they would change other views, which this change neither draws
 
 Measured here on 2027-01-01, on the build the images show:
 
-- `node design-system/tools/check.mjs app/src/connect`: 776 of 776, no literal value.
-- `app/e2e/connect.cjs`: 921 of 921. Each of the 50 states in both themes at 1440 px with a mouse and 400 px with touch, and once at 720 px (what a 1440 px window holds at 200 % zoom) and
+- `node design-system/tools/check.mjs app/src/connect`: 781 of 781, no literal value.
+- `app/e2e/connect.cjs`: 955 of 955. Each of the 51 states in both themes at 1440 px with a mouse and 400 px with touch, and once at 720 px (what a 1440 px window holds at 200 % zoom) and
   at 320 px: no sideways scroll, every control within reach and large enough for a finger, at most one blue button, one `h1`, only colours of the tokens, the gutter and the gaps between regions as on every page, and
   no serious or critical finding of axe. Then what the page does: the order of reading and of Tab, that both answers are on the first screen, where the focus is and is not, what is sent and where, what is not
   counted as a press, what stays of a key, the sentences a person decides by, what each refusal says, that a host is never broken at a hyphen, that an address is copied in one piece.
@@ -229,6 +229,12 @@ The third one tried the repairs of N1 to N5 and N7 on the running page and found
 | R1, a press within a second of "Stop waiting" is answered with "Nothing was approved", which the page cannot know | Once an approval was sent and not answered, a press that does not count says "That press did not count. The approval you sent before may or may not have gone through. Press Approve again; it is safe to repeat." The same claim stood in four more places and is gone from them too: a key that stopped working, a key that could not be checked, a request that is over, and a page past its hour. `connect.cjs` looks for it in each; five mutants; the state `stopped-early` |
 | R2, "You stopped waiting" has the mark of a failure | It has the yellow mark: something to mind |
 | R3, on a phone "That press did not count" is mostly below the edge of the screen after a second press on "Sign in" | Not done, as the reviewer suggests: nothing was changed by that press |
+
+## The documentation pages
+
+`/docs/mcp` ("Approving a connection" describes the page, step by step; what it described before, the approval with `curl`, is now "Approving from a terminal") and `/docs/agents` (a new part, "Signing in"). Text in the components
+that are there. `docs/<page>-<theme>-<width>.png`: before (`main` at c8cff613) at the left, after at the right, both themes, 1440 and 400 px wide, one image pixel per CSS pixel; of `/docs/mcp` the section "Sign-in with OAuth". Looking at the
+images found what the tests had not: three words in single asterisks were shown with their asterisks. The pages' generator refuses that now.
 
 ## How the images were made
 
