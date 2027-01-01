@@ -66,6 +66,8 @@ axe-core, which `npm ci` in `app/` installs. Without them its tests are skipped,
   `{ todo: 'ING-F3: what is wrong' }` with the finding's id. It is reported and does not fail the
   run. When the defect is fixed the run fails until the marker is removed. A finding of the platform review that no test here can
   show has a row in `design/reviews/platform-2026-12/open.md` instead; `test/findings.test.mjs` fails for one that has neither.
+  It also holds the repository's `STATUS.md` (D143): each blocker and major that is open is named there, and none that is repaired. Three faults
+  put into a copy of that page, a name taken out, a repaired one added and one that never was, each made it fail.
 - **Skips say why:** `{ skip: 'needs --sink' }`. A missing result is never a pass. Put it on each test, never on a
   `describe`: node reports a skipped `describe` as one line, and its tests are missing from the results.
 - Never print a key, a token or the account's workers.dev subdomain. The harness takes key-shaped
