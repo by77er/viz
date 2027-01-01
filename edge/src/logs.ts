@@ -102,7 +102,7 @@ export const STREAM_LABEL_KEYS: ReadonlySet<string> = new Set([
   'k8s.job.name',
 ])
 
-/** `s` with every character but `[A-Za-z0-9_]` as `_`, built up to the length of a name and a piece. */
+/** `s` with every character but `[A-Za-z0-9_]` as `_`, built up to the length of a name and a piece. What it gives past a name's length is refused, so the `_` that `labelName` may still put in front changes nothing. */
 function nameChars(s: string): string {
   let out = ''
   for (let i = 0; i < s.length && out.length <= LOG.maxNameBytes; ) {

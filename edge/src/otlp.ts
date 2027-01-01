@@ -1,5 +1,5 @@
 import { type Collector, Reject } from './batch'
-import { CUMULATIVE, DELTA, Distribution, NOTED, REFUSED } from './distribution'
+import { CUMULATIVE, DELTA, Distribution, FLAG_NO_RECORDED_VALUE, NOTED, REFUSED } from './distribution'
 import { HttpError, badRequest, tooLarge } from './errors'
 import { CONTRACT } from './limits'
 import { BUILT, FREE, Meter, SKIM, checkJsonTokens } from './meter'
@@ -136,8 +136,6 @@ export function metricName(name: string, unit: string, counter: boolean, ratio =
   if (counter) n = `${n}_total`
   return n
 }
-
-const FLAG_NO_RECORDED_VALUE = 1
 
 type Kind = 'gauge' | 'sum' | 'histogram' | 'exponential histogram' | 'summary'
 
@@ -479,11 +477,12 @@ export class OtlpMapper {
     return seen.find(this.metricNode, buf, this.metricEnd, this.p)
   }
 
-  rejectPoints(reason: Refusal, n: number): void {
+  /** Refuse points without naming their metric in the answer. */
+  rejectUnnamed(reason: Refusal, n: number): void {
     this.c.reject(reason, n)
   }
 
-  /** Refuse a point of the current metric. */
+  /** Refuse a point of the current metric, which the answer names. */
   rejectPoint(reason: Refusal): void {
     this.c.reject(reason, 1, this.is.name)
   }
@@ -948,7 +947,7 @@ function numberDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Mete
     }
   }
   r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   if (doubleAt >= 0) m.point(attrs, tsMs, flags, undefined, r.buf, doubleAt)
   else m.point(attrs, tsMs, flags, int)
 }
@@ -1009,7 +1008,7 @@ function histogramDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: M
     }
   }
   r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.distributionPoint(attrs)
 }
 
@@ -1061,7 +1060,7 @@ function summaryDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Met
     }
   }
   r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.distributionPoint(attrs)
 }
 
@@ -1290,7 +1289,7 @@ function jsonData(m: OtlpMapper, meter: Meter, kind: Kind, name: string, unit: s
   const fault = faultOf(() => {
     t = temporality(data.aggregationTemporality)
   })
-  if (fault !== 0) return m.rejectPoints(fault, points.length)
+  if (fault !== 0) return m.rejectUnnamed(fault, points.length)
   if (!m.metric(name, unit, kind, points.length, t)) return
   const point = kind === 'histogram' ? jsonHistogramPoint : jsonSummaryPoint
   for (const p of points) {
@@ -1321,7 +1320,7 @@ function jsonPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): voi
   meter.reset()
   const attrs = jsonAttrs(p.attributes, meter)
   const ts = nanosToMs(p.timeUnixNano)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.point(attrs, ts, flags, value)
 }
 
@@ -1364,7 +1363,7 @@ function jsonDistribution(d: Distribution, p: Record<string, unknown>): void {
 function jsonDistributionPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): void {
   meter.reset()
   const attrs = jsonAttrs(p.attributes, meter)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
+  if (meter.over) return m.rejectUnnamed(Reject.SeriesTooLarge, 1)
   m.distributionPoint(attrs)
 }
 

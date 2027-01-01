@@ -8070,7 +8070,8 @@ Two things follow for a sender. A point or a record that breaks two rules is ref
 resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
 
 What a resource and a scope give to every one of their log records is made once: named, checked and measured when they are read, put in order and written when the first record that is stored needs it.
-A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can.
+A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can. A metric without points has nothing to name or
+to refuse, so nothing of it is worked out.
 
 **Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
 was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.

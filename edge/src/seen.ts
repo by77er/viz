@@ -68,6 +68,6 @@ export class Seen {
 
   /** Nothing for the node -1. */
   set(node: number, value: number): void {
-    this.nodes[4 * node + 3] = value
+    if (node > 0) this.nodes[4 * node + 3] = value
   }
 }
