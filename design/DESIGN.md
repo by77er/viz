@@ -1087,6 +1087,14 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   method of every object of the class; today the ruler and the gateway still hold control's.
 - **Isolation:** tenant id comes only from the credential; files are tenant-pure; the ledger
   is per tenant. Cross-tenant reads are an invariant with its own fuzz suite.
+- **The public demo is a recording, outside all of this (D97).** No deployment of viz answers for a
+  tenant without a credential. The demo at `demo.viz.bitcru.sh` (D94) is one Worker, `viz-demo-frozen`
+  (`demo/frozen/`), with no binding to a viz component, a store or a secret. It serves the web app and
+  answers as of one instant: metrics through the query engine over files bundled into it, everything
+  else as a stage answered at that instant. The document it serves says so in one `meta` element
+  (`contracts/public.ts`), which is all that makes the app behave as a recording's; every other
+  deployment gets the app without it. What it holds no answer for is 404 `not_recorded`, a write is
+  405 `read_only`, and after its end every path is 410.
 - **Quotas:** enforced in the shard, per tenant; rejection reasons are visible. Byte budgets
   are exact. The active-series limit is not (D21): each shard enforces an even share of the
   tenant's limit, counting exactly up to 4,096 series per half-hour bucket and with a
@@ -1185,6 +1193,12 @@ are never replaced except by a deploy told to (D53). A key seen on the serving v
 version newer than the serving one (left by a rollback) but missing from the upload stops the
 release rather than being made anew; wrangler runs that get a secret on
 stdin write no debug log and redact request bodies whatever the environment says.
+A deploy that fails goes back to the last release that passed its smoke test, whole, also when the deploy before it was
+stopped half-way and what serves is a mix of two releases: the versions that passed are kept as one object in the
+deployment's own bucket, where a workflow run, a laptop and a stage read the same record, and a deploy says before it
+uploads anything what it would go back to, or that nothing would be put back (D120). The gateway's public `/healthz` asks
+every Worker for its release and for the bindings it found (`contracts/health.ts`): it names a Worker that does not answer,
+lacks a binding or serves another release, and says nothing about whether data flows.
 
 **Where production stands (2026-11-28).** The release described next was deployed on 2026-11-28
 (375e9ba, pull request #9, Deploy run 46125868615), after spike S13 ran it on a stage and settled

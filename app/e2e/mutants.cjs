@@ -70,7 +70,7 @@ const LIST = [
   // ---- times as typed and read (lib/timeInput.ts)
   m('time: "now - 6 h" loses its unit (hours read as minutes)', U, 'src/lib/timeInput.ts', 'h: 3600, d: 86400', 'h: 60, d: 86400'),
   m('time: a day without a year is always this year', U, 'src/lib/timeInput.ts', 'if (dm[3] === undefined && msOf({ y, mo, d, ...c }, zone) > nowMs + 86_400_000 && realDay(y - 1, mo, d)) y -= 1', ''),
-  m('time: a field shows a day without its year even when it is not this year\'s', U, 'src/lib/timeInput.ts', 'return `${dayText(w, sameYear ? w.y : NaN)} ${clockText(w)}`', 'return `${dayText(w, w.y)} ${clockText(w)}`'),
+  m('time: a field shows a day without its year even when it is not this year\'s', U, 'src/lib/timeInput.ts', 'return `${dayText(w, yearNeeded(at, nowMs, zone) || at > nowMs + 86_400_000)} ${clockText(w)}`', 'return `${dayText(w, false)} ${clockText(w)}`'),
   m('time: a clock time is read in UTC whatever the zone', U, 'src/lib/timeInput.ts', 'const first = asUtc - zoneShiftMs(zone, asUtc)\n  return asUtc - zoneShiftMs(zone, first)', 'return asUtc'),
   m('time: 24:30 is read as a time', U, 'src/lib/timeInput.ts', 'return h < 24 && mi < 60 && s < 60 ? { h, mi, s } : null', 'return h < 25 && mi < 60 && s < 60 ? { h, mi, s } : null'),
   m('time: 31 Feb is read as a day', U, 'src/lib/timeInput.ts', 'if (!realDay(y, mo, d)) return null', ''),

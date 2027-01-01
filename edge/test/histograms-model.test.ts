@@ -17,9 +17,11 @@ const now = Date.now()
 
 // ───────────────────────── the edge ─────────────────────────
 
+/** From JSON and from unpacked protobuf every point is looked for among those before it, from packed none is: the model says the same of all. */
 function decode(req: J, how: 'packed' | 'unpacked' | 'json', limits: Limits): Collector {
   const body = how === 'json' ? new TextEncoder().encode(JSON.stringify(req)) : otlpProto(req, { unpacked: how === 'unpacked' })
   const c = new Collector(limits, now, body.length)
+  if (how !== 'packed') c.seenFrom = 0
   ;(how === 'json' ? decodeOtlpJson : decodeOtlpProto)(body, c)
   return c
 }

@@ -1,4 +1,4 @@
-# S24: the approval page for MCP clients (D107), locally and on a stage (2026-12-24)
+# S24: the approval page for MCP clients (D107), locally and on two stages (2026-12-24 and 2027-01-01)
 
 **For a reviewer, what is where:**
 
@@ -64,4 +64,50 @@ sideways scroll, and Decline told to the application. The next page load, the sa
 connection, the refused requests, the times.
 
 Destroyed at 04:50:48 to 04:50:58: `destroy` returned 0, and `node deploy/resources.mjs leftovers --stage consent` listed nothing at 04:51. The cost was not read from the analytics. The page has changed
-since that commit, so a new stage is needed before it is released.
+since that commit, so a new stage was needed before its release: the next section.
+
+## The second stage: plan and worst-case cost (written 2027-01-01, before anything was deployed)
+
+**Why.** The first stage did not finish, and the page, the text and control's answers have changed since (two design reviews, a second security look).
+
+**What.** `deploy/e2e.sh up --stage consent`, with the app, from the commit that adds this section: the same names as above and, for the end-to-end suites, a
+second tenant and the webhook receiver `viz-consent-sink`. Expiry: six hours after the deploy. Then
+1. `stage.cjs`, whole, with 10 timed runs;
+2. the end-to-end suites `mcp`, `security`, `control`, `docs`, `health` and `app` of `e2e/`, which read `/oauth/authorize` and the pages;
+3. by hand, what the first stage stopped at: the same request of Claude Code opened a second time, and why it can take long.
+
+**Worst-case cost** (modelled, Workers Paid list rates): under US$0.10; **stated as under US$1**. Deleted with `deploy/e2e.sh down --stage consent` the same day, and the account listed afterwards.
+
+### What happened (2027-01-01, UTC; measured on Cloudflare)
+
+Deployed 03:14:52 to 03:16:41 from commit `19cecddb` (`main` at #59 merged into the branch), the smoke test passed.
+
+**`stage.cjs`: 22 of 22 checks**, 03:17 to 03:18. The three forms of the address and its headers; the whole way at 1440 px, and at 400 px with touch with Claude Code's own description read at `claude.ai`: who asks, approving less than is asked, a decline,
+connecting again with the earlier connection ended, the same request refused the second time, a web page that keeps its window, no frame, two requests that cannot be approved.
+
+How long a person waits, from a machine on the US east coast through a proxy, a new browser profile each time, ten times each:
+
+| From | To | Median | 75th percentile | Worst |
+|---|---|---|---|---|
+| the client's address opened | who asks is on screen | 836 ms | 889 ms | 991 ms |
+| Sign in pressed | Approve can be pressed | 322 ms | 817 ms | 844 ms |
+| Approve pressed | the application has its code | 492 ms | 516 ms | 645 ms |
+
+**What the first stage stopped at** did not come back. `again.cjs` asked for the facts of Claude Code's request 40 times, a quarter of a second apart: 40 right answers, median 44 ms, slowest 87 ms. Why one load took more than 30 s on
+24 December stays unknown.
+
+**The end-to-end suites**, on a tenant of their own because `stage.cjs` had used 13 of the 20 approvals a tenant may give in an hour:
+
+| Suites | Passed | Failed | Known defects | Skipped |
+|---|---|---|---|---|
+| `mcp`, `health` | 44 | 0 | 14 | 0 |
+| `security`, `control`, `docs` | 141 | 0 | 17 | 1 |
+| `app` | 33 | 0 | 17 | 0 |
+
+Three tests that were marked as known defects passed, so their marks are gone: DOC-70 (the list "Being added" is right since this change) and APP-20 and APP-50 (infinite values and a monitor's own unit, repaired by version 10 of the
+chart). CTL-16 skips itself while another suite holds a second admin key of the tenant.
+
+**Expiry and deletion.** The stage stays up for the next run on it, the notifications' (D112, `../s35-notify-stage/`), and is deleted after that; it expires at 2027-01-01T09:14:52Z. What that run costs is written down there.
+
+**What this run used** (measured on Cloudflare, 03:14 to 03:30, read at 04:03): 11,980 Worker requests with 12.9 s of CPU, 7,792 requests to Durable Objects, 110,240 rows read and 7,617 written,
+53 R2 operations, 18 queue operations. At list prices US$0.01. Operations on KV were not in the analytics yet.

@@ -14,15 +14,20 @@
  *   400 bad_data, 422 execution (other)       the query or a parameter is wrong
  *   500 internal                              the API failed
  *   0 (no response)                           the network
+ *   404 not_recorded, 405 read_only, 410 recording_ended
+ *                                             a recording (contracts/public.ts): not a fault
  */
-import { PromApiError } from './client'
+import { isRecordingRefusal, PromApiError } from './client'
+import { isFrozen, now, recordingStart } from '../lib/clock'
+import { momentText } from '../lib/timeInput'
 
-export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response'
+export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response' | 'recording'
 
 export function errorKind(error: unknown): ErrorKind {
   if (!(error instanceof PromApiError)) return 'response'
   const { status, errorType, message } = error
   if (errorType === 'network' || status === 0) return 'network'
+  if (isRecordingRefusal(error)) return 'recording'
   if (status === 401) return 'auth'
   if (status === 403) return 'scope'
   if (errorType === 'timeout') return 'timeout'
@@ -35,6 +40,20 @@ export function errorKind(error: unknown): ErrorKind {
   if (errorType === 'parse') return 'response'
   return 'server'
 }
+
+/**
+ * Refused by a recording's limit per address, the only 429 it has: nothing is wrong with the query, and the wait is short and
+ * known, so what was refused is asked again by itself when it is over. On a live deployment a 429 is an error like another.
+ */
+export const isLimited = (e: unknown): e is PromApiError => isFrozen() && e instanceof PromApiError && e.status === 429
+/** Without a `Retry-After`, a refused query is asked again after this long. */
+export const LIMITED_RETRY_MS = 60_000
+
+/**
+ * Whether the API refused the query for what it says (400 or 422), so that whoever else runs it is refused too. A refusal for how
+ * much is asked is not one: a limit or a resolution is of the range on screen.
+ */
+export const refusedForWhatItAsks = (e: unknown): boolean => ['query', 'unsupported'].includes(errorKind(e))
 
 /** Asking again: at most this many retries (so four tries), and never past the waiting table's 60 s stop. */
 export const RETRY = {
@@ -56,7 +75,8 @@ export function retryDelayMs(error: unknown, failures: number): number {
  * and only when the retry would be sent before the stop.
  */
 export function shouldRetry(error: unknown, failures: number, elapsedMs: number, budgetMs: number): boolean {
-  if (errorKind(error) !== 'busy') return false
+  // A recording's limit has a way of its own (shell/Limited.tsx), however short the wait.
+  if (errorKind(error) !== 'busy' || isLimited(error)) return false
   if (failures >= RETRY.retries) return false
   return elapsedMs + retryDelayMs(error, failures) < budgetMs
 }
@@ -157,5 +177,17 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
       return 'The answer was not an API response: something between this page and the API answered in its place. Run the query again.'
     case 'query':
       return `Change the query and press ${mod} Enter to run it again.`
+    case 'recording':
+      return recordingAdvice(error)
   }
+}
+
+/** A recording's refusal, in its terms: nothing failed. */
+export function recordingAdvice(error: unknown): string {
+  const type = error instanceof PromApiError ? error.errorType : ''
+  if (type === 'recording_ended') return 'This demo was a recording, and it has ended: it no longer answers.'
+  if (type === 'read_only') return 'This demo is a recording: nothing in it can be changed.'
+  const from = recordingStart()
+  const since = from === null ? '' : ` from ${momentText(from / 1000, now())} on`
+  return `This demo is a recording of one instant, and it holds no answer for this request. Nothing failed. It answers any metric query${since}, the dashboards, and the monitors as they stood.`
 }

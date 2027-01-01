@@ -138,7 +138,7 @@ const mutants = [
   ['whoami: mayApply ignores the tenant setting (agents with the scope always may)', [['src/tenant.ts', 'mayApply: mayApply(t, c) } })', "mayApply: c.id.scopes.includes('dashboards:apply') || c.id.scopes.includes('admin') } })"]]],
   ['versioned: migration 2 declared forward-only (readableFrom 2)', [['src/schema.ts', "      readableFrom: 1,\n      up: (sql) => {\n        if (!columnsOf(sql, 'proposals')", "      readableFrom: 2,\n      up: (sql) => {\n        if (!columnsOf(sql, 'proposals')"]]],
   ['versioned: released migration 2 edited in place (the column is not added)', [['src/schema.ts', "if (!columnsOf(sql, 'proposals').has('spec')) sql.exec(V2)", 'void columnsOf']]],
-  ['health: /healthz is not served (or needs a credential)', [['src/index.ts', "      if (pathname === '/healthz') return health(req, env)\n", '']]],
+  ['health: /healthz is not served (or needs a credential)', [['src/index.ts', "      if (pathname === HEALTH_PATH) return answerHealth(req, env, BINDINGS, () => healthLines(env))\n", '']]],
   // 59–65: the service surface (contracts/control.ts) and the notification settings it serves.
   ['service: notificationTarget answers for any tenant (the tenant check dropped)', [['src/tenant.ts', "    if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }\n    return notificationTarget(this)", "    if (this.tenant === '') return { v: 1, status: 'not_provisioned' }\n    return notificationTarget(this)"]]],
   ['service: serviceKey issues for any tenant (the tenant check dropped)', [['src/tenant.ts', "    if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }\n    if (!Object.hasOwn(SERVICE_KEYS, service))", "    if (this.tenant === '') return { v: 1, status: 'not_provisioned' }\n    if (!Object.hasOwn(SERVICE_KEYS, service))"]]],
@@ -332,7 +332,8 @@ const mutants = [
   ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
   ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
   ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
-  ['D114 names: only control characters are refused', [['src/util.ts', '(?![\\u{FE00}-\\u{FE0F}])${INVISIBLE_CLASS}|[\\p{Zl}\\p{Zp}\\u{2800}]', '[\\p{Cc}]']]],
+  ['D114 names: only control characters are refused', [['src/util.ts', '(?![\\u{FE00}-\\u{FE0F}])${INVISIBLE_CLASS}|[\\p{Zl}\\p{Zp}${BLANK_SIGNS}]', '[\\p{Cc}]']]],
+  ['D114 names: a sign that shows as an empty cell is taken', [['src/util.ts', '[\\p{Zl}\\p{Zp}${BLANK_SIGNS}]', '[\\p{Zl}\\p{Zp}]']]],
   ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
   // ---- D114: when a secret ends ----
   ['D114 end: the record does not say when its secret ends', [['src/ops-keys.ts', '...(end === null ? {} : { expiresAt: end }) }', '}']]],
@@ -515,6 +516,7 @@ const mutants = [
   // The name an application gives itself, without the characters that show as nothing (contracts/text.ts).
   ['D107: names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFC}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
   ['D107: names: what shows as nothing stays in a name', [['src/oauth.ts', "    .replace(INVISIBLE, ' ')\n", '']]],
+  ['D107: names: a sign that shows as an empty cell is a letter', [['src/oauth.ts', '[\\s${BLANK_SIGNS}]+', '\\s+']]],
   ['D107: names: a name of blanks is a name', [['src/oauth.ts', "one || 'unnamed application'", 'one']]],
   ['D107: names: one that an earlier release signed is shown as it signed it', [['src/oauth.ts', 'name: displayName(r.name)', 'name: r.name']]],
   ['D107: names: one in an earlier copy of a description is shown as it was signed', [['src/cimd.ts', 'name: displayName(d.name)', 'name: d.name']]],

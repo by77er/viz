@@ -5,7 +5,7 @@
 //   - /openapi.json is the services' own documents plus the gateway's paths, not a copy that can diverge.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadFacts, liveMcp } from '../lib/sources.mjs'
 
@@ -151,6 +151,23 @@ test('the numbers on the pages are the code\'s: limits, lifetimes and rate limit
   for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
 })
 
+test('every link of the app into the documentation leads to a page, and to a part of it that is there', () => {
+  const links = []
+  for (const file of readdirSync(join(HERE, '../app/src'), { recursive: true }).filter((n) => n.endsWith('.tsx'))) {
+    const text = readFileSync(join(HERE, '../app/src', file), 'utf8')
+    for (const [, page] of text.matchAll(/href="(\/docs[^"]*)"/g)) links.push([file, page])
+    // The approval page's own component: `<Doc to="mcp#approve">`.
+    for (const [, to] of text.matchAll(/<Doc to="([^"]*)"/g)) links.push([file, `/docs/${to}`])
+  }
+  assert.ok(links.some(([, l]) => l === '/docs/mcp#approve-remote') && links.some(([, l]) => l === '/docs'), 'the app links to the documentation')
+  const leads = (link) => {
+    const [page, part] = link.split('#')
+    const html = site.files[page]?.text
+    return html !== undefined && (part === undefined || html.includes(` id="${part}"`))
+  }
+  assert.deepEqual(links.filter(([, l]) => !leads(l)), [])
+})
+
 test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {
   for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
   const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
@@ -171,6 +188,20 @@ test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and
     assert.deepEqual(got.filter((s) => s < '300'), [p.startsWith('/v1/') ? '200' : '204'], p)
     assert.equal(got.includes('429'), f.gateway.signalIngestPaths.includes(p), `${p}: only traces and logs have a rate (contracts/BATCH.md)`)
     assert.ok(got.includes('503'), p)
+  }
+})
+
+test('/openapi.json describes the answer of /healthz as contracts/health.ts does: every field of the deployment and of a backend', () => {
+  const contract = readFileSync(join(HERE, '../contracts/health.ts'), 'utf8')
+  const fields = (name) => [...contract.split(`export interface ${name} {`)[1].split('\n}')[0].replace(/\/\*\*.*?\*\//gs, '').matchAll(/^  (\w+)(\??):/gm)].map(([, k, optional]) => [k, optional === ''])
+  const { responses } = openapi.paths['/healthz'].get
+  for (const status of ['200', '503']) {
+    const whole = responses[status].content['application/json'].schema, backend = whole.properties.backends.additionalProperties
+    for (const [name, schema] of [['DeploymentHealth', whole], ['BackendHealth', backend]]) {
+      assert.ok(fields(name).length > 5, `${name} is read from the contract`)
+      assert.deepEqual(Object.keys(schema.properties).sort(), fields(name).map(([k]) => k).sort(), name)
+      assert.deepEqual([...schema.required].sort(), fields(name).filter(([, always]) => always).map(([k]) => k).sort(), name)
+    }
   }
 })
 

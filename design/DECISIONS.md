@@ -1878,8 +1878,7 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
-the production deploy job since D106); the
+key it created or rotated where it is; a version just created is read again for up to 60 s (D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -3315,8 +3314,7 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
-   production deploy job since D106), and an upload
+   created is read again, backing off from 250 ms, for up to 60 s of wall-clock time (D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -6299,6 +6297,54 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
+## D93. Public read mode in the gateway, for a live public demo: considered, not adopted (D97 is what the demo is)
+
+(Considered 2026-12-09. Nothing on `main` implements it.)
+
+**What was considered.** The owner asked for a demo that anyone can read without a key. The first
+answer was a *public read mode* of a live stage: the gateway would lend the authorization of one
+read-only key to a request that carries no credential, for an allowlist of read paths. A limit for
+each client address, and one budget for all of them (per minute, and in total), would refuse a
+request before any backend was reached, and the mode would end with the stage. It was built on the
+branch `claude/cloudflare-observability-platform-ibaqya-demo` and ran there on a stage for about an
+hour and a half.
+
+**Why it was not adopted.** It is a new way into the gateway for a request without a credential, and
+its security review was stopped before it reported. A live stage costs money for as long as it
+stands: seven Workers, Durable Objects, R2 and a feeder every minute, about US$1.85 a week measured on
+Cloudflare that day, against a stated worst case of US$8.70. Its visitors would have met the limits
+as failures at load and in panels. And what a demo has to show, an incident with its monitors
+firing, one recorded instant shows as well. The owner's decision the same day: "Frozen demo is fine."
+
+**What is left of it.** The code stays on that branch (`deploy/gateway/src/public.ts`, its tests, and
+the support for it in `deploy/`). None of it may reach `main` without the review it did not have. On
+`main`, a request to a tenant's data without a credential is refused, in production and on every stage.
+
+**Would change if.** Anonymous reading of live data is wanted (then this design with its security
+review, or an anonymous identity that control issues and can revoke, which production would need).
+
+## D94. The public demo has one hostname, `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` and of nothing else
+
+(Owner decision, 2026-12-09.)
+
+**Decision.** `demo.viz.bitcru.sh` belongs to the Worker of the public demo (D97). It is a Workers
+Custom Domain set by that Worker's own generated configuration (`demo/frozen/scripts/frozen.mjs config
+--domain`), so Cloudflare makes and renews its DNS record and its certificate: no record is made by
+hand, and no other hostname of the zone is touched. It is the one exception to the rule that only
+production has hostnames (`AGENTS.md`). `deploy/` does not know it: a stage is still served on
+workers.dev only, and a production deploy neither reads nor changes it (`deploy/lib/domains.mjs`
+refuses to take a hostname that another Worker holds, and detaches only what the gateway itself
+holds). It ends with the Worker: `frozen.mjs destroy` detaches it, which deletes its DNS record, and
+deletes the Worker. Each deploy compares the account's custom domains before and after
+(`demo/README.md`, "Deploy").
+
+**Alternatives.** workers.dev only (the account's subdomain in a public address, and a long,
+unfamiliar name); a path under `viz.bitcru.sh` (the demo inside production's Worker and its
+release); `viz-demo.bitcru.sh` (accepted by the owner as a fallback, and not needed).
+
+**Would change if.** The demo is deleted (then only production has hostnames again), or another
+deployment outside production needs one (then the owner decides again).
+
 ## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
 
 (Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
@@ -6474,6 +6520,58 @@ full-window element); the app gains an overlay that must be over a floating noti
 (then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
 is found to read the body-placed list out of order (then the list moves back beside the editor, in
 a box that does not clip, alternative (a) without the well's clip).
+
+## D97. The public demo is a recording of one instant: one Worker with the web app and a read-only API that answers as of it, metrics through the real query engine, everything else as a stage answered
+
+(Owner decision, 2026-12-09: "Frozen demo is fine". Made instead of D93.)
+
+**Decision.** The public demo, `viz-demo-frozen` (`demo/frozen/`), is one Worker with the web app's
+build as static files and a small handler. It has no Durable Object, R2, KV, queue, cron or secret. It
+answers as of one instant T, in the middle of an incident of a synthetic shop.
+
+- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query runs)
+  over Parquet files bundled into the Worker: the 25 hours up to T. The shop's generator makes them
+  again from the feeder's seed, through the code a stage's data goes through (Remote Write body, edge's
+  decoder and collector, the storage engine's `encodeSegment`). So any PromQL over those hours works, in
+  Explore and on every dashboard. The snapshot is held to the stage: metric reads the stage answered
+  after T are compared with the Worker's, byte for byte.
+- **Everything else is what a stage answered at T**: dashboards, monitors with their histories, rules,
+  alerts, and a list of trace and log reads. The list is `demo/frozen/requests.mjs`, one entry for each
+  request a view makes; a new view is recorded by adding its requests there.
+- **What it cannot answer, it says** (`contracts/public.ts`): 404 `not_recorded` for a read it has no
+  answer to, 405 `read_only` for a write, and after its end 410 `recording_ended` on every path: as JSON
+  from the API, as a small page elsewhere.
+- **The document says that it is a recording.** The Worker adds one `meta` element, `viz-recording`,
+  to the head of the app's document, with the instant, where the metrics begin, the notice, the page to
+  open and a few queries that Explore offers to begin with. That is all that makes the app behave as
+  one: it reads the element before it draws, and asks nothing for it. A deployment without the element
+  (production, every stage) gets the app exactly as it is, with no request more.
+- **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
+  earlier than the metrics do. It says "A made-up shop in a payments outage, recorded" T "Not live, read-only." under the bar
+  on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
+  nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry. A query over
+  the limit is not a refusal: the page says when it is asked again, and asks.
+- **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
+  CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
+
+**Alternatives.**
+
+1. *A live stage, readable without a key* (D93). Live monitors, but a running cost, a new way into the
+   gateway to review, and limits for visitors to understand.
+2. *Recorded answers only.* Smaller, but Explore would answer nothing but the recorded queries, and
+   every other time range would be "not in this recording". The engine fits a Worker, so metrics did not
+   need it; traces and logs have it, until the app has views of them.
+3. *The stage's own files as the snapshot.* The same bytes in principle, but it reads the stage's
+   storage with the account's credentials, and a stage holds only the hours it was fed. The generator
+   is deterministic, so its output, held to the stage's answers, is the simpler source.
+4. *The app asks `GET /api/v1/public` at start* (as the first version did). One request before every
+   page, in production too, to learn what the document can say.
+
+**Would change if.** The demo should be live again (then D93, with its review); the recording should
+be of another instant, or the app reads something that was not recorded (then it is recorded again:
+`demo/README.md`); engine queries come to cost something (then a lower limit, or stored answers, which
+never change).
 
 ## D98. Public documentation and the agents' way in: generated from the code, served by viz-gateway from one bundled file
 
@@ -6796,26 +6894,33 @@ again.
 
 **Would change if.** MCP annotations gain per-argument effects.
 
-## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
+## D106. A deploy tries again when Cloudflare does not find yet what it has just made, a version or a Worker, for at most 60 s
 
 **Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
 read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
-not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
-inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
-deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
-applies to the secret re-reads in that job too.
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff.
+A Worker that did not exist before the run goes out through `deployNew`: on 10007 ("This Worker does not
+exist on your account") alone, the whole `wrangler deploy` runs again. Both stay inside the one freshness
+budget the secret re-reads use (`VIZ_FRESH_READ_MS`), which `deploy.sh` sets to 60 s wherever it runs,
+production or a stage; `release.mjs` alone, and the tests, keep 10 s. Past the budget the deploy stops and
+says that running the same command again is the remedy, not a new commit.
 
-**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
-uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
-and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
-delays a deploy that would otherwise fail; it never lets a missing key or version through.
+**Why.** Measured on Cloudflare: `versions deploy` of a version uploaded 24.7 s earlier answered 100146
+though the version list showed it (deploy of `5538e83`, 2026-12-10); the release rolled back and a re-run
+passed. First deployments of a stage stopped on 10007 in each of three trials, at one to four Workers each,
+and a person had to know that the cure is to run the command again. 60 s is chosen above the one lag that was
+timed, not measured as a bound. A longer wait only delays a deploy that would otherwise fail; it never lets a
+missing key or version through.
 
-**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
-(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
-promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release, or a first
+deployment. (b) Retry any error: hides real failures and can deploy twice. (c) Separate variables for a
+version, a Worker and a secret: several budgets for the same read-after-write lag, with no measurement that they
+differ. (d) After 10007, only the triggers again (`wrangler triggers deploy`), since the version is uploaded:
+wrangler's command does more after the upload than that (the workers.dev address, the deployment itself), and
+which of it had happened is not known.
 
-**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
-100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or either
+answer is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
 ## D107. A person approves an MCP client on a page of the app, `/connect`, which control's `/oauth/authorize` opens for a browser and answers with the request's facts; a request has one approval
 
@@ -7033,7 +7138,7 @@ ordinary way showed no latency at all.
     "Decode limits"). At most six of its batches are in memory at once (seven while they are fingerprinted), one for each shard being written to;
     the points of one series go next to each other, so that its labels are in as few batches as can be; all
     its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
-    at most 128 MiB (`maxLabelBytes`, OTLP metrics), and what is compared in vain to find its series again at
+    at most 32 MiB (`maxLabelBytes`, OTLP metrics; 128 until 2027-01-01), and what is compared in vain to find its series again at
     most 131,072 entries or bytes (metrics). Past one of them the request is a 413 that says to send smaller
     or separate requests, and nothing of it is stored; only histograms and summaries past `maxLabelBytes` are
     refused one by one, as in (10).
@@ -7086,12 +7191,15 @@ ordinary way showed no latency at all.
   wait. A request of at most six batches keeps them all; of a larger one each is made for its fingerprint and
   made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
   ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
-  64 MiB of one tenant, so a request that needed more could never be stored whole. **128 MiB**: four exports of
-  2,048 default histograms read about 59 MiB (modelled), with a resource of 5 attributes. With the 17 of the Java
-  agent 512 histograms in 16 exports reach the limit, and a quarter of their points are refused (measured in the
-  second review), far below the other limits. That is a sender that catches up; the documented batches of 500 are
-  far from it. A request at the limit takes 0.45 to 1.1 s of CPU, the most with 120 labels of a few bytes (measured
-  here, Node 22). Half the limit would take half of that and refuse ordinary histograms sooner, twice would take 2 s.
+  64 MiB of one tenant, so a request that needed more could never be stored whole. **32 MiB**: this replaces
+  128 MiB, which was what ordinary requests needed while the labels of a resource were read for every point. Now the series
+  of a point is found again by the point's own attributes, and a resource is read for each series, of which the
+  decoded size allows 16 MiB. Requests of 8,192 points with resources of 18 and 48 attributes read 5 to 30 MiB, and
+  512 histograms in 16 exports 12 MiB where it was 140 (measured here); the last are all stored now, where the limit refused a part.
+  *Looking for every point from the first one on* was slower for what most senders send, each series once: 5 to 15%
+  (measured here). So the look starts after 4 MiB of labels, which the points before it may have to be read for
+  once more. *A hash of the series from hashes of its parts* would read a resource once for a request, but `series_id` is
+  FNV-1a over all labels in order (`contracts/BATCH.md`), and is stored.
   **131,072**: of 100,000 series about five pairs
   share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
 - *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
@@ -7942,6 +8050,96 @@ change is what the eye follows.
 **Would change if** a session of the budget on the machine it is judged on reads over 100 ms again (`third-review.md`, the
 session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
 than 400 ms, not its end.
+
+## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
+
+**Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
+versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
+the token every deploy has. The next deploy reads it before it uploads anything (`deploy/lib/good.mjs`):
+- What serves is that release: it goes back to that, as before.
+- What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
+  smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
+- The recorded release may not be restored over what has run since (the rules of every rollback, D46, D53, D69): it goes back to
+  what serves, if that is one whole release and may be restored.
+- Neither may, or no whole release is known: it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts. A promotion that fails
+  still puts the Workers it had promoted back to what they served seconds before, if that was one whole release.
+
+A rollback of some Workers is recorded as the mix it leaves, and as one that no smoke test passed.
+
+The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
+that Worker are restored. A record that cannot be read or written never fails a deploy.
+
+**Why.** The way back used to be whatever served when a run started. A deploy that was killed half-way left some Workers of
+the broken release serving, and the run that was meant to repair it kept those as "previous" and put them back. The bucket
+is one place that a run of the workflow, a laptop and a stage can all read and write with what they have; it outlives the
+workflow's artifacts, and goes away with a stage. A read after a write is consistent there.
+
+**Alternatives.** (a) Cloudflare's own list of deployments: it says what served, not what passed, and holds each Worker's
+history separately. (b) The artifact of the last successful workflow run: 90 days, needs a permission the deploy job does
+not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
+rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
+
+**Decision, what a deploy checks.** With a key in `SMOKE_KEY` the smoke test asks what a sender, a person, an agent and a rule
+would (`deploy/lib/checks.mjs`): samples, log lines and a trace are written and must come back, exactly; 4.5 MB of log lines, more
+than an ingest shard keeps to itself, must come back from a file in R2, because a viz that acknowledges and never stores passes
+every other check; `whoami` and one tool of `/mcp` must answer; and the tenant's rules must be evaluated. With a key that may
+write rules the check keeps a recording rule of its own while it runs, and its result must come back; with one that may only read them
+it asks when the tenant's watchdog was last evaluated. Everything written carries the run's id and leaves with the tenant's
+retention. Without a key the deploy passes on the rest, and its summary, the run's annotations and `smoke.json` carry a warning
+that names what was not checked and how to set the key.
+
+**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that stored
+nothing would have been called healthy, and one line of a log said so.
+
+**Alternatives.** (a) A deploy without a key fails: then nobody can release until the owner has set it, also a repair. (b) The
+one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just released, each taking up
+to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for one secret. (c) A key the
+deploy makes for itself with the credentials it has, for a tenant of its own: no chore and nothing long-lived outside Cloudflare,
+but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
+itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
+
+**Decision, what is not held against a release.** The same checks run before the upload too. A key that `whoami` refuses, or that lacks
+`write` or `read`, is asked again after the deploy; the checks are made if it works by then, and it is treated as no key if not. Where it is refused both times and what
+served was not a release that passed, the deploy ends with exit 1, and nothing is recorded or put back. A check that had failed already does not put the release that served back when nothing
+else fails: the new one stays, the deploy fails and says so, and the release is not recorded as good. This holds only where what served is
+what the deploy would go back to: that a stopped deploy's broken half failed says nothing of the last good release, which is then put back. `no_automatic_rollback` (`VIZ_NO_ROLLBACK=1`)
+does the same whatever the smoke test finds.
+
+**Why.** An expired key would have rolled back every healthy release after minutes of serving it, and the release that repairs a stuck flush
+would have been replaced by the broken one, because a backlog drains more slowly than a smoke test waits. A 401 does not say whether the key or what answers is at
+fault: after a stopped deploy of a release that refuses every key, the same release again would have passed and taken the place of the last good one on record. So a refusal
+counts against the key alone only where what served had passed. It is no reason to go back either, because the key may really have expired. *Cost:* one more run of the
+checks, some seconds and 4.5 MB of log lines where viz works, up to a minute and a half where it does not (modelled from their
+time limits). *Risk taken:* a check that fails once by chance before the deploy, and then for a reason of the release's, does not roll back;
+the deploy still fails, names it and gives the command that puts the older release back. And a second repair, after a first that stayed without
+passing, goes back to the last good release unless `no_automatic_rollback` is set, and a push to `main` cannot set it: the tool cannot tell a trouble of viz's surroundings from one of the first repair's.
+The plan, the summary of the release that stayed and the summary after such a rollback say so.
+
+**Alternatives.** (a) Refuse a deploy whose key does not work: then an expired key blocks a repair. (b) Only the input: whoever repairs a
+viz in a hurry has to know of it beforehand. (c) Give the checks more time: a backlog has no bound, and a release that is broken would serve longer.
+
+**Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
+binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
+anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
+workflow's input, or `VIZ_ACK_MIGRATIONS` in a shell.
+
+**Why.** A Worker without its queue or its cron answers every request and stores nothing. Nobody removes one by accident and
+notices it in a log.
+
+**Alternatives.** (a) Only a warning: a deploy from the workflow has no reader. (b) A list of allowed losses in `workers.json`: it
+would have to be emptied again after each release, or the next loss of the same name passes. (c) Compare with the last release's
+config in Git: it says what was meant, not what serves.
+
+**Decision, whether the start page draws.** The build is opened in Chrome where it is made, and its description says what the page
+drew. A build whose page draws nothing is not handed over. The machine that holds the Cloudflare token never opens it. Where there
+is no Chrome the build passes, with a warning in the log and again in the smoke test's.
+
+**Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
+root element in the document: it is there also when the script throws.
+
+**Would change if.** The deploy's own key, (c) under what a deploy checks, passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
+deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
+release has to be known to something that does not hold the deploy's token.
 
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 

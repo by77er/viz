@@ -35,7 +35,7 @@ The machine-readable files are served with `Access-Control-Allow-Origin: *`, so 
 
 ## Signing in {#sign-in}
 
-An MCP client that connects with OAuth opens `/oauth/authorize` in the person's browser, and a person approves there ([Approving a connection](/docs/mcp#approve)). A client that fetches that address itself, and does not name `text/html` in its `Accept` header, gets the same facts as plain text: who is asking, where the answer goes, what for, and how a person approves from a terminal. An agent cannot approve: only a person's key can.
+An MCP client that connects with OAuth opens `/oauth/authorize` in the person's browser, and a person approves there ([Approving a connection](/docs/mcp#approve)). A client that fetches that address itself, and does not name `text/html` in its `Accept` header, gets the same facts as plain text: who is asking, where the answer goes, what for, and how a person approves from a terminal. An agent cannot approve, not even with an API key of its own: it takes a person's key with the `admin` scope. Give the person the address to open, and never ask for their key.
 
 ## Headers {#headers}
 

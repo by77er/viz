@@ -7,7 +7,7 @@ import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import spec from '../openapi.json'
 import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
-import worker, { health } from '../src/index'
+import worker from '../src/index'
 import { ALL_SCOPES, apiKey, call } from './api'
 import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
@@ -104,7 +104,7 @@ describe('every answer, and what a failure nobody planned for leaves behind', ()
       await call(key.auth, 'PATCH', '/api/v1/monitors'), await call(key.auth, 'GET', '/api/v1/rules?type=x'),
     ]
     expect(answers.map((a) => a.status)).toEqual([200, 200, 200, 200, 422, 401, 403, 404, 405, 400])
-    const probes = [health(new Request('https://ruler.internal/healthz'), env as never), health(new Request('https://ruler.internal/healthz'), {} as never), health(new Request('https://ruler.internal/healthz', { method: 'POST' }), env as never)]
+    const probes = await Promise.all(([['GET', env], ['GET', {}], ['POST', env]] as const).map(([method, bound]) => worker.fetch(new Request('https://ruler.internal/healthz', { method }) as never, bound as never)))
     expect(probes.map((r) => r.status)).toEqual([200, 503, 405])
     for (const a of [...answers, ...probes]) {
       expect([a.headers.get('Cache-Control'), a.headers.get('X-Content-Type-Options')], `${a.status}`).toEqual(['no-store', 'nosniff'])

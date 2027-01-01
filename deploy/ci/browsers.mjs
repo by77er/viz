@@ -61,13 +61,13 @@ const step = (line) => ({ line, checks: 0 })
  * be set (workerd's). `clocks`: also run weekly at the times that break a test which takes today for granted.
  */
 export const JOBS = [
-  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 156)], clocks: true },
+  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 157)], clocks: true },
   { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 129)], clocks: true },
   { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 88)], clocks: true },
   { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 135)], clocks: true },
   { name: 'layers', ...APP, commands: [suite('node e2e/layers.cjs', 212)] },
   { name: 'errors, prod, spacing', ...APP, commands: [suite('node e2e/errors.cjs', 14), suite('node e2e/prod.cjs', 24), suite('node e2e/spacing.cjs', 479)], clocks: true },
-  { name: 'approval page', ...APP, commands: [suite('node e2e/connect.cjs', 921)], engines: false },
+  { name: 'approval page', ...APP, commands: [suite('node e2e/connect.cjs', 955)], engines: false },
   { name: 'design system', ...SYSTEM, commands: [step('npm run build'), suite('node tools/check.mjs', 890), suite('node tools/audit.mjs --quick', 180)], engines: false },
   { name: 'local stack', ...STACK, install: ['app', 'design-system', 'query'], build: true, commands: [step('node real/stack.mjs start'), step('node real/stack.mjs seed'), suite('node e2e/contract.cjs', 157), suite('node e2e/real.cjs', 31)], after: ['node real/stack.mjs stop'], engines: false, clock: false },
   { name: 'approval flow', on: 'connect', dir: 'app', install: ['app', 'design-system', 'query', 'mcp'], build: true, commands: [suite('node e2e/connect-flow.cjs', 52)], engines: false, clock: false },

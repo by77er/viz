@@ -10,7 +10,7 @@ group: Start
 
 Every request carries an API key of the form `viz_<keyId>_<secret>`: `keyId` is 16 and the secret 40 letters and digits. A key is shown once, when it is made; viz keeps only a hash of the secret.
 
-In the app, open Settings, then API keys, and create a key. Making keys needs a key with the `admin` scope. For this guide, give the new key the `write` and `read` scopes. [Keys and scopes](/docs/keys-and-scopes) explains each scope and how to make keys over the API.
+In the app, open Settings, then Keys, and create a key. Making keys needs a key with the `admin` scope. For this guide, give the new key the `write` and `read` scopes. [Keys and scopes](/docs/keys-and-scopes) explains each scope and how to make keys over the API.
 
 Keep the key in an environment variable rather than on a command line other people can see:
 
