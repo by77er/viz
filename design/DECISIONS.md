@@ -8330,6 +8330,40 @@ root element in the document: it is there also when the script throws.
 deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
 release has to be known to something that does not hold the deploy's token.
 
+## D124. /openapi.json says what every route answers, the Reference is made from it, and the services' tests hold their answers to it
+
+**What was wrong** (the platform review's DOC-F4, DOC-F15, DOC-F18 and QRY-F6). The document gave the routes of Tempo and Loki
+Prometheus' answers and errors, so a client generated from it failed on every one of them. Half of the operations had no name.
+Nine routes were missing from the Reference, and two from the document. The ids of the dashboard's JSON Schemas were addresses on a domain
+that is not viz's.
+
+**Decision.**
+1. One list, `docs/lib/routes.mjs`, has every route that no service describes itself: its methods, its parameters, the scope it
+   needs, and each answer and refusal as it is sent. `/openapi.json` is that list joined with the documents of the control plane
+   and of the monitors.
+2. The tables of routes on the documentation's pages are made from the finished document. A route is in both or in neither.
+3. The tests of query, edge, mcp, ruler and control pass the answers they get through the document
+   (`docs/test/document.mjs`). A status, a media type, a field or an accepted parameter that it does not have fails the test.
+   Against a deployment, QRY-43 and DOC-53 do the same.
+4. The build of the document refuses an operation without a name of its own, a group or a summary of one line; a path that two
+   parts describe; and a description that cites viz's own records, which its reader does not have.
+5. The JSON Schemas of a dashboard are served at `/schema/dashboard/v1.json` and below, each at the address that is its `$id`. An
+   address keeps its meaning: a schema that means something else gets another version.
+
+**Why.** A generated client is as good as the document, and nobody reads 114 operations against the code by hand. The two thousand
+tests of the five services already make nearly every answer there is. Held to the document, they found what the review had not:
+five statuses of the monitors' API on most of its operations, the form in which two of its paths refuse, three statuses of the agent API, and the sign-in page's answer
+for programs.
+
+**Alternatives.** (a) Read the list from the services' source: the query service reads each parameter where it uses it and makes its
+answers in two languages, so there is nothing to read it from. (b) A document in each service, as the control plane and the ruler
+have: the better place for each, and still open, since the parts are joined by path. One list was smaller, because the three
+services share their parameters, errors and schemas. (c) Describe the answers of Tempo and Loki as objects without fields: true,
+and a generated client then has nothing to read from them.
+
+**Would change if.** A service outgrows its part of the list and gets a document of its own, or a generator that many people use
+cannot read OpenAPI 3.1.
+
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 
 **Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is

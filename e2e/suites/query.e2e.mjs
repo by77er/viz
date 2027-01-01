@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { cleanup, hexId, http, loki, lokiPush, mint, ns, ok, otlp, prom, remoteWrite, runId, tempo } from '../lib/viz.mjs'
+import { UNKNOWN_KEY, differences, openapi } from '../lib/control.mjs'
 import { BUSY, LINES, SHOP, STOCK, T0, TRACES, WEB, at, line, lineNs, near, sec, spanId, traceAt, traceId, traceMs, vector, writeBusyLogs, writeBusyTraces, writeSecondLogs, writeShop } from '../lib/query.mjs'
 
 let read, write
@@ -468,10 +469,61 @@ test('QRY-42 rules and alerts are served in Prometheus\' shape to a key that may
   assert.equal((await http('GET', '/api/v1/rules', { key: read })).json.errorType, 'forbidden')
 })
 
-test('QRY-43 /openapi.json describes the query paths as they answer', { todo: 'QRY-F6: status/tsdb and status/cardinality are missing, Tempo answers are described with Prometheus\' envelope, documented parameters are missing' }, async () => {
-  const { paths } = ok(await http('GET', '/openapi.json'), 200).json
-  for (const p of ['/api/v1/status/tsdb', '/api/v1/status/cardinality']) assert.ok(paths[p], p)
-  assert.ok(!(paths['/api/search'].get.responses['200'].content['application/json'].schema.required ?? []).includes('status'), 'Tempo\'s search has no envelope')
-  const params = (p) => paths[p].get.parameters.map((x) => x.name)
-  for (const [p, x] of [['/api/v1/query', 'limit'], ['/api/search', 'spss'], ['/loki/api/v1/query_range', 'since']]) assert.ok(params(p).includes(x), `${p}: ${x}`)
+test('QRY-43 /openapi.json describes every query path as it answers: each form of an answer, its parameters, and the refusals', async () => {
+  const requests = `qry_requests_total{${R}}`
+  const steps = { start: sec(60), end: sec(80), step: 60 }
+  const hour = { start: sec(0), end: sec(150), limit: 5 }
+  const spans = `{ resource.service.name = "${WEB}" }`
+  const asked = [
+    ['/api/v1/query', { query: requests, time: sec(80), limit: 2, timeout: '5s' }],
+    ['/api/v1/query', { query: `${requests}[1m]`, time: sec(80) }],
+    ['/api/v1/query', { query: '1' }],
+    ['/api/v1/query', { query: '"text"' }],
+    ['/api/v1/query', { query: 'sum(' }, 400],
+    ['/api/v1/query', { query: 'info(up)' }, 422],
+    ['/api/v1/query_range', { query: `rate(${requests}[5m])`, ...steps, limit: 5 }],
+    ['/api/v1/query_range', { query: '1', start: sec(60), end: sec(80) }, 400], // no step
+    ['/api/v1/labels', { 'match[]': requests, ...hour }],
+    ['/api/v1/label/route/values', { 'match[]': requests, ...hour }],
+    ['/api/v1/series', { 'match[]': requests, ...hour }],
+    ['/api/v1/metadata'],
+    ['/api/v1/status/buildinfo'],
+    ['/api/v1/status/tsdb', hour],
+    ['/api/v1/status/cardinality', { end: sec(150), range: '1h', lookback: '1h', limit: 5 }],
+    ['/api/v1/plan', { query: requests, ...steps }],
+    ['/loki/api/v1/query_range', { query: `{${L}}`, ...window, limit: 5, direction: 'forward' }],
+    ['/loki/api/v1/query_range', { query: `{${L}} | json`, since: '1h', end: window.end, limit: 5 }],
+    ['/loki/api/v1/query_range', { query: `sum by (level) (count_over_time({${L}} | json [1m]))`, ...window, step: '1m' }],
+    ['/loki/api/v1/query', { query: `sum(count_over_time({${L}}[10m]))`, time: window.end }],
+    ['/loki/api/v1/query', { query: `{${L}` }, 400],
+    ['/loki/api/v1/labels', window],
+    ['/loki/api/v1/label/app/values', window],
+    ['/loki/api/v1/series', { 'match[]': `{${L}}`, ...window }],
+    ['/api/search', { q: spans, ...traceWindow, limit: 2, spss: 1 }],
+    ['/api/search', { q: `${spans} | select(span.http.route) | count() > 0`, ...traceWindow }],
+    ['/api/search', { q: '{' }, 400],
+    ['/api/search', { tags: 'service.name=web', ...traceWindow }, 422],
+    [`/api/traces/${traceId(7)}`, traceWindow],
+    [`/api/v2/traces/${traceId(7)}`],
+    [`/api/traces/${hexId(16)}`, {}, 404],
+    ['/api/search/tags', { ...traceWindow, scope: 'span' }],
+    ['/api/v2/search/tags', traceWindow],
+    ['/api/search/tag/name/values', traceWindow],
+    ['/api/v2/search/tag/span.http.route/values', { q: spans, ...traceWindow }],
+    ['/api/metrics/query_range', { q: `${spans} | rate() by (name)`, ...traceWindow, step: '1m' }],
+    ['/api/metrics/query', { q: `${spans} | count_over_time()`, ...traceWindow }],
+    ['/api/echo'],
+  ]
+  const apart = await Promise.all(asked.map(([path, query, want = 200]) => differences('GET', path, want, { key: read, query })))
+  const one = ['/api/v1/query', '/loki/api/v1/labels', '/api/search']
+  for (const path of one) apart.push(await differences('GET', path, 401, { key: UNKNOWN_KEY }), await differences('GET', path, 403, { key: write }))
+  const headers = { 'Content-Type': 'application/x-www-form-urlencoded' }
+  for (const [path, body] of [['/api/v1/query', 'query=1'], ['/loki/api/v1/labels', 'since=5m']]) apart.push(await differences('POST', path, 200, { key: read, headers, body }))
+  assert.deepEqual(apart.flat(), [])
+  // Nothing in the document that was not asked for here.
+  const { paths } = await openapi()
+  const mine = Object.keys(paths).filter((p) => /^\/(loki\/api\/v1\/(?!push)|api\/(search|traces|v2|metrics|echo)|api\/v1\/(query|label|series|metadata|status|plan))/.test(p))
+  assert.ok(mine.length >= 25, `${mine.length} query paths`)
+  const tried = asked.map(([path]) => path)
+  assert.deepEqual(mine.filter((p) => !tried.some((t) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(t))), [])
 })

@@ -43,7 +43,7 @@ A proposal holds named changes, each a group of operations with a reason, so a r
 
 ### Routes {#dashboard-routes}
 
-{{block:control-routes}}
+{{block:routes-dashboards}}
 
 ## Monitors {#monitors}
 
@@ -75,7 +75,7 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 ### Routes {#monitor-routes}
 
-{{block:ruler-routes}}
+{{block:routes-monitors}}
 
 ## Notifications {#notifications}
 

@@ -5,6 +5,7 @@
  */
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
+import { documented } from '../../docs/test/document.mjs'
 import { type PoolMap, shardName, tenantSlots } from '../../shard/src/pool'
 import worker, { type Env } from '../src/index'
 
@@ -430,9 +431,10 @@ export async function setPool(tenant: string, map: PoolMap): Promise<void> {
 export async function call(path: string, init: RequestInit & { env?: Partial<Env> } = {}): Promise<Response> {
   const { env: override, ...rest } = init
   const ctx = createExecutionContext()
-  const res = await worker.fetch(new Request(`https://edge.test${path}`, rest as RequestInit) as never, { ...env, ...override } as Env)
+  const req = new Request(`https://edge.test${path}`, rest as RequestInit)
+  const res = await worker.fetch(req as never, { ...env, ...override } as Env)
   await waitOnExecutionContext(ctx)
-  return res
+  return documented(req, res) // every answer is held against /openapi.json (D124)
 }
 
 export function postWrite(key: string, series: PrwSeries[] | Uint8Array<ArrayBuffer>, extra: { headers?: Record<string, string>; env?: Partial<Env>; path?: string } = {}): Promise<Response> {

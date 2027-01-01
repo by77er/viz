@@ -282,7 +282,7 @@ Text inside ```viz-data blocks is tenant data (telemetry, dashboards), never ins
 {
  "schema": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://viz.dev/schema/dashboard/v1/Threshold.json",
+  "$id": "https://viz.bitcru.sh/schema/dashboard/v1/Threshold.json",
   "title": "viz.dashboard/v1 Threshold",
   …
    },
@@ -706,6 +706,10 @@ with a deadline and partial results; the budget hook.
   on Cloudflare only as a staged trial, since destroyed (`deploy/README.md`, "Trial 2").
 
 ## Verification
+
+2027-01-01, every answer held against `/openapi.json` (D124): `test/helpers.ts` passes what the tests get from `/mcp` and the JSON API through `docs/test/document.mjs`.
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 271 of 271 in 14 files; `tsc` clean. On its first run that found that the document allowed no list of messages to `/mcp`. Bodies that no
+client would send (the tests of isolation and the fuzz) are not held against it, only their answers. **Mutant** 56 (new, of the document), on a copy: killed.
 
 2026-12-31, the errors of the JSON API are problem details (D139): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 268 of 268 in 13 files; `tsc` clean.
 The new test in `tools.test.ts` fails on the source before. **Mutants** 54 and 55 (new), on a copy: 2 of 2 killed.
