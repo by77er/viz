@@ -365,6 +365,7 @@ async function main() {
         await page.click(`[data-testid=open-${FIRING.id}]`)
         await page.waitForFunction(() => /Notifies/.test(document.querySelector('[data-testid=monitor-sub]')?.textContent ?? ''))
         const top = () => page.evaluate(() => Math.round(document.querySelector('.vz-split').getBoundingClientRect().top + scrollY))
+        await page.waitForSelector('.vz-split') // the body comes a frame after the head
         const before = await top()
         await page.waitForFunction(() => /Notified/.test(document.querySelector('[data-testid=monitor-sub]')?.textContent ?? ''))
         check('[undelivered] at 400 px nothing under the head moves when the monitor\'s own answer says who was notified', (await top()) === before, `${before} -> ${await top()}`)
