@@ -138,9 +138,10 @@ Run on 2026-12-10, Node 22.23, this checkout (measured here), after the revision
 had a module cache of its own:
 
 - `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today). 25 of 25 since 2026-12-31: which statuses
-  `/openapi.json` gives each ingest path (D116). 27 of 27 since 2027-01-01: the two webhook receivers on the page of the
-  monitors are run (this needs `python3`), and the message shown there has the fields of one that viz sends. 30 of 30 on the
-  same day: the notifier's settings on that page go through its own code, and so does the route for `DeadMansSwitch`.
+  `/openapi.json` gives each ingest path (D116). 26 of 26 since 2027-01-01: the labels of a log stream (D108). 28 of 28 later that day: the
+  app's links into these pages, and what `/healthz` shows (D120). 31 of 31 the same day, with the notifications (D112): the two webhook
+  receivers on the page of the monitors are run (this needs `python3`), the message shown there has the fields of one that viz sends, and the
+  notifier's settings on that page go through its own code, as does the route for `DeadMansSwitch`.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
   the 404).
@@ -169,10 +170,12 @@ what catches them (D11 is the exception: it tests freshness).
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
   tools that write; D29 to D31 review 2's (a break inside a host name, a date that breaks at its hyphens, the 404's ways
-  forward as a sentence). D32 to D36 are the webhook receivers, the message on the page and `webhooks` in `/openapi.json`, D37 and D38 the
+  forward as a sentence). D32 to D36 are the webhook receivers, the message on the page and `webhooks` in `/openapi.json`, D40 and D41 the
   settings on that page: 7 of 7 killed (2027-01-01). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
-  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test.
+  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D37 (2027-01-01): emphasis with one
+  asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
+  part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight
@@ -226,8 +229,8 @@ that four of its mutants survived (S2); both are fixed above.
 - **The live introspection runs mcp's source in Node**, through `lib/hooks.mjs` (type stripping, and only
   `@modelcontextprotocol/server` as a bare import). A change in mcp/ that needs another package, or a Workers-only API at module
   load, stops the docs build until `hooks.mjs` allows it.
-- Consent for OAuth is API-only (an admin key approves a request handle); the docs say so. Email notifications are stored but
-  not sent; the docs say so. Both are facts of today, and the drift tests cannot see prose that becomes untrue.
+- An OAuth client is approved on a page of the app or, from a terminal, through the API (D107); the docs say both. Email notifications are
+  stored but not sent; the docs say so. Both are facts of today, and the drift tests cannot see prose that becomes untrue.
 
 ## Licensing
 

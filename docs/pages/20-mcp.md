@@ -53,7 +53,7 @@ Or in a project's `.mcp.json`, where `${VIZ_AGENT_KEY}` is read from the environ
 
 ### Claude (claude.ai and Claude Desktop) {#claude}
 
-Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude registers itself. Claude then opens the authorization page; [sign in](#sign-in) explains what to do there.
+Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude needs no client id from you. Claude then opens viz's approval page; [Approving a connection](#approve) says what to check on it.
 
 ### ChatGPT {#chatgpt}
 
@@ -135,7 +135,7 @@ viz is an OAuth 2.1 authorization server for its own MCP endpoint. A client disc
 1. `POST /mcp` answers 401. Its `WWW-Authenticate` header names the protected resource metadata and the scopes to ask for.
 2. `GET /.well-known/oauth-protected-resource/mcp` (RFC 9728) names the resource, `https://viz.bitcru.sh/mcp`, and its authorization server, `https://viz.bitcru.sh`.
 3. `GET /.well-known/oauth-authorization-server` (RFC 8414) names the endpoints: `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`; the code flow with PKCE (`S256` only); and public clients (`token_endpoint_auth_method` `none`).
-4. The client registers itself at `/oauth/register` (dynamic client registration, RFC 7591) and sends you to `/oauth/authorize`.
+4. The client registers itself at `/oauth/register` (dynamic client registration, RFC 7591), or names the `https` address where it publishes its description (a client ID metadata document), and opens `/oauth/authorize` in your browser.
 
 ```sh title=See_the_discovery check=curl
 curl -si -X POST https://viz.bitcru.sh/mcp -H "Content-Type: application/json" -d '{}' | grep -i www-authenticate
@@ -145,18 +145,53 @@ curl -s https://viz.bitcru.sh/.well-known/oauth-authorization-server
 
 ### Approving a connection {#approve}
 
-viz has no sign-in page yet. The authorization page is plain text: it says which client asks for which scopes, and gives a request handle. A person who holds an API key with the `admin` scope approves it through the API, and then opens the link the answer gives, in the browser that started the connection, within 10 minutes:
+Your client opens a page of viz in the browser, at `https://viz.bitcru.sh`. It says which application is asking, where the access goes, and what you would allow. If the application publishes a description of itself, the page says at which address.
+
+1. Read who is asking and where the access goes: to a program on your own device, or to whoever runs the site that is named. **Approve only a connection you started yourself, in the application you mean to connect.** Anyone can make a link to this page and send it to you, and the application's name is only what it calls itself.
+2. Sign in with a person's API key that has the `admin` scope. If the tab is signed in to viz already, the page normally uses that key; it asks again when the tab showed another request before, or when another page opened the window. The page then names the tenant the application would use, and whose key it is. A key you type goes only to viz, in a request header, and is not stored. If you have no such key, ask an admin for [a key for the agent](#api-keys) instead.
+3. Untick what the application does not need. "Change dashboards by itself" is never ticked for you: your colleagues see such a change at once, and it works only while your tenant lets agents apply changes.
+4. If your key approved this application before, the page offers to end that earlier connection. Tick the box if the new one replaces it. Leave it empty if you use the application on another device too.
+5. Press Approve. The browser goes back to the application, which finishes the connection by itself. If it shows an error instead, see [If the agent runs on another computer](#approve-remote).
+
+Decline allows nothing. A program on your device is told at once that you said no. A website is told only if you then press one more button, because that opens the site. You can also close the page: nothing has been stored, and nobody is told.
+
+If your tenant has no room for another connection, or approved {{n:oauth.limits.approvalsPerHour}} in the last hour, the page says so once you have signed in, and Approve cannot be pressed. If there is no room, end the earlier connection on the page or [revoke a grant](#tokens); the hourly limit ends by itself. If the page has been open for more than an hour, it may ask you to load the request again.
+
+### If the agent runs on another computer {#approve-remote}
+
+This is so over SSH or in a container. After you press Approve, the browser shows an error, because it goes to an address on `localhost` that only the other computer answers. The approval itself worked.
+
+1. Copy the whole address from the browser's address bar.
+2. Paste it where the agent asks for it, within 10 minutes. If the agent asks for nothing, open the address on that computer: `curl '<the address>'`.
+
+The address holds the approval code. Give it to nobody else.
+
+### Approving from a terminal {#approve-api}
+
+1. Take the address your client opens or prints. It starts with `https://viz.bitcru.sh/oauth/authorize?`. If you copy it from the browser, where it starts with `https://viz.bitcru.sh/connect?`, write `/oauth/authorize?` in place of `/connect?`.
+2. Ask for it in the terminal, in quotes: `curl -sS '<the address>'`. The answer is the request as text: who is asking, where the access goes, and the command that approves it. **Approve only a connection you started yourself.**
+3. Run that command with `VIZ_ADMIN_KEY` set to a person's key that has the `admin` scope. Open the `redirect` link of its answer within 10 minutes, in the browser that started the connection.
+
+The command looks like this:
 
 ```sh title=Approve_a_connection check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/oauth/approve \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"request": "<the handle from the page>"}'
+  -d '{"request": "<the value in the text>"}'
 ```
 
-Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first. Approve only a connection you started yourself: anyone can make an authorization link and send it to you.
+Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored, and `"scopes"` to approve fewer. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first; `agentsMayApply` says whether the tenant lets agents apply changes by themselves now; `earlier` lists the application's other connections that your key approved. To end some of them with this approval, give their `grant` ids in `"ends"`.
 
-The grant holds the scopes the client asked for that the approving key itself holds (send `"scopes"` to approve fewer). `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
+A browser that runs no scripts gets a page that links to the same text.
+
+### What an approval makes {#grants}
+
+An approved connection is stored as a **grant**: a key of kind `agent` that ends after {{n:oauth.lifetimes.grantDays}} days at the latest. It holds the scopes the client asked for that the approving key itself holds. `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
+
+A request is approved once. Approved again before the application took its approval code, the first grant ends and the new one takes its place; after that the answer is `already-approved`, and you connect again from the application.
+
+An application that connects again gets a new grant. Its earlier one goes on, with its tokens, until you end it on the page, somebody revokes it, or its {{n:oauth.lifetimes.grantDays}} days are over. viz knows an application by its client id: one that registers itself anew for every sign-in looks like a new application, and its earlier connection is not offered.
 
 ### Tokens {#tokens}
 

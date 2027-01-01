@@ -677,8 +677,8 @@ with a deadline and partial results; the budget hook.
 
 ## Not implemented
 
-- **OAuth beyond what control/README.md lists as built**: a consent page (a person approves
-  through the control API), `private_key_jwt` and any other client authentication (public clients
+- **OAuth beyond what control/README.md lists as built** (the page a person approves on is the
+  app's, D107: `app/README.md`): `private_key_jwt` and any other client authentication (public clients
   only, D99), OAuth on the JSON agent API (the
   token's audience is `/mcp`; the JSON surface takes API keys), DPoP. Production use needs
   `deploy/` to set control's `OAUTH_CLIENT_KEY` (control/README.md, "Needed changes" 9).

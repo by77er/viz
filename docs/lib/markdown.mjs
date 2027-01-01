@@ -58,6 +58,8 @@ export function inline(text, opts = {}) {
       i = end + 2
       continue
     }
+    // Emphasis with one asterisk has no rendering here: the page would show the asterisks. (A `*` by itself is a character like any other.)
+    if (c === '*' && /^\*[^\s*](?:[^*]*[^\s*])?\*(?!\*)/.test(text.slice(i))) throw new Error(`*…* is not rendered: write the words plain, in quotation marks or in ** **: ${JSON.stringify(text.slice(i, i + 40))}`)
     if (c === '[') {
       const m = /^\[((?:[^\]\\`]|`[^`]*`|\\.)+)\]\(([^)\s]+)\)/.exec(text.slice(i))
       if (m) {

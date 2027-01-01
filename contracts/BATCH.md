@@ -283,10 +283,11 @@ been built. They are `edge`'s; nothing downstream checks them.
   on its own (`partial_success`), and the rest of the request is stored. So histograms do not cost a
   request its gauges and sums, and are not the reason for a 413 (but for one that takes points whose
   labels fill most of a batch: "What a request's batches take", below).
-- **Labels read per OTLP metrics request** (added 2026-12-24, D108). A resource's labels are in the
-  body once and are read for every point under it, so they are counted apart from the body. At most
-  `maxLabelBytes` (128 MiB by default) are read to find the series of a request's points, each point's
-  with those of its resource, and a histogram's once for each of its series; a label counts its bytes,
+- **Labels read per OTLP metrics request** (added 2026-12-24, D108; changed 2027-01-01). A resource's labels are in the
+  body once and are read for every series under it, so they are counted apart from the body. At most
+  `maxLabelBytes` (32 MiB by default) are read to find the series of a request's points, each point's
+  with those of its resource, and a histogram's for each of its series, but for its second and later buckets only from the
+  label `le` on, in the order of names (for a summary `quantile`), unless the request had that series; a label counts its bytes,
   what it is compared with to put it in order, and one more, also if it has no value. The name of a metric
   counts once more for each data message in which another one, or the same with another type, comes before
   it; one without a point to store counts nothing. When they
@@ -294,7 +295,14 @@ been built. They are `edge`'s; nothing downstream checks them.
   histograms and summaries are refused one by one, as points that did not fit the request. What needs
   no labels is looked at first: a point without a time inside the accept window, or without a value,
   is refused for that and its labels are not read. A gauge or sum point with the same attributes as
-  the point before it has that point's series, and nothing is read again.
+  the point before it has that point's series, and nothing is read again. Once 4 MiB are read, the series
+  of a point is looked for by the point's own attributes, under the resource, scope and metric that it
+  is in, and for a histogram or summary its bounds or quantiles: what the request had before is found again,
+  in other exports of the same resource too, and the resource's labels are not read for it. `edge` remembers up
+  to 4 MiB of such attributes; what does not fit is read again. Which series a point gets never depends on
+  this. So a request of ordinary points reads up to 1.5 times what its series table holds, and mostly meets
+  `maxDecodedBytes` first. Points of few series read more, up to 1.8 times for a summary with only a sum and a count, and
+  can meet `maxLabelBytes` just below `maxDecodedBytes` (measured here).
 - **Series compared in vain** (every metrics request, Remote Write too; added 2026-12-24, D108). `edge` finds
   a series of the request again by 30 bits of a hash that is seeded for each request, and then by its
   labels. At most 131,072 entries, or bytes of them, may be compared with a series they are not; over it

@@ -10,7 +10,7 @@ import { runInDurableObject } from 'cloudflare:test'
 import { ALIAS_GRANTS_NOT_BEFORE_MS, OAUTH_SCOPES } from '../../contracts/oauth'
 import { oauthConfig, servedResource } from '../src/oauth'
 import { makeKey, newTenant, stubOf } from './helpers'
-import { ORIGIN, RESOURCE, approve, authorize, codeOf, exchange, introspect, newClient, oauthFetch, pkce, refresh } from './oauth'
+import { ORIGIN, RESOURCE, approve, authorize, codeOf, exchange, introspect, newClient, newRequest, oauthFetch, pkce, refresh } from './oauth'
 
 const ALIAS = 'https://vis.bitcru.sh/mcp'
 
@@ -53,15 +53,15 @@ describe('a client that connects through the alias', () => {
     const { verifier, challenge } = await pkce()
     const { res, handle } = await authorize(client, challenge, { resource: ALIAS, scope: 'read' })
     expect(res.status).toBe(200)
-    expect(res.text).toContain(`Resource:     ${ALIAS}`)
+    expect(res.text).toMatch(new RegExp(`^Resource: +${ALIAS}$`, "m"))
     const ap = await approve(p.key, handle!)
     expect(ap.status).toBe(201)
     expect(ap.body.grant.resource).toBe(ALIAS)
     // At the token endpoint, the resource must be the grant's (RFC 8707 §2.2).
     expect((await exchange(client, codeOf(ap.body.redirect).code, verifier, { resource: RESOURCE })).body).toMatchObject({ error: 'invalid_target' })
-    const { handle: h2 } = await authorize(client, challenge, { resource: ALIAS, scope: 'read' })
-    const ap2 = await approve(p.key, h2!)
-    const tok = await exchange(client, codeOf(ap2.body.redirect).code, verifier, { resource: ALIAS })
+    const second = await newRequest(client, { resource: ALIAS, scope: 'read' })
+    const ap2 = await approve(p.key, second.handle!)
+    const tok = await exchange(client, codeOf(ap2.body.redirect).code, second.verifier, { resource: ALIAS })
     expect(tok.status).toBe(200)
     expect(await introspect(p.tenant, tok.body.access_token, ALIAS)).toMatchObject({ status: 'active' })
     expect(await introspect(p.tenant, tok.body.access_token, RESOURCE)).toEqual({ v: 1, status: 'inactive', reason: 'audience' })
@@ -71,10 +71,10 @@ describe('a client that connects through the alias', () => {
     expect(await introspect(p.tenant, again.body.access_token, ALIAS)).toMatchObject({ status: 'active' })
 
     // The origin's: as before, and not good at the alias.
-    const { handle: h3 } = await authorize(client, challenge, { scope: 'read' })
-    const ap3 = await approve(p.key, h3!)
+    const third = await newRequest(client, { scope: 'read' })
+    const ap3 = await approve(p.key, third.handle!)
     expect(ap3.body.grant.resource).toBe(RESOURCE)
-    const tok3 = await exchange(client, codeOf(ap3.body.redirect).code, verifier)
+    const tok3 = await exchange(client, codeOf(ap3.body.redirect).code, third.verifier)
     expect(await introspect(p.tenant, tok3.body.access_token, RESOURCE)).toMatchObject({ status: 'active' })
     expect(await introspect(p.tenant, tok3.body.access_token, ALIAS)).toEqual({ v: 1, status: 'inactive', reason: 'audience' })
   })
@@ -96,8 +96,9 @@ describe('a client that connects through the alias', () => {
     expect((await refresh(client, tok.body.refresh_token, { resource: ALIAS })).status).toBe(200)
     // One millisecond before, the refresh is invalid_grant: dead for good, so the gateway lists the
     // token dead (contracts/oauth.ts), and the client is sent to authorize anew.
-    const ap2 = await approve(p.key, (await authorize(client, challenge, { resource: ALIAS, scope: 'read' })).handle!)
-    const tok2 = await exchange(client, codeOf(ap2.body.redirect).code, verifier, { resource: ALIAS })
+    const second = await newRequest(client, { resource: ALIAS, scope: 'read' })
+    const ap2 = await approve(p.key, second.handle!)
+    const tok2 = await exchange(client, codeOf(ap2.body.redirect).code, second.verifier, { resource: ALIAS })
     await runInDurableObject(stubOf(p.tenant), (_i, s) => void s.storage.sql.exec('UPDATE oauth_grants SET created_at = ? WHERE tenant = ? AND id = ?', ALIAS_GRANTS_NOT_BEFORE_MS - 1, p.tenant, ap2.body.grant.id))
     expect((await refresh(client, tok2.body.refresh_token, { resource: ALIAS })).body).toMatchObject({ error: 'invalid_grant' })
   })

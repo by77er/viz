@@ -4,7 +4,10 @@
 // series must be the same in the same order, and such requests are counted. A point or record refused by
 // both versions for different reasons is counted and printed on its own.
 //
-//   node bench/differential.mjs [REV] [--seeds 1,2,3] [--gauges-and-sums]
+//   node bench/differential.mjs [REV] [--seeds 1,2,3] [--gauges-and-sums] [--seen]
+//
+// --seen: each OTLP point is looked for among those before it from the first one on, not after 4 MiB of labels
+// (`Collector.seenFrom`), so that the small requests here do it too.
 //
 // --gauges-and-sums leaves histograms, and sums that are not cumulative, out of the metrics requests:
 // a REV before D108 refuses the first and words the refusal of the others differently. Requests of which
@@ -38,6 +41,8 @@ const seedsAt = args.indexOf('--seeds')
 const seeds = seedsAt >= 0 ? args.splice(seedsAt, 2)[1].split(',').map(Number) : [1, 2]
 const singleAt = args.indexOf('--gauges-and-sums')
 const single = singleAt >= 0 && args.splice(singleAt, 1).length === 1
+const seenAt = args.indexOf('--seen')
+const seen = seenAt >= 0 && args.splice(seenAt, 1).length === 1
 const REV = args[0] ?? 'origin/main'
 const work = mkdtempSync(join(tmpdir(), 'viz-edge-diff-'))
 
@@ -124,6 +129,7 @@ function decode(E, c) {
     if (c.snappy) body = E.snappyDecompress(body, 1 << 30)
     if (c.path === 'metrics' || c.path === 'prw') {
       const col = new E.Collector(L, c.now, body.byteLength)
+      if (seen) col.seenFrom = 0
       if (c.path === 'prw') E.decodeRemoteWrite(body, col)
       else (c.json ? E.decodeOtlpJson : E.decodeOtlpProto)(body, col)
       const slots = Int32Array.from({ length: col.nSeries }, (_, i) => slotOf(col.routes[col.routeOf[i]]))

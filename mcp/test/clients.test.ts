@@ -89,7 +89,7 @@ class Provider implements OAuthClientProvider {
 /** The person: reads the page the authorization URL shows, approves with their key, returns the callback. */
 async function approveAt(url: URL, key: string, route: ReturnType<typeof gateway>): Promise<URL> {
   const page = await (await route(url)).text()
-  const handle = /^request: (\S+)$/m.exec(page)?.[1]
+  const handle = /"request":"([A-Za-z0-9_-]+)"/.exec(page)?.[1]
   if (!handle) throw new Error(`no request on the page: ${page.slice(0, 400)}`)
   const ap = await controlCall(key, 'POST', '/oauth/approve', { request: handle })
   if (ap.status !== 201) throw new Error(`approve ${ap.status} ${JSON.stringify(ap.body)}`)

@@ -1,6 +1,7 @@
 {
-  "comment": "What a server must do with the build in dist/ (README.md, \"Needed changes in deploy/\"). e2e/prod.cjs serves dist/ by exactly these rules and checks the app under them; src/shell/serve.test.ts checks that the documents are the router's routes. `links`: paths the document names that the gateway answers itself rather than the build (the docs, the discovery files and the MCP endpoint; D98): deploy/lib/app.mjs lets index.html name these and no other path outside the build, and refuses one that is neither the API's (deploy/gateway/src/api-roots.json) nor the public site's (contracts/site.json).",
-  "documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"],
+  "comment": "What a server must do with the build in dist/ (README.md, \"Needed changes in deploy/\"). e2e/prod.cjs serves dist/ by exactly these rules and checks the app under them; src/shell/serve.test.ts checks that the documents are the router's routes. `links`: paths the document names that the gateway answers itself rather than the build (the docs, the discovery files and the MCP endpoint; D98): deploy/lib/app.mjs lets index.html name these and no other path outside the build, and refuses one that is neither the API's (deploy/gateway/src/api-roots.json) nor the public site's (contracts/site.json). `keepsOpener`: documents served without Cross-Origin-Opener-Policy, and otherwise with the same headers: an MCP client that is itself a web page opens the approval page (/connect, D107) in a window and waits for that window, which the policy would cut it off from.",
+  "documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"],
+  "keepsOpener": ["/connect"],
   "assetsPrefix": "/assets/",
   "files": ["/favicon.svg"],
   "links": ["/docs", "/docs/mcp", "/index.md", "/llms.txt", "/openapi.json", "/.well-known/api-catalog", "/mcp"],

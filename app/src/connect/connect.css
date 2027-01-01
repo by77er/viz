@@ -1,0 +1,60 @@
+/*
+ * The approval page: the little the system's components leave to it. Every value is a token
+ * (node ../design-system/tools/check.mjs src).
+ */
+
+/* One column of facts and a form, no wider than a line is read. */
+.connect { max-width: calc(var(--measure) + 2 * var(--space-6)); }
+
+/* What decides stands in the full ink: the rule and who gets access, and that nobody has checked the name. The page's title is the place the
+   focus goes to after signing in and at the end: a place to read from, not a control. */
+.connect :is(.connect-rule, .connect-claim) { color: var(--ink); }
+.connect [tabindex="-1"]:focus { outline: none; }
+.connect-under { margin-block: var(--space-1); }
+
+/* On a phone a fact's name stands over its value: an address has to be read whole, so it gets the width of the screen. The window is asked and
+   not the page's box, which is never wider than the column above. */
+@media (max-width: 639px) {
+  .connect .connect-facts { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+  .connect .connect-facts > dd:not(:last-child) { margin-bottom: var(--space-3); }
+  /* Who is signed in is enough: with larger text the key's public part would push the page sideways. */
+  .connect .connect-handle { display: none; }
+  /* A long tenant takes a second line of the bar, which would otherwise have to be scrolled sideways to read it. */
+  .vz-nav > span.vz-nav-end.connect-tenant { flex: 1; white-space: normal; min-width: 0; justify-content: flex-end; text-align: end; overflow-wrap: anywhere; }
+}
+
+/* A host is read letter by letter: no two characters are drawn as one sign (the mono face joins "://", "--" and "->"), and each of
+   its pieces (model.ts, hostParts) moves to the next line as a whole. One longer than a line, or on a screen with larger text, is
+   broken inside its own box and never pushes the page sideways. */
+.connect :is(.vz-num, .vz-qty) { font-variant-ligatures: none; }
+.connect-whole { display: inline-block; }
+/* A host or an address in a sentence is as long as its owner made it: it may take a second line, which a quantity may not. */
+.connect .connect-breaks { white-space: normal; overflow-wrap: anywhere; }
+.connect-address { color: var(--ink-muted); }
+.connect-host { color: var(--ink); }
+
+/* A choice with a line under it: its box is on the first line of its words. Padded, two lines are a finger tall, so the scopes, read
+   down one column, stand evenly whether their words take one line or two. */
+.connect-choice { align-items: flex-start; padding-block: var(--space-1); }
+.connect-choice input { margin-top: var(--space-half); }
+.connect-scopes > .vz-stack { gap: 0; margin-block: var(--space-1); }
+/* The line that says which other box a press changed is there from the start, for a screen reader to watch, and takes no room until it says something. */
+.connect-linked:empty { margin-top: calc(-1 * var(--space-1)); }
+
+/* While a key is checked its line keeps its height, so nothing under it moves when the answer comes. */
+.connect-who { min-height: var(--control-sm); }
+/* A waiting line lies over the row of controls above the two answers, which keeps its place and size, so nothing moves when it comes or goes. */
+.connect-strip { display: grid; align-items: center; justify-items: start; }
+.connect-strip > * { grid-area: 1 / 1; min-width: 0; }
+/* "Stop waiting" is as tall under a finger as any control: what it reaches over below takes no press while an approval is on its way. */
+.connect-strip > .vz-progress { position: relative; z-index: var(--layer-progress); }
+.connect-strip[data-waiting] > :first-child { visibility: hidden; }
+.connect-strip .vz-progress-text > :first-child { flex: none; }
+.connect-who > :empty { display: none; }
+/* Yes and no are further apart than two controls that belong together: a slip here is not undone by the next press. */
+.connect .connect-answers { column-gap: var(--space-4); }
+
+/* An outcome's mark is beside its title, at the height of its letters. */
+.connect .vz-page-title { --mark-size: var(--space-3); }
+.connect .vz-page-title > .vz-mark { margin-right: var(--space-3); vertical-align: middle; }
+.connect-end p { margin: 0; max-width: var(--measure); }

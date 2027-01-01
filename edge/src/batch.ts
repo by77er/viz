@@ -116,6 +116,8 @@ export class Collector {
   /** The labels `measure` kept, in the order they are stored, and how many. */
   private order = new Int32Array(64)
   private kept = 0
+  /** Of the label set that `addSeries` read last as a whole: the size of its entry without the value of the last label in `offs`, where that label stands, and what the entry before it came to. */
+  private readonly resume = { bytes: 0, k: 0, h0: 0, h1: 0, h2: 0, h3: 0, jobS: 0, jobE: 0, instS: 0, instE: 0, from: 0, length: 0 }
 
   // Rows, in arrival order.
   nRows = 0
@@ -128,6 +130,8 @@ export class Collector {
 
   /** Label bytes read so far, each label with what it was compared with to sort it and one for itself: against `limits.maxLabelBytes`. */
   labelBytes = 0
+  /** From so many on a decoder looks for a point's series by the point's own attributes first (`Seen`). A test sets it to 0. */
+  seenFrom = 4 << 20
 
   /** Samples/points seen, accepted or not. */
   received = 0
@@ -273,10 +277,18 @@ export class Collector {
   /**
    * Canonicalise one label set and add it to the series table (or find it there). `offs` as for
    * `measure`. Returns the series index, or `-Reject` if the series is invalid.
+   *
+   * `like`: the label set is that of the last call without it, which gave a series as all since did, but for the value of the last label in
+   * `offs`, as in the buckets of a histogram. Both values are ASCII and not empty. Then only that label is read and
+   * those behind it in the order of names; what stands before it is copied, with what its bytes came to.
    */
-  addSeries(buf: Uint8Array, offs: Int32Array, n: number): number {
-    const bytes = this.measure(buf, offs, n)
+  addSeries(buf: Uint8Array, offs: Int32Array, n: number, like = false): number {
+    const { resume } = this
+    const last = 4 * n - 4
+    const value = offs[last + 3]! - offs[last + 2]!
+    const bytes = like ? resume.bytes + value : this.measure(buf, offs, n)
     if (bytes < 0) return bytes
+    if (!like) resume.bytes = bytes - value
     const L = this.limits
     const order = this.order
     const m = this.kept
@@ -292,56 +304,76 @@ export class Collector {
     const start = this.arenaLen
     let p = start + 12
 
-    // FNV-1a 64 over `name 0 value 0`, while copying the entry. The hash is kept as two
-    // 32-bit halves and multiplied by the prime 2^40 + 435 with integer operations only:
-    //   lo' = lo * 435 (low 32 bits);  hi' = hi * 435 + (lo << 8) + carry(lo * 435)
-    // where the carry out of the low half is computed from 16-bit limbs.
-    let lo = 0x84222325 | 0
-    let hi = 0xcbf29ce4 | 0
+    // FNV-1a 64 over `name 0 value 0`, while copying the entry. The hash is kept as four parts of 16
+    // bits, h3 the highest, and multiplied by the prime 2^40 + 435. No number here needs more than 30 bits:
+    // keep it so, for speed.
+    let h0 = 0x2325
+    let h1 = 0x8422
+    let h2 = 0x9ce4
+    let h3 = 0xcbf2
     let any = 0
-    let hasName = false
+    let hasName = like
     let jobS = 0
     let jobE = 0
     let instS = 0
     let instE = 0
-    for (let k = 0; k < m; k++) {
+    let k = 0
+    if (like) {
+      ;({ k, h0, h1, h2, h3, jobS, jobE, instS, instE } = resume)
+      out.copyWithin(p, resume.from, resume.from + resume.length)
+      p += resume.length
+      this.labelBytes += bytes - 12 - resume.length
+    }
+    for (; k < m; k++) {
       const o = 4 * order[k]!
+      if (o === last && !like) {
+        resume.k = k
+        resume.h0 = h0
+        resume.h1 = h1
+        resume.h2 = h2
+        resume.h3 = h3
+        resume.jobS = jobS
+        resume.jobE = jobE
+        resume.instS = instS
+        resume.instE = instE
+        resume.from = start + 12
+        resume.length = p - start - 12
+      }
       const ns = offs[o]!
       const ne = offs[o + 1]!
       const vs = offs[o + 2]!
       const ve = offs[o + 3]!
-      out[p] = (ne - ns) & 255
-      out[p + 1] = (ne - ns) >>> 8
-      p += 2
-      for (let i = ns; i < ne; i++) {
-        const c = buf[i]!
-        if (c === 0) return -Reject.InvalidLabel
-        any |= c
-        out[p++] = c
-        lo ^= c
-        hi = (Math.imul(hi, 435) + (lo << 8) + (((lo >>> 16) * 435 + (((lo & 0xffff) * 435) >>> 16)) >>> 16)) | 0
-        lo = Math.imul(lo, 435)
-      }
-      {
-        // The 0x00 after the name: xor with zero changes nothing, only multiply.
-        hi = (Math.imul(hi, 435) + (lo << 8) + (((lo >>> 16) * 435 + (((lo & 0xffff) * 435) >>> 16)) >>> 16)) | 0
-        lo = Math.imul(lo, 435)
-      }
-      out[p] = (ve - vs) & 255
-      out[p + 1] = (ve - vs) >>> 8
-      p += 2
-      for (let i = vs; i < ve; i++) {
-        const c = buf[i]!
-        if (c === 0) return -Reject.InvalidLabel
-        any |= c
-        out[p++] = c
-        lo ^= c
-        hi = (Math.imul(hi, 435) + (lo << 8) + (((lo >>> 16) * 435 + (((lo & 0xffff) * 435) >>> 16)) >>> 16)) | 0
-        lo = Math.imul(lo, 435)
-      }
-      {
-        hi = (Math.imul(hi, 435) + (lo << 8) + (((lo >>> 16) * 435 + (((lo & 0xffff) * 435) >>> 16)) >>> 16)) | 0
-        lo = Math.imul(lo, 435)
+      for (let half = 0; half < 2; half++) {
+        const from = half === 0 ? ns : vs
+        const to = half === 0 ? ne : ve
+        out[p++] = (to - from) & 255
+        out[p++] = (to - from) >>> 8
+        for (let i = from; i < to; i++) {
+          const c = buf[i]!
+          if (c === 0) return -Reject.InvalidLabel
+          any |= c
+          out[p++] = c
+          h0 ^= c
+          h3 = h3 * 435 + (h1 << 8)
+          h2 = h2 * 435 + (h0 << 8)
+          h0 *= 435
+          h1 = h1 * 435 + (h0 >>> 16)
+          h2 += h1 >>> 16
+          h3 = (h3 + (h2 >>> 16)) & 0xffff
+          h0 &= 0xffff
+          h1 &= 0xffff
+          h2 &= 0xffff
+        }
+        // The 0x00 behind it: xor with zero changes nothing, only multiply.
+        h3 = h3 * 435 + (h1 << 8)
+        h2 = h2 * 435 + (h0 << 8)
+        h0 *= 435
+        h1 = h1 * 435 + (h0 >>> 16)
+        h2 += h1 >>> 16
+        h3 = (h3 + (h2 >>> 16)) & 0xffff
+        h0 &= 0xffff
+        h1 &= 0xffff
+        h2 &= 0xffff
       }
       const nameLen = ne - ns
       if (nameLen === 8) {
@@ -356,12 +388,14 @@ export class Collector {
       }
     }
     if (!hasName) return -Reject.MissingName
-    if (any & 0x80) {
+    if (any & 0x80 && !like) {
       for (let k = 0; k < m; k++) {
         const o = 4 * order[k]!
         if (!validUtf8(buf, offs[o]!, offs[o + 1]!) || !validUtf8(buf, offs[o + 2]!, offs[o + 3]!)) return -Reject.InvalidLabel
       }
     }
+    const lo = (h1 << 16) | h0
+    const hi = (h3 << 16) | h2
     // series_id i64 little-endian, then n_labels u32.
     out[start] = lo & 255
     out[start + 1] = (lo >>> 8) & 255
@@ -387,7 +421,11 @@ export class Collector {
       const so = this.entryOff[s]!
       let same = 0
       if (this.entryLen[s] === bytes) while (same < bytes && out[so + same] === out[start + same]) same++
-      if (same === bytes) return s
+      if (same === bytes) {
+        // All of it was compared. (A new series is counted against the decoded size.)
+        if (like) this.labelBytes += resume.length
+        return s
+      }
       this.compared += same + 1
       if (this.compared > MAX_COMPARED) throw tooLarge('request has series whose hashes are the same, too often to tell them apart; send them in separate requests')
     }
