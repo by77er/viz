@@ -250,6 +250,7 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | What | Where | Result |
 |---|---|---|
 | `npm run typecheck` | here | clean |
+| A snapshot made from nothing, `frozen.mjs snapshot` | here, on 1 January with `main` at #62 | the four files are byte for byte the ones the live demo has. It had stopped working with #58, which makes a batch only when it is sent |
 | The generator's suite, `npx vitest run` | here, last on 1 January with `main` at #62 | 39 of 39 |
 | Its mutants, `node scripts/mutants.mjs` | here | 23 of 23 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
 | The recorder's tests, `node --test frozen/test/record.test.mjs` | here, the same | 8 of 8 |

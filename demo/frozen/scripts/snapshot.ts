@@ -59,7 +59,7 @@ export function snapshot(opts: { engineWasm: string; outDir: string; frozenAt: n
     decodeRemoteWrite(body, c)
     if (c.rejectedTotal > 0) throw new Error(`snapshot: ingest refused ${c.rejectedTotal} samples: ${JSON.stringify([...c.rejected])}`)
     const slots = new Uint32Array(c.nSeries)
-    for (const list of buildBatches(c, slots, DEFAULT_LIMITS.maxBatchBytes).values()) for (const batch of list) batches.push(batch.bytes)
+    for (const list of buildBatches(c, slots, DEFAULT_LIMITS.maxBatchBytes).values()) for (const planned of list) batches.push(planned.make().bytes)
   }
   const files = engine.encodeSegment(batches)
   rmSync(opts.outDir, { recursive: true, force: true })
