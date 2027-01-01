@@ -18,22 +18,24 @@ The settings come in sections: {{codes:settings.sections}}. Each is read and rep
 
 Keep the fields that you do not change: a field left out returns to its default. If somebody else changed the section after you read it, viz answers 409 `stale-version` and changes nothing. Then begin again.
 
-This keeps logs for 14 days. It only tries the change; leave `dryRun` out to make it:
+This keeps logs for 14 days. Put your own numbers for metrics and traces: they are replaced too. It only tries the change:
 
 ```sh title=Keep_logs_for_14_days_(dry_run) check=curl
 curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"value": {"metric_samples_days": 30, "log_days": 14, "trace_days": 30}, "confirmShorter": true, "dryRun": true}'
+  -d '{"value": {"metric_samples_days": 30, "log_days": 14, "trace_days": 30}, "dryRun": true}'
 ```
 
-In the answer, `value` is what was set, and `effective` is what holds, defaults included. The section `pool` is viz's own: you can read it.
+viz refuses it, and lists what would be deleted, because that cannot be brought back. If the list is what you want, add `"confirmShorter": true`, and take `dryRun` out.
+
+When a change is taken, `value` in the answer is what was set, and `effective` is what holds, defaults included. The section `pool` is viz's own: you can read it.
 
 ### Retention {#retention}
 
 {{block:retention}}
 
-A shorter time deletes data that cannot be brought back, within minutes. So viz asks twice: send `"confirmShorter": true` with it.
+A shorter time deletes data that cannot be brought back, within minutes. So viz refuses it until you [confirm it](#settings).
 
 ### Limits {#limits}
 

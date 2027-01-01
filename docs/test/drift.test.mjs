@@ -88,21 +88,19 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.errors.query.map((e) => e.errorType),
     ...f.errors.monitors.map((e) => e.code),
     'remote_write', // Prometheus's name for it
-    ...['shop_orders_total', 'shop_cart_size_bytes', 'shop_queue_length_ratio', 'http_server_request_duration_seconds_bucket', 'payment_kind'], // what an application's metrics and attributes are called in viz
+    ...['shop_orders_total', 'shop_cart_size_bytes', 'shop_queue_length', 'shop_stock_used_ratio', 'http_server_request_duration_seconds_bucket', 'http_route', 'payment_kind'], // what an application's metrics and attributes are called in viz
     'send_resolved', // Alertmanager's name for it
     ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts', 'max_query_bytes'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval', 'group_wait'],
-    // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions, now and before.
-    ...['delta_to_cumulative', 'otlp_http', 'sending_queue', 'min_size', 'max_size', 'send_batch_size', 'send_batch_max_size', 'http_server_request_duration_seconds', 'http_server_duration_milliseconds'],
+    // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions.
+    ...['delta_to_cumulative', 'otlp_http', 'sending_queue', 'min_size', 'max_size', 'send_batch_size', 'send_batch_max_size', 'http_server_request_duration_seconds'],
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
     ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name', 'dropped_attributes_count'],
-    'forward_to', // Alloy's
+    ...['forward_to', 'batch_wait'], // Alloy's
     ...['jobs_per_second', 'jobs_1_per_second'], // the changelog's metric in `1/s`, now and before
-    // The metric Python's instrumentations still send, and the label with its route.
-    ...['http_server_duration_milliseconds_bucket', 'http_target'],
     // The query languages' own functions, and those of Prometheus and Loki that the query page says viz does not have.
     ...['count_over_time', 'bytes_over_time', 'bytes_rate', 'sum_over_time', 'min_over_time', 'max_over_time'],
     ...['limit_ratio', 'histogram_avg', 'histogram_count', 'histogram_sum', 'histogram_stddev', 'histogram_stdvar', 'histogram_fraction', 'histogram_quantiles', 'approx_topk', 'lookback_delta'],
@@ -173,7 +171,7 @@ test('every error code a page names is one the code raises, and every one is lis
 test('the messages that Troubleshooting quotes are in the services\' source, word for word', () => {
   // Every code span of a heading, and the whole sentences in the text. A word that the source fills in (a scope, a number, a plural) may stand for a
   // placeholder there, and an ellipsis on the page for anything. That a deployment sends them: DOC-46.
-  const NOT_OURS = ['PERMISSION_DENIED'] // what an SDK prints
+  const NOT_OURS = ['PERMISSION_DENIED', 'server returned HTTP status 400'] // what an SDK prints, and Prometheus
   const page = md['/docs/troubleshooting.md'].replace(/```[^]*?```/g, '')
   const quoted = new Set([...page.matchAll(/^### .*$/gm)].flatMap((h) => spans(h[0].replace(/ \{#[^}]*\}$/, ''))))
   for (const s of spans(page)) if (s.split(' ').length > 3 && !/^(GET|POST|PUT|DELETE) /.test(s)) quoted.add(s)

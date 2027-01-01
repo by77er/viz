@@ -139,6 +139,9 @@ const MUTANTS = [
   ['D126 a word of a quoted message is another than the service has', 'edge/src/logs.ts', 'without labels', 'that has no labels', { tests: ['test/drift.test.mjs'] }],
   ['D127 the pages do not name the guide for agents in their HTML', 'docs/lib/page.mjs', '<link rel="service-doc" href="/docs/mcp">\n', '', R],
   ['D128 a list may be written as one value, with commas and no spaces', 'docs/lib/generate.mjs', "if (v !== null && typeof v === 'object') throw", "if (false) throw", { tests: ['test/render.test.mjs'] }],
+  ['D129 the command for a shorter retention confirms by itself what it would delete', 'docs/pages/65-control.md', '"trace_days": 30}, "dryRun": true}', '"trace_days": 30}, "confirmShorter": true, "dryRun": true}', { tests: ['test/examples.test.mjs'] }],
+  ['D130 a second heading that the address names is not marked', 'design-system/src/components.css', ':is(.vz-section-title, .vz-docs-h3):target { width', ':is(.vz-section-title):target { width', { rebuild: true, tests: ['test/render.test.mjs'] }],
+  ['D131 an error type of the query API has no advice, and the build goes on', 'docs/lib/generate.mjs', "  timeout: 'Ask for a shorter time or fewer series, or send it again',\n", '', R],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 

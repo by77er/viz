@@ -19,7 +19,7 @@ moved: yes
 
 [Propose a change](/docs/dashboards#proposals)
 
-### Routes {#dashboard-routes}
+### Routes of dashboards {#dashboard-routes}
 
 [Reference: the control plane](/docs/reference#control)
 
@@ -35,7 +35,7 @@ moved: yes
 
 [On call](/docs/monitors#on-call)
 
-### Routes {#monitor-routes}
+### Routes of monitors {#monitor-routes}
 
 [Reference: monitors and alerts](/docs/reference#monitors)
 

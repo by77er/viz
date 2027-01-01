@@ -62,7 +62,7 @@ curl -sS https://viz.bitcru.sh/api/v1/control/dashboards -H "Authorization: Bear
 
 ## Change it {#change}
 
-A change is a list of [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902) operations and the `revision` they start from. This one lowers the threshold to 24. It needs a key with `dashboards:apply` or `admin`:
+A change is a list of [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902) operations, and `baseRevision` is the `revision` of the last answer. This one lowers the threshold to 24. It needs a key with `dashboards:apply` or `admin`:
 
 ```sh title=Lower_the_threshold check=curl
 curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/demo_room \

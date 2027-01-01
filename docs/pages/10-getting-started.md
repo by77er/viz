@@ -63,6 +63,8 @@ Then ask it something about your data: "What does viz have about checkout latenc
 
 ## What next {#next}
 
+The first two need a key that may do more than this one. [Make one](/docs/keys-and-scopes#create) with the scopes `write`, `read`, `dashboards:apply`, `monitors:read` and `monitors:write`, and put it into `VIZ_KEY` as above: it is enough for all three.
+
 - [Put the temperature on a dashboard](/docs/dashboards#create), with one command.
 - [Have a monitor watch it](/docs/monitors#create), and [tell you](/docs/notifications) when it is too warm.
 - Send what [your own application](/docs/from-an-application) measures, or what [your Prometheus or Collector](/docs/ingest) has.

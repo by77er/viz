@@ -20,7 +20,7 @@ An application with an OpenTelemetry SDK needs [four environment variables](/doc
 
 ### With an AI agent {#connect-an-agent}
 
-Give your agent this address: `https://viz.bitcru.sh/mcp`. It finds the rest by itself, and opens a page on which you decide what it may do. In Claude Code:
+Give your agent this address: `https://viz.bitcru.sh/mcp`. It finds the rest by itself, and opens a page that asks for your key, which must have `admin`, and where you decide what the agent may do. Without such a key, give the agent [a key of its own](/docs/mcp#api-keys). In Claude Code:
 
 ```sh title=Claude_Code
 claude mcp add --transport http viz https://viz.bitcru.sh/mcp
@@ -40,7 +40,7 @@ claude mcp add --transport http viz https://viz.bitcru.sh/mcp
 | You want to | Read |
 |---|---|
 | Know what the words mean | [Concepts](/docs/concepts) |
-| Send metrics, logs or traces | [From an application](/docs/from-an-application), [Send data](/docs/ingest) |
+| Send metrics, logs or traces | [Send from an application](/docs/from-an-application), [Send data](/docs/ingest) |
 | Read them, also in Grafana | [Query](/docs/query) |
 | Make a dashboard | [Dashboards](/docs/dashboards) |
 | Hear when something is wrong | [Monitors](/docs/monitors), [Notifications](/docs/notifications) |

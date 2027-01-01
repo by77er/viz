@@ -26,6 +26,23 @@ viz answers with the monitor's `id`, which begins with `mon_`. Send the sample o
 
 A query that returns several series has an alert for each series that breaks the condition. So `sum by (job) (…)` watches every service with one monitor.
 
+### When a service is slow {#slow}
+
+This one fires when 5 of 100 requests to `checkout` have taken longer than half a second for five minutes. It reads a metric that [an OpenTelemetry SDK sends by itself](/docs/from-an-application#ask), in seconds, so the threshold is in seconds too. It needs `monitors:write`; `admin` is not enough:
+
+```sh title=Say_when_checkout_is_slow check=curl
+curl -sS https://viz.bitcru.sh/api/v1/monitors \
+  -H "Authorization: Bearer $VIZ_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Checkout is slow",
+    "query": "histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"checkout\"}[5m])))",
+    "condition": {"op": ">", "threshold": 0.5, "unit": "seconds"},
+    "for": "5m",
+    "message": "5 of 100 requests take longer than {{ $value | humanizeDuration }}."}'
+```
+
+With `sum by (le, http_route)` in the query, each route has an alert of its own.
+
 ### What else it can have {#fields}
 
 | Field | What it does | Left out |
@@ -85,7 +102,7 @@ It would have fired once, for five minutes. Times here are in milliseconds. `res
 
 ### SLO {#slo}
 
-An SLO says how many requests may fail. With an `objective` of 0.999 that is one in a thousand over 30 days, which is the **error budget**. The monitor fires when failures use up the budget too fast. This one watches the requests that an OpenTelemetry SDK counts by itself, and needs `monitors:write`; `admin` is not enough:
+An SLO says how many requests may fail. With an `objective` of 0.999 that is one in a thousand over 30 days, which is the **error budget**. The monitor fires when failures use up the budget too fast. This one watches the requests that an OpenTelemetry SDK counts by itself; in Python [one more variable](/docs/from-an-application#start) has to be set for that. It needs `monitors:write`; `admin` is not enough:
 
 ```sh title=Watch_an_SLO_(dry_run) check=curl
 curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \

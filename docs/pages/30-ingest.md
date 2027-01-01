@@ -10,7 +10,7 @@ viz takes data from what you already run. Each sender needs a [key](/docs/keys-a
 
 | You run | Go to |
 |---|---|
-| An application of your own | [From an application](/docs/from-an-application) |
+| An application of your own | [Send from an application](/docs/from-an-application) |
 | Prometheus, or a program that sends Remote Write | [Prometheus](#remote-write) |
 | An OpenTelemetry Collector, or Grafana Alloy for OpenTelemetry | [OpenTelemetry Collector and Alloy](#otlp) |
 | Grafana Alloy or Promtail, for log files | [Log files](#loki) |
@@ -83,7 +83,7 @@ service:
 
 `VIZ_KEY` is an environment variable of the Collector. This Collector takes data from programs on its own machine, on port 4317 for gRPC and 4318 for HTTP. To take it from other machines, give `grpc` and `http` an `endpoint` each, such as `0.0.0.0:4318`. A Collector older than version 0.144 knows this exporter only as `otlphttp`.
 
-The last four lines make it [send less often](#otlp-batches).
+The lines under `sending_queue` make it [send less often](#otlp-batches).
 
 With Alloy:
 
@@ -204,7 +204,7 @@ loki.write "viz" {
 }
 ```
 
-Point what reads your logs at it: `forward_to = [loki.write.viz.receiver]`. The last line makes it send once in ten seconds and not every second, [which costs less](#otlp-batches).
+Point what reads your logs at it: `forward_to = [loki.write.viz.receiver]`. `batch_wait` makes it send once in ten seconds and not every second, [which costs less](#otlp-batches).
 
 Promtail still works with viz, but Grafana ended its support on 2 March 2026 and points to Alloy:
 

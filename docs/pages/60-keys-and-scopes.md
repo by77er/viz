@@ -12,6 +12,8 @@ It goes into the header `Authorization: Bearer <key>`. A tool that knows only us
 
 ## Make a key {#create}
 
+The examples on these pages take the key from the variable `VIZ_KEY`, and one that has `admin` from `VIZ_ADMIN_KEY`. [This line](/docs/getting-started#get-a-key) puts a key into such a variable without showing it.
+
 In the app, open Settings, then Keys. Or use HTTP, with a key that has `admin`. This makes one for an AI agent that reads and changes nothing:
 
 ```sh title=Make_an_agent_key check=curl

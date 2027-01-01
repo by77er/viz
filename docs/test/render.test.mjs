@@ -149,6 +149,15 @@ test('docs/site.json is what docs/build.mjs builds from the sources now (run npm
   }
 })
 
+test('a heading that an address names is marked, at each level that has addresses', () => {
+  const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+  const [, css] = Object.entries(site.files).find(([path]) => /^\/docs\/assets\/viz\.[0-9a-f]+\.css$/.test(path))
+  const marked = [...css.text.matchAll(/\.vz-docs-page :is\(([^)]*)\):target ?\{[^}]*(background|outline):/g)].map((m) => m[1].split(/, ?/).map((c) => c.slice(1)).sort().join(' '))
+  const { html } = render('## One {#one}\n\n### Two {#two}\n')
+  const headings = [...html.matchAll(/<h[23] class="([^"]*)" id=/g)].map((m) => m[1]).sort().join(' ')
+  assert.deepEqual(marked, [headings, headings], 'by its fill, and by its outline where colors are forced')
+})
+
 test('every page is the design system and nothing else: one stylesheet, one deferred script, no inline style or script', () => {
   const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
   // The pages, and the docs' 404 (served for a browser that asks for no page; the gateway fills in its two marks).

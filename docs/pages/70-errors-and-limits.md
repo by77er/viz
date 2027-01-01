@@ -39,7 +39,7 @@ A tool can also pass on a code of the [first table](#control-codes), such as `st
 
 {{block:errors-query}}
 
-The text beside it says what is wrong.
+The text beside it says what is wrong. [Troubleshooting](/docs/troubleshooting#queries) has the usual ones in their own words.
 
 ## What an error looks like {#shape}
 

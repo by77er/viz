@@ -167,11 +167,11 @@ All of it on 2027-01-01, measured here unless it says otherwise.
 
 | What | Command | Result |
 |---|---|---|
-| The pages, the generator and the examples | `cd docs && npm test` (needs `python3`, for the two receivers of a webhook that the page prints) | 57 of 57 pass |
+| The pages, the generator and the examples | `cd docs && npm test` (needs `python3`, for the two receivers of a webhook that the page prints) | 58 of 58 pass |
 | `site.json` is what the sources build | `cd docs && npm run check` | current |
 | The gateway serves it as said | `cd deploy && npx vitest run` | 444 of 444 pass |
 | The deploy's check of the site, and that every mutant applies | `cd deploy && node --test 'test/*.test.mjs'` | 505 of 505 pass |
-| The commands as they are printed, and what the pages promise | `node e2e/run.mjs --only docs` against a stage on Cloudflare, with these pages served in front of it | 52 pass. Three wait (DOC-37, 41, 60): they are about the pages on agents, and the stage ran the branch that changes those pages and the tools together. The senders with the printed files (`--only ingest-senders`): 5 of 5 |
+| The commands as they are printed, and what the pages promise | `node e2e/run.mjs --only docs` against a stage on Cloudflare, with these pages served in front of it | 56 of 56 pass. The senders with the printed files (`--only ingest-senders`): 5 of 5 |
 | `/openapi.json`, by what viz did not write | `redocly lint`; `openapi-typescript` with `tsc --strict`; a client from `openapi-python-client`, 24 calls to a stage | valid, with nine warnings; compiles; each answer read into its class. That generator leaves out the two Remote Write operations and the protobuf bodies |
 
 The nine warnings: four paths that a parameter could stand for, three operations without an error, two nullable types that it wants written otherwise. How the pages look was
@@ -183,15 +183,15 @@ A mutant breaks one line on purpose, and a test must fail (`AGENTS.md`). Three h
 generator builds `site.json` again in the copy, so that the check of its freshness is not what catches it (but for D11, which is about that). `deploy/test/mutants-check.test.mjs`
 fails when the text that a mutant changes is no longer there.
 
-**`docs/scripts/mutants.mjs`** (`npm run mutants`): 107, all killed on 2027-01-01, on GitHub's runners.
+**`docs/scripts/mutants.mjs`** (`npm run mutants`): 111, all killed on 2027-01-01, those up to D127 on GitHub's runners.
 
 | Mutants | What they break |
 |---|---|
 | D1 to D15, D28 | A route, tool, scope, limit or code that no page has, or that a page has and the code does not; an example that the service would refuse; a page that is not built again |
-| D16 to D27, D29 to D31, D37, D123, D124, D128 | How text is drawn: folded code, numbers and lists in sentences and tables, where a long name may break, emphasis, numbered lists, the 404 page, the Copy buttons |
+| D16 to D27, D29 to D31, D37, D123, D124, D128, D130 | How text is drawn: folded code, numbers and lists in sentences and tables, where a long name may break, emphasis, numbered lists, the heading that an address names, the 404 page, the Copy buttons |
 | D32 to D36, D40, D41, D51 to D53, D119, D122 | Notifications and SLOs: the two receivers, the printed message, the settings, the times and severities, the route for `DeadMansSwitch` |
 | D38, D39, D110 to D115, D121 | Links: from the app, to a page that has moved, from each of its old headings, to a dashboard that the page did not make |
-| D42 to D50, D54, D55 | An example without a title, the scope named above a command, the guide's key, a code of the monitors' API without words or in no list |
+| D42 to D50, D54, D55, D129, D131 | An example without a title, the scope named above a command, the guide's key, a command that confirms what it would delete, a code of the monitors' or the query API without words or in no list |
 | D56 to D62 | Send data: a sender's file without a line that it needs, a path or a limit without words, how a tenant's limit is divided |
 | D63 to D66, D77 to D92 | `/openapi.json` and the route tables: a method, a scope, a field or a parameter that is missing or too many; a check that passes whatever it finds |
 | D70 to D76 | The address in an error: a code without words, two rows with one id, every address to one row |

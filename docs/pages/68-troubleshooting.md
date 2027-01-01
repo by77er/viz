@@ -1,7 +1,7 @@
 ---
 path: /docs/troubleshooting
 title: Troubleshooting
-description: What an error message of viz means, whether data is lost, and what to do. Search the page for the words that you see.
+description: What an error message of viz means, whether data is lost, and what to do.
 order: 68
 group: When something is wrong
 ---
@@ -39,13 +39,13 @@ Status 403. The address began with `http://`. If the request had a key in it, th
 
 ### `older than the accept window`, `too far in the future` {#accept-window}
 
-viz takes a sample that is up to {{duration:limits.ingest.acceptBackMs}} old, and a log record or a span up to {{duration:limits.ingest.logAcceptBackMs}}. Older ones are refused, usually after an outage in which the sender kept them longer than that. Nothing can store them any more. The rest of the request is stored.
+Status 400, which Prometheus logs as `server returned HTTP status 400`. For OpenTelemetry 200, with a count of what was refused. viz takes a sample that is up to {{duration:limits.ingest.acceptBackMs}} old, and a log record or a span up to {{duration:limits.ingest.logAcceptBackMs}}. Older ones are refused, usually after an outage in which the sender kept them longer than that. The refused samples are lost, and the rest of the request is stored. You need not do anything.
 
 If it happens all the time, or the message says `too far in the future`, the sender's clock is wrong.
 
 ### `active series limit reached` {#active-series}
 
-Your tenant has as many series as it may. Those that exist go on; new ones are refused. Mostly one label has too many values, such as a user's id or a whole address. This counts the series of each metric and the values of each label, and needs a key with `read`:
+Status 400, which Prometheus logs as `server returned HTTP status 400`. For OpenTelemetry 200, with a count of what was refused. Your tenant has as many series as it may. Those that exist go on; new ones are refused. Mostly one label has too many values, such as a user's id or a whole address. This counts the series of each metric and the values of each label, and needs a key with `read`:
 
 ```sh title=Where_do_the_series_come_from? check=curl
 curl -sS https://viz.bitcru.sh/api/v1/status/tsdb -H "Authorization: Bearer $VIZ_KEY"
@@ -59,7 +59,7 @@ Status 400, after a push in Loki's format. These lines are refused, and sending 
 
 ### `delta temporality`, `exponential histogram` {#delta}
 
-viz stores cumulative metrics and histograms with explicit buckets. The message says which setting of the SDK or the Collector to change. [If a metric does not appear](/docs/ingest#otlp-missing) has both.
+Status 200, with a count of what was refused: this is in the answer to an OpenTelemetry request, and not every sender shows it. viz stores cumulative metrics and histograms with explicit buckets. The message says which setting of the SDK or the Collector to change. [If a metric does not appear](/docs/ingest#otlp-missing) has both.
 
 ### `exceeds the limit of … bytes`, `in one request` {#too-large}
 
@@ -95,11 +95,19 @@ curl -sS https://viz.bitcru.sh/api/v1/label/__name__/values -H "Authorization: B
 
 An OpenTelemetry request is answered with 200 even if a part of it was refused. The answer says so, and not every sender shows it: [If a metric does not appear](/docs/ingest#otlp-missing).
 
+### No error, and logs or traces are not there {#logs-missing}
+
+- **The app does not show them yet.** Read them in Grafana or [over HTTP](/docs/query).
+- **The time.** A query without `start` looks at the last hour only.
+- **The name.** A service is `service_name` in logs and `resource.service.name` in traces. Logs whose sender gave no name are in `{service_name="unknown_service"}`.
+- **They were refused.** An OpenTelemetry request is answered with 200 even then: look in the sender's log. A log record or a span that is over {{duration:limits.ingest.logAcceptBackMs}} old is refused.
+
 ## Queries {#queries}
 
 ### The answer is empty {#empty}
 
-- **The query asks for one moment.** It then finds only what arrived in the five minutes before. Ask for a range of time, as Explore does.
+- **It asks for one moment of a metric.** Then it finds only what arrived in the five minutes before. Ask for a range of time, as Explore in the app does.
+- **It asks for logs or traces, and has no `start`.** Then it looks at the last hour only.
 - **The name or a label is another one.** A service is `job` in metrics, `service_name` in logs and `resource.service.name` in traces.
 - **It was not stored:** see [Data that you send](#sending).
 
@@ -117,7 +125,7 @@ Status 422, for a chart of log lines. It makes a series of nearly every line. Pu
 
 ### `pipeline error: 'JSONParserErr'` {#parser-error}
 
-Status 422. At least one of the lines is not JSON, and viz does not leave it out without a word. Add `| __error__=""` after the parser to leave such lines out. The same goes for `LogfmtParserErr` and the others.
+Status 422. At least one of the lines is not JSON, and viz does not leave it out silently. Add `| __error__=""` after the parser to leave such lines out. The same goes for `LogfmtParserErr` and the others.
 
 ### `parse error` {#parse-error}
 
@@ -163,7 +171,7 @@ It could not judge its query: [what each state means](/docs/monitors#states).
 
 ### `500`, or no answer at all {#viz-error}
 
-This is not your fault. Try once more. If it stays, see which part of viz has trouble. It takes no key:
+This is not your fault. Try once more. If it goes on, see which part of viz has trouble. It takes no key:
 
 ```sh title=Is_viz_well? check=curl
 curl -sS https://viz.bitcru.sh/healthz

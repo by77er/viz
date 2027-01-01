@@ -346,6 +346,24 @@ function monitorTable(list) {
   return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.map(code).join(', '), MONITOR_CODES[e.code]]))
 }
 
+/** What to do about each errorType of the query API (query/src/http.ts, STATUS). */
+const QUERY_TYPES = {
+  bad_data: 'Correct what the text names: the query, a time or another parameter',
+  unauthorized: 'Use another key: this one is missing, wrong, disabled or expired',
+  forbidden: 'Use a key with the scope `read`',
+  not_found: "Check the address, or the trace's id",
+  method_not_allowed: 'Use a method that the header `Allow` names',
+  execution: 'Ask for less, or correct the query: the text says which',
+  unsupported: 'Leave out what the text names: viz does not have it',
+  internal: 'Send it once more. If it fails again, tell whoever runs this viz, with the time and the address',
+  unavailable: 'Send it again after `Retry-After`',
+  timeout: 'Ask for a shorter time or fewer series, or send it again',
+}
+function queryErrorTable(list) {
+  wordsFor('QUERY_TYPES', list.map((e) => e.errorType), QUERY_TYPES)
+  return table(['errorType', 'HTTP status', 'What to do'], list.map((e) => [code(e.errorType), e.status, QUERY_TYPES[e.errorType]]))
+}
+
 /**
  * What the control plane may refuse of a dashboard or a proposal: the codes that reach an agent through a tool (mcp/src/tools/common.ts,
  * controlError), and those that no tool can meet, with why. A code of these files that stands in neither list fails the build.
@@ -470,7 +488,7 @@ export function blocks(f, live, examples) {
     'errors-mcp': () => errorTable(f.errors.mcp, 'the message'),
     'errors-mcp-passed-on': () => errorTable(passedOn(f.errors.control, f.errors.mcp), 'the message'),
     'errors-monitors': () => monitorTable(f.errors.monitors),
-    'errors-query': () => table(['errorType', 'HTTP status'], f.errors.query.map((e) => [code(e.errorType), e.status])),
+    'errors-query': () => queryErrorTable(f.errors.query),
     'install-links': () => {
       const url = `${f.mcp.defaultPublicUrl.replace(/\/$/, '')}${f.mcp.path}`
       const vscode = `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'viz', type: 'http', url }))}`

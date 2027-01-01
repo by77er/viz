@@ -244,6 +244,9 @@ test('DOC-24b the commands for monitors: one is made, tried on the past, and the
   const made = await run('Make a monitor', (s) => s.replace('Room too warm', name))
   onCleanup('the monitor', async () => ok(await http('DELETE', `/api/v1/monitors/${made.id}`, { key: everything }), 200, 204, 404))
   assert.match(made.id, /^mon_/)
+  const slow = await run('Say when checkout is slow', (s) => s.replace('Checkout is slow', `Checkout is slow ${runId}`))
+  onCleanup('the second monitor', async () => ok(await http('DELETE', `/api/v1/monitors/${slow.id}`, { key: everything }), 200, 204, 404))
+  assert.match(slow.id, /^mon_/)
   const { value: past } = await eventually('the backtest to see the sample', async () => {
     const answer = await run('When would it have fired in the last hour?')
     return answer.summary.firingCount > 0 && answer
@@ -265,6 +268,19 @@ test('DOC-24c the commands for notifications are taken as they are printed, and 
   const one = await asPrinted('/docs/notifications', 'Every alert to one address (dry run)', (s) => s, { VIZ_ADMIN_KEY: owner })
   assert.deepEqual([slack.dryRun, slack.receivers.includes('slack'), two.dryRun, two.receivers.includes('on-call'), one.dryRun, one.outcome], [true, true, true, true, true, 'applied'], JSON.stringify([slack, two, one]).slice(0, 500))
   assert.deepEqual(await settings(), before)
+})
+
+test('DOC-24d the command for a shorter retention is refused as it is printed, with the list of what it would delete; confirmed, its dry run changes nothing', async () => {
+  const stored = async () => ok(await http('GET', `${CONTROL}/settings/retention`, { key: owner }), 200).json
+  const before = await stored()
+  assert.ok(before.effective.log_days > 14, `this tenant keeps logs for ${before.effective.log_days} days: the command shortens nothing`)
+  const run = (edit) => asPrinted('/docs/control', 'Keep logs for 14 days (dry run)', edit, { VIZ_ADMIN_KEY: owner })
+  const refused = await run()
+  assert.equal(refused.code, 'confirmation-required', JSON.stringify(refused).slice(0, 300))
+  assert.ok(refused.shortened.includes('log_days') && refused.detail.includes('14'), refused.detail)
+  const taken = await run((s) => s.replace('"dryRun": true', '"confirmShorter": true, "dryRun": true'))
+  assert.deepEqual([taken.dryRun, taken.outcome, taken.value.log_days], [true, 'applied', 14], JSON.stringify(taken).slice(0, 300))
+  assert.equal((await stored()).version, before.version)
 })
 
 test('DOC-25 the command that makes an agent key makes one, and shows it once', async () => {

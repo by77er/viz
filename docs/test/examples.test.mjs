@@ -225,6 +225,8 @@ test('bodies go through the code that would receive them', () => {
     } else if (r.path === '/api/v1/control/settings/retention') {
       const body = JSON.parse(r.body)
       for (const k of Object.keys(body.value)) assert.ok(facts.settings.retentionKeys.includes(k), `${c.file}: retention has no ${k}`)
+      // viz asks before it deletes what it kept longer. A command to copy must not have the answer in it, nor make the change.
+      assert.deepEqual([body.confirmShorter, body.dryRun], [undefined, true], c.file)
       checked++
     } else if (r.path === '/api/v1/control/keys' && r.method === 'POST') {
       const body = JSON.parse(r.body)
