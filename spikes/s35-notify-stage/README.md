@@ -93,6 +93,7 @@ its data and its notifier's stored groups. The deploy took 119 s and its smoke t
 **Trace figures in Grafana** (QRY-F1, repaired with #42 and until now only compared with Tempo). At 04:46, before the deploy, Grafana 13.4.1 with a Tempo data source on the stage, three stat panels with instant TraceQL queries over half an hour: `rate()` by service shows 0.0861 to 0.172, `count_over_time()`
 1,550, the 95th percentile of the duration 0.253 to 0.254. Before the repair each of them read 0.
 
-**Cost, at worst** (modelled, stated before): under US$0.10. **Used** (measured on Cloudflare, @@WINDOW@@): @@USED@@
+**Cost, at worst** (modelled, stated before): under US$0.10. **Used** (measured on Cloudflare, 04:49 to 05:09 UTC, read 38 minutes later): 8,818 Worker requests with 13 s of CPU,
+18,232 calls to Durable Objects (104 GB-s), 808,244 rows read and 7,999 written, 532 R2 operations: US$0.02 at list prices.
 
-**Status: @@GONE@@**
+**Status (2027-01-01): done.** The stage was not made for this run. It stayed up for other measurements of the same day and expires at 09:14 UTC.
