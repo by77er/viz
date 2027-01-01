@@ -1,7 +1,7 @@
 # S31: OTLP histograms, compared with Prometheus (2026-12-24)
 
-**Status: done.** Compared on this machine and on a stage on Cloudflare; the stage is deleted. The code changed after the
-stage ("What changed after the stage", at the end), and that was measured here only.
+**Status: done.** Compared on this machine and on Cloudflare, on two stages (2026-12-24 and 2027-01-01), the second with the code after the
+reviews. **Both are deleted**, the second on 2027-01-01, 02:16 UTC.
 
 ## Question
 
@@ -229,14 +229,18 @@ changed the code once more (the name of a metric, the flags of a JSON point). Th
 ## The second stage, 2027-01-01
 
 `viz-hist-*` again, without the web app, deployed 00:50 to 00:52 UTC from `14f9b3ed`, with an expiry of five hours and a worst case of US$2
-stated first. `deploy/e2e.sh up --stage hist` made it, with two tenants.
+stated first. `deploy/e2e.sh up --stage hist` made it, with two tenants. Everything in this section was measured on Cloudflare.
 
 **End-to-end suites** `ingest`, `histograms`, `docs` and `ingest-senders` (Prometheus, the Collector, Alloy and Promtail as programs): 77 passed, 4
 failed, 23 known defects, 1 skipped. The four are of `docs` and ask for the web app. The skipped one, the limits test (`HIS-09`), passed in a run of its own.
 `DOC-39` passed although it was marked as a known defect: the page says what it asks, so the mark is gone.
 
-**Ten default Collector batches at once** (`stage/ten.sh after`; each 8,192 points of histograms, 1.6 MiB, 20 KiB with gzip; four rounds, each at a full
-minute, from one client outside Cloudflare):
+**The documentation pages** were rewritten after a design review, and the stage was deployed again with them (01:33 UTC, `5bc67e24`): `docs` 32 passed, the same 4
+failed, 17 known defects. `DOC-39b` and `DOC-39c` take the queries from the pages, send what an SDK sends by default, and get their answers. Two tests had to
+follow the pages first: `DOC-29` (it looked for the label `level`) and the comparison of `DOC-03` (a `|` inside code in a table).
+
+**Default Collector batches at once.** Each has 8,192 data points, a quarter of them histograms with the SDKs' default buckets: about 41,000 series, 1.6 MiB, 20 KiB
+with gzip. Four rounds, each at a full minute, each batch of other senders, from one client outside Cloudflare:
 
 | At once | Stored | Refused, to be sent again (503, "ingest buffer is full") | Any other answer | Client time, median of a round |
 |---|---|---|---|---|
@@ -245,5 +249,11 @@ minute, from one client outside Cloudflare):
 
 It was 28 of 40 before the review's changes as well.
 
-**Still to be read from Cloudflare's analytics:** the memory of the isolates in those minutes, and the CPU time of a request at `maxLabelBytes`, which is 0.45 to
-1.1 s here (Node 22). Ten such requests of three shapes, and ten at a tenth of the bound, were sent between 01:06 and 01:13 UTC.
+**Memory of the requests' isolates.** The gateway and ingest held at most 71 MiB in any of those minutes (00:58 to 01:06 UTC, Cloudflare's analytics, the
+largest of any invocation), with at most six batches of one request in memory. An isolate may have 128 MB.
+
+**Cost.** List price US$0.04 for 00:50 to 01:38 UTC (Cloudflare's analytics; the worst case stated was US$2): 8,171 Worker requests with 231 s of CPU,
+8,389 object requests with 57 GB-s, 118,572 rows read and 21,257 written, 860 and 1,254 operations of R2's two classes, 1,012 queue operations. R2 held at most 797 objects, 517 MB.
+
+**Deleted.** `deploy/e2e.sh down --stage hist`, 02:10 to 02:16 UTC; the account's list of Workers, buckets, namespaces, queues, domains and Durable Object namespaces has no
+`viz-hist-` left and is otherwise what it was before. The stage's keys were deleted here.
