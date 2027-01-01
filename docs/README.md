@@ -167,11 +167,11 @@ All of it on 2027-01-01, measured here unless it says otherwise.
 
 | What | Command | Result |
 |---|---|---|
-| The pages, the generator and the examples | `cd docs && npm test` (needs `python3`, for the two receivers of a webhook that the page prints) | @@DOCS@@ |
+| The pages, the generator and the examples | `cd docs && npm test` (needs `python3`, for the two receivers of a webhook that the page prints) | 57 of 57 pass |
 | `site.json` is what the sources build | `cd docs && npm run check` | current |
-| The gateway serves it as said | `cd deploy && npx vitest run` | @@GATEWAY@@ |
-| The deploy's check of the site, and that every mutant applies | `cd deploy && node --test 'test/*.test.mjs'` | @@DEPLOY@@ |
-| The commands as they are printed, and what the pages promise | `node e2e/run.mjs --only docs` against a stage on Cloudflare, with these pages served in front of it | @@E2E@@ |
+| The gateway serves it as said | `cd deploy && npx vitest run` | 444 of 444 pass |
+| The deploy's check of the site, and that every mutant applies | `cd deploy && node --test 'test/*.test.mjs'` | 505 of 505 pass |
+| The commands as they are printed, and what the pages promise | `node e2e/run.mjs --only docs` against a stage on Cloudflare, with these pages served in front of it | 52 pass. Three wait (DOC-37, 41, 60): they are about the pages on agents, and the stage ran the branch that changes those pages and the tools together. The senders with the printed files (`--only ingest-senders`): 5 of 5 |
 | `/openapi.json`, by what viz did not write | `redocly lint`; `openapi-typescript` with `tsc --strict`; a client from `openapi-python-client`, 24 calls to a stage | valid, with nine warnings; compiles; each answer read into its class. That generator leaves out the two Remote Write operations and the protobuf bodies |
 
 The nine warnings: four paths that a parameter could stand for, three operations without an error, two nullable types that it wants written otherwise. How the pages look was
@@ -183,7 +183,7 @@ A mutant breaks one line on purpose, and a test must fail (`AGENTS.md`). Three h
 generator builds `site.json` again in the copy, so that the check of its freshness is not what catches it (but for D11, which is about that). `deploy/test/mutants-check.test.mjs`
 fails when the text that a mutant changes is no longer there.
 
-**`docs/scripts/mutants.mjs`** (`npm run mutants`): @@MUTANTS@@
+**`docs/scripts/mutants.mjs`** (`npm run mutants`): 107, all killed on 2027-01-01, on GitHub's runners.
 
 | Mutants | What they break |
 |---|---|
@@ -198,11 +198,11 @@ fails when the text that a mutant changes is no longer there.
 | D116 to D118, D120 | Dashboards and monitors: a revision that the dashboard never had, a field that the API does not know, a template of Prometheus in a page |
 | D125 to D127 | A message that Troubleshooting quotes and viz does not write; the links in a page's HTML |
 
-Four survived their first run, and each has a test since: D5 (a route of the control plane that is none), D6 and D7 (the Reference, and the order of building and testing) and D86 (a query's
-parameters in the address and in the body).
+Five survived their first run. Four have a test since: D5 (a route of the control plane that is none), D6 and D7 (the Reference, and the order of building and testing) and D86 (a query's
+parameters in the address and in the body). The fifth, D125 (a quoted message), changed a page without building `site.json`, which the test reads; the mutant builds it now.
 
 **`deploy/gateway/scripts/mutants.mjs`**, `site …`: how the gateway serves the pages. Negotiation, `Vary`, the policies and tags, the 404 page, the preflight, robots.txt and `noindex`
-on a stage, the address of an error. @@GWMUTANTS@@
+on a stage, the address of an error. 35, all killed on 2027-01-01, on GitHub's runners.
 
 **`deploy/scripts/mutants-app.mjs`**, `docs …` and S1 to S9: what the deploy's smoke test asks of the site. All killed on 2026-12-10; S9 (`--no-docs` ignored) only after a test was added that runs
 the command line.
