@@ -148,7 +148,7 @@ async function waits(browser) {
       await page.mouse.click(...at)
       await page.waitForTimeout(200)
       const is = { approve: await page.locator('[data-testid=approve]').isEnabled().catch(() => null), decline: await page.locator('[data-testid=decline]').isEnabled(), closing: await text(page, 'closing') }
-      check(`[${layout}] stopping leaves the approval open: yes and no can be pressed again, what becomes of it is said, and a second press there takes no key away`, is.approve === true && is.decline && /If the approval did go through, it ends by itself after/.test(is.closing) && approvals(asked).length === 1, JSON.stringify(is))
+      check(`[${layout}] stopping leaves the approval open: yes and no can be pressed again, what becomes of it is said, and a second press there takes no key away`, is.approve === true && is.decline && /If the approval you sent did go through, it ends by itself after/.test(is.closing) && approvals(asked).length === 1, JSON.stringify(is))
       open()
       await ctx.close()
     }
@@ -171,7 +171,7 @@ async function waits(browser) {
     // From an approval without an answer on, there may be one: nothing the page says claims that there is none.
     const unsure = /^That press did not count\. The approval you sent before may or may not have gone through\. Press Approve again; it is safe to repeat\.$/
     const claims = /nothing (was|is) (approved|allowed)/i
-    const endsItself = /If the approval did go through, it ends by itself after 10 minutes, because the application did not get its code\./
+    const endsItself = /If the approval you sent did go through, it ends by itself after 10 minutes, because the application did not get its code\./
     const all = async (page) => (await page.locator('.connect').innerText()).replace(/\s+/g, ' ')
     {
       const { page, ctx, asked, open } = await openState(browser, ORIGIN, 'stopped-early')
@@ -221,6 +221,83 @@ async function waits(browser) {
       await page.waitForSelector('[data-testid=end]')
       const said = await all(page)
       check('nor does a page that got too old after an approval without an answer', sent && (await text(page, 'title')) === 'This page is too old to approve on' && !claims.test(said) && endsItself.test(said), said)
+      await page.click('[data-testid=try-again]')
+      await page.waitForSelector('[data-testid=closing]')
+      check('nor the same request read anew with "Try again"', /^Decline, or close this page\. /.test(await text(page, 'closing')) && !claims.test((await all(page)).replace(/Signing in approves nothing yet\./, '')) && endsItself.test(await text(page, 'closing')), await text(page, 'closing'))
+      open()
+      await ctx.close()
+    }
+    {
+      // Loaded again after an approval without an answer. What the tab keeps of it is a hash of the request.
+      const { page, ctx, state, open } = await openState(browser, ORIGIN, 'lost')
+      const kept = await page.evaluate(() => JSON.stringify(sessionStorage))
+      const seen = []
+      for (const [name, facts] of [['the same request', state.facts], ['a request that is refused now', STATES['too-many'].facts], ['a request that cannot be read', 'none'], ['the same request, read again', state.facts]]) {
+        state.facts = facts
+        await page.reload()
+        await page.waitForSelector('[data-testid=closing], [data-testid=end]')
+        const said = (await all(page)).replace(/Signing in approves nothing yet\./, '')
+        seen.push([name, !claims.test(said) && endsItself.test(said), said.slice(-260)])
+      }
+      check('nor does the page when it is loaded again, whatever became of the request meanwhile', seen.every(([, ok]) => ok), JSON.stringify(seen.filter(([, ok]) => !ok)))
+      check('for that the tab keeps a hash of the request, and neither the key nor anything of the request', /^\{"viz\.connect\.sent":"[0-9a-f]{64}"\}$/.test(kept), kept)
+      // Another request in the same tab had no approval.
+      state.facts = STATES.lost.facts
+      await page.goto(`${ORIGIN}/connect${SEARCH}x`)
+      await page.waitForSelector('[data-testid=closing]')
+      check('another request in that tab is told apart: for it nothing was sent', (await text(page, 'closing')) === 'Decline, or close this page: nothing is allowed.', await text(page, 'closing'))
+      open()
+      await ctx.close()
+    }
+    {
+      // An approval with an answer leaves nothing behind: the request opened again is as new.
+      const { page, ctx, state, open } = await openState(browser, ORIGIN, 'signed-in')
+      const held = state.approve
+      state.approve = problem(429, 'too-many-approvals', 'This tenant approved 20 OAuth clients in the last hour, the most it may.', 'x')
+      await page.waitForTimeout(COUNTS)
+      await page.click('[data-testid=approve]')
+      await page.waitForSelector('[data-testid=limit]')
+      state.approve = held
+      await page.reload()
+      await page.waitForSelector('[data-testid=closing]')
+      check('an approval that viz refused is no approval without an answer: the page loaded again says that nothing is allowed', (await text(page, 'closing')) === 'Decline, or close this page: nothing is allowed.', await text(page, 'closing'))
+      open()
+      await ctx.close()
+    }
+  }
+  {
+    // The hour ends while an approval is on its way. Control decides whether it came in time, so the page waits for its answer.
+    const open6s = { ...STATES['signed-in'], facts: { ...view(), approveBefore: '2026-12-24T22:50:06.000Z' } }
+    for (const [name, approve] of [['approved', { ...STATES['signed-in'].approve, after: 6500 }], ['no answer', 'wait']]) {
+      const ctx = await browser.newContext()
+      const { open } = await serveState(ctx, { ...open6s, approve })
+      const page = await ctx.newPage()
+      await page.goto(`${ORIGIN}/connect${SEARCH}`)
+      const from = Date.now()
+      await reach(page, STATES['signed-in'])
+      await page.waitForTimeout(COUNTS)
+      // Every frame from the press on: what the page says it is, and what it says under the buttons.
+      await page.evaluate(() => {
+        window.__frames = []
+        const at = (id) => document.querySelector(`[data-testid=${id}]`)?.textContent ?? null
+        const look = () => { window.__frames.push({ busy: document.querySelector('[data-testid=approve]')?.getAttribute('aria-busy') ?? null, title: at('title'), closing: at('closing') }); requestAnimationFrame(look) }
+        document.querySelector('[data-testid=approve]').addEventListener('click', () => requestAnimationFrame(look), { once: true })
+      })
+      await page.click('[data-testid=approve]')
+      const pressed = (Date.now() - from) / 1000
+      await page.waitForTimeout(Math.max(0, 7000 - (Date.now() - from)))
+      const after = { title: await text(page, 'title'), line: (await text(page, 'waiting')).replace(/\s+/g, ' ') }
+      check(`the hour ends while an approval is on its way: the page goes on waiting for it (${name})`, pressed < 6 && /^An application asks to use /.test(after.title) && /^Approving\. /.test(after.line), JSON.stringify({ pressed, ...after }))
+      if (approve === 'wait') open()
+      await page.waitForSelector('[data-testid=end]')
+      const frames = await page.evaluate(() => window.__frames)
+      const title = await text(page, 'title')
+      const said = (await page.locator('.connect').innerText()).replace(/\s+/g, ' ')
+      if (approve === 'wait') check('with no answer it is too old, and the approval may have gone through', title === 'This page is too old to approve on' && !/nothing (was|is) (approved|allowed)/i.test(said) && /If the approval you sent did go through, it ends by itself/.test(said), said)
+      else check('with its answer the application is connected, and no frame before said that the page is too old', title === 'The application can now use acme-prod' && frames.every((f) => !/too old/.test(f.title)), [...new Set(frames.map((f) => f.title))].join(' | '))
+      // From the press on, not from the moment on when the wait is long enough to be said.
+      const on = frames.filter((f) => f.busy === 'true').map((f) => f.closing)
+      check(`and from the press on no line says that nothing is allowed (${name})`, on.length > 100 && on.every((c) => c === 'Closing this page may not stop the approval.'), `${on.length} frames; ${[...new Set(on)].join(' | ')}`)
       open()
       await ctx.close()
     }
@@ -494,7 +571,7 @@ async function behaviour(browser) {
     const { page, ctx, asked, state } = await openState(browser, ORIGIN, 'lost')
     const said = await text(page, 'notice')
     const under = await page.locator('main').innerText()
-    check('while it is not known whether there is an approval, the page does not say that nothing was stored, but what becomes of it', !/nothing is allowed/i.test(under) && /If the approval did go through, it ends by itself after 10 minutes, because the application\s+did not get its code\./.test(under), under.slice(-300))
+    check('while it is not known whether there is an approval, the page does not say that nothing was stored, but what becomes of it', !/nothing is allowed/i.test(under) && /If the approval you sent did go through, it ends by itself after 10 minutes, because the application\s+did not get its code\./.test(under), under.slice(-300))
     state.approve = STATES.approved.approve
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
@@ -1096,6 +1173,16 @@ async function facts(browser) {
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
     check('a press before the name and the return address have been on screen is not counted, and says why; once they have been, the next one is', /^Nothing was approved: who is asking and where the access goes/.test(said) && approvals(asked).length === 1, said)
+    await ctx.close()
+  }
+  {
+    // After an approval without an answer the page is loaded again in a low window.
+    const { page, ctx, asked } = await openState(browser, ORIGIN, 'lost')
+    await page.setViewportSize({ width: 1440, height: STATES.unread.short })
+    await page.reload()
+    await reach(page, STATES.unread)
+    const said = await text(page, 'notice')
+    check('the same on a page that is loaded again after an approval without an answer: it asks to read them, and does not say that nothing was approved', /^That press did not count: who is asking and where the access goes .* Scroll up and read them first\.$/.test(said) && approvals(asked).length === 1, said)
     await ctx.close()
   }
   {

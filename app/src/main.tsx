@@ -59,7 +59,7 @@ if (window.location.pathname === OAUTH_APPROVAL_PATH) {
   void import('./connect/start').then(
     (m) => m.start(root),
     () => {
-      root.textContent = 'This page could not be loaded, and nothing was approved. Load it again.'
+      root.textContent = 'This page could not be loaded, so nothing can be approved on it. Load it again.'
     },
   )
 } else startApp()

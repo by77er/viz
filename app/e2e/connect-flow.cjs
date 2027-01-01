@@ -133,7 +133,8 @@ async function main() {
       await page.tap('[data-testid=decline]')
       const no = await back
       check('Decline tells the application: access_denied, its state, viz as the issuer, no code; nothing is stored', no.get('error') === 'access_denied' && no.get('state') === app.st && no.get('iss') === base && !no.has('code') && (await grants()).length === before, [...no.entries()].join(' '))
-      // The person goes back to the application, which opens the page again.
+      // The person goes back to the application, which opens the page again. Not before the browser is there: the two would cross.
+      await page.waitForURL(`${SITE}/callback?**`)
       await page.goto(address)
       await loaded(page)
       await page.fill('[data-testid=key-field]', keys.reader)

@@ -91,6 +91,9 @@ export const REFUSED: Readonly<Record<OAuthRequestRefusal, { mark: Mark; title: 
   'too-many-requests': { mark: 'warn', title: 'Too many requests', text: 'Your network sent too many in the last minute. Nothing was allowed.' },
 }
 
+/** The same words where an approval was sent before and has no answer, without the sentence that says that nothing was allowed: something may have been. */
+export const withoutClaim = (text: string): string => text.replace(/(Nothing was allowed|The access would have gone there)[^.]*\.\s?/, '').trim()
+
 export interface ScopeRow {
   scope: OAuthScope
   /** What it allows, in control's words, as a sentence starts. */

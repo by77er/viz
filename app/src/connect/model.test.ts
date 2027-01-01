@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_REQUEST_TYPE, OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, OAUTH_SCOPE_WORDS, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
-import { BEFOREHAND, KEY_REFUSED, PressGuard, REFUSED, SETTLE_MS, TWICE_MS, addressParts, allowed, atAddress, atLimit, canMakeRoom, choices, hostParts, leftMs, limitWords, nameParts, namesRequest, quietFor, readAnswer, readApproval, readKeyCheck, readView, scopeRows, tick } from './model'
+import { BEFOREHAND, KEY_REFUSED, PressGuard, REFUSED, SETTLE_MS, TWICE_MS, addressParts, allowed, atAddress, atLimit, canMakeRoom, choices, hostParts, leftMs, limitWords, nameParts, namesRequest, quietFor, readAnswer, readApproval, readKeyCheck, readView, scopeRows, tick, withoutClaim } from './model'
 
 const VIEW: OAuthRequestView = {
   v: 1,
@@ -75,7 +75,11 @@ describe('what control answered', () => {
       // For the person: no name of a parameter, nothing only a programmer knows, and that nothing was given.
       expect(`${title} ${text}`).not.toMatch(/_|\bURI\b|parameter|scope|OAuth|metadata|HTTP/)
       expect(text).toMatch(/Nothing was allowed|gave none/)
+      // After an approval without an answer there may be one: then whole sentences are left, and none of them says that nothing was given.
+      expect(withoutClaim(text)).not.toMatch(/nothing was|gave none/i)
+      expect(withoutClaim(text)).toMatch(/^$|^(viz |[A-Z]).*\.$/)
     }
+    expect(withoutClaim(REFUSED['client-unknown'].text)).toBe('If you started this yourself, connect again from the application.')
   })
   it('only what a wait or a press mends is a warning', () => {
     expect(Object.entries(REFUSED).filter(([, r]) => r.mark === 'warn').map(([k]) => k).sort()).toEqual(['client-document-unavailable', 'too-many-requests'])

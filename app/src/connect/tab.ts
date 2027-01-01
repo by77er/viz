@@ -50,6 +50,37 @@ export async function keepShown(search: string): Promise<void> {
   }
 }
 
+/** The request for which an approval was sent from this tab, until viz says what became of it: a hash, as above. */
+const SENT = 'viz.connect.sent'
+
+/** Whether an approval of the request of `search` was sent from this tab and has no answer: the page was loaded again meanwhile, or none came. There may be one. */
+export async function wasSent(search: string): Promise<boolean> {
+  try {
+    const sent = sessionStorage.getItem(SENT)
+    return sent !== null && sent === (await hash(search))
+  } catch {
+    return false
+  }
+}
+
+/** An approval of the request of `search` goes out now. */
+export async function keepSent(search: string): Promise<void> {
+  try {
+    sessionStorage.setItem(SENT, await hash(search))
+  } catch {
+    // Not kept: the page that is loaded again says what it says to everybody.
+  }
+}
+
+/** viz said what became of it. */
+export function dropSent(): void {
+  try {
+    sessionStorage.removeItem(SENT)
+  } catch {
+    // Nothing was kept.
+  }
+}
+
 /** The request was answered, or can be answered no more: the next one in this tab does not take its place. */
 export function dropShown(): void {
   try {

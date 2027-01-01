@@ -6873,6 +6873,8 @@ page's words are the work of two security reviews and two design reviews of D99 
    ones would otherwise reach more than they said. The page and the text show the words that control sent with the request, the request carries their
    version, the grant records it and keeps it through every renewal, and the agent surface is told it with each token and
    gives no more than those words said. Approving the application again makes a grant under the current words. Grants from before this are version 1.
+   There is only that version so far, so the agent surface has nothing to hold back and does not read it yet. The first raise brings the code that does;
+   a test of `mcp/` fails until it is there.
 
 **What could go wrong, and what stops it.** Written before the page, but for the two rows about earlier connections, which came with point 8. *Tested*: the test that fails when the defence is
 removed; `connect` is `app/e2e/connect.cjs`, `flow` is `app/e2e/connect-flow.cjs`, `forms` and `once` are
@@ -6948,8 +6950,11 @@ a new id each time. Its name would not do instead, since anyone can take it. `GE
   Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
   own device is told at once: nothing opens that was not running already.
 - *Decline while an approval is on its way.* It could end the wait and say "Declined", but the approval was sent and may stand. So Decline cannot be pressed then, and after
-  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat. From then on no
-  sentence of the page says that nothing was approved or allowed, also not when a press does not count, the key stops working or the request is over.
+  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat.
+- *What may be said once an approval was sent.* From the press on no sentence of the page says that nothing was approved or allowed, until viz has answered: also not when
+  a press does not count, the key stops working, the request is over, or the page is loaded again. For the last the tab keeps a hash of the request from the press to
+  the answer. Words that claim nothing for anybody would need no such mark, but most people who open the page want to know that closing it allows nothing.
+  If the hour of the page ends while an approval is on its way, the page waits for its answer: control decides whether it came in time, not the page's clock.
 - *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
 - *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
   other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.

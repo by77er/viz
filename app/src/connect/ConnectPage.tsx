@@ -4,8 +4,8 @@ import { WAIT } from '../explore/waiting'
 import { momentText, spanWords } from '../lib/timeInput'
 import { keyPrefix } from '../shell/session'
 import { approve, checkKey, load, type Loaded } from './api'
-import { KEY_REFUSED, NEEDS_ADMIN, PressGuard, REFUSED, addressParts, allowed, atAddress, atLimit, canMakeRoom, choices, hostParts, leftMs, limitWords, nameParts, quietFor, scopeRows, tick, type Approver, type Choice, type Earlier, type Mark, type Reading, type Refusal } from './model'
-import { dropShown, keepShown } from './tab'
+import { KEY_REFUSED, NEEDS_ADMIN, PressGuard, REFUSED, addressParts, allowed, atAddress, atLimit, canMakeRoom, choices, hostParts, leftMs, limitWords, nameParts, quietFor, scopeRows, tick, withoutClaim, type Approver, type Choice, type Earlier, type Mark, type Reading, type Refusal } from './model'
+import { dropSent, dropShown, keepSent, keepShown } from './tab'
 
 /**
  * The approval page (decision D107): an application asks to act on a viz tenant, and a person says yes or no.
@@ -295,17 +295,22 @@ interface Problem {
 }
 
 /** A press that does not count (model.ts, `PressGuard`) says so: the page looks the same as before it. */
-const NOT_COUNTED = {
+const NOT_COUNTED: Record<'stray' | 'early' | 'unread', string> = {
   stray: 'That press did not count: the page had just changed under it. Press again if you mean it.',
   early: 'Nothing was approved: you pressed as the page was opening. Read who is asking and where the access goes, then press Approve.',
   unread: 'Nothing was approved: who is asking and where the access goes have not been on this screen yet. Scroll up and read them first.',
-} as const
+}
 
-// Once an approval was sent and got no answer, there may be one: from then on nothing here says that nothing was approved or allowed.
-const NOT_COUNTED_UNANSWERED = 'That press did not count. The approval you sent before may or may not have gone through. Press Approve again; it is safe to repeat.'
+// Once an approval was sent and got no answer, there may be one: from then on nothing here says that nothing was approved or allowed, after "Try again" and a reload too (tab.ts).
+const AGAIN = 'That press did not count. The approval you sent before may or may not have gone through. Press Approve again; it is safe to repeat.'
+const NOT_COUNTED_UNANSWERED: typeof NOT_COUNTED = {
+  stray: AGAIN,
+  early: AGAIN,
+  unread: 'That press did not count: who is asking and where the access goes have not been on this screen yet. Scroll up and read them first.',
+}
 const ENDS_BY_ITSELF = (
   <>
-    If the approval did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application did not get its code.
+    If the approval you sent did go through, it ends by itself after <span className="vz-qty">{OAUTH_LIFETIMES.codeSeconds / 60} minutes</span>, because the application did not get its code.
   </>
 )
 
@@ -400,7 +405,11 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
   /** An approval was sent and no answer came: there may be one. */
   const [unanswered, setUnanswered] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const [over, setOver] = useState<Refusal | 'expired' | 'elsewhere' | null>(null)
+  const [ended, setEnded] = useState<Refusal | 'elsewhere' | null>(null)
+  /** The hour is over in which control takes this request. */
+  const [late, setLate] = useState(false)
+  // An approval that is on its way has its answer first: control decides whether it came in time.
+  const over = ended ?? (late && !approving ? 'expired' : null)
   const [left, setLeft] = useState<Left | null>(null)
   /** Declined, and the application not told: it is a website, which a press would open. */
   const [declined, setDeclined] = useState(false)
@@ -480,7 +489,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     if (out.about === 'request' && out.refusal) {
       forget()
       dropShown()
-      setOver(out.refusal)
+      setEnded(out.refusal)
       return
     }
     if (out.about === 'key') {
@@ -529,8 +538,9 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     })
   }
 
-  const take = ({ reading: r, tab }: Loaded) => {
+  const take = ({ reading: r, tab, sent }: Loaded) => {
     setReading(r)
+    if (sent) setUnanswered(true)
     if (r.kind !== 'request') return
     const candidate = key.current || tab.key
     if (candidate) void check(candidate, r.view, 'tab')
@@ -543,8 +553,8 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     setReading(null)
     setApprover(null)
     setChecking(null)
-    setUnanswered(false)
-    setOver(null)
+    setEnded(null)
+    setLate(false)
     setDeclined(false)
     setProblem(null)
     setKeyProblem(null)
@@ -604,7 +614,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     if (reading?.kind !== 'request') return
     const ms = leftMs(reading.view, performance.now() - reading.at)
     if (ms === null) return
-    const t = setTimeout(() => setOver((cur) => cur ?? 'expired'), Math.max(0, ms))
+    const t = setTimeout(() => setLate(true), Math.max(0, ms))
     return () => clearTimeout(t)
   }, [reading])
 
@@ -627,7 +637,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
   const leave = (how: Left['how'], to: { host: string; uri: string }, link: string) => {
     if (!atAddress(link, to.uri)) {
       forget()
-      setOver('elsewhere')
+      setEnded('elsewhere')
       return
     }
     asked.current++
@@ -659,7 +669,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     if (!view || !approver || inFlight.current || checking || chosen.length === 0 || full) return
     const why = guard.current.refuses(from, now)
     if (why) {
-      setProblem({ tone: 'note', message: unanswered ? NOT_COUNTED_UNANSWERED : NOT_COUNTED[why] })
+      setProblem({ tone: 'note', message: (unanswered ? NOT_COUNTED_UNANSWERED : NOT_COUNTED)[why] })
       return
     }
     inFlight.current = true
@@ -667,16 +677,18 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     setProblem(null)
     const stop = new AbortController()
     giveUp.current = stop
+    await keepSent(search)
     const out = await approve(key.current, view.request, chosen, endEarlier ? approver.earlier.map((e) => e.grant) : [], view.returnsTo.uri, stop)
     const stopped = giveUp.current === null
     giveUp.current = null
     inFlight.current = false
     setApproving(false)
+    if (out.kind === 'approved' || (out.kind !== 'lost' && !unanswered)) dropSent()
     if (out.kind === 'approved') return leave('approved', view.returnsTo, out.link)
     if (out.kind === 'over' || out.kind === 'elsewhere') {
       forget()
       dropShown()
-      setOver(out.kind === 'over' ? out.refusal : 'elsewhere')
+      setEnded(out.kind === 'over' ? out.refusal : 'elsewhere')
     } else if (out.kind === 'key') {
       forget()
       setApprover(null)
@@ -804,12 +816,12 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
         <>
           <p>
             {reading.kind === 'updating' ? (
-              'Nothing was allowed. Try again in a minute or two.'
+              <>{nothing} Try again in a minute or two.</>
             ) : reading.status === 0 ? (
-              'Nothing was allowed. Check your connection and try again.'
+              <>{nothing} Check your connection and try again.</>
             ) : (
               <>
-                viz answered with an error (<span className="vz-qty">HTTP {reading.status}</span>). Nothing was allowed. Try again. If it keeps failing, tell whoever runs your viz the time.
+                viz answered with an error (<span className="vz-qty">HTTP {reading.status}</span>). {nothing} Try again. If it keeps failing, tell whoever runs your viz the time.
               </>
             )}
           </p>
@@ -821,12 +833,14 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
     const p = reading.problem
     const known = REFUSED[p.code] as (typeof REFUSED)[OAuthRequestRefusal] | undefined
     const tell = p.tell && atAddress(p.tell.link, p.tell.uri) ? p.tell : null
+    const refusal = unanswered ? withoutClaim(known?.text ?? '') : (known?.text ?? 'Nothing was allowed.')
     end = {
       mark: known?.mark ?? 'critical',
       title: known?.title ?? 'This request cannot be approved',
       body: (
         <>
-          <p data-testid="text">{known?.text ?? 'Nothing was allowed.'}</p>
+          {refusal !== '' && <p data-testid="text">{refusal}</p>}
+          {unanswered && <p>{ENDS_BY_ITSELF}</p>}
           {known?.mark === 'warn' ? (
             again(reading.retryAfterS)
           ) : tell ? (
@@ -1100,7 +1114,7 @@ export function ConnectPage({ search, first }: { search: string; first: Promise<
                 </div>
               )}
               <p className="vz-secondary" data-size="sm" data-testid="closing">
-                {sending ? (
+                {approving ? (
                   'Closing this page may not stop the approval.'
                 ) : unanswered ? (
                   <>Decline, or close this page. {ENDS_BY_ITSELF}</>
