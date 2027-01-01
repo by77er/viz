@@ -12,6 +12,7 @@ The HTTP APIs are under `/api/v1/` and keep their meaning within `v1`: fields an
 
 ## Recent changes {#recent}
 
+- **January 2027.** `/healthz` says of each backend which release it runs and which bindings it lacks, with a sentence in `notes` for each thing that is wrong, and is answered 503 when a backend lacks what it cannot work without. The answer has a version (`v`), and its fields are in `/openapi.json`.
 - **January 2027.** A page to approve an MCP client on: `/oauth/authorize`, opened in a browser, shows who is asking and where the access goes, and takes the approval, on a phone as well. Any other client still gets plain text, and the API call still works. A request can be approved once: approving it again after its code was used is refused with `already-approved`. An application that connects again can have its earlier connection ended with the approval. [Approving a connection](/docs/mcp#approve)
 - **January 2027.** Histograms and summaries sent as OTLP metrics are stored, as the Prometheus series `_bucket`, `_sum` and `_count`, so the default metrics of an OpenTelemetry SDK show request latency. Exponential histograms and delta temporality are refused, and the answer says what to change ([Send data](/docs/ingest#otlp-metrics)).
 - **January 2027.** One ingest request has two more limits: 128 MiB of labels read for an OTLP metrics request, and 48 MiB as it is stored. Batches of up to 500 data points stay far below both ([Limits](/docs/ingest#limits)).

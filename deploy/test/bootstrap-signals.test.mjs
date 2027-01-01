@@ -128,7 +128,8 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 test('Ctrl-C while wrangler sets the secret: the put is not cut off half-way, and what it set is deleted', async () => {
   const w = await run({ at: (what, w) => what === 'wrangler/put/begin' && sendAndWait(w, 'SIGINT') })
   assert.deepEqual([w.signal, w.secretSet], ['SIGINT', false], w.log)
-  assert.deepEqual(w.events, ['wrangler/put/begin', 'wrangler/put/done', 'DELETE secret', 'GET secrets'])
+  // The first look is for another run's secret.
+  assert.deepEqual(w.events, ['GET secrets', 'wrangler/put/begin', 'wrangler/put/done', 'DELETE secret', 'GET secrets'])
   assert.match(w.log, /stopped by SIGINT before t1 had a key\. Nothing was created: run it again\.\n$/)
 })
 
@@ -164,6 +165,7 @@ test('a second Ctrl-C ends a deletion that takes too long at once, and says what
   const w = await run({ deleteTakes: 12_000, at: (what, w) => what === 'POST /api/v1/bootstrap' && void sendAndWait(w, 'SIGINT').then(() => setTimeout(() => w.send('SIGINT'), 1_300)) })
   assert.deepEqual([w.signal, w.secretSet], ['SIGINT', true])
   assert.ok(w.tookMs < 6_000, `ended ${w.tookMs} ms after the first signal`)
+  assert.ok(!existsSync(w.keyFile), 'the key file nothing was written to is removed all the same')
   assert.match(w.log, new RegExp(`SIGINT again: ended at once\\. The secret VIZ_BOOTSTRAP may still be set on ${GATEWAY}: delete it with "npx wrangler secret delete VIZ_BOOTSTRAP --name ${GATEWAY}"; the gateway refuses its token from \\d\\d:\\d\\d:\\d\\d UTC on in any case\\.\\n$`))
 })
 
