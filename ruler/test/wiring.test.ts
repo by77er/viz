@@ -27,6 +27,8 @@ import worker from '../src/index'
 import { PROPAGATION_GRACE_MS, REISSUE_MIN_INTERVAL_MS } from '../src/credential'
 import { CONTROL_REFRESH_MS, DESTINATION_REMOVED } from '../src/notifier'
 import { verifySignature } from '../src/signature'
+import { fingerprint } from '../src/util'
+import type { AlertUpdateV2 } from '../contracts-proposal/rules.v2'
 import { apiKey, call } from './api'
 import { services, tenantWorld, T0, world, type HttpCall } from './harness'
 import { MIN, newTenant, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
@@ -318,7 +320,7 @@ describe('notifications to the destination set in control', () => {
     expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], [second, 'firing'], [second, 'resolved']])
   })
 
-  it('cleared in control while a delivery is being retried: it is given up on with the reason in the history, nothing more is sent, and the alarm rests', async () => {
+  it('cleared in control while a delivery is being retried: it is given up on with the reason in the history, nothing more is sent, and the alarm only asks control', async () => {
     const s = await withDestination('cleared', { webhookUrl: HOOK, webhookFormat: 'json', webhookSecret: SECRET })
     s.w.respond = () => 500
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
@@ -335,7 +337,8 @@ describe('notifications to the destination set in control', () => {
     }
     expect(ran).toBe(1)
     expect(s.w.received.length).toBe(sent)
-    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
+    // While the alert is new, whether there is a destination again.
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0, alarmAtMs: world.now + CONTROL_REFRESH_MS })
     const id = (await call(s.monitors.auth, 'GET', '/api/v1/monitors')).json.monitors[0].id
     const history = (await call(s.monitors.auth, 'GET', `/api/v1/monitors/${id}`)).json.history.entries.filter((e: any) => e.kind === 'notified')
     expect(history).toMatchObject([{ receiver: 'viz:default', deliveredAt: null, failed: `HTTP 500; ${DESTINATION_REMOVED}` }])
@@ -365,7 +368,7 @@ describe('notifications to the destination set in control', () => {
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
     const next = 'https://second.receiver.example.com/h'
     expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: next, webhookFormat: 'json' } } })).status).toBe(200)
-    world.now = ok(await s.notifier.health(s.tenant)).alarmAtMs as number // the repeat
+    world.now = s.w.received[0]!.at + 240 * MIN // the repeat
     s.w.faults.add('notifier:control-commit')
     expect(await runDurableObjectAlarm(s.notifier).then(() => 'ok', (e) => String(e))).toContain('injected crash')
     expect(ok(await s.notifier.health(s.tenant)).alarmAtMs).toBeGreaterThan(world.now)
@@ -391,12 +394,279 @@ describe('notifications to the destination set in control', () => {
     const sent = s.w.received.length
     expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 1, deadLetters: 0 })
     await put(null)
-    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0, alarmAtMs: world.now + CONTROL_REFRESH_MS })
     // A destination again, while the alert still fires: it is notified without waiting for anything else to change.
     s.w.respond = () => 200
     await put('https://second.receiver.example.com/h')
     await runNotifierUntil(s.notifier, s.tenant, world.now + 5 * MIN)
     expect(s.w.received.slice(sent).map((r) => [r.url, (r.body as any).status])).toEqual([['https://second.receiver.example.com/h', 'firing']])
+  })
+
+  /** An update as the ruler hands it over. */
+  const upd = (alertname: string, status: 'firing' | 'resolved' = 'firing', group = 'g'): AlertUpdateV2 => ({
+    fingerprint: fingerprint({ alertname }), labels: { alertname }, annotations: {}, status, startsAt: world.now, endsAt: status === 'resolved' ? world.now : null,
+    value: 1, at: world.now, generator: { group, rule: alertname }, expiresAt: null,
+  })
+  const setHook = async (s: Awaited<ReturnType<typeof provisioned>>, webhookUrl: string | null) =>
+    expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl, webhookFormat: 'json' } } })).status).toBe(200)
+  const said = (s: Awaited<ReturnType<typeof provisioned>>) => s.w.received.map((r) => [(r.at - T) / 1000, (r.body as any).alerts.map((a: any) => `${a.status} ${a.labels.alertname}`).sort().join(', ')])
+  let T = 0
+
+  it('with nothing set but the webhook: each alert is there after `group_wait`, and nobody hears of the watchdog', async () => {
+    const s = await provisioned('only')
+    await setHook(s, HOOK)
+    T = world.now
+    const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+    await give(upd('DeadMansSwitch', 'firing', 'viz:deadman'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 40_000)
+    expect(said(s)).toEqual([])
+    await give(upd('One'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 100_000)
+    await give(upd('Two'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 150_000)
+    expect(said(s)).toEqual([[70, 'firing One'], [130, 'firing Two']])
+    // A rule of the tenant that has the name is a rule like any other.
+    await give({ ...upd('DeadMansSwitch'), fingerprint: 'theirs' })
+    await runNotifierUntil(s.notifier, s.tenant, T + 200_000)
+    expect(said(s).slice(2)).toEqual([[180, 'firing DeadMansSwitch']])
+  })
+
+  it('the watchdog goes to who is named for it, and to nobody who takes whatever comes', async () => {
+    const s = await provisioned('named')
+    const to = (name: string) => `https://${name}.receiver.example.com/h`
+    const receivers = ['all', 'dog', 'under', 'none'].map((name) => ({ name, webhook_configs: [{ url: to(name), format: 'json' }] }))
+    const save = async (routes: unknown[]) => ok(await s.notifier.setConfig(s.tenant, { route: { receiver: 'all', group_wait: '0s', routes }, receivers }))
+    const reached = async (routes: unknown[]) => {
+      const n = s.w.received.length
+      await save(routes)
+      await runNotifierUntil(s.notifier, s.tenant, world.now + 1000)
+      return s.w.received.slice(n).map((r) => new URL(r.url).hostname.split('.')[0]).sort()
+    }
+    await save([])
+    ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, [upd('DeadMansSwitch', 'firing', 'viz:deadman')]))
+    expect(await reached([])).toEqual([])
+    expect(await reached([{ receiver: 'none', match_re: { alertname: '.*' } }])).toEqual([])
+    expect(await reached([{ receiver: 'none', matchers: ['alertname!="DeadMansSwitch2"'] }])).toEqual([])
+    for (const any of ['alertname=~".+"', 'alertname=~"[A-Z].*"', 'alertname!="One"']) expect(await reached([{ receiver: 'none', matchers: [any] }]), any).toEqual([])
+    expect(await reached([{ receiver: 'dog', match: { alertname: 'DeadMansSwitch' } }])).toEqual(['dog'])
+    expect(await reached([{ receiver: 'dog', match_re: { alertname: 'Other|DeadMansSwitch' }, routes: [{ receiver: 'under', match_re: { alertname: '.*' } }] }])).toEqual(['under'])
+    // A pattern for it names it too.
+    await save([])
+    for (const pattern of ['DeadMans.*', '.*Switch', 'Dead[A-Z]ans(Switch|Button)']) {
+      await save([{ receiver: 'none', matchers: ['alertname="DeadMansSwitch"'] }])
+      const from = s.w.received.length
+      await save([{ receiver: 'dog', matchers: [`alertname=~"${pattern}"`], group_by: [pattern.length > 9 ? 'a' : 'b'] }])
+      await runNotifierUntil(s.notifier, s.tenant, world.now + 1000)
+      expect(s.w.received.slice(from).map((r) => (r.body as any).status), pattern).toEqual(['firing'])
+    }
+  })
+
+  it('a rule of the tenant with the name and labels of the watchdog: its end is told to who had heard of it, and the watchdog goes on for who is named for it', async () => {
+    for (const first of ['theirs', 'the watchdog'] as const) for (const evicted of [false, true]) {
+      const s = await provisioned('twins')
+      const to = (name: string) => `https://${name}.receiver.example.com/h`
+      ok(await s.notifier.setConfig(s.tenant, {
+        route: { receiver: 'all', group_wait: '0s', group_interval: '1m', repeat_interval: '4h', routes: [{ receiver: 'dog', matchers: ['alertname="DeadMansSwitch"'], continue: true }, { receiver: 'all' }] },
+        receivers: ['all', 'dog'].map((name) => ({ name, webhook_configs: [{ url: to(name), format: 'json' }] })),
+      }))
+      T = world.now
+      const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+      const keyed = (status: 'firing' | 'resolved', whose: string): AlertUpdateV2 => {
+        const u = upd('DeadMansSwitch', status, whose === 'theirs' ? 'g' : 'viz:deadman')
+        return { ...u, generator: { ...u.generator, key: whose } }
+      }
+      const heard = (name: string) => s.w.received.filter((r) => r.url === to(name)).map((r) => [(r.at - T) / 1000, ...(r.body as any).alerts.map((a: any) => [a.status, a.endsAt && (Date.parse(a.endsAt) - T) / 1000])])
+      await give(keyed('firing', first))
+      world.now = T + 1000
+      await give(keyed('firing', first === 'theirs' ? 'the watchdog' : 'theirs'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 90_000)
+      expect(heard('all').map((m) => m[1])).toEqual([['firing', null]])
+      world.now = T + 100_000
+      await give(keyed('resolved', 'theirs'))
+      if (evicted) await evictDurableObject(s.notifier)
+      await runNotifierUntil(s.notifier, s.tenant, T + 3 * 60 * MIN)
+      // Within a `group_interval`, with the time at which it was over, and once.
+      expect(heard('all').slice(1).map((m) => m[1])).toEqual([['resolved', 100]])
+      expect(heard('all')[1]![0]).toBeLessThanOrEqual(161)
+      expect(heard('dog').map((m) => m[1])).toEqual([['firing', null]])
+      // Nothing of theirs is left: one group, and the alarm is for its next repeat.
+      const keys = await runInDurableObject(s.notifier, (_i, st) => st.storage.sql.exec(`SELECT gkey FROM agg_group`).toArray().length)
+      expect(keys).toBe(1)
+      expect(ok(await s.notifier.health(s.tenant)).alarmAtMs).toBeGreaterThan(T + 3 * 60 * MIN)
+      expect(ok(await s.notifier.listAlerts(s.tenant)).alerts.map((a) => a.status)).toEqual(['firing'])
+      // It fires again: told again, and its end too.
+      await give(keyed('firing', 'theirs'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 3 * 60 * MIN + 60_000)
+      await give(keyed('resolved', 'theirs'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 3 * 60 * MIN + 180_000)
+      expect(heard('all').slice(2).map((m) => (m[1] as unknown[])[0])).toEqual(['firing', 'resolved'])
+      expect(heard('dog')).toHaveLength(1)
+    }
+  })
+
+  it('control does not answer: after a few seconds the stored destination serves, for what is handed over and for what is due', async () => {
+    const s = await provisioned('silent')
+    await setHook(s, HOOK)
+    T = world.now
+    const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+    await give(upd('One'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 40_000)
+    s.w.controlSilent = true
+    world.now = T + 120_000
+    const began = Date.now()
+    await give(upd('Two'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 200_000)
+    expect(said(s)).toEqual([[30, 'firing One'], [150, 'firing Two']])
+    // Once for each minute in which it is asked.
+    expect(Date.now() - began).toBeLessThan(3 * 5000)
+  }, 30_000)
+
+  it('a webhook that is set while an alert fires: told within a minute, for an hour after the alert began; then it rests, and asks when it is handed something', async () => {
+    const s = await provisioned('later')
+    T = world.now
+    ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, [upd('One'), upd('DeadMansSwitch', 'firing', 'viz:deadman')]))
+    await runNotifierUntil(s.notifier, s.tenant, T + 200_000)
+    await setHook(s, HOOK)
+    await runNotifierUntil(s.notifier, s.tenant, T + 265_000)
+    expect(said(s)).toEqual([[240, 'firing One']])
+    await setHook(s, 'https://second.receiver.example.com/h')
+    await runNotifierUntil(s.notifier, s.tenant, T + 325_000)
+    expect(said(s)).toEqual([[240, 'firing One'], [300, 'firing One']])
+    await runNotifierUntil(s.notifier, s.tenant, T + 61 * MIN)
+    expect(ok(await s.notifier.health(s.tenant)).alarmAtMs).toBeGreaterThan(T + 4 * 60 * MIN)
+  })
+
+  it('the one group of an earlier release goes on as one for each alertname: nobody hears anything twice, and what is new or over is told', async () => {
+    const s = await provisioned('split')
+    await setHook(s, HOOK)
+    T = world.now
+    const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+    await give(upd('One'), upd('Two'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 60_000)
+    expect(said(s).sort()).toEqual([[30, 'firing One'], [30, 'firing Two']])
+    // As that release left it: one group, which has told both; the message with the third and the watchdog was not taken.
+    const fps = ['DeadMansSwitch', 'One', 'Three', 'Two'].map((alertname) => fingerprint({ alertname })).sort()
+    const both = ['One', 'Two'].map((alertname) => fingerprint({ alertname })).sort()
+    await runInDurableObject(s.notifier, (_i, st) => {
+      const [g] = st.storage.sql.exec<{ body: string }>(`SELECT body FROM agg_group LIMIT 1`).toArray()
+      const { name: _name, ...body } = JSON.parse(g!.body)
+      const told = { firing: both, resolved: [], ts: T + 30_000, n: 1, at: T + 30_000 }
+      const lists = { firing: fps, resolved: [] }
+      const alert = (a: AlertUpdateV2, over = false) => st.storage.sql.exec(`INSERT INTO alert (tenant, fp, body) VALUES (?, ?, ?)`, s.tenant, a.fingerprint,
+        JSON.stringify({ ...a, receivedAt: T + 60_000, resolvedReceivedAt: over ? T + 70_000 : null, source: 'x/0', expiresAt: null }))
+      alert(upd('Three'))
+      alert(upd('DeadMansSwitch', 'firing', 'viz:deadman'))
+      st.storage.sql.exec(`DELETE FROM agg_group`)
+      st.storage.sql.exec(`INSERT INTO agg_group (tenant, gkey, body) VALUES (?, '{}:{}', ?)`, s.tenant, JSON.stringify({ ...body, labels: {}, log: { 'webhook[0]': { ...lists, ts: T + 330_000, n: 2 } } }))
+      st.storage.sql.exec(`INSERT INTO outbox (tenant, id, gkey, receiver, integration, url, idem_key, body, status, attempts, created_at, next_attempt_at, last_error, subjects, about)
+        VALUES (?, 9, '{}:{}', 'viz:default', 'webhook[0]', ?, 'k', '{}', 'pending', 1, ?, ?, 'HTTP 500', NULL, ?)`,
+        s.tenant, HOOK, T + 330_000, T + 340_000, JSON.stringify({ n: 2, told, maybe: { firing: [], resolved: [] }, lists }))
+    })
+    world.now = T + 335_000
+    await evictDurableObject(s.notifier)
+    await give(upd('One', 'resolved'))
+    await runNotifierUntil(s.notifier, s.tenant, T + 640_000)
+    expect(said(s).slice(2).sort()).toEqual([[335, 'firing Three'], [630, 'resolved One']])
+    const keys = await runInDurableObject(s.notifier, (_i, st) => st.storage.sql.exec(`SELECT gkey FROM agg_group ORDER BY gkey`).toArray().map((r) => r.gkey))
+    expect(keys).toEqual(['{}:{alertname="Three"}', '{}:{alertname="Two"}'])
+    // Under the name that the one group had.
+    expect((s.w.received.at(-1)!.body as any).groupKey).toBe('{}:{}')
+    await runNotifierUntil(s.notifier, s.tenant, T + 4 * 60 * MIN)
+    expect(said(s)).toHaveLength(4)
+  })
+
+  /** The groups of the default destination made one again, as an earlier release kept them: what it told (`log`), and a message that waits. */
+  const asOne = async (s: Scene, log: Record<string, unknown>, waits?: { about: Record<string, unknown>; sending?: boolean }) => {
+    await runInDurableObject(s.notifier, (_i, st) => {
+      const [g] = st.storage.sql.exec<{ body: string }>(`SELECT body FROM agg_group LIMIT 1`).toArray()
+      const { name: _name, ...body } = JSON.parse(g!.body)
+      st.storage.sql.exec(`DELETE FROM agg_group`)
+      st.storage.sql.exec(`INSERT INTO agg_group (tenant, gkey, body) VALUES (?, '{}:{}', ?)`, s.tenant, JSON.stringify({ ...body, labels: {}, log: { 'webhook[0]': log } }))
+      if (!waits) return
+      st.storage.sql.exec(`INSERT INTO outbox (tenant, id, gkey, receiver, integration, url, idem_key, body, status, attempts, created_at, next_attempt_at, last_error, subjects, about)
+        VALUES (?, 9, '{}:{}', 'viz:default', 'webhook[0]', ?, 'k', '{}', 'pending', 1, ?, ?, NULL, NULL, ?)`, s.tenant, HOOK, log.ts as number, log.ts as number, JSON.stringify(waits.about))
+      if (waits.sending) st.storage.sql.exec(`INSERT INTO meta (tenant, k, v) VALUES (?, 'sending', '[9]')`, s.tenant)
+    })
+    await evictDurableObject(s.notifier)
+  }
+  const fp = (alertname: string) => fingerprint({ alertname })
+  /** What the messages say of the group that `groupKey` names, and of the alerts. */
+  const ofGroups = (s: Scene) => s.w.received.map((r) => {
+    const { groupKey, status, alerts } = r.body as any
+    return [groupKey, status, ...alerts.map((a: any) => `${a.status} ${a.labels.alertname}`).sort()]
+  })
+
+  it('two names fire while the one group becomes several: `groupKey` and `status` close what the receiver keeps under it with the last of them', async () => {
+    for (const format of ['json', 'alertmanager']) for (const order of [['One', 'Two'], ['Two', 'One']] as const) {
+      const s = await provisioned('parts')
+      expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: HOOK, webhookFormat: format } } })).status).toBe(200)
+      T = world.now
+      const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+      await give(upd('One'), upd('Two'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 60_000)
+      await asOne(s, { firing: [fp('One'), fp('Two')].sort(), resolved: [], ts: T + 30_000, n: 1, at: T + 30_000 })
+      const n = s.w.received.length
+      await give(upd(order[0], 'resolved'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 400_000)
+      await give(upd('Three'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 500_000)
+      await give(upd(order[1], 'resolved'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 800_000)
+      expect(ofGroups(s).slice(n)).toEqual([
+        ['{}:{}', 'firing', `resolved ${order[0]}`],
+        // One that began since has a group and a name of its own.
+        ['{}:{alertname="Three"}', 'firing', 'firing Three'],
+        ['{}:{}', 'resolved', `resolved ${order[1]}`],
+      ])
+    }
+  })
+
+  it('the receiver is away while the one that fired last ends, or begins again: what is delivered last says what is true', async () => {
+    for (const again of [false, true]) for (const unanswered of [500, 'timeout'] as const) {
+      const s = await provisioned('away')
+      await setHook(s, HOOK)
+      T = world.now
+      const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+      await give(upd('One'), upd('Two'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 60_000)
+      await asOne(s, { firing: [fp('One'), fp('Two')].sort(), resolved: [], ts: T + 30_000, n: 1, at: T + 30_000 })
+      s.w.respond = () => unanswered
+      await give(...(again ? [upd('One', 'resolved'), upd('Two', 'resolved')] : [upd('One', 'resolved')]))
+      await runNotifierUntil(s.notifier, s.tenant, T + 400_000)
+      await give(upd('Two', again ? 'firing' : 'resolved'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 625_000)
+      s.w.respond = () => 200
+      const n = s.w.received.length
+      await runNotifierUntil(s.notifier, s.tenant, T + 40 * MIN)
+      const after = ofGroups(s).slice(n)
+      expect(after.length, `${again} ${unanswered}`).toBeGreaterThan(0)
+      for (const m of after.slice(-1)) expect(m.slice(0, 2), JSON.stringify([again, unanswered, after])).toEqual(['{}:{}', again ? 'firing' : 'resolved'])
+      // No copy of one key says something else.
+      const bodies = new Map<string, string>()
+      for (const r of s.w.received) expect(bodies.get(r.key!) ?? r.raw, r.key!).toBe((bodies.set(r.key!, bodies.get(r.key!) ?? r.raw!), r.raw))
+    }
+  })
+
+  it('a message of the one group that may have arrived: the end of what it told of is told', async () => {
+    for (const why of ['unanswered', 'sending', 'refused'] as const) {
+      const s = await provisioned('lost')
+      await setHook(s, HOOK)
+      T = world.now
+      const give = async (...u: AlertUpdateV2[]) => ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, u))
+      await give(upd('One'), upd('Two'))
+      await runNotifierUntil(s.notifier, s.tenant, T + 60_000)
+      const told = { firing: [fp('One')], resolved: [], ts: T + 30_000, n: 1, at: T + 30_000 }
+      const lists = { firing: [fp('One'), fp('Two')].sort(), resolved: [] }
+      // Two ended before the release changed, and the group looks again only after it.
+      world.now = T + 331_000
+      await give(upd('Two', 'resolved'))
+      await asOne(s, { ...lists, ts: T + 330_000, n: 2 }, { about: { n: 2, told, maybe: { firing: [], resolved: [] }, lists, ...(why === 'unanswered' ? { unanswered: true } : {}) }, sending: why === 'sending' })
+      const n = s.w.received.length
+      world.now = T + 631_000
+      await runNotifierUntil(s.notifier, s.tenant, T + 20 * MIN)
+      // Who cannot have heard of it is told nothing.
+      expect(said(s).slice(n).map((m) => m[1]), why).toEqual(why === 'refused' ? [] : ['resolved Two'])
+    }
   })
 
   it('at least once, never twice processed: 500, a dropped connection, then 200 send the same bytes under one key; no URL or secret is stored, shown or logged', async () => {

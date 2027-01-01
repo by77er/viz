@@ -40,7 +40,7 @@ This is wider than SLO-1 was: it also happens with a sample every 15 s.
 
 *Fix, not tried:* for `good_total`, a bucket that was read only at its own tick is provisional. When the next evaluation does not read it again, make it missing (NaN) until a longer read fills it. A rule that can read only its own bucket is then `warming` and says why, instead of paging. A test: the two refusals of the existing test, with `send` of the test for good counts.
 
-**Became:** repaired as proposed (`takeOut` in `ruler/src/slo.ts`), in the budget too, and for every reason a bucket is not read again. It is looked for again by the next read that can reach it. The reviewer's table and skipped evaluations with the usual buckets are tests; an outage pages one evaluation after `{ bad, total }`. Mutants 442 to 446.
+**Became:** repaired as proposed (`takeOut` in `ruler/src/slo.ts`), in the budget too, and for every reason a bucket is not read again. It is looked for again by the next read that can reach it. The reviewer's table and skipped evaluations with the usual buckets are tests; an outage pages one evaluation after `{ bad, total }`. Mutants 442 to 446; 445 was killed only by a stronger test written after the change was merged.
 
 ### Minor
 

@@ -272,7 +272,7 @@ describe('sending back what was shown', () => {
     const { config } = await s.read()
     const next = { ...config, receivers: [...config.receivers, { name: 'more', webhook_configs: [{ url: 'https://more.example.com/' }] }] }
     const dry = await s.put(next, '?dryRun=true')
-    expect([dry.status, dry.json]).toEqual([200, { dryRun: true, receivers: ['ops', 'audit', 'more', 'viz:default'] }])
+    expect([dry.status, dry.json]).toEqual([200, { dryRun: true, receivers: ['ops', 'audit', 'more', 'viz:default'], warnings: [] }])
     expect((await s.read()).config).toEqual(config)
     const bad = { ...next, route: { receiver: 'nobody' } }
     const [refusedDry, refused] = [await s.put(bad, '?dryRun=true'), await s.put(bad)]

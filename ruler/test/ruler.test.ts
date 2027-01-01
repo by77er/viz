@@ -561,7 +561,7 @@ describe("dead-man's switch", () => {
   it('shard 0 of an activated tenant carries an always-firing rule that reaches the receiver end to end', async () => {
     const tenant = newTenant()
     const { stub, w, notifier } = await setup({ deadman: true, heartbeatMs: 5 * MIN }, tenant)
-    ok(await notifier.setConfig(tenant, amConfig({ route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '10m' } })))
+    ok(await notifier.setConfig(tenant, amConfig({ route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '10m', routes: [{ match: { alertname: 'DeadMansSwitch' } }] } })))
     const h = ok(await stub.health(tenant))
     expect(h.groups.map((g) => g.name)).toEqual(['viz:deadman'])
     const t1 = await nextTick(stub, tenant)
@@ -578,7 +578,7 @@ describe("dead-man's switch", () => {
   it('while the ruler ticks the switch keeps repeating; when the ruler stops, the notifier resolves it by itself', async () => {
     const tenant = newTenant()
     const { stub, w, notifier } = await setup({ deadman: true, heartbeatMs: 5 * MIN }, tenant)
-    ok(await notifier.setConfig(tenant, amConfig({ route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '10m' } })))
+    ok(await notifier.setConfig(tenant, amConfig({ route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '10m', routes: [{ match: { alertname: 'DeadMansSwitch' } }] } })))
     const t1 = await nextTick(stub, tenant)
     await runNotifierUntil(notifier, tenant, world.now)
     // 30 minutes of healthy ticking: the ruler refreshes the alert at each heartbeat.
