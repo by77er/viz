@@ -141,7 +141,7 @@ An investigation usually goes from an alert to a metric, to the traces behind it
 | What do the logs say? | `query` with `lang` `logql`, such as `{service_name="checkout"} \|= "timeout"` | How many lines of each level over time, then the lines grouped into patterns with an example of each; `format` `lines` lists every line |
 | Will this query work, and what would it read? | `validate_query` with `lang` | The place of an error, names that no data has, and the files, bytes and rows it would read |
 
-Answers stay small whatever the size of the data: a trace of 5,000 spans comes back as a page of text, and so do the thousands of log lines that one query may read, with counts of what is not shown and a way to the rest. A query over the store's limits is refused whole, never cut short, and the refusal names a shorter range that should fit.
+Answers stay small whatever the size of the data: a trace of 5,000 spans comes back as a page of text, and so do the thousands of log lines that one query may read, with counts of what is not shown and a way to the rest. A query over the store's limits is refused whole, and the refusal names a shorter range that should fit. An answer that is over less than you asked for says so at its top: when `get_trace` is given a time with `at`, it looks for spans that started within two hours of it and says that, and without `at` it looks for every part of the trace.
 
 ## Sign-in with OAuth {#sign-in}
 

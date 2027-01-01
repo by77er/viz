@@ -65,6 +65,8 @@ A query over many series is split over workers by itself. One worker holds at mo
 
 `start` and `end` are Unix seconds; the two paths of TraceQL metrics also take Unix nanoseconds and RFC 3339, and `since`, a duration before now, in place of both. A trace comes as JSON, or as protobuf with `Accept: application/protobuf`. Tempo's answers have no envelope, and its errors are plain text.
 
+The points of a TraceQL chart lie at multiples of the step and count the spans of the range alone. Where `start` or `end` lies between two points, the first or the last one holds only a part of its step, and a count or a rate there is too low: give both as multiples of the step.
+
 ```traceql title=TraceQL
 { resource.service.name = "checkout" && span.http.response.status_code >= 500 }
 ```
