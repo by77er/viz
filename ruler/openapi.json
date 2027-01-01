@@ -16,23 +16,28 @@
    "description": "Prometheus-compatible, read-only"
   },
   {
-   "name": "monitors"
+   "name": "monitors",
+   "description": "Monitors, and who has taken their alerts"
   },
   {
-   "name": "groups"
+   "name": "groups",
+   "description": "Rule groups, and the rule file"
   },
   {
-   "name": "silences"
+   "name": "silences",
+   "description": "Silences, ended or taken back"
   },
   {
-   "name": "notifier"
+   "name": "notifier",
+   "description": "Who is told, in Alertmanager's own configuration"
   }
  ],
  "paths": {
   "/api/v1/rules": {
    "get": {
     "operationId": "prometheusRules",
-    "summary": "Rule groups with health and active alerts, in Prometheus' /api/v1/rules shape",
+    "summary": "Rules and their alerts, as Prometheus answers them",
+    "description": "Rule groups with their health and active alerts, in the shape of Prometheus' /api/v1/rules.",
     "tags": [
      "prometheus"
     ],
@@ -65,10 +70,13 @@
       }
      },
      "401": {
-      "$ref": "#/components/responses/Unauthorized"
+      "$ref": "#/components/responses/PromUnauthorized"
      },
      "403": {
-      "$ref": "#/components/responses/Forbidden"
+      "$ref": "#/components/responses/PromForbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/PromUnavailable"
      }
     },
     "parameters": [
@@ -157,7 +165,8 @@
   "/api/v1/alerts": {
    "get": {
     "operationId": "prometheusAlerts",
-    "summary": "Active (pending and firing) alerts, in Prometheus' /api/v1/alerts shape",
+    "summary": "Pending and firing alerts, as Prometheus answers them",
+    "description": "In the shape of Prometheus' /api/v1/alerts.",
     "tags": [
      "prometheus"
     ],
@@ -180,10 +189,13 @@
       }
      },
      "401": {
-      "$ref": "#/components/responses/Unauthorized"
+      "$ref": "#/components/responses/PromUnauthorized"
      },
      "403": {
-      "$ref": "#/components/responses/Forbidden"
+      "$ref": "#/components/responses/PromForbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/PromUnavailable"
      }
     }
    }
@@ -191,7 +203,8 @@
   "/api/v1/monitors": {
    "get": {
     "operationId": "listMonitors",
-    "summary": "List monitors with the fields the Monitors screen shows",
+    "summary": "List monitors",
+    "description": "With the fields that the Monitors screen shows.",
     "tags": [
      "monitors"
     ],
@@ -265,11 +278,17 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -290,7 +309,8 @@
    },
    "post": {
     "operationId": "createMonitor",
-    "summary": "Create a monitor: one alerting rule plus its presentation",
+    "summary": "Create a monitor",
+    "description": "One alerting rule and how it is presented.",
     "tags": [
      "monitors"
     ],
@@ -302,16 +322,6 @@
      }
     ],
     "responses": {
-     "201": {
-      "description": "Created",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/MonitorSaved"
-        }
-       }
-      }
-     },
      "200": {
       "description": "Dry run: what would be created; nothing was saved",
       "content": {
@@ -322,14 +332,33 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
+     "201": {
+      "description": "Created",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MonitorSaved"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -352,7 +381,8 @@
   "/api/v1/monitors/groups": {
    "get": {
     "operationId": "listGroups",
-    "summary": "Rule groups as rule-file JSON, with the shard that holds each",
+    "summary": "List rule groups",
+    "description": "As the JSON of a rule file, with the shard that holds each.",
     "tags": [
      "groups"
     ],
@@ -387,6 +417,9 @@
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     }
    }
@@ -394,7 +427,8 @@
   "/api/v1/monitors/groups/{name}": {
    "put": {
     "operationId": "putGroup",
-    "summary": "Create or replace a rule group; alert state follows rules whose name, expression and labels are unchanged",
+    "summary": "Create or replace a rule group",
+    "description": "The state of an alert follows a rule whose name, expression and labels are unchanged.",
     "tags": [
      "groups"
     ],
@@ -416,14 +450,23 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -447,7 +490,8 @@
    },
    "delete": {
     "operationId": "deleteGroup",
-    "summary": "Delete a rule group; its firing alerts are resolved",
+    "summary": "Delete a rule group",
+    "description": "Its firing alerts are resolved.",
     "tags": [
      "groups"
     ],
@@ -480,17 +524,36 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
-     },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "The built-in watchdog group cannot be deleted",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -521,7 +584,8 @@
   "/api/v1/monitors/rulefile": {
    "get": {
     "operationId": "exportRuleFile",
-    "summary": "Export every group as a Prometheus rule file (YAML)",
+    "summary": "Export all groups as a rule file",
+    "description": "A Prometheus rule file, as YAML.",
     "tags": [
      "groups"
     ],
@@ -555,6 +619,9 @@
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -571,7 +638,8 @@
    },
    "post": {
     "operationId": "importRuleFile",
-    "summary": "Import a Prometheus rule file (YAML, or the same document as JSON); groups are created or replaced by name",
+    "summary": "Import a rule file",
+    "description": "A Prometheus rule file as YAML, or the same document as JSON. Groups are created or replaced by name.",
     "tags": [
      "groups"
     ],
@@ -593,14 +661,23 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -614,7 +691,7 @@
       "application/yaml": {
        "schema": {
         "type": "string",
-        "description": "The YAML subset documented in ruler/README.md: no anchors, aliases, merge keys or tags."
+        "description": "YAML without anchors, aliases, merge keys or tags."
        }
       },
       "application/json": {
@@ -643,7 +720,8 @@
   "/api/v1/monitors/backtest": {
    "post": {
     "operationId": "backtest",
-    "summary": "If this rule had existed: the intervals it would have been pending and firing, with the annotations each alert would have carried, and the counts, from one computation. Alerting, anomaly and SLO rules",
+    "summary": "Try a rule on the past, before it exists",
+    "description": "The intervals it would have been pending and firing, with the annotations each alert would have carried, and the counts, from one computation. For alerting, anomaly and SLO rules.",
     "tags": [
      "monitors"
     ],
@@ -665,6 +743,21 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/BacktestRefused"
+     },
      "502": {
       "description": "The range evaluation failed",
       "content": {
@@ -675,14 +768,8 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/BacktestRefused"
-     },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "403": {
-      "$ref": "#/components/responses/Forbidden"
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "requestBody": {
@@ -700,8 +787,8 @@
   "/api/v1/monitors/detectors": {
    "get": {
     "operationId": "listDetectors",
-    "summary": "What each anomaly detector is for, its defaults and the evidence behind them",
-    "description": "Scores are NAB's normalised score in its three cost profiles, from the Numenta Anomaly Benchmark under a held-out protocol (parameters chosen on one half of the files, scored on the other) and from the Server Machine Dataset (SMD), with every parameter frozen on NAB before SMD was fetched. Each line of a detector's evidence says which kind it is: held_out, confirmed or not_confirmed on SMD, or post_hoc (chosen or scored after seeing the results it is compared with). Nothing here was measured on viz's own data.",
+    "summary": "What each anomaly detector is for",
+    "description": "With its defaults and the evidence behind them. Scores are NAB's normalised score in its three cost profiles, from the Numenta Anomaly Benchmark under a held-out protocol (parameters chosen on one half of the files, scored on the other) and from the Server Machine Dataset (SMD), with every parameter frozen on NAB before SMD was fetched. Each line of a detector's evidence says which kind it is: held_out, confirmed or not_confirmed on SMD, or post_hoc (chosen or scored after seeing the results it is compared with). Nothing here was measured on viz's own data.",
     "tags": [
      "monitors"
     ],
@@ -728,6 +815,9 @@
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     }
    }
@@ -735,8 +825,8 @@
   "/api/v1/monitors/notifier": {
    "get": {
     "operationId": "getNotifierConfig",
-    "summary": "The notifier config (Alertmanager shape) with every secret redacted",
-    "description": "A webhook's `secret` is shown as `has_secret`. An address is shown as where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`: its path or query can be a credential. The mark is random, and the same wherever the same address stands. A field viz does not use (a config saved by an earlier release can hold one) is shown as `…`.",
+    "summary": "The notifier config",
+    "description": "In Alertmanager's shape, with every secret redacted. A webhook's `secret` is shown as `has_secret`. An address is shown as where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`: its path or query can be a credential. The mark is random, and the same wherever the same address stands. A field viz does not use (a config saved by an earlier release can hold one) is shown as `…`.",
     "tags": [
      "notifier"
     ],
@@ -782,13 +872,16 @@
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     }
    },
    "put": {
     "operationId": "putNotifierConfig",
-    "summary": "Replace the notifier config. A webhook `secret` is write-only: omitted, the stored one is kept; empty, it is removed",
-    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery, and as the message may have arrived all the same, it is sent there again only after `repeat_interval` (one that tells of an end after four hours at the latest), or when the settings change. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. Every destination the new config names hears at once what fires, unless it has been told already. A notification still waiting for an address that is gone, or that gets other messages now, is given up on, with the reason in the monitor's history, and decided again.",
+    "summary": "Replace the notifier config",
+    "description": "A webhook's `secret` can be written and never read: left out, the stored one is kept; empty, it is removed. A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery, and as the message may have arrived all the same, it is sent there again only after `repeat_interval` (one that tells of an end after four hours at the latest), or when the settings change. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. Every destination the new config names hears at once what fires, unless it has been told already. A notification still waiting for an address that is gone, or that gets other messages now, is given up on, with the reason in the monitor's history, and decided again.",
     "tags": [
      "notifier"
     ],
@@ -835,14 +928,23 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -863,8 +965,8 @@
    },
    "delete": {
     "operationId": "deleteNotifierConfig",
-    "summary": "Remove the notifier config: every alert goes to the webhook of the tenant's settings again",
-    "description": "Grouped by `alertname`; to nobody, if the settings have no webhook. Stored secrets are removed with it. Answers the same when there is no config.",
+    "summary": "Remove the notifier config",
+    "description": "Every alert goes to the webhook of the tenant's settings again. Grouped by `alertname`; to nobody, if the settings have no webhook. Stored secrets are removed with it. Answers the same when there is no config.",
     "tags": [
      "notifier"
     ],
@@ -904,11 +1006,23 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -975,6 +1089,9 @@
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     }
    }
@@ -982,7 +1099,8 @@
   "/api/v1/monitors/silences/undo": {
    "post": {
     "operationId": "undoSilence",
-    "summary": "Undo a silence call while its undo window is open: the silences are removed as if never made",
+    "summary": "Undo a silence",
+    "description": "While its undo window is open: the silences are removed as if never made.",
     "tags": [
      "silences"
     ],
@@ -1015,6 +1133,18 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
      "410": {
       "description": "The undo window has closed",
       "content": {
@@ -1025,17 +1155,14 @@
        }
       }
      },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
      },
      "422": {
       "$ref": "#/components/responses/Invalid"
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "403": {
-      "$ref": "#/components/responses/Forbidden"
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1099,17 +1226,26 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
-     },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1145,7 +1281,8 @@
   "/api/v1/monitors/{id}": {
    "get": {
     "operationId": "getMonitor",
-    "summary": "One monitor with its history: state transitions and notifications, who, what and when",
+    "summary": "One monitor, with its history",
+    "description": "Its changes of state and its notifications: who, what and when.",
     "tags": [
      "monitors"
     ],
@@ -1183,14 +1320,17 @@
        }
       }
      },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
-     },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1201,7 +1341,8 @@
    },
    "put": {
     "operationId": "updateMonitor",
-    "summary": "Update a monitor; its id and history are kept",
+    "summary": "Update a monitor",
+    "description": "Its id and its history are kept.",
     "tags": [
      "monitors"
     ],
@@ -1223,6 +1364,18 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
      "409": {
       "description": "The rule has no monitor metadata",
       "content": {
@@ -1233,17 +1386,14 @@
        }
       }
      },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
      },
      "422": {
       "$ref": "#/components/responses/Invalid"
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "403": {
-      "$ref": "#/components/responses/Forbidden"
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1267,7 +1417,8 @@
    },
    "delete": {
     "operationId": "deleteMonitor",
-    "summary": "Delete a monitor; its firing alerts are resolved and its history is dropped",
+    "summary": "Delete a monitor",
+    "description": "Its firing alerts are resolved and its history is dropped.",
     "tags": [
      "monitors"
     ],
@@ -1303,17 +1454,26 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
-     },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1344,7 +1504,8 @@
   "/api/v1/monitors/{id}/acknowledge": {
    "post": {
     "operationId": "acknowledgeMonitor",
-    "summary": "Acknowledge the monitor's firing alerts: records who and when, stops repeat notifications until each alert resolves, hides nothing",
+    "summary": "Acknowledge a monitor's firing alerts",
+    "description": "Records who and when, and stops repeated notifications until each alert resolves. It hides nothing.",
     "tags": [
      "monitors"
     ],
@@ -1366,17 +1527,26 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
-     },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1402,7 +1572,8 @@
   "/api/v1/monitors/{id}/unacknowledge": {
    "post": {
     "operationId": "unacknowledgeMonitor",
-    "summary": "Take the acknowledgement back; repeat notifications resume",
+    "summary": "Take an acknowledgement back",
+    "description": "Repeated notifications resume.",
     "tags": [
      "monitors"
     ],
@@ -1424,17 +1595,26 @@
        }
       }
      },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
-     },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1460,7 +1640,8 @@
   "/api/v1/monitors/{id}/silence": {
    "post": {
     "operationId": "silenceMonitor",
-    "summary": "Silence the monitor's firing alerts for a duration: one Alertmanager-style silence per alert, matching exactly its labels. Returns an undo token, once",
+    "summary": "Silence a monitor's firing alerts",
+    "description": "For a duration: one silence for each alert, in Alertmanager's style, that matches exactly its labels. Returns a token to undo it, once.",
     "tags": [
      "monitors"
     ],
@@ -1482,17 +1663,26 @@
        }
       }
      },
-     "404": {
-      "$ref": "#/components/responses/NotFound"
-     },
-     "422": {
-      "$ref": "#/components/responses/Invalid"
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
      "403": {
       "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     },
     "parameters": [
@@ -1539,7 +1729,8 @@
   "/api/v1/monitors/{id}/backtest": {
    "post": {
     "operationId": "backtestMonitor",
-    "summary": "A saved monitor over a past range, as it is stored, at its interval: when it would have fired and resolved, with the explanation each alert would have carried",
+    "summary": "Try a saved monitor on the past",
+    "description": "As it is stored, at its interval: when it would have fired and resolved, with the explanation each alert would have carried.",
     "tags": [
      "monitors"
     ],
@@ -1597,8 +1788,20 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
      },
      "422": {
       "$ref": "#/components/responses/BacktestRefused"
@@ -1613,11 +1816,8 @@
        }
       }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "403": {
-      "$ref": "#/components/responses/Forbidden"
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
      }
     }
    }
@@ -1735,6 +1935,46 @@
      }
     }
    },
+   "PromUnauthorized": {
+    "description": "Missing, malformed, unknown, disabled or wrong API key",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/PromError"
+      }
+     }
+    }
+   },
+   "PromForbidden": {
+    "description": "The key lacks the scope this operation needs",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/PromError"
+      }
+     }
+    }
+   },
+   "BadRequest": {
+    "description": "The request cannot be read: the body is not JSON, or a parameter has a value it cannot have",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "TooLarge": {
+    "description": "The request body is too large",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
    "NotFound": {
     "description": "No such resource for this tenant",
     "content": {
@@ -1798,6 +2038,42 @@
          "$ref": "#/components/schemas/OverBudget"
         }
        ]
+      }
+     }
+    }
+   },
+   "Unavailable": {
+    "description": "The service cannot answer now, for instance in the middle of a deployment; nothing was changed. Ask again after `Retry-After`",
+    "headers": {
+     "Retry-After": {
+      "description": "Seconds to wait before asking again",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    },
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "PromUnavailable": {
+    "description": "The service cannot answer now, for instance in the middle of a deployment. Ask again after `Retry-After`",
+    "headers": {
+     "Retry-After": {
+      "description": "Seconds to wait before asking again",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    },
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/PromError"
       }
      }
     }
@@ -3593,7 +3869,7 @@
    },
    "AnomalyInput": {
     "type": "object",
-    "description": "An anomaly monitor: `query` is the series to watch (a gauge, or rate() of a counter) and a detector, not a condition, decides when it alerts. Defaults follow the evidence (GET /api/v1/monitors/detectors; design D33): detector robust_z with the quantile spread (windowPoints 1500, k 2, spreadQuantile 0.99), or threshold when severity is page; severity ticket (info for cusum); for 0s and keepFiringFor 10m; maxSeries 100, or what fits the per-rule state limit (18 for the default detector). Until 2026-11-19 the default was ewma; monitors saved then keep it, and a monitor saved again keeps the defaults it was stored with for every field it leaves out.",
+    "description": "An anomaly monitor: `query` is the series to watch (a gauge, or rate() of a counter) and a detector, not a condition, decides when it alerts. Defaults follow the evidence (GET /api/v1/monitors/detectors): detector robust_z with the quantile spread (windowPoints 1500, k 2, spreadQuantile 0.99), or threshold when severity is page; severity ticket (info for cusum); for 0s and keepFiringFor 10m; maxSeries 100, or what fits the per-rule state limit (18 for the default detector). Until 2026-11-19 the default was ewma; monitors saved then keep it, and a monitor saved again keeps the defaults it was stored with for every field it leaves out.",
     "properties": {
      "detector": {
       "enum": [
@@ -3648,7 +3924,7 @@
      "incremental",
      "reason"
     ],
-    "description": "What the detector reads, classified like a rule's query (design §7).",
+    "description": "What the detector reads, classified like a rule's query.",
     "properties": {
      "tick": {
       "enum": [
@@ -4074,7 +4350,7 @@
      "message",
      "finishedAt"
     ],
-    "description": "How warming an anomaly or SLO rule from history went (contracts/rules.ts `WarmupStatus`, contract version 4). The read is planned first (the engine's plan, nothing fetched); over the budget it is refused whole and the rule starts cold.",
+    "description": "How warming an anomaly or SLO rule from history went. The read is planned first (the engine's plan, nothing fetched); over the budget it is refused whole and the rule starts cold.",
     "properties": {
      "status": {
       "enum": [
@@ -4178,7 +4454,7 @@
         "type": "null"
        }
       ],
-      "description": "With status refused over a budget: which one (contracts/rules.ts `HistoryBudget`, contract version 5), as for a backtest's over_budget. Absent or null otherwise, and in statuses stored before the field existed"
+      "description": "With status refused over a budget: which one, as for a backtest's over_budget. Absent or null otherwise, and in statuses stored before the field existed"
      }
     }
    },
@@ -4188,7 +4464,7 @@
      "objective",
      "sli"
     ],
-    "description": "An SLO monitor (contract version 4): no query or condition; the SLI is the expression and the multi-window, multi-burn-rate alerts of the SRE Workbook decide (by default page 1h/5m at 14.4x and 6h/30m at 6x, ticket 1d/2h at 3x and 3d/6h at 1x). Each alert carries severity page or ticket. Default group slos/<interval>.",
+    "description": "An SLO monitor: no query or condition; the SLI is the expression and the multi-window, multi-burn-rate alerts of the SRE Workbook decide (by default page 1h/5m at 14.4x and 6h/30m at 6x, ticket 1d/2h at 3x and 3d/6h at 1x). Each alert carries severity page or ticket. Default group slos/<interval>.",
     "properties": {
      "objective": {
       "type": "number",
@@ -4533,7 +4809,7 @@
         "type": "null"
        }
       ],
-      "description": "Which budget the run was over (contracts/rules.ts `HistoryBudget`, contract version 5): scan_samples or bytes (the engine's plan against maxBacktestScanSamples / maxBacktestBytes; scan_samples when both), queries (more than 1,000 range queries), memory (the memory model), cpu (the CPU model). Null when what refused it is not a budget of the ruler: the engine's own limits would refuse the read, or its cost could not be asked. The numbers are in plan, budget, memory and cpu; a value a client does not know is a budget it cannot name"
+      "description": "Which budget the run was over: scan_samples or bytes (the engine's plan against maxBacktestScanSamples / maxBacktestBytes; scan_samples when both), queries (more than 1,000 range queries), memory (the memory model), cpu (the CPU model). Null when what refused it is not a budget of the ruler: the engine's own limits would refuse the read, or its cost could not be asked. The numbers are in plan, budget, memory and cpu; a value a client does not know is a budget it cannot name"
      },
      "plan": {
       "oneOf": [
@@ -4642,6 +4918,11 @@
      },
      "delivery": {
       "$ref": "#/components/schemas/NotifierDelivery"
+     },
+     "dryRun": {
+      "type": "boolean",
+      "writeOnly": true,
+      "description": "In a request only: `true` checks the config and saves nothing."
      }
     }
    },
