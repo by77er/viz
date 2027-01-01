@@ -3,6 +3,7 @@ import { TABLE_BUCKETS, formatDuration, isoOf } from '../args'
 import type { PromData } from '../clients'
 import type { CursorState, Item } from '../page'
 import type { Session } from '../session'
+import { durationText } from '../signals'
 import { type ToolResult, pagedResult } from '../tool'
 import { MAX, cell, clean, cleanLabels, labelsText } from '../untrusted'
 import { type TimeRange, pinRange, rangeText } from './common'
@@ -73,6 +74,23 @@ function gridOf(times: number[], r: TimeRange): { ends: number[]; per: number; u
   return { ends, per, uneven: n % per !== 0, after: Math.max(0, Math.round((r.end - ends[ends.length - 1]!) * 1000) / 1000), bucket: (t) => Math.floor(Math.round((t - first) / r.step) / per) }
 }
 
+/**
+ * TraceQL's points stand at multiples of the step and count the spans of the range alone, so a range
+ * that begins or ends between two of them leaves a part of a step to the first or the last one.
+ */
+export function edgesText(r: TimeRange): string {
+  const [start, end, step] = [r.start, r.end, r.step].map((x) => Math.round(x * 1000)) as [number, number, number]
+  const first = step - (start % step)
+  const last = end % step || step
+  if (first === step && last === step) return ''
+  const of = (ms: number) => `${durationText(ms * 1e6)} of its ${durationText(step * 1e6)}`
+  const low = 'so a count or a rate there reads too low.\n'
+  if (Math.floor(start / step) + 1 >= Math.ceil(end / step)) return `The one point holds ${of(end - start)}, ${low}`
+  if (last === step) return `The range begins between two points: the first holds ${of(first)}, ${low}`
+  if (first === step) return `The range ends between two points: the last holds ${of(last)}, ${low}`
+  return `The range begins and ends between two points: the first holds ${of(first)}, the last ${durationText(last * 1e6)}, ${low}`
+}
+
 export type NumbersFormat = 'digest' | 'table' | 'series'
 
 export interface NumbersSpec {
@@ -92,8 +110,8 @@ export interface NumbersSpec {
   link?: string
   /** Cleaned. */
   warnings: string[]
-  /** The longest window a value is made from, in seconds: a table says when its steps are longer. */
-  window?: number | null
+  /** The windows a value is made from, in seconds, as far as they are known: a table says when one is shorter than its steps. */
+  windows?: number[]
   /** What the numbers are of, when it is not "range …" or "instant at …". */
   when?: string
   /** Trusted lines: before the header, after it, and after the data. */
@@ -142,7 +160,7 @@ export function numbersResult(q: NumbersSpec, data: PromData): ToolResult {
   const shaped = data.resultType === 'matrix' ? { resultType: 'matrix' as const, result: kept.map((x) => ({ metric: x.metric, values: x.values! })) } : { resultType: 'vector' as const, result: kept.map((x) => ({ metric: x.metric, value: x.value! })) }
 
   const prelude = link + (warnings.length ? `warnings: ${warnings.join(' ; ')}\n` : '') + (total === 0 ? (q.noneText ?? '') : '')
-  const none = total === 0 ? `No data: the query returned no series over this range. ${q.none ?? EMPTY}\n` : ''
+  const none = total === 0 ? `No data: the query returned no series ${instant && !q.when ? 'at this time' : 'over this range'}. ${q.none ?? EMPTY}\n` : ''
   const meta = { resultType: data.resultType, seriesTotal: total, seriesDigested: kept.length, complete, completeness, ...(none ? { explanation: none.trimEnd() } : {}), format, instant, range: { start: r.start, end: r.end, step: r.step } }
 
   if (format === 'digest') {
@@ -186,7 +204,10 @@ export function numbersResult(q: NumbersSpec, data: PromData): ToolResult {
     const shape = !g
       ? ', one value each'
       : ` × ${ends.length} bucket(s) of ${formatDuration(r.step * g.per)} (${g.per === 1 ? 'the value at the end of each' : `the last of ${g.uneven ? 'up to ' : ''}${g.per} points in each; the others are not shown`}${g.after > 0 ? `; the last ${formatDuration(g.after)} of the range come after them` : ''})`
-    const window = q.window && !instant && q.window < r.step ? `Each value is over the ${formatDuration(q.window)} before it, not over the whole step of ${formatDuration(r.step)}: a window as long as the step leaves nothing out.\n` : ''
+    // The shortest decides: what the others see of a step says nothing of what this one leaves out.
+    const windows = instant ? [] : (q.windows ?? [])
+    const shortest = Math.min(...windows)
+    const window = shortest < r.step ? `${windows.some((x) => x !== shortest) ? 'The shortest window is over' : 'Each value is over'} the ${formatDuration(shortest)} before ${windows.some((x) => x !== shortest) ? 'each value' : 'it'}, not over the whole step of ${formatDuration(r.step)}: a window as long as the step leaves nothing out.\n` : ''
     const header = `${title}table, ${total} series${shape}; ${completeness}.\n${none || `${q.about ?? ''}${window}Columns: series then ${g ? 'bucket end times' : 'the value at'} ${ends.map(isoOf).join(' ')}\n`}`
     return pagedResult({ ...base, header, items, prelude, meta, data: { ...beside, bucketEnds: ends } })
   }

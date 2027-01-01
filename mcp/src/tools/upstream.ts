@@ -128,7 +128,7 @@ export function promError(res: Extract<Result<unknown>, { ok: false }>, expr: st
 }
 
 /** What the query service refused, as an error with the next step in it. The refusal's own text is shown as data. */
-export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { lang: SignalLang; expr: string; r: TimeRange; what?: string }): ToolError {
+export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { lang: SignalLang; expr: string; r: TimeRange; whole?: TimeRange; what?: string }): ToolError {
   const name = LANG_NAME[q.lang]
   const what = q.what ?? 'the query'
   const detail = `error (${clean(res.errorType, { max: 40 })}): ${clean(res.error, { kind: 'expr', max: 700 })}\n`
@@ -143,11 +143,13 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
   const limit = limitName(res.error)
   if (limit) {
     const w = shorterRange(res.error, q.r)
+    // Without an expression of the caller's there are no braces to fill.
     const other =
-      q.lang === 'traceql'
+      !q.expr ? (w ? '' : 'The range cannot be made shorter: query one service by name.')
+      : q.lang === 'traceql'
         ? 'Conditions do not make a trace query smaller: every span of the range is read.'
-        : 'Or select fewer streams: more labels in the braces make a log query smaller, line filters do not.'
-    return new ToolError('query-failed', `${what[0]!.toUpperCase()}${what.slice(1)} would read more than one query may (${limit}); nothing was read in part.`, `${w ? `Ask for a shorter range; this one should fit: ${rangeArgs(w)}. ${callsText(q.r, w)} ` : ''}${other}`, {
+        : `${w ? 'Or select' : 'Select'} fewer streams: more labels in the braces make a log query smaller, line filters do not.`
+    return new ToolError('query-failed', `${what[0]!.toUpperCase()}${what.slice(1)} would read more than one query may (${limit}); nothing was read in part.`, `${w ? `Ask for a shorter range; this one should fit: ${rangeArgs(w)}. ${callsText(q.whole ?? q.r, w)} ` : ''}${other}`.trimEnd(), {
       status: 422,
       detail,
       ...(w ? { meta: { suggestedRange: { from: w.start, to: w.end } } } : {}),
@@ -160,7 +162,7 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
     return new ToolError('query-failed', `${what[0]!.toUpperCase()}${what.slice(1)} did not finish in time; nothing was answered in part.`, `${w ? `Ask for a shorter range, for example ${rangeArgs(w)}, or ask` : 'Ask'} again: a second run can be faster.`, { status: 502, detail })
   }
   if (res.errorType === 'execution') return new ToolError('query-failed', `${name} could not be evaluated over these ${q.lang === 'logql' ? 'lines' : 'spans'}.`, q.lang === 'logql' ? 'Lines the query could not parse carry __error__: add | __error__="" before the aggregation to leave them out.' : 'Change the expression as the detail says.', { status: 422, detail })
-  if (res.errorType === 'too_large') return new ToolError('query-failed', 'The answer is larger than this server reads.', 'Ask for less: a lower "limit", a shorter range, or an aggregation.', { status: 422, detail })
+  if (res.errorType === 'too_large') return new ToolError('query-failed', 'The answer is larger than this server reads.', q.expr ? `Ask for less: a lower "limit"${q.lang === 'logql' ? ' such as 40' : ''}, a shorter range, or an aggregation.` : 'Ask for a shorter range with "from" and "to".', { status: 422, detail })
   return new ToolError('query-failed', `The query service did not answer (${errorKind(res.errorType)}).`, 'Retry in a moment; narrow the query if it keeps failing.', { status: res.status >= 500 ? 502 : 422, detail })
 }
 

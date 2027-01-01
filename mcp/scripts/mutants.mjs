@@ -296,7 +296,7 @@ const MUTANTS = [
   },
   {
     name: 'D110: a refusal over a limit does not name a range that should fit',
-    changes: [['src/tools/upstream.ts', 'const w = shorterRange(res.error, q.r)\n    const other', 'const w = null as ReturnType<typeof shorterRange>\n    const other']],
+    changes: [['src/tools/upstream.ts', 'const w = shorterRange(res.error, q.r)\n    // Without', 'const w = null as ReturnType<typeof shorterRange>\n    // Without']],
   },
   {
     name: 'D110: search_telemetry reads a shorter range without saying so',
@@ -416,7 +416,7 @@ const MUTANTS = [
   },
   {
     name: "D110: a trace that goes on after what was read around \"at\" is not said to",
-    changes: [["src/tools/trace.ts", "note = 'Note: only the spans that started within", "void 'Note: only the spans that started within"]],
+    changes: [["src/tools/trace.ts", "} else near = ' Only", "} else void ' Only"]],
     tests: ["test/traces.test.ts"],
   },
   {
@@ -536,7 +536,7 @@ const MUTANTS = [
   },
   {
     name: "D110: a table does not say that its windows are shorter than its steps",
-    changes: [["src/tools/numbers.ts", "q.window && !instant && q.window < r.step", "q.window && !instant && q.window < 0"]],
+    changes: [["src/tools/numbers.ts", "const windows = instant ? [] : (q.windows ?? [])", "const windows: number[] = []"]],
     tests: ['test/reading.test.ts'],
   },
   {
@@ -633,6 +633,142 @@ const MUTANTS = [
     name: 'D110: a list of the control plane keeps no room for the cursor it continues with',
     changes: [['src/tools/dashboards.ts', '({ o, p: { rc, k: o } })', '({ o })']],
     tests: ['test/budget.test.ts'],
+  },
+  // What an answer says of what it did not read
+  {
+    name: "D110: a trace read around \"at\" says what was not looked for only when something read shows it",
+    changes: [["src/tools/trace.ts", "near: whole ? '' : near", "near: ''"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: one span of a trace read around \"at\" does not say that",
+    changes: [["src/tools/trace.ts", "resource it ran in.${q.near}", "resource it ran in."]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a search gives \"at\" for a trace longer than what is read around it",
+    changes: [["src/tools/found.ts", "best.durationMs * 1e6 < Number(TRACE_MARGIN_NS)", "best.durationMs < 1e99"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a short row does not say that its matched spans took another time",
+    changes: [["src/tools/found.ts", "x.took === rows[i - 1]!.took ?", "x.took !== '' ?"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: a row is shortened though its errors or its services are others",
+    changes: [["src/tools/found.ts", "JSON.stringify([where, stats, count, listed", "JSON.stringify([count, listed"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: a trace of one span has \"1 spans\"",
+    changes: [["src/tools/found.ts", "${plural(spans, 'span')}, ", "${spans} spans, "]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: an empty answer at an instant speaks of the range",
+    changes: [["src/tools/query.ts", "lang === 'logql' ? lookedAt(q.expr, q.r, q.instant) : ''", "''"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: an empty answer does not say that an offset moved what was looked at",
+    changes: [["src/tools/names.ts", "  if (offset) return", "  if (offset && r.step < 0) return"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: an empty answer does not say what lies between its windows",
+    changes: [["src/tools/names.ts", "if (shortest < r.step) return", "if (shortest < 0) return"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: an empty answer does not say that the end of the range was not looked at",
+    changes: [["src/tools/names.ts", "if (after > 0 && after < r.step) return", "if (after < 0) return"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: the filters after one selection are blamed where there are two",
+    changes: [["src/tools/names.ts", "selectorsIn(expr).length > 1", "selectorsIn(expr).length > 99"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: PromQL at an instant without a series speaks of a range",
+    changes: [["src/tools/numbers.ts", "instant && !q.when ? 'at this time'", "instant && r.step < 0 ? 'at this time'"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: the first and the last point of a TraceQL range do not say what they hold",
+    changes: [["src/tools/query.ts", "${edgesText(r)}${unset}", "${unset}"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: one point that holds a part of its step is described as two",
+    changes: [["src/tools/numbers.ts", "Math.floor(start / step) + 1 >= Math.ceil(end / step)", "start > end"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: the longest window decides whether a table leaves something out",
+    changes: [["src/tools/numbers.ts", "const shortest = Math.min(...windows)", "const shortest = Math.max(...windows)"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: a window is called short only under half a step",
+    changes: [["src/tools/numbers.ts", "shortest < r.step ?", "shortest < r.step / 2 ?"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: the refused log lines of a trace propose arguments that get_trace does not take",
+    changes: [["src/tools/trace.ts", "throw smaller ?", "throw !res ?"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: a range that was shortened here is said to need widening",
+    changes: [["src/tools/discover.ts", "  shortened ? `There are no", "  what === '' ? `There are no"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: a refused search counts the calls of the part it was shortened to",
+    changes: [["src/tools/upstream.ts", "callsText(q.whole ?? q.r, w)", "callsText(q.r, w)"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: an application approved for metrics lists the labels of log streams",
+    changes: [["src/clients.ts", "    logLabels: no,", "    logLabels: q.logLabels,"]],
+    tests: ["test/clients.test.ts"],
+  },
+  {
+    name: "D110: a line of a data block begins like one of this server's own",
+    changes: [["src/untrusted.ts", "breakLines(breakRoles(body.endsWith('\\n') || body === '' ? body : body + '\\n'))", "breakRoles(body.endsWith('\\n') || body === '' ? body : body + '\\n')"]],
+    tests: ["test/injection.test.ts"],
+  },
+  {
+    name: "D110: a line of a data block begins like the sentence about data blocks",
+    changes: [["src/untrusted.ts", ".replace(LINE_NOTICE, '$1·')", ""]],
+    tests: ["test/injection.test.ts"],
+  },
+  {
+    name: "D110: lines too long for one answer are not asked for again in parts",
+    changes: [["src/tools/query.ts", "res.errorType === 'too_large' && limit > 1", "res.errorType === 'none' && limit > 1"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: a page of lines too long for one answer is refused",
+    changes: [["src/tools/lines.ts", "!fewer && wanted > 1", "!fewer && wanted < 0"]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: the lines of a trace too long for one answer are refused",
+    changes: [["src/tools/trace.ts", "&& most === MAX_TRACE_LINES)", "&& most < 0)"]],
+    tests: ["test/traces.test.ts"],
+  },
+  {
+    name: "D110: an answer does not say that it asked for fewer lines",
+    changes: [["src/tools/query.ts", "    spec.note += fewerText(limit)\n", ""]],
+    tests: ["test/reading.test.ts"],
+  },
+  {
+    name: "D110: a span that was not looked for is said not to exist",
+    changes: [["src/tools/trace.ts", "!hits.length && q.near", "!hits.length && q.near === 'x'"]],
+    tests: ["test/traces.test.ts"],
   },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))

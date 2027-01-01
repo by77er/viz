@@ -4,12 +4,12 @@ import type { Result } from '../clients'
 import { type LogEntry, type LokiStreams, SOURCE_LABELS, TRACE_LABELS, entriesOf, levelOf, matchedLines, plain, serviceOfLine, sharedLabels, spanOfLine } from '../logs'
 import { type CursorState, type Item, budgetOf, lazyItem } from '../page'
 import type { Session } from '../session'
-import { costText, countText, durationText, isoNs, plural, traceIdOf } from '../signals'
+import { TRACE_MARGIN_NS, costText, countText, durationText, isoNs, plural, rangeArgs, traceIdOf } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { type Attr, type SpanGroup, type Trace, type TraceSpan, ancestors, attr, childrenOf, criticalPath, durationNs, errorOrigins, mainRoot, outline, pathTime, traceOf } from '../traces'
 import { cell, clean, cleanLabels, joined, labelsText, MAX, pairsText, quoted } from '../untrusted'
 import { cursorOf } from './common'
-import { LABEL_CHARS, levelAndService, rowsText } from './lines'
+import { LABEL_CHARS, fewerText, levelAndService, rowsText } from './lines'
 import { ask, isLimit, signalError } from './upstream'
 
 /**
@@ -34,8 +34,6 @@ export const MAX_TRACE_LINES = 1000
 const LOG_MARGINS = [60, 5, 0]
 /** Services a log query names. */
 const MAX_SERVICES = 50
-/** With a time the query service reads the spans that started within this of it (`traceMarginMs`, D62), in nanoseconds. */
-const AT_MARGIN_NS = 2n * 3_600_000_000_000n
 
 interface Call {
   tool: string
@@ -46,8 +44,8 @@ interface Call {
   t: Trace
   maxTokens: number
   note: string
-  /** Read around the time given, and not from every index: a parent can have started before that. */
-  near: boolean
+  /** What was looked for, when that was not every span: a sentence for the first line of every view. What was read cannot show what was not. */
+  near: string
   /** "at" does not reach the whole trace: its later pages read it without. */
   whole: boolean
 }
@@ -152,8 +150,8 @@ function about(q: Call, services: number, origins: number): string {
     `${plural(t.spans.length, 'span')} of ${plural(services, 'service')} over ${durationText(Number(t.end - t.start))} from ${isoNs(t.start)}; ` +
     (failed ? `${countText(failed)} failed, the errors start in ${countText(origins)}` : 'none failed') +
     (t.roots.length > 1 ? `; ${countText(t.roots.length)} roots` : '') +
-    (t.orphans ? `; ${plural(t.orphans, 'span names', 'spans name')} a parent that is not here (not sent, ${q.near ? 'still to come, or started more than two hours before "at": without "at" every part is looked for' : 'or still to come'})` : '') +
-    '.\n'
+    (t.orphans ? `; ${plural(t.orphans, 'span names', 'spans name')} a parent that is not here (not sent, ${q.near ? 'still to come, or started earlier' : 'or still to come'})` : '') +
+    `.${q.near}\n`
   )
 }
 
@@ -301,6 +299,7 @@ function everySpan(q: Call): ToolResult {
 function oneSpan(q: Call, spanId: string): ToolResult {
   const { t } = q
   const hits = t.spans.filter((x) => x.id === spanId)
+  if (!hits.length && q.near) throw new ToolError('not-found', `No span ${spanId} is among those of the trace that started within two hours of "at".`, 'Call again without "at": then every part of the trace is looked for.', { status: 404 })
   if (!hits.length) throw new ToolError('not-found', `The trace has no span ${spanId}.`, 'Use a span id from get_trace of the same trace.', { status: 404 })
   const items: Item[] = []
   const add = (key: string, text: string, data: Record<string, unknown>) => items.push({ key: `${key}:${items.length}`, text: `${text}\n`, data })
@@ -336,7 +335,7 @@ function oneSpan(q: Call, spanId: string): ToolResult {
     s: q.s,
     args: q.args,
     maxTokens: q.maxTokens,
-    header: `${q.note}${grown(q)}get_trace: span ${spanId} of ${q.id}${hits.length > 1 ? `: ${hits.length} spans were sent with this id, all of them below` : ''}. Its events, attributes, links, children, then the resource it ran in.\n`,
+    header: `${q.note}${grown(q)}get_trace: span ${spanId} of ${q.id}${hits.length > 1 ? `: ${hits.length} spans were sent with this id, all of them below` : ''}. Its events, attributes, links, children, then the resource it ran in.${q.near}\n`,
     items,
     offset: q.c?.o ?? 0,
     pinned: pinned(q),
@@ -376,15 +375,20 @@ async function traceLogs(q: Call): Promise<ToolResult> {
     inText: number
   }
   type Refused = Extract<Result<LokiData>, { ok: false }>
+  let most = MAX_TRACE_LINES
   const read = async (sel: string, margin: number): Promise<Found | Refused> => {
-    const [label, text] = await Promise.all([labelQuery, textQuery].map((q) => ask(s, (o) => s.query.logs(q(sel, id), window(margin), { limit: MAX_TRACE_LINES, direction: 'forward' }, o), { query: true })))
+    const [label, text] = await Promise.all([labelQuery, textQuery].map((q) => ask(s, (o) => s.query.logs(q(sel, id), window(margin), { limit: most, direction: 'forward' }, o), { query: true })))
+    if ([label!, text!].some((x) => !x.ok && x.errorType === 'too_large') && most === MAX_TRACE_LINES) {
+      most = MAX_TRACE_LINES / 4
+      return read(sel, margin)
+    }
     if (!label!.ok) return label!
     if (!text!.ok) return text!
     const some = [label!.data as LokiStreams, text!.data as LokiStreams]
     const lists = some.map(entriesOf)
     const printed = new Set(lists[1]!)
     // Each answer is whole up to its last line, so the first lines of both together are the first of the trace.
-    const entries = lists.flat().sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).slice(0, MAX_TRACE_LINES)
+    const entries = lists.flat().sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).slice(0, most)
     return { entries, matched: lists.reduce((n, l, i) => n + Math.max(l.length, matchedLines(some[i]!) ?? 0), 0), inText: entries.filter((e) => printed.has(e)).length }
   }
 
@@ -412,7 +416,13 @@ async function traceLogs(q: Call): Promise<ToolResult> {
       }
     }
   }
-  if ('ok' in res) throw signalError(res, { lang: 'logql', expr: labelQuery(own, id), r: { start: Number(t.start / 1_000_000_000n), end: Number(t.end / 1_000_000_000n) + 1, step: 1 }, what: 'the log query for this trace' })
+  if ('ok' in res) {
+    const r = { start: Number(t.start / 1_000_000_000n), end: Number(t.end / 1_000_000_000n) + 1, step: 1 }
+    const e = signalError(res, { lang: 'logql', expr: labelQuery(own, id), r, what: 'the log query for this trace' })
+    // This tool takes no range and no labels: what makes the query smaller is asked of another one.
+    const smaller = ['timeout', 'too_large', 'execution'].includes(res.errorType)
+    throw smaller ? new ToolError(e.code, e.message, `Ask for the lines of one service: query with "lang": "logql", ${rangeArgs(r)} and {service_name="<a service of this trace>"} | trace_id="${id}", or |= "${id}" where the lines only print the id. The view "summary" names the services.`, { status: e.opts.status, detail: e.opts.detail }) : e
+  }
   const { entries, matched, inText } = res
   const shared = entries.length > 1 ? sharedLabels(entries) : []
   const onEvery = new Set(shared.map(([k]) => k))
@@ -435,7 +445,7 @@ async function traceLogs(q: Call): Promise<ToolResult> {
     args: q.args,
     maxTokens: q.maxTokens,
     header:
-      `${q.note}get_trace: ${id}: ${about(q, services, errorOrigins(t).length)}` +
+      `${q.note}${most < MAX_TRACE_LINES ? fewerText(most) : ''}get_trace: ${id}: ${about(q, services, errorOrigins(t).length)}` +
       (entries.length
         ? `${plural(matched, 'log line')} ${matched === 1 ? 'has' : 'have'} its trace id${inText === entries.length ? ' in the text' : inText ? `, ${countText(inText)} of them only in the text` : ''} (${when}, ${label ? `in the streams with the label ${label}` : ownLogs})${matched > entries.length ? `; the first ${countText(entries.length)} are here, query has the rest` : ''}, oldest first. Columns: ${rows.columns}\n`
         : `No line ${ownLogs} has its trace id, as a label or in its text${label ? `, and none in the streams with the label ${label} either` : ''} (${when}). ` +
@@ -501,13 +511,14 @@ export const getTrace: ToolDef = {
       else if (isLimit(res)) throw new ToolError('not-found', `No trace ${id} ran within two hours of "at", and looking through every stored trace index is more than one query may read.`, 'Check the time: the answer that named the trace gives it.', { status: 404 })
     }
     let t = res.ok ? traceOf(res.data) : null
-    if (t?.spans.length && !whole && t.end > BigInt(Math.round(at! * 1000)) * 1_000_000n + AT_MARGIN_NS) {
+    let near = ' Only spans that started within two hours of "at" were looked for; without "at" every part is.'
+    if (t?.spans.length && !whole && t.end > BigInt(Math.round(at! * 1000)) * 1_000_000n + TRACE_MARGIN_NS) {
       // It goes on after the last span that was read can have started. What came later is often the end of the story.
       const all = await read(null)
       if (all.ok) {
         t = traceOf(all.data)
         whole = true
-      } else note = 'Note: only the spans that started within two hours of "at" were read, and the trace goes on after them. For the rest give a later time as "at".\n'
+      } else near = ' Only spans that started within two hours of "at" were looked for, and the trace goes on after them; reading all of it failed, so for the rest give a later time as "at".'
     }
     if ((!res.ok && res.errorType === 'not_found') || (t && t.spans.length === 0)) {
       throw new ToolError('not-found', `No trace ${id} is stored.`, `Check the id. Spans can take some seconds to arrive, and a trace is gone when its retention has passed. Lines logged with this id: query with "lang": "logql" and {service_name=~".+"} | trace_id="${id}".`, { status: 404 })
@@ -515,15 +526,17 @@ export const getTrace: ToolDef = {
     if (!res.ok) {
       // A trace too large to hand over whole can still be asked about.
       const e = signalError(res, { lang: 'traceql', expr: '', r: { start: at ?? s.now / 1000 - 3600, end: at ?? s.now / 1000, step: 60 }, what: 'reading the trace' })
-      const fix = res.errorType === 'too_large' || isLimit(res)
-        ? at === null
+      const limited = isLimit(res)
+      const fix = limited || res.errorType === 'too_large'
+        ? limited && at === null
           ? 'Give the time the trace ran as "at": without it every stored trace index is read.'
           : `Ask about its spans instead: query with "lang": "traceql" and { trace:id = "${id}" && status = error }, over a short range around the trace.`
+        : res.errorType === 'timeout' ? `Ask again: a second run can be faster.${at === null ? ' With the time the trace ran as "at" less is read.' : ''}`
         : e.fix
       throw new ToolError(e.code, e.message, fix, { status: e.opts.status, detail: e.opts.detail })
     }
     s.usage.series += 1
-    const q: Call = { tool: this.name, s, args, c, id, t: t!, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), note, near: !whole, whole: whole && at !== null }
+    const q: Call = { tool: this.name, s, args, c, id, t: t!, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), note, near: whole ? '' : near, whole: whole && at !== null }
     if (args.span_id !== undefined) return oneSpan(q, String(args.span_id).toLowerCase())
     const view = (args.view as (typeof TRACE_VIEWS)[number] | undefined) ?? 'summary'
     return view === 'spans' ? everySpan(q) : view === 'logs' ? traceLogs(q) : summary(q)

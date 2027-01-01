@@ -59,6 +59,8 @@ export interface SignalOptions {
   signalPlanRefusal?: string
   /** Rows one query may hold, as the plan says it (30,000). */
   signalRowsLimit?: number
+  /** More log lines than this in one answer are more bytes than the tools read. */
+  signalMaxLines?: number
   /** Files that hold the tenant's traces and logs (4); with 0 nothing was flushed yet. */
   signalFiles?: number
 }
@@ -276,6 +278,7 @@ export function answerSignal(path: string, params: URLSearchParams, data: FakeSi
       }
       const r = select(q, lines.filter((l) => inWindow(l.at)))
       if (typeof r[0] === 'string') return text(400, r[0])
+      if (o.signalMaxLines !== undefined && Number(params.get('limit') ?? 100) > o.signalMaxLines) return new Response('{}', { headers: { ...HEADERS, 'Content-Length': String(20 << 20) } })
       const rows = (r as Row[]).sort((a, b) => (params.get('direction') === 'forward' ? a.at - b.at : b.at - a.at))
       return loki({ resultType: 'streams', result: rows.slice(0, Number(params.get('limit') ?? 100)).map((x) => ({ stream: x.labels, values: [[nano(x.at), x.line]] })), stats: STATS(rows.length) })
     }

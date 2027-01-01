@@ -30,6 +30,9 @@ const LINE_CHARS = 2000
 const EXAMPLE_CHARS = 240
 export const LABEL_CHARS = 300
 
+/** Said when the lines asked for were more bytes than one answer may have, and `n` of them were asked for instead. */
+export const fewerText = (n: number): string => `Note: so many of these lines are more than this server reads at once; at most ${countText(n)} were asked for.\n`
+
 export interface LinesSpec {
   tool: string
   s: Session
@@ -275,8 +278,17 @@ export async function linesList(q: LinesSpec): Promise<ToolResult | Exclude<Loki
   const wanted = Math.min(MAX_PAGE_LINES, Math.ceil(charsFor(q.maxTokens) / 60), q.limit !== undefined ? Math.max(1, q.limit - (at?.seen ?? 0)) : Infinity)
   let data: LokiStreams
   let entries: LogEntry[]
+  let fewer = ''
   for (let n = before + wanted + 1; ; n = Math.min(MAX_LINES, n * 4)) {
     const res = await ask(q.s, (o) => q.s.query.logs(q.expr, window, { limit: n, direction: 'backward', step: stepNs(q.r) }, o), { query: true })
+    if (!res.ok && res.errorType === 'too_large' && !fewer && wanted > 1) {
+      // Once: a page still needs a line more than those that were shown.
+      n = before + Math.ceil(wanted / 4) + 1
+      fewer = fewerText(n)
+      // The loop makes four times this of it.
+      n /= 4
+      continue
+    }
     if (!res.ok) throw signalError(res, { lang: 'logql', expr: q.expr, r: q.r })
     if (res.data.resultType !== 'streams') return res.data
     data = res.data
@@ -302,6 +314,7 @@ export async function linesList(q: LinesSpec): Promise<ToolResult | Exclude<Loki
   const items = shown.map((e, i): Item => lazyItem(`l${seen + i}`, () => rows.row(e), () => lineData(e)))
   const header =
     (q.note ?? '') +
+    fewer +
     `query: log lines (LogQL), newest first, over ${spanText(q.r)}: ${plural(matched, 'line')} matched${total < matched ? `, at most ${countText(total)} listed ("limit")` : ''}${seen ? `; from line ${countText(seen + 1)} on` : ''}.\n` +
     (items.length ? `Columns: ${rows.columns}\n` : '')
   return pagedResult({

@@ -1,7 +1,7 @@
 import type { OtlpKeyValue, TempoSearchResponse, TempoSpan, TempoTraceSummary } from '../../../contracts/engine'
 import type { CursorState, Item } from '../page'
 import type { Session } from '../session'
-import { costText, countText, durationText, isoNs, nsOf, plural, traceIdOf } from '../signals'
+import { TRACE_MARGIN_NS, costText, countText, durationText, isoNs, nsOf, plural, traceIdOf } from '../signals'
 import { type ToolResult, pagedResult } from '../tool'
 import { valueText } from '../traces'
 import { cell, clean, joined, MAX, pairsText } from '../untrusted'
@@ -31,8 +31,9 @@ const spanLine = (x: TempoSpan): string => `${cell(x.name ?? '', 80) || '(no nam
 interface Row {
   /** What the row says beside its id, start and duration. */
   says: string
-  /** The row when the one above it says the same. */
+  /** The row when the one above it says the same, and how long the spans that matched took, which it says when those differ. */
   short: string
+  took: string
   id: string | null
   start: bigint | null
   durationMs: number
@@ -55,12 +56,13 @@ function rowOf(t: TempoTraceSummary, i: number): Row {
   const values = sets.map((x) => attrText(x.attributes, NONE)).filter(Boolean).slice(0, 3)
   const services = stats.slice(0, SHOWN_SERVICES).map((x) => `${cell(x.service, 80) || '(no service)'} ${x.spans}${x.errors ? ` (${plural(x.errors, 'error')})` : ''}`)
   const head = `${id ?? '(no valid id)'} | ${start === null ? '-' : isoNs(start)} | ${durationMs > 0 ? durationText(durationMs * 1e6) : '<1ms'} | `
-  const where = `${joined(cell(t.rootServiceName ?? '', 80) || '-', cell(t.rootTraceName ?? '', 120) || '-')} | ${spans} spans, ${plural(errors, 'error')}: ${services.join(', ')}${stats.length > SHOWN_SERVICES ? `, +${stats.length - SHOWN_SERVICES} services` : ''}\n`
+  const where = `${joined(cell(t.rootServiceName ?? '', 80) || '-', cell(t.rootTraceName ?? '', 120) || '-')} | ${plural(spans, 'span')}, ${plural(errors, 'error')}: ${services.join(', ')}${stats.length > SHOWN_SERVICES ? `, +${stats.length - SHOWN_SERVICES} services` : ''}\n`
   const count = `  ${plural(matched, 'span')} matched${values.length ? ` [${values.join('; ')}]` : ''}: `
   return {
     // The whole of it, not the services shown; of the spans that matched all but how long they took.
     says: JSON.stringify([where, stats, count, listed.map((x) => [x.name ?? '', attrText(x.attributes, SAID)])]),
-    short: `${head}as the one above\n`,
+    short: `${head}as the one above`,
+    took: `${listed.map((x) => `${cell(x.name ?? '', 80) || '(no name)'} ${durationText(Number(x.durationNanos))}`).join('; ')}${matched > listed.length ? '; …' : ''}`,
     id,
     start,
     durationMs,
@@ -107,9 +109,11 @@ export function foundTraces(q: FoundSpec, data: TempoSearchResponse): ToolResult
   const usable = rows.filter((x) => x.id !== null && x.start !== null)
   const best = [...usable].sort((a, b) => b.errors - a.errors || b.durationMs - a.durationMs)[0]
   const why = !best ? '' : !best.errors ? 'the longest one' : usable.filter((x) => x.errors === best.errors).length > 1 ? 'the longest of those with the most errors' : 'the one with the most errors'
+  // Read around its start, a longer trace would lack what began later than that.
+  const at = best && best.durationMs * 1e6 < Number(TRACE_MARGIN_NS) ? `, "at": "${isoNs(best.start!)}"` : ''
   const offset = q.c?.o ?? 0
   // The first row of a page has none above it.
-  const items = rows.map((x, i) => (i > offset && x.says === rows[i - 1]!.says ? { ...x.item, text: x.short } : x.item))
+  const items = rows.map((x, i) => (i > offset && x.says === rows[i - 1]!.says ? { ...x.item, text: `${x.short}${x.took === rows[i - 1]!.took ? '' : `; matched: ${x.took}`}\n` } : x.item))
   return pagedResult({
     tool: q.tool,
     s: q.s,
@@ -122,7 +126,7 @@ export function foundTraces(q: FoundSpec, data: TempoSearchResponse): ToolResult
     items,
     offset,
     pinned: pinRange(q.r),
-    footer: () => (best ? `Next: get_trace {"trace_id": "${best.id}", "at": "${isoNs(best.start!)}"} reads ${rows.length === 1 ? 'it' : why}.\n` : '') + costText(q.s.usage),
+    footer: () => (best ? `Next: get_trace {"trace_id": "${best.id}"${at}} reads ${rows.length === 1 ? 'it' : why}.\n` : '') + costText(q.s.usage),
     meta: { resultType: 'traces', format: 'digest', found: rows.length, limitReached: full, complete: !full, range: { start: q.r.start, end: q.r.end, step: q.r.step } },
     data: { warnings: [] },
   })

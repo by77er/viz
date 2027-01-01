@@ -66,6 +66,10 @@ const canCopy = (name: string): boolean => name.length <= 100 && !name.includes(
 
 const within = (r: TimeRange, w: TimeRange): string => (w.start === r.start && w.end === r.end ? spanText(w) : `${spanText(w)} (the most recent part of ${spanText(r)}: all of it is more than one query may read)`)
 
+/** A range that was shortened here is not one to widen. */
+const nothingIn = (what: string, shortened: boolean): string =>
+  shortened ? `There are no ${what} in the part that was looked at: give an earlier "to" for the rest.\n` : `There are no ${what} in this range: widen it, or check that ${what} are sent.\n`
+
 // ---- traces ----
 
 /** Attribute names listed when none matches the words. */
@@ -85,7 +89,7 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
   const q = searchOf(tool, s, args, c, fallbackTokens)
   const r = rangeOf(s, args, c)
   const counted = await fitting(s, r, (x, o) => s.query.traceMetrics('{ } | count_over_time() by (resource.service.name, name, status)', x, null, o), { query: true })
-  if (!counted.res.ok) throw signalError(counted.res, { lang: 'traceql', expr: '', r: counted.w, what: 'the search' })
+  if (!counted.res.ok) throw signalError(counted.res, { lang: 'traceql', expr: '', r: counted.w, whole: r, what: 'the search' })
   const w = counted.w
   const duration = (f: string) => ask(s, (o) => s.query.traceMetrics(`{ } | ${f}(duration) by (resource.service.name, name)`, w, null, o), { query: true })
   const [mean, longest, tags] = await Promise.all([
@@ -150,7 +154,7 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
     maxTokens: q.maxTokens,
     header:
       `search_telemetry: traces over ${within(r, w)}: ${plural(services.size, 'service')}, ${plural(all.length, 'operation')}, ${plural(total, 'span')}, ${countText(errors)} failed. ` +
-      (all.length === 0 ? 'There are no traces in this range: widen it, or check that traces are sent.\n' : `${hits.length ? `${plural(hits.length, 'operation')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No operation has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most spans, are` : 'all are'} listed`}.\nColumns: service | operation (span name) | spans | errors | mean duration | longest\n`),
+      (all.length === 0 ? nothingIn('traces', w.start > r.start) : `${hits.length ? `${plural(hits.length, 'operation')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No operation has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most spans, are` : 'all are'} listed`}.\nColumns: service | operation (span name) | spans | errors | mean duration | longest\n`),
     items,
     offset: c?.o ?? 0,
     pinned: pinRange(w),
@@ -193,7 +197,7 @@ interface Source {
 export async function discoverLogs(tool: string, s: Session, args: Record<string, unknown>, c: CursorState | null, fallbackTokens: number): Promise<ToolResult> {
   const q = searchOf(tool, s, args, c, fallbackTokens)
   const r = rangeOf(s, args, c)
-  const failed = (res: Extract<Result<unknown>, { ok: false }>, w: TimeRange) => signalError(res, { lang: 'logql', expr: '', r: w, what: 'the search' })
+  const failed = (res: Extract<Result<unknown>, { ok: false }>, w: TimeRange) => signalError(res, { lang: 'logql', expr: '', r: w, whole: r, what: 'the search' })
   const named = await fitting(s, r, (x, o) => s.query.logLabels(windowNs(x), undefined, o))
   if (!named.res.ok) throw failed(named.res, named.w)
   const labels = (Array.isArray(named.res.data) ? named.res.data : []).filter((x) => typeof x === 'string')
@@ -298,7 +302,7 @@ export async function discoverLogs(tool: string, s: Session, args: Record<string
       `search_telemetry: logs over ${within(r, w)}: ${plural(all.length, 'source')}, ${plural(all.reduce((a, x) => a + x.streams, 0), 'stream')}${counted === 0 && all.length ? '' : `, ${plural(total, 'line')}`}${uncounted.length ? ` (${counted ? `of ${plural(counted, 'source')}; ` : ''}the lines of ${countText(all.length - counted)} could not be counted)` : ''}. ` +
       (left.length ? `${plural(left.length, 'more stream')} ${left.length === 1 ? 'is' : 'are'} not among them, nor in these counts: their labels are below. ` : '') +
       (usable.length > asked.length ? `Only streams with one of ${countText(asked.length)} of the ${countText(usable.length)} label names were looked for. ` : '') +
-      (labels.length === 0 ? 'There are no logs in this range: widen it, or check that logs are sent.\n' : all.length === 0 ? 'No stream could be listed by the labels below; query them with one in the braces.\n' : `${hits.length ? `${plural(hits.length, 'source')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No source has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most lines, are` : 'all are'} listed`}.\nColumns: source | streams | lines | lines by level | labels (value, or how many)\n`),
+      (labels.length === 0 ? nothingIn('logs', w.start > r.start) : all.length === 0 ? 'No stream could be listed by the labels below; query them with one in the braces.\n' : `${hits.length ? `${plural(hits.length, 'source')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No source has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most lines, are` : 'all are'} listed`}.\nColumns: source | streams | lines | lines by level | labels (value, or how many)\n`),
     items,
     offset: c?.o ?? 0,
     pinned: pinRange(w),

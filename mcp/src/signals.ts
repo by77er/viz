@@ -1,4 +1,4 @@
-import { isoOf } from './args'
+import { durationOf, isoOf } from './args'
 import type { Usage } from './session'
 
 /**
@@ -43,6 +43,9 @@ export function durationText(ns: number): string {
   const m = Math.round(s / 60)
   return `${sign}${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ''}`
 }
+
+/** With a time the query service reads the spans of a trace that started within this of it (`traceMarginMs`, D62). */
+export const TRACE_MARGIN_NS = 7200n * NS_PER_S
 
 // ---- ids ----
 
@@ -155,6 +158,9 @@ export const countText = (n: number): string => (Number.isFinite(n) ? Math.round
 
 /** `1 trace`, `2 traces`. */
 export const plural = (n: number, one: string, many = `${one}s`): string => `${countText(n)} ${n === 1 ? one : many}`
+
+/** The windows of a LogQL query (`[5m]`) in seconds; null for one that is not a plain duration. */
+export const logWindows = (expr: string): (number | null)[] => [...bare(expr).matchAll(/\[([^\]]*)\]/g)].map((m) => durationOf(m[1]!))
 
 /** What the call read so far, for the last line of an answer about traces or logs. */
 export const costText = (u: Usage): string => `Cost: ${plural(u.queries, 'query', 'queries')}, ${bytesText(u.bytes)} of stored files read, ${plural(u.rows, 'row')} held.\n`

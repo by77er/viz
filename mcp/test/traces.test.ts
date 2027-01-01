@@ -244,7 +244,7 @@ describe('get_trace: the summary', () => {
   it('spans whose parent never came are roots, and are said to be', async () => {
     has([{ traceId: TRACE, spanId: hex(1, 16), service: 'a', name: 'one', start: START, ms: 100 }, { traceId: TRACE, spanId: hex(2, 16), parentId: hex(99, 16), service: 'b', name: 'two', start: START + 1, ms: 5 }])
     const r = await trace()
-    expect(trusted(r)).toContain('none failed; 2 roots; 1 span names a parent that is not here (not sent, still to come, or started more than two hours before "at": without "at" every part is looked for).')
+    expect(trusted(r)).toContain('none failed; 2 roots; 1 span names a parent that is not here (not sent, still to come, or started earlier). Only spans that started within two hours of "at" were looked for; without "at" every part is.')
     expect(items(r).filter((x) => x.row === 'span').map((x) => x.name)).toEqual(['one', 'two'])
   })
 
@@ -391,7 +391,7 @@ describe('get_trace: what it cannot answer', () => {
     expect(r.structured.error.fix).toContain(`| trace_id="${'beef'.padStart(32, '0')}"`)
     expect((await rest(h, k.key, 'get_trace', { trace_id: '0' })).structured.error.code).toBe('invalid-arguments')
     expect((await rest(h, k.key, 'get_trace', { trace_id: 'not hex' })).structured.error.code).toBe('invalid-arguments')
-    expect((await trace({ span_id: hex(77, 16) })).structured.error.message).toBe(`The trace has no span ${hex(77, 16)}.`)
+    expect((await trace({ at: undefined, span_id: hex(77, 16) })).structured.error.message).toBe(`The trace has no span ${hex(77, 16)}.`)
     expect((await trace({ at: 'yesterday-ish' })).structured.error.code).toBe('invalid-arguments')
   })
 
@@ -427,13 +427,70 @@ describe('get_trace: what it cannot answer', () => {
     expect(all).toBe(203)
     // From the middle of it, as a log line gives the time: the root started before what is read.
     const mid = await trace({ at: new Date(night + 3 * HOUR).toISOString() })
-    expect(trusted(mid)).toMatch(/spans name a parent that is not here \(not sent, still to come, or started more than two hours before "at": without "at" every part is looked for\)/)
+    expect(trusted(mid)).toMatch(/spans name a parent that is not here \(not sent, still to come, or started earlier\)\. Only spans that started within two hours/)
     // Too much to look through without the time: what was read, and that it is not all.
     const many = harness({ prom: { signalNoTraceIndex: true } })
     many.prom.signals.set(t.tenant, { spans: NIGHTLY, lines: [] })
     const part = await rest(many, k.key, 'get_trace', { trace_id: TRACE, at })
-    expect(trusted(part)).toMatch(/^Note: only the spans that started within two hours of "at" were read, and the trace goes on after them\. For the rest give a later time as "at"\.\n/)
+    expect(trusted(part)).toMatch(/ Only spans that started within two hours of "at" were looked for, and the trace goes on after them; reading all of it failed, so for the rest give a later time as "at"\.\n/)
     expect(part.structured.spans).toBeLessThan(203)
+  })
+
+  it('with "at", every view says that only a part was looked for, also when nothing it read shows that there is more', async () => {
+    const HOUR = 3_600_000
+    const queue: FakeSpan[] = [
+      { traceId: TRACE, spanId: hex(1, 16), service: 'shop', name: 'publish order', start: START - 3 * HOUR, ms: 20 },
+      { traceId: TRACE, spanId: hex(2, 16), parentId: hex(1, 16), service: 'worker', name: 'process order', start: START, ms: 50, error: 'card expired' },
+    ]
+    has(queue)
+    const near = 'Only spans that started within two hours of "at" were looked for; without "at" every part is.\n'
+    const at = new Date(START - 3 * HOUR).toISOString()
+    for (const view of [{}, { view: 'spans' }, { view: 'logs' }, { span_id: hex(1, 16) }]) {
+      const part = await trace({ at, ...view })
+      expect(part.structured.spans).toBe(1)
+      expect(trusted(part).split('\n')[0] + '\n', JSON.stringify(view)).toContain(near)
+      const all = await trace({ at: undefined, ...view })
+      expect(all.structured.spans).toBe(2)
+      expect(all.text).not.toContain('two hours')
+    }
+    // The same of a span that is not there.
+    expect((await trace({ at, span_id: hex(2, 16) })).structured.error).toMatchObject({ code: 'not-found', message: `No span ${hex(2, 16)} is among those of the trace that started within two hours of "at".`, fix: expect.stringContaining('without "at"') })
+    // A search knows how long it is, and proposes to read all of it.
+    const found = async () => /^Next: get_trace (\{.*?\})/m.exec(trusted(await rest(h, k.key, 'query', { lang: 'traceql', expr: '{ }', from: 'now-6h' })))![1]!
+    expect(JSON.parse(await found())).toEqual({ trace_id: TRACE })
+    has([{ ...queue[0]!, ms: 2 * HOUR - 1 }])
+    expect(JSON.parse(await found())).toEqual({ trace_id: TRACE, at })
+    has([{ ...queue[0]!, ms: 2 * HOUR }])
+    expect(JSON.parse(await found())).toEqual({ trace_id: TRACE })
+  })
+
+  it('a refused look for its lines, or for the trace, proposes what some tool takes', async () => {
+    const limit = 'query exceeded limit max_log_rows: at least 90000 rows in range, the limit is 30000'
+    for (const [status, said] of [[422, limit], [503, 'query timed out'], [422, 'evaluation error: the query produces more than 500 series']] as const) {
+      const busy = harness({ prom: { signalErrors: { '/loki/api/v1/query_range': [status, said] } } })
+      busy.prom.signals.set(t.tenant, { spans: FAILED, lines: [] })
+      const r = await rest(busy, k.key, 'get_trace', { trace_id: TRACE, view: 'logs' })
+      const fix = r.structured.error.fix as string
+      expect(fix, said).toMatch(/^Ask for the lines of one service: query with "lang": "logql", "from": "[^"]+", "to": "[^"]+" and \{service_name="<a service of this trace>"\} \| trace_id="/)
+      expect(fix).toContain(`"${TRACE}"`)
+      expect(r.structured.suggestedRange).toBeUndefined()
+      // Filled in, it is a query, and it has the trace's lines.
+      const [, from, to] = /"from": "([^"]+)", "to": "([^"]+)"/.exec(fix)!
+      has(FAILED, [{ at: START + 5, stream: { service_name: 'web' }, meta: { trace_id: TRACE }, line: 'refused' }])
+      expect((await rest(h, k.key, 'query', { lang: 'logql', from, to, expr: `{service_name="web"} | trace_id="${TRACE}"` })).structured.matched).toBe(1)
+    }
+    const slow = harness({ prom: { signalErrors: { '/api/v2/traces/': [503, 'query timed out'] } } })
+    const fix = (await rest(slow, k.key, 'get_trace', { trace_id: TRACE })).structured.error.fix as string
+    expect(fix).toMatch(/^Ask again: /)
+    expect(fix).not.toMatch(/"from"|"to"/)
+  })
+
+  it('lines too long to be read a thousand at a time are read a quarter at a time, and that is said', async () => {
+    const wide = harness({ prom: { signalMaxLines: 250 } })
+    wide.prom.signals.set(t.tenant, { spans: FAILED, lines: Array.from({ length: 300 }, (_, i) => ({ at: START + i, stream: { service_name: 'web' }, meta: { trace_id: TRACE }, line: `line ${i}` })) })
+    const r = await rest(wide, k.key, 'get_trace', { trace_id: TRACE, view: 'logs' })
+    expect([r.status, r.structured.read, r.structured.matched]).toEqual([200, 250, 300])
+    expect(trusted(r)).toMatch(/^Note: so many of these lines are more than this server reads at once; at most 250 were asked for\.\n/)
   })
 
   it('a trace that is more than the limits allow is refused with a way to go on', async () => {

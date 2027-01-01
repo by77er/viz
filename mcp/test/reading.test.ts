@@ -1,7 +1,8 @@
 import fc from 'fast-check'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { TABLE_BUCKETS, tableStep } from '../src/args'
-import { emptyReason } from '../src/tools/names'
+import { emptyReason, lookedAt } from '../src/tools/names'
+import { edgesText } from '../src/tools/numbers'
 import { dataRegions } from '../src/untrusted'
 import type { FakeLine, FakeSpan } from './fake/signals'
 import { type CallResult, type Harness, type TestTenant, NOW, NOW_MS, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry } from './helpers'
@@ -85,6 +86,9 @@ describe('a table', () => {
     // Everything of the range is in the buckets, yet a window of five minutes sees a third of each.
     const shorter = 'Each value is over the 5m before it, not over the whole step of 15m: a window as long as the step leaves nothing out.'
     expect(parts(await query('sum(increase(busy_total[5m]))', { from: 'now-6h', format: 'table' })).trusted).toContain(shorter)
+    // So does one of fourteen, and the shortest of several is the one that counts.
+    expect(parts(await query('sum(increase(busy_total[14m]))', { from: 'now-6h', format: 'table' })).trusted).toContain('Each value is over the 14m before it, not over the whole step of 15m:')
+    for (const expr of ['sum(rate(busy_total[3m])) / sum(rate(busy_total[30m]))', 'increase(busy_total[30m]) + increase(busy_total[3m])']) expect(parts(await query(expr, { from: 'now-6h', format: 'table' })).trusted).toContain('The shortest window is over the 3m before each value, not over the whole step of 15m: a window as long')
     has([], [{ at: NOW_MS - MIN, stream: { service_name: 'web' }, line: 'x [30m]' }])
     expect(parts(await query('sum by (service_name) (count_over_time({service_name="web"} |= "[30m]" [5m]))', { lang: 'logql', from: 'now-6h', format: 'table' })).trusted).toContain(shorter)
     for (const expr of ['sum(increase(busy_total[15m]))', 'max_over_time(rate(busy_total[5m])[1h:])', 'busy_total']) expect(parts(await query(expr, { from: 'now-6h', format: 'table' })).trusted, expr).not.toContain('a window as long')
@@ -157,12 +161,116 @@ describe('every point', () => {
   })
 })
 
+describe('the first and the last point of a range in TraceQL', () => {
+  it('hold a part of their step where the range does not begin and end on a multiple of it', () => {
+    const MINUTE = 60
+    const on = (start: number, end: number, step = 5) => edgesText({ start: start * MINUTE, end: end * MINUTE, step: step * MINUTE })
+    const low = 'so a count or a rate there reads too low.\n'
+    expect(on(57, 117)).toBe(`The range begins and ends between two points: the first holds 3m of its 5m, the last 2m, ${low}`)
+    expect(on(60, 117)).toBe(`The range ends between two points: the last holds 2m of its 5m, ${low}`)
+    expect(on(57, 120)).toBe(`The range begins between two points: the first holds 3m of its 5m, ${low}`)
+    expect(on(61, 64)).toBe(`The one point holds 3m of its 5m, ${low}`)
+    expect(on(60, 64)).toBe(`The one point holds 4m of its 5m, ${low}`)
+    for (const [a, b] of [[60, 120], [60, 65]] as const) expect(on(a, b)).toBe('')
+  })
+
+  it('is said in every format, and not of one value over the whole range', async () => {
+    has([{ traceId: id(1), spanId: span(1), service: 'web', name: 'GET /', start: NOW_MS - 10 * MIN, ms: 5 }])
+    const of = async (args: Record<string, unknown>) => parts(await query('{ } | count_over_time()', { lang: 'traceql', from: '2026-11-18T10:57:00Z', to: '2026-11-18T11:57:00Z', ...args })).trusted
+    for (const format of ['digest', 'table', 'series']) expect(await of({ format, step: '5m' }), format).toContain('\nThe range begins and ends between two points: the first holds 3m of its 5m, the last 2m, ')
+    expect(await of({ instant: true })).not.toContain('between two points')
+    expect(await of({ step: '1m' })).not.toContain('between two points')
+  })
+})
+
 describe('an answer without a line', () => {
   it('blames a filter only when there is one and lines were read for it', () => {
     const names = { findings: [], services: [], labels: [], streams: 2, shortened: null }
     const none = 'These streams have no line in this range.'
     const filtered = 'The labels in the braces match 2 streams: what follows them leaves nothing over.'
-    for (const [expr, rows, said] of [['{a="b"}', 0, none], [' {a="b}", c=~"{.*"} ', 9, none], ['{a="b"} |= "x"', 0, none], ['{a="b"} |= "x"', 9, filtered], ['sum(count_over_time({a="b"} | json [5m]))', 9, filtered]] as const) expect([expr, emptyReason(names, 'logql', expr, rows)]).toEqual([expr, said])
+    for (const [expr, rows, said] of [['{a="b"}', 0, none], [' {a="b}", c=~"{.*"} ', 9, none], ['{a="b"} |= "x"', 0, none], ['{a="b"} |= "x"', 9, filtered], ['sum(count_over_time({a="b"} | json [5m]))', 9, filtered]] as const) expect([expr, emptyReason(names, 'logql', expr, rows, { start: 0, end: 3600, step: 60 })]).toEqual([expr, said])
+    // Which side of an operator gave nothing was not looked up, whatever was read.
+    for (const rows of [0, 9]) expect(emptyReason(names, 'logql', 'sum(count_over_time({a="b"}[5m])) / sum(count_over_time({a="c"}[5m]))', rows, { start: 0, end: 3600, step: 60 })).toBe('The labels in its braces match 2 streams in all, and its parts give nothing together: ask for each alone to see which is empty.')
+  })
+
+  it('names the time it looked at, when that is not the range, and says of the range only what was looked up', async () => {
+    const r = { start: NOW - 3600, end: NOW, step: 300 }
+    const ends = '2026-11-18T12:00:00Z'
+    for (const [expr, instant, said] of [
+      ['sum(count_over_time({a="b"}[5m]))', true, `An instant query looks only at the 5m before ${ends}: nothing there meets it. `],
+      ['sum(count_over_time({a="[1h]"}[5m])) / sum(count_over_time({a="b"}[10m]))', true, `An instant query looks only at the 10m before ${ends}: nothing there meets it. `],
+      ['sum(count_over_time({a="b"}[5m] offset 2h))', true, `An instant query looks only at the 5m before ${ends}, moved by its "offset": nothing there meets it. `],
+      ['sum(count_over_time({a="b"}[5m] offset 2h))', false, 'With its "offset" the query looks at an earlier time than the range above: nothing there meets it. '],
+      ['sum(count_over_time({a="b"}[5m] offset -2h))', false, 'With its "offset" the query looks at a later time than the range above: nothing there meets it. '],
+      ['sum(count_over_time({a="b"}[1m]))', false, 'Each value looks only at the 1m before it, and there is one every 5m: nothing there meets it. '],
+      ['sum(count_over_time({a="] offset 2h"}[5m]))', false, ''],
+      ['{a="b"}', false, ''],
+    ] as const) expect([expr, lookedAt(expr, r, instant)]).toEqual([expr, said])
+    expect(lookedAt('sum(count_over_time({a="b"}[5m]))', { ...r, start: NOW - 3607 }, false)).toBe('The last 7s of the range come after the last value, and the query looks only before it: nothing there meets it. ')
+    has([], [{ at: NOW_MS - 40 * MIN, stream: { service_name: 'web' }, line: 'x' }])
+    const over = '2026-11-18T11:00:00Z → 2026-11-18T12:00:00Z'
+    const at = async (expr: string, args: Record<string, unknown> = {}) => parts(await query(expr, { lang: 'logql', instant: true, ...args })).trusted
+    const count = (sel: string) => `sum by (x) (count_over_time(${sel}[5m]))`
+    const looked = `No data: the query returned no series at this time. An instant query looks only at the 5m before ${ends}: nothing there meets it. `
+    expect(await at(count('{service_name="web"}'))).toContain(`${looked}The labels in the braces match 1 stream over ${over}.\n`)
+    expect(await at(count('{service_name="nosuch"}'))).toContain(`${looked}The query names something without data over ${over}; near names are below.\n`)
+    expect(await at(count('{service_name=~"no.*"}'))).toContain(`${looked}The labels in the braces match no stream over ${over}.\n`)
+    has([], [])
+    expect(await at(count('{service_name="web"}'))).toContain(`${looked}There are no logs at all over ${over}.\n`)
+    // PromQL at an instant looked at no range either.
+    expect(parts(await query('nothing_here', { instant: true })).trusted).toContain('No data: the query returned no series at this time. Usual reasons:')
+  })
+
+  it('of a range that the server shortened, a search asks for an earlier end, and a refusal counts the calls of the whole', async () => {
+    has([], [])
+    const short = harness({ prom: { signalMaxSeconds: 1800 } })
+    short.prom.signals.set(t.tenant, { spans: [], lines: [] })
+    // Names are listed under the limit of a query in the fake, so logs are shortened as well.
+    for (const signal of ['traces', 'logs'] as const) {
+      const r = parts(await rest(short, k, 'search_telemetry', { q: 'x', signal, from: 'now-4h' })).trusted
+      expect(r, signal).toContain(`There are no ${signal} in the part that was looked at: give an earlier "to" for the rest.`)
+      expect(parts(await rest(short, k, 'search_telemetry', { q: 'x', signal, from: 'now-10m' })).trusted, signal).toContain(`There are no ${signal} in this range: widen it, or check that ${signal} are sent.`)
+    }
+    const limit = 'query exceeded limit max_rows: at least 60000 rows in range, the limit is 30000'
+    const never = harness({ prom: { signalErrors: { '/api/metrics/': [422, limit], '/loki/api/v1/labels': [422, limit] } } })
+    for (const signal of ['traces', 'logs'] as const) {
+      const fix = (await rest(never, k, 'search_telemetry', { q: 'x', signal, from: 'now-4h' })).structured.error.fix as string
+      const [, from, to] = /"from": "([^"]+)", "to": "([^"]+)"/.exec(fix)!
+      expect(fix, signal).toContain(`about ${Math.ceil(14_400 / ((Date.parse(to!) - Date.parse(from!)) / 1000)).toLocaleString('en-US')} such calls.`)
+      expect(fix).not.toMatch(/braces|Conditions/)
+    }
+  })
+})
+
+describe('lines too long for one answer', () => {
+  it('are asked for once more, a quarter of them, and the answer says so', async () => {
+    const wide = (signalMaxLines: number) => {
+      const x = harness({ prom: { signalMaxLines } })
+      x.prom.signals.set(t.tenant, { spans: [], lines: Array.from({ length: 2000 }, (_, i) => ({ at: NOW_MS - (i + 1) * 1000, stream: { service_name: 'web' }, line: `line ${i}` })) })
+      return x
+    }
+    const said = 'so many of these lines are more than this server reads at once; at most'
+    const digest = await query('{service_name="web"}', { lang: 'logql' }, wide(250))
+    expect([digest.status, digest.structured.read, digest.structured.matched]).toEqual([200, 250, 2000])
+    expect(parts(digest).trusted).toMatch(new RegExp(`^Note: ${said} 250 were asked for\\.\n`))
+    // Every line is still listed once.
+    const x = wide(60)
+    const seen: string[] = []
+    for (let cursor: string | undefined; ; ) {
+      const p = await query('{service_name="web"}', { lang: 'logql', format: 'lines', limit: 300, max_tokens: 3000, ...(cursor ? { cursor } : {}) }, x)
+      expect(p.status, p.text).toBe(200)
+      if (!seen.length) expect(parts(p).trusted).toContain(said)
+      seen.push(...items(p).map((l) => l.line))
+      cursor = p.structured.cursor ?? undefined
+      if (!cursor) break
+    }
+    expect(seen).toEqual(Array.from({ length: 300 }, (_, i) => `line ${i}`))
+    for (const format of ['digest', 'lines']) {
+      const before = wide(5)
+      const r = await query('{service_name="web"}', { lang: 'logql', format, max_tokens: 3000 }, before)
+      expect([r.status, r.structured.error.fix]).toEqual([422, 'Ask for less: a lower "limit" such as 40, a shorter range, or an aggregation.'])
+      expect(before.prom.calls.filter((c) => c.path.endsWith('/query_range'))).toHaveLength(2)
+    }
   })
 })
 
@@ -194,8 +302,8 @@ describe('the traces a search found', () => {
     const r = await query('{ }', { lang: 'traceql' })
     const { lines } = parts(r)
     const row = (n: number) => lines.find((l) => l.startsWith(id(n)))!
-    expect(row(2)).toBe(`${id(2)} | 2026-11-18T11:58:00.000Z | 2.1s | as the one above`)
-    expect(row(3)).toBe(`${id(3)} | 2026-11-18T11:57:00.000Z | 300ms | as the one above`)
+    expect(row(2)).toBe(`${id(2)} | 2026-11-18T11:58:00.000Z | 2.1s | as the one above; matched: POST /checkout 2.1s; charge 2.1s`)
+    expect(row(3)).toBe(`${id(3)} | 2026-11-18T11:57:00.000Z | 300ms | as the one above; matched: POST /checkout 300ms; charge 298ms`)
     // So are rows whose spans matched with other attributes: those may be what was asked for.
     for (const n of [1, 4, 5, 6, 7]) expect(row(n)).toMatch(/2 spans, 2 errors: payments 1 \(1 error\), web 1 \(1 error\)$/)
     // The structured copy has every row whole.
@@ -211,6 +319,21 @@ describe('the traces a search found', () => {
       pages++
     } while (cursor)
     expect(pages).toBeGreaterThan(2)
+  })
+
+  it('a short row keeps what is its own: how long the spans that matched took, and errors', async () => {
+    const pay = (n: number, at: number, ms: number, more: Partial<FakeSpan> = {}): FakeSpan[] => [{ traceId: id(n), spanId: span(n * 2), service: 'web', name: 'POST /pay', start: NOW_MS - at * MIN, ms: 6000, error: 'x' }, { traceId: id(n), spanId: span(n * 2 + 1), parentId: span(n * 2), service: 'db', name: 'SELECT', start: NOW_MS - at * MIN + 1, ms, ...more }]
+    has([...pay(1, 1, 5000), ...pay(2, 2, 10), ...pay(3, 3, 10.0001), ...pay(4, 4, 10, { service: 'cache' })])
+    const all = parts(await query('{ }', { lang: 'traceql' })).lines
+    const row = (n: number) => all.find((l) => l.startsWith(id(n)))!.split(' | ').slice(3).join(' | ')
+    expect([row(2), row(3)]).toEqual(['as the one above; matched: POST /pay 6s; SELECT 10ms', 'as the one above'])
+    expect(row(4)).toContain('cache 1')
+    // The same spans matched and took as long; one of these traces failed.
+    const ok = pay(5, 5, 10).map((x) => ({ ...x, error: undefined }))
+    has([...pay(1, 1, 10), ...ok])
+    expect(parts(await query('{ }', { lang: 'traceql' })).lines.find((l) => l.startsWith(id(5)))).toContain('2 spans, 0 errors: ')
+    has([ok[0]!])
+    expect((await query('{ }', { lang: 'traceql' })).text).toContain('web: POST /pay | 1 span, 0 errors: web 1\n')
   })
 
   it('of several with as many errors it names the longest as that', async () => {

@@ -171,7 +171,7 @@ describe('an answer without a result says why', () => {
     expect(e.status).toBe(200)
     expect(e.structured).toMatchObject({ resultType: 'traces', found: 0, complete: true })
     const { trusted, data } = parts(e)
-    expect(trusted).toContain('no trace matched. The query names 2 things this range has no data for; near names are below. A condition that needs one of them finds nothing.')
+    expect(trusted).toContain('no trace matched. The query names 2 things this range has no data for; near names are below. A condition that needs one of them finds nothing there.')
     expect(data).toContain('no data of a service named "paymants"; near: payments\n')
     expect(data).toContain('no span has the attribute span.http.response.status; near: span.http.response.status_code\n')
     expect(data).toContain('services with data: inventory, payments, web\n')
@@ -358,7 +358,7 @@ describe('validate_query', () => {
   it('names that have no data: which, and what is near, and no guess at what the query finds', async () => {
     const r = await ask('validate_query', { lang: 'logql', expr: '{service_name="pay"}' })
     expect(r.structured.valid).toBe(true)
-    expect(parts(r).trusted).toContain('The query names something this range has no data for; near names are below. A condition that needs it finds nothing.\n')
+    expect(parts(r).trusted).toContain('The query names something this range has no data for; near names are below. A condition that needs it finds nothing there.\n')
     expect(r.structured.data.names.findings).toEqual([{ code: 'unknown-value', name: 'service_name', value: 'pay', near: ['payments'] }])
     // A label no stream has, in a condition that also holds without it: the query finds what `web` has.
     const has = await ask('validate_query', { lang: 'logql', expr: '{service_name="web", nosuch=~".*"}' })

@@ -1,7 +1,8 @@
 import type { TempoTagScopes } from '../../../contracts/engine'
 import type { WindowNs } from '../clients'
 import { mapBounded, type Session } from '../session'
-import { type SignalLang, bare, plural } from '../signals'
+import { formatDuration, isoOf } from '../args'
+import { type SignalLang, bare, logWindows, plural } from '../signals'
 import { didYouMean } from '../suggest'
 import { cell, clean, MAX, quoted } from '../untrusted'
 import { spanText, type TimeRange } from './common'
@@ -246,20 +247,54 @@ export function namesSay(n: Names, lang: SignalLang): string {
       ? `There are no ${what} in the most recent ${spanText(n.shortened)} of this range, which is what was looked at: ask for an earlier part, or check that this signal is sent.`
       : `There are no ${what} at all in this range: widen it, or check that this signal is sent.`
   }
-  if (n.findings.length) return `The query names ${n.findings.length === 1 ? 'something' : `${n.findings.length} things`} this range has no data for${within}; near names are below. A condition that needs ${n.findings.length === 1 ? 'it' : 'one of them'} finds nothing.`
+  if (n.findings.length) return `The query names ${n.findings.length === 1 ? 'something' : `${n.findings.length} things`} this range has no data for${within}; near names are below. A condition that needs ${n.findings.length === 1 ? 'it' : 'one of them'} finds nothing there.`
   if (n.streams === 0) return `The labels in the braces match no stream${within}.`
   return ''
 }
 
 /**
- * One trusted sentence on why the query found nothing, from what was looked up. It quotes no name:
- * those are in the data block. `rows` is how many lines or spans the query read.
+ * Where a LogQL query that makes numbers looked, when that is not the whole of its range: a sentence to
+ * go before the others. The names were looked up over the range, so they do not say why it is empty.
  */
-export function emptyReason(n: Names, lang: SignalLang, expr: string, rows: number): string {
+export function lookedAt(expr: string, r: TimeRange, instant: boolean): string {
+  const windows = logWindows(expr)
+  if (!windows.length) return ''
+  const known = windows.filter((x) => x !== null)
+  const longest = known.length === windows.length ? `the ${formatDuration(Math.max(...known))} before` : 'its window before'
+  const offset = /\]\s*offset\s*(-?)/.exec(bare(expr))
+  const empty = 'nothing there meets it. '
+  if (instant) return `An instant query looks only at ${longest} ${isoOf(r.end)}${offset ? ', moved by its "offset"' : ''}: ${empty}`
+  if (offset) return `With its "offset" the query looks at ${offset[1] ? 'a later' : 'an earlier'} time than the range above: ${empty}`
+  const shortest = Math.min(...known)
+  if (shortest < r.step) return `Each value looks only at the ${formatDuration(shortest)} before it, and there is one every ${formatDuration(r.step)}: ${empty}`
+  const after = Math.round(((r.end - r.start) % r.step) * 1000) / 1000
+  if (after > 0 && after < r.step) return `The last ${formatDuration(after)} of the range come after the last value, and the query looks only before it: ${empty}`
+  return ''
+}
+
+/**
+ * One trusted sentence on why the query found nothing, from what was looked up. It quotes no name:
+ * those are in the data block. `rows` is how many lines or spans the query read; `looked` is what
+ * `lookedAt` says, and then nothing is concluded from the names, which are those of the range `r`.
+ */
+export function emptyReason(n: Names, lang: SignalLang, expr: string, rows: number, r: TimeRange, looked = ''): string {
+  if (looked) {
+    const there = spanText(n.shortened ?? r)
+    const names =
+      n.problem ? ''
+      : n.nothing ? `There are no logs at all over ${there}.`
+      : n.findings.length ? `The query names ${n.findings.length === 1 ? 'something' : `${n.findings.length} things`} without data over ${there}; near names are below.`
+      : n.streams === 0 ? `The labels in the braces match no stream over ${there}.`
+      : n.streams !== null ? `The labels in the braces match ${plural(n.streams, 'stream')} over ${there}.`
+      : ''
+    return `${looked}${names}`.trimEnd()
+  }
   const within = n.shortened ? ` (looked at its most recent part, ${spanText(n.shortened)})` : ''
   if (n.problem) return ''
   const said = namesSay(n, lang)
   if (said) return said
+  // Which side of an operator is empty was not looked up.
+  if (n.streams !== null && selectorsIn(expr).length > 1) return `The labels in its braces match ${plural(n.streams, 'stream')}${within} in all, and its parts give nothing together: ask for each alone to see which is empty.`
   // Nothing stands after the braces, or nothing was there for it to leave out.
   if (n.streams !== null && (rows === 0 || /^\s*\{[^{}]*\}\s*$/.test(bare(expr)))) return 'These streams have no line in this range.'
   if (n.streams !== null) return `The labels in the braces match ${plural(n.streams, 'stream')}${within}: what follows them leaves nothing over.`

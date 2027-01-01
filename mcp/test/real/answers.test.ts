@@ -142,6 +142,61 @@ describe('no line', () => {
   })
 })
 
+describe('what a second look found', () => {
+  it('a part that started later, steps and windows, and the time an answer speaks of: the same before and after the flush', async () => {
+    const x = await realWorld('second')
+    const hour = Math.floor(NOW / (5 * MIN)) * 5 * MIN - 3 * MIN
+    const args = { from: new Date(hour - 60 * MIN).toISOString(), to: new Date(hour).toISOString() }
+    const span = (service: string, n: number, name: string, start: number, ms: number, more: object = {}) => ({ service, name, kind: 2, traceId: id(n, 32), spanId: id(n, 16), start, end: start + ms, ...more })
+    await x.send({
+      traces: spanRequests([
+        span('shop', 1, 'publish order', hour - 170 * MIN, 20),
+        span('worker', 2, 'process order', hour - 20 * MIN, 50, { traceId: id(1, 32), parentId: id(1, 16), error: 'card expired' }),
+        span('web', 10, 'POST /pay', hour - 20 * MIN, 6000), span('db', 11, 'SELECT', hour - 20 * MIN + 1, 5000, { traceId: id(10, 32), parentId: id(10, 16) }),
+        span('web', 12, 'POST /pay', hour - 21 * MIN, 6000), span('db', 13, 'SELECT', hour - 21 * MIN + 1, 10, { traceId: id(12, 32), parentId: id(12, 16) }),
+        ...Array.from({ length: 60 }, (_, i) => span('steady', 100 + i, 'tick', hour - 60 * MIN + i * MIN + 1000, 5)),
+      ], () => ({})),
+      push: [
+        { stream: { app: 'api' }, values: Array.from({ length: 120 }, (_, i): [string, string] => [`${hour - 40 * MIN + i * 1000}000000`, `line ${i}`]) },
+        { stream: { app: 'late' }, values: [[`${hour - MIN}000000`, 'one line']] },
+      ],
+    })
+    const on = (tool: string, more: Record<string, unknown>) => rest(x.h, x.agent, tool, { ...(tool === 'get_trace' ? {} : args), ...more })
+    const answers: string[][] = []
+    for (const when of ['before the flush', 'after it']) {
+      const found = await on('query', { lang: 'traceql', expr: '{ resource.service.name = "worker" }' })
+      expect(found.text, when).toContain('shop: publish order | 2 spans, 1 error')
+      const next = JSON.parse(/^Next: get_trace (\{.*?\})/m.exec(found.text)![1]!)
+      expect(next).toEqual({ trace_id: id(1, 32) })
+      expect((await on('get_trace', next)).text).toContain('2 spans of 2 services over 2h30m')
+      const part = await on('get_trace', { ...next, at: new Date(hour - 170 * MIN).toISOString() })
+      expect(part.text, when).toMatch(/^get_trace: .* 1 span of 1 service .*; none failed\. Only spans that started within two hours of "at" were looked for; without "at" every part is\.\n/)
+      const db = await on('query', { lang: 'traceql', expr: '{ resource.service.name = "db" }' })
+      expect(db.text, when).toContain(' | 6s | as the one above; matched: SELECT 10ms\n')
+      const ticks = await on('query', { lang: 'traceql', expr: '{ resource.service.name = "steady" } | count_over_time()', format: 'table' })
+      expect(items(ticks)[0].values, when).toEqual([3, ...Array(11).fill(5), 2])
+      expect(ticks.text).toContain('the first holds 3m of its 5m, the last 2m, so a count or a rate there reads too low.')
+      const wide = await on('query', { lang: 'traceql', expr: '{ resource.service.name = "steady" } | count_over_time()', format: 'table', from: new Date(hour - 62 * MIN).toISOString(), to: new Date(hour + 3 * MIN).toISOString(), step: '5m' })
+      expect(wide.text).not.toContain('between two points')
+      const said: string[] = []
+      for (const [expr, more] of [['sum(count_over_time({app="api"}[5m]))', { instant: true }], ['sum(count_over_time({app="api"}[5m] offset 2h))', {}], ['sum(count_over_time({app="api"}[5m] offset 2h))', { instant: true }], ['sum(count_over_time({app="late"}[5m])) / sum(count_over_time({app="late"} |= "two" [5m]))', {}], ['sum(count_over_time({app="api"} |= "no such text" [5m]))', {}], ['sum(count_over_time({app="late"} |= "two" [5m]))', { to: new Date(hour - 30 * MIN).toISOString() }], ['sum(count_over_time({app="late"}[5m]))', { to: new Date(hour - 30 * MIN).toISOString() }]] as const) {
+        const r = await on('query', { lang: 'logql', expr, ...more })
+        expect(r.structured.seriesTotal, `${when}: ${r.text}`).toBe(0)
+        expect(r.text, `${when} ${expr}`).not.toContain('no line in this range')
+        said.push(/^No data: .*$/m.exec(r.text)![0])
+      }
+      expect(said[0]).toContain('An instant query looks only at the 5m before')
+      expect(said[0]).toContain('The labels in the braces match 1 stream over ')
+      expect(said[1]).toContain('at an earlier time than the range above')
+      expect(said[3]).toContain('ask for each alone')
+      expect(said[4]).toContain('what follows them leaves nothing over')
+      answers.push(said)
+      await x.flush()
+    }
+    expect(answers[1]).toEqual(answers[0])
+  })
+})
+
 describe('log lines', () => {
   it('levels written as numbers, and levels in colour, put the errors first', async () => {
     const pino = await ask('query', { lang: 'logql', expr: '{app="api"} | json' })

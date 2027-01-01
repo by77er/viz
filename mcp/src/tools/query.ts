@@ -1,19 +1,19 @@
 import { UNITS } from '../../../dashboard/src/index.ts'
 import type { TempoInstantMetricsResponse, TempoMetricsResponse } from '../../../contracts/engine'
-import { CURSOR_ARG, MAX_TOKENS_ARG, TABLE_BUCKETS, TIME_ARG, autoStep, durationOf, tableStep } from '../args'
+import { CURSOR_ARG, MAX_TOKENS_ARG, TABLE_BUCKETS, TIME_ARG, autoStep, tableStep } from '../args'
 import type { PromData, Result } from '../clients'
 import { type CursorState, budgetOf } from '../page'
 import { type Node, parsePromQL, walk } from '../promql'
 import { type Session, addCost } from '../session'
-import { LANG_NAME, type Lang, type SignalLang, bare, costText, looksLikeTraceMetrics, selectsNoMetric } from '../signals'
+import { LANG_NAME, type Lang, type SignalLang, bare, costText, logWindows, looksLikeTraceMetrics, selectsNoMetric } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { matrixOf } from '../traces'
 import { clean, MAX } from '../untrusted'
 import { type TimeRange, cursorOf, exploreLink, pinRange, rangeOf, spanText } from './common'
 import { MAX_SEARCH_TRACES, SEARCH_SPANS, SEARCH_TRACES, foundTraces } from './found'
-import { DIGEST_LINES, MAX_LINES, linesDigest, linesList } from './lines'
-import { checkNames, emptyReason, namesData, namesText, stepNs, windowNs } from './names'
-import { SERIES_CHUNK, numbersResult } from './numbers'
+import { DIGEST_LINES, MAX_LINES, fewerText, linesDigest, linesList } from './lines'
+import { checkNames, emptyReason, lookedAt, namesData, namesText, stepNs, windowNs } from './names'
+import { SERIES_CHUNK, edgesText, numbersResult } from './numbers'
 import { ask, promError, signalError } from './upstream'
 import { EXPR_ARG, LANG_ARG } from './validate'
 
@@ -98,24 +98,26 @@ const notFor = (q: Query, what: 'numbers' | 'traces' | 'log lines'): string => {
   if (what !== 'numbers' && q.instant) out.push('"instant" is for numbers')
   return out.length ? `Note: ${out.join(', and ')}; this query returns ${what}.\n` : ''
 }
-/** The longest window the query reads back from each step (`[5m]`), in seconds; null when it has none or one that is not plain. */
-const longest = (windows: (number | null)[]): number | null => (windows.length && !windows.includes(null) ? Math.max(...(windows as number[])) : null)
 
-/** What a PromQL expression says of its numbers: whether `increase()` makes them, and its longest window. */
-function aboutPromQL(expr: string): { increase: boolean; window: number | null } {
+/** What a PromQL expression says of its numbers: whether `increase()` makes them, and the windows they look back over, in seconds. */
+function aboutPromQL(expr: string): { increase: boolean; windows: number[] } {
   let ast: Node
   try {
     ast = parsePromQL(expr).ast
   } catch {
-    return { increase: false, window: null }
+    return { increase: false, windows: [] }
   }
   let increase = false
   const windows: number[] = []
-  walk(ast, (n) => {
+  const inner = new Set<Node>()
+  walk(ast, (n, parent) => {
     if (n.type === 'call' && n.fn === 'increase') increase = true
-    if ((n.type === 'selector' || n.type === 'subquery') && n.range !== undefined) windows.push(n.range)
+    if (n.type === 'subquery') inner.add(n.expr)
+    else if (parent && inner.has(parent)) inner.add(n)
+    // A subquery's own range is the window: what is inside of it is read at its steps.
+    if ((n.type === 'selector' || n.type === 'subquery') && n.range !== undefined && !inner.has(n)) windows.push(n.range)
   })
-  return { increase, window: longest(windows) }
+  return { increase, windows }
 }
 
 const numbersFormat = (q: Query) => (q.format === 'lines' ? 'digest' : q.format)
@@ -133,7 +135,7 @@ async function promQuery(q: Query): Promise<ToolResult> {
   if (!res.ok) throw promError(res, expr)
   addCost(s.usage, res.headers)
   const note = notFor(q, 'numbers')
-  const { increase, window } = aboutPromQL(expr)
+  const { increase, windows } = aboutPromQL(expr)
   return numbersResult(
     {
       ...q,
@@ -142,7 +144,7 @@ async function promQuery(q: Query): Promise<ToolResult> {
       warnings: res.warnings.map((w) => clean(w, { max: MAX.error })),
       ...(note ? { note } : {}),
       ...(increase ? { about: 'increase() is an estimate from samples and need not be a whole number.\n' } : {}),
-      window,
+      windows,
       // A log selector is valid PromQL that matches nothing.
       ...(selectsNoMetric(expr) ? { none: 'It names no metric: for log lines call again with "lang": "logql"; for metrics, validate_query checks the names against this tenant.' } : {}),
     },
@@ -161,7 +163,7 @@ async function nothing(q: Query, lang: SignalLang, resultType: 'traces' | 'logs'
     s: q.s,
     args: q.args,
     maxTokens: q.maxTokens,
-    header: `${note}query: ${LANG_NAME[lang]} over ${spanText(q.r)}: no ${resultType === 'traces' ? 'trace' : 'line'} matched. ${emptyReason(names, lang, q.expr, rows)}\n`,
+    header: `${note}query: ${LANG_NAME[lang]} over ${spanText(q.r)}: no ${resultType === 'traces' ? 'trace' : 'line'} matched. ${emptyReason(names, lang, q.expr, rows, q.r)}\n`,
     items: [],
     offset: 0,
     pinned: pinRange(q.r),
@@ -178,7 +180,7 @@ async function numbers(q: Query, lang: SignalLang, data: PromData, about: string
   const { rows } = q.s.usage
   const names = empty ? await checkNames(q.s, lang, q.expr, q.r) : null
   return numbersResult(
-    { ...q, format: numbersFormat(q), instant: q.instant, lang: LANG_NAME[lang], warnings: [], note: notFor(q, 'numbers'), about, window: lang === 'logql' ? longest([...bare(q.expr).matchAll(/\[([^\]]*)\]/g)].map((m) => durationOf(m[1]!))) : null, ...(when ? { when } : {}), footer: () => costText(q.s.usage), ...(names ? { none: emptyReason(names, lang, q.expr, rows), noneText: namesText(names) } : {}) },
+    { ...q, format: numbersFormat(q), instant: q.instant, lang: LANG_NAME[lang], warnings: [], note: notFor(q, 'numbers'), about, windows: lang === 'logql' ? logWindows(q.expr).filter((x) => x !== null) : [], ...(when ? { when } : {}), footer: () => costText(q.s.usage), ...(names ? { none: emptyReason(names, lang, q.expr, rows, q.r, lang === 'logql' ? lookedAt(q.expr, q.r, q.instant) : ''), noneText: namesText(names) } : {}) },
     data,
   )
 }
@@ -209,7 +211,7 @@ async function traceQuery(q: Query): Promise<ToolResult> {
   }
   const m = matrixOf(res.data as TempoMetricsResponse | TempoInstantMetricsResponse, r.end)
   const unset = m.result.some((x) => x.metric.status === 'unset') ? 'unset: the span did not say that it failed.\n' : ''
-  if (!q.instant) return numbers(q, 'traceql', m, `Each point is over the step that ends at it.\n${unset}`)
+  if (!q.instant) return numbers(q, 'traceql', m, `Each point is over the step that ends at it.\n${edgesText(r)}${unset}`)
   const v: PromData = { resultType: 'vector', result: m.result.filter((x) => x.values.length > 0).map((x) => ({ metric: x.metric, value: x.values[x.values.length - 1]! })) }
   return numbers(q, 'traceql', v, unset, `one value over ${spanText(r)}`)
 }
@@ -225,12 +227,18 @@ async function logQuery(q: Query): Promise<ToolResult> {
     if (lines === null) return nothing(q, 'logql', 'logs', '')
     return 'structured' in lines ? lines : numbers(q, 'logql', lines, about)
   }
-  const range = () => ask(s, (o) => s.query.logs(expr, windowNs(r), { limit: q.limit ?? DIGEST_LINES, direction: 'backward', step: stepNs(r) }, o), { query: true })
+  let limit = q.limit ?? DIGEST_LINES
+  const range = () => ask(s, (o) => s.query.logs(expr, windowNs(r), { limit, direction: 'backward', step: stepNs(r) }, o), { query: true })
   let res = q.instant ? await ask(s, (o) => s.query.logsAt(expr, windowNs(r).end, o), { query: true }) : await range()
   if (q.instant && !res.ok && res.errorType === 'bad_data') {
     // Loki's API evaluates only numbers at an instant; lines are read over the range instead.
     const plan = await ask(s, (o) => s.query.signalPlan('logql', expr, r, r.step, o))
     if (plan.ok && plan.data.returns === 'lines') res = await range()
+  }
+  if (!res.ok && res.errorType === 'too_large' && limit > 1 && /^\s*\{/.test(bare(expr))) {
+    limit = Math.ceil(limit / 4)
+    spec.note += fewerText(limit)
+    res = await range()
   }
   if (!res.ok) throw signalError(res, { lang: 'logql', expr, r })
   const data = res.data
