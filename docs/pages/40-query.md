@@ -3,7 +3,7 @@ path: /docs/query
 title: Query
 description: The Prometheus HTTP API, Tempo's and Loki's query APIs, what each supports, what a query cost, and what is not supported.
 order: 40
-group: HTTP APIs
+group: Look at data
 ---
 
 Every query path takes an API key with the `read` scope, as `Authorization: Bearer <key>` or as the password of Basic auth, and a `timeout`, which can only shorten the time a query may take. A POST has its parameters in an `application/x-www-form-urlencoded` body. Grafana's Prometheus, Tempo and Loki data sources work with the URL `https://viz.bitcru.sh` (the Loki data source adds `/loki` itself) and the key as a bearer token or Basic password.

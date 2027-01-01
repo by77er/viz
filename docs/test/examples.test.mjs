@@ -16,7 +16,10 @@ import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 import { frontMatter, parse } from '../lib/markdown.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
-const pages = readdirSync(join(HERE, 'pages')).filter((f) => f.endsWith('.md')).map((f) => ({ file: f, ...frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8')) }))
+const pages = [
+  ...readdirSync(join(HERE, 'pages')).filter((f) => f.endsWith('.md')).map((f) => ({ file: f, ...frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8')) })),
+  ...['first-call.md', 'home.md'].map((file) => ({ file, body: readFileSync(join(HERE, file), 'utf8') })), // /index.md and the top of /llms.txt
+]
 const facts = await loadFacts()
 const live = await liveMcp()
 const { checkArgs } = await import(join(ROOT, 'mcp/src/args.ts'))

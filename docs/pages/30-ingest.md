@@ -3,7 +3,7 @@ path: /docs/ingest
 title: Send data
 description: Send metrics, logs and traces from Prometheus, an OpenTelemetry Collector, Grafana Alloy or Promtail; what they become in viz, the limits, and what each answer means.
 order: 30
-group: Ingest
+group: Send data
 ---
 
 viz takes data from what you already run. Each sender needs a [key](/docs/keys-and-scopes#create) with the scope `write`, and a few lines of configuration:

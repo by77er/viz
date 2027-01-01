@@ -17,7 +17,7 @@ const etag = (b) => `"${sha(b).slice(0, 32)}"`
 
 /** The one-paragraph summary: the head of llms.txt and of /index.md, and (cut) the server card's description. */
 export const SUMMARY = (origin, mcp) =>
-  `viz is an observability service on Cloudflare: Prometheus-compatible metrics, OpenTelemetry traces and logs, dashboards and monitors, for one tenant per credential. MCP server: ${origin}${mcp} (Streamable HTTP, stateless; OAuth 2.1, or Authorization: Bearer with an API key). The same tools are plain JSON at ${origin}/api/v1/agent. Data goes in with Prometheus Remote Write, OTLP/HTTP and Loki push, and comes out through Prometheus-, Tempo- and Loki-compatible query APIs; the control plane and the monitors have OpenAPI at ${origin}/openapi.json.`
+  `viz keeps metrics, logs and traces, shows them in dashboards, and tells people when something is wrong. It speaks the protocols of Prometheus, Loki, Tempo and OpenTelemetry. MCP server: ${origin}${mcp} (Streamable HTTP; OAuth 2.1, or an API key).`
 
 /**
  * Pages: docs/pages/*.md, each with front matter path, title, description, order and group (its part of the contents and of llms.txt).
@@ -119,13 +119,14 @@ export async function build() {
   if (notFoundText.split(sub).length !== 2) throw new Error('the 404 page: its sub is not where the path goes')
   const notFound = { type: 'text/html; charset=utf-8', text: notFoundText.replace(sub, '<p class="vz-page-sub"><code><!--viz:path--></code> is not a page.</p>'), titles: Object.fromEntries(pages.map((p) => [p.path, p.title])) }
 
-  // `/` for an agent: what viz is and where everything is, as Markdown (contracts/site.json "negotiated").
-  const home = expand(readFileSync(join(HERE, 'home.md'), 'utf8'), f, all)
-  add('/index.md', 'markdown', 'text/markdown; charset=utf-8', `# viz\n\n> ${SUMMARY(origin, f.mcp.path)}\n\n${home.trim()}\n`)
+  // `/` for an agent: what viz is and where everything is, as Markdown (contracts/site.json "negotiated"). It and llms.txt begin with the
+  // same text, which is enough for a first call (docs review, R10).
+  const [firstCall, home] = ['first-call.md', 'home.md'].map((name) => expand(readFileSync(join(HERE, name), 'utf8'), f, all).trim())
+  add('/index.md', 'markdown', 'text/markdown; charset=utf-8', `# viz\n\n> ${SUMMARY(origin, f.mcp.path)}\n\n${firstCall}\n\n${home}\n`)
 
   // llms.txt (llmstxt.org): the summary, then the pages by group, each linked as Markdown.
   const groups = [...new Set(pages.map((p) => p.group))]
-  const llms = [`# viz`, '', `> ${SUMMARY(origin, f.mcp.path)}`, '', 'Every page below is also HTML at the same address without ".md". A request for any page with `Accept: text/markdown` gets the Markdown.', '']
+  const llms = [`# viz`, '', `> ${SUMMARY(origin, f.mcp.path)}`, '', firstCall.replaceAll('](/', `](${origin}/`), '', 'Every page below is also HTML at the same address without ".md". A request for any page with `Accept: text/markdown` gets the Markdown.', '']
   for (const g of groups) {
     llms.push(`## ${g}`, '')
     for (const p of pages.filter((x) => x.group === g)) llms.push(`- [${p.title}](${origin}${p.path}.md): ${p.description}`)

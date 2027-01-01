@@ -3,7 +3,7 @@ path: /docs/errors-and-limits
 title: Error codes and limits
 description: Which failures to send again, what each error code means and what to do about it, what an error looks like, and where each limit stands.
 order: 70
-group: Operate
+group: When something is wrong
 ---
 
 Did a message bring you here? The usual ones are in [Troubleshooting](/docs/troubleshooting), in their own words. This page has every code.

@@ -159,16 +159,16 @@ test('DOC-14 without JavaScript the app names the documentation and the MCP endp
 })
 
 test('DOC-15 an agent that has only /llms.txt and an API key can read a value', async () => {
-  // /llms.txt names the JSON API and the MCP page; the page says how a tool is called.
   const index = (await file('/llms.txt')).text
-  const api = new RegExp(`plain JSON at ${HERE}(\\S+?)\\. `).exec(index)[1]
-  const guidePage = new RegExp(`\\(${HERE}(/docs/mcp\\.md)\\)`).exec(index)[1]
-  const [path, method] = table((await file(guidePage)).text, 'rest-mirror').find(([p, m]) => m === 'POST' && codes(p)[0] === `${api}/tools/{name}`) ?? []
-  assert.ok(path, `${guidePage} has a row that says how to call a tool under ${api}`)
-  ok(await remoteWrite(guide, [{ labels: { __name__: 'e2e_docs_queue_depth', run: runId }, samples: [[Date.now() - 1_000, 7]] }]), 204)
-  const call = (name, json) => ask(method, codes(path)[0].replace('{name}', name), { key: guide, json })
-  const { value } = await eventually('the value', async () => (await call('query', { expr: `e2e_docs_queue_depth{run="${runId}"}`, instant: true })).json.data.items[0], { within: 30_000 })
-  assert.equal(value.last, 7)
+  // Its one command finds a metric, and the address in it is that of every other tool, as the sentence below it says.
+  const [found] = samples(index)
+  assert.ok(index.includes(`\`GET ${HERE}/api/v1/agent\` lists the tools`))
+  const metric = `e2e_docs_queue_depth_${runId}`
+  ok(await remoteWrite(guide, [{ labels: { __name__: metric }, samples: [[Date.now() - 1_000, 7]] }]), 204)
+  const ask = (edit) => shell(edit(found.code), { VIZ_KEY: guide })
+  await eventually('the metric', async () => JSON.stringify(printed(await ask((s) => s.replace('checkout latency', metric)))).includes(`"${metric}"`), { within: 30_000 })
+  const { value } = await eventually('the value', async () => printed(await ask((s) => s.replace('/search_telemetry', '/query').replace(/-d '.*'/, `-d '${JSON.stringify({ expr: metric, instant: true })}'`))).data.items[0], { within: 30_000 })
+  assert.equal(value.last ?? value.value, 7)
 })
 
 // ───────────────────────── what is printed to be run ─────────────────────────
