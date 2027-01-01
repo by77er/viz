@@ -630,8 +630,8 @@ entrypoint does not answer by its contract (D52).
 webhook (`PUT /api/v1/control/settings/notifications`: URL, `webhookFormat` `alertmanager` or
 `json`, write-only `webhookSecret`, `sendResolved`). The notifier reads it with
 `Tenant.notificationTarget` over `TENANT`, at most once a minute while it has work (on a
-hand-off and at its alarm; `CONTROL_REFRESH_MS`), keeps a copy in `meta` (k `control_target`)
-so a control outage changes no routing, and offers it as the reserved receiver **`viz:default`**
+hand-off and at its alarm; `CONTROL_REFRESH_MS`), waits three seconds at most for the answer (`controlWaitMs`), keeps a copy
+in `meta` (k `control_target`) so a control outage changes no routing, and offers it as the reserved receiver **`viz:default`**
 (`contracts/rules.ts` `CONTROL_RECEIVER`, contract version 3): with no notifier config of the
 tenant's own, everything routes there, grouped by `alertname`, with Alertmanager's default timers; with one,
 routes may name it; a tenant config may not define it (422). A monitor may name it (`notify`) with or without
@@ -1301,7 +1301,12 @@ rule only. What is shown (value, annotations, monitor) is that of the rule that 
 monitor that shares the alert has the messages sent from then on in its history.
 
 **The watchdog's alert goes only to who is named for it** (`isWatchdog`, `Route.watchdog`): a route that matches
-`alertname` with `DeadMansSwitch`, or one under such a route. A route that takes whatever comes does not get it.
+`alertname` with `DeadMansSwitch`, in full or by a pattern that not every name passes, or one under such a route. A route
+that takes whatever comes does not get it. A rule of the tenant with the same name and labels shares the alert. When that
+rule ends, the alert is over for every group but the watchdog's (`ownEnd`), is told so, and then leaves those groups.
+
+**The groups that an earlier release's one default group became** (`splitDefault`) share its `groupKey`. While one of them has an
+alert that fires, a message with only ends of another says `status: firing` (`alsoFires`, `About.also`). One that waits while that changes is decided again.
 
 **Who a monitor tells** (`notifies`): while it fires, the receivers of its alerts. Before that, those that its own
 labels lead to; `notifiesDependsOnSeries` says that a route can go by a label that only the series have (`mayTakeOthers`).
@@ -3017,6 +3022,9 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
 
 ## Risks
 
+- **Two routes with the same matchers that change places and whose receivers are renamed in the same save** seem to be taken
+  for each other (`carried`), and then both addresses hear again what fires (D112, seen in the third review's random histories).
+  Nothing is lost. Saving the two changes one after the other avoids it.
 - **The anomaly default (D33, 2026-11-19) rests on two public benchmarks**, and the chosen
   window's SMD score is post hoc (only the 4,000-point window was pre-registered). A default rule
   watches at most 18 series (55 once ring blocks are written) and warms at most about 9 within the

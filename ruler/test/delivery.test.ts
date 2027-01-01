@@ -853,6 +853,20 @@ describe('several rules with the same name and labels', () => {
     expect(ok(await t.stub.listAlerts(t.tenant)).alerts.map((a) => a.status)).toEqual(['resolved'])
   })
 
+  it('an alert that an earlier release stored under one of its rules ends with the end of the other', async () => {
+    for (const [evaluated, left] of [[20, ['resolved']], [-1, ['firing']]] as const) {
+      const t = await start()
+      const hand = hands(t)
+      await hand(0, 'firing', undefined, { rule: 'Other' })
+      await t.run(T0 + 10 * SEC)
+      // The end of its own rule was dropped there, as older than what the other one said.
+      expect(await hand(20, 'resolved', '1', { evaluated })).toBe(evaluated < 0 ? 0 : 1)
+      expect(ok(await t.stub.listAlerts(t.tenant)).alerts.map((a) => a.status)).toEqual(left)
+      await t.run(T0 + 20 * MIN)
+      expect(t.taken.slice(1)).toEqual(evaluated < 0 ? [] : [[300, 'resolved:a']])
+    }
+  })
+
   it('monitors that are deleted are named no more, and the other one still is', async () => {
     const t = await start(config(undefined, { group_wait: '30s' }))
     const hand = hands(t)

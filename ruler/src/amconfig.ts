@@ -8,6 +8,12 @@ import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierC
 import { DEADMAN_ALERT } from './rules'
 import { formatDuration, LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
 
+/** The shortest secret a webhook may have; `/openapi.json` says it too. */
+export const MIN_SECRET_CHARS = 16
+
+/** A name that nobody gives an alert: a matcher that lets it pass lets any name pass. */
+const NO_ALERT = 'NobodyCallsAnAlertThis'
+
 export interface Matcher {
   name: string
   value: string
@@ -22,7 +28,7 @@ export interface Route {
   key: string
   /** The same without the places, as far as it stays unique: what a receiver sees of it, `{}/{team="db"}`. */
   name: string
-  /** It, or one that it is under, names the watchdog's alert. */
+  /** It, or one that it is under, has a matcher on `alertname` that the watchdog's alert passes, and not whatever comes. */
   watchdog: boolean
   receiver: string
   /** Label names, or 'all' for Alertmanager's `group_by: ['...']`. */
@@ -246,7 +252,7 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
   const route: Route = {
     key: parent ? `${parent.key}/${set}/${index}` : '{}',
     name: parent ? `${parent.name}/${set}${nth > 0 ? `/${nth}` : ''}` : '{}',
-    watchdog: (parent?.watchdog ?? false) || matchers.some((m) => m.name === 'alertname' && m.equal && m.value.includes(DEADMAN_ALERT) && matches(m, { alertname: DEADMAN_ALERT })),
+    watchdog: (parent?.watchdog ?? false) || matchers.some((m) => m.name === 'alertname' && m.equal && matches(m, { alertname: DEADMAN_ALERT }) && !matches(m, { alertname: NO_ALERT })),
     receiver,
     groupBy,
     matchers,
@@ -343,7 +349,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         const max = cfg.max_alerts === undefined ? 0 : cfg.max_alerts
         if (typeof max !== 'number' || !Number.isInteger(max) || max < 0) c.err(`${path}.max_alerts`, 'max_alerts must be a non-negative integer', 'Use 0 for no limit.')
         if (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.length > 512)) c.err(`${path}.secret`, 'secret must be a string of at most 512 characters', 'Give the shared secret the receiver verifies the signature with.')
-        else if (typeof cfg.secret === 'string' && cfg.secret !== '' && cfg.secret.length < 16) c.err(`${path}.secret`, 'secret is shorter than 16 characters', 'Use a random secret of at least 16 characters.')
+        else if (typeof cfg.secret === 'string' && cfg.secret !== '' && cfg.secret.length < MIN_SECRET_CHARS) c.err(`${path}.secret`, `secret is shorter than ${MIN_SECRET_CHARS} characters`, `Use a random secret of at least ${MIN_SECRET_CHARS} characters.`)
         if (cfg.send_resolved !== undefined && typeof cfg.send_resolved !== 'boolean') c.late(`${path}.send_resolved`, 'send_resolved must be true or false', 'Leave it out for true.')
         if (cfg.format !== undefined && cfg.format !== 'alertmanager' && cfg.format !== 'json') c.err(`${path}.format`, 'format must be "alertmanager" or "json"', '"alertmanager" sends Alertmanager\'s webhook JSON (version 4); "json" sends viz.notification/v1.')
         list.push({ key: `webhook[${j}]`, kind: 'webhook', ...address(c, cfg.url, `${path}.url`), sendResolved: cfg.send_resolved !== false, maxAlerts: typeof max === 'number' ? max : 0, channel: null, secret: typeof cfg.secret === 'string' && cfg.secret !== '' ? cfg.secret : null, format: cfg.format === 'json' ? 'json' : 'alertmanager' })

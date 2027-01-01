@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import spec from '../openapi.json'
 import { IDEMPOTENCY_HEADER } from '../contracts-proposal/rules'
 import { SIGNATURE_HEADER } from '../contracts-proposal/rules.v2'
-import { compileConfig } from '../src/amconfig'
+import { MIN_SECRET_CHARS, compileConfig } from '../src/amconfig'
 import { jsonPayload, webhookPayload } from '../src/payload'
 import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
 import worker, { health } from '../src/index'
@@ -469,6 +469,9 @@ describe('routes and documentation agree (openapi.json)', () => {
     const taken = await put(build())
     expect(taken.status, taken.text).toBe(200)
     for (const name of Object.keys(all)) expect((await put(build(name, { more: 1 }))).status, name).toBe(422)
+    const { anyOf, maxLength } = schemas.WebhookConfig!.properties.secret as unknown as { anyOf: [{ minLength: number }, { const: string }]; maxLength: number }
+    expect([anyOf[0].minLength, anyOf[1].const, maxLength]).toEqual([MIN_SECRET_CHARS, '', 512])
+    for (const [length, status] of [[0, 200], [1, 422], [anyOf[0].minLength - 1, 422], [maxLength, 200], [maxLength + 1, 422]] as const) expect((await put(build('WebhookConfig', { secret: 'x'.repeat(length), has_secret: undefined }))).status, `${length}`).toBe(status)
     // The defaults are the ones that apply.
     const compiled = compileConfig({ route: { receiver: 'a' }, receivers: [{ name: 'a', webhook_configs: [{ url }], slack_configs: [{ api_url: url }] }] })
     const { root, delivery, receivers } = (compiled as Extract<typeof compiled, { ok: true }>).config

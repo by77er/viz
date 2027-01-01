@@ -4770,6 +4770,14 @@
       "type": "string",
       "description": "Signs every message (`X-Viz-Signature`). Write-only. Left out, the stored one stays; `\"\"` removes it.",
       "maxLength": 512,
+      "anyOf": [
+       {
+        "minLength": 16
+       },
+       {
+        "const": ""
+       }
+      ],
       "writeOnly": true
      },
      "has_secret": {
@@ -4912,7 +4920,7 @@
        "firing",
        "resolved"
       ],
-      "description": "`firing` while one of its alerts fires."
+      "description": "`firing` while an alert of the group that `groupKey` names fires, also one that the message does not list."
      },
      "receiver": {
       "type": "string"
@@ -5022,7 +5030,7 @@
        "firing",
        "resolved"
       ],
-      "description": "`firing` while one of its alerts fires."
+      "description": "`firing` while an alert of the group that `groupKey` names fires, also one that the message does not list."
      },
      "receiver": {
       "type": "string"

@@ -125,7 +125,7 @@ export const MUTANTS = [
   },
   {
     name: 'group_interval ignored (flush a changed group as soon as an alarm runs)',
-    edits: one("src/notifier.ts", "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (this.firingAsOf(a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (a.status === 'firing') firing.push(fp)"),
+    edits: one("src/notifier.ts", "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (firingAsOf(g.route, a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (a.status === 'firing') firing.push(fp)"),
     tests: ['test/notifier.test.ts'],
   },
 
@@ -515,7 +515,7 @@ export const MUTANTS = [
     name: 'wiring, tenant isolation: the notifier keeps one control destination for the isolate (tenant B\'s alerts go to tenant A\'s webhook)',
     edits: [
       { file: 'src/notifier.ts', find: 'export const CONTROL_REFRESH_MS = 60_000\n', replace: 'export const CONTROL_REFRESH_MS = 60_000\nlet lastTarget: NotificationTargetResult | null = null\n' },
-      { file: 'src/notifier.ts', find: '      r = await this.controlTarget()\n', replace: '      r = lastTarget ??= await this.controlTarget()\n' },
+      { file: 'src/notifier.ts', find: '      r = await Promise.race([\n        this.controlTarget(),', replace: '      r = lastTarget ??= await Promise.race([\n        this.controlTarget(),' },
     ],
     tests: ['test/wiring.test.ts'],
   },
@@ -1646,12 +1646,12 @@ export const MUTANTS = [
   },
   {
     name: 'told: a notification that waits is never decided again',
-    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o) continue'),
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || (!stale && due(o.row)))) continue', 'if (o) continue'),
     tests: ['test/delivery.test.ts'],
   },
   {
     name: 'told: a notification that is due is decided again before it is tried',
-    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o && o.last.ts === tick) continue'),
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || (!stale && due(o.row)))) continue', 'if (o && o.last.ts === tick) continue'),
     tests: ['test/delivery.test.ts', 'test/exactly-once.test.ts', 'test/ack.test.ts'],
   },
   {
@@ -1686,7 +1686,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: and is told it right after it is back',
-    edits: one('src/notifier.ts', 'return a.receivedAt <= tick && !this.firingAsOf(a, tick) && !knows.has(fp)', 'return a === undefined'),
+    edits: one('src/notifier.ts', 'return a.receivedAt <= tick && !firingAsOf(g.route, a, tick) && !knows.has(fp)', 'return a === undefined'),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1706,7 +1706,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: the same notification is replaced at every tick (a new key each time)',
-    edits: one('src/notifier.ts', 'if (open && same(open.last.firing, firing) && same(', "if (open && open.row.status === 'none' && same("),
+    edits: one('src/notifier.ts', 'if (open && !stale && same(open.last.firing, firing) && same(', "if (open && open.row.status === 'none' && same("),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -2033,7 +2033,7 @@ export const MUTANTS = [
   },
   {
     name: "sending: an alert that came under a config that cannot be used never gets a group",
-    edits: one("src/notifier.ts", "if (a.status === 'firing') this.ungrouped = true", "if (a.status === 'firing') this.ungrouped = false"),
+    edits: one("src/notifier.ts", "if (!endFor(route, a)) this.ungrouped = true", "if (!endFor(route, a)) this.ungrouped = false"),
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -2484,7 +2484,7 @@ export const MUTANTS = [
   },
   {
     name: 'default: a route that takes every name gets the watchdog too',
-    edits: one('src/amconfig.ts', 'm.equal && m.value.includes(DEADMAN_ALERT) && matches', 'm.equal && matches'),
+    edits: one('src/amconfig.ts', ' && !matches(m, { alertname: NO_ALERT })', ''),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -2596,6 +2596,87 @@ export const MUTANTS = [
     name: 'a silence of no time is taken for one that is missing, or made',
     edits: one('src/http.ts', 'if (ms === null || ms <= 0) throw', 'if (ms === null) throw'),
     tests: ['test/monitors.test.ts'],
+  },
+  // ───────────── parts of one group, and ends that nobody told (487–502): D112, after its third review ─────────────
+  {
+    name: 'parts: the end of one name says `resolved` for the group of an earlier release while another fires',
+    edits: one('src/notifier.ts', "this.alsoFires(g, tick, inhibited) ? { ...d, about", "false ? { ...d, about"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'parts: the plain JSON form does not say it',
+    edits: one('src/payload.ts', "    idempotencyKey,\n    status: g.fires || ", "    idempotencyKey,\n    status: "),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: "parts: Alertmanager's form does not say it",
+    edits: one('src/payload.ts', "    truncatedAlerts: all.length - shown.length,\n    status: g.fires || ", "    truncatedAlerts: all.length - shown.length,\n    status: "),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'parts: any group of the receiver keeps it open, also one of another name (the last end says `firing`)',
+    edits: one('src/notifier.ts', 'o !== g && o.body.name === name && ', 'o !== g && '),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'parts: a message that waits keeps its word of the group when the other one ends or begins again',
+    edits: one('src/notifier.ts', "(o.about.also === true) !== this.alsoFires(g, tick, inhibited)", "false"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'split: what a message that was not answered may have told is forgotten',
+    edits: one('src/notifier.ts', ', maybe: mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about) })', ' })'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'split: a message that was being sent when the release changed counts as not arrived',
+    edits: one('src/notifier.ts', 'mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about) })', 'mayHaveHeard(about) })'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'shared: the end of a rule that an earlier release did not write down is dropped (the alert fires for ever)',
+    edits: one('src/notifier.ts', 'if (!me && cur.generator.key === undefined && ', 'if (false && cur.generator.key === undefined && '),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'shared: and one that is older than what is stored ends it',
+    edits: one('src/notifier.ts', ' && u.at >= cur.at) return over', ') return over'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'shared: any end ends the alert of a rule that is known',
+    edits: one('src/notifier.ts', 'if (!me && cur.generator.key === undefined && !cur.others', 'if (!me && !cur.others'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: "twins: the end of the tenant's own `DeadMansSwitch` is told to nobody",
+    edits: one('src/notifier.ts', 'route.watchdog ? null : ownEnd(a)', 'null'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'twins: who is named for the watchdog is told that it is over',
+    edits: one('src/notifier.ts', 'route.watchdog ? null : ownEnd(a)', 'ownEnd(a)'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: "twins: the tenant's part is never forgotten (its group stays)",
+    edits: one('src/notifier.ts', "filter((a) => a.status === 'resolved' || ownEnd(a))\n    const owed", "filter((a) => a.status === 'resolved')\n    const owed"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: a route that names the watchdog by a pattern does not get it',
+    edits: one('src/amconfig.ts', 'm.equal && matches(m, { alertname: DEADMAN_ALERT })', 'm.equal && m.value.includes(DEADMAN_ALERT) && matches(m, { alertname: DEADMAN_ALERT })'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'control: one that does not answer is waited for without an end',
+    edits: one('src/notifier.ts', 'timer = setTimeout(() => reject(', 'timer = setTimeout(() => void ('),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'config: a secret of one character less than the schema says is taken',
+    edits: one('src/amconfig.ts', 'cfg.secret.length < MIN_SECRET_CHARS)', 'cfg.secret.length < MIN_SECRET_CHARS - 1)'),
+    tests: ['test/http.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

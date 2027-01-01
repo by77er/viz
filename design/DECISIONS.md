@@ -7354,14 +7354,17 @@ earlier release reads the log as if everything in it had been told, and tries wh
 **Decision.**
 
 1. **The watchdog's alert goes only to who is named for it.** `DeadMansSwitch`, which viz adds to every tenant
-   and which always fires, is sent through a route that matches `alertname` with that name, or one under such a
-   route. A route that takes whatever comes does not get it, the root neither. An alert of the tenant's own
-   rules with that name goes where the routes say.
+   and which always fires, is sent through a route with a matcher on `alertname` that this name passes and an
+   arbitrary other one does not (`="DeadMansSwitch"`, `=~"DeadMans.*"`), or one under such a route. A route that takes
+   whatever comes does not get it, the root neither, nor one that finds it by another label. An alert of the tenant's own
+   rules with that name goes where the routes say. If it has the watchdog's labels too, the two are one alert, and its end
+   is told to who is not named for the watchdog, for whom nothing fires then.
 2. **The default route groups by `alertname`.** That is the route of a tenant that has no config of its own.
    One that saves a config gets what it writes: no `group_by` is one group, as in Alertmanager.
 3. **An alert that began less than an hour ago makes the notifier ask control each minute** for the default
    webhook, if the alert goes there, or nowhere because there is none. After that it asks when something is
-   handed to it, and the watchdog sees to that every five to six minutes.
+   handed to it, and the watchdog sees to that every five to six minutes. It waits three seconds for an answer, as
+   alerts and deliveries wait with it, and then goes by what it has stored.
 
 The first alert of a name so comes after `group_wait`, 30 s, and not at the next `group_interval` of a group that the
 watchdog keeps open. Changes after that keep the rule of point 7 above: a resolution that comes a moment after its
@@ -7383,7 +7386,11 @@ memory after an alarm, which the analytics API would show over a day of a stage 
 **Would change if.** A new deployment can bind both ways in one round (then d).
 
 **Storage.** An earlier release had one group for all that goes to the default destination. At the first load it
-becomes one for each `alertname`, with the same times and what has been told about its alerts. A rollback finds groups it
+becomes one for each `alertname`, with the same times and what has been told about its alerts, or may have been when a
+message was not answered or was out while the release changed. All of them keep the one `groupKey`, `{}:{}`, which the
+receiver knows. A receiver that keeps one incident for each `groupKey` closes it at `status: resolved`, so a message that tells of
+an end says `firing` while another of these groups has an alert that fires (`About.also`), and the last end says `resolved`. A name for each part
+would be simpler, but nothing would ever close the incident that is open under the old one. A rollback finds groups it
 does not know and tells everything that fires once more. Who got the watchdog's messages without naming it gets
 none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
 be named.
@@ -7410,7 +7417,8 @@ hand over every firing alert again and again: a request a minute for each shard,
 
 **Storage.** `others` in an alert's row, only while several rules have had it, with the annotations of ten of them at
 most. An earlier release reads none of it and ends the alert with the first end, as it always did; after it this
-release takes the others for ended too, until they fire again. `AlertUpdate.generator.key` is the rule's key. A ruler
+release takes the others for ended too, until they fire again. That release stored one rule only, which need not be
+the one that still fires; an alert from it that names no rule's key ends with an end that matches nobody. `AlertUpdate.generator.key` is the rule's key. A ruler
 from before it sends none, and the notifier then goes by the group and the name of the rule.
 
 ### What a row holds
