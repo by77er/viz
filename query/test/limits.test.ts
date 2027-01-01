@@ -39,6 +39,26 @@ describe('limits', () => {
     })
   })
 
+  it('a LogQL or TraceQL text has the limit of a PromQL one, and never more than 16 KiB', async () => {
+    const window = { start: sec(S), end: sec(END) }
+    const calls: [string, string, (q: string) => Record<string, string>][] = [
+      ['/loki/api/v1/query_range', '{service_name="none"}', (query) => ({ query, ...window })],
+      ['/loki/api/v1/query', 'sum(count_over_time({service_name="none"}[1m]))', (query) => ({ query, time: sec(END) })],
+      ['/api/search', '{ .none = 1 }', (q) => ({ q, ...window })],
+      ['/api/metrics/query_range', '{ .none = 1 } | rate()', (q) => ({ q, ...window, step: '60' })],
+      ['/api/v2/search/tag/span.none/values', '{ .none = 1 }', (q) => ({ q, ...window })],
+    ]
+    for (const [max, held] of [[50, 50], [100_000, 16_384]] as const) {
+      await setLimits(w.a.name, { maxQueryBytes: max })
+      for (const [path, q, params] of calls) {
+        const ask = (n: number) => api(w.a.key, path, params(q + ' '.repeat(n - q.length)))
+        expect([path, (await ask(held)).status]).toEqual([path, 200])
+        const res = await ask(held + 1)
+        expect([path, res.status, await res.text()]).toEqual([path, 422, expect.stringContaining(`query exceeded limit max_query_bytes: ${held + 1} bytes of query text, the limit is ${held}`)])
+      }
+    }
+  })
+
   it('each engine limit: exactly at the limit answers, one below is a 422 naming the limit', async () => {
     // `http_requests_total` over 20 minutes at 30 s: 8 series, 41 steps, 328 points.
     const q = 'http_requests_total'

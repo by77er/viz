@@ -24,6 +24,7 @@ import { dataKeyPrefix } from '../../contracts/ledger'
 import { encodeLogBatch, encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { bitsOf, encodeBatch } from '../../engine/wasm/test/vzb1'
 import type { Shard } from '../../shard/src/shard'
+import { LOG_METADATA_VALUE_BYTES } from '../src/formats'
 import { type FlushResult, engine, flushTenant, shardsFromPoolMaps } from '../src/index'
 import { flushSettled, ledgerStub, listKeys, sha256Hex, shardStub } from './helpers'
 
@@ -138,6 +139,21 @@ describe('flushing log segments', () => {
     const rows = (await Promise.all(files.map((f) => read(f.key)))).flat()
     expect(rows.map((x) => [x.line, x.ts, x.metadata])).toEqual([['line 1', NS, {}], ['line 1b', NS + 1n, { user: 'ann' }], ['line 2', NS + 2n * H, {}], ['line 2b', NS + 2n * H + 1n, { user: 'ann' }]])
     expect((await ledger.plan({ table: 'logs', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files.map((f) => f.key)).toEqual(files.map((f) => f.key))
+  })
+
+  it('a metadata value as long as formats.ts says it reads is flushed whole, beside rows with short ones', async () => {
+    const { tenant, shardName, shard } = signalStream('logs')
+    const values = Array.from({ length: 12 }, (_, i) => `${i} `.padEnd(LOG_METADATA_VALUE_BYTES, 'at com.example.Shop.checkout '))
+    const labels = [{ labels: { service_name: 'api' } }]
+    await put(shard, tenant, encodeLogBatch(labels, values.map((v, i) => ({ entry: 0, ts: NS + BigInt(i), line: `long ${i}`, metadata: [['x', v]] as [string, string][] }))))
+    await put(shard, tenant, encodeLogBatch(labels, [{ entry: 0, ts: NS + 100n, line: 'short', metadata: [['user', 'ann'], ['x', '1']] }]))
+    await shard.seal(tenant)
+    const r = await flushSettled(env, engine, tenant, shardName)
+    expect(r).toMatchObject({ status: 'ok', awaitingLog: false, recordedThrough: 2 })
+    const rows = (await Promise.all(r.segments[0]!.files.map((f) => read(f.key)))).flat()
+    expect(rows.map((x) => x.line)).toEqual([...values.map((_, i) => `long ${i}`), 'short'])
+    for (const [i, v] of values.entries()) expect((rows[i]!.metadata as { x: string }).x === v, `row ${i}`).toBe(true)
+    expect(rows.at(-1)!.metadata).toEqual({ user: 'ann', x: '1' })
   })
 })
 

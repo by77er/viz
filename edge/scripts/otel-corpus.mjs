@@ -231,8 +231,8 @@ function tracesBody(resources, json) {
           spans: sc.spans.map((s) => ({
             traceId: hex(s.traceId), spanId: hex(s.spanId), parentSpanId: s.parent ? hex(s.parent) : '', traceState: s.traceState, flags: s.flags, name: s.name, kind: s.kind,
             startTimeUnixNano: String(s.start), endTimeUnixNano: String(s.end), attributes: jkvs(s.attrs), droppedAttributesCount: s.dropped[0],
-            events: s.events.map((e) => ({ timeUnixNano: String(e.t), name: e.name, attributes: jkvs(e.attrs) })), droppedEventsCount: s.dropped[1],
-            links: s.links.map((l) => ({ traceId: hex(l.traceId), spanId: hex(l.spanId), traceState: l.traceState, attributes: jkvs(l.attrs) })), droppedLinksCount: s.dropped[2],
+            events: s.events.map((e) => ({ timeUnixNano: String(e.t), name: e.name, attributes: jkvs(e.attrs), droppedAttributesCount: e.dropped })), droppedEventsCount: s.dropped[1],
+            links: s.links.map((l) => ({ traceId: hex(l.traceId), spanId: hex(l.spanId), traceState: l.traceState, attributes: jkvs(l.attrs), droppedAttributesCount: l.dropped })), droppedLinksCount: s.dropped[2],
             status: { message: s.statusMessage, code: s.status },
           })),
         })),
@@ -247,8 +247,8 @@ function tracesBody(resources, json) {
         spans: sc.spans.map((s) => ({
           trace_id: s.traceId, span_id: s.spanId, parent_span_id: s.parent ?? new Uint8Array(0), trace_state: s.traceState, flags: s.flags, name: s.name, kind: s.kind,
           start_time_unix_nano: L(s.start), end_time_unix_nano: L(s.end), attributes: pkvs(s.attrs), dropped_attributes_count: s.dropped[0],
-          events: s.events.map((e) => ({ time_unix_nano: L(e.t), name: e.name, attributes: pkvs(e.attrs) })), dropped_events_count: s.dropped[1],
-          links: s.links.map((l) => ({ trace_id: l.traceId, span_id: l.spanId, trace_state: l.traceState, attributes: pkvs(l.attrs) })), dropped_links_count: s.dropped[2],
+          events: s.events.map((e) => ({ time_unix_nano: L(e.t), name: e.name, attributes: pkvs(e.attrs), dropped_attributes_count: e.dropped })), dropped_events_count: s.dropped[1],
+          links: s.links.map((l) => ({ trace_id: l.traceId, span_id: l.spanId, trace_state: l.traceState, attributes: pkvs(l.attrs), dropped_attributes_count: l.dropped })), dropped_links_count: s.dropped[2],
           status: { message: s.statusMessage, code: s.status },
         })),
       })),
@@ -347,8 +347,8 @@ for (let t = 0; t < nTraces; t++) {
       name: depth === 0 ? `GET ${route}` : pick(['SELECT items', 'cart.add', `GET ${route}`, 'publish', '']),
       kind, start: t0, end: chance(0.01) ? t0 - 5n : t0 + dur, attrs,
       dropped: [int(2), 0, chance(0.1) ? 1 : 0],
-      events: chance(0.15) ? [{ t: t0 + 5n, name: err ? 'exception' : 'log', attrs: [['exception.message', { s: 'boom' }], ...extras(1)] }] : [],
-      links: chance(0.05) ? [{ traceId: bytes(16), spanId: bytes(8), traceState: '', attrs: chance(0.5) ? [['link.k', { b: true }]] : [] }] : [],
+      events: chance(0.15) ? [{ t: t0 + 5n, name: err ? 'exception' : 'log', attrs: [['exception.message', { s: 'boom' }], ...extras(1)], dropped: Number(t0 % 3n) }] : [],
+      links: chance(0.05) ? [{ traceId: bytes(16), spanId: bytes(8), traceState: '', attrs: chance(0.5) ? [['link.k', { b: true }]] : [], dropped: Number(t0 % 2n) }] : [],
       status: err ? 2 : chance(0.2) ? 1 : 0, statusMessage: err ? 'failed' : '',
     }
     spans.push({ r, scope: depth === 0 ? 0 : int(3), s })
@@ -408,6 +408,8 @@ const writeBatches = (prefix, c) => {
 }
 
 // Spans: requests of up to 120 spans, protobuf or JSON.
+/** The attributes of an event or link, with how many it left out (contracts/BATCH.md, signal 2). */
+const counted = ({ attrs, dropped }) => canonL(dropped ? [...attrs, ['otel.dropped_attributes_count', { i: BigInt(dropped) }]] : attrs)
 const expectedSpans = new Map()
 let spanRequests = 0
 let spanBatches = 0
@@ -430,8 +432,8 @@ for (const part of [...group(spans, 120), retried]) {
       start: String(s.start), end: String(clamped ? s.start : s.end), kind: s.kind, status: s.status, status_message: s.statusMessage, name: s.name,
       resource_fp: String(fnv(te.encode(canonL(resources[r].attrs)))), resource: typed(fixD(resources[r].attrs)), attrs: typed(fixD(attrs)),
       scope_name: sc.name, scope_version: sc.version, scope_attrs: sc.attrs?.length ? canonL(sc.attrs) : '',
-      events: s.events.map((e) => [String(e.t), e.name, e.attrs.length ? canonL(e.attrs) : '[]']),
-      links: s.links.map((l) => [hex(l.traceId), hex(l.spanId), l.traceState, l.attrs.length ? canonL(l.attrs) : '[]']),
+      events: s.events.map((e) => [String(e.t), e.name, counted(e)]),
+      links: s.links.map((l) => [hex(l.traceId), hex(l.spanId), l.traceState, counted(l)]),
       dropped: s.dropped,
     })
   }
@@ -476,9 +478,10 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
   })
   otlpParts.push(rs)
 }
-// Maximal values: a line of exactly 256 KiB, a metadata value of 8,192 bytes.
+// Maximal values: a line of exactly 256 KiB, a metadata value of 60,000 bytes beside a resource's
+// (and, below, one that takes a row's metadata to exactly 64 KiB).
 otlpParts[0][0].scopes[0].logs[0].body = { s: 'X'.repeat(262_144) }
-otlpParts[0][0].scopes[0].logs[0].attrs.push(['big', { s: 'v'.repeat(8192) }])
+otlpParts[0][0].scopes[0].logs[0].attrs.push(['big', { s: 'v'.repeat(60_000) }])
 const lokiParts = []
 for (let q = 0; q < Math.round(25 * SCALE); q++) {
   lokiParts.push(Array.from({ length: 1 + int(4) }, () => {
@@ -495,6 +498,8 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
     }
   }))
 }
+const full = lokiParts[0][0].entries[0]
+full.md = byName([...full.md, ['big', 'w'.repeat(65_536 - full.md.reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 'big'.length))]])
 // Retries: one OTLP request and one push sent again whole (stored once), and one OTLP request
 // sent again with every severity text changed (same row keys: the later one wins).
 otlpParts.push(otlpParts[1])
@@ -508,7 +513,7 @@ for (let i = 0; i < Math.max(otlpParts.length, lokiParts.length); i++) {
 }
 for (const [kind, part] of queue) {
   const json = chance(0.5)
-  const c = new E.LogCollector(limits, NOW_MS)
+  const c = new E.LogCollector(limits, NOW_MS, E.METADATA_VALUE_BYTES.max)
   if (kind === 'otlp') {
     const body = logsBody(part, json)
     keepRequest('/v1/logs', body, json ? 'application/json' : 'application/x-protobuf')

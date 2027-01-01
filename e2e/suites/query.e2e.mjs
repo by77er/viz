@@ -285,7 +285,7 @@ test('QRY-28 the last lines, and the count, of an hour of a service that logs te
 const panel = async (query) => (await loki.range(read, query, { start: T0 / 1000, end: T0 / 1000 + 2400, step: 5 })).result.map((s) => [Object.values(s.metric)[0], s.values.reduce((n, [, v]) => n + Number(v), 0)]).sort()
 const SECOND = `{app="qry-second",${R}}`, LEVELS = [['error', 240], ['info', 1920], ['warn', 240]]
 
-test('QRY-29 lines by app and lines by level, over 40 minutes of a service that logs one line a second', { todo: 'QRY-F3: a line with a trace id, or parsed, is a series of its own until the sum, and about 670,000 lines × steps are refused' }, async () => {
+test('QRY-29 lines by app and lines by level, over 40 minutes of a service that logs one line a second', async () => {
   assert.deepEqual(await panel(`sum by (app) (count_over_time(${SECOND} [5s]))`), [['qry-second', 2400]])
   assert.deepEqual(await panel(`sum by (level) (count_over_time(${SECOND} | json [5s]))`), LEVELS)
 })
@@ -295,12 +295,12 @@ test('QRY-46 the same two panels are answered when the query names the label it 
   assert.deepEqual(await panel(`sum by (level) (count_over_time(${SECOND} | json | keep level [5s]))`), LEVELS)
 })
 
-test('QRY-47 the lines that did not parse can be counted by their error, as in Loki', { todo: 'QRY-F11: 422 "pipeline error", although the query asks for these lines; counted once their marks are dropped (QRY-22)' }, async () => {
+test('QRY-47 the lines that did not parse can be counted by their error, as in Loki', async () => {
   const { result } = await loki.get(read, 'query', { query: `sum by (__error__) (count_over_time({app="qry-raw",${R}} | json | __error__!="" [5m]))`, time: T0 / 1000 + 60 })
   assert.deepEqual(result.map((s) => [s.metric, s.value[1]]), [[{ __error__: 'JSONParserErr' }, '2']])
 })
 
-test('QRY-48 a bad regular expression in a line filter is 400 with its place, as it is everywhere else in a query', { todo: 'QRY-F11: 422 without the place' }, async () => {
+test('QRY-48 a bad regular expression in a line filter is 400 with its place, as it is everywhere else in a query', async () => {
   const no = async (query) => { const res = await http('GET', '/loki/api/v1/query_range', { key: read, query: { ...window, query } }); return [res.status, /line 1, col \d+/.test(res.text)] }
   assert.deepEqual(await no(`{app=~"("}`), [400, true])
   assert.deepEqual(await no(`{${L}} | json | level =~ "("`), [400, true])

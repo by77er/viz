@@ -213,8 +213,8 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - **Spans** keep the scope. The dropped count of an event and a link, and a link's flags, are lost.
 - **Fix, medium** for metrics (it changes every series), **small** for logs. At least say it on the page.
 - **Done for logs** (D116): the scope's name and version, the event name and the counts are structured metadata. Histograms and
-  summaries have the scope in their labels (D108); of gauges and sums the sender is told. Left: the dropped counts of a span's events
-  and links, and a link's flags.
+  summaries have the scope in their labels (D108); of gauges and sums the sender is told. The dropped count of an event or a link is its
+  attribute `otel.dropped_attributes_count`. Left: a link's flags.
 
 ### ING-F6 (minor): one service can use half of a tenant's log or trace rate, and nothing in the settings says so
 
@@ -251,7 +251,7 @@ happen. DOC-F8 is the same finding from the documentation's side.
 - `1/s` becomes `_1_per_second`; Prometheus writes `_per_second`.
 - Numbers from 1e21 up and below 1e-6 come back written out in full (`0.0000001`, where Prometheus writes `1e-07`). It is
   the same number.
-- **Done but for one** (D116): the table of paths, the statuses in the OpenAPI file and `contracts/BATCH.md`. Left: `1/s`. The numbers stay as they are.
+- **Repaired** (D116): the table of paths, the statuses in the OpenAPI file, `contracts/BATCH.md` and `1/s` with every other unit that begins with `1/`. The numbers stay as they are.
 
 ## Not tested
 
