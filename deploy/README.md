@@ -2124,6 +2124,10 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **The longer metadata values of log records (D116, 2027-01-01).** The rule `log-metadata-values` came with #69: `scripts/mutants-release.mjs log-metadata-values`, on a copy of the tree, **7 of 7 killed**. #71 set the variable in
+  production, and with it the mutant "the release with the readers writes such values too" lost its aim. In its place are "production stores less than a row can hold" and "production no longer stores them":
+  **2 of 2 killed**, by `test/configure.test.mjs`. With the variable set four tests failed at first, because they build the release before every switch and did not know this one: `SWITCHES` in `test/fake-account.mjs` lists it now.
+  Gateway 439 of 439, scripts 505 of 505.
 - **The approval page's document, `/connect` (D107, 2026-12-24).** `app/serve.json` lists it in `documents` and in the new
   `keepsOpener`: the gateway serves it with every document's headers except `Cross-Origin-Opener-Policy`, so a client that is
   itself a web page keeps hold of the window it opened. The list travels in `VIZ_APP`, is covered by the entity tag, by the stage
