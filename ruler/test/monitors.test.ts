@@ -430,7 +430,7 @@ describe('who a monitor tells', () => {
     for (let n = 0; n < 2; n++) expect((await call(s.key.auth, 'DELETE', '/api/v1/monitors/notifier')).json).toEqual({ dryRun: false, receivers: [], warnings: [] })
     const kept = await runInDurableObject(s.notifier, (_i, st) => JSON.stringify(st.storage.sql.exec(`SELECT k, v FROM meta`).toArray()))
     for (const address of ['receiver.example.com', 'pager.example.com', SLACK_URL, SECRET]) expect(kept).not.toContain(address)
-    expect(await read()).toEqual({ config: null, receivers: [] })
+    expect(await read()).toEqual({ config: null, receivers: [], problems: [] })
     // The address shown before stands for nothing any more, and nobody is told.
     const again = await call(s.key.auth, 'PUT', '/api/v1/monitors/notifier', before.config)
     expect(again.status).toBe(422)

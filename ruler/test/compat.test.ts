@@ -15,9 +15,10 @@ import { describe, expect, it } from 'vitest'
 import { canOpen, describeSchema, type Migration, openSchema, schemaRelease, type SchemaSpec } from '../../contracts/schema'
 import { indexName } from '../src/registry'
 import { INDEX_SCHEMA, NOTIFIER_SCHEMA, RULER_SCHEMA } from '../src/schema'
+import type { ApiEnv } from '../src/http'
 import { apiKey, call } from './api'
 import { expectGolden, goldenDir } from './golden'
-import { tenantWorld, world } from './harness'
+import { api, tenantWorld, world } from './harness'
 import { alertsOf, MIN, newTenant, notifierStub, ok, rulerStub, runNotifierUntil, setup, vec } from './helpers'
 import v0 from './fixtures/storage/v0.json'
 import { type Dump, dumpOf, install, replaceWith, schemaRow, withoutVersion } from './storage'
@@ -137,6 +138,40 @@ describe('versioned storage: storage written by the pre-versioning release', () 
     const before = await runInDurableObject(ruler, (_i, s) => schemaRow(s))
     await evictDurableObject(ruler)
     expect(await runInDurableObject(ruler, (_i, s) => ({ row: schemaRow(s), reopen: openSchema(s.storage, RULER_SCHEMA) }))).toMatchObject({ row: before, reopen: { status: 'ok', migrated: [] } })
+  })
+})
+
+/** For up to half a minute after a deploy (contracts/COMPATIBILITY.md §1.3) the new Worker talks to an object that still runs the old code. */
+describe('the HTTP API and a notifier of the release before', () => {
+  /** What the answers of the notifier have since D142, taken out of them. */
+  const ADDED = ['problems', 'notes', 'notAsked', 'problem']
+  const without = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(without) : typeof v === 'object' && v !== null ? Object.fromEntries(Object.entries(v).filter(([k]) => !ADDED.includes(k)).map(([k, x]) => [k, without(x)])) : v
+  const older = {
+    ...(env as unknown as Record<string, unknown>),
+    NOTIFIER: {
+      idFromName: (name: string) => env.NOTIFIER.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = env.NOTIFIER.get(id) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>
+        return new Proxy({}, { get: (_o, method) => async (...args: unknown[]) => without(await stub[method as string]!(...args)) })
+      },
+    },
+  } as unknown as ApiEnv
+
+  it('a config is checked, saved and shown, and monitors and silences are listed: what the old object does not say is nothing, not an error', async () => {
+    const tenant = newTenant('older')
+    const key = await apiKey(tenant)
+    const ask = async (method: string, path: string, body?: unknown) => {
+      const r = await api.fetch(new Request(`https://viz.test${path}`, { method, headers: { Authorization: key.auth, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), older)
+      return { status: r.status, json: (await r.json()) as Record<string, unknown> }
+    }
+    const config = { route: { receiver: 'ops' }, receivers: [{ name: 'ops', webhook_configs: [{ url: 'https://receiver.example.com/ops' }] }] }
+    expect(await ask('POST', '/api/v1/monitors', { name: 'Queue', query: 'queue_depth', condition: { op: '>', threshold: 1 }, message: 'Look at the queue.' })).toMatchObject({ status: 201 })
+    expect(await ask('PUT', '/api/v1/monitors/notifier?dryRun=true', config)).toEqual({ status: 200, json: { dryRun: true, receivers: ['ops', 'viz:default'], warnings: [] } })
+    expect(await ask('PUT', '/api/v1/monitors/notifier', config)).toMatchObject({ status: 200, json: { dryRun: false, warnings: [] } })
+    expect(await ask('GET', '/api/v1/monitors/notifier')).toMatchObject({ status: 200, json: { config: { route: config.route }, problems: [] } })
+    expect(await ask('GET', '/api/v1/monitors?filter=all')).toMatchObject({ status: 200, json: { monitors: [{ name: 'Queue', notifiesNotAsked: [] }] } })
+    expect(await ask('GET', '/api/v1/monitors/silences')).toMatchObject({ status: 200, json: { silences: [] } })
   })
 })
 

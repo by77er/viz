@@ -133,12 +133,14 @@ const CALLS: [string, Record<string, unknown>][] = [
   ['get_trace', { trace_id: BIG, span_id: id(1, 16) }],
 ]
 
+/** All pages of an answer. Each that is not the last brings items that no page before it had: so they come to an end, however many there are. */
 async function all(tool: string, args: Record<string, unknown>, budgets: number[]): Promise<{ ids: string[]; pages: number }> {
   const ids: string[] = []
   let cursor: string | null = null
   let pages = 0
   do {
     const budget = budgets[pages % budgets.length]!
+    const before = ids.length
     const r = await rest(h, k.key, tool, { ...args, max_tokens: budget, ...(cursor ? { cursor } : {}) })
     expect(r.status, r.text).toBe(200)
     expect(r.text.length).toBeLessThanOrEqual(budget * 4)
@@ -148,7 +150,8 @@ async function all(tool: string, args: Record<string, unknown>, budgets: number[
     cursor = r.structured.cursor
     expect(r.structured.truncated || cursor === null).toBe(true)
     pages++
-    expect(pages).toBeLessThan(200)
+    expect(new Set(ids).size, `page ${pages} repeats an item`).toBe(ids.length)
+    if (cursor) expect(ids.length, `page ${pages} brings nothing and says that there is more`).toBeGreaterThan(before)
   } while (cursor)
   return { ids, pages }
 }
@@ -196,10 +199,10 @@ describe('every pageable tool, end to end', () => {
       fc.asyncProperty(fc.constantFrom(...CALLS), fc.array(fc.integer({ min: 200, max: 3000 }), { minLength: 1, maxLength: 5 }), async ([tool, args], budgets) => {
         const { ids } = await all(tool, args, budgets)
         const want = full.get(`${tool} ${JSON.stringify(args)}`)!
-        expect(new Set(ids).size).toBe(ids.length) // no duplicates
         expect(ids).toEqual(want) // no loss, same order
       }),
-      { numRuns: 40 },
+      // The smallest budget for every call, and 40 by chance.
+      { numRuns: CALLS.length + 40, examples: CALLS.map((call) => [call, [200]]) },
     )
   })
 

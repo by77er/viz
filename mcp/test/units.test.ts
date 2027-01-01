@@ -68,6 +68,20 @@ describe('the PromQL parser', () => {
     })
   }
 
+  it('a regular expression is an empty matcher when it takes the empty text, as Prometheus reads it; what it does not read is none', () => {
+    const empty = (re: string) => {
+      try {
+        parsePromQL(`{a=~${JSON.stringify(re)}}`)
+        return false
+      } catch (e) {
+        expect((e as Error).message).toContain('at least one non-empty matcher')
+        return true
+      }
+    }
+    for (const re of ['', '.*', 'a?', 'a|', '(?i)a*', '(?i:a)?', '[[:alpha:]]*', '(?:(?:a?){30}){30}', '^$']) expect([re, empty(re)]).toEqual([re, true])
+    for (const re of ['.+', 'a', '(?i)a', 'a|b', '(?=a)?', '(', '.{0,1000}'.repeat(50)]) expect([re, empty(re)]).toEqual([re, false])
+  })
+
   it('accepts everything the app mock\'s parser accepts (over generated queries)', () => {
     const name = fc.constantFrom('x', 'up', 'http_requests_total', 'job:rate5m')
     const sel = fc.tuple(name, fc.option(fc.constantFrom('{a="b"}', '{a=~"b|c",d!="e"}'), { nil: '' })).map(([n, m]) => `${n}${m}`)

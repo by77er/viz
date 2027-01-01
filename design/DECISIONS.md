@@ -8933,3 +8933,57 @@ For the metadata of log records: (e) A most for the bytes of metadata read in on
 
 **Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
 pay for the pieces (measured here: no difference beyond the noise).
+
+## D142. A matcher answers from the config, its expression and the text alone, and means what it means in Prometheus
+
+**Decision.** The regular expressions of the notifier's matchers (routes, inhibition rules, silences) are read and matched by `contracts/regex.ts`, a
+small module of viz's own. It takes Go's syntax, which Prometheus and Alertmanager write matchers in, refuses what Go refuses, and answers one
+question: does the whole of a text match. Where the two differ, viz follows Prometheus: `.` takes a newline too, which it does not in Alertmanager.
+viz-mcp asks the module whether a selector's expression takes the empty text.
+
+**No answer depends on what was matched before, on other alerts, or on what is kept in memory.** So an alert takes the same routes at every tick and
+after every load, for as long as its labels and the config stay, and nothing about that has to be stored.
+
+- **Tables, made when a config is read.** An expression that only names texts is a set of texts. Any other becomes the whole table of the sets of
+  states a text can lead to (Thompson's construction), and then a character costs one look, whichever it is. The tables of a config have a bound in
+  bytes and in the work of making them, and who comes first in the config has the first claim. An expression whose table is too large, such as
+  `.*-[a-z0-9-]{8,16}`, is not refused: it is matched with its states, and counts as many times as it has states.
+- **An allowance for each alert, known before anything is matched.** Asking about a label costs the bytes of its value, times the expressions on that
+  label. An alert may cost 50,000 for the routes and inhibition rules together, and as much again for the silences. When it is more, the labels are
+  asked about from the cheapest on until that is used up, and no expression is asked about the others. So one long value costs only the matchers on
+  that label.
+- **A route that was not asked is not taken**, as if its expression did not match; plain matchers decide, and in the end the root. But an alert that
+  would then come to no address at all also takes the first route, in the order of the config, that was left out for this, whose other matchers hold
+  and which sends somewhere. That is one route for an alert at the most, so groups and messages do not multiply.
+- **An inhibition rule or a silence that was not asked does nothing**, and an alert of which nobody knows whether it is a source counts as neither.
+  Silences are asked in the order they were made in, without those that have ended. So one that mutes an alert goes on doing so, whatever is made later.
+- **viz says so**: the note beside a saved config whose expressions leave little room for a label, the preview of a monitor and the monitor itself
+  (`notifiesNotAsked`) when a route was left out for it, and the `problem` of a silence.
+- **A stored expression that cannot be read** (an earlier release took look-around, for example) does not take the config with it. Nobody knows
+  whether its matcher holds, so its route is taken too, the search goes on after it, and the route above it is taken as well unless another below it
+  holds for certain. Such a route, and every route below it, has one group for all alerts, whatever `group_by` says: it takes alerts that may not be
+  its own. `GET /api/v1/monitors/notifier` names it in `problems`, and the config is refused when it is saved again. A silence or an inhibition rule
+  with one does nothing by it.
+- **What may be saved is narrower than what is read.** The release before this one has to load what this one stores, and mean the same by it
+  (`contracts/COMPATIBILITY.md` §3.3). So a new config or silence may not yet hold `(?i)` and the other flags, which that release cannot load, nor
+  `\pL`, `[[:digit:]]`, `\Q…\E`, `\A`, `\z`, `\a` and `\x{…}`, which it reads as something else. The answer says what to write instead. The next release
+  of viz-ruler takes them (`STORES_GO_SYNTAX`), with a floor under rollbacks in `deploy/workers.json`.
+
+The bounds and the times are in `ruler/README.md`.
+
+**Why.** A config written for Alertmanager should mean the same here. JavaScript reads `[[:alpha:]]`, `\pL`, `\A` and `\Q…\E` as other things,
+refuses `(?i)`, and takes look-around and backreferences, which Go refuses. And the values of labels come from whoever sends data, so what they cost
+has to have a bound that does not change what other alerts are told.
+
+**Alternatives.** (a) Answers kept as they are found, a bound on the work of one tick, and an expression that uses up its share set aside: a missing
+answer then is a state that has to be stored, and when every such route is taken it multiplies alerts by routes. (b) Counting the looks while matching,
+without tables: an ordinary `.*(a|b|c).*` costs ten times as much, and whether there is an answer depends on the text. (c) Refusing an expression
+whose table is too large: people write such expressions, and a stored one would lose its answer. (d) Taking every route that was not asked: one long
+value then tells every receiver. (e) Taking none, whatever follows: with `receiver: "null"` at the root, which is common, nobody is told. (f) What a tick
+has no time for waits for the next one: a member that is missing from a group reads as one that is over. (g) JavaScript's own expressions, translated or
+checked first: the dialect stays another one, with a list of exceptions to keep. (h) The Rust crate (`engine/goregex`) as WebAssembly in viz-ruler and
+viz-mcp: one dialect with TraceQL and LogQL, but a module of some hundred kilobytes to load in two Workers for a yes or no, and it does not read
+`\p{…}`. (i) A package for RE2 in JavaScript: another dependency in two Workers, much larger than what is needed here. (j) A stored expression that
+cannot be read makes the whole config unusable: everybody is silent because of one matcher.
+
+**Would change if.** A tenant meets one of the bounds with a config that is in use, or the engine's module is loaded in viz-ruler anyway.
