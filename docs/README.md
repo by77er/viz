@@ -53,6 +53,7 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
 - the code they describe (`lib/sources.mjs`): control's and the ruler's route tables, scopes and OpenAPI documents, mcp's
   registry, OAuth constants, rate limits and REST mirror, the gateway's `routeOf` and path tables, the limits in
   `contracts/limits.mjs` and control's settings ranges, and the error codes each service raises (scanned from its source);
+- the limits of a request, a span, a log record and their attributes in `edge/src/{limits,spans,logs,otel}.ts`;
 - **the MCP server itself**: `liveMcp()` runs `serveMcp` from `mcp/src` in this process with a credential that holds every
   scope the MCP surface honours, and asks it `initialize` (each protocol revision it accepts, including `server/discover` for
   2026-07-28), `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list`. The tool catalog, its titles,
@@ -80,6 +81,8 @@ Every example on the pages is run through the code that would receive it (`test/
   a method that route accepts and a scope that exists, and sends the body through the receiving code: OTLP JSON through
   edge's decoder and collector, Loki pushes through the log decoder, Remote Write is not in a curl example; control request
   bodies are parsed as JSON and checked against the route's fields; monitors go through `backtest_monitor`'s input schema;
+- the files for senders on Send data are held to two things that went wrong with them: Prometheus is told to send again after a 429, and every part
+  that a pipeline of the Collector names is in the file. That the released programs take the files is tried by hand (`design-system/reviews/send-data/README.md`);
 - every PromQL expression (in `query=` parameters, request bodies, tool examples and `promql` blocks) goes through viz's
   own PromQL parser (`mcp/src/promql.ts`); `json` blocks must parse;
 - `examples/tools.json` holds one example per tool, each validated against the live input schema; an example for a tool the
@@ -97,6 +100,8 @@ Every example on the pages is run through the code that would receive it (`test/
 - every tool has a catalog entry; every `snake_case` code span is a tool, an argument, a field the code defines or one of a
   short list of other words; every `x:y` span is a scope and every scope is explained; every `kebab-case` span is an error
   code, a prompt or one of a short list of words; every error code the services raise is listed;
+- the address that an error gives as its `type` leads to the row of its code, for every code of the control plane and the agents' tools
+  (`problems` in `site.json`, `contracts/site.json`);
 - the numbers in the limit and rate-limit tables, the default scopes and the protocol revisions are the code's;
 - `/openapi.json` holds control's and the ruler's documents path for path, has an operation for every gateway path, and
   describes nothing the gateway does not route;
@@ -119,6 +124,11 @@ write. What does not follow, and fails until a person writes it:
   /mcp` and every path in mcp's `MCP_OAUTH_PATHS` and control's `CONTROL_OAUTH_PATHS`; each path's method and one line of words
   are in `AUTH_PATHS` in `lib/generate.mjs`. A path with no words stops the build and names itself; words for a path the code no
   longer has are ignored, so a removed path leaves the table by itself.
+- **Words for a new code of the monitors API** (`MONITOR_CODES` in `lib/generate.mjs`): its table says what to do about each code that `ruler/src/http.ts`
+  and the routes behind it answer. A code without words stops the build, and so do words for a code that is gone.
+- **A new code of the control plane that a tool may pass on.** `PASSED_ON` in `lib/generate.mjs` lists those an agent can meet, `NO_TOOL_MEETS` the others with the
+  reason; a code in neither list, or in one of them and gone from the code, stops the build.
+- **The scopes named above a command.** `examples.test.mjs` takes the command's route and method, and holds the sentence above it against the scopes the service asks for.
 - **An example for a tool that no longer exists** (`examples/tools.json`) fails `examples.test.mjs`; a tool with no example
   is a `todo`, not a failure.
 - **Prose that names a tool, argument or mode.** `drift.test.mjs` fails on a code span that is no longer a tool or argument,
@@ -137,7 +147,15 @@ The MCP authorization branch (`…-mcpauth`, D99–D105) merged after this one, 
 Run on 2026-12-10, Node 22.23, this checkout (measured here), after the revision for design review 2 of D98. Each vitest run
 had a module cache of its own:
 
-- `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today).
+- `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today). 25 of 25 since 2026-12-31: which statuses
+  `/openapi.json` gives each ingest path (D116). 26 of 26 since 2027-01-01: the labels of a log stream (D108). 28 of 28 later that day: the
+  app's links into these pages, and what `/healthz` shows (D120). 34 of 34 the same day, with the notifications (D112): the two webhook
+  receivers on the page of the monitors are run (this needs `python3`), the message shown there has the fields of one that viz sends, and the
+  notifier's settings on that page go through its own code, as do those for `DeadMansSwitch`; the times and the severities the page names are the
+  code's; and every example has a title, which the end-to-end
+  test that compares a page with its Markdown found missing on a stage. 36 of 36 the same day, with Send data (D116): how the page says a tenant's limits are
+  divided, and that its configuration files are whole. 39 of 39 the same day, with the first steps: the scopes named above a command, the key of Getting
+  started and its one line, and the codes of the monitors API. 41 of 41 the same day, with the address of an error: it leads to the row of its code.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
   the 404).
@@ -161,14 +179,24 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D31, the generator, the pages and the examples. **31 of 31
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60 and D70 to D76, the generator, the pages and the examples. **D1 to D31: 31 of 31
   killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
   tools that write; D29 to D31 review 2's (a break inside a host name, a date that breaks at its hyphens, the 404's ways
-  forward as a sentence). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
+  forward as a sentence). D32 to D36 are the webhook receivers, the message on the page and `webhooks` in `/openapi.json`, D40 and D41 the
+  settings on that page, D42 an example without a title, D51 to D53 a time, a severity and the route for `DeadMansSwitch`: 11 of 11 killed (2027-01-01). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
   `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
-  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test.
+  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test. D56 to D60 (2027-01-01) are of Send data: a sender's
+  file without the line that sends again after a 429, or without its receivers; an ingest path and a limit that have no words; a tenant's limit divided otherwise
+  than the configuration does. 5 of 5 killed, two of them by the build. D37 (2027-01-01): emphasis with one
+  asterisk, which the page would show as asterisks, is passed through instead of refused; killed by the render test. D38 and D39 (the same day): the app links to a
+  part of a page that is not there, by its link and by the heading's anchor; the first killed by the drift test, the second by the build, since the page links there too.
+  D43 to D50, D54 and D55 (the same day): a command that no longer says which scope it needs, names one that
+  will not do, or leaves out that `admin` is not enough; the guide's key with a scope more; the line that reads the key as two; the scan for codes that misses two of them; the page
+  without their table; a code of the control plane in neither list, and one in a list though it is gone; a code without words. **10 of 10 killed**: six by the tests, four by the build.
+  D70 to D76 (the same day) are of the address that an error gives: a code without words, words for one that is gone, rows without an id,
+  two rows with one id, every address to one row, a table that the page leaves out, a row with its placeholder left in. **7 of 7 killed**, three of them by the build.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight
@@ -176,7 +204,9 @@ what catches them (D11 is the exception: it tests freshness).
   on a stage, files without their policy, a public negotiated answer), the 404's (none, for anyone, unescaped, cached, a 200),
   `nosniff` and the body cache's key, and review 2's `site N1` (the 404 names the nearest page by its path). **96 of 96
   killed**, each with a fresh vitest module cache: 95 on 2026-12-10 before review 2, then the 31 whose names hold "site"
-  (N1 among them, the ones in `site.ts` and the site paths in `index.ts`) again after it.
+  (N1 among them, the ones in `site.ts` and the site paths in `index.ts`) again after it. P1 to P5 (2027-01-01) are of the address that an
+  error gives: a 404, a name that every object has taken for a code, a redirect kept for good, a 404 that does not offer the errors page, any method
+  answered. 5 of 5 killed.
 - **`deploy/scripts/mutants-app.mjs`**: the deploy's mutants of the app's path, and the docs' (S1 to S9 below). **224 of 224 killed** (and, after the production smoke test of `94529bf` failed, the five "smoke docsfix" mutants of the app check's links: 5 of 5 killed, `deploy/README.md`), in two passes (the script's `VIZ_MUTANT_TESTS`): 215 by the
   suites without `test/app-serve.test.mjs`, then the 9 survivors with it alone (and S9 with its own `smoke.test.mjs`): all killed,
   S9 only after a test was added. S9 (`--no-docs` ignored) survived because the tests called `smoke()` with the option and
@@ -222,8 +252,8 @@ that four of its mutants survived (S2); both are fixed above.
 - **The live introspection runs mcp's source in Node**, through `lib/hooks.mjs` (type stripping, and only
   `@modelcontextprotocol/server` as a bare import). A change in mcp/ that needs another package, or a Workers-only API at module
   load, stops the docs build until `hooks.mjs` allows it.
-- Consent for OAuth is API-only (an admin key approves a request handle); the docs say so. Email notifications are stored but
-  not sent; the docs say so. Both are facts of today, and the drift tests cannot see prose that becomes untrue.
+- An OAuth client is approved on a page of the app or, from a terminal, through the API (D107); the docs say both. Email notifications are
+  stored but not sent; the docs say so. Both are facts of today, and the drift tests cannot see prose that becomes untrue.
 
 ## Licensing
 

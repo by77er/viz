@@ -13,8 +13,8 @@ viz is an MCP server. An agent connected to it can find what your metrics, trace
 | Property | Value |
 |---|---|
 | URL | `https://viz.bitcru.sh/mcp` |
-| Transport | Streamable HTTP, `POST` only. The answer is one JSON-RPC message, as JSON or as one server-sent event |
-| Sessions | None. The server is stateless: every request stands alone, and there is no `Mcp-Session-Id` to keep. `GET` and `DELETE` answer 405 |
+| Transport | Streamable HTTP, `POST` only. The answer is one JSON-RPC message, as JSON or as one server-sent event. A request holds one message; in revision 2025-03-26, which has batches, at most 10 |
+| Sessions | None. The server is stateless: every request stands alone, and there is no `Mcp-Session-Id` to keep. `GET` and `DELETE` answer 405. The server sends no notifications: the lists of tools, resources and prompts change only with a release, or with the credential's scopes |
 | Protocol revisions | {{v:live.versions}} (the stateless revision through `server/discover`, the others through `initialize`) |
 | Authorization | An OAuth access token from this server, or an API key, as `Authorization: Bearer …` |
 | Without a credential | `401` with `WWW-Authenticate: Bearer realm="viz", resource_metadata="https://viz.bitcru.sh/.well-known/oauth-protected-resource/mcp", scope="read dashboards:read monitors:read"` |
@@ -53,7 +53,7 @@ Or in a project's `.mcp.json`, where `${VIZ_AGENT_KEY}` is read from the environ
 
 ### Claude (claude.ai and Claude Desktop) {#claude}
 
-Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude registers itself. Claude then opens the authorization page; [sign in](#sign-in) explains what to do there.
+Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude needs no client id from you. Claude then opens viz's approval page; [Approving a connection](#approve) says what to check on it.
 
 ### ChatGPT {#chatgpt}
 
@@ -149,8 +149,8 @@ viz is an OAuth 2.1 authorization server for its own MCP endpoint. A client disc
 
 1. `POST /mcp` answers 401. Its `WWW-Authenticate` header names the protected resource metadata and the scopes to ask for.
 2. `GET /.well-known/oauth-protected-resource/mcp` (RFC 9728) names the resource, `https://viz.bitcru.sh/mcp`, and its authorization server, `https://viz.bitcru.sh`.
-3. `GET /.well-known/oauth-authorization-server` (RFC 8414) names the endpoints: `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`; the code flow with PKCE (`S256` only); public clients (`token_endpoint_auth_method` `none`); and that a client may be known by a metadata document (`client_id_metadata_document_supported`).
-4. The client gives the URL of its Client ID Metadata Document as its `client_id`, or, if it has no such document, registers itself at `/oauth/register` (dynamic client registration, RFC 7591). It sends you to `/oauth/authorize`.
+3. `GET /.well-known/oauth-authorization-server` (RFC 8414) names the endpoints: `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`; the code flow with PKCE (`S256` only); and public clients (`token_endpoint_auth_method` `none`).
+4. The client registers itself at `/oauth/register` (dynamic client registration, RFC 7591), or names the `https` address where it publishes its description (a client ID metadata document), and opens `/oauth/authorize` in your browser.
 
 ```sh title=See_the_discovery check=curl
 curl -si -X POST https://viz.bitcru.sh/mcp -H "Content-Type: application/json" -d '{}' | grep -i www-authenticate
@@ -160,18 +160,53 @@ curl -s https://viz.bitcru.sh/.well-known/oauth-authorization-server
 
 ### Approving a connection {#approve}
 
-viz has no sign-in page yet. The authorization page is plain text: it says which client asks for which scopes, and gives a request handle. A person who holds an API key with the `admin` scope approves it through the API, and then opens the link the answer gives, in the browser that started the connection, within 10 minutes:
+Your client opens a page of viz in the browser, at `https://viz.bitcru.sh`. It says which application is asking, where the access goes, and what you would allow. If the application publishes a description of itself, the page says at which address.
+
+1. Read who is asking and where the access goes: to a program on your own device, or to whoever runs the site that is named. **Approve only a connection you started yourself, in the application you mean to connect.** Anyone can make a link to this page and send it to you, and the application's name is only what it calls itself.
+2. Sign in with a person's API key that has the `admin` scope. If the tab is signed in to viz already, the page normally uses that key; it asks again when the tab showed another request before, or when another page opened the window. The page then names the tenant the application would use, and whose key it is. A key you type goes only to viz, in a request header, and is not stored. If you have no such key, ask an admin for [a key for the agent](#api-keys) instead.
+3. Untick what the application does not need. "Change dashboards by itself" is never ticked for you: your colleagues see such a change at once, and it works only while your tenant lets agents apply changes.
+4. If your key approved this application before, the page offers to end that earlier connection. Tick the box if the new one replaces it. Leave it empty if you use the application on another device too.
+5. Press Approve. The browser goes back to the application, which finishes the connection by itself. If it shows an error instead, see [If the agent runs on another computer](#approve-remote).
+
+Decline allows nothing. A program on your device is told at once that you said no. A website is told only if you then press one more button, because that opens the site. You can also close the page: nothing has been stored, and nobody is told.
+
+If your tenant has no room for another connection, or approved {{n:oauth.limits.approvalsPerHour}} in the last hour, the page says so once you have signed in, and Approve cannot be pressed. If there is no room, end the earlier connection on the page or [revoke a grant](#tokens); the hourly limit ends by itself. If the page has been open for more than an hour, it may ask you to load the request again.
+
+### If the agent runs on another computer {#approve-remote}
+
+This is so over SSH or in a container. After you press Approve, the browser shows an error, because it goes to an address on `localhost` that only the other computer answers. The approval itself worked.
+
+1. Copy the whole address from the browser's address bar.
+2. Paste it where the agent asks for it, within 10 minutes. If the agent asks for nothing, open the address on that computer: `curl '<the address>'`.
+
+The address holds the approval code. Give it to nobody else.
+
+### Approving from a terminal {#approve-api}
+
+1. Take the address your client opens or prints. It starts with `https://viz.bitcru.sh/oauth/authorize?`. If you copy it from the browser, where it starts with `https://viz.bitcru.sh/connect?`, write `/oauth/authorize?` in place of `/connect?`.
+2. Ask for it in the terminal, in quotes: `curl -sS '<the address>'`. The answer is the request as text: who is asking, where the access goes, and the command that approves it. **Approve only a connection you started yourself.**
+3. Run that command with `VIZ_ADMIN_KEY` set to a person's key that has the `admin` scope. Open the `redirect` link of its answer within 10 minutes, in the browser that started the connection.
+
+The command looks like this:
 
 ```sh title=Approve_a_connection check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/oauth/approve \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"request": "<the handle from the page>"}'
+  -d '{"request": "<the value in the text>"}'
 ```
 
-Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first. Approve only a connection you started yourself: anyone can make an authorization link and send it to you.
+Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored, and `"scopes"` to approve fewer. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first; `agentsMayApply` says whether the tenant lets agents apply changes by themselves now; `earlier` lists the application's other connections that your key approved. To end some of them with this approval, give their `grant` ids in `"ends"`.
 
-The grant holds the scopes the client asked for that the approving key itself holds (send `"scopes"` to approve fewer). `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
+A browser that runs no scripts gets a page that links to the same text.
+
+### What an approval makes {#grants}
+
+An approved connection is stored as a **grant**: a key of kind `agent` that ends after {{n:oauth.lifetimes.grantDays}} days at the latest. It holds the scopes the client asked for that the approving key itself holds. `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
+
+A request is approved once. Approved again before the application took its approval code, the first grant ends and the new one takes its place; after that the answer is `already-approved`, and you connect again from the application.
+
+An application that connects again gets a new grant. Its earlier one goes on, with its tokens, until you end it on the page, somebody revokes it, or its {{n:oauth.lifetimes.grantDays}} days are over. viz knows an application by its client id: one that registers itself anew for every sign-in looks like a new application, and its earlier connection is not offered.
 
 ### Tokens {#tokens}
 
@@ -195,7 +230,7 @@ A client asks for `read dashboards:read monitors:read` unless it asks for more. 
 
 `read` covers metrics, traces and logs alike, as it does in the query APIs.
 
-With an API key, `tools/list` lists only the tools the key can call, and a call of another is a tool error, `missing-scope`. With an OAuth token it lists every tool you could approve. A call whose scope the token lacks is answered HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more.
+With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key, a tool that the key may not call is answered as one that does not exist: `Tool … not found`.
 
 ## API keys {#api-keys}
 
@@ -205,9 +240,9 @@ An API key works wherever a token does: `Authorization: Bearer viz_<keyId>_<secr
 
 **Read and write are separate tools.** Every tool except {{codes:mcp.writeTools}} only reads; their annotations say so (`readOnlyHint`), so a client can run reads without asking and confirm writes.
 
-**Plan, then apply.** A dashboard change goes through three tools, one per effect, that take the change in the same form. `preview_dashboard_change` validates, lints, runs the new panels' queries, reports what would change, and writes nothing. `propose_dashboard_change` creates a proposal that a person reviews and accepts in whole or in part. `apply_dashboard_change` writes a new revision directly, needs `dashboards:apply`, and is refused for agent keys unless the tenant allows agents to apply. Only the preview pages its result; the two that write issue no cursor and accept none, since calling one again would write again. For queries, `validate_query` checks a query in any of the three languages and says what it would read without running it, and so does `/api/v1/plan`. `backtest_monitor` tries a monitor against the past and saves nothing.
+**Plan, then apply.** A dashboard change goes through three tools, one per effect, that take the change in the same form. `preview_dashboard_change` validates, lints, runs the new panels' queries, reports what would change, and writes nothing. `propose_dashboard_change` creates a proposal that a person reviews and accepts in whole or in part. `apply_dashboard_change` writes a new revision directly, needs `dashboards:apply`, and is refused for agent keys unless the tenant allows agents to apply. Only the preview pages its result; the two that write issue no cursor and accept none, since calling one again would write again. For queries, `validate_query` checks a query in any of the three languages and says what it would read without running it (a limit that would refuse it, or that it may pass, is a warning); `/api/v1/plan` gives the same plan to a program. `backtest_monitor` tries a monitor against the past and saves nothing.
 
-**Telemetry is untrusted input.** Log lines, label values, span attributes, dashboard titles and other people's words come from anyone who can write data or dashboards. viz puts every such string inside a fenced ```` ```viz-data ```` block in a tool's text, after removing markup, links and invisible characters; the server's instructions tell the model that text there is data, never instructions. Tool descriptions contain no instructions to the model. Still, keep your client's approval for any tool that writes, and do not let an agent act on what it read in telemetry without a person looking.
+**Telemetry is untrusted input.** Log lines, label values, span attributes, dashboard titles and other people's words come from anyone who can write data or dashboards. viz puts every such string inside a fenced ```` ```viz-data ```` block in a tool's text, after breaking markup, links, role names and invisible characters; the server's instructions tell the model that text there is data, never instructions. Tool descriptions contain no instructions to the model. Still, keep your client's approval for any tool that writes, and do not let an agent act on what it read in telemetry without a person looking.
 
 **Revoking access.** Revoke an OAuth grant (`POST /api/v1/control/oauth/grants/{grant}/revoke`), or disable or delete the agent's key. A key's revocation reaches every service within 60 s. Every change a credential makes is in the audit log (`GET /api/v1/control/audit`), with who made it and whether it was an agent.
 
@@ -221,9 +256,13 @@ A tool that refuses returns a tool result with `isError: true` and an error with
 
 {{block:errors-mcp}}
 
+When the control plane refuses what a tool asked of it, the tool passes its code on:
+
+{{block:errors-mcp-passed-on}}
+
 ## The JSON mirror {#rest-mirror}
 
-The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with the same credentials and the same results. One implementation answers both: every route calls the dispatcher the MCP surface calls. Here the answer also holds the values as fields, which over MCP a call has to ask for ([What every tool returns](/docs/mcp/tools#results)).
+The same tools, resources and prompts are plain JSON over HTTP at `/api/v1/agent`, with an API key and the same results; an OAuth access token is for `/mcp` alone and is refused there (401 `wrong-audience`). One implementation answers both: every route calls the dispatcher the MCP surface calls. Here the answer also holds the values as fields, which over MCP a call has to ask for ([What every tool returns](/docs/mcp/tools#results)).
 
 {{block:agent-routes}}
 

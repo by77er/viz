@@ -169,7 +169,7 @@ export async function rpc(h: Harness, key: string | null, body: unknown, headers
   return { status: res.status, body: parsed, headers: res.headers, sse: text !== raw } as { status: number; body: any; headers: Headers }
 }
 
-/** Milliseconds that `f` takes, for tests that bound work whose cost a stranger's text could drive up. */
+/** Milliseconds that `f` takes, for tests that bound work whose cost grows with a text. */
 export async function elapsed(f: () => unknown): Promise<number> {
   const started = performance.now()
   await f()

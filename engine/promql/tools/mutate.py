@@ -1,10 +1,12 @@
-"""Test-strength check: apply one semantic mutation at a time, run the three test suites, restore the file.
+"""Test-strength check: apply one semantic mutation at a time to a COPY of this crate in a scratch directory
+(never to the shared tree: AGENTS.md, Evidence), run the four test suites, restore the copy's file. The suites
+must first pass without a mutant: one that fails anyway, or cannot be built, says nothing about any of them.
 
-Usage: python3 tools/mutate.py [index ...]   (needs CARGO_TARGET_DIR-independent cargo; run from anywhere)
+Usage: [MUTATE_DIR=/path/to/scratch] python3 tools/mutate.py [index ...]
+       python3 tools/mutate.py --check   runs nothing: every mutant's text still occurs exactly once
 """
-import subprocess, sys, re, os, shutil
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-env=dict(os.environ, CARGO_TARGET_DIR=ROOT+'/target')
+import subprocess, sys, re, os, shutil, tempfile
+CRATE=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # read, never written
 MUTS=[
  ("range window closed on the left", 'src/eval.rs',
   '                let lo = s.ts.partition_point(|&t| t <= start);\n                let hi = s.ts.partition_point(|&t| t <= e);\n                if hi <= lo {\n                    continue;\n                }\n                let w = Window',
@@ -52,8 +54,49 @@ MUTS=[
   'bucket_start + (bucket_end - bucket_start) * (rank / count)', 'bucket_end'),
  ("stddev aggregation returns the variance", 'src/eval.rs',
   'token::T_STDDEV => (g.value / g.count).sqrt(),', 'token::T_STDDEV => g.value / g.count,'),
+ # What a plan refuses, and where a typing error is.
+ ("a function that is not implemented refused only when it is evaluated", 'src/eval.rs',
+  '            if !FUNCTIONS.contains(&c.func.name) {', '            if false && !FUNCTIONS.contains(&c.func.name) {'),
+ ("a function that is implemented missing from the list", 'src/eval.rs', '"deriv", "double_exponential_smoothing"', '"double_exponential_smoothing"'),
+ ("limitk refused only when it is evaluated", 'src/eval.rs',
+  'if matches!(a.op.id(), token::T_LIMITK | token::T_LIMIT_RATIO) {\n                return lacks', 'if matches!(a.op.id(), token::T_LIMIT_RATIO) {\n                return lacks'),
+ ("`or` in a range selector's matchers refused only when it is evaluated", 'src/eval.rs', 'Expr::MatrixSelector(ms) => matchers(&ms.vs.matchers),', 'Expr::MatrixSelector(_) => Ok(()),'),
+ ("an aggregation's parameter not looked at", 'src/eval.rs', '                supported(p)?;', '                let _ = p;'),
+ ("an operator's right side not looked at", 'src/eval.rs', '            supported(&b.rhs)\n', '            Ok(())\n'),
+ ("fill() refused only when it is evaluated", 'src/eval.rs', 'm.fill_values.lhs.is_some() || m.fill_values.rhs.is_some()) {\n                return lacks', 'm.fill_values.lhs.is_some()) {\n                return lacks'),
+ ("a range of exactly max_steps steps refused", 'src/lib.rs', 'n as u128 > opts.max_steps as u128', 'n as u128 >= opts.max_steps as u128'),
+ ("a character is not said to stand inside braces", 'src/place.rs', '{c:?}", if brace {', '{c:?}", if false && brace {'),
+ ("columns count bytes", 'src/place.rs', 'head[line..].chars().count() + 1', 'head[line..].len() + 1'),
+ ("the colon of a subquery taken for a metric's", 'src/place.rs', "            b':' if bracket =>", "            b':' if bracket && next == 0 =>"),
+ ("of several calls the first one blamed", 'src/place.rs', '(Some((_, at, args)), None) =>', '(Some((_, at, args)), _) =>'),
+ ("a keyword accepted as a function's name", 'src/place.rs', 'if self.is_p("(") && !is(KEYWORDS, w) && !is(FILLS, w) {', 'if self.is_p("(") {'),
+ ("what is wrong inside `by (…)` not found", 'src/place.rs', '                _ => return Err(self.unexpected(PLACE, "label")),\n', '                _ => self.i += 1,\n'),
 ]
+if '--check' in sys.argv:  # deploy/test/mutants-check.test.mjs runs it
+    stale=0
+    for name,f,old,new in MUTS:
+        n=open(os.path.join(CRATE,f)).read().count(old)
+        if n!=1 or old==new:
+            stale+=1; print(f'STALE  {name}: its text occurs {n} times in {f}')
+    print(f'{len(MUTS)-stale} of {len(MUTS)} mutants apply')
+    sys.exit(1 if stale else 0)
+scratch=tempfile.mkdtemp(prefix='viz-promql-mutants-', dir=os.environ.get('MUTATE_DIR'))
+ROOT=os.path.join(scratch,'promql')
+shutil.copytree(CRATE, ROOT, ignore=shutil.ignore_patterns('target','target-*'))
+env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(scratch,'target'))
+print(f'scratch copy: {ROOT}',flush=True)
 only = [int(x) for x in sys.argv[1:]]
+def cargo_test(t):
+    return subprocess.run(['cargo','test','-j','2',*(['--lib'] if t=='unit' else ['--test',t]),'--','--nocapture','--test-threads','2'],cwd=ROOT,env=env,capture_output=True,text=True)
+SUITES=['unit','upstream','api','props']
+left=[]
+for t in SUITES:
+    p=cargo_test(t)
+    if p.returncode:
+        lines=[l for l in (p.stdout+p.stderr).splitlines() if re.search(r'FAILED|panicked|[Ee]rror',l)]
+        print(f'the unmutated tests fail ({t}):\n'+'\n'.join(lines[:8]),file=sys.stderr)
+        shutil.rmtree(scratch,ignore_errors=True)
+        sys.exit(2)
 for idx,(name,f,old,new) in enumerate(MUTS):
     if only and idx not in only: continue
     path=os.path.join(ROOT,f)
@@ -62,8 +105,8 @@ for idx,(name,f,old,new) in enumerate(MUTS):
     open(path,'w').write(orig.replace(old,new))
     try:
         res=[]
-        for t in ['upstream','api','props']:
-            p=subprocess.run(['cargo','test','--test',t,'--','--nocapture'],cwd=ROOT,env=env,capture_output=True,text=True)
+        for t in SUITES:
+            p=cargo_test(t)
             out=p.stdout+p.stderr
             if 'could not compile' in out:
                 res.append(f'{t}: COMPILE ERROR'); print(out[-1500:]); continue
@@ -78,5 +121,11 @@ for idx,(name,f,old,new) in enumerate(MUTS):
                 failed=re.findall(r'^test (\S+) \.\.\. FAILED',out,re.M)
                 res.append(f'{t}: {"FAIL "+",".join(failed) if p.returncode else "pass"}')
         print(f'[{idx}] {name}\n     '+' | '.join(res),flush=True)
+        if not any('FAIL' in r for r in res): left.append(idx)
     finally:
         open(path,'w').write(orig)
+# The copy and its target directory run to gigabytes on a shared disk: delete them.
+shutil.rmtree(scratch,ignore_errors=True)
+print(f'scratch copy {scratch} deleted')
+print(f'not caught: {left}')
+sys.exit(1 if left else 0)

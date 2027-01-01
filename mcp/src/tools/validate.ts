@@ -9,7 +9,7 @@ import { cell, clean, MAX, quoted } from '../untrusted'
 import { LANG_NAME, type SignalLang, bytesText, countText, otherLanguage, plural, rangeArgs, selectsNoMetric, shorterRange, costText } from '../signals'
 import { type CursorState } from '../page'
 import type { ToolResult } from '../tool'
-import { type TimeRange, cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText, spanText } from './common'
+import { type TimeRange, cursorOf, errorKind, looksLikeCounter, pinRange, rangeOf, rangeText, spanText } from './common'
 import { checkNames, namesSay, namesData, namesText } from './names'
 import { aboutExpression, ask, caretAt, languageHint, placeOf, promError, refusalText, signalError } from './upstream'
 
@@ -63,14 +63,14 @@ export const validateQuery: ToolDef = {
     if (args.lang === 'traceql' || args.lang === 'logql') return validateSignal({ tool: this.name, s, args, c, lang: args.lang, expr, r, maxTokens: budgetOf(args.max_tokens, this.defaultTokens) })
     const findings: Finding[] = []
     // The verdict is the query service's: its plan (what the query would read, and the refusal a limit
-    // would give, from one ledger read; the query is not run) parses the expression with the parser
+    // would give, from one ledger read and the series files; the query is not run) parses the expression with the parser
     // that would run it. Without that answer there is no verdict to give.
     s.usage.upstreamCalls++
     const planned = await s.query.plan(expr, r.start, r.end, r.step, { timeout: Math.max(0.05, Math.min(s.limits.queryTimeoutMs, s.deadline - performance.now()) / 1000) })
     if (!planned.ok && !aboutExpression(planned)) throw promError(planned, expr)
     const plan: QueryPlanView | null = planned.ok ? planned.data : null
-    // This server's own parser finds the place of an error, and the types and selectors the checks
-    // below are about.
+    // This server's own parser finds the types and selectors the checks below are about, and the place of
+    // an error when the query service names none.
     let ast: Node | null = null
     let type: string | null = null
     let stopped: PromQLSyntaxError | null = null
@@ -85,20 +85,23 @@ export const validateQuery: ToolDef = {
     if (!planned.ok) {
       ast = null
       type = null
-      const said = planned.error.replace(/^invalid parameter "query": /, '')
+      const named = placeOf(planned.error)
+      const at = named ?? stopped?.position ?? null
+      const said = planned.error.replace(/^invalid parameter "query": /, '').replace(named ? /^\d+:\d+: / : '', '')
       const unknown = stopped?.unknown?.name
       const near = unknown === undefined ? [] : Object.hasOwn(RENAMED, unknown) ? [RENAMED[unknown]!] : didYouMean(unknown, Object.keys(FUNCTIONS), 3)
       findings.push({
         severity: 'error',
         code: planned.errorType === 'unsupported' ? 'unsupported' : 'syntax',
-        message: stopped ? `${stopped.position.line}:${stopped.position.column}: ${said}${sameWords(said, stopped.message) ? '' : ` (here: ${stopped.message})`}` : said,
-        ...(stopped ? { caret: caretAt(expr, stopped.position, stopped.length), position: stopped.position } : {}),
+        message: `${at ? `${at.line}:${at.column}: ` : ''}${said}${named || !stopped || sameWords(said, stopped.message) ? '' : ` (here: ${stopped.message})`}`,
+        ...(at ? { caret: caretAt(expr, at, stopped && samePlace(at, stopped.position) ? stopped.length : 1), position: { offset: offsetOf(expr, at), line: at.line, column: at.column } } : {}),
         ...(near.length ? { suggestion: near } : {}),
       })
       const other = otherLanguage(expr)
       if (other) findings.push({ severity: 'info', code: 'other-language', message: `This looks like ${LANG_NAME[other]}: call again with "lang": "${other}".` })
     } else {
-      if (plan!.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)} before reading anything: ${plan!.refusal.error}` })
+      if (plan!.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)}: ${plan!.refusal.error}` })
+      for (const w of plan!.warnings ?? []) findings.push({ severity: 'warning', code: 'may-pass-limit', message: `Over ${rangeText(r)}: ${w}` })
       if (stopped) findings.push({ severity: 'info', code: 'not-checked', message: 'The query service takes this expression. The names, types and series in it were not checked: this tool does not know all of its syntax.' })
     }
 
@@ -200,7 +203,7 @@ export const validateQuery: ToolDef = {
         ? `Estimate (series API only; the query was not run) over ${rangeText(r)}: ${series} series touched (largest selector ${largest}), ${steps} step(s), up to ${series * steps} output points before aggregation, about ${samples} samples to read assuming ${ASSUMED_SCRAPE_SECONDS}s spacing; cost class ${cls}.\n`
         : '') +
       (plan
-        ? `Plan (the query service's own, from one ledger read; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${plan.refusal.errorType}` : 'within the limits'}.\n`
+        ? `Plan (the query service's own, from one ledger read and the series files; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${errorKind(plan.refusal.errorType)}` : 'within the limits'}.\n`
         : '') +
       (ast && largest > 5000 ? `High cardinality: aggregate (sum by (...)) or add topk(); step ${formatDuration(r.step)}.\n` : '')
     return pagedResult({
@@ -217,12 +220,20 @@ export const validateQuery: ToolDef = {
         resultType: type,
         estimate: {
           series, steps, outputPoints: series * steps, samples, assumedScrapeSeconds: ASSUMED_SCRAPE_SECONDS, class: cls, ran: false,
-          plan: plan ? { execution: plan.execution, leaves: plan.leaves, filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, scanSamples: plan.scanSamples, seriesEstimate: plan.seriesEstimate, refused: plan.refusal ? plan.refusal.errorType : null } : null,
+          plan: plan ? { execution: plan.execution, leaves: plan.leaves, filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, scanSamples: plan.scanSamples, seriesEstimate: plan.seriesEstimate, refused: plan.refusal ? errorKind(plan.refusal.errorType) : null } : null,
         },
         range: { start: r.start, end: r.end, step: r.step },
       },
     })
   },
+}
+
+const samePlace = (a: { line: number; column: number }, b: { line: number; column: number }): boolean => a.line === b.line && a.column === b.column
+
+/** Where a line and a column (in characters, both from 1) are in the text, in UTF-16 code units. */
+function offsetOf(text: string, at: { line: number; column: number }): number {
+  const lines = text.split('\n')
+  return lines.slice(0, at.line - 1).reduce((n, l) => n + l.length + 1, 0) + [...(lines[at.line - 1] ?? '')].slice(0, at.column - 1).join('').length
 }
 
 /** Whether two error messages say the same: letters and digits only, the engine's words for "parse error" left out. */

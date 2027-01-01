@@ -33,12 +33,12 @@ const daysOf = (fs: { day: string }[]) => [...new Set(fs.map((f) => f.day))].sor
 const SIGNAL_TABLES: readonly string[] = [...TRACE_TABLES, ...LOG_TABLES]
 
 /**
- * The sim's env with the Ledger's `expire` (or, once the run has reached its purge, `plan`) failing
+ * The sim's env with the Ledger's `expire` (or `plan`, once the merges have looked at a table) failing
  * for the span and log tables: what an older ledger release, or a ledger that fails, does to them.
  */
 function failingSignals(base: StackEnv, what: 'expire' | 'plan'): StackEnv {
   const ns = base.LEDGER
-  let armed = what === 'expire' // shared by every stub of this env: the run gets several
+  const looked = new Set<string>() // shared by every stub of this env: the run gets several
   const wrap = (stub: object) => {
     return new Proxy(stub, {
       get(target, prop) {
@@ -46,12 +46,12 @@ function failingSignals(base: StackEnv, what: 'expire' | 'plan'): StackEnv {
         const call = (...a: unknown[]) => (target as Record<PropertyKey, (...x: unknown[]) => Promise<unknown>>)[prop as string]!(...a)
         if (prop === 'then') return undefined
         const f = call as (req: { tables?: string[]; table?: string }) => Promise<unknown>
-        if (prop === 'deletable') return (...a: unknown[]) => ((armed = true), call(...a))
         if (prop === what) {
           return (req: { tables?: string[]; table?: string }) => {
             const tables = req.tables ?? (req.table ? [req.table] : [])
-            if (armed && tables.some((x) => SIGNAL_TABLES.includes(x))) return Promise.reject(new Error(`unknown table ${tables.join(', ')}`))
-            return f(req)
+            const fails = tables.some((x) => SIGNAL_TABLES.includes(x) && (what === 'expire' || looked.has(x)))
+            for (const x of tables) looked.add(x)
+            return fails ? Promise.reject(new Error(`unknown table ${tables.join(', ')}`)) : f(req)
           }
         }
         return f
@@ -66,7 +66,8 @@ async function settle(t: SimTenant): Promise<MaintReport> {
   let last: MaintReport | undefined
   for (let i = 0; i < 12; i++) {
     last = await maintainTenant(sim!.env, engine, t.name, { compaction: { maxL0AgeMs: 0, minL0Files: 2 }, deleteGraceMs: 0, orphanGraceMs: 0, orphanEveryMs: 0, maxCompactStepMs: 0 })
-    if (!last.more && last.compaction.nextDueAt === null && last.purged.waiting === 0 && (last.orphans?.waitingSince ?? undefined) === undefined) return last
+    // What a run merged is deleted by the next one: a run purges before it merges.
+    if (!last.more && last.compaction.merged === 0 && last.compaction.nextDueAt === null && last.purged.waiting === 0 && (last.orphans?.waitingSince ?? undefined) === undefined) return last
     await ledger(t).drain()
   }
   throw new Error(`${t.name} did not settle: ${JSON.stringify(last)}`)
@@ -228,16 +229,19 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
   it('the consumer retries every message of a tenant whose record is stale, keeps the request that names a record on any failure, and gives up at the bound (review of D89, M-2)', async () => {
     const calls: MaintOptions[] = []
     let mode: 'stale' | 'fail' | 'ok' = 'stale'
-    const run = async (_e: unknown, _eng: unknown, _tenant: string, o: MaintOptions) => {
+    // A run is refused, or fails, in its first half; a stale one merges nothing.
+    let merged = 0
+    const counting = { ...env, LEDGER: new Proxy(env.LEDGER, { get: (ns, p) => { if (p === 'get') merged++; return (Reflect.get(ns, p) as (...a: unknown[]) => unknown).bind(ns) } }) }
+    const tidy = async (_e: unknown, _tenant: string, o: MaintOptions = {}) => {
       calls.push(o)
       if (mode === 'stale') throw new StaleRetentionError(o.retentionRevision!, 1)
       if (mode === 'fail') throw new Error('ledger down')
-      return { more: false } as never
+      return {} as never
     }
     const consume = async (msgs: { body: unknown; attempts: number }[]) => {
       const batch = createMessageBatch(MAINT_QUEUE_NAME, msgs.map((m, i) => ({ id: `m${i}`, timestamp: Date.now(), attempts: m.attempts, body: m.body })))
       const ctx = createExecutionContext()
-      await consumeMaintBatch(batch, env as unknown as StackEnv, engine, { run: run as never })
+      await consumeMaintBatch(batch, counting as unknown as StackEnv, engine, { tidy, finish: async () => ({ more: false }) as never })
       const res = await getQueueResult(batch, ctx)
       return { retried: res.retryMessages.map((m) => m.msgId).sort(), acked: res.explicitAcks.sort() }
     }
@@ -249,6 +253,7 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     // Stale: nothing ran, so every message is retried; the newest revision is the one asked for.
     expect(await consume(msgs(1))).toEqual({ retried: ['m0', 'm1', 'm2'], acked: [] })
     expect(calls.at(-1)).toMatchObject({ retentionRevision: 4, retentionGiveUp: false, wrote: true })
+    expect(merged).toBe(0)
     // Another failure: the least-delivered message and every one naming a record are retried.
     mode = 'fail'
     expect(await consume([{ body: { v: 1, tenant: 'tr', retentionRevision: 4 }, attempts: 3 }, { body: { v: 1, tenant: 'tr', wrote: true }, attempts: 1 }])).toEqual({ retried: ['m0', 'm1'], acked: [] })

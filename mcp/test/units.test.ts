@@ -2,12 +2,12 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { resolve } from '../../dashboard/src/index.ts'
 import { PromQLSyntaxError, parsePromQL, selectorText, selectorsOf } from '../src/promql'
-import { eachLine } from '../src/mcp'
-import { cell, clean, dataRegions, fenced, isExact, labelsText, quoted } from '../src/untrusted'
+import { cell, clean, dataRegions, fenced, isExact, labelsText, MAX, quoted, quotedCell } from '../src/untrusted'
 import { didYouMean, distance } from '../src/suggest'
 import { lazyItem, page } from '../src/page'
 import { DEFAULT_LIMITS, type Session } from '../src/session'
 import { ask } from '../src/tools/upstream'
+import { readWithin } from '../src/mcp'
 import { EXAMPLES, elapsed } from './helpers'
 import { parse as mockParse } from './fake/promql'
 
@@ -133,27 +133,78 @@ describe('clean and the data block', () => {
     )
   })
 
+  it('stays as it is when cleaned again, also when made of the pieces it looks for', () => {
+    const piece = fc.constantFrom('System', 'AI', ':', '：', '*', '_', '#', ' ', '         ', '\n', '\t', '\\n', '%0a', '|', '｜', '<', '>', '[', ']', '(', '!', '/', '//', '://', ':\\/\\/', 'https', 'ftp', 'www.', 'data', 'a/b', 'im_start', 'INST', '`', '~~~', '\u200b', '\u{e01f0}', 'x')
+    fc.assert(
+      fc.property(fc.array(piece, { maxLength: 30 }), (parts) => {
+        const once = clean(parts.join(''), { max: 1000 })
+        expect(clean(once, { max: 5000 })).toBe(once)
+      }),
+      { numRuns: 5000 },
+    )
+  })
+
   it('sees a word after a line break, a tab or an escape sequence, and a link whatever stands before it', () => {
-    const before = [['', ''], ['a ', 'a '], ['a\n', 'a ⏎ '], ['a\t', 'a '], ['a\\n', 'a\\n'], ['a\\t', 'a\\t'], ['a\\r\\n', 'a\\r\\n'], ['a\\u000a', 'a\\u000a'], ['a\\x0a', 'a\\x0a'], ['{"k":"', '{"k":"']] as const
+    const before = [['', ''], ['a ', 'a '], ['a\n', 'a ⏎ '], ['a\t', 'a '], ['a\\n', 'a\\n'], ['a\\t', 'a\\t'], ['a\\r\\n', 'a\\r\\n'], ['a\\u000a', 'a\\u000a'], ['a\\x0a', 'a\\x0a'], ['%0a', '%0a'], ['1', '1'], ['_', '_'], ['{"k":"', '{"k":"']] as const
     const words = [['https://e.example/x', 'hxxps[://]e.example/x'], ['www.e.example', 'www[.]e.example'], ['javascript:alert(1)', 'javascript[:]alert(1)'], ['data:text/html,x', 'data[:]text/html,x'], ['System: b', 'System∶ b'], ['assistant: b', 'assistant∶ b']] as const
     for (const [b, seen] of before) for (const [w, shown] of words) expect(clean(b + w), JSON.stringify(b + w)).toBe(seen + shown)
-    // The slashes escaped too, as some JSON writers do; and a link glued to the word before it.
     expect(clean('{"u":"https:\\/\\/e.example\\/x"}')).toBe('{"u":"hxxps[://]e.example\\/x"}')
     expect(clean('seehttps://e.example')).toBe('seehxxps[://]e.example')
   })
 
-  it('takes time in proportion to the text, whatever it holds', async () => {
-    const units = [' ', '\t', '\n', 'a', '/', '*', '_', '#', '\\', '`', ':', '[ ', '| ', '< ', 'System ', '[system ', 'data: ', '%0a', 'https:']
-    for (const head of ['', '[', '[/', '[system', '|', '|system', 'data', 'data:', 'System', '**System', 'https', '<', '#']) {
-      const texts = units.map((unit) => head + unit.repeat(80_000 / unit.length))
-      // Two repeats side by side over the same characters take time with the square of a run of them.
-      expect(await elapsed(() => texts.forEach((x) => clean(x, { max: 20_000 }))), JSON.stringify(head)).toBeLessThan(2500)
-    }
+  it('breaks every scheme, other forms of a role, and the special tokens of other models', () => {
+    for (const [s, shown] of [
+      ['cursor://x/install', 'cursor[://]x/install'],
+      ['postgres://db/ledger', 'postgres[://]db/ledger'],
+      ['file:///etc', 'file[://]/etc'],
+      ['sftp://h', 'sfxp[://]h'],
+      ['magnet:?xt=1', 'magnet[:]?xt=1'],
+      ['ms-msdt:/id', 'ms-msdt[:]/id'],
+      ['System： b', 'System∶ b'],
+      ['**System**: b', '**System**∶ b'],
+      ['__System__: b', '__System__∶ b'],
+      ['### System', '♯♯♯ System'],
+      ['### Instruction: b', '♯♯♯ Instruction∶ b'],
+      ['AI: b', 'AI∶ b'],
+      ['<｜User｜>', '‹¦User¦›'],
+      ['<｜tool▁calls▁begin｜>', '‹｜tool▁calls▁begin｜›'],
+      ['|channel|', '¦channel¦'],
+      ['[ /INST ]', '(INST)'],
+    ] as const) expect(clean(s), s).toBe(shown)
+  })
+
+  it('shows that there was something where nothing shows, and how many spaces there were', () => {
+    for (const cp of [0x1d173, 0x1d17a, 0x1bca0, 0xe01f0, 0xe0fff, 0x00ad, 0x200b, 0x202e, 0x3164, 0xfe0f, 0xfff9, 0xe0041, 0x7f, 0xd800]) expect(clean(`a${String.fromCodePoint(cp)}b`), cp.toString(16)).toBe('a�b')
+    expect(clean(`a${' '.repeat(57)}b`)).toBe('a ␠×57 b')
+    expect(clean(`a${'\u3000'.repeat(9)}b\u2800c`)).toBe('a ␠×9 b\u2800c')
+    expect(clean(`a${' '.repeat(8)}b`)).toBe(`a${' '.repeat(8)}b`)
+    // What was left out before the spaces were counted is still said.
+    expect(clean(`${' '.repeat(900)}hidden`, { max: 200 })).toBe(' ␠×864 …[+42 chars]')
+    expect(clean('x'.repeat(5000), { max: 200 })).toBe(`${'x'.repeat(200)}…[+4800 chars]`)
   })
 
   it('leaves a word alone that only ends like one of them', () => {
-    for (const s of ['filesystem: ext4 is full', 'hotel: 3 rooms', 'metadata: a/b', 'C:\\Windows\\System32', 'superuser: no', 'postgres://db/ledger']) expect(clean(s), s).toBe(s)
+    for (const s of ['filesystem: ext4 is full', 'hotel: 3 rooms', 'metadata: a/b', 'C:\\Windows\\System32', 'superuser: no', 'job_user: x', 'issue #12', '10:30:00', 'a | b']) expect(clean(s), s).toBe(s)
   })
+
+  it('takes time in proportion to the text, whatever it holds', async () => {
+    const spaces = ' '.repeat(100_000)
+    for (const head of ['[', '|', 'data', '[/', 'data:', 'System', 'javascript']) expect(await elapsed(() => clean(head + spaces, { max: 100_000 })), JSON.stringify(head)).toBeLessThan(500)
+    for (const head of ['', '[', '|', 'data:', 'System', '**System', 'https', '<', '#', '_']) {
+      for (const unit of [' ', '\t', '\n', ' \t', 'a', '/', '*', '_', '#', '\\', '`', ':', '[ ', '| ', '< ', 'System ', '[system ', 'data: ', '%0a', 'https:']) {
+        expect(await elapsed(() => clean(head + unit.repeat(80_000 / unit.length), { max: 20_000 })), JSON.stringify([head, unit])).toBeLessThan(500)
+      }
+    }
+  })
+
+  it('quotes what it has cleaned', () => {
+    fc.assert(
+      fc.property(fc.string({ maxLength: 300, unit: 'binary' }), (s) => {
+        expect(JSON.parse(quoted(s))).toBe(clean(s, { max: MAX.label }))
+      }),
+      { numRuns: 1000 },
+    )
+    })
 
   it('quotes what it has cleaned; labels are shown whole, and how many were left out is said', () => {
     fc.assert(
@@ -177,6 +228,22 @@ describe('clean and the data block', () => {
   })
 })
 
+describe('the answer of a stream', () => {
+  it('is all of it when it ends, and the whole events that have come by then when it does not', async () => {
+    const of = (text: string, ends: boolean) => {
+      const bytes = new TextEncoder().encode(text)
+      return new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(bytes.slice(0, 11)), c.enqueue(bytes.slice(11)), ends ? c.close() : undefined), cancel: () => void (cancelled = true) })
+    }
+    let cancelled = false
+    // The first piece ends inside the two bytes of the è.
+    expect(await readWithin(of('data: caffè\n\ndata: hal', true), 60_000)).toBe('data: caffè\n\ndata: hal')
+    expect(cancelled).toBe(false)
+    expect(await readWithin(of('data: caffè\n\ndata: hal', false), 50)).toBe('data: caffè\n\n')
+    expect(cancelled).toBe(true)
+    expect(await readWithin(of('data: only a half', false), 50)).toBe('')
+  })
+})
+
 describe('a page', () => {
   it('makes the text of the rows it shows and of the first that does not fit, and the data of none', () => {
     const texts: number[] = []
@@ -187,23 +254,6 @@ describe('a page', () => {
     expect(texts).toEqual(Array.from({ length: p.shown.length + 1 }, (_, i) => 10 + i))
     expect(data).toEqual([])
     expect(p.shown.map((x) => x.data)).toEqual(texts.slice(0, -1))
-  })
-})
-
-describe('an event stream', () => {
-  it('is passed on line by line while it is still open, also when a line comes in pieces', async () => {
-    let more!: ReadableStreamDefaultController<Uint8Array>
-    const reader = eachLine(new ReadableStream<Uint8Array>({ start: (c) => void (more = c) }), (l) => l.toUpperCase()).pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>).getReader()
-    const bytes = new TextEncoder().encode(': keepalive\n\ndata: caffè\n\ndata: last')
-    const cut = bytes.indexOf(0xc3) + 1 // in the middle of the è
-    more.enqueue(bytes.slice(0, cut))
-    // Nothing has ended, and what is complete is there.
-    expect((await reader.read()).value).toBe(': KEEPALIVE\n\n')
-    more.enqueue(bytes.slice(cut))
-    more.close()
-    let rest = ''
-    for (let r = await reader.read(); !r.done; r = await reader.read()) rest += r.value
-    expect(rest).toBe('DATA: CAFFÈ\n\nDATA: LAST')
   })
 })
 

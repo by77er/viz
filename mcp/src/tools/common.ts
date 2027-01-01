@@ -42,6 +42,9 @@ export function cursorOf(tool: string, args: Record<string, unknown>): CursorSta
   }
 }
 
+/** The kind of an error as the query service names it (`bad_data`, `timeout`), or `error` when it is not one word. */
+export const errorKind = (type: string): string => (/^[a-z_]{1,20}$/.test(type) ? type : 'error')
+
 export interface TimeRange {
   start: number
   end: number
@@ -168,7 +171,7 @@ async function runSignal(s: Session, lang: SignalLang, expr: string, instant: bo
   if (lang === 'traceql') {
     if (!looksLikeTraceMetrics(expr)) return { ok: true, lists: 'traces' }
     const res = await s.query.traceMetrics(expr, r, instant ? null : r.step, o)
-    return res.ok ? { ...res, data: matrixOf(res.data) } : res
+    return res.ok ? { ...res, data: matrixOf(res.data, r.end) } : res
   }
   const w = { start: BigInt(Math.round(r.start * 1000)) * 1_000_000n, end: BigInt(Math.round(r.end * 1000)) * 1_000_000n }
   const res = await (instant ? s.query.logsAt(expr, w.end, o) : s.query.logs(expr, w, { limit: 1, step: BigInt(Math.max(1, Math.round(r.step * 1000))) * 1_000_000n }, o))

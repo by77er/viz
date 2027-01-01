@@ -28,6 +28,11 @@ declare namespace Cloudflare {
   }
 }
 
+declare module '*/e2e/lib/contract.mjs' {
+  /** What an OpenAPI document does not say, or says otherwise, about one exchange; `[]` when they agree. */
+  export function contractProblems(doc: unknown, method: string, path: string, sent: { json?: unknown; body?: string; query?: Record<string, string> }, res: { status: number; headers: Headers; json: unknown }): string[]
+}
+
 declare module '*?raw' {
   const text: string
   export default text

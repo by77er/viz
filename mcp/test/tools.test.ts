@@ -1,11 +1,30 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { getSchema } from '../../dashboard/src/index.ts'
 import openapi from '../../ruler/openapi.json'
-import { createWorker, health } from '../src/index'
+import { createWorker } from '../src/index'
 import { toolByName } from '../src/registry'
 import { BASE, type Harness, type Key, NOW, controlCall, createDashboard, example, harness, makeKey, mcp, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import { monitorView } from './fake/services'
 import { dataRegions } from '../src/untrusted'
+
+/** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
+function endless(): { body: ReadableStream<Uint8Array>; asked: () => number; cancelled: () => boolean } {
+  let bytes = 0
+  let cancelled = false
+  const chunk = new Uint8Array(64 << 10).fill(0x20)
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (bytes >= 64 << 20) return ctl.close()
+        bytes += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    }),
+    asked: () => bytes,
+    cancelled: () => cancelled,
+  }
+}
 
 /** Every tool's paths, against the fake query service and ruler and the REAL control plane. */
 
@@ -111,6 +130,14 @@ describe('validate_query', () => {
     expect(e.caret).toMatch(/\^\n$/)
   })
 
+  it('shows a selector as it was written: the bars of a regular expression stay bars', async () => {
+    const r = await rest(h, agent.key, 'validate_query', { expr: 'sum(rate(http_server_requests_total{code=~"5..|4..",route!~"a|b"}[5m]))' })
+    ok(r)
+    const shown = '{__name__="http_server_requests_total",code=~"5..|4..",route!~"a|b"}'
+    expect(r.structured.data.items.find((x: any) => x.selector).selector).toBe(shown)
+    expect(r.text).toContain(shown)
+  })
+
   it('suggests functions, metric names and label names', async () => {
     const fn = await rest(h, agent.key, 'validate_query', { expr: 'rat(http_server_requests_total[5m])' })
     expect(fn.structured.data.items[0].suggestions).toContain('rate')
@@ -150,7 +177,7 @@ describe('validate_query', () => {
     expect(mine.some((c) => c.path === '/api/v1/query' || c.path === '/api/v1/query_range')).toBe(false)
     expect(r.structured.estimate.plan).toMatchObject({ execution: 'single', filesToRead: 0, bytesToRead: 0, seriesEstimate: expect.any(Number), refused: null })
     expect(r.structured.estimate.plan.seriesEstimate).toBeGreaterThan(0)
-    expect(r.text).toMatch(/Plan \(the query service's own, from one ledger read; rows still in the shards are not counted\): single execution; 0 file\(s\) to read of 0 listed \(0 skipped\), 0 bytes, up to 0 samples to decode, about \d+ series; within the limits\./)
+    expect(r.text).toMatch(/Plan \(the query service's own, from one ledger read and the series files; rows still in the shards are not counted\): single execution; 0 file\(s\) to read of 0 listed \(0 skipped\), 0 bytes, up to 0 samples to decode, about \d+ series; within the limits\./)
   })
 
   it('a refusal the plan foresees is a warning: the query is valid, and too much', async () => {
@@ -163,6 +190,16 @@ describe('validate_query', () => {
       expect(r.structured.estimate.plan.refused).toBe('execution')
     } finally {
       delete h.prom.options.planRefusals
+    }
+    h.prom.options.planWarnings = { http_server_requests_total: ['the query loads between 10 and 3,000,000 samples; the limit max_samples is 2,000,000'] }
+    try {
+      const r = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])' })
+      ok(r)
+      expect(r.structured.valid).toBe(true)
+      expect(r.structured.data.items.filter((x: any) => x.code === 'may-pass-limit').map((x: any) => [x.severity, /max_samples is 2,000,000/.test(x.message)])).toEqual([['warning', true]])
+      expect(r.structured.data.items.some((x: any) => x.code === 'would-be-refused')).toBe(false)
+    } finally {
+      delete h.prom.options.planWarnings
     }
   })
 
@@ -195,6 +232,13 @@ describe('validate_query', () => {
       ok(d)
       expect(d.structured.data.items[0]).toMatchObject({ code: 'syntax', message: "1:5: parse error: unknown function with name 'holt_winters'", position: { offset: 4, line: 1, column: 5 }, suggestions: ['double_exponential_smoothing'] })
       expect(d.structured.data.items[0].caret).toMatch(/\n {4}\^{12}\n$/)
+      // The engine names the place: that one is shown, and not where this parser stops.
+      const placed = 'up +\n  x smoothed'
+      h.prom.options.planSays[placed] = [400, 'bad_data', '2:5: parse error: unexpected identifier "smoothed"']
+      const e = await rest(h, agent.key, 'validate_query', { expr: placed })
+      ok(e)
+      expect(e.structured.data.items[0]).toMatchObject({ code: 'syntax', message: '2:5: parse error: unexpected identifier "smoothed"', position: { offset: 9, line: 2, column: 5 } })
+      expect(e.structured.data.items[0].caret).toMatch(/^ {2}x smoothed\n {4}\^+\n$/)
     } finally {
       delete h.prom.options.planSays
     }
@@ -275,7 +319,8 @@ describe('query', () => {
     expect(r.status).toBe(400)
     expect(r.structured.error.code).toBe('query-failed')
     expect(r.text).toMatch(/```viz-data [0-9a-f]{8}\nerror \(bad_data\)/)
-    expect(r.text).toMatch(/at 1:\d+:/)
+    // The place is the engine's, with a caret under it.
+    expect(r.text).toMatch(/: 1:40: parse error: .*\nsum\(rate\(http_server_requests_total\[5m\]\n {39}\^\n/)
   })
 
   it('more series than the limit: the largest are digested and the rest counted', async () => {
@@ -463,6 +508,33 @@ describe('the REST surface', () => {
     expect(txt.status).toBe(415)
   })
 
+  it('every error of the JSON API is problem details, whoever refuses: the credential, the route, the body, the tool', async () => {
+    const at = (path: string, init: RequestInit = {}, key: string | null = agent.key): Promise<Response> =>
+      h.fetch(new Request(`${BASE}/api/v1/agent${path}`, { ...init, headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), 'Content-Type': 'application/json', ...init.headers } }))
+    const got = {
+      credential: [401, 'unauthenticated', await at('/tools', {}, null)],
+      route: [404, 'not-found', await at('/nope')],
+      type: [415, 'not-json', await at('/tools/query', { method: 'POST', body: 'expr=up', headers: { 'Content-Type': 'text/plain' } })],
+      json: [400, 'bad-json', await at('/tools/query', { method: 'POST', body: '{' })],
+      tool: [404, 'unknown-tool', await at('/tools/no_such_tool', { method: 'POST', body: '{}' })],
+      prompt: [400, 'invalid-arguments', await at('/prompts/nope', { method: 'POST', body: '[]' })],
+    } as const
+    for (const [what, [status, code, res]] of Object.entries(got)) {
+      const body = (await res.json()) as any
+      expect([res.status, res.headers.get('Content-Type'), body.status, body.code, body.type, body.title, typeof body.detail, typeof body.fix], what)
+        .toEqual([status, 'application/problem+json', status, code, `https://viz.bitcru.sh/problems/${code}`, code, 'string', 'string'])
+    }
+  })
+
+  it('a body that never ends is refused at 1 MiB, and no more of it is read', async () => {
+    const e = endless()
+    const res = await h.fetch(new Request(`${BASE}/api/v1/agent/tools/query`, { method: 'POST', headers: { Authorization: `Bearer ${agent.key}`, 'Content-Type': 'application/json' }, body: e.body }))
+    expect(res.status).toBe(413)
+    expect(((await res.json()) as any).error.code).toBe('body-too-large')
+    expect(e.asked()).toBeLessThanOrEqual((1 << 20) + (4 * 64 << 10))
+    expect(e.cancelled()).toBe(true)
+  })
+
   it('the MCP and REST surfaces give the same result for the same call', async () => {
     const a = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])' })
     const b = await mcp(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])' })
@@ -476,11 +548,12 @@ describe('/healthz', () => {
   it('200 with the key store, the three services and control\'s OAuthIntrospection entrypoint bound, 503 naming what is missing, no credential needed', async () => {
     const fetcher = { fetch: async () => new Response('x') }
     const all = { CONFIG: {} as KVNamespace, QUERY: fetcher, CONTROL: fetcher, RULER: fetcher, OAUTH: {} as never }
-    const res = await createWorker().fetch!(new Request(`${BASE}/healthz`) as never, all as never, {} as never)
-    expect([res.status, await res.text()]).toEqual([200, 'ok\n'])
-    const without = health(new Request(`${BASE}/healthz`), { ...all, RULER: undefined, QUERY: undefined })
-    expect([without.status, await without.text()]).toEqual([503, 'missing binding: QUERY, RULER\n'])
-    expect(await health(new Request(`${BASE}/healthz`), { ...all, OAUTH: undefined }).text()).toBe('missing binding: OAUTH\n')
-    expect(health(new Request(`${BASE}/healthz`, { method: 'POST' }), all).status).toBe(405)
+    const ask = (over: object = {}, method = 'GET') => createWorker().fetch!(new Request(`${BASE}/healthz`, { method }) as never, { ...all, ...over } as never, {} as never)
+    const res = await ask({ VIZ_RELEASE: 'r1' })
+    expect([res.status, await res.json()]).toEqual([200, { v: 1, ok: true, release: 'r1', bindings: ['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH'], missing: [], absent: [] }])
+    const without = await ask({ RULER: undefined, QUERY: undefined })
+    expect([without.status, ((await without.json()) as { missing: string[] }).missing]).toEqual([503, ['QUERY', 'RULER']])
+    expect(((await (await ask({ OAUTH: undefined })).json()) as { missing: string[] }).missing).toEqual(['OAUTH'])
+    expect((await ask({}, 'POST')).status).toBe(405)
   })
 })

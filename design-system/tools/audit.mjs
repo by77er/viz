@@ -16,7 +16,7 @@
 //   cut           a word cut by the edge of a box that clips it, or out of view, or outside its own table cell (lying over the next one),
 //                 outside a strip that scrolls on purpose (a wide table in its scroll form, the navigation, tabs) and outside text cut on
 //                 purpose with an ellipsis (vz-cut, a legend name);
-//   tiny          text below micro (11 px);
+//   tiny          text below micro (12 px);
 //   sentence-link with a coarse pointer, a link inside running text drawn as a 44 px control (it breaks its line), or a link standing alone
 //                 whose hit area is under 44 px. A link is inside a sentence when its block holds other words; standing alone otherwise.
 //   overlap       a word whose centre, hit-tested with the page scrolled to it, belongs to another element (drawn over a neighbour, or a
@@ -25,7 +25,7 @@
 //   key-width     a key in a folded table narrower than key-min of its row (v6 review, B1: 87 px of a 368 px row);
 //   align         a table column of bare numbers (one unit, in its head) whose figures or head do not end at the cell's right edge, as
 //                 rendered (v7 review, M2: "Memory, MiB" and "Restarts" left-aligned);
-//   stale         dist/ not what the build makes of the tree: dist/viz.css, and the fixture page's inlined CSS (v6 review, m6);
+//   stale         dist/ not what the build makes of the tree: dist/viz.css, dist/viz-chart.js, and the fixture page's inlined CSS and chart (v6 review, m6);
 //   reserve       a chart whose reserved height (min-height: what it is while skipped off screen or waiting for its data) is not what it
 //                 draws, laid out, whether or not it sets --legend-rows (v9; the v8 review's B1), read as the page opened;
 //   skip          a chart that does not compute content-visibility: auto, read as the page opened (v9; the v8 review's V4);
@@ -68,6 +68,7 @@ import { createServer } from 'node:http'
 import { join, resolve, relative, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
+import { classicScript } from './chart-script.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
 const root = resolve(opt('--root') ?? new URL('..', import.meta.url).pathname), quick = args.includes('--quick')
@@ -81,9 +82,10 @@ const pages = explicit.length ? explicit.map((p) => resolve(p)) : [...list(join(
 // inlined CSS older than dist/viz.css). Checked first, by content: no file date can say it.
 const stale = []
 { const { buildCss } = await import(pathToFileURL(join(root, 'tools/css.mjs')).href), viz = buildCss(root + '/').viz, read = (p) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null)
-  const chart = read('project/components/Chart/preview.html')?.match(/<script>([\s\S]*?)<\/script>/)?.[1], press = read('src/press.js')
+  // the chart's script: made of src/chart.js and src/chart-demos.js; in an older copy (--root), taken from its Chart preview
+  const chart = existsSync(join(root, 'src/chart.js')) ? classicScript(root + '/') : read('project/components/Chart/preview.html')?.match(/<script>([\s\S]*?)<\/script>/)?.[1], press = read('src/press.js')
   if (read('dist/viz.css') !== viz) stale.push('dist/viz.css is not what tools/build.mjs makes of tokens.json and src/components.css: run npm run build')
-  if (chart && !read('dist/viz-chart.js')?.endsWith(chart)) stale.push('dist/viz-chart.js is not the Chart preview\'s script: run npm run build')
+  if (chart && !read('dist/viz-chart.js')?.endsWith(chart)) stale.push('dist/viz-chart.js is not what tools/build.mjs makes of src/chart.js and src/chart-demos.js: run npm run build')
   if (press && !read('dist/viz-press.js')?.endsWith(press)) stale.push('dist/viz-press.js is not src/press.js: run npm run build')
   const fx = read('dist/fixture/index.html'); if (fx && (!fx.includes(viz.replace(/url\("fonts\//g, 'url("../fonts/')) || (chart && !fx.includes(chart)))) stale.push('dist/fixture/index.html inlines CSS or a chart older than the tree (v6 review, m6): run npm run build')
   const ref = read('dist/reference.html'); if (ref && !ref.includes(viz)) stale.push('dist/reference.html inlines CSS older than the tree: run npm run build') }
@@ -132,7 +134,7 @@ function audit({ coarse, words }) {
       // the box that clips this text, and whether the text is cut on purpose or reachable by scrolling
       let purposely = false, clipBoxes = [], cellOf = null
       for (let x = el; x && x !== document.documentElement; x = x.parentElement) { const s = cs(x)
-        if (s.textOverflow === 'ellipsis' || x.matches('.vz-cut > :first-child, .vz-readout')) { purposely = true; break } // cut with an ellipsis, or a readout fitted by measuring
+        if (s.textOverflow === 'ellipsis' || x.matches('.vz-cut > :first-child')) { purposely = true; break } // cut with an ellipsis
         if (clips(x) && x !== document.body) { if (scrolls(x) && !foldTable(el) && x.scrollWidth > x.clientWidth + 1) { purposely = true; break } clipBoxes.push(x) }
         else if (/^(TD|TH)$/.test(x.tagName) && !cellOf) cellOf = x } // a cell does not clip, but a word outside it lies over its neighbour
       if (purposely) continue
@@ -163,16 +165,19 @@ function audit({ coarse, words }) {
       if (el !== document.body && el !== document.documentElement && clips(el)) { const r = el.getBoundingClientRect(), s = cs(el), l = r.left + (parseFloat(s.borderLeftWidth) || 0), t = r.top + (parseFloat(s.borderTopWidth) || 0); b = [Math.max(p[0], l + scrollX), Math.max(p[1], t + scrollY), Math.min(p[2], l + scrollX + el.clientWidth), Math.min(p[3], t + scrollY + el.clientHeight)] } else b = p
       clipOf.set(el, b); return b }
     const fixedOf = (el) => { for (let x = el; x && x !== document.documentElement; x = x.parentElement) if (cs(x).position === 'fixed') return true; return false }
+    // What sticks to the window's top or bottom (Docs' contents) moves on the page as it is scrolled: its words are measured again at each step.
+    const sticksOf = (el) => { for (let x = el; x && x !== document.documentElement; x = x.parentElement) { const s = cs(x); if (s.position === 'sticky' && (s.top !== 'auto' || s.bottom !== 'auto')) return true } return false }
     const list = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange(); let n
     while ((n = walker.nextNode())) { const el = n.parentElement; if (!el || !n.textContent.trim() || hiddenText(el) || !shown(el) || (modal && !modal.contains(el))) continue
-      const c = clipBox(el), fixed = fixedOf(el), re = /\S+/g; let m
+      const c = clipBox(el), fixed = fixedOf(el), sticks = !fixed && sticksOf(el), re = /\S+/g; let m
       while ((m = re.exec(n.textContent))) { range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length)
+        const at = { n, from: m.index, to: m.index + m[0].length, y: range.getBoundingClientRect().top + scrollY }, moved = () => { range.setStart(at.n, at.from); range.setEnd(at.n, at.to); return range.getBoundingClientRect().top + scrollY - at.y }
         for (const r of range.getClientRects()) { const x0 = Math.max(r.left + scrollX, c[0]), y0 = Math.max(r.top + scrollY, c[1]), x1 = Math.min(r.right + scrollX, c[2]), y1 = Math.min(r.bottom + scrollY, c[3]); if (x1 - x0 < 2 || y1 - y0 < 2) continue
-          list.push({ el, word: m[0], x0, y0, x1, y1, fixed }) } } }
+          list.push({ el, word: m[0], x0, y0, x1, y1, fixed, moved: sticks ? moved : null }) } } }
     const found = new Set(), say = (k, msg) => { if (!found.has(k) && found.size < 8) { found.add(k); out.push(['overlap', msg]) } }
     const vh = innerHeight, H = document.documentElement.scrollHeight, x0 = scrollX, y0 = scrollY
     for (let top = 0; top < H; top += Math.max(100, vh - 60)) { scrollTo(x0, top)
-      for (const w of list) { if (w.done || (w.fixed && top > 0)) continue; const cx = (w.x0 + w.x1) / 2 - (w.fixed ? 0 : scrollX), cy = (w.y0 + w.y1) / 2 - (w.fixed ? 0 : scrollY); if (cy < 1 || cy > vh - 1 || cx < 0 || cx >= vw) continue
+      for (const w of list) { if (w.done || (w.fixed && top > 0)) continue; const cx = (w.x0 + w.x1) / 2 - (w.fixed ? 0 : scrollX), cy = (w.y0 + w.y1) / 2 + (w.moved?.() ?? 0) - (w.fixed ? 0 : scrollY); if (cy < 1 || cy > vh - 1 || cx < 0 || cx >= vw) continue
         w.done = true; const hit = document.elementFromPoint(cx, cy), el = w.el
         if (!hit || hit === el || el.contains(hit) || hit.contains(el) || (hit.closest('svg') && hit.closest('svg') === el.closest('svg'))) continue
         if (overlay(hit) && overlay(hit) !== overlay(el)) continue
@@ -194,14 +199,16 @@ function audit({ coarse, words }) {
   // align (v7 review, M2): in a table laid out as a table, a column whose body cells all hold a bare number (one unit, named in its head)
   // is right-aligned, as rendered: every cell's figures, and its head's words, end at the cell's right edge (Type: "right-aligned in a
   // column of one unit"). A column whose cells carry their own units ("912 ms", "1.3%") is mixed and left-aligned by the same rule.
+  // A figure that lacks decimals others of its column have holds their place free after it (`data-pad`): it ends that much sooner, so that the points stand under each other.
   { const BARE = /^[<>]?\s?[−-]?[\d,]*\.?\d+(\s?to\s?[<>]?\s?[−-]?[\d,]*\.?\d+)?$/, rng = document.createRange(), right = (c) => { const r = c.getBoundingClientRect(), st = cs(c); return r.right - (parseFloat(st.paddingRight) || 0) - (parseFloat(st.borderRightWidth) || 0) }
     const ends = (c) => { rng.selectNodeContents(c); const rs = [...rng.getClientRects()].filter((x) => x.width > 0); return rs.length ? Math.max(...rs.map((x) => x.right)) : null }
+    const free = (c) => { const pad = c.dataset.pad; if (!pad) return 0; const s = document.createElement('span'); s.textContent = pad; delete c.dataset.pad; c.append(s); const w = s.getBoundingClientRect().width; s.remove(); c.dataset.pad = pad; return w }
     let said = 0
     for (const t of document.querySelectorAll('table')) { if (!shown(t) || cs(t).display !== 'table' || said > 3) continue
       const rows = [...t.tBodies].flatMap((b) => [...b.rows]).filter((r) => shown(r) && ![...r.cells].some((c) => c.colSpan > 1)), n = Math.max(0, ...rows.map((r) => r.cells.length))
       for (let i = 0; i < n; i++) { const cells = rows.map((r) => r.cells[i]).filter((c) => c && shown(c) && c.textContent.trim())
         if (cells.length < 2 || !cells.every((c) => BARE.test(c.textContent.trim().replace(/\s+/g, ' ')))) continue
-        const head = t.tHead?.rows[0]?.cells[i], off = [...cells, ...(head && head.textContent.trim() && shown(head) ? [head] : [])].map((c) => [c, right(c) - (ends(c) ?? right(c))]).filter(([, d]) => d > 1.5)
+        const head = t.tHead?.rows[0]?.cells[i], off = [...cells, ...(head && head.textContent.trim() && shown(head) ? [head] : [])].map((c) => [c, right(c) - (ends(c) ?? right(c)) - free(c)]).filter(([c, d]) => d > 1.5 || (c.dataset.pad && d < -1.5))
         if (off.length) { said++; out.push(['align', `the column "${(head?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 24)}" of ${name(t)} holds bare numbers of one unit but ${off.length} of its cells do not end at their right edge ("${off[0][0].textContent.trim().slice(0, 16)}" ${Math.round(off[0][1])} px short): numbers of one unit are right-aligned`]) } } } }
   // key width (v6 review, B1): in a folded table, every key is at least key-min of its row (the whole row when it has its line to
   // itself), so a name keeps a readable, tappable width at every width, zoom and pointer
@@ -553,7 +560,7 @@ for (const rm of reloadOnly ? [] : [{ w: 1500 }, { w: 400, coarse: true }]) { //
       for (const [kind, msg] of await page.evaluate(stillness)) results.push({ page: p, config: `${rm.w}${rm.coarse ? ' coarse' : ''} reduced motion`, kind, msg: `${theme}: ${msg}` }) } }
   await ctx.close() }
 // Reload while scrolled to a chart, and a jump to a chart after load (v9; the v8 review's B1). Every system page with a chart, at both
-// layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last). For each: the
+// layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last, but with --reload-only every one). For each: the
 // page loads at its top; the chart is jumped to (scrolled to the top of the window, as a link or a search on the page does), and the layout
 // shift and how far the chart moves after the jump are read 500 ms later; then the page is reloaded, the browser restores the position,
 // and 2 s after the load (as the review read it) the reload's layout shift and where the chart landed are read. Fails at a layout shift of 0.05 or more (the
@@ -590,7 +597,7 @@ for (const L of reloadPass ? [{ w: 1500 }, { w: 400, coarse: true }] : []) {
     { const bare = await noJs.newPage(); try { await bare.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); if (L.coarse && !(await isCoarse(bare))) results.push({ page: p, config: lay, kind: 'pointer', msg: `the page without script: ${notCoarse}` }); const served = await bare.evaluate(() => [...document.querySelectorAll('.vz-chart')].map((c) => parseFloat(getComputedStyle(c).minHeight) || 0))
         drawn.forEach((d, k) => { if (d && served.length === drawn.length && Math.abs(served[k] - d[0]) > 1) results.push({ page: p, config: lay, kind: 'reserve', msg: `the chart "${d[1]}" reserves ${Math.round(served[k] * 10) / 10} px in the page as served, before any script, and draws ${Math.round(d[0] * 10) / 10} px: a load's first frame is the wrong height, and a reload can land elsewhere` }) })
       } catch (e) { results.push({ page: p, config: lay, kind: 'load', msg: `reload pass, the page without script: ${e.message.split('\n')[0]}` }) } await bare.close() }
-    for (const i of quick ? [...new Set([Math.floor(n / 2), n - 1])] : [...Array(n).keys()]) {
+    for (const i of quick && !reloadOnly ? [...new Set([Math.floor(n / 2), n - 1])] : [...Array(n).keys()]) {
       try {
         await page.close(); page = await ctx.newPage() // a page of its own for each chart: a second load of the same address in one page is taken as a reload, scroll restored
         await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await settle(p, 200)

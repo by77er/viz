@@ -10,12 +10,11 @@ import type { SignalPlan } from '../../contracts/engine'
 import { makeKey, setPool } from '../../edge/test/helpers'
 import { clearLimitsCache } from '../src/config'
 import query from '../src/index'
-import seed1 from './fixtures/signals/seed-1.json'
-import seed2 from './fixtures/signals/seed-2.json'
 import { type Case, type Fixture, flushSignals, load, post } from './signals-load'
 import { type Tenant, type World, api, cost, world } from './world'
 
-const FX = [seed1, seed2] as unknown as [Fixture, Fixture]
+/** Loaded one after the other: both in one message to the runtime are more than it takes. */
+let FX: [Fixture, Fixture]
 const QUERIES = new Set(['/api/search', '/api/metrics/query_range', '/api/metrics/query', '/loki/api/v1/query_range', '/loki/api/v1/query'])
 type Params = [string, string][]
 /** A query's own call as `/api/v1/plan` takes it. */
@@ -47,6 +46,8 @@ let w: World
 let one: Tenant
 const T0_S = 1_795_041_000
 beforeAll(async () => {
+  const first = (await import('./fixtures/signals/seed-1.json')).default
+  FX = [first, (await import('./fixtures/signals/seed-2.json')).default] as unknown as [Fixture, Fixture]
   w = await world()
   await load(w, w.a, FX[0])
   // Another tenant's data in the same shard objects and the same bucket.

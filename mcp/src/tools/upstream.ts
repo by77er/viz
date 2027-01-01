@@ -4,7 +4,7 @@ import { type Session, addCost, allowSignalTime } from '../session'
 import { LANG_NAME, type Lang, type SignalLang, limitName, otherLanguage, rangeArgs, shorterRange } from '../signals'
 import { ToolError } from '../tool'
 import { clean, MAX } from '../untrusted'
-import type { TimeRange } from './common'
+import { type TimeRange, errorKind } from './common'
 
 /**
  * How the tools ask the query service about traces and logs (D110): each call within what is left of
@@ -52,9 +52,6 @@ export async function fitting<T>(s: Session, r: TimeRange, call: (w: TimeRange, 
 
 // ---- refusals ----
 
-/** The kind of an error as the query service names it (`bad_data`, `timeout`), or `error` when it is not one word. */
-export const errorKind = (type: string): string => (/^[a-z_]{1,20}$/.test(type) ? type : 'error')
-
 export const EXAMPLES: Record<SignalLang, { search: string; numbers: string }> = {
   traceql: {
     search: '{ resource.service.name = "checkout" && status = error && duration > 500ms }',
@@ -71,9 +68,9 @@ const FORM: Record<SignalLang, string> = {
   logql: `A query starts with labels in braces and goes on with filters: ${EXAMPLES.logql.search}. Numbers: ${EXAMPLES.logql.numbers}. More: the resource viz://docs/logql.`,
 }
 
-/** The place a parse error names, or null. */
+/** The place a parse error names, or null: TraceQL's and LogQL's end in `at line 1, col 3`, PromQL's begin with `1:3`. */
 export function placeOf(error: string): { line: number; column: number } | null {
-  const m = /\bat line (\d{1,6}), col (\d{1,6})\b/.exec(error)
+  const m = /\bat line (\d{1,6}), col (\d{1,6})\b/.exec(error) ?? /^(?:invalid parameter "query": )?(\d{1,6}):(\d{1,6}): parse error/.exec(error)
   return m ? { line: Number(m[1]), column: Number(m[2]) } : null
 }
 
@@ -114,8 +111,10 @@ export function promError(res: Extract<Result<unknown>, { ok: false }>, expr: st
   let other: SignalLang | null = null
   if (res.errorType === 'bad_data') {
     other = aboutExpression(res) ? otherLanguage(expr) : null
-    const e = aboutExpression(res) ? promqlPlace(expr) : null
-    if (e) detail += `at ${e.position.line}:${e.position.column}:\n${caretAt(expr, e.position, e.length)}`
+    const said = placeOf(res.error)
+    const e = !said && aboutExpression(res) ? promqlPlace(expr) : null
+    if (said) detail += caretAt(expr, said)
+    else if (e) detail += `at ${e.position.line}:${e.position.column}:\n${caretAt(expr, e.position, e.length)}`
   }
   const fix =
     res.errorType === 'bad_data' && !aboutExpression(res) ? 'Check "from", "to" and "step".'

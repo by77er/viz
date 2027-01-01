@@ -73,7 +73,8 @@ describe('any trace a client can send', () => {
           const x = t.spans[s.span]!
           expect(x.start <= s.from && x.end >= s.to && below.has(x.i)).toBe(true)
           // A span's own time is only what none of its children covers.
-          for (const c of x.children) expect(t.spans[c]!.start < s.to && t.spans[c]!.end > s.from).toBe(false)
+          // A child of no length covers nothing.
+          for (const c of x.children.map((i) => t.spans[i]!)) expect(c.end > c.start && c.start < s.to && c.end > s.from).toBe(false)
           at = s.to
         }
         expect(at).toBe(root.end)

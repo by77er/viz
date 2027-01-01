@@ -1,4 +1,4 @@
-import type { OtlpAnyValue, OtlpKeyValue, OtlpTrace, TempoMetricsResponse } from '../../contracts/engine'
+import type { OtlpAnyValue, OtlpKeyValue, OtlpTrace, TempoInstantMetricsResponse, TempoMetricsResponse } from '../../contracts/engine'
 import { idFromBase64, nsOf } from './signals'
 import { MAX, cleanDeep } from './untrusted'
 
@@ -402,13 +402,16 @@ export function outline(t: Trace, max: number, first: { origins: number[]; path:
 
 // ---- numbers of a TraceQL metrics query ----
 
-/** Tempo's metrics answer as the matrix the number tools digest: labels as text, times in seconds, points in order. */
-export function matrixOf(r: TempoMetricsResponse): { resultType: 'matrix'; result: { metric: Record<string, string>; values: [number, string][] }[] } {
+/**
+ * Tempo's metrics answer as the matrix the number tools digest: labels as text, times in seconds, points in order.
+ * An answer at one time has one number a series and no time: it is the range's, which ends at `end`.
+ */
+export function matrixOf(r: TempoMetricsResponse | TempoInstantMetricsResponse, end: number): { resultType: 'matrix'; result: { metric: Record<string, string>; values: [number, string][] }[] } {
   return {
     resultType: 'matrix',
     result: (r.series ?? []).map((s) => ({
       metric: Object.fromEntries(attrsOf(s.labels)),
-      values: (s.samples ?? []).map((x) => [Number(x.timestampMs) / 1000, String(x.value)] as [number, string]).sort((a, b) => a[0] - b[0]),
+      values: 'value' in s ? [[end, String(s.value)]] : (s.samples ?? []).map((x) => [Number(x.timestampMs) / 1000, String(x.value)] as [number, string]).sort((a, b) => a[0] - b[0]),
     })),
   }
 }

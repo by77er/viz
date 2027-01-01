@@ -192,15 +192,17 @@ describe('other hosts and configuration', () => {
     expect((await handle(new Request(`${VIS}/oauth/token`, { method: 'POST' }), none)).status).toBe(200)
   })
 
-  it('unreadable aliases or a PUBLIC_URL that is no origin: a host that may be an alias gets 500, not a guess; the canonical host is served', async () => {
+  it('unreadable aliases or a PUBLIC_URL that is no origin: a host that may be an alias gets a 503 its senders try again, not a guess; the canonical host is served', async () => {
     for (const bad of ['not json', '{"host":"vis.bitcru.sh"}', '[{"host":"vis.bitcru.sh"}]', '[{"host":"VIS.bitcru.sh/x","deprecated":1}]', '[{"host":"vis.bitcru.sh","deprecated":-1}]']) {
       const e = { ...env, VIZ_HOST_ALIASES: bad } as unknown as Env
-      expect((await handle(new Request(`${VIS}/api/v1/write`, { method: 'POST' }), e)).status, bad).toBe(500)
-      expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), e)).status, bad).toBe(500)
+      const write = await handle(new Request(`${VIS}/api/v1/write`, { method: 'POST' }), e)
+      expect([write.status, write.headers.get('Retry-After')], bad).toEqual([503, '30'])
+      expect(await write.json(), bad).toMatchObject({ status: 'error', errorType: 'unavailable' })
+      expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), e)).status, bad).toBe(503)
       expect((await handle(new Request(`${VIZ}/mcp`, { method: 'POST' }), e)).status, bad).toBe(200)
     }
     const noOrigin = { ...env, PUBLIC_URL: 'viz.bitcru.sh' } as unknown as Env
-    expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), noOrigin)).status).toBe(500)
+    expect((await handle(new Request(`${VIS}/mcp`, { method: 'POST' }), noOrigin)).status).toBe(503)
   })
 
   it('hostAliases and isDataPath', () => {
@@ -211,5 +213,69 @@ describe('other hosts and configuration', () => {
     for (const [p, backend] of DATA) expect(backend === 'mcp' ? isAliasMcpPath(p) && !isDataPath(p) : isDataPath(p) && !isAliasMcpPath(p), p).toBe(true)
     for (const p of MOVED) expect(isDataPath(p) || isAliasMcpPath(p), p).toBe(false)
     for (const p of ['/mcp/', '/mcp/x', '/MCP', '/.well-known/oauth-protected-resource/mcp/x', '/api/v1/agent']) expect(isAliasMcpPath(p), p).toBe(false)
+  })
+})
+
+describe('schemes', () => {
+  const HTTP = 'http://viz.bitcru.sh'
+  const HSTS = 'max-age=86400'
+  const hsts = (r: Response) => r.headers.get('Strict-Transport-Security')
+
+  it('every https answer of the canonical host says Strict-Transport-Security, for a day and for this host alone', async () => {
+    for (const [path] of [...DATA, ...MOVED.map((p) => [p]), ['/'], ['/docs'], ['/llms.txt'], ['/healthz'], ['/nope']]) expect(hsts(await at(VIZ, path!)), path).toBe(HSTS)
+    expect(hsts(await at(VIZ, '/api/v1/write', { method: 'POST', body: 'x' }))).toBe(HSTS)
+    const throws = { fetch: async () => { throw new Error('gone') } } as unknown as Fetcher
+    const down = await handle(new Request(`${VIZ}/api/v1/query`), { ...env, QUERY: throws } as unknown as Env)
+    expect([down.status, hsts(down)]).toEqual([502, HSTS])
+  })
+
+  it('not on an alias, another host or a workers.dev name, and not over http', async () => {
+    for (const origin of [VIS, 'https://other.example', 'http://127.0.0.1:8851']) for (const path of ['/', '/api/v1/query', '/docs']) expect(hsts(await at(origin, path)), `${origin}${path}`).toBeNull()
+    const stage = 'https://viz-trial-gateway.someone.workers.dev'
+    expect(hsts(await handle(new Request(`${stage}/docs`), { ...env, PUBLIC_URL: stage, VIZ_HOST_ALIASES: '[]' } as unknown as Env))).toBeNull()
+    for (const path of ['/', '/api/v1/query']) expect(hsts(await at(HTTP, path)), path).toBeNull()
+  })
+
+  it('plain http: the API, a change and a credential are refused with the https address, and no backend is asked', async () => {
+    const asked: string[] = []
+    const watch = { fetch: async (r: Request) => (asked.push(r.url), new Response('x')) } as unknown as Fetcher
+    const e = { ...env, INGEST: watch, QUERY: watch, CONTROL: watch, RULER: watch, MCP: watch } as unknown as Env
+    const plain = async (url: string, init?: RequestInit) => {
+      const res = await handle(new Request(url, init), e)
+      return { res, body: (await res.json()) as { errorType?: string; error: string } }
+    }
+    for (const path of [...DATA.map(([p]) => p), ...MOVED.filter((p) => /^\/(api|oauth|\.well-known)\//.test(p)), '/healthz', '/api/v1/bootstrap', '/api/v1/nope']) {
+      const { res, body } = await plain(`${HTTP}${path}?q=1`)
+      expect([path, res.status, body.errorType, res.headers.get('Cache-Control'), res.headers.get('Location')]).toEqual([path, 403, 'https_required', 'no-store', null])
+      expect(body.error).toBe(`viz is served over https only; use ${VIZ}${path}. Nothing was done.`)
+    }
+    expect((await plain(`${HTTP}/`, { method: 'POST', body: 'x' })).res.status).toBe(403)
+    for (const path of ['/', '/api/v1/write']) {
+      const { res, body } = await plain(`${HTTP}${path}`, { headers: { Authorization: 'Bearer viz_k_x' } })
+      expect(res.status).toBe(403)
+      expect(body.error).toMatch(/Nothing was done\. The credential in this request crossed the network unencrypted: replace it\.$/)
+      expect(body.error).not.toContain('viz_k_x')
+    }
+    // An alias host names the canonical address; a stage names its own.
+    expect((await plain('http://vis.bitcru.sh/api/v1/write', { method: 'POST', body: 'x' })).body.error).toContain(`use ${VIZ}/api/v1/write.`)
+    expect((await plain('http://viz-trial-gateway.someone.workers.dev/api/v1/query')).body.error).toContain('use https://viz-trial-gateway.someone.workers.dev/api/v1/query.')
+    expect(asked).toEqual([])
+  })
+
+  it('plain http: a page is redirected to https, its query kept, whatever cookie comes with it', async () => {
+    for (const [from, to] of [[`${HTTP}/explore?q=up`, `${VIZ}/explore?q=up`], [`${HTTP}/docs`, `${VIZ}/docs`], ['http://vis.bitcru.sh/', `${VIZ}/`]] as const) {
+      for (const headers of [{}, { Cookie: 'a=b' }] as Record<string, string>[]) {
+        const res = await handle(new Request(from, { headers }), env as unknown as Env)
+        expect([res.status, res.headers.get('Location'), res.headers.get('Cache-Control')]).toEqual([308, to, 'no-store'])
+      }
+    }
+  })
+
+  it('a loopback host is served over plain http as over https (local development, app/real)', async () => {
+    for (const origin of ['http://127.0.0.1:8851', 'http://localhost:8787', 'http://[::1]:8787']) {
+      const res = await at(origin, '/api/v1/write', { method: 'POST', body: 'x', headers: { Authorization: 'Bearer k' } })
+      expect([origin, res.status, res.headers.get('x-viz-route')]).toEqual([origin, 200, 'ingest'])
+      expect((await at(origin, '/')).status).toBe(200)
+    }
   })
 })

@@ -6,7 +6,7 @@ import { type Session, mapBounded } from '../session'
 import { costText, countText, durationText, plural } from '../signals'
 import { type ToolResult, pagedResult } from '../tool'
 import { matrixOf } from '../traces'
-import { cell, clean, isExact, MAX, quoted } from '../untrusted'
+import { cell, clean, isExact, MAX, quoted, quotedCell } from '../untrusted'
 import { type TimeRange, pinRange, rangeOf, spanText } from './common'
 import { windowNs } from './names'
 import { ask, fitting, refusalText, signalError } from './upstream'
@@ -99,13 +99,13 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
     if (!op) ops.set(key, (op = { service, name, spans: 0, errors: 0, p95: null }))
     return op
   }
-  for (const x of matrixOf(counted.res.data).result) {
+  for (const x of matrixOf(counted.res.data, w.end).result) {
     const op = at(x.metric)
     const n = Number(x.values[x.values.length - 1]?.[1] ?? 0) || 0
     op.spans += n
     if (x.metric.status === 'error') op.errors += n
   }
-  if (slow.ok) for (const x of matrixOf(slow.data).result) at(x.metric).p95 = Number(x.values[x.values.length - 1]?.[1] ?? NaN)
+  if (slow.ok) for (const x of matrixOf(slow.data, w.end).result) at(x.metric).p95 = Number(x.values[x.values.length - 1]?.[1] ?? NaN)
   const all = [...ops.values()].filter((x) => x.spans > 0)
   const scored = all.map((op) => ({ op, score: score(q.words, [op.service, op.name], op.errors > 0) }))
   const hits = scored.filter((x) => x.score > 0)
@@ -265,7 +265,7 @@ export async function discoverLogs(tool: string, s: Session, args: Record<string
     const own = [...x.labels].filter(([k]) => k !== x.label).sort((a, b) => a[1].size - b[1].size || (a[0] < b[0] ? -1 : 1))
     return {
       key: `s${i}`,
-      text: `${cell(x.label, 80)}=${quoted(x.value, 120)} | ${countText(x.streams)} | ${x.lines === null ? '-' : countText(x.lines)} | ${LEVELS.filter((l) => x.levels[l]).map((l) => `${l === 'other' ? 'no level' : l} ${countText(x.levels[l]!)}`).join(', ') || '-'} | ${own.slice(0, 10).map(([k, v]) => (v.size === 1 ? `${cell(k, 60)}=${cell([...v][0]!, 60)}` : `${cell(k, 60)}(${v.size})`)).join(' ')}${own.length > 10 ? ' …' : ''}\n`,
+      text: `${cell(x.label, 80)}=${quotedCell(x.value, 120)} | ${countText(x.streams)} | ${x.lines === null ? '-' : countText(x.lines)} | ${LEVELS.filter((l) => x.levels[l]).map((l) => `${l === 'other' ? 'no level' : l} ${countText(x.levels[l]!)}`).join(', ') || '-'} | ${own.slice(0, 10).map(([k, v]) => (v.size === 1 ? `${cell(k, 60)}=${cell([...v][0]!, 60)}` : `${cell(k, 60)}(${v.size})`)).join(' ')}${own.length > 10 ? ' …' : ''}\n`,
       data: { label: clean(x.label, { max: MAX.name }), value: clean(x.value, { max: MAX.label }), streams: x.streams, lines: x.lines, levels: x.levels, labels: Object.fromEntries(own.slice(0, 50).map(([k, v]) => [clean(k, { max: MAX.name }), v.size === 1 ? clean([...v][0]!, { max: MAX.label }) : v.size])) },
     }
   })

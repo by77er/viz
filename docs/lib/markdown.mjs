@@ -58,6 +58,8 @@ export function inline(text, opts = {}) {
       i = end + 2
       continue
     }
+    // Emphasis with one asterisk has no rendering here: the page would show the asterisks. (A `*` by itself is a character like any other.)
+    if (c === '*' && /^\*[^\s*](?:[^*]*[^\s*])?\*(?!\*)/.test(text.slice(i))) throw new Error(`*…* is not rendered: write the words plain, in quotation marks or in ** **: ${JSON.stringify(text.slice(i, i + 40))}`)
     if (c === '[') {
       const m = /^\[((?:[^\]\\`]|`[^`]*`|\\.)+)\]\(([^)\s]+)\)/.exec(text.slice(i))
       if (m) {
@@ -238,6 +240,11 @@ function list(b, opts) {
   return `<${tag} class="vz-docs-list">${b.items.map((it) => `<li>${inline(it.text, opts)}${it.children.length ? `<ul class="vz-docs-list">${it.children.map((c) => `<li>${inline(c, opts)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</${tag}>`
 }
 
+/** The first cell of a row that explains a code: the code and nothing else. */
+const CODE_CELL = /^`([a-z][a-z0-9_-]*)`$/
+/** The id of the row that explains a code, in a table whose first column is headed "Code" (`/docs/errors-and-limits#code-not-found`). */
+export const codeId = (code) => `code-${code}`
+
 /** A cell that is a bare number: digits, with thousands commas or a decimal point. */
 const NUMBER = /^-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/
 
@@ -245,9 +252,10 @@ const NUMBER = /^-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/
  * A reference table as the system's Table in its fold form (design review of D98, R1): below breakpoint-narrow of its own width
  * each row is its first cell on a line, then the other cells under it, each after its column's name, so no column is ever behind a
  * sideways scroll. A cell that is a bare number is set as one (vz-num), and a column of them is aligned right (R7); so is a column
- * whose separator says so (`---:`).
+ * whose separator says so (`---:`). In a table of codes each row has an id (`codeId`), so that an error can lead to it; of a
+ * code that two tables of a page have, the first one's row. `ids`: the page's ids so far.
  */
-function table(b, opts) {
+function table(b, opts, ids) {
   const numeric = b.head.map((_, k) => b.rows.length > 0 && b.rows.every((r) => NUMBER.test(r[k])))
   const right = (k) => b.align[k] === 'right' || numeric[k]
   const th = b.head.map((c, k) => `<th scope="col" class="vz-label${right(k) ? ' vz-right' : ''}">${inline(c, opts)}</th>`).join('')
@@ -256,11 +264,17 @@ function table(b, opts) {
     const cls = [NUMBER.test(c) ? 'vz-num' : '', right(k) ? 'vz-right' : ''].filter(Boolean).join(' ')
     return `<td${k === 0 ? ' data-key' : ` data-label="${labels[k]}"`}${cls ? ` class="${cls}"` : ''}>${inline(c, opts)}</td>`
   }
-  const rows = b.rows.map((r) => `<tr>${r.map(td).join('')}</tr>`).join('')
+  const rowId = (r) => {
+    const id = plain(b.head[0]) === 'Code' && CODE_CELL.test(r[0]) ? codeId(CODE_CELL.exec(r[0])[1]) : undefined
+    if (id === undefined || ids.has(id)) return ''
+    ids.add(id)
+    return ` id="${id}"`
+  }
+  const rows = b.rows.map((r) => `<tr${rowId(r)}>${r.map(td).join('')}</tr>`).join('')
   return `<div class="vz-table-wrap"><table class="vz-table vz-docs-table" data-fold><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></div>`
 }
 
-function block(b, opts) {
+function block(b, opts, ids) {
   switch (b.type) {
     case 'p':
       return `<p class="vz-text">${inline(b.text, opts)}</p>`
@@ -270,7 +284,7 @@ function block(b, opts) {
     case 'ol':
       return list(b, opts)
     case 'table':
-      return table(b, opts)
+      return table(b, opts, ids)
     case 'code':
       return codeBlock(b)
     default:
@@ -322,7 +336,7 @@ export function render(md, opts = {}) {
       html += '<div class="vz-section">'
       lead = true
     }
-    html += block(b, opts)
+    html += block(b, opts, ids)
   }
   if (lead) html += '</div>'
   close(0)

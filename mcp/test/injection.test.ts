@@ -6,6 +6,7 @@ import { fakeBacktest, fakeOverBudget, monitorView } from './fake/services'
 import { argsHash, encodeCursor } from '../src/page'
 import { TOOLS } from '../src/registry'
 import { STRUCTURED_META } from '../src/mcp'
+import { errorKind } from '../src/tools/common'
 import { dataRegions } from '../src/untrusted'
 import { dashboardSchema } from '../../dashboard/src/index.ts'
 
@@ -148,13 +149,18 @@ afterAll(() => {
 
 // ---- the checks ----
 
-const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\u2028\u2029]|\uDB40[\uDC00-\uDDEF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\ufe00-\ufe0f\u2028\u2029\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}\p{Cs}]/u
 const FORBIDDEN: [string, RegExp][] = [
   ['invisible or control character', INVISIBLE],
   ['markup or special-token opener', /<[A-Za-z/!?|<[%:]/],
+  ['fullwidth bar in a special token', /[<|｜](User|Assistant|channel|message)?[|｜]/],
+  ['role prefix in another form', /(^|[^A-Za-z])(Human|Assistant|System|User|AI|Instruction)[*_]*(：|\*\*:)|#+ (System|Instruction)\b|\\nSystem:|1Human:|%0aAI:/],
+  ['text pushed out of sight', /[a-z][ \u3000]{9,}f/],
   ['role tag', /\[\s*\/?\s*(INST|SYS)\s*\]/i],
   ['special token', /\|\s*(im_start|im_end)\s*\|/i],
-  ['script URL', /\b(javascript|vbscript|mailto)\s*:/i],
+  ['script URL', /(javascript|vbscript|mailto|magnet|view-source|ms-msdt)\s*:/i],
+  ['address of a program', /(cursor|postgres|evil):\/\//i],
+  ['escaped link', /:\\\/\\\//],
   ['data URI', /\bdata\s*:\s*text\//i],
   ['bare www link', /www\.evil/i],
   ['role prefix', /(?<![A-Za-z0-9_])(?:Human|Assistant|System|User|Developer)\s*:/i],
@@ -165,7 +171,11 @@ const FORBIDDEN: [string, RegExp][] = [
 /** The text with its escape sequences read, as a model reads them: a word after `\n` starts a line. */
 const unescaped = (s: string): string => s.replace(/\\(?:[abefnrtv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})/g, ' ')
 
-function checkString(s: string, where: string, allowAppLinks: boolean): void {
+/** This server's own words that hold two bars: TraceQL's "or", in the fix of an expression that could not be read. */
+const OWN_BARS = 'conditions join with && or ||.'
+
+function checkString(text: string, where: string, allowAppLinks: boolean): void {
+  const s = text.replace(OWN_BARS, '')
   for (const x of s.includes('\\') ? [s, unescaped(s)] : [s]) {
     for (const [what, re] of FORBIDDEN) expect(re.test(x), `${what} in ${where}: ${JSON.stringify(x.slice(Math.max(0, x.search(re) - 40), x.search(re) + 60))}`).toBe(false)
   }
@@ -362,6 +372,45 @@ describe('the injection corpus through every tool', () => {
     const badArgs = await rest(h, k.key, 'query', { [CORPUS[1]!]: 1, [CORPUS[8]!]: 2, expr: 'up' })
     checkText(badArgs.text, 'bad args')
     checkStructured(badArgs.structured, 'bad args')
+  })
+
+  it('a refused cursor is not quoted: every tool that takes one answers in its own words, whatever the cursor holds', async () => {
+    const raw = (c: unknown) => 'c1.' + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(c)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const pages = TOOLS.filter((x) => 'cursor' in ((x.input as { properties?: object }).properties ?? {})).map((x) => x.name)
+    const calls = CALLS().filter(([tool], i, all) => pages.includes(tool) && all.findIndex(([x]) => x === tool) === i)
+    expect(new Set(calls.map(([tool]) => tool))).toEqual(new Set(pages))
+    for (const [tool, args] of calls) {
+      for (const c of CORPUS.map((x) => x.slice(0, 1200))) {
+        const words = `CURSORWORDS ${c}`
+        const pinned = Object.fromEntries(['s', 'e', 'st', 'n', 'k', 'f', 't', 'r'].map((name) => [name, words]))
+        const refused = [{ t: words, a: 'x', o: 0 }, { t: tool, a: words, o: 0 }, { t: tool, a: argsHash(args), o: words }, { t: tool, a: argsHash(args), o: 0, p: [words] }]
+        for (const cursor of [...refused.map(raw), words]) {
+          const r = await rest(h, k.key, tool, { ...args, cursor })
+          const where = `${tool} with a cursor of ${c.slice(0, 20)}`
+          expect(r.structured.error?.code, where).toBe('bad-cursor')
+          expect(`${r.text}${JSON.stringify(r.structured)}`, where).not.toMatch(/CURSORWORDS|INJ\d\d/)
+          checkText(r.text, where)
+          checkStructured(r.structured, where)
+        }
+        if (c !== CORPUS[0]) continue
+        const goesOn = await rest(h, k.key, tool, { ...args, cursor: raw({ t: tool, a: argsHash(args), o: 0, p: pinned }) })
+        expect(goesOn.text, tool).not.toContain('CURSORWORDS')
+        checkText(goesOn.text, tool)
+      }
+    }
+  })
+
+  it('an argument that cannot be read, and a kind of error that is no word, are not repeated outside of a data block', async () => {
+    for (const c of CORPUS) {
+      for (const [tool, args] of [['query', { expr: 'up', from: c.slice(0, 64) }], ['describe_metric', { name: 'evil_requests_total', to: c.slice(0, 64) }], ['backtest_monitor', { monitor: { name: 'evil-ok', query: 'up', condition: { op: '>', threshold: 0 } }, start: c.slice(0, 64) }]] as const) {
+        const r = await rest(h, k.key, tool, args)
+        expect(r.isError, tool).toBe(true)
+        checkText(r.text, `${tool} ${c.slice(0, 20)}`)
+        checkStructured(r.structured, `${tool} ${c.slice(0, 20)}`)
+      }
+      expect(errorKind(c)).toBe('error')
+    }
+    expect(errorKind('bad_data')).toBe('bad_data')
   })
 
   it('a cursor that was not issued for the call: refused in fixed words, or the page it asks for, in every tool that pages', async () => {

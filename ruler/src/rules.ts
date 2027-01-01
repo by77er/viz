@@ -72,6 +72,9 @@ function duration(c: Ctx, v: unknown, path: string, what: string): number | null
   return ms
 }
 
+/** A YAML reader takes no longer key (YAML 1.2.2 §8.2.2), and one it does not take costs the whole exported file. */
+const MAX_NAME_LENGTH = 1024
+
 function stringMap(c: Ctx, v: unknown, path: string, what: string): Record<string, string> {
   if (v === undefined || v === null) return {}
   if (!isObject(v)) {
@@ -82,6 +85,10 @@ function stringMap(c: Ctx, v: unknown, path: string, what: string): Record<strin
   for (const [k, val] of Object.entries(v)) {
     if (!LABEL_NAME_RE.test(k)) {
       c.err(`${path}.${k}`, `"${k}" is not a valid name`, 'Names start with a letter or underscore and contain only letters, digits and underscores.')
+      continue
+    }
+    if (k.length > MAX_NAME_LENGTH) {
+      c.err(`${path}.${k.slice(0, 40)}\u2026`, `the name is longer than ${MAX_NAME_LENGTH} characters`, 'Shorten the name; put long text in the value.')
       continue
     }
     if (typeof val !== 'string') {

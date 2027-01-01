@@ -4,9 +4,8 @@ import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
 import { cell, clean, labelsText, MAX, quoted } from '../untrusted'
-import { cursorOf, inferType, inferUnit, rangeOf, rangeText } from './common'
+import { cursorOf, errorKind, inferType, inferUnit, rangeOf, rangeText } from './common'
 import { discoverLogs, discoverTraces } from './discover'
-import { errorKind } from './upstream'
 
 /** Labels whose values name things an agent asks about by name: services, jobs, nodes. */
 const ENTITY_LABELS = ['service', 'job', 'app', 'application', 'namespace', 'component', 'cluster', 'node', 'cell', 'pod', 'instance', 'peer_service', 'env', 'environment']

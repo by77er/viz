@@ -5,7 +5,7 @@ import { HttpError } from '../src/errors'
 import { DEFAULT_LIMITS } from '../src/limits'
 import { PbReader } from '../src/pb'
 import { snappyDecompress } from '../src/snappy'
-import { PY_VECTORS, PbWriter, bitsOf, checkCanonical, decodeVZB1, refSeriesId, snappyCompress } from './helpers'
+import { PY_VECTORS, PbWriter, bitsOf, checkCanonical, decodeVZB1, made, refSeriesId, snappyCompress } from './helpers'
 
 const te = new TextEncoder()
 
@@ -88,7 +88,7 @@ describe('series id (FNV-1a 64)', () => {
       const idx = addSeries(c, labels)
       expect(idx).toBeGreaterThanOrEqual(0)
       // The entry must be canonical (sorted by UTF-8 bytes, not UTF-16 units) and carry the reference id.
-      const batch = decodeVZB1(buildBatches(oneRow(c, idx), new Int32Array(c.nSeries), 1 << 20).get(0)![0]!.bytes)
+      const batch = decodeVZB1(made(buildBatches(oneRow(c, idx), new Int32Array(c.nSeries), 1 << 20))[0]!.bytes)
       checkCanonical(batch.series[0]!)
       expect(batch.series[0]!.id).toBe(fnv1a64(seriesIdInput(batch.series[0]!.labels)))
       expect(new Map(batch.series[0]!.labels)).toEqual(m)
@@ -124,7 +124,7 @@ describe('label validation', () => {
 })
 
 describe('batch encoding', () => {
-  it('splits a slot into batches under the size limit, keeping every row in arrival order', () => {
+  it('splits a slot into batches under the size limit, the samples of one series together and each series in arrival order', () => {
     const now = Date.now()
     const c = new Collector(DEFAULT_LIMITS, now)
     const sent: { name: string; ts: number; v: number }[] = []
@@ -135,7 +135,9 @@ describe('batch encoding', () => {
       sent.push({ name, ts: now - i, v: i * 0.5 })
     }
     const max = 8192
-    const batches = buildBatches(c, new Int32Array(c.nSeries).fill(3), max).get(3)!
+    const plan = buildBatches(c, new Int32Array(c.nSeries).fill(3), max)
+    expect([...plan.keys()]).toEqual([3])
+    const batches = made(plan)
     expect(batches.length).toBeGreaterThan(5)
     const got: typeof sent = []
     for (const b of batches) {
@@ -148,7 +150,11 @@ describe('batch encoding', () => {
       expect(new Set(d.series.map((s) => s.id)).size).toBe(d.series.length)
       for (const r of d.rows) got.push({ name: d.series[r.series]!.labels[0]![1], ts: Number(r.ts), v: new DataView(new BigUint64Array([r.bits]).buffer).getFloat64(0, true) })
     }
-    expect(got).toEqual(sent)
+    // The series in the order in which they first came.
+    const names = [...new Set(sent.map((r) => r.name))]
+    expect(got).toEqual(names.flatMap((name) => sent.filter((r) => r.name === name)))
+    // A batch made again is the same batch.
+    for (const [i, b] of plan.get(3)!.entries()) expect(b.make()).toEqual(batches[i])
   })
 
   it('writes every timestamp of the contract range as an exact i64, and rejects everything outside it', () => {
@@ -163,7 +169,7 @@ describe('batch encoding', () => {
     for (const t of outside) c.addSampleNumber(idx, t, 0)
     expect(c.rejectedTotal).toBe(outside.length)
     expect(Object.fromEntries(c.rejected)).toEqual({ 'timestamp older than the accept window': 5, 'timestamp too far in the future': 3 })
-    const d = decodeVZB1(buildBatches(c, new Int32Array(1), 1 << 20).get(0)![0]!.bytes)
+    const d = decodeVZB1(made(buildBatches(c, new Int32Array(1), 1 << 20))[0]!.bytes)
     expect(d.rows.map((r) => r.ts)).toEqual(ts.map(BigInt))
   })
 })

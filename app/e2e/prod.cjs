@@ -14,42 +14,13 @@ const path = require('node:path')
 const http = require('node:http')
 const zlib = require('node:zlib')
 const lib = require('./lib.cjs')
-const { chromium, T0, T1, Q_RATE, Q_MANY, makeChecker } = lib
+const { T0, T1, Q_RATE, Q_MANY, makeChecker, serveBuild: serve } = lib
 const { check, failed, results } = makeChecker()
 
 const DIST = path.join(lib.ROOT, 'dist')
 const SERVE = JSON.parse(fs.readFileSync(path.join(lib.ROOT, 'serve.json'), 'utf8'))
 const PORT = Number(process.env.VIZ_PROD_PORT || 18940)
 const KEY = 'viz_e2eReadKey0000000_goodSecret'
-
-/** The gateway's part, as serve.json states it. `csp` overrides the policy (the negative control). */
-function serve(port, apiPort, csp) {
-  const notFound = (res) => { const body = JSON.stringify({ status: 'error', errorType: 'not_found', error: 'not found' }); res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body) }
-  const send = (req, res, file, headers) => {
-    let body
-    try { body = fs.readFileSync(file) } catch { return notFound(res) }
-    const type = SERVE.contentTypes[path.extname(file)] ?? headers['Content-Type']
-    const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && !/\.woff2$/.test(file)
-    const out = gzip ? zlib.gzipSync(body) : body
-    res.writeHead(200, { ...headers, ...(type ? { 'Content-Type': type } : {}), ...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}), 'Content-Length': out.length })
-    res.end(req.method === 'HEAD' ? undefined : out)
-  }
-  const server = http.createServer((req, res) => {
-    const u = new URL(req.url, 'http://x')
-    // The API comes first, as in the gateway: its paths are never the app's.
-    if (u.pathname.startsWith('/api/')) {
-      const proxied = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${apiPort}` } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
-      proxied.on('error', () => { res.writeHead(502); res.end() })
-      return void req.pipe(proxied)
-    }
-    if (req.method !== 'GET' && req.method !== 'HEAD') return notFound(res)
-    if (SERVE.documents.includes(u.pathname)) return send(req, res, path.join(DIST, 'index.html'), { ...SERVE.headers.document, ...(csp ? { 'Content-Security-Policy': csp } : {}) })
-    if (u.pathname.startsWith(SERVE.assetsPrefix) && !u.pathname.includes('..')) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.asset)
-    if (SERVE.files.includes(u.pathname)) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.file)
-    notFound(res)
-  })
-  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(() => server.close())))
-}
 
 const get = (url, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
   const req = http.request(url, { method, headers }, (res) => { const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })) })
@@ -66,7 +37,7 @@ async function drive(browser, origin) {
   const page = await ctx.newPage()
   const errors = []
   const requests = []
-  page.on('pageerror', (e) => errors.push(e.message))
+  lib.onPageError(page, (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/401|Failed to load resource|Content Security Policy/.test(m.text())) errors.push(m.text().slice(0, 200)) }) // policy violations are counted by their own event
   page.on('request', (r) => requests.push(r.url()))
   await page.goto(`${origin}/explore?q=${encodeURIComponent(Q_RATE)}&from=${T0}&to=${T1}`)
@@ -129,13 +100,20 @@ async function main() {
   if (strict === SERVE.headers.document['Content-Security-Policy']) throw new Error('the negative control is the policy itself')
   const stopStrict = await serve(PORT + 1, PORT + 2, strict)
   const origin = `http://127.0.0.1:${PORT}`
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   try {
     // ---- the build: what index.html asks for, and how much
     const html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8')
-    const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1])
+    // What the page loads (scripts, styles, fonts, the icon), and what it only names: the documentation, for agents and for a browser
+    // without JavaScript (D98). The gateway serves that, so it is not in the build.
+    const NAMES = ['alternate', 'describedby', 'service-doc', 'service-desc', 'api-catalog']
+    const tags = [...html.matchAll(/<(\w+)\s[^>]*?(?:src|href)="([^"]+)"[^>]*>/g)].map(([tag, element, ref]) => ({ element, ref, rel: /\brel="([^"]+)"/.exec(tag)?.[1] }))
+    const names = (t) => t.element === 'a' || (t.element === 'link' && NAMES.includes(t.rel))
+    const refs = tags.filter((t) => !names(t)).map((t) => t.ref)
+    const named = tags.filter(names).map((t) => t.ref)
     const files = fs.readdirSync(path.join(DIST, 'assets'))
-    check('the build is index.html, hashed files under assets/ and the icon; index.html asks for nothing else and nothing from another origin', refs.every((r) => (r.startsWith('/assets/') && files.includes(r.slice(8))) || r === '/favicon.svg') && fs.readdirSync(DIST).sort().join() === 'assets,favicon.svg,index.html', refs.join(' '))
+    check('the build is index.html, hashed files under assets/ and the icon; index.html asks for nothing else and nothing from another origin', refs.length >= 4 && refs.every((r) => (r.startsWith('/assets/') && files.includes(r.slice(8))) || r === '/favicon.svg') && fs.readdirSync(DIST).sort().join() === 'assets,favicon.svg,index.html', refs.join(' '))
+    check('what index.html only names (the documentation, D98) is on its own origin', named.length > 0 && named.every((r) => /^\/(?!\/)/.test(r)), named.join(' '))
     check('every file under assets/ has a content hash in its name', files.every((f) => /-[A-Za-z0-9_-]{8}\.(js|css|woff2)$/.test(f)), files.join(' '))
     check('index.html has no inline script and no inline style', !/<script(?![^>]*\bsrc=)[^>]*>/.test(html) && !/<style|style="/.test(html))
     const gz = (f) => zlib.gzipSync(fs.readFileSync(path.join(DIST, 'assets', f)), { level: 9 }).length
@@ -149,6 +127,7 @@ async function main() {
       const r = await get(origin + p)
       const h = r.headers
       check(`GET ${p} is the document: 200, HTML, revalidated on every load, with the policy and the other headers`, r.status === 200 && h['content-type'] === 'text/html; charset=utf-8' && h['cache-control'] === 'no-cache' && h['content-security-policy'] === SERVE.headers.document['Content-Security-Policy'] && h['x-content-type-options'] === 'nosniff' && h['x-frame-options'] === 'DENY' && h['referrer-policy'] === 'no-referrer' && r.body.toString().includes('<div id="root">'), JSON.stringify([r.status, h['cache-control']]))
+      check(`GET ${p}: ${SERVE.keepsOpener.includes(p) ? 'no Cross-Origin-Opener-Policy, so the page that opened it keeps hold of it (D107)' : 'Cross-Origin-Opener-Policy: same-origin'}`, (h['cross-origin-opener-policy'] ?? null) === (SERVE.keepsOpener.includes(p) ? null : 'same-origin'), String(h['cross-origin-opener-policy']))
     }
     const head = await get(origin + '/explore', {}, 'HEAD')
     check('HEAD of a document answers 200 with no body', head.status === 200 && head.body.length === 0)

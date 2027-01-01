@@ -56,7 +56,45 @@ const MUTANTS = [
   ['D27 a tool without an example stops the catalog', 'docs/lib/generate.mjs', '    const ex = examples[t.name]\n', "    const ex = examples[t.name]\n    if (!ex) throw new Error(`no example for ${t.name}`)\n", { tests: ['test/render.test.mjs'] }],
   ['D29 a code span breaks inside a host name', 'docs/lib/markdown.mjs', "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/.?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
   ['D30 a date breaks at its hyphens', 'docs/lib/markdown.mjs', "'<span class=\"vz-docs-nowrap\">$&</span>'", "'$&'", R],
+  ['D37 emphasis with one asterisk is passed through, asterisks and all', 'docs/lib/markdown.mjs', "if (c === '*' && /^", "if (false && /^", R],
+  ['D38 the approval page links to a part of the MCP page that is not there', 'app/src/connect/ConnectPage.tsx', '<Doc to="mcp#approve-remote">', '<Doc to="mcp#approve-elsewhere">', { tests: ['test/drift.test.mjs'] }],
+  ['D43 a command of the dashboards page no longer says which scope it needs', 'docs/pages/50-dashboards-and-monitors.md', 'This needs a key with `monitors:write`; `admin` is not enough.', 'This tries a monitor; `admin` is not enough.', { tests: ['test/examples.test.mjs'] }],
+  ['D44 a command names a scope that will not do', 'docs/pages/50-dashboards-and-monitors.md', 'This needs a key with `dashboards:read` or', 'This needs a key with `monitors:read` or', { tests: ['test/examples.test.mjs'] }],
+  ['D45 the guide gives its key one scope more', 'docs/pages/10-getting-started.md', 'make a new key with `write` and `read`.', 'make a new key with `write`, `read` and `monitors:write`.', { tests: ['test/examples.test.mjs'] }],
+  ['D46 the line that reads the key is two lines again', 'docs/pages/10-getting-started.md', 'read -rs VIZ_KEY; export VIZ_KEY; echo', 'read -rs VIZ_KEY\nexport VIZ_KEY', { tests: ['test/examples.test.mjs'] }],
+  ['D47 the scan misses the codes of a refused key at the monitors API', 'docs/lib/sources.mjs', "e\\.status === (?<status>\\d{3}) \\? '(?<code>", "f\\.status === (?<status>\\d{3}) \\? '(?<code>", R],
+  ['D48 the errors page leaves out the codes of the monitors API', 'docs/pages/70-errors-and-limits.md', '{{block:errors-monitors}}', '', R],
+  ['D49 a code the control plane may refuse a tool with is in neither list', 'docs/lib/generate.mjs', "'spec-too-large', 'stale-revision',", "'spec-too-large',", R],
+  ['D50 a code that no tool meets is listed though the control plane has dropped it', 'docs/lib/generate.mjs', "  'self-apply': 'a person applies proposals',", "  'self-apply': 'a person applies proposals',\n  'self-decline': 'a person applies proposals',", R],
+  ['D54 the page does not say that the first key of a tenant will not do for a monitor', 'docs/pages/50-dashboards-and-monitors.md', '; `admin` is not enough.', '.', { tests: ['test/examples.test.mjs'] }],
+  ['D55 a code of the monitors API has no words on what to do', 'docs/lib/generate.mjs', "  undo_expired: 'The time to undo is over.", "  undo_over: 'The time to undo is over.", R],
+  ['D39 the heading the approval page links to gets another anchor', 'docs/pages/20-mcp.md', '{#approve-remote}', '{#another-computer}', R],
   ['D31 the 404 ways forward are a sentence, not standalone links', 'docs/build.mjs', '<ul class="vz-links"><!--viz:near--><li><a class="vz-link" href="/docs">Overview</a></li></ul>', '<p class="vz-text"><!--viz:near--> <a class="vz-link" href="/docs">Overview</a></p>', R],
+  ['D32 the receiver in Node takes a message however old its signature is', 'docs/pages/50-dashboards-and-monitors.md', '  if (Math.abs(Date.now() / 1000 - Number(t)) > 300) return false\n', '', { tests: ['test/examples.test.mjs'] }],
+  ['D33 the receiver in Python leaves the key out of what is signed', 'docs/pages/50-dashboards-and-monitors.md', `f"{signature[1]}.{headers.get('Idempotency-Key')}."`, 'f"{signature[1]}."', { tests: ['test/examples.test.mjs'] }],
+  ['D34 the receiver in Node acts on a copy', 'docs/pages/50-dashboards-and-monitors.md', 'if (!done.has(key)) {', 'if (true) {', { tests: ['test/examples.test.mjs'] }],
+  ['D35 the notification on the page has a field that viz does not send', 'docs/pages/50-dashboards-and-monitors.md', '  "truncatedAlerts": 0,\n', '  "truncated": 0,\n', { tests: ['test/examples.test.mjs'] }],
+  ['D36 /openapi.json leaves out what viz sends to a webhook', 'docs/lib/openapi.mjs', '    webhooks: r.webhooks,\n', '', R],
+  ['D40 the example for two receivers sends the tickets to the second one', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["severity=\\"page\\""]', '"matchers": ["severity!=\\"page\\""]', { tests: ['test/examples.test.mjs'] }],
+  ['D41 the route for `DeadMansSwitch` is one that does not get it', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["alertname=\\"DeadMansSwitch\\""]', '"matchers": ["severity=\\"none\\""]', { tests: ['test/examples.test.mjs'] }],
+  ['D42 an example has no title', 'docs/pages/50-dashboards-and-monitors.md', '```json title=What_viz_sends check=notification', '```json check=notification', { tests: ['test/examples.test.mjs'] }],
+  ['D51 the page gives another time for a repeat', 'docs/pages/50-dashboards-and-monitors.md', 'a repeat comes every four hours', 'a repeat comes every six hours', { tests: ['test/examples.test.mjs'] }],
+  ['D52 the page leaves out a severity that an anomaly monitor can have', 'docs/pages/50-dashboards-and-monitors.md', 'has `page`, `ticket` or `info`', 'has `page` or `ticket`', { tests: ['test/examples.test.mjs'] }],
+  ['D53 the settings for `DeadMansSwitch` send every alert to its receiver', 'docs/pages/50-dashboards-and-monitors.md', '"receiver": "viz:default",\n    "group_by": ["alertname"],\n    "routes": [{\n      "receiver": "heartbeat"', '"receiver": "heartbeat",\n    "group_by": ["alertname"],\n    "routes": [{\n      "receiver": "heartbeat"', { tests: ['test/examples.test.mjs'] }],
+  // The address that an error gives as its `type`, and what to do about each code.
+  ['D70 a code of the control plane has no words on what to do', 'docs/lib/generate.mjs', "  'stale-version': 'Read the settings again", "  'stale-settings': 'Read the settings again", R],
+  ['D71 the rows of codes have no address', 'docs/lib/markdown.mjs', "plain(b.head[0]) === 'Code'", "plain(b.head[0]) === 'Error'", R],
+  ['D72 a code in two tables of a page gives two rows one id', 'docs/lib/markdown.mjs', '    if (id === undefined || ids.has(id)) return \'\'', '    if (id === undefined) return \'\'', { tests: ['test/render.test.mjs'] }],
+  ['D73 the address of every error leads to one row', 'docs/build.mjs', 'return [code, `${page}#${codeId(code)}`]', "return [code, `${page}#${codeId('not-found')}`]", R],
+  ["D74 the page leaves out the table of the agents' codes", 'docs/pages/70-errors-and-limits.md', '{{block:errors-mcp}}\n', '', R],
+  ['D76 a row names what the error says by a placeholder', 'docs/lib/generate.mjs', ".replace('{message}', message)", '', R],
+  ['D75 words are kept for a code that is gone', 'docs/lib/generate.mjs', 'if (without.length || gone.length) throw', 'if (without.length) throw', { tests: ['test/render.test.mjs'] }],
+  // What Send data says of the senders' files, the paths and the limits (D116).
+  ['D56 the printed prometheus.yml loses what is answered 429', 'docs/pages/30-ingest.md', '    queue_config:\n      retry_on_http_429: true\n', '', R],
+  ['D57 the printed Collector file has no receivers', 'docs/pages/30-ingest.md', 'receivers:\n  otlp:\n    protocols:\n      grpc:\n      http:\n\n', '', R],
+  ['D58 an ingest path the page has no words for', 'docs/lib/generate.mjs', "  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],\n", '', R],
+  ['D59 a limit of a log record the page has no words for', 'docs/lib/generate.mjs', "  maxSeverityText: ['The severity text of an OTLP record', bytes],\n", '', R],
+  ['D60 the page divides a limit otherwise than the configuration does', 'docs/pages/30-ingest.md', 'in two parts, each with half the limit', 'in three parts, each with a third of the limit', R],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 
@@ -77,40 +115,50 @@ try {
 const env = { ...process.env, CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: '' }
 const SITE = join(DOCS, 'site.json')
 const site = readFileSync(SITE, 'utf8')
+/** What fails with the tree as it is, and whether that is a test that ran (or the build) or a run without a result; null when nothing does. */
+const failure = (opts) => {
+  if (opts.rebuild) {
+    try {
+      execFileSync('node', [...NODE, 'build.mjs'], { cwd: DOCS, env, stdio: 'pipe', timeout: 300_000 })
+    } catch (e) {
+      return { killed: true, by: `the build refused it: ${String(e.stderr ?? '').split('\n').find((l) => /Error/.test(l)) ?? 'error'}`.slice(0, 160) }
+    }
+  }
+  try {
+    execFileSync('node', [...NODE, '--test', '--test-concurrency=2', ...opts.tests], { cwd: DOCS, env, stdio: 'pipe', timeout: 600_000 })
+    return null
+  } catch (e) {
+    const out = String(e.stdout ?? '')
+    // Only a test that ran and failed kills a mutant; a file that did not load is reported as no result.
+    const names = [...out.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]).filter((n) => !/^test\/[^ ]+\.test\.mjs$/.test(n))
+    return names.length ? { killed: true, by: `${names.length} failed, e.g. "${names[0].slice(0, 120)}"` } : { killed: false, by: '(NO RESULT: no test ran to a failure; rerun)', out: out + String(e.stderr ?? '') }
+  }
+}
+
+const chosen = MUTANTS.filter(([name]) => !process.argv[2] || name.includes(process.argv[2]))
+// What the chosen mutants run must pass before the first of them: a test that fails anyway, or cannot start, says nothing about any.
+for (const key of new Set(chosen.map((m) => JSON.stringify(m[4])))) {
+  const opts = JSON.parse(key)
+  const failed = failure(opts)
+  writeFileSync(SITE, site)
+  if (!failed) continue
+  console.error(`the unmutated tests fail (${opts.rebuild ? 'build.mjs, then ' : ''}${opts.tests.join(' ')}): ${failed.by}\n${(failed.out ?? '').split('\n').filter((l) => /[Ee]rror|not find/.test(l)).slice(0, 8).join('\n')}`)
+  process.exit(2)
+}
 const results = []
-for (const [name, file, from, to, opts] of MUTANTS) {
-  if (process.argv[2] && !name.includes(process.argv[2])) continue
+for (const [name, file, from, to, opts] of chosen) {
   const edits = [[file, from, to]]
   const originals = edits.map(([f]) => [f, readFileSync(join(ROOT, f), 'utf8')])
-  let verdict = 'SURVIVED'
-  let by = ''
+  let failed
   try {
     for (const [f, a, b] of edits) writeFileSync(join(ROOT, f), readFileSync(join(ROOT, f), 'utf8').replace(a, () => b)) // literal: a $& in a replacement is text, not the match
-    if (opts.rebuild) {
-      try {
-        execFileSync('node', [...NODE, 'build.mjs'], { cwd: DOCS, env, stdio: 'pipe', timeout: 300_000 })
-      } catch (e) {
-        verdict = 'killed  '
-        by = `the build refused it: ${String(e.stderr ?? '').split('\n').find((l) => /Error/.test(l)) ?? 'error'}`.slice(0, 160)
-      }
-    }
-    if (!by) {
-      try {
-        execFileSync('node', [...NODE, '--test', '--test-concurrency=2', ...opts.tests], { cwd: DOCS, env, stdio: 'pipe', timeout: 600_000 })
-      } catch (e) {
-        const out = String(e.stdout ?? '')
-        // Only a test that ran and failed kills a mutant; a file that did not load is reported as no result.
-        const names = [...out.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]).filter((n) => !/^test\/[^ ]+\.test\.mjs$/.test(n))
-        if (names.length) {
-          verdict = 'killed  '
-          by = `${names.length} failed, e.g. "${names[0].slice(0, 120)}"`
-        } else by = '(NO RESULT: no test ran to a failure; rerun)'
-      }
-    }
+    failed = failure(opts)
   } finally {
     for (const [f, text] of originals) writeFileSync(join(ROOT, f), text)
     writeFileSync(SITE, site)
   }
+  const verdict = failed?.killed ? 'killed  ' : 'SURVIVED'
+  const by = failed?.by
   results.push({ name, killed: verdict !== 'SURVIVED' })
   console.log(`${verdict} ${name}${by ? ` — ${by}` : ''}`)
 }

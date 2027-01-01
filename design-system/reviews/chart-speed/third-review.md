@@ -6,6 +6,8 @@ say. **The question.** C2 read the desktop's 36-series result paint over 100 ms,
 reopen rule R2. Does R2 reopen B1? What is phone 200 Chart to table at 127 ms? Is the waiting-line change (C4)
 acceptable on its records? Is B1 waived as granted, waived with new conditions, or reopened?
 
+**What became of it (2026-12-31).** The waiver never took effect and lapsed. Version 10 of the chart meets the budget at 36 and 200 series without it (D118c; `../chart-v10/README.md`, "Speed").
+
 Inputs: `project/review.md` (the rubric), `project/README.md` ("Responsiveness and feedback"),
 `project/components/Progress/README.md`, `reviews/app-v9/review.md` (B1), `PR.md` (the top section, C1 and C2),
 `second-review.md`, `tools/ab.cjs` and `tools/summarise.cjs` (how the figures are made),

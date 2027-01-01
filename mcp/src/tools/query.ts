@@ -1,5 +1,5 @@
 import { UNITS } from '../../../dashboard/src/index.ts'
-import type { TempoMetricsResponse } from '../../../contracts/engine'
+import type { TempoInstantMetricsResponse, TempoMetricsResponse } from '../../../contracts/engine'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG } from '../args'
 import type { PromData, Result } from '../clients'
 import { type CursorState, budgetOf } from '../page'
@@ -181,7 +181,7 @@ async function traceQuery(q: Query): Promise<ToolResult> {
     if (res.data.traces.length === 0) return nothing(q, 'traceql', 'traces', notFor(q, 'traces'))
     return foundTraces({ ...q, limit, note: notFor(q, 'traces') }, res.data)
   }
-  const m = matrixOf(res.data as TempoMetricsResponse)
+  const m = matrixOf(res.data as TempoMetricsResponse | TempoInstantMetricsResponse, r.end)
   if (!q.instant) return numbers(q, 'traceql', m, 'Each point is over the step that ends at it.\n')
   const v: PromData = { resultType: 'vector', result: m.result.filter((x) => x.values.length > 0).map((x) => ({ metric: x.metric, value: x.values[x.values.length - 1]! })) }
   return numbers(q, 'traceql', v, '', `one value over ${spanText(r)}`)

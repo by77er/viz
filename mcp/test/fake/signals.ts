@@ -5,7 +5,7 @@
  * do on demand: hostile text in every place, refusals, delays, odd answers, traces of thousands of
  * spans in milliseconds. That the tools read the real service's answers is shown by test/real.
  */
-import type { LokiData, OtlpKeyValue, OtlpSpan, OtlpTrace, SignalPlan, TempoMetricsResponse, TempoSearchResponse, TempoTagScopes, TempoTraceSummary } from '../../../contracts/engine'
+import type { LokiData, OtlpKeyValue, OtlpSpan, OtlpTrace, SignalPlan, TempoInstantMetricsResponse, TempoSearchResponse, TempoTagScopes, TempoTraceSummary } from '../../../contracts/engine'
 
 export interface FakeSpan {
   traceId: string
@@ -316,7 +316,7 @@ export function answerSignal(path: string, params: URLSearchParams, data: FakeSi
     const quantile = /quantile_over_time/.test(q)
     const value = (l: FakeSpan[]): number => (quantile ? [...l].sort((a, b) => a.ms - b.ms)[Math.min(l.length - 1, Math.floor(l.length * 0.95))]!.ms / 1000 : l.length)
     const endMs = String(end / 1_000_000n)
-    return json({ series: [...groups.values()].map((g) => ({ labels: g.labels, samples: [{ timestampMs: endMs, value: value(g.spans) }] })), metrics: { inspectedSpans: String(spans.length) } } satisfies TempoMetricsResponse)
+    return json({ series: [...groups.values()].map((g) => ({ labels: g.labels, value: value(g.spans) })), metrics: { inspectedSpans: String(spans.length) } } satisfies TempoInstantMetricsResponse)
   }
   return text(404, 'not found')
 }

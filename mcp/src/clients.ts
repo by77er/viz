@@ -1,4 +1,4 @@
-import type { LokiData, OtlpTrace, PromMatrix, PromScalar, PromString, PromVector, SignalPlan, TempoMetricsResponse, TempoSearchResponse, TempoTagScopes, TempoTagValues } from '../../contracts/engine'
+import type { LokiData, OtlpTrace, PromMatrix, PromScalar, PromString, PromVector, SignalPlan, TempoInstantMetricsResponse, TempoMetricsResponse, TempoSearchResponse, TempoTagScopes, TempoTagValues } from '../../contracts/engine'
 
 /**
  * The three services the agent surface reads and writes through. Each is reached with the
@@ -38,8 +38,8 @@ export interface RangeOptions extends QueryOptions {
 
 /**
  * What the query service says a query would read and how it would run, without running it
- * (`/api/v1/plan` in query/src/index.ts, its `QueryPlan`): one ledger read; no shard, leaf
- * or R2 object is touched, so rows still in the shards' tails are not in it.
+ * (`/api/v1/plan` in query/src/index.ts, its `QueryPlan`): one ledger read and the range's series files (through
+ * the query service's leaves); no shard is asked and no sample read, so rows still in the shards' tails are not in it.
  */
 export interface QueryPlanView {
   execution: 'single' | 'split' | 'none'
@@ -52,8 +52,12 @@ export interface QueryPlanView {
   bytesToRead: number
   scanSamples: number
   seriesEstimate: number
-  /** The refusal the query would get before anything is fetched (a limit), or null. */
+  /** The refusal the query would get from a limit of `limitsChecked`, or null. */
   refusal: { errorType: string; error: string } | null
+  /** Limits the query may pass, a sentence each. Absent from a query service before 2026-12-31. */
+  warnings?: string[]
+  /** The limits compared with the query's numbers; any other can still refuse it. Absent as `warnings`. */
+  limitsChecked?: string[]
 }
 
 /** A half-open or closed range, as each API reads it, in Unix seconds. */
@@ -85,7 +89,7 @@ export interface QueryClient {
   /** Tempo's `/api/search`: traces with a span that matches, most recent first. `spans` is how many matching spans each lists. */
   searchTraces(q: string, w: Window, limit: number, spans: number, opts?: QueryOptions): Promise<Result<TempoSearchResponse>>
   /** Tempo's `/api/metrics/query_range`, or with `step` null `/api/metrics/query`: one value over the whole range. */
-  traceMetrics(q: string, w: Window, step: number | null, opts?: QueryOptions): Promise<Result<TempoMetricsResponse>>
+  traceMetrics(q: string, w: Window, step: number | null, opts?: QueryOptions): Promise<Result<TempoMetricsResponse | TempoInstantMetricsResponse>>
   /** Tempo's `/api/v2/traces/<id>`: the trace, of the pieces near `hint` when one is given. `not_found` when there is none. */
   trace(id: string, hint: Window | null, opts?: QueryOptions): Promise<Result<OtlpTrace>>
   /** Tempo's `/api/v2/search/tags`: attribute names by scope. */
@@ -254,7 +258,7 @@ export function httpQueryClient(fetcher: Fetcher, authorization: string, base = 
 
     searchTraces: (q, w, limit, spans, opts) => signalCall('GET', '/api/search', seconds(w, { q, limit: String(limit), spss: String(spans) }), opts, whole<TempoSearchResponse>),
     traceMetrics: (q, w, step, opts) =>
-      signalCall('GET', step === null ? '/api/metrics/query' : '/api/metrics/query_range', ns({ start: toNs(w.start), end: toNs(w.end) }, { q, ...(step === null ? {} : { step: stepText(step) }) }), opts, whole<TempoMetricsResponse>),
+      signalCall('GET', step === null ? '/api/metrics/query' : '/api/metrics/query_range', ns({ start: toNs(w.start), end: toNs(w.end) }, { q, ...(step === null ? {} : { step: stepText(step) }) }), opts, whole<TempoMetricsResponse | TempoInstantMetricsResponse>),
     trace: (id, hint, opts) => signalCall('GET', `/api/v2/traces/${encodeURIComponent(id)}`, hint ? seconds(hint) : new URLSearchParams(), opts, (b) => (b as { trace?: OtlpTrace } | null)?.trace),
     traceTags: (w, opts) => signalCall('GET', '/api/v2/search/tags', seconds(w), opts, whole<TempoTagScopes>),
     traceTagValues: (tag, w, opts) => signalCall('GET', `/api/v2/search/tag/${encodeURIComponent(tag)}/values`, seconds(w), opts, whole<TempoTagValues>),

@@ -8,4 +8,6 @@ export const FORMATS = {
   'queue.maint': 1,
   /** The metadata of the KV marker `maint:<tenant>`: `{v, due, orphansAt, sweep, retention?}` (`MAINT_MARKER_VERSION`). An absent `v` is 1. */
   'kv.maint-marker': 1,
+  /** The KV value `maint-failed:<tenant>`: the merges of a tenant that failed (`src/failed.ts`, `FAILED_MERGES_VERSION`). A hint: one that cannot be read counts as none. */
+  'kv.maint-failed': 1,
 } as const

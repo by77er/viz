@@ -13,7 +13,7 @@ import { signRegistration } from '../src/oauth'
 import { TENANT_SCHEMA } from '../src/schema'
 import { auditOf, call, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 import {
-  ORIGIN, REDIRECT, RESOURCE, type Res, approve, authorize, authorizeUrl, codeOf, connect, exchange, form, introspect, newClient, oauthFetch, pkce, refresh, register, revokeAtServer,
+  ORIGIN, REDIRECT, RESOURCE, type Res, approve, authorize, authorizeUrl, codeOf, connect, exchange, form, introspect, newClient, newRequest, oauthFetch, pkce, refresh, register, revokeAtServer,
 } from './oauth'
 import { dumpOf } from './storage'
 
@@ -97,13 +97,13 @@ describe('the authorization request: exact redirect URIs, PKCE S256 only, and ne
     expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(res.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'")
     expect(res.headers.get('Location')).toBeNull()
-    expect(res.text).toContain('Returns to:   127.0.0.1:33418')
-    expect(res.text).toContain('              That is a program on the computer that opens the "redirect" link (below).\n              Any program listening on that port can receive the approval code.')
-    expect(res.text).toMatch(/read\s+query and search your telemetry: metrics, traces and logs\n/)
-    expect(res.text).toMatch(/dashboards:write\s+propose dashboard changes/)
-    expect(res.text).toContain(`Resource:     ${RESOURCE}`)
+    expect(res.text).toContain('Access goes to: 127.0.0.1:33418')
+    expect(res.text).toContain('                Any program listening on that port of that computer can receive it.')
+    expect(res.text).toMatch(/read\s+read your metrics/)
+    expect(res.text).toMatch(/dashboards:write\s+suggest new dashboards and changes, for a person to apply/)
+    expect(res.text).toContain(`Resource:       ${RESOURCE}`)
     expect(res.text).toContain(`${ORIGIN}/api/v1/control/oauth/approve`)
-    expect(res.text).toContain('The name the application gives itself. viz has not checked it.')
+    expect(res.text).toContain('That is what it calls itself. viz does not know who made it: any program can register under any name.')
     // the client's own name is shown on one line, without its bidi override or control character
     expect(res.text).not.toMatch(/[‮\u0000]/)
     expect(handle).toMatch(/^[A-Za-z0-9_-]+$/)
@@ -245,11 +245,30 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     const none = await approve(t.admin, handle!)
     expect(none.status).toBe(403)
     expect(none.body.code).toBe('nothing-to-grant')
+    // What a granted scope includes is granted with it, so it is not said to be withheld, and the answer says it (OAUTH_SCOPE_INCLUDES).
+    const wide = async (scope: string, scopes?: string[]) => (await approve(await personKey(t.admin), (await newRequest(await newClient(), { scope })).handle!, { dryRun: true, ...(scopes ? { scopes } : {}) })).body
+    const suggests = await wide('dashboards:read dashboards:write', ['dashboards:write'])
+    expect([suggests.grant.scopes, suggests.withheld]).toEqual([['dashboards:write'], []])
+    expect(suggests.warnings).toContain('dashboards:write includes dashboards:read: the application can do that too.')
+    const changes = await wide('read dashboards:apply')
+    expect([changes.grant.scopes, changes.withheld]).toEqual([['read', 'dashboards:apply'], []])
+    expect(changes.warnings).toContain('dashboards:apply includes dashboards:read and dashboards:write: the application can do that too.')
+    const two = await wide('dashboards:read dashboards:write dashboards:apply', ['dashboards:write', 'dashboards:apply'])
+    expect(two.warnings).toContain('dashboards:write and dashboards:apply include dashboards:read: the application can do that too.')
+    const both = await wide('dashboards:read dashboards:write')
+    expect(both.warnings.join(' ')).not.toContain('include')
+    const left = await wide('dashboards:read dashboards:write dashboards:apply', ['dashboards:read'])
+    expect(left.withheld).toEqual(['dashboards:write', 'dashboards:apply'])
+    expect(left.warnings).toContain('Not granted, because your key does not hold them or you left them out: dashboards:write, dashboards:apply.')
+    // Narrower than what was asked for: a scope left out, or one that it includes in its place. Never another, and never a wider one.
+    const less = await wide('dashboards:apply', ['dashboards:read'])
+    expect([less.grant.scopes, less.withheld]).toEqual([['dashboards:read'], ['dashboards:apply']])
+    for (const more of [['dashboards:apply'], ['dashboards:write', 'dashboards:apply'], ['read'], ['admin'], 'read', []]) expect(await wide('dashboards:write', more as string[]), JSON.stringify(more)).toMatchObject({ status: 422, field: 'scopes' })
     // A person may narrow, never widen.
     const dana = await personKey(t.admin)
-    const narrowed = await approve(dana, (await authorize(await newClient(), challenge, { scope: 'read dashboards:read' })).handle!, { scopes: ['read'] })
+    const narrowed = await approve(dana, (await newRequest(await newClient(), { scope: 'read dashboards:read' })).handle!, { scopes: ['read'] })
     expect(narrowed.body.grant.scopes).toEqual(['read'])
-    const widened = await approve(dana, (await authorize(await newClient(), challenge, { scope: 'read' })).handle!, { scopes: ['read', 'dashboards:apply'] })
+    const widened = await approve(dana, (await newRequest(await newClient(), { scope: 'read' })).handle!, { scopes: ['read', 'dashboards:apply'] })
     expect(widened.status).toBe(422)
     // An admin key never makes an admin grant, even if asked by a forged handle.
     const forged = btoa(JSON.stringify({ v: 1, client_id: client, redirect_uri: REDIRECT, scope: ['admin'], code_challenge: challenge, state: null, resource: RESOURCE })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -259,7 +278,6 @@ describe('consent: a person approves, with a key that holds admin, and never gra
   it('D101: at the client bound, the least recently used client that can bind again gives way first; one with a live grant stays; a registration whose grant ended recently goes only when nothing else can', async () => {
     const u = await newTenant('evict')
     const dana = await personKey(u.admin)
-    const { challenge } = await pkce()
     const now = Date.now()
     const DAY = 86_400_000
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
@@ -285,7 +303,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     const ids = async () => (await sql(u.tenant, 'SELECT id FROM oauth_clients WHERE tenant = ? ORDER BY id', u.tenant)).map((r) => r.id as string)
     // Least recently used first: c_fill1 (used at 1001), then c_fill3 (1003), then c_fill4 (1004).
     for (const [i, gone] of ['c_fill1', 'c_fill3', 'c_fill4'].entries()) {
-      expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status, `approval ${i}`).toBe(201)
+      expect((await approve(dana, (await newRequest(await newClient())).handle!)).status, `approval ${i}`).toBe(201)
       const held = await ids()
       expect(held).toHaveLength(50)
       expect(held, `approval ${i}`).not.toContain(gone)
@@ -298,7 +316,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     // The three clients just approved hold live grants. No other client qualifies now, so the least
     // recently used with no live grant gives way all the same (round 2, B4): c_fill2, whose grant
     // ended a second ago, rather than every new application being refused for 7 days.
-    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    expect((await approve(dana, (await newRequest(await newClient())).handle!)).status).toBe(201)
     expect(await ids()).not.toContain('c_fill2')
     expect(await ids()).toContain('c_fill5')
     // A registration under 24 hours old with no live grant can bind again, so it gives way before any
@@ -307,7 +325,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     expect(young).toHaveLength(4)
     const [first] = (await sql(u.tenant, 'SELECT g.id FROM oauth_grants g WHERE g.tenant = ? AND g.client = ?', u.tenant, young[0]!)) as { id: string }[]
     expect((await post(dana, `/oauth/grants/${first!.id}/revoke`, {})).status).toBe(200)
-    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    expect((await approve(dana, (await newRequest(await newClient())).handle!)).status).toBe(201)
     expect(await ids()).not.toContain(young[0])
     expect(await ids()).toContain('c_fill5')
   })
@@ -315,7 +333,6 @@ describe('consent: a person approves, with a key that holds admin, and never gra
   it("D101 after round 2 (B4): the second reviewer's case, 50 registrations three days old whose grants ended two days ago, gives way; only 50 live grants refuse", async () => {
     const u = await newTenant('evict24')
     const dana = await personKey(u.admin)
-    const { challenge } = await pkce()
     const now = Date.now()
     const DAY = 86_400_000
     const fill = (live: boolean) => runInDurableObject(stubOf(u.tenant), (_i, s) => {
@@ -327,12 +344,12 @@ describe('consent: a person approves, with a key that holds admin, and never gra
       }
     })
     await fill(false)
-    const ok = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
+    const ok = await approve(dana, (await newRequest(await newClient())).handle!)
     expect(ok.status).toBe(201)
     const evicted = (await auditOf(u.admin)).filter((a) => a.action === 'oauth.grant.approve' && a.after.evictedClient).map((a) => a.after.evictedClient.id)
     expect(evicted).toEqual(['c_r0'])
     await fill(true)
-    const over = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
+    const over = await approve(dana, (await newRequest(await newClient())).handle!)
     expect(over.status).toBe(409)
     expect(over.body.code).toBe('too-many-clients')
   })
@@ -373,13 +390,20 @@ describe('consent: a person approves, with a key that holds admin, and never gra
   it('bounds per tenant: approvals an hour, clients, live grants', async () => {
     const t = await newTenant('bounds')
     const dana = await personKey(t.admin)
-    const { challenge } = await pkce()
     const client = await newClient()
-    for (let i = 0; i < 20; i++) expect((await approve(dana, (await authorize(client, challenge)).handle!)).status, `approval ${i}`).toBe(201)
-    const over = await approve(dana, (await authorize(client, challenge)).handle!)
+    for (let i = 0; i < 20; i++) expect((await approve(dana, (await newRequest(client)).handle!)).status, `approval ${i}`).toBe(201)
+    const over = await approve(dana, (await newRequest(client)).handle!)
     expect(over.status).toBe(429)
     expect(over.body.code).toBe('too-many-approvals')
-    expect(over.headers.get('Retry-After')).toBe('600')
+    // The first of the twenty was approved a moment ago, so the next is accepted in an hour; the answer says so to programs and to people.
+    const wait = Number(over.headers.get('Retry-After'))
+    expect(wait).toBeGreaterThan(3500)
+    expect(wait).toBeLessThanOrEqual(3600)
+    expect(over.body).toMatchObject({ retryAfterS: wait, fix: `Approve again in ${wait} seconds.`, agentsMayApply: false })
+    await runInDurableObject(stubOf(t.tenant), (_i, s) => void s.storage.sql.exec('UPDATE oauth_grants SET created_at = created_at - 3000000 WHERE tenant = ?', t.tenant))
+    const later = (await approve(dana, (await newRequest(client)).handle!)).body.retryAfterS
+    expect(later).toBeGreaterThan(500)
+    expect(later).toBeLessThanOrEqual(600)
 
     const u = await newTenant('bounds2')
     const dana2 = await personKey(u.admin)
@@ -390,15 +414,16 @@ describe('consent: a person approves, with a key that holds admin, and never gra
         s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, ?, '[]', ?, NULL, 0, '{}', ?)", u.tenant, `g_live${i}`, `c_fill${i}`, RESOURCE, Date.now() + 86_400_000)
       }
     })
-    const tooManyClients = await approve(dana2, (await authorize(await newClient(), challenge)).handle!)
+    const tooManyClients = await approve(dana2, (await newRequest(await newClient())).handle!)
     expect(tooManyClients.status).toBe(409)
-    expect(tooManyClients.body.code).toBe('too-many-clients')
+    // An application this tenant does not know has no earlier connections; the refusal says so in the same members as the other bounds.
+    expect(tooManyClients.body).toMatchObject({ code: 'too-many-clients', earlier: [], withheld: [] })
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
       s.storage.sql.exec("DELETE FROM oauth_grants WHERE tenant = ? AND id LIKE 'g_live%'", u.tenant)
       s.storage.sql.exec("DELETE FROM oauth_clients WHERE tenant = ? AND id LIKE 'c_fill%'", u.tenant)
       for (let i = 0; i < 50; i++) s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, 'c_x', '[]', ?, NULL, 0, '{}', ?)", u.tenant, `g_fill${i}`, RESOURCE, Date.now() + 86_400_000)
     })
-    const tooManyGrants = await approve(dana2, (await authorize(await newClient(), challenge)).handle!)
+    const tooManyGrants = await approve(dana2, (await newRequest(await newClient())).handle!)
     expect(tooManyGrants.body.code).toBe('too-many-grants')
   })
 })
@@ -748,11 +773,11 @@ describe('no credential at rest, in a log line or in an error body', () => {
     note(await form('/oauth/token', { grant_type: 'refresh_token', client_id: d.clientId, refresh_token: d.refresh, client_secret: d.access }))
     note(await form('/oauth/revoke', { token: d.access }))
     note(await oauthFetch(authorizeUrl(c.clientId, c.verifier, { redirect: `https://x.example/${c.access}` })))
-    // and grants whose code rows are still stored: one exchanged once (kept, spent, until it expires), one never exchanged
+    // and grants whose code rows are still stored: one exchanged once (kept, spent, until it expires), one never exchanged, and the two above, whose grants ended
     const once = await connect(dana)
     keep(once.code, once.access, once.refresh, once.verifier)
     await connectCode(dana)
-    expect((await sql(t.tenant, 'SELECT hash FROM oauth_codes WHERE tenant = ?', t.tenant)).length).toBe(2)
+    expect((await sql(t.tenant, 'SELECT hash FROM oauth_codes WHERE tenant = ?', t.tenant)).length).toBe(4)
     // probe: a line logged inside the Tenant object reaches the spy, so the check below sees the object's logs too
     await runInDurableObject(stubOf(t.tenant), () => console.error('probe from the object'))
     expect(logged.some((l) => l.includes('probe from the object'))).toBe(true)
@@ -784,7 +809,7 @@ describe('versioned storage', () => {
       const opened = openSchema(s.storage, { ...TENANT_SCHEMA, migrations: TENANT_SCHEMA.migrations.slice(0, 2) })
       return { opened, before, after: dumpOf(s) }
     })
-    expect(res.opened).toMatchObject({ status: 'ok', version: 3, compat: 1, known: 2, migrated: [] })
+    expect(res.opened).toMatchObject({ status: 'ok', version: TENANT_SCHEMA.migrations.length, compat: 1, known: 2, migrated: [] })
     expect(res.after).toEqual(res.before)
   })
 })

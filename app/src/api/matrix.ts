@@ -22,7 +22,7 @@
  * `Number` give. A time must be a JSON number, as `JSON.parse` requires.
  * "NaN", "+Inf" and "-Inf" are read as such.
  */
-import { placeOnGrid, type OnGrid } from '../lib/series'
+import { placeOnGrid, seriesKey, seriesName, type OnGrid } from '../lib/series'
 import type { Metric } from './types'
 
 export interface ParsedSeries {
@@ -391,7 +391,7 @@ export class MatrixParser {
             const times = this.samples.times.subarray(0, k)
             const values = this.samples.values.subarray(0, k)
             const g = this.grid
-            const onGrid = g ? { start: g.start, end: g.end, step: g.step, values: placeOnGrid(times, values, g.start, g.end, g.step) } : undefined
+            const onGrid = g ? { start: g.start, end: g.end, step: g.step, values: placeOnGrid(times, values, g.start, g.end, g.step), key: seriesKey(this.metric), name: seriesName(this.metric) } : undefined
             this.series.push({ metric: this.metric, times, values, valuesText: () => this.text().slice(from, to), valuesRange: [from, to], onGrid })
             if (this.series.length === 1) this.capacity = Math.max(16, k)
             this.mode = Mode.Result

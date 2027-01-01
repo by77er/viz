@@ -151,3 +151,28 @@ fn the_source_hands_the_marker_bits_over_untouched() {
         assert_eq!(got[0].values[0].to_bits(), 0x7ff0_0000_0000_0002, "{name}");
     }
 }
+
+/// A plan never refuses a range vector for the points of its answer: a staleness marker is a sample
+/// loaded and no point.
+#[test]
+fn a_plan_does_not_count_markers_as_points_of_an_answer() {
+    use viz_query::{counted_plan, foresee, plan, Known, Limit, Limits, Options};
+    // Three samples, then twenty of which five are markers: 23 stored, 18 points.
+    let after: Vec<(i64, f64)> = (0..20).map(|i| (T + 31_000 + i * 1000, if i % 4 == 0 { stale() } else { i as f64 })).collect();
+    let b = history(&after).encoded();
+    let s = store(&b, &Layout::all_lake(b.len()));
+    let (q, at) = ("up[5m]", T + 60_000);
+    let index: Vec<&str> = s.sample_index.iter().map(|x| &x[..]).collect();
+    let p = counted_plan(&s.input().series_files, &index, &plan(q, at, at, 1).unwrap(), None, 0).unwrap();
+    assert_eq!((p.sure, &p.per_read), (Some(23), &vec![1]));
+    let known = Known { series: &p.per_read, samples: (23, 23) };
+    let opts = |max: u64| Options { limits: Limits { max_output_points: max, ..Limits::default() }, ..Options::default() };
+    let answered = |max: u64| viz_query::query_instant_with(&s.input(), q, at, &opts(max)).map(|r| r.stats.output_points).map_err(|e| e.limit);
+    assert_eq!((answered(18), answered(17)), (Ok(18), Err(Some((Limit::MaxOutputPoints, 17, 18)))));
+    for max in [17, 18, 22] {
+        let told = foresee(q, at, at, 1, &opts(max), &known).unwrap();
+        assert_eq!((told.refusal, told.warnings), (None, vec![format!("the answer would have up to 23 points; the limit max_output_points is {max}")]));
+    }
+    let told = foresee(q, at, at, 1, &opts(23), &known).unwrap();
+    assert_eq!((told.refusal, told.warnings), (None, vec![]));
+}

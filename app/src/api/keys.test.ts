@@ -20,8 +20,8 @@ describe('control\'s key routes, through the app\'s client', () => {
     const { client, f, api } = viaMock(OWNER)
     const before = await listKeys(client)
     expect(before.items.map((k) => [k.name, k.scopes])).toEqual([['owner', ['admin', 'read', 'dashboards:read', 'monitors:read', 'monitors:ack']], ['read key', ['read']]])
-    // Where last use comes from, as control says it (design review B1).
-    expect(before.usage).toEqual({ source: 'Tenant.recordUsage', resolution: '1h' })
+    // Where last use comes from, as control says it (design review B1): nowhere, while nothing has reported any (D139).
+    expect(before.usage).toBeNull()
     const made = await createKey(client, { name: 'grafana', scopes: ['read'], kind: 'key', expiresAt: null })
     expect(made.secret).toMatch(/^viz_[A-Za-z0-9]{16}_[A-Za-z0-9]{40}$/)
     expect(made.key.prefix).toBe(made.secret.split('_').slice(0, 2).join('_'))

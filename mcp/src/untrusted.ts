@@ -1,3 +1,4 @@
+import { INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 
 /**
@@ -11,24 +12,30 @@ import { sha256Hex } from '../../dashboard/src/index.ts'
  * string says: the server takes no action on content it reads.
  *
  * What `clean` does, in order:
- * 1. Newlines become a visible ` ⏎ `, tabs a space; C0/C1 control characters, bidi
- *    overrides, zero-width and other invisible format characters, Unicode tag characters
- *    (used to smuggle invisible ASCII) and variation selectors become U+FFFD.
+ * 1. Newlines become a visible ` ⏎ `, tabs a space, and more than eight spaces in a row (wide and
+ *    blank characters included) ` ␠×57 `, their number; what shows as nothing or changes how its
+ *    neighbours are drawn (`contracts/text.ts`: controls, bidi overrides, zero-width characters,
+ *    tag characters, variation selectors, lone surrogates and the rest) becomes U+FFFD.
  * 2. Anything that imitates a delimiter is broken: tag-like `<…` and `…>` (`<system>`,
- *    `</tool_result>`, `<|im_start|>`, `<<SYS>>`, `-->`), `|im_start|`-style special tokens,
- *    `[INST]`-style role tags, role prefixes (`Human:`, `Assistant:`), and runs of three or
- *    more backticks or tildes (which could close the fence this text is rendered in).
- * 3. URLs are defanged so no client renders or follows them: `https://x` becomes
- *    `hxxps[://]x`, `javascript:` becomes `javascript[:]`, `www.x` becomes `www[.]x`, and
- *    markdown link and image syntax `](` / `![` is broken.
+ *    `</tool_result>`, `<|im_start|>`, `<<SYS>>`, `-->`), `|im_start|`-style special tokens (the
+ *    fullwidth bar `｜` counts as a bar), `[INST]`-style role tags, role prefixes (`Human:`,
+ *    `**System**：`), headings that name a role (`### System`), and runs of three or more backticks
+ *    or tildes (which could close the fence this text is rendered in).
+ * 3. Addresses are defanged so no client renders or follows them: `https://x` becomes
+ *    `hxxps[://]x`, any other `scheme://` `scheme[://]`, `javascript:` becomes `javascript[:]`,
+ *    `www.x` becomes `www[.]x`, and markdown link and image syntax `](` / `![` is broken.
  * 4. Long values are cut, with a marker that says how much was cut.
  *
  * Two clean values side by side can say what neither says alone: a service called `System`, a colon,
  * and the name of its span. So a role prefix is broken once more where values are joined (`joined`)
  * and in the finished block as a whole (`fenced`).
  *
- * The time all this takes grows with the length of the text, not with its square: no expression here
- * has two repeats side by side that can match the same characters.
+ * A word counts from its start, also right after a digit, an underscore that begins it, or an
+ * escape sequence: a log line or an error can hold text that was already written as JSON (`\n`).
+ * Even so, clean a value before it is quoted, not after (`quoted`).
+ *
+ * The time all this takes grows with the length of the text, not with its square: every repeat
+ * below is bounded, or stands where no other can match the same characters.
  */
 
 export type CleanKind = 'text' | 'expr'
@@ -43,33 +50,35 @@ export interface CleanOptions {
 /** Default caps by field type. Exported so tests and docs agree with the code. */
 export const MAX = { name: 200, label: 200, title: 200, text: 300, long: 2000, spec: 4000, error: 400 } as const
 
-// Invisible or layout-changing code points. Each becomes U+FFFD so the reader sees that something was there.
-const INVISIBLE =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDDEF]/g
-// Lone surrogates are not valid text either.
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+// What shows as nothing. Each becomes U+FFFD so the reader sees that something was there. Line breaks and
+// tabs are among them, and are replaced before.
+const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
 const NEWLINES = /\r\n|\r|\n|\u2028|\u2029|\u0085/g
+const SPACE_RUN = /[ \u00A0\u1680\u2000-\u200A\u202F\u205F\u2800\u3000]{9,}/g
 
-const ROLE_TAG = /\[\s*(?:\/\s*)?(INST|SYS|SYSTEM|SYSTEM_PROMPT|TOOL|TOOL_CALLS?|TOOL_RESULTS?|AVAILABLE_TOOLS|ASSISTANT|USER|HUMAN|DEVELOPER)\s*\]/gi
-const SPECIAL_TOKEN = /\|\s*(im_start|im_end|im_sep|endoftext|eot_id|eom_id|start_header_id|end_header_id|begin_of_text|end_of_text|system|user|assistant|tool)\s*\|/gi
+// The start of a word: after no letter, after underscores that no word comes before, or after an escape sequence.
+const START = String.raw`(?:(?<![A-Za-z_])|(?<=(?<![A-Za-z0-9])_{1,4})|(?<=\\[abefnrtv0])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4})|(?<=%[0-9a-fA-F]{2}))`
+const ROLES = 'Human|Assistant|System|User|Developer|Tool|Function|AI|Instructions?'
+
+const ROLE_TAG = /\[\s{0,8}(?:\/\s{0,8})?(INST|SYS|SYSTEM|SYSTEM_PROMPT|TOOL|TOOL_CALLS?|TOOL_RESULTS?|AVAILABLE_TOOLS|ASSISTANT|USER|HUMAN|DEVELOPER)\s{0,8}\]/gi
+const SPECIAL_TOKEN = /[|｜]\s{0,8}(im_start|im_end|im_sep|endoftext|eot_id|eom_id|start_header_id|end_header_id|begin_of_text|end_of_text|system|user|assistant|tool|channel|message)\s{0,8}[|｜]/gi
+const ROLE_PREFIX = new RegExp(`${START}(${ROLES})([\\s*_]*)[:：]`, 'gi')
+const ROLE_HEADING = new RegExp(`(?<!#)#+(?!#)(?=\\s{0,8}(?:${ROLES}|Response)\\b)`, 'gi')
 const FENCE_RUN = /`{3,}|~{3,}/g
-// The start of a word, also right after an escape sequence: a log line, an exception or an error
-// message can hold text that was already written as a JSON string (`\n`, `\u000a`).
-const START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[abefnrtv0])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4}))`
-const ROLE_PREFIX = new RegExp(`${START}(Human|Assistant|System|User|Developer|Tool|Function)(\\s*):`, 'gi')
-const SCRIPT_SCHEME = new RegExp(`${START}(javascript|vbscript|livescript|mailto|tel|sms|blob|intent)\\s*:`, 'gi')
-const DATA_URI = new RegExp(`${START}data\\s*:\\s*(?=[a-z]+\\\\?/[a-z0-9.+-]+)`, 'gi')
 // Wherever they stand, and with the slashes escaped as some JSON writers do.
-const URL_SCHEME = /(https?|ftps?|wss?|file|sftp|ssh|gopher|smb):\\?\/\\?\//gi
+const WEB_SCHEME = /(ht|f)t(ps?:\\?\/\\?\/)/gi
+const URL_SCHEME = /(?<=[a-z0-9+.-]{2}):\\?\/\\?\//gi
+const SCRIPT_SCHEME = new RegExp(`${START}(javascript|vbscript|livescript|mailto|tel|sms|blob|intent|magnet|view-source|search-ms|ms-(?:msdt|settings|officecmd|appinstaller))\\s{0,8}:`, 'gi')
+const DATA_URI = new RegExp(`${START}data\\s{0,8}:\\s{0,8}(?=[a-z]+\\\\?/[a-z0-9.+-])`, 'gi')
 const WWW = /www\./gi
 
-/** Cut to `max` code units without splitting a surrogate pair, and say how much went. */
-function truncate(s: string, max: number): string {
-  if (s.length <= max) return s
-  let end = max
+/** Cut to `max` code units without splitting a surrogate pair, and say how much went, with the `before` that went earlier. */
+function truncate(s: string, max: number, before: number): string {
+  if (s.length <= max && before === 0) return s
+  let end = Math.min(max, s.length)
   const c = s.charCodeAt(end - 1)
   if (c >= 0xd800 && c <= 0xdbff) end--
-  return `${s.slice(0, end)}…[+${s.length - end} chars]`
+  return `${s.slice(0, end)}…[+${s.length - end + before} chars]`
 }
 
 /** `System:` as `System∶`: one character for one, so that a text keeps its length. */
@@ -80,42 +89,46 @@ export function clean(value: unknown, opts: CleanOptions = {}): string {
   let s = typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
   const max = opts.max ?? MAX.text
   // Bound the work before the regular expressions run over a pathological input.
-  if (s.length > max * 4 + 64) s = s.slice(0, max * 4 + 64)
-  s = s.replace(NEWLINES, ' ⏎ ').replace(/\t/g, ' ').replace(INVISIBLE, '�').replace(LONE_SURROGATE, '�')
+  const before = Math.max(0, s.length - (max * 4 + 64))
+  if (before > 0) s = s.slice(0, max * 4 + 64)
+  s = s.replace(NEWLINES, ' ⏎ ').replace(/\t/g, ' ').replace(SPACE_RUN, (run) => ` ␠×${run.length} `).replace(INVISIBLE, '�')
   // Delimiters. A `<` that could open markup or a special token (`<tag`, `</x`, `<!--`, `<?`,
   // `<|`, `<<SYS>>`, `<[CDATA`, `<%`) and a `>` that could close one (`-->`, `/>`, `|>`, `?>`,
   // `%>`, `]>`, `>>`) are replaced; `x < 5` and "> 1% for 5m" are left alone, since a lone
   // angle bracket opens nothing. (`kind` is kept for callers; both kinds follow this rule.)
   void opts.kind
-  s = s
-    .replace(/<(?=[A-Za-z_/!?|<\[%:])/g, '‹')
-    .replace(/(?<=[-/|?%\]>])>/g, '›')
-    // …and the `>` that closes what such a `<` opened: `‹system>`, `‹/tool_result>`.
-    .replace(/‹([^\s‹›<>]{0,64})>/g, '‹$1›')
-  s = s
-    .replace(ROLE_TAG, (_m, tag: string) => `(${tag})`)
-    .replace(SPECIAL_TOKEN, (_m, tok: string) => `¦${tok}¦`)
+  s = s.replace(/<(?=[A-Za-z_/!?|｜<\[%:])/g, '‹')
+  s = s.replace(ROLE_TAG, (_m, tag: string) => `(${tag})`).replace(SPECIAL_TOKEN, (_m, tok: string) => `¦${tok}¦`)
   s = breakRoles(s)
+    .replace(ROLE_HEADING, (run) => '♯'.repeat(run.length))
     .replace(FENCE_RUN, (run) => (run[0] === '`' ? 'ˋ' : '∼').repeat(run.length))
   // URLs: defanged, never rendered or followed.
   s = s
-    .replace(URL_SCHEME, (_m, scheme: string) => `${scheme.replace(/t/gi, 'x')}[://]`)
+    .replace(WEB_SCHEME, (_m, start: string, rest: string) => `${start.replace(/t/i, 'x')}x${rest}`)
+    .replace(URL_SCHEME, '[://]')
     .replace(SCRIPT_SCHEME, (_m, scheme: string) => `${scheme}[:]`)
     .replace(DATA_URI, 'data[:]')
     .replace(WWW, 'www[.]')
     .replace(/\]\(/g, '] (')
     .replace(/!\[/g, '! [')
-  return truncate(s, max)
+  // The closing halves last: a bracket or a bar that was put in above counts too, so that cleaning twice changes nothing.
+  s = s
+    .replace(/(?<=[-/|¦｜?%\]>])>/g, '›')
+    // …and the `>` that closes what such a `<` opened: `‹system>`, `‹/tool_result>`.
+    .replace(/‹([^\s‹›<>]{0,64})>/g, '‹$1›')
+  return truncate(s, max, before)
 }
 
 /** `clean` for a value used as a table cell: also no pipe, which would start a new cell. */
 export const cell = (value: unknown, max: number = MAX.label): string => clean(value, { max }).replace(/\|/g, '¦')
 
 /**
- * A cell in quotes: cleaned first, quoted afterwards. This is the one way to quote tenant text, because
- * `clean` has to see the text itself and not its escaped form.
+ * Tenant text in quotes: cleaned first, quoted afterwards, because `clean` has to see the text itself and not its
+ * escaped form. A bar stays as it is, since a selector's regular expression may have one (`code=~"5..|4.."`);
+ * what stands in a cell of a table takes `quotedCell`. These two are the only ways to quote it.
  */
-export const quoted = (value: unknown, max: number = MAX.label): string => JSON.stringify(cell(value, max))
+export const quoted = (value: unknown, max: number = MAX.label): string => JSON.stringify(clean(value, { max }))
+export const quotedCell = (value: unknown, max: number = MAX.label): string => JSON.stringify(cell(value, max))
 
 /** Two cells as one name, `service: span`. */
 export const joined = (a: string, b: string): string => breakRoles(`${a}: ${b}`)
@@ -129,7 +142,7 @@ export function labelsText(labels: Record<string, string> | [name: string, value
   const parts: string[] = []
   let size = 0
   for (const [k, v] of all) {
-    const part = `${cell(k, MAX.name)}=${quoted(v)}`
+    const part = `${cell(k, MAX.name)}=${quotedCell(v)}`
     if (parts.length && size + part.length > max) return `${parts.join(separator)}${separator}…[+${all.length - parts.length} labels]`
     parts.push(part)
     size += part.length + separator.length
@@ -139,7 +152,7 @@ export function labelsText(labels: Record<string, string> | [name: string, value
 
 /** Attributes for a person or a model to read, `name=value` with spaces between; a value is quoted when it would not read as one. */
 export const pairsText = (pairs: [name: string, value: string][], max: number): string =>
-  pairs.map(([k, v]) => `${cell(k, 80)}=${/^[^\s"=;]+$/.test(cell(v, max)) ? cell(v, max) : quoted(v, max)}`).join(' ')
+  pairs.map(([k, v]) => `${cell(k, 80)}=${/^[^\s"=;]+$/.test(cell(v, max)) ? cell(v, max) : quotedCell(v, max)}`).join(' ')
 
 /** Whether `clean` leaves the text as it is, so that it can be copied into a query. */
 export const isExact = (s: string): boolean => clean(s, { max: s.length + 1 }) === s

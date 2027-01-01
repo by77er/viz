@@ -1,6 +1,9 @@
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { AuthError, type Caller, type Identity, hasScopes, identify, identifyOAuth, presentedOAuth } from './auth'
 import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient, noQueryClient } from './clients'
+import { readCapped } from '../../contracts/body'
 import type { OAuthIntrospectionRpc } from '../../contracts/oauth'
+import { BINDINGS } from './bindings'
 import { serveMcp } from './mcp'
 import { PRM_PATH, PRM_ROOT, type ResourceConfig, challenge401, challenge403, resourceConfig, servePrm, serveRootPrm } from './oauth'
 import { toolByName } from './registry'
@@ -57,44 +60,6 @@ export const MCP_PATH = '/mcp'
 /** The largest body `stepUp` looks into for a tool call (bytes). */
 export const STEP_UP_MAX_BYTES = 1 << 20
 
-/** The body, or null when it is larger than `max` bytes; read from the stream, never buffered past `max`. */
-export async function readCapped(req: { body: ReadableStream<Uint8Array> | null }, max: number): Promise<Uint8Array | null> {
-  if (!req.body) return new Uint8Array()
-  const reader = req.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > max) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    parts.push(value)
-  }
-  const out = new Uint8Array(size)
-  let at = 0
-  for (const p of parts) {
-    out.set(p, at)
-    at += p.byteLength
-  }
-  return out
-}
-
-/**
- * `GET /healthz`, without a credential (the gateway asks it through its service binding and
- * never forwards the path): 200 `ok` when the Worker has the key store, the three services it
- * calls and control's OAuthIntrospection entrypoint, 503 naming what is missing. It calls none of them: without a credential there is
- * nothing it may ask.
- */
-export function health(req: Request, env: Env): Response {
-  if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('method not allowed\n', { status: 405, headers: { Allow: 'GET, HEAD' } })
-  const missing = (['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH'] as const).filter((b) => !env[b])
-  const body = missing.length === 0 ? 'ok\n' : `missing binding: ${missing.join(', ')}\n`
-  return new Response(req.method === 'HEAD' ? null : body, { status: missing.length === 0 ? 200 : 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
-}
-
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/
 
 /**
@@ -116,7 +81,7 @@ function originAllowed(req: Request, env: Env): boolean {
 }
 
 function authFailure(e: AuthError, mcp: boolean, cfg: ResourceConfig, presented: boolean): Response {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+  const headers: Record<string, string> = { 'Content-Type': mcp ? 'application/json; charset=utf-8' : 'application/problem+json', 'Cache-Control': 'no-store' }
   // A retryable refusal (429 `rate-limited`, D70) says when, in whole seconds (RFC 9110 §10.2.3; RFC 6585 §4).
   if (e.retryAfterS !== undefined) headers['Retry-After'] = String(e.retryAfterS)
   // MCP "Authorization": a 401 from the MCP endpoint names the protected resource metadata and the scopes to start with.
@@ -160,7 +125,8 @@ export function createWorker(deps: Deps = {}): ExportedHandler<Env> {
     async fetch(req, env): Promise<Response> {
       const url = new URL(req.url)
       const path = url.pathname.replace(/\/+$/, '') || '/'
-      if (path === '/healthz') return health(req, env)
+      // Without a credential: the gateway asks it through its service binding and never forwards the path (contracts/health.ts).
+      if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
       // The resource as reached at this host: the public origin's, or a host alias's (D102).
       const cfg = resourceConfig(env, url.hostname)
       // Public metadata, for any client (browser-based ones included): no Origin check, no credential.

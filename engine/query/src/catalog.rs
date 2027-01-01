@@ -9,14 +9,14 @@
 //!   is decoded, and
 //! - the cardinality report (`crate::cardinality`), which never needs samples.
 //!
-//! Row groups are decoded one at a time; a row group whose `metric_name` statistics
-//! exclude every wanted name is skipped, and so is one the caller did not fetch (a file
-//! may be a sparse file container, `viz_storage::sparse`).
+//! Row groups are decoded one at a time, [`PIECE_ROWS`] rows at a time; a row group whose
+//! `metric_name` statistics exclude every wanted name is skipped, and so is one the caller did
+//! not fetch (a file may be a sparse file container, `viz_storage::sparse`).
 use crate::error::QueryError;
 use bytes::Bytes;
 use parquet::basic::Type as PhysicalType;
-use parquet::column::reader::get_typed_column_reader;
-use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int64Type};
+use parquet::column::reader::{get_typed_column_reader, ColumnReaderImpl};
+use parquet::data_type::{ByteArrayType, DataType, Int64Type};
 use parquet::file::reader::{FileReader, RowGroupReader};
 use parquet::file::statistics::Statistics;
 
@@ -43,20 +43,50 @@ fn perr(file: usize) -> impl Fn(parquet::errors::ParquetError) -> QueryError {
     move |e| QueryError::internal(format!("metric_series file {file}: {e}"))
 }
 
-fn read_col<T: DataType>(rg: &dyn RowGroupReader, col: usize, n: usize, file: usize, out: &mut Vec<T::T>) -> Result<(), QueryError> {
-    out.clear();
-    out.reserve(n.min(1 << 20));
-    let mut r = get_typed_column_reader::<T>(rg.get_column_reader(col).map_err(perr(file))?);
-    while out.len() < n {
-        let (got, _, _) = r.read_records(n - out.len(), None, None, out).map_err(perr(file))?;
-        if got == 0 {
-            break;
+/// Rows decoded at a time. A row group has up to 100,000 rows, whose label sets can be a hundred
+/// megabytes of text together: read in pieces, about a page of each column is held.
+const PIECE_ROWS: usize = 1024;
+
+/// One column of a row group, read piece by piece beside the others.
+struct Column<T: DataType> {
+    reader: ColumnReaderImpl<T>,
+    file: usize,
+    col: usize,
+    /// Rows the other columns have passed that this one was not asked for.
+    behind: usize,
+    vals: Vec<T::T>,
+}
+
+impl<T: DataType> Column<T> {
+    fn open(rg: &dyn RowGroupReader, col: usize, file: usize) -> Result<Column<T>, QueryError> {
+        let reader = get_typed_column_reader::<T>(rg.get_column_reader(col).map_err(perr(file))?);
+        Ok(Column { reader, file, col, behind: 0, vals: Vec::new() })
+    }
+
+    /// Read the next `n` rows into `vals`, passing over those it is behind (a page that holds none
+    /// of the rows read is not decompressed).
+    fn read(&mut self, n: usize) -> Result<(), QueryError> {
+        let (file, col) = (self.file, self.col);
+        let short = |what: &str, want: usize, got: usize| QueryError::internal(format!("metric_series file {file}: column {col}: expected {want} values, {what} {got}"));
+        if self.behind > 0 {
+            let passed = self.reader.skip_records(self.behind).map_err(perr(file))?;
+            if passed != self.behind {
+                return Err(short("passed", self.behind, passed));
+            }
+            self.behind = 0;
         }
+        self.vals.clear();
+        while self.vals.len() < n {
+            let (got, _, _) = self.reader.read_records(n - self.vals.len(), None, None, &mut self.vals).map_err(perr(file))?;
+            if got == 0 {
+                break;
+            }
+        }
+        if self.vals.len() != n {
+            return Err(short("read", n, self.vals.len()));
+        }
+        Ok(())
     }
-    if out.len() != n {
-        return Err(QueryError::internal(format!("metric_series file {file}: column {col}: expected {n} values, read {}", out.len())));
-    }
-    Ok(())
 }
 
 /// Call `f` for every row of the `metric_series` file `bytes` (index `file` in error
@@ -73,8 +103,8 @@ pub fn for_each_series(
     for_each_series_with(bytes, file, want_range, want, &|_| true, f)
 }
 
-/// [`for_each_series`], decoding a row group's `labels` column only when `labels_for` says
-/// so for its `series_id`s (otherwise every row's `labels_json` is empty): a caller that
+/// [`for_each_series`], decoding the `labels` of a piece of a row group only when `labels_for`
+/// says so for its `series_id`s (otherwise every row's `labels_json` is empty): a caller that
 /// needs only ids and times, or has already seen the labels of every id (the same series
 /// in file after file of a day), saves the column that is most of the file.
 pub fn for_each_series_with(
@@ -97,7 +127,6 @@ pub fn for_each_series_with(
             return Err(QueryError::internal(format!("metric_series file {file}: column {i} is not required {name}")));
         }
     }
-    let (mut names, mut sids, mut labels, mut lo, mut hi) = (Vec::<ByteArray>::new(), Vec::<i64>::new(), Vec::<ByteArray>::new(), Vec::<i64>::new(), Vec::<i64>::new());
     for g in 0..r.num_row_groups() {
         let md = r.metadata().row_group(g);
         if !src.has_row_group(md) {
@@ -112,21 +141,36 @@ pub fn for_each_series_with(
         }
         let n = usize::try_from(md.num_rows()).map_err(|_| QueryError::internal(format!("metric_series file {file}: negative row count")))?;
         let rg = r.get_row_group(g).map_err(perr(file))?;
-        read_col::<ByteArrayType>(&*rg, 0, n, file, &mut names)?;
-        if !names.iter().any(|x| want(x.data())) {
-            continue;
-        }
-        read_col::<Int64Type>(&*rg, 1, n, file, &mut sids)?;
-        let with_labels = labels_for(&sids);
-        if with_labels {
-            read_col::<ByteArrayType>(&*rg, 2, n, file, &mut labels)?;
-        }
-        read_col::<Int64Type>(&*rg, 3, n, file, &mut lo)?;
-        read_col::<Int64Type>(&*rg, 4, n, file, &mut hi)?;
-        for i in 0..n {
-            if want(names[i].data()) {
-                let labels_json = if with_labels { labels[i].data() } else { &[] };
-                f(SeriesRow { metric_name: names[i].data(), series_id: sids[i], labels_json, min_ts: lo[i], max_ts: hi[i] })?;
+        let (mut names, mut sids) = (Column::<ByteArrayType>::open(&*rg, 0, file)?, Column::<Int64Type>::open(&*rg, 1, file)?);
+        let mut labels = Column::<ByteArrayType>::open(&*rg, 2, file)?;
+        let (mut lo, mut hi) = (Column::<Int64Type>::open(&*rg, 3, file)?, Column::<Int64Type>::open(&*rg, 4, file)?);
+        let mut at = 0;
+        while at < n {
+            let k = (n - at).min(PIECE_ROWS);
+            at += k;
+            names.read(k)?;
+            if !names.vals.iter().any(|x| want(x.data())) {
+                sids.behind += k;
+                labels.behind += k;
+                lo.behind += k;
+                hi.behind += k;
+                continue;
+            }
+            sids.read(k)?;
+            let with_labels = labels_for(&sids.vals);
+            if with_labels {
+                labels.read(k)?;
+            } else {
+                labels.behind += k;
+            }
+            lo.read(k)?;
+            hi.read(k)?;
+            for i in 0..k {
+                let name = names.vals[i].data();
+                if want(name) {
+                    let labels_json = if with_labels { labels.vals[i].data() } else { &[] };
+                    f(SeriesRow { metric_name: name, series_id: sids.vals[i], labels_json, min_ts: lo.vals[i], max_ts: hi.vals[i] })?;
+                }
             }
         }
     }

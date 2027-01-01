@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest'
 import { BASE, call, createDashboard, env, get, newTenant, post } from './helpers'
 import worker from '../src/index'
+import { ROUTES } from '../src/routes'
 
 const raw = async (init: RequestInit & { path: string }) => worker.fetch!(new Request(BASE + init.path, init) as never, env as never, {} as ExecutionContext)
+
+/** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
+function endless(): { body: ReadableStream<Uint8Array>; asked: () => number; cancelled: () => boolean } {
+  let bytes = 0
+  let cancelled = false
+  const chunk = new Uint8Array(64 << 10).fill(0x20)
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (bytes >= 64 << 20) return ctl.close()
+        bytes += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    }),
+    asked: () => bytes,
+    cancelled: () => cancelled,
+  }
+}
 
 describe('HTTP surface', () => {
   it('errors are problem details with a code and a fix, whatever went wrong', async () => {
@@ -44,6 +64,23 @@ describe('HTTP surface', () => {
     expect(patchType.status).toBe(422) // understood as JSON; refused for its content
   })
 
+  it('a body that never ends is refused at its limit, and no more of it is read: the API and the OAuth endpoints', async () => {
+    const t = await newTenant()
+    const cases: [string, string, Record<string, string>, number, number][] = [
+      [`${BASE}/keys`, 'POST', { Authorization: `Bearer ${t.admin}`, 'Content-Type': 'application/json' }, 1 << 20, 413],
+      ['https://viz.bitcru.sh/oauth/register', 'POST', { 'Content-Type': 'application/json' }, 8 << 10, 400],
+      ['https://viz.bitcru.sh/oauth/token', 'POST', { 'Content-Type': 'application/x-www-form-urlencoded' }, 16 << 10, 400],
+    ]
+    for (const [url, method, headers, limit, status] of cases) {
+      const e = endless()
+      const res = await worker.fetch!(new Request(url, { method, headers, body: e.body }) as never, env as never, {} as ExecutionContext)
+      expect(res.status, url).toBe(status)
+      // The chunk that passes the limit, and what the stream had ready behind it.
+      expect(e.asked(), url).toBeLessThanOrEqual(limit + (4 * 64 << 10))
+      expect(e.cancelled(), url).toBe(true)
+    }
+  })
+
   it('CORS: only origins on the allow-list get CORS headers', async () => {
     const t = await newTenant()
     const allowed = 'https://viz.bitcru.sh'
@@ -70,12 +107,40 @@ describe('HTTP surface', () => {
     expect(other.headers.get('Access-Control-Allow-Origin')).toBe('https://b.example')
   })
 
+  it('HEAD is GET without the body wherever there is a GET; OPTIONS says what a path takes; a path that is not there has nothing to say', async () => {
+    const t = await newTenant()
+    await createDashboard(t.admin, 'red')
+    for (const r of ROUTES) {
+      const path = r.path.replace('{dashboard}', 'red').replace('{number}', '1').replace('{section}', 'general').replace('{key}', t.adminId).replace(/\{[a-z]+\}/g, 'x')
+      const methods = ROUTES.filter((o) => o.path === r.path).map((o) => o.method)
+      const asked = await raw({ path, method: 'OPTIONS' })
+      expect(asked.status, path).toBe(204)
+      expect(asked.headers.get('Allow'), path).toBe([...methods, 'OPTIONS'].join(', '))
+
+      const head = await raw({ path, method: 'HEAD', headers: { Authorization: `Bearer ${t.admin}` } })
+      expect(await head.text(), path).toBe('')
+      if (methods.includes('GET')) {
+        const got = await get(t.admin, path)
+        expect(head.status, path).toBe(got.status)
+        for (const h of ['Content-Type', 'ETag', 'Cache-Control']) expect(head.headers.get(h), `${path} ${h}`).toBe(got.headers.get(h))
+      } else {
+        expect(head.status, path).toBe(405)
+        expect(head.headers.get('Allow'), path).toBe(methods.join(', '))
+      }
+    }
+    expect((await raw({ path: '/whoami', method: 'HEAD' })).status).toBe(401)
+    expect((await raw({ path: '/openapi.json', method: 'HEAD' })).status).toBe(200)
+    expect((await raw({ path: '/openapi.json', method: 'OPTIONS' })).headers.get('Allow')).toBe('GET, OPTIONS')
+    expect((await raw({ path: '/nope', method: 'HEAD', headers: { Authorization: `Bearer ${t.admin}` } })).status).toBe(404)
+    expect((await raw({ path: '/nope', method: 'OPTIONS' })).headers.get('Allow')).toBeNull()
+  })
+
   it('GET /healthz answers without a credential, outside the API, as viz-ingest and viz-query do; 503 when a binding is missing', async () => {
     const at = (method: string, e: unknown = env, path = '/healthz') => worker.fetch!(new Request(`https://control.internal${path}`, { method }) as never, e as never, {} as ExecutionContext)
     const ok = await at('GET')
     expect(ok.status).toBe(200)
-    // "ok", then what OAuth can do and its rate limiters (D70; test/ratelimit.test.ts): absent here.
-    expect((await ok.text()).split('\n')[0]).toBe('ok')
+    // Then what OAuth can do and its rate limiters (D70; test/ratelimit.test.ts): absent here.
+    expect(await ok.json()).toMatchObject({ v: 1, ok: true, missing: [], says: expect.arrayContaining(['OAUTH_RL_SOURCE: absent']) })
     expect(ok.headers.get('Cache-Control')).toBe('no-store')
     expect((await at('HEAD')).status).toBe(200)
     const post = await at('POST')
@@ -84,7 +149,13 @@ describe('HTTP surface', () => {
     // It asks no Tenant object and no KV, so it cannot be used to probe tenants; a missing binding is a 503 that says which.
     const noTenant = await at('GET', { ...env, TENANT: undefined })
     expect(noTenant.status).toBe(503)
-    expect(await noTenant.text()).toContain('TENANT')
+    expect(await noTenant.json()).toMatchObject({ ok: false, missing: ['TENANT'] })
+    // Without the maintenance queue a change of retention waits for the next run, and without viz-ingest's entrypoint a new
+    // tenant's streams wait for the first write; without viz-query a dashboard's queries are saved unchecked: named, not a failure.
+    for (const name of ['MAINT_QUEUE', 'STREAMS', 'QUERY']) {
+      const without = await at('GET', { ...env, STREAMS: {}, QUERY: {}, [name]: undefined })
+      expect([without.status, await without.json()]).toMatchObject([200, { absent: [name] }])
+    }
     expect((await at('GET', { ...env, CONFIG: undefined })).status).toBe(503)
     // Only that exact path: the API's own namespace has no health route, and a credentialed route still needs one.
     expect((await at('GET', env, '/api/v1/control/healthz')).status).toBe(404)

@@ -1,11 +1,15 @@
 // The examples in the docs are checked, not run (docs/README.md, "How the examples are checked"): every curl command's URL is a
 // path viz answers, every JSON body parses, and each body is put through the code that would receive it: OTLP and Loki JSON
 // through edge's own decoders (nothing refused), a tool call's arguments through mcp's checkArgs against the tool's live input
-// schema, a monitor through the schema backtest_monitor holds it to, and every PromQL through mcp's parser. Nothing is sent to a
+// schema, a monitor through the schema backtest_monitor holds it to, and every PromQL through mcp's parser. The two webhook receivers are
+// the exception: they are run, and sent what the ruler's own code signs. Nothing is sent to a
 // running viz: what these catch is a wrong path, a malformed body or an argument the schema refuses, not a wrong answer.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 import { frontMatter, parse } from '../lib/markdown.mjs'
@@ -42,9 +46,16 @@ export function parseCurl(cmd) {
 
 const curls = pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === 'curl').map((b) => ({ file: p.file, text: b.text })))
 
+const marked = (check) => pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === check))
+
 test('there are curl examples to check, and each one is marked', () => {
   assert.ok(curls.length >= 12, `only ${curls.length}`)
   for (const p of pages) for (const b of parse(p.body)) if (b.type === 'code' && /^curl\s/m.test(b.text) && b.attrs.check !== 'curl') assert.fail(`${p.file}: a curl example without check=curl`)
+})
+
+test('every example says above it what it is, or what opens it', () => {
+  // Without either, a page has the language's name there, which its Markdown does not say (DOC-03 of the end-to-end tests).
+  for (const p of pages) for (const b of parse(p.body)) if (b.type === 'code') assert.ok(b.attrs.title || b.attrs.fold, `${p.file}: an example without a title: ${b.text.slice(0, 60)}`)
 })
 
 test('every curl example calls a path viz answers, with a body that parses', () => {
@@ -55,6 +66,82 @@ test('every curl example calls a path viz answers, with a body that parses', () 
       assert.ok(routed, `${c.file}: ${r.method} ${r.path} is not a path viz answers`)
       if (r.body !== null) JSON.parse(r.body)
     }
+  }
+})
+
+/** The scopes of which a request needs one: the route's own, as the service that answers it has them. */
+function scopesOf({ method, path }) {
+  const like = (template) => new RegExp(`^${template.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(path)
+  const control = facts.control.routes.find((r) => r.method === method && like(r.path))
+  if (control) return control.scopes
+  const monitors = facts.ruler.routes.find((r) => r.method === method && like(r.path))
+  if (monitors) return [monitors.scope]
+  if (path.startsWith(`${facts.gateway.agentRoot}/tools/`)) return facts.mcp.tools.find((t) => path.endsWith(`/${t.name}`)).scopes
+  const backend = facts.gateway.routeOf(path)
+  const scope = { ingest: facts.gateway.ingestScope, query: facts.gateway.queryScope }[backend]
+  if (!scope) throw new Error(`no scope is known for ${method} ${path} (${backend})`)
+  return [scope]
+}
+
+test('a command that the key of Getting started may not run says above it which scope it needs', () => {
+  const guide = pages.find((p) => p.file.startsWith('10-')).body
+  const held = facts.control.scopes.filter((s) => s !== 'admin' && guide.slice(guide.indexOf('{#get-a-key}'), guide.indexOf('```')).includes(`\`${s}\``))
+  assert.deepEqual(held.sort(), ['read', 'write'], 'the scopes the guide has the reader give the key')
+  let others = 0
+  for (const p of pages) {
+    for (const [block, cmd] of p.body.matchAll(/^```sh [^\n]*check=curl\n([\s\S]*?)^```$/gm)) {
+      if (!cmd.includes('$VIZ_KEY')) continue
+      const need = scopesOf(parseCurl(cmd))
+      if (need.some((s) => held.includes(s))) continue
+      others++
+      const above = p.body.slice(0, p.body.indexOf(block)).split(/^#{2,4} /m).pop()
+      assert.ok(need.some((s) => s !== 'admin' && above.includes(`\`${s}\``)), `${p.file}: nothing above "${block.split('\n')[0]}" names one of ${need.join(', ')}`)
+      // Whether the first key of a tenant will do: somebody who has it would make another for nothing.
+      assert.match(above, need.includes('admin') ? / or `admin`/ : /`admin` is not enough/, `${p.file}: above "${block.split('\n')[0]}"`)
+    }
+  }
+  assert.ok(others >= 3, `only ${others}`)
+})
+
+test('the line that reads the key is one line, so that what is pasted after it is not taken for the key', () => {
+  const guide = pages.find((p) => p.file.startsWith('10-')).body
+  const [, first] = /^```sh [^\n]*\n([\s\S]*?)^```$/m.exec(guide)
+  assert.match(first, /\bread -rs VIZ_KEY; export VIZ_KEY\b/)
+  assert.equal(first.trimEnd().split('\n').length, 1)
+  assert.ok(!first.includes('#'), 'zsh takes # for a word unless it was told otherwise')
+})
+
+const { compileConfig, effectiveConfig, matchRoutes } = await import(join(ROOT, 'ruler/src/amconfig.ts'))
+const notifierConfig = (body) => {
+  const compiled = compileConfig(body, null)
+  assert.ok(compiled.ok, JSON.stringify(compiled.errors))
+  return compiled.config
+}
+
+test('the settings on the page send the watchdog to its receiver, and the other alerts to the webhook', () => {
+  const shown = marked('watchdog-route')
+  assert.equal(shown.length, 1)
+  const { root } = notifierConfig(JSON.parse(shown[0].text))
+  const to = (alertname) => matchRoutes(root, { alertname }).map((r) => [r.receiver, r.watchdog])
+  assert.deepEqual([to('DeadMansSwitch'), to('A')], [[['heartbeat', true]], [['viz:default', false]]])
+})
+
+const alerting = pages.find((p) => p.file === '50-dashboards-and-monitors.md').body
+
+test('the times on the page are those of a tenant that has set only its webhook', () => {
+  const { root } = effectiveConfig(null, { url: 'https://hooks.example.com/x', sendResolved: true, secret: null, format: 'json' })
+  for (const [field, words, ms] of [['group_wait', '30 seconds', root.groupWaitMs], ['group_interval', 'five minutes', root.groupIntervalMs], ['repeat_interval', 'four hours', root.repeatIntervalMs]]) {
+    const line = alerting.split('\n').find((l) => l.startsWith('- ') && l.includes(`(\`${field}\`)`))
+    assert.ok(line?.includes(words), `${field}: ${line}`)
+    assert.equal(ms, { '30 seconds': 30_000, 'five minutes': 300_000, 'four hours': 14_400_000 }[words], field)
+  }
+})
+
+test('the severities on the page are those that an SLO and an anomaly monitor can have', () => {
+  for (const [kind, file] of [['An SLO monitor', 'slo.ts'], ['An anomaly monitor', 'anomaly.ts']]) {
+    const [, known] = /^const SEVERITIES: \w+\[\] = \[(.*)\]$/m.exec(readFileSync(join(ROOT, 'ruler/src', file), 'utf8'))
+    const line = alerting.split('\n').find((l) => l.startsWith(`- ${kind} `))
+    assert.deepEqual([...line.matchAll(/`([a-z]+)`/g)].map((m) => m[1]), [...known.matchAll(/'([a-z]+)'/g)].map((m) => m[1]), kind)
   }
 })
 
@@ -84,6 +171,11 @@ test('bodies go through the code that would receive them', () => {
       assert.deepEqual(checkArgs(schema, JSON.parse(r.body)), [], `${c.file}: the monitor`)
       parsePromQL(JSON.parse(r.body).query)
       checked++
+    } else if (r.path === '/api/v1/monitors/notifier') {
+      const { root } = notifierConfig(JSON.parse(r.body))
+      // As the page says: those that page to the second receiver, the rest to the webhook.
+      assert.deepEqual(['page', 'ticket'].map((severity) => matchRoutes(root, { alertname: 'A', severity }).map((x) => x.receiver)), [['on-call'], ['viz:default']])
+      checked++
     } else if (r.path === '/api/v1/control/settings/retention') {
       const body = JSON.parse(r.body)
       for (const k of Object.keys(body.value)) assert.ok(facts.settings.retentionKeys.includes(k), `${c.file}: retention has no ${k}`)
@@ -101,6 +193,24 @@ test('bodies go through the code that would receive them', () => {
   assert.ok(checked >= 6, `only ${checked} bodies checked`)
 })
 
+test('the configuration files on Send data are whole: Prometheus sends again after a 429, and each part a pipeline of the Collector names is there', () => {
+  const files = parse(pages.find((p) => p.file === '30-ingest.md').body).filter((b) => b.type === 'code' && b.lang === 'yaml').map((b) => b.text)
+  const one = (what) => {
+    const found = files.filter((t) => what.test(t))
+    assert.equal(found.length, 1, String(what))
+    return found[0]
+  }
+  // Without it Prometheus drops what is answered 429 (edge/README.md, "What senders do with each status").
+  assert.match(one(/^remote_write:/m), /^ {4}queue_config:\n {6}retry_on_http_429: true$/m)
+  const collector = one(/^receivers:/m)
+  const named = [...collector.matchAll(/^ {6}(receivers|processors|exporters): \[(.+)\]$/gm)].flatMap(([, kind, list]) => list.split(', ').map((name) => [kind, name]))
+  assert.ok(named.length >= 6, `${named.length} parts in the pipelines`)
+  for (const [kind, name] of named) {
+    const defined = new RegExp(`^${kind}:\\n((?: .*\\n|\\n)*)`, 'm').exec(collector)?.[1] ?? ''
+    assert.match(defined, new RegExp(`^ {2}${name}:`, 'm'), `a pipeline names ${name}, which is not under ${kind}`)
+  }
+})
+
 test('every example names a tool the server has, and is valid for its input schema', () => {
   const names = live.tools.map((t) => t.name)
   for (const name of Object.keys(examples)) assert.ok(names.includes(name), `docs/examples/tools.json has an example for ${name}, which the server does not have`)
@@ -115,6 +225,62 @@ test('every example names a tool the server has, and is valid for its input sche
 const withoutExample = live.tools.map((t) => t.name).filter((name) => !examples[name])
 test('every tool has an example', { todo: withoutExample.length ? `no example yet for ${withoutExample.join(', ')}` : false }, () => {
   assert.deepEqual(withoutExample, [])
+})
+
+test('the notification on the page has the fields of one that viz sends', async () => {
+  const { jsonPayload } = await import(join(ROOT, 'ruler/src/payload.ts'))
+  const shape = (v) => (Array.isArray(v) ? v.map(shape) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, /abels|annotations/.test(k) ? 'labels' : shape(x)])) : v === null ? 'null' : typeof v)
+  const shown = marked('notification')
+  assert.equal(shown.length, 1)
+  const alert = { fingerprint: 'f', labels: { alertname: 'A' }, annotations: {}, status: 'firing', startsAt: 0, endsAt: null, value: 1 }
+  const sent = JSON.parse(JSON.stringify(jsonPayload({ groupKey: 'g', receiver: 'r', groupLabels: {}, externalUrl: '' }, [alert], 'k')))
+  assert.deepEqual(shape(JSON.parse(shown[0].text)), shape(sent))
+})
+
+test('the receivers on the page run, take what viz signs once, and refuse everything else', async () => {
+  const { signatureHeader } = await import(join(ROOT, 'ruler/src/signature.ts'))
+  const { jsonPayload, webhookPayload } = await import(join(ROOT, 'ruler/src/payload.ts'))
+  const secret = 'the secret of this test, 0123456789'
+  const alert = { fingerprint: 'f', labels: { alertname: 'Zu viel «heiß»' }, annotations: {}, status: 'firing', startsAt: 0, endsAt: null, value: 1 }
+  const group = { groupKey: 'g', receiver: 'r', groupLabels: {}, externalUrl: '' }
+  const programs = marked('receiver')
+  assert.deepEqual(programs.map((b) => b.attrs.title), ['receiver.mjs', 'receiver.py'])
+  for (const program of programs) {
+    const dir = mkdtempSync(join(tmpdir(), 'viz-receiver-'))
+    writeFileSync(join(dir, program.attrs.title), program.text)
+    const port = await new Promise((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => resolve(p)) }) })
+    const run = spawn(program.lang === 'python' ? 'python3' : process.execPath, [program.attrs.title], { cwd: dir, env: { PATH: process.env.PATH, WEBHOOK_SECRET: secret, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] })
+    let said = ''
+    run.stdout.setEncoding('utf8').on('data', (text) => (said += text))
+    const until = async (what) => { for (let i = 0; i < 200 && !what(); i++) await new Promise((r) => setTimeout(r, 50)); assert.ok(what(), `${program.attrs.title} said: ${said}`) }
+    try {
+      await until(() => said.includes('listening'))
+      await new Promise((r) => setTimeout(r, 100))
+      const post = async (body, headers) => (await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body })).status
+      const now = Date.now()
+      const one = JSON.stringify(jsonPayload(group, [alert], 'key-1'))
+      const two = JSON.stringify(webhookPayload(group, [{ ...alert, status: 'resolved', endsAt: 1 }]))
+      const signed = async (key, body, at = now, by = secret) => ({ 'Idempotency-Key': key, 'X-Viz-Signature': await signatureHeader(by, at, key, body) })
+      assert.equal(await post(one, await signed('key-1', one)), 204)
+      assert.equal(await post(one, await signed('key-1', one, now - 60_000)), 204, 'a copy, signed when it was sent')
+      assert.equal(await post(two, await signed('key-2', two)), 204)
+      const refused = {
+        'no signature': [one, { 'Idempotency-Key': 'key-3' }],
+        'another secret': [one, await signed('key-3', one, now, 'another')],
+        'another body': [two, await signed('key-3', one)],
+        'another key': [one, { ...(await signed('key-1', one)), 'Idempotency-Key': 'key-3' }],
+        'an old one': [one, await signed('key-3', one, now - 6 * 60_000)],
+        'one of the future': [one, await signed('key-3', one, now + 6 * 60_000)],
+        'half a signature': [one, { 'Idempotency-Key': 'key-3', 'X-Viz-Signature': (await signed('key-3', one))['X-Viz-Signature'].slice(0, -2) }],
+      }
+      for (const [what, [body, headers]] of Object.entries(refused)) assert.equal(await post(body, headers), 401, `${program.attrs.title}: ${what}`)
+      await until(() => said.split('\n').length > 3)
+      assert.deepEqual(said.trim().split('\n'), ['listening', 'firing Zu viel «heiß»', 'resolved Zu viel «heiß»'])
+    } finally {
+      run.kill()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 })
 
 test('every PromQL and JSON block parses', () => {

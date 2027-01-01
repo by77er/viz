@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileConfig, groupKey, groupLabels, inhibitedBy, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
+import { compileConfig, effectiveConfig, groupKey, groupLabels, inhibitedBy, inhibitors, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
 import { classify, maxWindowMs } from '../src/classify'
 import { slackPayload, webhookPayload } from '../src/payload'
 import { parseRuleFile } from '../src/rules'
@@ -308,7 +308,7 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     return r.config
   }
   const base = {
-    receivers: [{ name: 'default', webhook_configs: [{ url: 'https://hooks.example/default' }] }, { name: 'db', webhook_configs: [{ url: 'https://hooks.example/db' }] }, { name: 'audit', slack_configs: [{ api_url: 'https://hooks.example/slack' }] }],
+    receivers: [{ name: 'default', webhook_configs: [{ url: 'https://hooks.example.com/default' }] }, { name: 'db', webhook_configs: [{ url: 'https://hooks.example.com/db' }] }, { name: 'audit', slack_configs: [{ api_url: 'https://hooks.example.com/slack' }] }],
   }
 
   it('routes depth-first: first matching child wins, `continue` keeps going, no match falls back to the parent', () => {
@@ -356,6 +356,38 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     }
   })
 
+  it('bounds what one receiver and its delivery may spend; a config stored before that keeps its destinations and gets the nearest value', () => {
+    const hooks = (n: number) => Array.from({ length: n }, (_, i) => ({ url: `https://receiver.example.com/${i}` }))
+    const config = (webhooks: number, slack: number, delivery: object) => ({
+      ...base,
+      route: { receiver: 'a' },
+      receivers: [{ name: 'a', webhook_configs: hooks(webhooks), slack_configs: hooks(slack).map((h) => ({ api_url: h.url })) }],
+      delivery,
+    })
+    const problems = (input: unknown) => {
+      const r = compileConfig(input)
+      return r.ok ? [] : r.errors.map((e) => `${e.path}: ${e.message}`)
+    }
+    expect(problems(config(10, 6, {}))).toEqual([])
+    expect(problems(config(10, 7, {}))).toEqual(['receivers[0]: receiver "a" has 17 destinations; the limit is 16'])
+    expect(problems(config(1, 0, { max_attempts: 50, base_backoff: '1s', max_backoff: '1h', timeout: '30s' }))).toEqual([])
+    expect(problems(config(1, 0, { max_attempts: 1, base_backoff: '1h', timeout: '100ms' }))).toEqual([]) // max_backoff follows it up
+    expect(problems(config(1, 0, { max_attempts: 51, base_backoff: '999ms', max_backoff: '61m', timeout: '31s' }))).toEqual([
+      'delivery.max_attempts: max_attempts must be an integer from 1 to 50',
+      'delivery.base_backoff: must be from 1s to 1h',
+      'delivery.max_backoff: must be from 1s to 1h',
+      'delivery.timeout: must be from 100ms to 30s',
+    ])
+    expect(problems(config(1, 0, { base_backoff: '2h', max_backoff: '5m', timeout: '99ms' }))).toEqual([
+      'delivery.base_backoff: must be from 1s to 1h',
+      'delivery.max_backoff: must be from 1h to 1h',
+      'delivery.timeout: must be from 100ms to 30s',
+    ])
+    const stored = effectiveConfig(config(20, 5, { max_attempts: 50, base_backoff: '1ms', max_backoff: '30d', timeout: '10m' }), null)!
+    expect(stored.receivers.get('a')!.length).toBe(25)
+    expect(stored.delivery).toEqual({ maxAttempts: 50, baseBackoffMs: 1000, maxBackoffMs: 3_600_000, timeoutMs: 30_000 })
+  })
+
   it('inhibits targets that share the `equal` labels with a firing source, and never lets an alert inhibit itself', () => {
     const cfg = compile({ ...base, route: { receiver: 'default' }, inhibit_rules: [{ source_match: { severity: 'critical' }, target_match_re: { severity: 'warning|critical' }, equal: ['cluster'] }] })
     const src = { fingerprint: 's', labels: { alertname: 'Down', severity: 'critical', cluster: 'a' } }
@@ -367,6 +399,50 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     expect(inhibitedBy(cfg.inhibit, src.labels, [src])).toBeNull()
     // A label missing on both sides counts as equal.
     expect(inhibitedBy(cfg.inhibit, { severity: 'warning' }, [{ fingerprint: 't', labels: { severity: 'critical' } }])).toBe('t')
+  })
+
+  it('answers for many targets and times as for one at a time, and goes over the sources once', () => {
+    const cfg = compile({
+      ...base, route: { receiver: 'default' },
+      inhibit_rules: [
+        { source_match: { severity: 'critical' }, target_match_re: { severity: 'warning|critical' }, equal: ['cluster', 'zone'] },
+        { source_match_re: { zone: '.+' }, target_match: { severity: 'info' }, equal: [] },
+        { source_match: { alertname: 'A' }, target_match_re: { alertname: 'A|B' }, equal: ['severity'] },
+      ],
+    })
+    // The rule as it is documented, one source at a time.
+    const plain = (target: Record<string, string>, sources: { fingerprint: string; labels: Record<string, string> }[]) => {
+      const is = (m: (typeof cfg.inhibit)[number]['source'], l: Record<string, string>) => m.length === 0 || silencedBy([{ id: 'x', matchers: m, startsAt: 0, endsAt: 2 }], l, 1).length > 0
+      for (const r of cfg.inhibit) {
+        if (!is(r.target, target)) continue
+        const s = sources.find((x) => is(r.source, x.labels) && !(is(r.source, target) && is(r.target, x.labels)) && r.equal.every((n) => (x.labels[n] ?? '') === (target[n] ?? '')))
+        if (s) return s.fingerprint
+      }
+      return null
+    }
+    const all = ['A', 'B', 'C'].flatMap((alertname) => ['critical', 'warning', 'info', ''].flatMap((severity) => ['a', 'b', ''].flatMap((cluster) => ['x', ''].map((zone) => Object.fromEntries(Object.entries({ alertname, severity, cluster, zone }).filter(([, v]) => v !== ''))))))
+      .map((labels, i) => ({ fingerprint: `f${i}`, labels }))
+    let [muted, free] = [0, 0]
+    for (let from = 0; from < all.length; from += 5) {
+      // They begin and end at times of their own, some at the same time, and some never end.
+      const sources = all.filter((_, i) => i >= from && (i - from) % 3 === 0).map((s, i) => ({ ...s, from: (i * 7) % 10, until: i % 5 === 0 ? Infinity : ((i * 7) % 10) + (i % 4) }))
+      let asked = 0
+      const by = inhibitors(cfg.inhibit, () => (asked++, sources))
+      for (const t of all) {
+        for (const at of [11, 0, 5, 3, 4, 9, 6]) {
+          const firing = sources.filter((s) => s.from <= at && at < s.until)
+          const one = by(t.labels, at)
+          expect(one !== null, `${from} ${at} ${JSON.stringify(t.labels)}`).toBe(plain(t.labels, firing) !== null)
+          // Whoever is named does it on its own.
+          if (one !== null) expect(plain(t.labels, firing.filter((s) => s.fingerprint === one))).toBe(one)
+          if (one === null) free++
+          else muted++
+        }
+      }
+      expect(asked).toBe(1)
+    }
+    expect(muted).toBeGreaterThan(500)
+    expect(free).toBeGreaterThan(500)
   })
 
   it('matches silences by matchers and time window', () => {
@@ -411,5 +487,20 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     const s = slackPayload(g, alerts, '#ops', 5000)
     expect(s).toMatchObject({ channel: '#ops', text: '[FIRING:1] Down', attachments: [{ color: 'danger', title: '[FIRING:1] Down', text: '• i1 down\n✓ i2 down', ts: 5 }] })
     expect(slackPayload(g, [alerts[0]!], null, 0)).toMatchObject({ text: '[RESOLVED] Down', attachments: [{ color: 'good' }] })
+  })
+
+  it('a Slack message carries names, labels, annotations and receivers as text: no mention, no link, no entity of theirs', () => {
+    const hostile = (n: string) => `<!channel> <https://elsewhere.example/${n}|open> &lt;${n}&gt; a<b && c>d`
+    const texts = (m: unknown): string[] => (typeof m === 'string' ? [m] : typeof m === 'object' && m !== null ? Object.values(m).flatMap(texts) : [])
+    const g = { groupKey: 'k', receiver: hostile('receiver'), groupLabels: { alertname: hostile('name'), service: hostile('group') }, externalUrl: '' }
+    const alert = (fingerprint: string, annotations: Record<string, string>) => ({ fingerprint, labels: { alertname: hostile('name'), service: hostile('group'), pod: hostile(`pod ${fingerprint}`) }, annotations, status: 'firing' as const, startsAt: 0, endsAt: null })
+    const m = slackPayload(g, [alert('a', { summary: hostile('summary') }), alert('b', { description: hostile('description') }), alert('c', {})], null, 0)
+    expect(texts(m).length).toBeGreaterThan(5)
+    for (const t of texts(m)) expect(t, t).not.toMatch(/[<>]|&(?!amp;|lt;|gt;)/)
+    // Slack turns the three entities back, and shows what was written.
+    const read = (t: string) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    expect(read(m.text)).toBe(`[FIRING:3] ${hostile('name')} (service=${hostile('group')})`)
+    expect(read(m.attachments[0]!.text).split('\n')).toEqual([`• ${hostile('summary')}`, `• ${hostile('description')}`, `• pod=${hostile('pod c')}`])
+    expect(read(m.attachments[0]!.footer)).toBe(hostile('receiver'))
   })
 })

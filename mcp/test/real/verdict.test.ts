@@ -19,8 +19,8 @@ const EXPRESSIONS = [
   ...['Inf', '0x1f', '1_000', 'x{}', '{}', 'x > bool y', 'rate(x[5m] offset 1m)', 'histogram_quantile(0.9, sum by (le) (rate(x_bucket[5m])))', 'x[5m] smoothed', 'step()', 'range()'],
   ...['holt_winters(x[5m], 0.5, 0.5)', 'no_such_function(x)', 'rate(x)', 'sum(x', 'x{a=b}', '{service_name="a"} |= "x"', 'x +', 'sum by (a) x', 'x[5m', 'x offset'],
 ]
-/** What the engine's plan takes and its evaluation does not have: said as valid until the plan knows. */
-const NOT_EVALUATED = /^(?:limitk|limit_ratio|info|step|range|histogram_(?:avg|count|fraction|stddev|stdvar|sum))\(/
+/** What PromQL has and the engine does not: the plan refuses it by name, and no place in the expression is wrong. */
+const LACKED = /^(?:limitk|limit_ratio|info|step|range|histogram_(?:avg|count|fraction|stddev|stdvar|sum))\(/
 
 let w: RealWorld
 const END = 1_795_003_200
@@ -37,24 +37,31 @@ describe('validate_query and the engine', () => {
     const differ: string[] = []
     let refused = 0
     let placed = 0
+    let lacked = 0
     for (const expr of EXPRESSIONS) {
       const plan = await w.ask('/api/v1/plan', { query: expr, ...RANGE })
       const r = await rest(w.h, w.agent, 'validate_query', { expr, ...args })
       expect(r.status, `${expr}: ${r.text}`).toBe(200)
       if (r.structured.valid !== (plan.status === 'success')) differ.push(`${expr}: ${r.text.split('\n')[0]} The engine: ${plan.error ?? 'valid'}`)
       if (r.structured.valid) continue
-      refused++
       const error = r.structured.data.items.find((x: any) => x.severity === 'error')
       expect(error, r.text).toBeDefined()
+      if (LACKED.test(expr)) {
+        lacked++
+        expect(error.code, r.text).toBe('unsupported')
+        continue
+      }
+      refused++
       if (error.position) placed++
     }
     expect(differ).toEqual([])
     // The list holds both kinds, and this server's parser finds the place in nearly all that are refused.
+    expect(lacked).toBe(EXPRESSIONS.filter((x) => LACKED.test(x)).length)
     expect(refused).toBeGreaterThan(10)
     expect(placed).toBeGreaterThanOrEqual(refused - 3)
   })
 
-  it('what is valid also runs, but for what the plan does not know yet', async () => {
+  it('what is valid also runs', async () => {
     const failed: string[] = []
     for (const expr of EXPRESSIONS) {
       const r = await rest(w.h, w.agent, 'validate_query', { expr, ...args })
@@ -62,7 +69,7 @@ describe('validate_query and the engine', () => {
       const run = await w.ask('/api/v1/query', { query: expr, time: String(END) })
       if (run.status !== 'success') failed.push(`${expr}: ${run.errorType}: ${run.error}`)
     }
-    expect(failed.filter((x) => !NOT_EVALUATED.test(x))).toEqual([])
+    expect(failed).toEqual([])
   })
 
   it('this server\'s own parser takes nearly all that the engine takes, so the names in it are checked', async () => {
@@ -75,6 +82,6 @@ describe('validate_query and the engine', () => {
         unread.push(expr)
       }
     }
-    expect(unread.filter((x) => !NOT_EVALUATED.test(x))).toEqual([])
+    expect(unread).toEqual([])
   })
 })

@@ -137,6 +137,15 @@ describe('propose', () => {
     expect(await snapshot(t)).toBe(before)
   })
 
+  it('what the copies of all changes add is counted together, and refused before the control plane is asked', async () => {
+    const before = await snapshot(t)
+    const change = (i: number) => ({ name: `c${i}`, reason: 'r', ops: Array.from({ length: 10 }, (_, j) => ({ op: 'copy', from: '/panels', path: `/panels/copy_${i}_${j}` })) })
+    const r = await rest(h, agent.key, 'propose_dashboard_change', { id: 'service_red', base_revision: await revisionOf('service_red'), changes: Array.from({ length: 5 }, (_, i) => change(i)) })
+    expect(r.status, r.text).toBe(422)
+    expect(r.text).toContain('The copies in this patch would add more than')
+    expect(await snapshot(t)).toBe(before)
+  })
+
   it('proposes a new dashboard: held by the control plane, nothing created; a retry returns the same proposal; only a person applies it', async () => {
     const spec = example('k8s_node_overview', 'k8s_proposed')
     const r = await rest(h, agent.key, 'propose_dashboard_change', { spec, message: 'A node view for on-call' })

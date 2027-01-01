@@ -36,7 +36,7 @@ const OP_SCHEMA = {
 const CHANGE_NAME = '^[a-z][a-z0-9_-]{0,47}$'
 
 /** Signs that a string is a copy of cleaned display text rather than what is stored. */
-const SANITIZED = /…\[\+\d+ chars\]|…\[cut to fit|\bhxxps?\[:\/\/\]|\b(?:javascript|vbscript|mailto|data)\[:\]|\bwww\[\.\]| ⏎ |�/
+const SANITIZED = /…\[\+\d+ chars\]|…\[cut to fit|\[:\/\/\]|\b(?:javascript|vbscript|mailto|data)\[:\]|www\[\.\]| ⏎ | ␠×\d+ |[∶♯�]/
 
 function sanitizedCopies(value: unknown, path: string, out: string[]): void {
   if (out.length >= 20) return
@@ -207,8 +207,9 @@ async function runChange(name: string, mode: Mode, s: Session, args: Record<stri
     if (!before) candidate = args.spec as Dashboard
     else {
       let doc: unknown = before
+      const copies = { used: 0 } // counted over all changes, as control does
       for (const ch of changes) {
-        const r = applyOps(doc, ch.ops)
+        const r = applyOps(doc, ch.ops, copies)
         if (!r.ok) {
           patchFailure = { change: ch.name, index: r.error.index, message: r.error.message }
           break
