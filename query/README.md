@@ -1631,6 +1631,11 @@ All measured here, locally (Linux x86-64, 4 cores shared with other builds, Node
 workerd through `@cloudflare/vitest-plugin` 1.8), on 2026-11-18 and 19. Nothing in this
 section ran on Cloudflare (the Worker itself did, in two staged trials: `deploy/README.md`).
 
+**Every answer held against `/openapi.json` (D124, 2027-01-01):** `test/world.ts` passes what each test gets through `docs/test/document.mjs`: a status, a media
+type, a field or an accepted parameter that the document does not have fails the test. The suite, 245 of 245 in 27 files, with `main` at 2fc093e6. New: every path of the list answers each method as the document
+says, and a POST takes its parameters from the body (`routes.test.ts`). Four mutants of the document, all named `D124`, on a copy whose unmutated files had passed: 4 of 4
+killed. On a stage the same day, QRY-43 does the same with data of its own.
+
 **Bodies up to their limit, and the two headers (2026-12-24, again 2026-12-31 after merging `main`):** the suite, 222 of 222 in 24
 files. New: a form body that does not end is refused at the limit and let go (`params.test.ts`), and every route, its errors, a
 preflight and `/healthz` say `no-store` and `nosniff` (`http.test.ts`); three of these tests fail on the source before. Mutants, on a copy:

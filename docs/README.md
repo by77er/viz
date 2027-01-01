@@ -209,6 +209,10 @@ what catches them (D11 is the exception: it tests freshness).
   without their table; a code of the control plane in neither list, and one in a list though it is gone; a code without words. **10 of 10 killed**: six by the tests, four by the build.
   D70 to D76 (the same day) are of the address that an error gives: a code without words, words for one that is gone, rows without an id,
   two rows with one id, every address to one row, a table that the page leaves out, a row with its placeholder left in. **7 of 7 killed**, three of them by the build.
+  D63 to D66 and D77 to D92 (the same day) are of `/openapi.json` and the tables of routes made from it: a route with another method or scope, or sent an answer it never has; a field,
+  a name, a group or a parameter that is missing; two services' schemas of one name; a path described twice; a description that cites viz's records; a table without what a path needs, without
+  what viz lacks, or with words that leave a parameter out; and three ways for the check of the services' answers to pass whatever it finds. **20 of 20 killed**, three by the build; D86
+  (a query's parameters in the address and in the body) survived its first run and has a test since.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight

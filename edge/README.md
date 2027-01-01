@@ -807,6 +807,9 @@ Conflict risk with the unmerged branches: none in `edge/`.
 
 ## Verification
 
+2027-01-01, every answer held against `/openapi.json` (D124): `test/helpers.ts` passes what the tests get through `docs/test/document.mjs`, so an answer
+that the document does not have fails the test that got it. 321 of 321 in 24 files; `tsc` clean. Three mutants of the document (`document (D124): …`), on a copy: 3 of 3 killed.
+
 ```
 npm install
 npx vitest run --maxWorkers=2   # 62 tests in 8 files, in workerd, against the real Shard

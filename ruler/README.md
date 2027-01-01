@@ -1650,6 +1650,9 @@ data names the tenant.
 
 ## Verification
 
+Every answer is held against `openapi.json` (2027-01-01, D124): `test/api.ts` passes what the tests get through `docs/test/document.mjs`. Its first run found 400, 413 and 503 missing
+from most operations, and two paths that refuse in Prometheus' form and not in the other; the document has them now. 731 of 731 in 34 files, `tsc` clean. Mutants 503 and 504, on a copy: 2 of 2 killed.
+
 `dryRun` is read by `contracts/dry-run.ts`, as in control (2026-12-31, D139): `http.test.ts` and `monitors.test.ts` 49 of 49, `tsc` clean, the seven mutants about it (33, 260 to 265, on a copy) killed.
 
 Bodies up to their limit, and `no-store` and `nosniff` on every answer (2026-12-24, again 2026-12-31 after merging `main`): 451 of 451
