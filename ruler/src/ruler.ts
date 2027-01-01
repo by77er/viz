@@ -42,8 +42,8 @@ import type {
 import { ANOMALY_LIMIT_DEFAULTS, anomalyLimits, emptyStatus, evalAnomaly, fullAnomalyWrite, historyOf, maxClass, newAnomalyRt, readAnomalyRows, type AnomalyEval, type AnomalyRt } from './anomaly'
 import type { AnomalyWrite } from './anomalystore'
 import { MAX_BACKTEST_STEPS, resolutionNote } from './backtest'
-import { anomalyWarmPoints, anomalyWarmReads, backtestAlert, backtestAnomaly, backtestSlo, CPU, HISTORY_LIMIT_DEFAULTS, historyBudgets, MAX_WARMUP_ATTEMPTS, readWarmup, sloWarmReads, warmAnomaly, warmSlo, warmupBody, warmupStatus, type HistoryIo, type Read } from './history'
-import { allRows, cloneSloRt, emptySloStatus, evalSlo, newSloRt, readSloRows, SLO_LIMIT_DEFAULTS, sliExpressions, sloHistory, tickRows, type SloEval, type SloRow, type SloRt } from './slo'
+import { anomalyWarmPoints, anomalyWarmReads, backtestAlert, backtestAnomaly, backtestSlo, byStep, CPU, HISTORY_LIMIT_DEFAULTS, historyBudgets, MAX_REREAD_ATTEMPTS, MAX_WARMUP_ATTEMPTS, readWarmup, rereadPauseMs, sloWarmReads, warmAnomaly, warmSlo, warmupBody, warmupStatus, type HistoryIo, type Read } from './history'
+import { allRows, askForLess, cloneSloRt, emptySloStatus, evalSlo, newSloRt, noteRefusal, readSloRows, shownSloRule, SLO_LIMIT_DEFAULTS, sliExpressions, sloHistory, sloRequest, tickRows, type SloBlocks, type SloEval, type SloRequest, type SloRow, type SloRt, type SloStep } from './slo'
 import { classify } from './classify'
 import type { ServiceKeyResult, TenantServiceRpc } from '../../contracts/control'
 import type { RecordedSamplesRpc } from '../../contracts/ingest'
@@ -251,10 +251,26 @@ const asAlerting = (r: AnomalyRule | SloRule): AlertingRule => r as unknown as A
  * only once this release has evaluated, saved or imported it. A release before them that evaluates
  * and is rolled forward before its own heartbeat leaves no trace: that window is the one place
  * stale health can show (until the group's next evaluation; D95, review H-3).
+ *
+ * `sloCounted: 1` says the same of SLO buckets: that the release which wrote the row counts them
+ * (contract version 6, D117). A load that finds a row without it warms every SLO rule from history again
+ * (`recountSlos`), after an upgrade and after a rollback alike.
  */
-type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number, (number | null)?]>; ruleHealth?: number }
+type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number, (number | null)?]>; ruleHealth?: number; sloCounted?: number }
 
 const EMPTY: ReadonlyMap<string, Alert> = new Map()
+
+/**
+ * An evaluator's answer as the series of its request's time, and those of the earlier times a `range` asked for.
+ * An evaluator from before `range` answers the instant: no earlier times.
+ */
+function answerAt(result: PromVector | PromScalar | PromMatrix, ask?: SloRequest): { series: Series[]; earlier: SloStep[] } {
+  if (result.resultType !== 'matrix' || !ask?.range) return { series: toSeries(result as PromVector | PromScalar), earlier: [] }
+  const at = byStep(result)
+  const earlier: SloStep[] = []
+  for (let ts = ask.range.startMs; ts < ask.timeMs; ts += ask.range.stepMs) earlier.push({ ts, series: at.get(ts) ?? [] })
+  return { series: at.get(ask.timeMs) ?? [], earlier }
+}
 
 export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
   protected tenant = ''
@@ -275,6 +291,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
   private lastHeartbeatMs = 0
   /** The stored cursor has `Cursor.ruleHealth`; until it does, the next tick writes the heartbeat (after `load` deleted the rows). */
   private cursorKeepsHealth = true
+  /** The stored cursor has `Cursor.sloCounted`; until it does, likewise. */
+  private cursorCountsSlos = true
   private samplesDropped = 0
   private ticking = false
   private tickFailures = 0
@@ -477,6 +495,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     const cursor = meta.has('cursor') ? (JSON.parse(meta.get('cursor') as string) as Cursor) : null
     this.lastHeartbeatMs = cursor?.at ?? 0
     this.cursorKeepsHealth = cursor === null || (typeof cursor.ruleHealth === 'number' && cursor.ruleHealth >= 1)
+    this.cursorCountsSlos = cursor === null || (typeof cursor.sloCounted === 'number' && cursor.sloCounted >= 1)
     this.samplesDropped = cursor?.samplesDropped ?? 0
 
     for (const row of this.exec<{ name: string; spec: string; not_before: number }>(`SELECT name, spec, not_before FROM rule_group WHERE tenant = ?`, t)) {
@@ -537,6 +556,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       const w = readWarmup(row.body)
       if (w) g.warmup.set(row.rule_key, w)
     }
+    if (!this.cursorCountsSlos) this.recountSlos()
     if (cursor) {
       for (const [name, c] of Object.entries(cursor.groups)) {
         const g = this.groups.get(name)
@@ -586,6 +606,25 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     this.handoffDepth = h?.n ?? 0
     this.handoffOldest = h?.oldest ?? null
     this.handoffNextSeq = (h?.top ?? 0) + 1
+  }
+
+  /**
+   * The last heartbeat is of a release that took an SLO's buckets from the samples inside them, so they are a few
+   * percent off, and empty where samples came no oftener than evaluations. Every SLO rule is warmed from
+   * history once more, counted. Until that is done, and if the read is refused, it goes on with the
+   * buckets it has, and its alerts with them. Rows only; the first tick runs the warm-ups.
+   */
+  private recountSlos(): void {
+    const pending = warmupStatus([], historyBudgets(this.cfg.limits).warmup)
+    this.ctx.storage.transactionSync(() => {
+      for (const g of this.groups.values()) {
+        for (const r of (g.spec.sloRules ?? []) as SloRule[]) {
+          if (g.slo.get(r.key)?.unreadable || g.warmup.get(r.key)?.status === 'pending') continue
+          this.putWarmup(g.spec.name, r.key, pending)
+          g.warmup.set(r.key, { ...pending })
+        }
+      }
+    })
   }
 
   /** Memory for one SLO rule from its rows; rows a newer release wrote are refused and kept. */
@@ -846,9 +885,15 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       for (const indexes of stages) {
         if (!current()) return
         const requests: EvalRequest[] = []
+        const sloAsked = new Map<string, SloRequest>()
         for (const i of indexes) {
           const rule = rules[i] as AnyRule
-          requests.push({ id: rule.key, promql: rule.expr, timeMs: queryTime })
+          if (rule.kind === 'slo') {
+            // Its bucket, and the last few again: what came late counts, and so does what a skipped evaluation missed.
+            const ask = sloRequest(rule, g.slo.get(rule.key) as SloRt, queryTime, g.spec.intervalMs)
+            sloAsked.set(rule.key, ask)
+            requests.push({ id: rule.key, ...ask })
+          } else requests.push({ id: rule.key, promql: rule.expr, timeMs: queryTime })
           if (rule.kind !== 'record' && rule.noData?.expr) requests.push({ id: `${rule.key}#presence`, promql: rule.noData.expr, timeMs: queryTime })
         }
         const results = new Map<string, EvalResult>()
@@ -863,6 +908,22 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
           batchError = errorText(e)
         }
         if (!current()) return
+        // An SLO whose read was over a limit of the engine asks for fewer buckets at once, twice at most: a
+        // bucket that is not read is missing for good, and an outage may need it.
+        for (let less = this.sloRetries(g, rules, indexes, results, queryTime); less.length > 0; less = this.sloRetries(g, rules, indexes, results, queryTime)) {
+          for (const r of less) sloAsked.set(r.id, r)
+          try {
+            if (timedOut) throw timedOut
+            const answers = await Promise.race([(evaluator as BatchEvaluator).evaluate(less, { signal: abort.signal }), hard])
+            for (const r of less) results.delete(r.id)
+            for (const r of answers) results.set(r.id, r)
+          } catch (e) {
+            for (const r of less) results.set(r.id, { id: r.id, ok: false, error: errorText(e) })
+            break
+          }
+          if (!current()) return
+        }
+        if (!current()) return
         for (const i of indexes) {
           const rule = rules[i] as AnyRule
           const res = results.get(rule.key)
@@ -871,11 +932,12 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
           let error = batchError ?? (res === undefined ? 'the evaluator returned no result for this rule' : res.ok ? null : res.error)
           if (error === null && wantsPresence) error = pres === undefined ? 'the evaluator returned no result for the no-data check' : pres.ok ? null : `no-data check: ${pres.error}`
           let series: Series[] = []
+          let earlier: SloStep[] = []
           let presence: Series[] | null = null
           if (error === null) {
             try {
-              series = toSeries((res as Extract<EvalResult, { ok: true }>).result)
-              if (pres?.ok) presence = toSeries(pres.result)
+              ;({ series, earlier } = answerAt((res as Extract<EvalResult, { ok: true }>).result, sloAsked.get(rule.key)))
+              if (pres?.ok) presence = answerAt(pres.result).series
             } catch (e) {
               error = errorText(e)
             }
@@ -883,6 +945,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
           if (error !== null) {
             // The query failed: say so, and leave the rule's alerts exactly as they were.
             g.evaluatorErrors++
+            if (rule.kind === 'slo') noteRefusal(g.slo.get(rule.key) as SloRt, error)
             setHealth(rule, error, res?.durationMs ?? null)
             continue
           }
@@ -909,7 +972,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
             // rings are evaluated on a working copy, adopted only after the commit.
             const rt = g.slo.get(rule.key) as SloRt
             const work = cloneSloRt(rt)
-            const ev = evalSlo(rule, work, series, queryTime, g.spec.intervalMs)
+            const ev = evalSlo(rule, work, series, queryTime, g.spec.intervalMs, true, earlier)
             if (!ev.ok) {
               rt.status = ev.status
               setHealth(rule, ev.error, res?.durationMs ?? null)
@@ -956,6 +1019,19 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     g.lastDurationMs = Date.now() - started
   }
 
+  /** The shorter reads of the SLO rules whose read was refused as over a limit; none for one that asked for its own bucket alone. */
+  private sloRetries(g: GroupRt, rules: AnyRule[], indexes: number[], results: Map<string, EvalResult>, queryTime: number): EvalRequest[] {
+    const out: EvalRequest[] = []
+    for (const i of indexes) {
+      const rule = rules[i] as AnyRule
+      const res = results.get(rule.key)
+      if (rule.kind !== 'slo' || !res || res.ok) continue
+      const ask = askForLess(rule, g.slo.get(rule.key) as SloRt, queryTime, g.spec.intervalMs, res.error)
+      if (ask) out.push({ id: rule.key, ...ask })
+    }
+    return out
+  }
+
   /**
    * Persist the tick's transitions, their hand-off rows and the rule health that changed in one
    * transaction, then adopt the new state.
@@ -994,8 +1070,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         // finds both or neither. Whole batches of series per row, never a row per series: version 1
         // rewrites them all, version 2 the head and the block of this tick's points.
         for (const { rule, anomaly } of staged) if (anomaly?.changed && anomaly.write) this.writeAnomalyState(g.spec.name, rule.key, anomaly.write)
-        // SLO rings likewise: the head and the current block of each ring, as whole batches.
-        for (const { rule, slo } of staged) if (slo?.ev.changed) this.writeSloTick(g, rule as SloRule, slo.rt)
+        // SLO rings likewise: the head and the blocks whose buckets changed, as whole batches.
+        for (const { rule, slo } of staged) if (slo?.ev.changed) this.writeSloTick(g, rule as SloRule, slo.rt, slo.ev.blocks)
         // Rule health: a changed chunk is written whole, with this tick's values for the rules it evaluated.
         for (const c of chunks) this.putHealth(g, c, (key) => health.get(key) ?? g.rules.get(key))
         const handoff = this.enqueueHandoff(updates, ts)
@@ -1083,12 +1159,13 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
 
   /**
    * Inside a transaction: one SLO tick's rows. The head and the current block of each ring are
-   * replaced; blocks that left the rings are deleted (3 rows written a tick, plus a delete when a
+   * replaced, and an earlier block when a late sample or a skipped evaluation changed a bucket in
+   * it; blocks that left the rings are deleted (3 rows written a tick, plus a delete when a
    * block leaves). `rt.stateBytes` is kept as the sum of the rule's row bytes.
    */
-  private writeSloTick(g: GroupRt, rule: SloRule, rt: SloRt): void {
+  private writeSloTick(g: GroupRt, rule: SloRule, rt: SloRt, blocks: SloBlocks): void {
     const t = this.tenant
-    const { rows, keepFine, keepCoarse } = tickRows(rt, rule, g.spec.intervalMs)
+    const { rows, keepFine, keepCoarse } = tickRows(rt, rule, g.spec.intervalMs, blocks)
     for (const r of rows) {
       this.exec(`INSERT INTO slo_state (tenant, grp, rule_key, part, block, body) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT (tenant, grp, rule_key, part, block) DO UPDATE SET body = excluded.body`, t, g.spec.name, rule.key, r.part, r.block, r.body)
@@ -1119,6 +1196,9 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
    * the rule starts cold. A warm-up the CPU model prices over `maxWarmupCpuMs` is refused (the rule
    * starts cold); one that fits that but not what this alarm's warm-ups have left waits for the
    * next alarm, without counting an attempt. Returns the keys of rules that wait.
+   *
+   * A rule that has state already (`recountSlos`) never waits and never starts cold: it goes on with
+   * what it has until a warm-up has replaced it, and one that failed is tried again after a pause, for about an hour.
    */
   private async warmUp(g: GroupRt, endTs: number, current: () => boolean): Promise<Set<string>> {
     const waiting = new Set<string>()
@@ -1129,6 +1209,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     for (const rule of stateRules(g.spec)) {
       const job = g.warmup.get(rule.key)
       if (!job || job.status !== 'pending') continue
+      if (job.nextAttemptAt && this.now() < job.nextAttemptAt) continue
       const base0: WarmupStatus = { ...job, attempts: job.attempts }
       const unreadable = rule.kind === 'anomaly' ? g.anomaly.get(rule.key)?.unreadable : g.slo.get(rule.key)?.unreadable
       if (unreadable) {
@@ -1145,6 +1226,9 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         reads = slo.coarse ? [slo.fine, slo.coarse] : [slo.fine]
       }
       const base: WarmupStatus = { ...warmupStatus(reads, budget), attempts: job.attempts }
+      const keeps = this.hasState(g, rule)
+      const cold = keeps ? 'the rule goes on with the state it had' : 'the rule started cold'
+      const wait = () => void (keeps || waiting.add(rule.key))
       const finish = (w: WarmupStatus, write?: () => void) => {
         if (!current()) return
         this.ctx.storage.transactionSync(() => {
@@ -1162,7 +1246,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       const room = Math.min(budgets.warmupCpuMs, this.warmupCpuLeftMs)
       const deferred = (why: string) => {
         finish({ ...base, status: 'pending', attempts: job.attempts, message: `waiting for the next alarm: ${why}`, finishedAt: null })
-        waiting.add(rule.key)
+        wait()
       }
       // (With nothing spent yet a warm-up always runs, so a budget below `CPU.base` refuses rather than waits forever.)
       if (room < budgets.warmupCpuMs && room < CPU.base / 1000) {
@@ -1180,9 +1264,11 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         used = run.ok ? run.cpu.modelledMs : 'refused' in run ? (run.cpu?.spentMs ?? Math.ceil(CPU.base / 1000)) : room
       } catch (e) {
         const attempts = job.attempts + 1
-        const last = attempts >= MAX_WARMUP_ATTEMPTS
-        finish({ ...base, status: last ? 'failed' : 'pending', attempts, message: `the engine failed the read (${errorText(e)}); ${last ? 'the rule started cold' : 'tried again at the next tick'}`, finishedAt: last ? this.now() : null })
-        if (!last) waiting.add(rule.key)
+        const last = attempts >= (keeps ? MAX_REREAD_ATTEMPTS : MAX_WARMUP_ATTEMPTS)
+        const pauseMs = keeps ? rereadPauseMs(attempts) : 0
+        const next = keeps ? `${cold}, and it is tried again after a pause of ${formatDuration(pauseMs)}` : 'tried again at the next tick'
+        finish({ ...base, status: last ? 'failed' : 'pending', attempts, message: `the engine failed the read (${errorText(e)}); ${last ? cold : next}`, finishedAt: last ? this.now() : null, ...(keeps && !last ? { nextAttemptAt: this.now() + pauseMs } : {}) })
+        if (!last) wait()
         continue
       } finally {
         this.warmupCpuLeftMs += room - Math.min(room, used)
@@ -1196,8 +1282,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       if (!run.ok) {
         // Refused before anything was evaluated (budget, memory, the engine's plan, the CPU model), or
         // stopped in a window (the rule's own refusal: a series cap, a state limit): nothing is kept.
-        if ('refused' in run) finish({ ...base, status: 'refused', attempts: job.attempts + 1, plan: run.plan, exceeded: run.exceeded, message: `${run.refused}; ${run.cpu ? 'the rule started cold' : run.countsRead ? 'only the series counts were read and the rule started cold' : 'nothing was fetched and the rule started cold'}`, finishedAt: this.now() })
-        else finish({ ...base, status: 'refused', attempts: job.attempts + 1, message: `${run.failed}; nothing was kept and the rule started cold`, finishedAt: this.now() })
+        if ('refused' in run) finish({ ...base, status: 'refused', attempts: job.attempts + 1, plan: run.plan, exceeded: run.exceeded, message: `${run.refused}; ${run.cpu ? cold : run.countsRead ? `only the series counts were read and ${cold}` : `nothing was fetched and ${cold}`}`, finishedAt: this.now() })
+        else finish({ ...base, status: 'refused', attempts: job.attempts + 1, message: `${run.failed}; nothing was kept and ${cold}`, finishedAt: this.now() })
         continue
       }
       const done: WarmupStatus = { ...base, status: 'done', attempts: job.attempts + 1, plan: run.plan, points: run.points, finishedAt: this.now() }
@@ -1270,9 +1356,10 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
    */
   private heartbeat(now: number): void {
     // After a load that distrusted the rows (and deleted them), at once: every row there is now was
-    // written by this release since, so they are trusted from here on.
-    if (this.groups.size === 0 || (now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth)) return
-    const cursor: Cursor = { at: now, samplesDropped: this.samplesDropped, groups: {}, ruleHealth: 1 }
+    // written by this release since, so they are trusted from here on. After one that has SLO rules
+    // recounted, too: their pending warm-ups are rows of their own by now.
+    if (this.groups.size === 0 || (now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth && this.cursorCountsSlos)) return
+    const cursor: Cursor = { at: now, samplesDropped: this.samplesDropped, groups: {}, ruleHealth: 1, sloCounted: 1 }
     for (const [name, g] of this.groups) cursor.groups[name] = [g.lastEvalMs, g.skipped, g.unobserved, g.evaluations, g.evaluatorErrors, g.lastDurationMs]
     const updates: AlertUpdate[] = []
     const dm = this.groups.get(DEADMAN_GROUP)
@@ -1289,6 +1376,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     this.noteHandoff(rows, now)
     this.lastHeartbeatMs = now
     this.cursorKeepsHealth = true
+    this.cursorCountsSlos = true
     this.registrationDue = true
   }
 
@@ -1459,7 +1547,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
             intervalMs: spec.intervalMs,
             offsetMs: g.offsetMs,
             nextEvaluationMs: this.ceilTick(g, now),
-            rules: allRules(spec).map((r): SavedRule => (r.kind === 'anomaly' ? { name: r.name, kind: r.kind, key: r.key, cost: r.cost, history: r.anomaly.history } : r.kind === 'slo' ? { name: r.name, kind: r.kind, key: r.key, cost: r.cost, slo: r.slo.history } : { name: r.name, kind: r.kind, key: r.key, cost: r.cost })),
+            rules: allRules(this.shown(spec)).map((r): SavedRule => (r.kind === 'anomaly' ? { name: r.name, kind: r.kind, key: r.key, cost: r.cost, history: r.anomaly.history } : r.kind === 'slo' ? { name: r.name, kind: r.kind, key: r.key, cost: r.cost, slo: r.slo.history } : { name: r.name, kind: r.kind, key: r.key, cost: r.cost })),
           }
         }),
       },
@@ -1696,6 +1784,11 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
 
   // ───────────────────────── views for the HTTP API ─────────────────────────
 
+  /** A group as callers see it: SLO rules with the expression a tick evaluates (`shownSloRule`), not the stored text. */
+  private shown(spec: RuleGroup): RuleGroup {
+    return spec.sloRules?.length ? { ...spec, sloRules: (spec.sloRules as SloRule[]).map((r) => shownSloRule(r, spec.intervalMs, this.cfg)) } : spec
+  }
+
   private anomalyStatus(g: GroupRt, rule: AnomalyRule) {
     const rt = g.anomaly.get(rule.key)
     const status = rt ? { ...rt.status, maxSeries: rule.anomaly.maxSeries } : emptyStatus(rule.anomaly.maxSeries)
@@ -1724,7 +1817,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       limit: g.spec.limit,
       lastEvaluationMs: g.lastEvalMs,
       lastDurationMs: g.lastDurationMs,
-      rules: allRules(g.spec).map((rule) => {
+      rules: allRules(this.shown(g.spec)).map((rule) => {
         const rt = g.rules.get(rule.key)
         const snap: RuleSnapshot = {
           rule,
@@ -1861,6 +1954,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         if (rt.rawRows !== null) bundle.sloState[key] = rt.rawRows
         else if (rule && rt.lastSlot !== null) bundle.sloState[key] = allRows(rt, rule, g.spec.intervalMs)
       }
+      // One whose buckets are still an earlier release's has a warm-up pending, which travels too.
+      bundle.sloCounted = 1
     }
     if (g.warmup.size > 0) bundle.warmup = Object.fromEntries(g.warmup)
     // Health and last evaluation of every rule evaluated here (D95).
@@ -1937,8 +2032,10 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       // Warm-up status travels with the state; a rule that arrives without state is warmed here.
       this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, t, spec.name)
       for (const r of stateRules(spec as RuleGroup)) {
-        const carried = bundle.warmup?.[r.key]
-        const w = carried ?? (this.hasState(g, r) ? null : warmupStatus([], historyBudgets(this.cfg.limits).warmup))
+        // An SLO's buckets from a release that did not count them are read from history again, as in `recountSlos`.
+        const recount = r.kind === 'slo' && bundle.sloCounted !== 1 && g.slo.get(r.key)?.unreadable === null
+        const carried = recount ? undefined : bundle.warmup?.[r.key]
+        const w = carried ?? (!recount && this.hasState(g, r) ? null : warmupStatus([], historyBudgets(this.cfg.limits).warmup))
         if (!w) continue
         this.putWarmup(spec.name, r.key, w)
         g.warmup.set(r.key, w)
@@ -1979,7 +2076,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
   async listGroups(tenant: string) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
-    return { status: 'ok' as const, groups: [...this.groups.values()].map((g) => g.spec) }
+    return { status: 'ok' as const, groups: [...this.groups.values()].map((g) => this.shown(g.spec)) }
   }
 
   async rules(tenant: string) {
@@ -1987,7 +2084,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     if (bad) return bad
     const rules: RuleStatus[] = []
     for (const g of this.groups.values()) {
-      for (const r of allRules(g.spec)) {
+      for (const r of allRules(this.shown(g.spec))) {
         const rt = g.rules.get(r.key)
         const status: RuleStatus = {
           group: g.spec.name,
