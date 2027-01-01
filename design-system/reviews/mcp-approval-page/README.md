@@ -10,8 +10,8 @@ it does not judge the page. The decision and its threat model are D107 in `../..
 
 ## The images
 
-`compare/` holds the 11 requests that the text page answered too, before and after side by side. `states/` holds the page's other 39 states, and what a browser
-without JavaScript is shown: `no-script`, and `no-script-text` one link further. Every one is there four ways, `<state>-<theme>-<width>.png`: light and dark, 1440 px and 400 px (44 and 164 images). The
+`compare/` holds the 11 requests that the text page answered too, before and after side by side. `states/` holds the page's other 40 states, and what a browser
+without JavaScript is shown: `no-script`, and `no-script-text` one link further. Every one is there four ways, `<state>-<theme>-<width>.png`: light and dark, 1440 px and 400 px (44 and 168 images). The
 comparisons at 400 px have two image pixels for a CSS pixel, all others one.
 
 To begin with:
@@ -23,7 +23,7 @@ To begin with:
 - what cannot be approved now: `states/limit-light-1440.png`, `states/limit-earlier-light-400.png`, `states/limit-hour-dark-400.png`;
 - what the page cannot approve at all: `compare/unknown-app-light-400.png`, `compare/not-offered-light-1440.png`, `states/expired-light-400.png`;
 - no: `states/declined-light-400.png` for a program on this device, `states/declined-site-light-1440.png` for a website;
-- waiting: `states/signing-in-long-light-400.png`, `states/approving-long-light-400.png`, `states/stopped-light-1440.png`;
+- waiting: `states/signing-in-long-light-400.png`, `states/approving-long-light-400.png`, `states/stopped-light-1440.png`, `states/stopped-early-light-400.png`;
 - the key: `states/key-refused-light-400.png`, `states/key-agent-dark-400.png`, `states/fewer-light-1440.png`.
 
 One set of numbers and times is used everywhere: the clock is 2026-12-24 22:50 UTC, the tenant `acme-prod`, the person Dana, the application
@@ -88,7 +88,7 @@ who has just said no may not want to go there.
 
 ## States
 
-The page has 50 drawn states (`app/e2e/connect-states.cjs`, where the answers behind each are written).
+The page has 51 drawn states (`app/e2e/connect-states.cjs`, where the answers behind each are written).
 
 | State | What it shows | Images |
 |---|---|---|
@@ -121,6 +121,7 @@ The page has 50 drawn states (`app/e2e/connect-states.cjs`, where the answers be
 | `long-tenant` | A tenant of 64 characters | `states/` |
 | `approving-long` | The approval has been on its way for more than 2 s: "Stop waiting", and Decline waits | `states/` |
 | `stopped` | The person stopped waiting: the approval may have gone through | `states/` |
+| `stopped-early` | A press too soon after that: it did not count, and the approval sent before may have gone through | `states/` |
 | `approving` | The approval is on its way: Approve is busy | `states/` |
 | `limit` | The tenant has no room for another connection | `states/` |
 | `limit-earlier` | No room, and the application has an earlier connection that could make some | `states/` |
@@ -207,8 +208,8 @@ at 165 ms and the scripts' work on a slowed processor; there is no budget for it
 
 ## Reviews
 
-`review-1.md` (24 December, reject) and `review-2.md` (31 December, reject, narrowly), each with its images beside it. Neither reviewer has seen what was done after the second.
-What became of the first one's findings is a table in the second. The second one's:
+`review-1.md` (24 December, reject), `review-2.md` (31 December, reject, narrowly) and `review-3.md` (1 January, approve with changes: once its one major is mended, no further design review is
+needed), each with its images beside it. What became of the first one's findings is a table in the second. The second one's:
 
 | Finding | What became of it |
 |---|---|
@@ -220,6 +221,14 @@ What became of the first one's findings is a table in the second. The second one
 | N6, the mark of a notice | Not done: the system's (`vz-notice`) |
 | N7, "Try again" over a button that works at once | "This ends in about 10 min." |
 | N8, unticking a box moves the buttons | Nothing: the reviewer's remark only |
+
+The third one tried the repairs of N1 to N5 and N7 on the running page and found them done. What it found besides:
+
+| Finding | What became of it |
+|---|---|
+| R1, a press within a second of "Stop waiting" is answered with "Nothing was approved", which the page cannot know | Once an approval was sent and not answered, a press that does not count says "That press did not count. The approval you sent before may or may not have gone through. Press Approve again; it is safe to repeat." The same claim stood in four more places and is gone from them too: a key that stopped working, a key that could not be checked, a request that is over, and a page past its hour. `connect.cjs` looks for it in each; five mutants; the state `stopped-early` |
+| R2, "You stopped waiting" has the mark of a failure | It has the yellow mark: something to mind |
+| R3, on a phone "That press did not count" is mostly below the edge of the screen after a second press on "Sign in" | Not done, as the reviewer suggests: nothing was changed by that press |
 
 ## How the images were made
 
