@@ -10,7 +10,7 @@ A dashboard is one JSON document: queries, panels that draw them, and a layout. 
 
 ## Make one {#create}
 
-This one shows the temperature from [Getting started](/docs/getting-started). It needs a key with `dashboards:apply` or `admin`. The key from Getting started has neither: [make one](/docs/keys-and-scopes#create).
+This one shows the temperature from [Getting started](/docs/getting-started). It needs a key with `dashboards:apply` or `admin`. The key from Getting started has neither: [make another key](/docs/keys-and-scopes#create).
 
 ```sh title=Make_a_dashboard check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/dashboards \

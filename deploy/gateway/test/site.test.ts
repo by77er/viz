@@ -419,7 +419,7 @@ describe('the docs\' 404 (contracts/site.json htmlNotFound; design review R6)', 
     expect(html).toContain('No page at this address')
     expect(html).toContain('<p class="vz-page-sub"><code>/docs/errors</code> is not a page.</p>')
     // the ways forward stand alone (a list of links, each control-touch with a finger): the nearest page by its title, then the overview
-    expect(html).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs/errors-and-limits">Errors, limits and retries</a></li><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
+    expect(html).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs/errors-and-limits">Error codes and limits</a></li><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
     const none = await (await call('/docs/zzqqxx', { headers: { Accept: BROWSER } })).text()
     expect(none).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
     expect(html).toContain('<nav aria-label="Documentation">')

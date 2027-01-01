@@ -1,20 +1,24 @@
 ---
 path: /docs/ingest
 title: Send data
-description: Send metrics with Prometheus Remote Write or OTLP/HTTP, and traces and logs with OTLP/HTTP or Loki push; limits, answers and retries.
+description: Send metrics, logs and traces from Prometheus, an OpenTelemetry Collector, Grafana Alloy or Promtail; what they become in viz, the limits, and what each answer means.
 order: 30
 group: Ingest
 ---
 
-Every ingest path takes an API key with the `write` scope, as `Authorization: Bearer <key>` or as the password of Basic auth (any user name). The key decides the tenant.
+viz takes data from what you already run. Each sender needs a [key](/docs/keys-and-scopes#create) with the scope `write`, and a few lines of configuration:
 
-{{block:ingest-paths}}
+| You run | Go to |
+|---|---|
+| An application of your own | [From an application](/docs/from-an-application) |
+| Prometheus, or a program that sends Remote Write | [Prometheus](#remote-write) |
+| An OpenTelemetry Collector, or Grafana Alloy for OpenTelemetry | [OpenTelemetry Collector and Alloy](#otlp) |
+| Grafana Alloy or Promtail, for log files | [Log files](#loki) |
+| A script | [The addresses](#addresses), and an example [of a metric](/docs/getting-started#send-a-metric) |
 
-Traces and logs are taken only when the deployment enables them.
+## Prometheus {#remote-write}
 
-## Prometheus Remote Write {#remote-write}
-
-`POST /api/v1/write` takes Remote Write 1.0: a snappy-compressed protobuf `WriteRequest`. `POST /api/v1/push`, the path that senders to Mimir and Cortex have in their configuration, is the same endpoint. Remote Write 2.0 is refused with 415, so leave a sender on 1.0, which is the default.
+viz takes Remote Write 1.0, which is what Prometheus sends unless told otherwise:
 
 ```yaml title=prometheus.yml
 remote_write:
@@ -25,7 +29,9 @@ remote_write:
       retry_on_http_429: true
 ```
 
-The file `viz-key` holds the key and nothing else. The last two lines are there because Prometheus throws away what is answered with 429 unless it is told to send it again. viz answers 503 when it cannot take metrics for a moment, and Prometheus sends those again by itself, but a proxy on the way may answer 429.
+The file `viz-key` holds the key and nothing else. The last two lines are for a proxy on the way: Prometheus throws away what is answered with 429 unless it is told to send it again.
+
+With Alloy:
 
 ```alloy title=Grafana_Alloy
 prometheus.remote_write "viz" {
@@ -38,13 +44,11 @@ prometheus.remote_write "viz" {
 
 `VIZ_KEY` is an environment variable of the Alloy process. This block only says where to send: point what collects your metrics at it, with `forward_to = [prometheus.remote_write.viz.receiver]`.
 
-The answer is 204 with `X-Prometheus-Remote-Write-Samples-Written`. If some samples were refused (too old, a bad label, a new series past the tenant's active-series limit), the answer is 400: the others are stored, and the body says how many were refused and why. Prometheus writes that to its log and goes on. Native histograms, exemplars and metadata are not stored.
+If viz refuses some samples, it stores the others and answers 400 with the number and the reason. Prometheus writes that to its log and goes on. Native histograms, exemplars and metadata are not stored.
 
-## OpenTelemetry (OTLP/HTTP) {#otlp}
+## OpenTelemetry Collector and Alloy {#otlp}
 
-`/v1/metrics`, `/v1/traces` and `/v1/logs` take OTLP/HTTP as protobuf (`application/x-protobuf`) or JSON (`application/json`), optionally with `Content-Encoding: gzip`. OTLP over gRPC is not served.
-
-With a Collector or Alloy, take the files below. An application with an OpenTelemetry SDK needs neither: [From an application](/docs/from-an-application). If you sent something and do not see it, go to [If a metric does not appear](#otlp-missing).
+viz takes OTLP over HTTP. It does not take OTLP over gRPC, but your programs can send gRPC to the Collector.
 
 ```yaml title=OpenTelemetry_Collector
 receivers:
@@ -58,6 +62,11 @@ exporters:
     endpoint: https://viz.bitcru.sh
     headers:
       Authorization: "Bearer ${env:VIZ_KEY}"
+    sending_queue:
+      batch:
+        flush_timeout: 10s
+        min_size: 500
+        max_size: 500
 
 service:
   pipelines:
@@ -74,20 +83,38 @@ service:
 
 `VIZ_KEY` is an environment variable of the Collector. This Collector takes data from programs on its own machine, on port 4317 for gRPC and 4318 for HTTP. To take it from other machines, give `grpc` and `http` an `endpoint` each, such as `0.0.0.0:4318`. A Collector older than version 0.144 knows this exporter only as `otlphttp`.
 
+The last four lines make it [send less often](#otlp-batches).
+
+With Alloy:
+
 ```alloy title=Grafana_Alloy
 otelcol.exporter.otlphttp "viz" {
   client {
     endpoint = "https://viz.bitcru.sh"
     headers  = { "Authorization" = "Bearer " + sys.env("VIZ_KEY") }
   }
+  sending_queue {
+    batch {
+      flush_timeout = "10s"
+      min_size      = 500
+      max_size      = 500
+    }
+  }
 }
 ```
 
 Point a receiver or a processor at it: `otelcol.exporter.otlphttp.viz.input` in the lists of its `output` block.
 
-### Straight from a program {#otlp-sdk}
+### How much at once {#otlp-batches}
 
-A program with an OpenTelemetry SDK needs no Collector, only four environment variables: [From an application](/docs/from-an-application).
+With the lines above, a Collector or Alloy collects for up to ten seconds and then sends at most 500 data points, spans or log records.
+
+- **Ten seconds,** because a request with one line in it costs whoever runs this viz about as much as one with a hundred. With less, you see your data sooner.
+- **500,** because a histogram with the default buckets is 17 or 18 series, each with all of its labels. 500 of them with 1 KiB of labels fill about half of the {{bytes:limits.ingest.maxDecodedBytes}} that one request may hold.
+
+If you use the `batch` processor, set its `timeout` to `10s` instead, and its `send_batch_size` and `send_batch_max_size` to 500.
+
+A request that is larger than viz takes ends in one of two ways. Histograms and summaries that do not fit beside the gauges and sums are refused one by one, and the rest is stored: the answer is 200, and its `partial_success` counts them. In all other cases nothing is stored, and the answer is 413 and names the [limit](#limits).
 
 ### What metrics become {#otlp-metrics}
 
@@ -116,31 +143,13 @@ viz answers 200 even when it refuses part of a request. The answer's `partial_su
 - **Delta temporality and exponential histograms are not stored.** The SDKs send cumulative metrics and explicit buckets unless they were told otherwise; the two variables below set that back. A Collector can also make delta metrics cumulative on the way, with its `delta_to_cumulative` processor (`deltatocumulative` before v0.158).
 - **Samples older than {{duration:limits.ingest.acceptBackMs}} are refused** ([Limits](#limits)).
 - **New series are refused when the tenant has as many active ones as it may** ([settings](/docs/control#limits)). A histogram is stored whole or not at all, and with the default buckets it is 17 or 18 series for each combination of attributes.
-- **Histograms that do not fit into a large request are refused** ([Large batches](#otlp-batches)).
+- **Histograms that do not fit into a large request are refused** ([How much at once](#otlp-batches)).
 - **A query moved from Prometheus may name another bound.** viz writes bounds as Prometheus does for a scraped target: `le="0.5"`, `le="1.0"`, `le="+Inf"`. Prometheus' own OTLP receiver writes `le="1"`.
 
 ```sh title=Only_if_the_defaults_of_your_SDK_were_changed
 export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
 export OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram
 ```
-
-### Large batches {#otlp-batches}
-
-If a Collector batches your metrics, cap a batch at 500 data points. A histogram with the default buckets is 17 or 18 series, each with all of its labels: 500 of them with 1 KiB of labels fill about half of the {{bytes:limits.ingest.maxDecodedBytes}} that one request may hold.
-
-```yaml title=Collector_batches_of_500_data_points
-exporters:
-  otlp_http/viz:
-    sending_queue:
-      batch:
-        min_size: 500
-        max_size: 500
-```
-
-With the `batch` processor, set its `send_batch_size` and `send_batch_max_size` to 500 instead. A request that is larger than viz takes ends in one of two ways:
-
-- **Some histograms are refused.** Gauges and sums are taken first. Histograms and summaries that no longer fit beside them (at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels) are refused one by one, and the rest is stored. The answer is 200 with `partial_success`.
-- **Nothing is stored.** The request is over another [size limit](#limits), or its gauges and sums alone do not fit. The answer is 413 and names the limit.
 
 ### Two libraries, one metric {#otlp-libraries}
 
@@ -181,20 +190,32 @@ The level is not a label. It is in `severity_text`, as the sender wrote it, and 
 
 These attributes of the resource become labels: `service.name`, `service.namespace`, `deployment.environment.name`, `cloud.region`, `cloud.availability_zone`, `k8s.cluster.name`, `k8s.namespace.name`, `k8s.deployment.name`, `k8s.statefulset.name`, `k8s.daemonset.name`, `k8s.cronjob.name`, `k8s.job.name`, `k8s.replicaset.name`, `k8s.container.name` and `container.name`.
 
-## Loki push {#loki}
+## Log files {#loki}
 
-`POST /loki/api/v1/push` takes Loki's push format: protobuf with a snappy body, or JSON (optionally gzip). Loki's `X-Scope-OrgID` header is ignored: the key decides the tenant.
+Alloy and Promtail read log files and send them as they would to Loki:
 
 ```alloy title=Grafana_Alloy
 loki.write "viz" {
   endpoint {
     url          = "https://viz.bitcru.sh/loki/api/v1/push"
     bearer_token = sys.env("VIZ_KEY")
+    batch_wait   = "10s"
   }
 }
 ```
 
-Point what reads your logs at it: `forward_to = [loki.write.viz.receiver]`.
+Point what reads your logs at it: `forward_to = [loki.write.viz.receiver]`. The last line makes it send once in ten seconds and not every second, [which costs less](#otlp-batches).
+
+Promtail still works with viz, but Grafana ended its support on 2 March 2026 and points to Alloy:
+
+```yaml title=Promtail
+clients:
+  - url: https://viz.bitcru.sh/loki/api/v1/push
+    bearer_token_file: /etc/promtail/viz-key
+    batchwait: 10s
+```
+
+A script can send lines as JSON:
 
 ```sh title=One_line_as_JSON check=curl
 curl -sS https://viz.bitcru.sh/loki/api/v1/push \
@@ -205,13 +226,17 @@ curl -sS https://viz.bitcru.sh/loki/api/v1/push \
 
 The answer is 204. If some lines cannot be stored, it is 400: the others are stored, and the body says how many were refused and why. Sending the same lines again does not help.
 
-Promtail still works with viz, but Grafana ended its support on 2 March 2026 and points to Alloy:
+## The addresses {#addresses}
 
-```yaml title=Promtail
-clients:
-  - url: https://viz.bitcru.sh/loki/api/v1/push
-    bearer_token_file: /etc/promtail/viz-key
-```
+You need this to write a sender of your own. All of them take `POST`.
+
+{{block:ingest-paths}}
+
+- **Remote Write:** version 1.0, a snappy-compressed protobuf. Version 2.0 is refused with 415. The answer is 204, with the number of samples stored in `X-Prometheus-Remote-Write-Samples-Written`.
+- **OTLP/HTTP:** protobuf (`application/x-protobuf`) or JSON (`application/json`), also with `Content-Encoding: gzip`.
+- **Loki push:** protobuf with snappy, or JSON, also with gzip.
+
+The key alone decides whose data it is. A header that names a tenant, such as Loki's `X-Scope-OrgID`, is ignored. Whoever runs this viz can leave out traces or logs: then their addresses answer 404.
 
 ## Limits {#limits}
 

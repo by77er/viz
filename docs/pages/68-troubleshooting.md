@@ -4,7 +4,6 @@ title: Troubleshooting
 description: What an error message of viz means, whether data is lost, and what to do. Search the page for the words that you see.
 order: 68
 group: When something is wrong
-toc: 3
 ---
 
 Search this page (Ctrl+F, on a Mac ⌘F) for the words that you see. The messages stand here as viz writes them, without the numbers and names that are yours.
@@ -13,7 +12,7 @@ Search this page (Ctrl+F, on a Mac ⌘F) for the words that you see. The message
 
 ### `invalid API key`, `missing API key` {#invalid-key}
 
-401. The key has a typing error, or it was deleted, disabled, or has ended. Settings and agents say it in more words: `The API key is missing, malformed, unknown, disabled or expired`. A change to a key takes up to a minute to arrive everywhere, so try a new key again after that.
+Status 401. The key has a typing error, or it was deleted, disabled, or has ended. Settings and agents say it in more words: `The API key is missing, malformed, unknown, disabled or expired`. A change to a key takes up to a minute to arrive everywhere, so try a new key again after that.
 
 This shows which key you are using, and what it may do. It works with any key:
 
@@ -23,18 +22,18 @@ curl -sS https://viz.bitcru.sh/api/v1/control/whoami -H "Authorization: Bearer $
 
 ### `API key lacks the write scope` {#missing-scope}
 
-403. The key is good, but it may not do this. The message names the scope that is missing; settings and dashboards say `This needs one of the scopes: …`. The scopes of a key cannot be changed: [make a new one](/docs/keys-and-scopes#create) with the scope it names. `admin` alone is not enough to send, to query, or to change monitors.
+Status 403. The key is good, but it may not do this. The message names the scope that is missing; settings and dashboards say `This needs one of the scopes: …`. The scopes of a key cannot be changed: [make a new one](/docs/keys-and-scopes#create) with the scope it names. `admin` alone is not enough to send, to query, or to change monitors.
 
 ### `not found`, with a list of `entrypoints` {#wrong-address}
 
-404. viz has nothing at this address. Two usual reasons:
+Status 404. viz has nothing at this address. Two usual reasons:
 
 - A program that sends OpenTelemetry has the whole path. Give it `https://viz.bitcru.sh` alone: it adds `/v1/metrics` by itself.
 - There is a slash at the end, or the sender adds a path that the address already has.
 
 ### `viz is served over https only` {#https}
 
-403. The address began with `http://`. If the request had a key in it, the key crossed the network unencrypted: replace it.
+Status 403. The address began with `http://`. If the request had a key in it, the key crossed the network unencrypted: replace it.
 
 ## Data that you send {#sending}
 
@@ -56,7 +55,7 @@ Leave that label out where you send from. Or [raise the limit](/docs/control#lim
 
 ### `stream without labels`, `log line over 256 KiB` {#log-lines}
 
-400, after a push in Loki's format. These lines are refused, and sending them again does not help. The message counts them, and says how many others were stored. Give each stream at least one label, such as `service_name`.
+Status 400, after a push in Loki's format. These lines are refused, and sending them again does not help. The message counts them, and says how many others were stored. Give each stream at least one label, such as `service_name`.
 
 ### `delta temporality`, `exponential histogram` {#delta}
 
@@ -64,11 +63,11 @@ viz stores cumulative metrics and histograms with explicit buckets. The message 
 
 ### `exceeds the limit of … bytes`, `in one request` {#too-large}
 
-413. The request is too big, and nothing of it is stored. Have the sender make smaller batches: [the limits](/docs/ingest#limits), [a Collector's setting](/docs/ingest#otlp-batches).
+Status 413. The request is too big, and nothing of it is stored. Have the sender make smaller batches: [the limits](/docs/ingest#limits), [a Collector's setting](/docs/ingest#otlp-batches).
 
 ### `Remote Write 2.0 is not supported`, `unsupported content encoding` {#encoding}
 
-415. Leave Prometheus on Remote Write 1.0, which is its default. An OpenTelemetry sender may compress with gzip or not at all: with a Collector, take out `compression: zstd`.
+Status 415. Leave Prometheus on Remote Write 1.0, which is its default. An OpenTelemetry sender may compress with gzip or not at all: with a Collector, take out `compression: zstd`.
 
 ### `PERMISSION_DENIED`, from a program with an SDK {#grpc}
 
@@ -80,11 +79,11 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 
 ### `trace ingest rate limit reached`, `log ingest rate limit reached` {#rate}
 
-429. Your tenant sends more spans or log records in a second than [its settings](/docs/control#limits) allow. Nothing of the request is stored. Senders try again by themselves, so a short peak is no loss. If it lasts, send less or raise the limit.
+Status 429. Your tenant sends more spans or log records in a second than [its settings](/docs/control#limits) allow. Nothing of the request is stored. Senders try again by themselves, so a short peak is no loss. If it lasts, send less or raise the limit.
 
 ### `retry the whole request` {#try-again}
 
-503. viz cannot take data at this moment. Every sender in [Send data](/docs/ingest#retries) tries again by itself, and nothing is counted twice. `a new stream is being registered` comes once, when your tenant sends something for the first time.
+Status 503. viz cannot take data at this moment. Every sender in [Send data](/docs/ingest#retries) tries again by itself, and nothing is counted twice. `a new stream is being registered` comes once, when your tenant sends something for the first time.
 
 ### No error, and a metric is not there {#metric-missing}
 
@@ -106,27 +105,27 @@ An OpenTelemetry request is answered with 200 even if a part of it was refused. 
 
 ### `query exceeded limit max_…`, `query timed out` {#query-limit}
 
-422, or 503 for the time. The query would read too much, so viz answers nothing and not half. Ask for a shorter time, fewer series, or a longer step. `timed out` can pass by itself: try it once more.
+Status 422, or 503 when the time ran out. The query would read too much, and viz does not answer with a part of it. Ask for a shorter time, fewer series, or a longer step. `timed out` can pass by itself: try it once more.
 
 ### `exceeded maximum resolution of 11000 points per timeseries` {#resolution}
 
-400. The range divided by the step is over 11,000. Take a longer step or a shorter range.
+Status 400. The range divided by the step is over 11,000. Take a longer step or a shorter range.
 
 ### `maximum of series … reached for a single query` {#log-series}
 
-422, for a chart of log lines. It makes a series of nearly every line. Put `sum by (…)` directly around the count: [Charts of log lines](/docs/query#log-charts).
+Status 422, for a chart of log lines. It makes a series of nearly every line. Put `sum by (…)` directly around the count: [Charts of log lines](/docs/query#log-charts).
 
 ### `pipeline error: 'JSONParserErr'` {#parser-error}
 
-422. At least one of the lines is not JSON, and viz does not leave it out without a word. Add `| __error__=""` after the parser to leave such lines out. The same goes for `LogfmtParserErr` and the others.
+Status 422. At least one of the lines is not JSON, and viz does not leave it out without a word. Add `| __error__=""` after the parser to leave such lines out. The same goes for `LogfmtParserErr` and the others.
 
 ### `parse error` {#parse-error}
 
-400. The query has a typing error. `1:16` is line 1, character 16.
+Status 400. The query has a typing error. `1:16` is line 1, character 16.
 
 ### A function of PromQL is refused {#unsupported}
 
-422, with the function's name. viz does not have it: [what is not supported](/docs/query#unsupported).
+Status 422, with the function's name. viz does not have it: [what is not supported](/docs/query#unsupported).
 
 ## Agents {#agents}
 
@@ -136,7 +135,7 @@ The agent's API key lacks a scope that the tool needs. [The tool catalog](/docs/
 
 ### `insufficient_scope` {#insufficient-scope}
 
-403. The connection was approved without this. Connect again from the agent, and leave the scope ticked on viz's page.
+Status 403. The connection was approved without this. Connect again from the agent, and leave the scope ticked on viz's page.
 
 ### The browser shows an error after Approve {#approve-error}
 
@@ -144,7 +143,7 @@ The approval worked. The agent runs on another computer, and the browser cannot 
 
 ### `Requests from this browser origin are not accepted` {#origin}
 
-403, `origin-not-allowed`. The agent runs inside a web page of another site. Use one that runs on a server or as a program of its own.
+Status 403, `origin-not-allowed`. The agent runs inside a web page of another site. Use one that runs on a server or as a program of its own.
 
 ## Alerts {#alerts}
 

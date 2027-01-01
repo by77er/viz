@@ -10,7 +10,7 @@ A monitor is a query and a condition. viz checks it every minute. While the cond
 
 ## Make one {#create}
 
-This one watches the temperature from [Getting started](/docs/getting-started). It needs a key with `monitors:write`; `admin` is not enough. [Make one](/docs/keys-and-scopes#create).
+This one watches the temperature from [Getting started](/docs/getting-started). It needs a key with `monitors:write`; `admin` is not enough. [Make a key](/docs/keys-and-scopes#create) that has it.
 
 ```sh title=Make_a_monitor check=curl
 curl -sS https://viz.bitcru.sh/api/v1/monitors \

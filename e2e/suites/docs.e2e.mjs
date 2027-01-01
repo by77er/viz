@@ -80,10 +80,7 @@ test('DOC-02 a page is Markdown at its address plus .md, and at its own address 
 })
 
 test('DOC-03 a page says the same in HTML and in Markdown, word for word', async () => {
-  // In the text of a page, a deployment that is not production keeps production's address in HTML
-  // only (DOC-F19); the comparison does not look at which of the two is written.
-  const plain = (s) => s.replaceAll('https://viz.bitcru.sh', HERE)
-  for (const page of await pages()) assert.equal(firstDifference(plain(words.html(await html(page))), plain(words.md(await markdown(page)))), null, page)
+  for (const page of await pages()) assert.equal(firstDifference(words.html(await html(page)), words.md(await markdown(page))), null, page)
 })
 
 test('DOC-04 every link in the pages, /llms.txt and /index.md leads somewhere, and every anchor exists', async () => {
@@ -591,20 +588,19 @@ test('DOC-43 each API answers an error in the form the errors page gives it', as
   const problem = (r) => assert.deepEqual(['type', 'title', 'status', 'code', 'detail', 'fix'].filter((m) => !(m in r.json)), [])
   const text = (r) => assert.deepEqual([r.type, r.json], ['text/plain', null])
   const forms = {
-    'Control plane, agent JSON API': [['GET', `${CONTROL}/keys`, {}, problem], ['GET', AGENT, {}, problem]],
-    'Monitors API': [['GET', '/api/v1/monitors', { key: guide }, (r) => assert.deepEqual([typeof r.json.error.code, typeof r.json.error.message], ['string', 'string'])]],
-    'Prometheus and Loki query APIs': [['GET', '/api/v1/query', { key: guide }, (r) => assert.deepEqual([r.json.status, typeof r.json.errorType, typeof r.json.error], ['error', 'string', 'string'])], ['GET', '/loki/api/v1/query_range', { key: guide, query: { query: '{' } }, text]],
-    'Tempo API': [['GET', '/api/search', { key: guide, query: { q: '{' } }, text]],
-    'Remote Write, Loki push': [['POST', '/api/v1/write', { key: guide, body: 'x' }, text], ['POST', '/loki/api/v1/push', { key: guide, body: 'x', headers: { 'Content-Type': 'application/json' } }, text]],
-    OTLP: [['POST', '/v1/metrics', { key: guide, body: '{', headers: { 'Content-Type': 'application/json' } }, (r) => assert.equal(typeof r.json.message, 'string')]],
-    MCP: [['POST', '/mcp', { key: everything, body: '{}', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' } }, (r) => assert.deepEqual([r.json.jsonrpc, typeof r.json.error.message], ['2.0', 'string'])]],
-    Gateway: [['GET', '/no/such/path', {}, (r) => assert.ok(r.status === 404 && r.json.entrypoints)]],
+    '`/api/v1/control/…`, `/api/v1/agent/…`': [['GET', `${CONTROL}/keys`, {}, problem], ['GET', AGENT, {}, problem]],
+    '`/api/v1/monitors/…`': [['GET', '/api/v1/monitors', { key: guide }, (r) => assert.deepEqual([typeof r.json.error.code, typeof r.json.error.message], ['string', 'string'])]],
+    '`/api/v1/query` and the rest of the Prometheus API': [['GET', '/api/v1/query', { key: guide }, (r) => assert.deepEqual([r.json.status, typeof r.json.errorType, typeof r.json.error], ['error', 'string', 'string'])]],
+    '`/loki/…`, `/api/search…`, `/api/traces/…`, `/api/v1/write`': [['GET', '/loki/api/v1/query_range', { key: guide, query: { query: '{' } }, text], ['GET', '/api/search', { key: guide, query: { q: '{' } }, text], ['GET', '/api/traces/x', { key: guide }, text], ['POST', '/api/v1/write', { key: guide, body: 'x' }, text], ['POST', '/loki/api/v1/push', { key: guide, body: 'x', headers: { 'Content-Type': 'application/json' } }, text]],
+    '`/v1/metrics`, `/v1/logs`, `/v1/traces`': [['POST', '/v1/metrics', { key: guide, body: '{', headers: { 'Content-Type': 'application/json' } }, (r) => assert.equal(typeof r.json.message, 'string')]],
+    '`/mcp`': [['POST', '/mcp', { key: everything, body: '{}', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' } }, (r) => assert.deepEqual([r.json.jsonrpc, typeof r.json.error.message], ['2.0', 'string'])]],
+    'Any other': [['GET', '/no/such/path', {}, (r) => assert.ok(r.status === 404 && r.json.entrypoints)]],
   }
   assert.deepEqual(table(await markdown('/docs/errors-and-limits'), 'shape').map(([api]) => api), Object.keys(forms), 'the APIs on the page')
   for (const [api, asked] of Object.entries(forms)) for (const [method, path, options, form] of asked) {
     const res = await ask(method, path, options)
     assert.ok(res.status >= 400, `${api}: ${res.status}`)
-    form(res)
+    try { form(res) } catch (e) { throw new Error(`${api}: ${e.message}`) }
   }
 })
 

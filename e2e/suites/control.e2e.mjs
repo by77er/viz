@@ -378,7 +378,7 @@ test('CTL-23 a dry run needs the scope of the change it tries: with `dashboards:
   }
   const got = await Promise.all(Object.entries(asked).map(async ([what, [method, path, json]]) => [what, (await control(method, path, { key, json: { ...json, dryRun: true } })).status]))
   assert.deepEqual(Object.fromEntries(got), { owner: 403, delete: 403, revert: 403, apply: 403 })
-  assert.match(ok(await http('GET', '/docs/keys-and-scopes.md'), 200).text, /`dashboards:write` \|.*need `dashboards:apply`, for a dry run too/)
+  assert.match(ok(await http('GET', '/docs/keys-and-scopes.md'), 200).text, /A dry run needs the scope of the change that it tries\./)
 })
 
 test('CTL-24 a caller who may only propose, and tries to create a dashboard, is told the request that works', async () => {

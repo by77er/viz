@@ -45,6 +45,13 @@ test('every API path a page names is one viz answers', () => {
   for (const p of UNSERVED) assert.equal(f.gateway.routeOf(p), null, `${p} is routed now: update query.md`)
   const known = [...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => r.path), ...Object.keys(site.files)]
   const roots = /^\/(api|v1|loki|oauth|\.well-known|mcp|healthz)(\/|$)/
+  // The gateway hands on whatever begins with these two; only the service behind it knows its paths.
+  const behind = { '/api/v1/control': [...f.control.routes, { path: '/api/v1/control/openapi.json' }], '/api/v1/monitors': f.ruler.routes }
+  const routes = (list) => list.map((r) => new RegExp(`^${r.path.replace(/[.]/g, '\\$&').replace(/\{[^}]+\}/g, '[^/]+')}$`))
+  const ofService = (p) => {
+    const root = Object.keys(behind).find((r) => p.startsWith(`${r}/`))
+    return root === undefined || routes(behind[root]).some((r) => r.test(p))
+  }
   let n = 0
   const bad = []
   for (const [page, text] of Object.entries(md)) {
@@ -56,7 +63,7 @@ test('every API path a page names is one viz answers', () => {
         // A path ending in / names a prefix ("everything under /api/v1/"): something under it must be answered.
         // A path ending in / (or a bare /loki) names a prefix: something viz answers must be under it.
         const prefix = p.endsWith('/') ? p : `${p}/`
-        const answered = f.gateway.routeOf(p) !== null || site.files[p] !== undefined || UNSERVED.includes(p) || f.gateway.routeOf(`${prefix}x`) !== null || known.some((k) => k.startsWith(prefix))
+        const answered = site.files[p] !== undefined || UNSERVED.includes(p) || known.some((k) => k.startsWith(prefix)) || (p.endsWith('/') ? f.gateway.routeOf(`${prefix}x`) !== null : ofService(p) && (f.gateway.routeOf(p) !== null || f.gateway.routeOf(`${prefix}x`) !== null))
         if (!answered) bad.push(`${page}: ${path}`)
         n++
       }

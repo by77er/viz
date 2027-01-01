@@ -46,8 +46,8 @@ const MUTANTS = [
   ['D16 a reference table does not fold', 'docs/lib/markdown.mjs', '<table class="vz-table vz-docs-table" data-fold>', '<table class="vz-table vz-docs-table">', R],
   ['D17 a folded row has no key', 'docs/lib/markdown.mjs', "k === 0 ? ' data-key' : ", "k === 0 ? '' : ", R],
   ['D18 a column of numbers is not aligned right', 'docs/lib/markdown.mjs', "const right = (k) => b.align[k] === 'right' || numeric[k]", "const right = (k) => b.align[k] === 'right'", R],
-  ['D19 a code span breaks inside a word', 'docs/lib/markdown.mjs', "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([a-z])(?=[a-z])/g, '$1<wbr>')", R],
-  ['D20 a code span\'s break hint splits an escape', 'docs/lib/markdown.mjs', "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/?,&])(?=[^\\s])/g, '$1<wbr>')", R],
+  ['D19 a code span breaks inside a word', 'docs/lib/markdown.mjs', "html.replace(/((?<!:\\/?)\\/|[?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([a-z])(?=[a-z])/g, '$1<wbr>')", R],
+  ['D20 a code span\'s break hint splits an escape', 'docs/lib/markdown.mjs', "html.replace(/((?<!:\\/?)\\/|[?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/((?<!:\\/?)\\/|[?,&])(?=[^\\s])/g, '$1<wbr>')", R],
   ['D21 a folded code block is open (or not folded)', 'docs/lib/markdown.mjs', "  if (b.attrs.fold === undefined) return figure\n", "  if (true) return figure\n", R],
   ['D22 the contents never list ### headings', 'docs/lib/markdown.mjs', '      if (opts.tocDepth === 3) toc.push(', '      if (false) toc.push(', R],
   ['D23 the 404 page loses its mark for the path', 'docs/build.mjs', "'<p class=\"vz-page-sub\"><code><!--viz:path--></code> is not a page.</p>'", "'<p class=\"vz-page-sub\">This address is not a page.</p>'", R],
@@ -55,7 +55,7 @@ const MUTANTS = [
   ['D25 the script keeps every code block a Tab stop', 'docs/assets/docs.js', "        pre.removeAttribute('tabindex')\n", '', R],
   ['D26 "Close contents" never shows', 'docs/assets/docs.js', '      close.hidden = false\n', '', R],
   ['D27 a tool without an example stops the catalog', 'docs/lib/generate.mjs', '    const ex = examples[t.name]\n', "    const ex = examples[t.name]\n    if (!ex) throw new Error(`no example for ${t.name}`)\n", { tests: ['test/render.test.mjs'] }],
-  ['D29 a code span breaks inside a host name', 'docs/lib/markdown.mjs', "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/.?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
+  ['D29 a code span breaks inside a host name', 'docs/lib/markdown.mjs', "html.replace(/((?<!:\\/?)\\/|[?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/((?<!:\\/?)\\/|[.?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
   ['D30 a date breaks at its hyphens', 'docs/lib/markdown.mjs', "'<span class=\"vz-docs-nowrap\">$&</span>'", "'$&'", R],
   ['D37 emphasis with one asterisk is passed through, asterisks and all', 'docs/lib/markdown.mjs', "if (c === '*' && /^", "if (false && /^", R],
   ['D38 the approval page links to a part of the MCP page that is not there', 'app/src/connect/ConnectPage.tsx', '<Doc to="mcp#approve-remote">', '<Doc to="mcp#approve-elsewhere">', { tests: ['test/drift.test.mjs'] }],
@@ -133,6 +133,8 @@ const MUTANTS = [
   ['D120 a page cannot show a template of Prometheus', 'docs/lib/generate.mjs', '/\\{\\{(?! \\$)[^}]*\\}\\}/g', '/\\{\\{[^}]*\\}\\}/g', R],
   ['D121 the page links to another dashboard than the one it makes', 'docs/pages/50-dashboards.md', '(/dashboards?id=demo_room)', '(/dashboards?id=room)', { tests: ['test/examples.test.mjs'] }],
   ['D122 the example for Slack tells nobody', 'docs/pages/54-notifications.md', '"receiver": "slack"', '"receiver": "viz:default"', { tests: ['test/examples.test.mjs'] }],
+  ['D123 a sentence that begins with a status is a numbered list', 'docs/lib/markdown.mjs', 'if (ordered && Number(m[2]) !== items.length + 1) throw', 'if (false) throw', { tests: ['test/render.test.mjs'] }],
+  ['D124 a code span breaks between https: and the host', 'docs/lib/markdown.mjs', "html.replace(/((?<!:\\/?)\\/|[?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 

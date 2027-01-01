@@ -41,6 +41,12 @@ test('structure the renderer does not know is refused, not passed through', () =
   assert.throws(() => render('# A second title\n'))
 })
 
+test('a numbered list counts from 1, so that a sentence that begins with a status is not read as one', () => {
+  assert.deepEqual(parse('1. One\n2. Two\n').map((b) => [b.type, b.items.length]), [['ol', 2]])
+  for (const md of ['401. The key has a typing error.\n', '1. One\n3. Three\n', '2. Two\n']) assert.throws(() => parse(md), /a numbered list counts 1, 2, 3/, md)
+  assert.equal(render('Status 401. The key has a typing error.\n').html, '<div class="vz-section"><p class="vz-text">Status 401. The key has a typing error.</p></div>')
+})
+
 test('a code block keeps its text byte for byte, and has a label and a Copy button that only the script shows', () => {
   const text = 'curl -sS "https://viz.bitcru.sh/api/v1/query?q=a&b" \\\n  -H \'Authorization: Bearer $VIZ_KEY\''
   const [b] = parse('```sh title=Run_a_query check=curl\n' + text + '\n```\n')
@@ -216,7 +222,7 @@ test('the forms the design review asked for: tables that fold with numbers set a
   assert.equal(url.replace(/<wbr>/g, ''), '<code>https://viz.bitcru.sh/.well-known/oauth-protected-resource/mcp?a=1&amp;b=2</code>', 'the text is unchanged')
   assert.ok(url.includes('/<wbr>mcp?<wbr>a=1&amp;<wbr>b=2'), url)
   assert.ok(!/[a-z]<wbr>[a-z]/.test(url), 'never inside a word')
-  assert.ok(url.includes('viz.bitcru.sh/') && !/\.<wbr>/.test(url), 'never inside a host name (review 2, N9)')
+  assert.ok(url.startsWith('<code>https://viz.bitcru.sh/<wbr>') && !/\.<wbr>/.test(url), 'never inside an origin (review 2, N9)')
   const date = inline('`MCP-Protocol-Version: 2025-06-18`')
   assert.ok(date.includes('<span class="vz-docs-nowrap">2025-06-18</span>'), date)
   assert.equal(date.replace(/<[^>]+>/g, ''), 'MCP-Protocol-Version: 2025-06-18', 'the copied text is unchanged')

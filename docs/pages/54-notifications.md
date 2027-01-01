@@ -10,7 +10,7 @@ viz tells you when a monitor fires and when it is over, in Slack or with a messa
 
 ## Slack {#slack}
 
-Make an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) in Slack for the channel, and put its address in place of the one below. This needs a key with `monitors:write`; `admin` is not enough ([make one](/docs/keys-and-scopes#create)).
+Make an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) in Slack for the channel, and put its address in place of the one below. This needs a key with `monitors:write`; `admin` is not enough ([make a key](/docs/keys-and-scopes#create)).
 
 ```sh title=Every_alert_to_a_Slack_channel_(dry_run) check=curl
 curl -sS -X PUT "https://viz.bitcru.sh/api/v1/monitors/notifier?dryRun=true" \
@@ -59,7 +59,7 @@ Alerts with the same name and the same labels are one alert, also when they come
 
 ## Send alerts to several receivers {#receivers}
 
-`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are, and needs a key with `monitors:write`; `admin` is not enough ([make one](/docs/keys-and-scopes#create)).
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape. It replaces all the settings there are, and needs a key with `monitors:write`; `admin` is not enough ([make a key](/docs/keys-and-scopes#create)).
 
 A route goes by the labels of an alert, and the usual one is `severity`:
 

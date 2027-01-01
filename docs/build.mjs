@@ -21,8 +21,9 @@ export const SUMMARY = (origin, mcp) =>
 
 /**
  * Pages: docs/pages/*.md, each with front matter path, title, description, order and group (its part of the contents and of llms.txt).
- * `moved: yes` is a page whose text went elsewhere: it is served at its old address, so that a link to one of its headings still leads
- * on, and is in no list, and no other page may link to it.
+ * Two more may be there. `toc: 3` is a page whose "###" are the names of a list's items: the contents list them too. `moved: yes` is a
+ * page whose text went elsewhere: it is served at its old address, so that a link to one of its headings still leads on, and is in no
+ * list, and no other page may link to it.
  */
 function readPages() {
   return readdirSync(join(HERE, 'pages'))
@@ -31,8 +32,9 @@ function readPages() {
     .map((f) => {
       const { meta, body } = frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8'))
       for (const k of ['path', 'title', 'description', 'order', 'group']) if (!meta[k]) throw new Error(`docs/pages/${f}: front matter has no ${k}`)
-      if (meta.moved !== undefined && meta.moved !== 'yes') throw new Error(`docs/pages/${f}: moved is yes or absent, not ${meta.moved}`)
-      return { file: f, ...meta, moved: meta.moved === 'yes', order: Number(meta.order), body }
+      const may = { toc: '3', moved: 'yes' }
+      for (const [k, v] of Object.entries(may)) if (meta[k] !== undefined && meta[k] !== v) throw new Error(`docs/pages/${f}: ${k} is ${v} or absent, not ${meta[k]}`)
+      return { file: f, ...meta, ...Object.fromEntries(Object.keys(may).map((k) => [k, meta[k] !== undefined])), order: Number(meta.order), body }
     })
     .sort((a, b) => a.order - b.order)
 }
@@ -96,8 +98,7 @@ export async function build() {
   // contents and every other list; `served` has the ones that moved as well.
   const served = readPages().map((p) => {
     const markdown = expand(p.body, f, all)
-    if (p.toc !== undefined && p.toc !== '3') throw new Error(`${p.file}: toc is 3 or absent, not ${p.toc}`)
-    const r = render(markdown, { tocDepth: p.toc === '3' ? 3 : 2 })
+    const r = render(markdown, { tocDepth: p.toc ? 3 : 2 })
     return { ...p, markdown, html: r.html, toc: r.toc, ids: r.ids }
   })
   const pages = served.filter((p) => !p.moved)
