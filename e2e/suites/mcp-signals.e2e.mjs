@@ -16,6 +16,11 @@ import { attrs, cleanup, eventually, hexId, http, loki, lokiPush, mint, ns, ok, 
 
 after(cleanup)
 
+// The second tenant where there is one: a query reads every span of its range, whatever it asks for (QRY-F2), so this suite's
+// thousands would stand in the way of the other suites' queries, and theirs in the way of these.
+const { owner, other } = target()
+const mine = other ?? owner
+
 const MINUTES = 40
 // A seed of its own: trace ids come from it, and runs share a tenant.
 const inc = incident({ end: Math.floor(Date.now() / 60_000) * 60_000, minutes: MINUTES, badMinutes: 20, checkouts: 6, products: 4, seed: randomInt(2 ** 31), tag: runId })
@@ -49,9 +54,9 @@ const instant = async (path, query) => ok(await http('GET', path, { key: agent.k
 
 before(async () => {
   ;[agent, writer, person] = await Promise.all([
-    mint(['read', 'dashboards:read'], { kind: 'agent', name: `e2e ${runId} agent of signals` }),
-    mint(['write'], { name: `e2e ${runId} sender of signals` }),
-    mint(['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply'], { name: `e2e ${runId} person of signals` }),
+    mint(['read', 'dashboards:read'], { kind: 'agent', name: `e2e ${runId} agent of signals`, by: mine }),
+    mint(['write'], { name: `e2e ${runId} sender of signals`, by: mine }),
+    mint(['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply'], { name: `e2e ${runId} person of signals`, by: mine }),
   ])
   await send('metrics', () => remoteWrite(writer.key, inc.series), 204)
   for (const t of [...inc.traces, ...night.traces]) await send('traces', () => otlp(writer.key, 'traces', t, { gzip: true }), 200)
@@ -62,7 +67,7 @@ before(async () => {
 
   // All of it can be read, by the APIs the tools ask.
   await eventually('every line', async () => (await loki.get(agent.key, 'query', { query: `sum(count_over_time({service_name=~".+-${runId}"}[${MINUTES}m]))`, time: ns(inc.end) })).result[0]?.value[1] === String(lines.length + 1), { within: 120_000, every: 2_000 })
-  const spanCount = async (from, to) => (await instant('/api/metrics/query', { q: `{ ${MINE} } | count_over_time()`, start: from / 1000, end: to / 1000 })).series[0]?.samples.reduce((a, x) => a + x.value, 0)
+  const spanCount = async (from, to) => (await instant('/api/metrics/query', { q: `{ ${MINE} } | count_over_time()`, start: from / 1000, end: to / 1000 })).series[0]?.value
   await eventually('every span', async () => (await spanCount(inc.start, inc.end)) === spans.length + 1, { within: 120_000, every: 2_000 })
   await eventually('every span of the large trace', async () => (await spanCount(NIGHT.at - 60_000, inc.start)) === NIGHT.spans, { within: 120_000, every: 2_000 })
   await eventually('every series', async () => (await prom.query(agent.key, `count({run="${runId}"})`, { time: inc.end / 1000 })).result[0]?.value[1] === String(inc.series.length), { within: 120_000, every: 2_000 })
@@ -226,7 +231,7 @@ test('MCP-110 numbers from traces and logs are what was sent, and what the Tempo
   const t = await ask('traceql', spanQuery, { instant: true })
   assert.deepEqual(Object.fromEntries(rows(t).map((x) => [x.labels['resource.service.name'], x.last])), failed)
   const tempo = await instant('/api/metrics/query', { q: spanQuery, start: inc.start / 1000, end: inc.end / 1000 })
-  assert.deepEqual(Object.fromEntries(tempo.series.map((x) => [x.labels[0].value.stringValue, x.samples.reduce((a, y) => a + y.value, 0)])), failed)
+  assert.deepEqual(Object.fromEntries(tempo.series.map((x) => [x.labels[0].value.stringValue, x.value])), failed)
 
   const lineQuery = `sum by (service_name) (count_over_time({service_name=~"(checkout|payments|inventory)-${runId}"}[${MINUTES}m]))`
   const logged = tally(lines, (x) => x.service)
@@ -323,7 +328,7 @@ test('MCP-116 read_dashboard gives the numbers of trace and log panels, and says
     },
     layout: { kind: 'rows', rows: [{ title: 'All', items: ['p_failed', 'p_errors', 'p_list'] }] },
   }
-  onCleanup(`dashboard ${id}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${id}`, { key: target().owner, query: { confirmName: spec.metadata.title } }), 200, 204, 404))
+  onCleanup(`dashboard ${id}`, async () => ok(await http('DELETE', `/api/v1/control/dashboards/${id}`, { key: mine, query: { confirmName: spec.metadata.title } }), 200, 204, 404))
   ok(await http('POST', '/api/v1/control/dashboards', { key: person.key, json: { spec, message: 'e2e' } }), 201)
   const { value: r } = await eventually('the dashboard', () => call('read_dashboard', { id, from: range.from, to: range.to }))
   const panels = Object.fromEntries(r.s.data.panels.map((p) => [p.id, p]))
@@ -333,10 +338,10 @@ test('MCP-116 read_dashboard gives the numbers of trace and log panels, and says
   assert.match(r.text, /The failed traces[\s\S]*query[^\n]*traceql/i)
 })
 
-test('MCP-117 another tenant’s key finds none of it, with the ids in hand', { skip: target().other ? false : 'needs other.key' }, async () => {
-  const other = await mint(['read'], { kind: 'agent', name: `e2e ${runId} other tenant's agent`, by: target().other })
+test('MCP-117 another tenant’s key finds none of it, with the ids in hand', { skip: other ? false : 'needs other.key' }, async () => {
+  const stranger = await mint(['read'], { kind: 'agent', name: `e2e ${runId} other tenant's agent`, by: owner })
   const bad = spans.find((x) => x.name === 'pool.acquire' && x.failed)
-  const got = await rpc(other.key, 'tools/call', { name: 'get_trace', arguments: { trace_id: bad.traceId, at: iso(Number(bad.startNs / 1_000_000n)) } })
+  const got = await rpc(stranger.key, 'tools/call', { name: 'get_trace', arguments: { trace_id: bad.traceId, at: iso(Number(bad.startNs / 1_000_000n)) } })
   assert.match(got.result.content[0].text, /^Error not-found: /)
   for (const args of [
     { name: 'query', arguments: { lang: 'traceql', expr: `{ trace:id = "${bad.traceId}" }`, ...range } },
@@ -344,7 +349,7 @@ test('MCP-117 another tenant’s key finds none of it, with the ids in hand', { 
     { name: 'search_telemetry', arguments: { q: runId, signal: 'traces', ...range } },
     { name: 'search_telemetry', arguments: { q: runId, signal: 'logs', ...range } },
   ]) {
-    const { text } = await call(args.name, args.arguments, other.key)
+    const { text } = await call(args.name, args.arguments, stranger.key)
     assert.ok(!text.replaceAll(args.arguments.expr ?? runId, '').includes(runId), text)
   }
 })

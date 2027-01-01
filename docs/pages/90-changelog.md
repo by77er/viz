@@ -44,5 +44,3 @@ The HTTP APIs are under `/api/v1/` and keep their meaning within `v1`: fields an
 ## Being added {#coming}
 
 - Native histograms, from OTLP's exponential histograms and from Prometheus, and exemplars.
-- A sign-in page, so approving an MCP client no longer needs an API call.
-- OTLP histograms, Prometheus native histograms and exemplars.

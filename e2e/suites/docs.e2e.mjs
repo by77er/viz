@@ -558,7 +558,6 @@ test('DOC-41 each agent API code that can be brought about has the printed statu
     ['not-found', ...call('get_dashboard', { ...k, json: { id: `nope_${runId}` } })],
     ['unknown-panel', ...call('read_dashboard', { ...k, json: { id: DASHBOARD, panels: ['nope'] } })],
     ['invalid-dashboard', ...call('propose_dashboard_change', { ...k, json: { spec: {}, message: 'm' } })],
-    ['not-available-yet', ...call('search_telemetry', { ...k, json: { q: 'x', signal: 'logs' } })],
   ]
   const listed = await statuses('mcp-codes')
   for (const [code, method, path, options] of brought) {
