@@ -260,7 +260,7 @@ describe('silences', () => {
     await t.run(T0 + 12 * MIN)
     expect(t.log()).toEqual([[30, 'firing', 'c', '']]) // a is silenced, c is not
     expect(ok(await t.stub.listAlerts(t.tenant)).alerts.map((a) => [a.labels.instance, a.silencedBy])).toEqual([['a', [created.id]], ['c', []]])
-    expect(ok(await t.stub.listSilences(t.tenant)).silences).toEqual([{ id: created.id, ...silence(), updatedAt: T0, state: 'active' }])
+    expect(ok(await t.stub.listSilences(t.tenant)).silences).toEqual([{ id: created.id, ...silence(), updatedAt: T0, state: 'active', problem: null }])
     world.now = T0 + 12 * MIN
     expect(await t.stub.expireSilence(t.tenant, created.id)).toEqual({ status: 'ok' })
     expect(await t.stub.expireSilence(t.tenant, 'nope')).toEqual({ status: 'not_found' })

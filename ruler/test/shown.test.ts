@@ -193,6 +193,14 @@ describe('sending back what was shown', () => {
     expect(await s.delivered()).toEqual(byUrl([[A, 'b']]))
   })
 
+  it('a config with more destinations or receivers than it may have is refused for that alone', () => {
+    const hook = { url: 'https://hooks.example.com/new', has_secret: true }
+    for (const [n, m] of [[1, 1], [17, 1], [1, 65]] as [number, number][]) {
+      const receivers = Array.from({ length: m }, (_, i) => ({ name: `r${i}`, webhook_configs: Array.from({ length: n }, () => ({ ...hook })) }))
+      expect([n, m, keepSecrets({ receivers }, { receivers: [] }, new Map()).errors.length]).toEqual([n, m, n === 1 && m === 1 ? 1 : 0])
+    }
+  })
+
   it('has_secret says what is stored: where it does not, the config is refused and nothing changes', async () => {
     const s = await saved()
     const { config } = await s.read()

@@ -12,6 +12,7 @@
  * types. Error messages follow Prometheus' wording where one exists, and every error has an
  * offset, a line and a column (both 1-based, as Prometheus prints them).
  */
+import { matchesEmpty, RegexError } from '../../contracts/regex'
 
 import { quoted } from './untrusted'
 
@@ -563,15 +564,15 @@ class Parser {
 }
 
 /**
- * Whether a label regex matches the empty string. Prometheus uses RE2 and JavaScript does
- * not, so a pattern JavaScript cannot compile (e.g. RE2's `(?i)`) is treated as not
- * matching empty; the query service is the authority on regex syntax.
+ * Whether a label regex matches the empty string. One that contracts/regex.ts refuses is treated as
+ * not matching it; the query service is the authority on regex syntax.
  */
 export function regexMatchesEmpty(pattern: string): boolean {
   try {
-    return new RegExp(`^(?:${pattern.replace(/^\(\?[imsU]+\)/, '')})$`, 'u').test('')
-  } catch {
-    return false
+    return matchesEmpty(pattern)
+  } catch (e) {
+    if (e instanceof RegexError) return false
+    throw e
   }
 }
 

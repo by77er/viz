@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { compileConfig, effectiveConfig, groupKey, groupLabels, inhibitedBy, inhibitors, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
+import { compileConfig, effectiveConfig, groupKey, groupLabels, inhibitedBy, inhibitors, matchRoutes, mutingAt, compileSilenceMatchers, holdAll, validateSilence, type CompiledSilence } from '../src/amconfig'
 import { classify, maxWindowMs } from '../src/classify'
 import { slackPayload, webhookPayload } from '../src/payload'
 import { parseRuleFile } from '../src/rules'
 import { DEFAULT_RULER_CONFIG } from '../src/ruler'
 import { expandTemplate, fmtG, goFloat, parseTemplate } from '../src/template'
 import { alignedTick, backoffMs, fingerprint, formatDuration, hash64, parseDuration } from '../src/util'
+
+const silencedBy = (silences: CompiledSilence[], labels: Record<string, string>, at: number) => mutingAt(silences.filter((s) => holdAll(s.matchers, labels) === 'yes'), at)
 
 const M = 60_000
 const H = 60 * M
@@ -332,7 +334,7 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     expect(rx({ alertname: 'X', service: 'mysqlx' })).toEqual(['default']) // regexes are anchored
     // children inherit grouping and timers
     const db = matchRoutes(cfg.root, { service: 'mysql', env: 'prod', cluster: 'c1', alertname: 'X' })[0]!
-    expect(db.groupBy).toEqual(['alertname', 'cluster'])
+    expect(db.groupBy !== 'all' && db.groupBy.list).toEqual(['alertname', 'cluster'])
     expect(db.groupWaitMs).toBe(30_000)
     expect(groupKey(db, groupLabels(db, { alertname: 'X', cluster: 'c1', extra: 'e' }))).toBe('{}/{service=~"mysql|postgres"}/1:{alertname="X",cluster="c1"}')
     // an alert lacking a group_by label is grouped without it
@@ -415,7 +417,7 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
       const is = (m: (typeof cfg.inhibit)[number]['source'], l: Record<string, string>) => m.length === 0 || silencedBy([{ id: 'x', matchers: m, startsAt: 0, endsAt: 2 }], l, 1).length > 0
       for (const r of cfg.inhibit) {
         if (!is(r.target, target)) continue
-        const s = sources.find((x) => is(r.source, x.labels) && !(is(r.source, target) && is(r.target, x.labels)) && r.equal.every((n) => (x.labels[n] ?? '') === (target[n] ?? '')))
+        const s = sources.find((x) => is(r.source, x.labels) && !(is(r.source, target) && is(r.target, x.labels)) && r.equal.list.every((n) => (x.labels[n] ?? '') === (target[n] ?? '')))
         if (s) return s.fingerprint
       }
       return null

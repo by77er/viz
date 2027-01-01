@@ -861,6 +861,13 @@
            "items": {
             "$ref": "#/components/schemas/Receiver"
            }
+          },
+          "problems": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Problem"
+           },
+           "description": "Matchers of the saved config whose regular expression cannot be read: an earlier release accepted it. Nobody knows whether such a matcher holds: a route is taken when its other matchers hold, with one group for all its alerts, and the search for other routes goes on; an inhibition rule inhibits nothing by it. Each says what follows and what helps. At most 50, then how many more. Empty when nothing is wrong"
           }
          }
         }
@@ -2936,6 +2943,26 @@
       "type": "boolean",
       "description": "Nothing fires, and a label that only the series have can send an alert to somebody else."
      },
+     "notifiesNotAsked": {
+      "type": "array",
+      "description": "Labels of its alerts for which a route was not taken, because their values are too long for the regular expressions on them. Empty for most monitors",
+      "items": {
+       "type": "object",
+       "properties": {
+        "label": {
+         "type": "string"
+        },
+        "characters": {
+         "type": "integer",
+         "description": "Of the longest value"
+        },
+        "expressions": {
+         "type": "integer",
+         "description": "How many regular expressions of the config ask about this label"
+        }
+       }
+      }
+     },
      "noData": {
       "enum": [
        "ok",
@@ -3284,6 +3311,13 @@
        "active",
        "expired"
       ]
+     },
+     "problem": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Why it does not mute, or not everything it names: a regular expression in its matchers cannot be read, because an earlier release saved it and this one refuses it, or alerts that fire have labels too long to be asked about all silences. Else null"
      }
     }
    },
@@ -4954,7 +4988,7 @@
       "additionalProperties": {
        "type": "string"
       },
-      "description": "Labels whose whole value matches these regular expressions."
+      "description": "Labels whose whole value matches these regular expressions, written as Prometheus takes them (RE2)."
      },
      "matchers": {
       "type": "array",

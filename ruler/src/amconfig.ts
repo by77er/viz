@@ -3,8 +3,10 @@
  * routing tree, matchers, inhibition rules and silence matching. Pure; no storage.
  */
 import type { NotificationTarget, WebhookFormat } from '../../contracts/control'
+import { Expression } from '../../contracts/regex'
 import { SHORTENED, webhookUrlProblem, type WebhookUrlProblem } from '../../contracts/webhook'
-import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
+import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotAsked, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
+import { MAX_ALERT_COST, NONE, Patterns, unasked, type Library, type Pattern } from './matching'
 import { DEADMAN_ALERT } from './rules'
 import { formatDuration, LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
 
@@ -17,10 +19,28 @@ const NO_ALERT = 'NobodyCallsAnAlertThis'
 export interface Matcher {
   name: string
   value: string
-  /** Anchored regex for `=~` / `!~`; null for equality. */
-  re: RegExp | null
+  /** For `=~` and `!~`; null for equality. */
+  re: Pattern | null
   /** False for the negated forms. */
   equal: boolean
+}
+
+/** Names of labels, in order and each once. */
+export interface Names {
+  list: readonly string[]
+  set: ReadonlySet<string>
+}
+const namesOf = (names: string[]): Names => {
+  const set = new Set(names)
+  return { list: [...set].sort(), set }
+}
+const NO_NAMES = namesOf([])
+
+/** The labels with one of these names that are not empty, in the order of their names. It costs as much as the shorter of the two is long. */
+function picked(names: Names, labels: Labels): [string, string][] {
+  const own = Object.keys(labels)
+  const both = own.length < names.list.length ? own.filter((n) => names.set.has(n)).sort() : names.list
+  return both.map((n): [string, string] => [n, labelValue(labels, n)]).filter(([, v]) => v !== '')
 }
 
 export interface Route {
@@ -28,11 +48,13 @@ export interface Route {
   key: string
   /** The same without the places, as far as it stays unique: what a receiver sees of it, `{}/{team="db"}`. */
   name: string
-  /** It, or one that it is under, has a matcher on `alertname` that the watchdog's alert passes, and not whatever comes. */
+  /** It, or one that it is under, has a matcher on `alertname` that the watchdog's alert passes, or may pass, and not whatever comes. */
   watchdog: boolean
   receiver: string
   /** Label names, or 'all' for Alertmanager's `group_by: ['...']`. */
-  groupBy: string[] | 'all'
+  groupBy: Names | 'all'
+  /** It, or one that it is under, asks by an expression that cannot be read. It takes what may be others' alerts, so it has one group and not one for each of them. */
+  unread: boolean
   matchers: Matcher[]
   continue: boolean
   groupWaitMs: number
@@ -60,7 +82,7 @@ export interface Integration {
 export interface InhibitRule {
   source: Matcher[]
   target: Matcher[]
-  equal: string[]
+  equal: Names
 }
 
 export interface Delivery {
@@ -77,47 +99,158 @@ export interface CompiledConfig {
   externalUrl: string
   delivery: Delivery
   maxGroupIntervalMs: number
+  /** The regular expressions of its matchers, each with where it stands. */
+  patterns: { path: string; re: Pattern }[]
+  answers: Answers
 }
 
-const MAX_REGEX_LENGTH = 1024
+/**
+ * Whether a matcher, or all of several, hold for an alert. `unread`: nobody knows, because an expression
+ * cannot be read. `unasked`: nobody knows, because the value of the label is too long (`matching.ts`).
+ */
+type Held = 'yes' | 'no' | 'unread' | 'unasked'
 
-/** Compile a fully anchored regex, as Prometheus and Alertmanager anchor theirs. */
-export function anchored(pattern: string): RegExp {
-  if (pattern.length > MAX_REGEX_LENGTH) throw new Error(`regex is longer than ${MAX_REGEX_LENGTH} characters`)
-  return new RegExp(`^(?:${pattern})$`, 's')
-}
-
-export function matches(m: Matcher, labels: Labels): boolean {
+/** `left`: the labels that no expression is asked about. */
+function holds(m: Matcher, labels: Labels, left: ReadonlySet<string>): Held {
   const v = labelValue(labels, m.name)
-  const hit = m.re ? m.re.test(v) : v === m.value
-  return hit === m.equal
+  if (!m.re) return (v === m.value) === m.equal ? 'yes' : 'no'
+  if (m.re.problem !== null) return 'unread'
+  if (left.has(m.name)) return 'unasked'
+  return m.re.test(v) === m.equal ? 'yes' : 'no'
 }
 
-export function matchesAll(ms: Matcher[], labels: Labels): boolean {
-  for (const m of ms) if (!matches(m, labels)) return false
-  return true
+/** One that does not hold decides it, whatever is known of the others; and one that was not asked before one that cannot be read. */
+export function holdAll(ms: Matcher[], labels: Labels, left: ReadonlySet<string> = NONE): Held {
+  // The plain ones first: they cost nothing.
+  for (const m of ms) if (!m.re && holds(m, labels, left) === 'no') return 'no'
+  let all: Held = 'yes'
+  for (const m of ms) {
+    if (!m.re) continue
+    const one = holds(m, labels, left)
+    if (one === 'no') return 'no'
+    if (one === 'unasked' || all === 'yes') all = one
+  }
+  return all
 }
 
 function matcherText(m: Matcher): string {
   return `${m.name}${m.re ? (m.equal ? '=~' : '!~') : m.equal ? '=' : '!='}${JSON.stringify(m.value)}`
 }
 
-const routeText = (r: Pick<Route, 'matchers'>): string => `{${r.matchers.map(matcherText).join(',')}}`
+const texts = new WeakMap<Matcher[], string>()
+function routeText({ matchers }: Pick<Route, 'matchers'>): string {
+  let text = texts.get(matchers)
+  if (text === undefined) texts.set(matchers, (text = `{${matchers.map(matcherText).join(',')}}`))
+  return text
+}
+
+/** Of what is wrong, so much is listed. */
+const MAX_ERRORS = 50
+/** What is wrong, and how much more: `Infinity` when nobody looked any further. */
+export function listed(errors: ValidationError[], more = 0): ValidationError[] {
+  const left = more + errors.length - MAX_ERRORS
+  return left <= 0 ? errors : [...errors.slice(0, MAX_ERRORS), { path: '', message: left === Infinity ? 'and perhaps more: the rest was not read' : `and ${left} more`, fix: 'Correct these first.' }]
+}
+/** The matchers of a config that is saved, and the characters of their names and values together. */
+export const MAX_MATCHERS = 4000
+export const MAX_MATCHER_CHARS = 262_144
+const MAX_ROUTES = 256
+const MAX_RECEIVERS = 64
+const MAX_INHIBIT_RULES = 64
 
 class Ctx {
   errors: ValidationError[] = []
+  /** How many more there were than are listed. */
+  more = 0
+  readonly room = new Patterns('the regular expressions of the config are too large together')
   /**
    * `stored`: the config was accepted by a release with fewer rules. What later rules refuse in it
    * is not an error then, because that would take the whole config, and every notification, with it.
    */
   constructor(readonly stored = false) {}
+  readonly patterns: CompiledConfig['patterns'] = []
+  /** The regular expression of a matcher. One that cannot be used is an error in a config that is being saved; in a stored one it has no answer. */
+  pattern(path: string, name: string, value: string): Pattern {
+    // Nobody reads what will be refused.
+    if (!this.stored && this.errors.length >= MAX_ERRORS) {
+      this.room.full = true
+      this.more = Infinity
+    }
+    const { full } = this.room
+    const re = this.room.pattern(name, value)
+    if (re.problem && !full) this.late(path, re.problem, FIX_REGEX)
+    const later = this.stored || re.problem !== null ? null : notYet(value)
+    if (later) this.err(path, later.message, later.fix)
+    this.patterns.push({ path, re })
+    return re
+  }
+  /** Counts the matchers of a config that is being saved, before anything is made of them. False when there are too many. */
+  count(doc: Record<string, unknown>): boolean {
+    let [matchers, chars, routes] = [0, 0, 0]
+    const count = (o: Record<string, unknown>, fields: string[]) => {
+      for (const f of fields) {
+        const v = o[f]
+        for (const [name, value] of Array.isArray(v) ? v.map((m) => ['', m]) : isObject(v) ? Object.entries(v) : []) {
+          matchers++
+          chars += name.length + (typeof value === 'string' ? value.length : 0)
+        }
+      }
+    }
+    const visit = (route: unknown) => {
+      if (!isObject(route) || ++routes > MAX_ROUTES) return
+      count(route, ['match', 'match_re', 'matchers'])
+      if (Array.isArray(route.routes)) for (const r of route.routes.slice(0, MAX_ROUTES)) visit(r)
+    }
+    visit(doc.route)
+    if (Array.isArray(doc.inhibit_rules)) for (const r of doc.inhibit_rules.slice(0, MAX_INHIBIT_RULES)) if (isObject(r)) count(r, Object.keys(INHIBIT_FIELDS).filter((f) => f !== 'equal'))
+    if (matchers > MAX_MATCHERS) this.err('', `the config has ${matchers} matchers; the limit is ${MAX_MATCHERS}`, 'Use fewer, for example one regular expression in place of several routes.')
+    else if (chars > MAX_MATCHER_CHARS) this.err('', `the names and values of the matchers are ${chars} characters together; the limit is ${MAX_MATCHER_CHARS}`, 'Use fewer or shorter matchers.')
+    else return true
+    return false
+  }
   err(path: string, message: string, fix: string) {
-    this.errors.push({ path, message, fix })
+    if (this.errors.length < MAX_ERRORS) this.errors.push({ path, message, fix })
+    else this.more++
   }
   /** What an earlier release accepted: an error only in a config that is being saved. */
   late(path: string, message: string, fix: string) {
     if (!this.stored) this.err(path, message, fix)
   }
+}
+
+const FIX_REGEX = 'Write a regular expression as Prometheus takes it (RE2). It is matched against the whole label value.'
+
+/**
+ * Whether what is saved may have all of Go's syntax. What is stored is read with all of it; what is
+ * saved must be one the release before this can make something of too (D142, contracts/COMPATIBILITY.md §3.3).
+ */
+const STORES_GO_SYNTAX = false
+/** What to write in place of a form that earlier releases read as something else, or not at all. */
+function insteadOf(form: string): string {
+  if (form.startsWith('(?P')) return 'Leave out the name: write "(…)".'
+  if (/^\(\?[a-zA-Z]*i/.test(form)) return 'Write [aA] for a letter of both cases.'
+  if (/^\(\?[a-zA-Z]*-[a-zA-Z]*s/.test(form)) return 'For every character but a newline write "[^\\n]".'
+  if (form.startsWith('(?')) return 'Write the expression without it. "." takes every character, a newline too.'
+  if (/^\\p|^\[:/i.test(form)) return 'Write the characters themselves, such as "[a-zA-Z]".'
+  if (form === '\\A' || form === '\\z') return 'Leave it out: the whole value is matched anyway.'
+  if (form === '\\a' || form.startsWith('\\x')) return 'Write the character itself, or its number in two digits, such as "\\x07".'
+  return 'Write a sign that stands for itself with a backslash before it, such as "\\[" or "\\(".'
+}
+
+/** What is wrong with an expression that is right and cannot be saved yet; null when it can. */
+function notYet(value: string): { message: string; fix: string } | null {
+  if (STORES_GO_SYNTAX) return null
+  let form = new Expression(value).goOnly
+  if (form === null) {
+    try {
+      // Made, and never matched with.
+      new RegExp(`^(?:${value})$`, 's')
+      return null
+    } catch {
+      form = ''
+    }
+  }
+  return { message: `viz does not take this form yet${form ? `: ${form}` : ''}`, fix: insteadOf(form) }
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -127,15 +260,7 @@ function compileMatchers(c: Ctx, path: string, eq: unknown, re: unknown, list?: 
   const add = (name: string, value: unknown, isRegex: boolean, equal: boolean, p: string) => {
     if (!LABEL_NAME_RE.test(name)) return c.err(p, `"${name}" is not a valid label name`, 'Label names contain only letters, digits and underscores.')
     if (typeof value !== 'string') return c.err(p, 'matcher value must be a string', 'Quote the value.')
-    let compiled: RegExp | null = null
-    if (isRegex) {
-      try {
-        compiled = anchored(value)
-      } catch (e) {
-        return c.err(p, `invalid regex: ${e instanceof Error ? e.message : String(e)}`, 'Fix the regular expression; it is matched against the whole label value.')
-      }
-    }
-    out.push({ name, value, re: compiled, equal })
+    out.push({ name, value, re: isRegex ? c.pattern(p, name, value) : null, equal })
   }
   if (eq !== undefined) {
     if (!isObject(eq)) c.err(`${path}`, 'match must be a map of label: value', 'Write match as { "severity": "page" }.')
@@ -149,9 +274,9 @@ function compileMatchers(c: Ctx, path: string, eq: unknown, re: unknown, list?: 
     if (!Array.isArray(list)) c.err(`${path}ers`, 'matchers must be a list of strings', 'Write matchers as ["severity=\\"page\\""].')
     else {
       list.forEach((text: unknown, i: number) => {
-        const m = typeof text === 'string' ? /^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*(.*?)\s*$/.exec(text) : null
-        if (!m) return c.err(`${path}ers[${i}]`, 'not a matcher', 'Write name="value", name!="value", name=~"regex" or name!~"regex".')
-        let value = m[3] as string
+        const m = typeof text === 'string' ? /^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)/.exec(text) : null
+        let value = m ? (text as string).slice(m[0].length).trim() : ''
+        if (!m || /[\n\r\u2028\u2029]/.test(value)) return c.err(`${path}ers[${i}]`, 'not a matcher', 'Write name="value", name!="value", name=~"regex" or name!~"regex".')
         if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
           try {
             value = JSON.parse(value) as string
@@ -212,6 +337,9 @@ export function carried(from: Route, to: Route): Map<string, string> {
   return out
 }
 
+/** Whether a matcher on `alertname` lets this name pass, null when nobody knows. */
+const lets = (m: Matcher, name: string): boolean | null => (m.re ? m.re.test(name) : name === m.value)
+
 const ROUTE_FIELDS = new Set(['receiver', 'group_by', 'match', 'match_re', 'matchers', 'continue', 'group_wait', 'group_interval', 'repeat_interval', 'routes'])
 
 function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null, index: number, receivers: Set<string>, budget: { routes: number }): Route | null {
@@ -219,8 +347,8 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
     c.err(path, 'a route must be an object', 'Give the route a receiver and, for child routes, matchers.')
     return null
   }
-  if (++budget.routes > 256) {
-    c.err(path, 'more than 256 routes', 'Simplify the routing tree.')
+  if (++budget.routes > MAX_ROUTES) {
+    c.err(path, `more than ${MAX_ROUTES} routes`, 'Simplify the routing tree.')
     return null
   }
   const r = input as RouteInput & Record<string, unknown>
@@ -234,7 +362,7 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
   } else if (!parent) {
     c.err(`${path}.receiver`, 'the root route needs a receiver', 'Name the default receiver.')
   }
-  let groupBy: string[] | 'all' = parent?.groupBy ?? []
+  let groupBy: Names | 'all' = parent?.groupBy ?? NO_NAMES
   if (r.group_by !== undefined) {
     if (!Array.isArray(r.group_by) || r.group_by.some((x) => typeof x !== 'string')) c.err(`${path}.group_by`, 'group_by must be a list of label names', 'Write e.g. ["alertname", "cluster"], or ["..."] to group by every label.')
     else if (r.group_by.includes('...')) {
@@ -242,19 +370,21 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
       groupBy = 'all'
     } else {
       for (const n of r.group_by) if (!LABEL_NAME_RE.test(n)) c.err(`${path}.group_by`, `"${n}" is not a valid label name`, 'Label names contain only letters, digits and underscores.')
-      groupBy = [...new Set(r.group_by)].sort()
+      groupBy = namesOf(r.group_by)
     }
   }
   if (r.continue !== undefined && typeof r.continue !== 'boolean') c.err(`${path}.continue`, 'continue must be true or false', 'Use a boolean.')
   const set = routeText({ matchers })
   // Another route beside it may have the same matchers.
   const nth = parent?.routes.filter((x) => routeText(x) === set).length ?? 0
+  const unread = (parent?.unread ?? false) || matchers.some((m) => m.re !== null && m.re.problem !== null)
   const route: Route = {
     key: parent ? `${parent.key}/${set}/${index}` : '{}',
     name: parent ? `${parent.name}/${set}${nth > 0 ? `/${nth}` : ''}` : '{}',
-    watchdog: (parent?.watchdog ?? false) || matchers.some((m) => m.name === 'alertname' && m.equal && matches(m, { alertname: DEADMAN_ALERT }) && !matches(m, { alertname: NO_ALERT })),
+    watchdog: (parent?.watchdog ?? false) || matchers.some((m) => m.name === 'alertname' && m.equal && lets(m, DEADMAN_ALERT) !== false && lets(m, NO_ALERT) !== true),
     receiver,
-    groupBy,
+    groupBy: unread ? NO_NAMES : groupBy,
+    unread,
     matchers,
     continue: r.continue === true,
     groupWaitMs: duration(c, r.group_wait, `${path}.group_wait`, parent?.groupWaitMs ?? 30_000, 0),
@@ -325,12 +455,13 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
   const c = new Ctx(stored)
   if (!isObject(input)) return { ok: false, errors: [{ path: '', message: 'config must be an object', fix: 'Send { "route": {...}, "receivers": [...] }.' }] }
   const doc = input as unknown as NotifierConfigInput & Record<string, unknown>
+  if (!stored && !c.count(doc)) return { ok: false, errors: c.errors }
   for (const k of Object.keys(doc)) {
     if (!['route', 'receivers', 'inhibit_rules', 'external_url', 'delivery'].includes(k)) c.err(k, `unknown field "${k}"`, 'Supported: route, receivers, inhibit_rules, external_url, delivery.')
   }
   const receivers = new Map<string, Integration[]>()
   if (!Array.isArray(doc.receivers)) c.err('receivers', 'receivers must be a list', `List the receivers; a route may also name "${CONTROL_RECEIVER}", the webhook set in the control plane's notification settings.`)
-  else if (doc.receivers.length > 64) c.err('receivers', 'more than 64 receivers', 'Remove unused receivers.')
+  else if (doc.receivers.length > MAX_RECEIVERS) c.err('receivers', `more than ${MAX_RECEIVERS} receivers`, 'Remove unused receivers.')
   else {
     doc.receivers.forEach((r: unknown, i: number) => {
       const p = `receivers[${i}]`
@@ -369,7 +500,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
   const root = compileRoute(c, doc.route, 'route', null, 0, new Set(receivers.keys()), { routes: 0 })
   const inhibit: InhibitRule[] = []
   if (doc.inhibit_rules !== undefined) {
-    if (!Array.isArray(doc.inhibit_rules) || doc.inhibit_rules.length > 64) c.err('inhibit_rules', 'inhibit_rules must be a list of at most 64 rules', 'List the inhibition rules.')
+    if (!Array.isArray(doc.inhibit_rules) || doc.inhibit_rules.length > MAX_INHIBIT_RULES) c.err('inhibit_rules', `inhibit_rules must be a list of at most ${MAX_INHIBIT_RULES} rules`, 'List the inhibition rules.')
     else {
       ;(doc.inhibit_rules as unknown[]).forEach((raw, i) => {
         const p = `inhibit_rules[${i}]`
@@ -382,7 +513,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         if (target.length === 0) c.err(`${p}.target_match`, 'an inhibit rule needs target matchers', 'Say which alerts are inhibited.')
         const equal = r.equal === undefined ? [] : r.equal
         if (!Array.isArray(equal) || equal.some((x) => typeof x !== 'string' || !LABEL_NAME_RE.test(x))) return c.err(`${p}.equal`, 'equal must be a list of label names', 'Write e.g. ["cluster"].')
-        inhibit.push({ source, target, equal })
+        inhibit.push({ source, target, equal: namesOf(equal) })
       })
     }
   }
@@ -399,7 +530,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
     timeoutMs: bounded(c, d.timeout, 'delivery.timeout', 10_000, 100, 30_000),
   }
   if (doc.external_url !== undefined && typeof doc.external_url !== 'string') c.err('external_url', 'external_url must be a string', 'Give the URL of the alerting UI.')
-  if (c.errors.length > 0 || !root) return { ok: false, errors: c.errors }
+  if (c.errors.length > 0 || !root) return { ok: false, errors: listed(c.errors, c.more) }
   let maxGroupIntervalMs = 0
   const visit = (r: Route) => {
     maxGroupIntervalMs = Math.max(maxGroupIntervalMs, r.groupIntervalMs)
@@ -415,6 +546,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
     watchdog: false,
     receiver: name,
     groupBy: root.groupBy,
+    unread: false,
     matchers: [{ name: RECEIVER_LABEL, value: name, re: null, equal: true }],
     continue: false,
     groupWaitMs: root.groupWaitMs,
@@ -423,47 +555,173 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
     routes: [],
   }))
   root.routes = [...direct, ...root.routes]
-  return { ok: true, config: { root, receivers, inhibit, externalUrl: typeof doc.external_url === 'string' ? doc.external_url : '', delivery, maxGroupIntervalMs } }
+  return { ok: true, config: { root, receivers, inhibit, externalUrl: typeof doc.external_url === 'string' ? doc.external_url : '', delivery, maxGroupIntervalMs, patterns: c.patterns, answers: new Answers(root, inhibit, receivers, c.room) } }
 }
+
+/** What is known of one alert; `routes` and `rules` as in `Answers`. */
+interface Answer {
+  routes: Uint8Array
+  rules: Uint8Array
+  /** The labels for which a route on its way was left out, because no expression is asked about them. */
+  missed: ReadonlySet<string>
+}
+
+/**
+ * What the matchers of a config say about alerts: which routes an alert takes, and on which side of which
+ * inhibition rule it stands. It follows from the config and the alert's labels alone. An answer is kept in
+ * memory for as long as the alert has these labels, because it is asked for at every tick.
+ */
+export class Answers {
+  /** All routes, in their order; `routes` in an entry has a bit for each. */
+  private readonly all: Route[] = []
+  private readonly numbers = new Map<Route, number>()
+  private readonly kept = new WeakMap<Labels, Answer>()
+
+  constructor(
+    private readonly root: Route,
+    private readonly inhibit: InhibitRule[],
+    private readonly receivers: Map<string, Integration[]>,
+    private readonly patterns: Patterns,
+  ) {
+    const visit = (r: Route) => {
+      this.numbers.set(r, this.all.push(r) - 1)
+      r.routes.forEach(visit)
+    }
+    visit(root)
+  }
+
+  private of(labels: Labels): Answer {
+    let known = this.kept.get(labels)
+    if (!known) {
+      const left = unasked(labels, this.patterns.weights)
+      const routes = new Uint8Array((this.all.length + 7) >> 3)
+      const missed = new Set<string>()
+      for (const r of this.taken(labels, left, missed)) {
+        const n = this.numbers.get(r) as number
+        routes[n >> 3] = (routes[n >> 3] as number) | (1 << (n & 7))
+      }
+      this.kept.set(labels, (known = { routes, rules: sidesOf(this.inhibit, labels, left), missed: missed.size > 0 ? missed : NONE }))
+    }
+    return known
+  }
+
+  /** The routes of an alert (`matchRoutes`), in the order of the config. */
+  routes(labels: Labels): Route[] {
+    const { routes } = this.of(labels)
+    return this.all.filter((_, n) => ((routes[n >> 3] as number) >> (n & 7)) & 1)
+  }
+
+  /** For each inhibition rule the sides of it that an alert is on (`sidesOf`). */
+  rules(labels: Labels): Uint8Array {
+    return this.of(labels).rules
+  }
+
+  /**
+   * The labels for which an alert did not take a route on its way, because their values are too long to
+   * ask about. None when that decided nothing: another route came first, or only inhibitions ask.
+   */
+  notAsked(labels: Labels): NotAsked[] {
+    return [...this.of(labels).missed].map((label) => ({ label, characters: labelValue(labels, label).length, expressions: this.patterns.counts.get(label) as number }))
+  }
+
+  /** Labels for whose values the expressions of the config leave little room, each with what is wrong. */
+  tight(): ValidationError[] {
+    const byRoutes = new Set(this.all.flatMap((r) => r.matchers.filter((m) => m.re).map((m) => m.name)))
+    return [...this.patterns.weights].filter(([, w]) => w * LITTLE_ROOM > MAX_ALERT_COST).map(([name, w]) => {
+      const n = this.patterns.counts.get(name) as number
+      return {
+        path: '',
+        message: `values of ${name} over ${Math.floor(MAX_ALERT_COST / w)} bytes are not asked about: ${n === 1 ? 'the regular expression' : `the ${n} regular expressions`} on this label cost too much for longer ones, so ${byRoutes.has(name) ? 'no route is taken' : 'nothing is inhibited'} by ${n === 1 ? 'it' : 'them'}`,
+        fix: 'Use fewer expressions on this label, such as one "a|b|c" in place of several routes, without repetitions like "{8,16}" after ".*".',
+      }
+    })
+  }
+
+  private taken(labels: Labels, left: ReadonlySet<string>, missed: Set<string>): Route[] {
+    const all = matchRoutes(this.root, labels, left, missed)
+    if (left.size === 0 || all.some((r) => this.sends(r))) return all
+    const other = this.insteadOfNobody(this.root, labels, left, missed)
+    return other ? [...all, other] : all
+  }
+
+  private sends(r: Route): boolean {
+    return (this.receivers.get(r.receiver) ?? []).some((i) => unsendable(i) === null)
+  }
+
+  /** The first route that sends somewhere among those that were not taken only because nobody asked. */
+  private insteadOfNobody(route: Route, labels: Labels, left: ReadonlySet<string>, missed: Set<string>): Route | null {
+    for (const child of route.routes) {
+      const held = holdAll(child.matchers, labels, left)
+      if (held === 'no') continue
+      const would: Route[] = []
+      // What it would take if its own matchers held.
+      const passed = new Set<string>()
+      if (held === 'unasked') below(child, labels, left, would, passed)
+      const other = would.find((r) => this.sends(r)) ?? this.insteadOfNobody(child, labels, left, missed)
+      if (other) {
+        for (const label of passed) missed.add(label)
+        return other
+      }
+      if (held === 'yes' && !child.continue) return null
+    }
+    return null
+  }
+}
+
+/** Bytes: a config that leaves less for the values of a label is saved with a word about that. */
+const LITTLE_ROOM = 200
 
 /**
  * The routes an alert is delivered through (alertmanager/dispatch/route.go `Match`):
  * depth first; the first matching child wins unless it says `continue`; a route with no
  * matching child handles the alert itself.
+ *
+ * A route with an expression that was not asked (`unasked`) is not taken. One with an expression that
+ * cannot be read, which only a config of an earlier release has, is taken as well, with its children, and
+ * decides nothing: the search goes on, and the route above it handles the alert itself unless another
+ * child does. So nobody is told less than that release told.
  */
-export function matchRoutes(route: Route, labels: Labels): Route[] {
-  if (!matchesAll(route.matchers, labels)) return []
+export function matchRoutes(route: Route, labels: Labels, left: ReadonlySet<string> = NONE, missed?: Set<string>): Route[] {
   const all: Route[] = []
-  for (const child of route.routes) {
-    const m = matchRoutes(child, labels)
-    for (const r of m) all.push(r)
-    if (m.length > 0 && !child.continue) break
-  }
-  if (all.length === 0) all.push(route)
+  take(route, labels, left, all, missed)
   return all
+}
+
+/** Adds the routes at and below `route` to `all`, and to `missed` the labels for which one was left out; returns whether it holds. */
+function take(route: Route, labels: Labels, left: ReadonlySet<string>, all: Route[], missed?: Set<string>): Held {
+  const held = holdAll(route.matchers, labels, left)
+  if (held === 'yes' || held === 'unread') below(route, labels, left, all, missed)
+  else if (held === 'unasked') for (const m of route.matchers) if (holds(m, labels, left) === 'unasked') missed?.add(m.name)
+  return held
+}
+
+/** Adds the routes that an alert takes once it has come to `route`. */
+function below(route: Route, labels: Labels, left: ReadonlySet<string>, all: Route[], missed?: Set<string>): void {
+  let handled = false
+  for (const child of route.routes) {
+    if (take(child, labels, left, all, missed) !== 'yes') continue
+    handled = true
+    if (!child.continue) break
+  }
+  if (!handled) all.push(route)
 }
 
 /** Whether an alert that has `labels` and others that are not known may take other routes than `matchRoutes` gives for `labels`. */
 export function mayTakeOthers(route: Route, labels: Labels): boolean {
   for (const child of route.routes) {
     const known = child.matchers.filter((m) => m.name in labels)
+    const held = holdAll(known, labels)
     // Not a label that alerts get from the series: a monitor that names its receiver has it itself.
-    if (!matchesAll(known, labels) || child.matchers.some((m) => m.name === RECEIVER_LABEL && !(m.name in labels))) continue
+    if (held === 'no' || child.matchers.some((m) => m.name === RECEIVER_LABEL && !(m.name in labels))) continue
     if (known.length < child.matchers.length || mayTakeOthers(child, labels)) return true
-    if (!child.continue) return false
+    if (held === 'yes' && !child.continue) return false
   }
   return false
 }
 
 /** The labels a route groups an alert by: only those the alert actually has. */
 export function groupLabels(route: Route, labels: Labels): Labels {
-  const out: Labels = {}
-  const names = route.groupBy === 'all' ? Object.keys(labels).sort() : route.groupBy
-  for (const n of names) {
-    const v = labelValue(labels, n)
-    if (v !== '') out[n] = v
-  }
-  return out
+  return Object.fromEntries(picked(route.groupBy === 'all' ? namesOf(Object.keys(labels)) : route.groupBy, labels))
 }
 
 const labelSet = (group: Labels): string => `{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`
@@ -476,6 +734,18 @@ export function groupKey(route: Route, group: Labels): string {
 /** What a receiver is told as `groupKey`, in Alertmanager's shape. It stays the same when other routes come or go. */
 export function groupName(route: Route, group: Labels): string {
   return `${route.name}:${labelSet(group)}`
+}
+
+/** In `sidesOf`: what is certain of an alert and a rule. */
+const [SOURCE, NO_SOURCE, TARGET, NO_TARGET] = [1, 2, 4, 8] as const
+
+/** For each rule whether an alert is a source, a target, both or neither. Where nobody knows, neither the one nor the other is set. */
+function sidesOf(rules: InhibitRule[], labels: Labels, left: ReadonlySet<string>): Uint8Array {
+  const side = (ms: Matcher[], yes: number, no: number): number => {
+    const held = holdAll(ms, labels, left)
+    return held === 'yes' ? yes : held === 'no' ? no : 0
+  }
+  return Uint8Array.from(rules, (r) => side(r.source, SOURCE, NO_SOURCE) | side(r.target, TARGET, NO_TARGET))
 }
 
 /** An alert that may inhibit others: it fires from `from` on, and no more at `until`. */
@@ -492,20 +762,21 @@ export interface InhibitSource {
  * it, the target matchers match the target, and both carry the same value for every
  * `equal` label (a label missing on both counts as equal). An alert that matches both
  * sides of a rule cannot be inhibited by a source that also matches both sides, which
- * stops an alert from inhibiting itself.
+ * stops an alert from inhibiting itself. Where nobody knows whether matchers hold, nothing is inhibited.
  *
  * The sources are gone over once for each rule, when it is first needed, and a target's rules once;
  * after that an answer is a search in a sorted list, whatever the time that is asked for. So many
  * targets, each asked about at a time of its own, cost the number of alerts, not its square.
  */
-export function inhibitors(rules: InhibitRule[], sources: () => Iterable<InhibitSource>): (target: Labels, at: number) => string | null {
+export function inhibitors(rules: InhibitRule[], sources: () => Iterable<InhibitSource>, sides: (labels: Labels) => Uint8Array = (labels) => sidesOf(rules, labels, NONE)): (target: Labels, at: number) => string | null {
   /** Who inhibits when, in order and without overlap. */
   type Spans = { from: number; until: number; by: string }[]
   /** By the values of the `equal` labels: all sources there are, and those that are not targets too. */
   type Index = { any: Map<string, Spans>; only: Map<string, Spans> }
-  const indexes = new Map<InhibitRule, Index>()
+  const indexes = new Map<number, Index>()
   let list: InhibitSource[] | null = null
-  const equal = (rule: InhibitRule, labels: Labels): string => JSON.stringify(rule.equal.map((n) => labelValue(labels, n)))
+  /** Two that lack the same label have the same key too. */
+  const equal = (rule: InhibitRule, labels: Labels): string => JSON.stringify(picked(rule.equal, labels))
   /** `s` comes after all that are there; what it adds is the time they do not cover. */
   const add = (index: Map<string, Spans>, key: string, s: InhibitSource): void => {
     const spans = index.get(key) ?? []
@@ -513,16 +784,17 @@ export function inhibitors(rules: InhibitRule[], sources: () => Iterable<Inhibit
     const from = Math.max(s.from, spans.at(-1)?.until ?? -Infinity)
     if (s.until > from) spans.push({ from, until: s.until, by: s.fingerprint })
   }
-  const indexOf = (rule: InhibitRule): Index => {
-    let index = indexes.get(rule)
+  const indexOf = (rule: InhibitRule, n: number): Index => {
+    let index = indexes.get(n)
     if (index) return index
-    indexes.set(rule, (index = { any: new Map(), only: new Map() }))
+    indexes.set(n, (index = { any: new Map(), only: new Map() }))
     list ??= [...sources()].sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
     for (const s of list) {
-      if (!matchesAll(rule.source, s.labels)) continue
+      const side = sides(s.labels)[n] as number
+      if (!(side & SOURCE)) continue
       const key = equal(rule, s.labels)
       add(index.any, key, s)
-      if (!matchesAll(rule.target, s.labels)) add(index.only, key, s)
+      if (side & NO_TARGET) add(index.only, key, s)
     }
     return index
   }
@@ -539,12 +811,14 @@ export function inhibitors(rules: InhibitRule[], sources: () => Iterable<Inhibit
   const known = new Map<Labels, Spans[]>()
   const spansFor = (target: Labels): Spans[] => {
     const out: Spans[] = []
-    for (const rule of rules) {
-      if (!matchesAll(rule.target, target)) continue
-      const { any, only } = indexOf(rule)
-      const spans = (matchesAll(rule.source, target) ? only : any).get(equal(rule, target))
+    const own = sides(target)
+    rules.forEach((rule, n) => {
+      const side = own[n] as number
+      if (!(side & TARGET)) return
+      const { any, only } = indexOf(rule, n)
+      const spans = (side & NO_SOURCE ? any : only).get(equal(rule, target))
       if (spans) out.push(spans)
-    }
+    })
     known.set(target, out)
     return out
   }
@@ -569,11 +843,30 @@ export interface CompiledSilence {
   endsAt: number
 }
 
-export function compileSilenceMatchers(ms: SilenceMatcher[]): Matcher[] {
-  return ms.map((m) => ({ name: m.name, value: m.value, re: m.isRegex ? anchored(m.value) : null, equal: m.isEqual !== false }))
+/** The matchers of a silence. One whose expression cannot be read holds for no alert (`silenceProblem`). */
+export function compileSilenceMatchers(ms: SilenceMatcher[], room = silenceRoom()): Matcher[] {
+  return ms.map((m) => ({ name: m.name, value: m.value, re: m.isRegex ? room.pattern(m.name, m.value) : null, equal: m.isEqual !== false }))
 }
 
-export function validateSilence(input: unknown, now: number): ValidationError[] {
+/** Room for the regular expressions of all silences of a tenant. */
+export const silenceRoom = (library?: Library): Patterns => new Patterns('the regular expressions of all silences are too large together', library)
+
+/** Why a silence mutes nothing; null when nothing is wrong with it. */
+export function silenceProblem(s: CompiledSilence): string | null {
+  for (const m of s.matchers) if (m.re && m.re.problem !== null) return says(`${matcherText(m)}: ${m.re.problem}`, 'the silence does not mute it')
+  return null
+}
+
+const says = (problem: string, then: string): string => `${problem}. For every alert viz cannot say whether the matcher holds: ${then}`
+const NOT_INHIBITED = 'the rule inhibits nothing by it'
+const STILL_TOLD = 'if the others of its route hold, the receiver is told, in one group for all alerts, and the search for other routes goes on'
+/** What is wrong with the matchers of a stored config. */
+export function configProblems(config: CompiledConfig): ValidationError[] {
+  return listed(config.patterns.flatMap(({ path, re }) => (re.problem === null ? [] : [{ path, message: says(re.problem, path.startsWith('inhibit_rules') ? NOT_INHIBITED : STILL_TOLD), fix: FIX_REGEX }])))
+}
+
+/** What is wrong with a silence that somebody sent. Its regular expressions take their place in `room`; `room.full` says that there was none. */
+export function validateSilence(input: unknown, now: number, room = silenceRoom()): ValidationError[] {
   const c = new Ctx()
   if (!isObject(input)) return [{ path: '', message: 'a silence must be an object', fix: 'Send matchers, startsAt, endsAt, createdBy and comment.' }]
   const s = input as unknown as SilenceInput
@@ -586,12 +879,13 @@ export function validateSilence(input: unknown, now: number): ValidationError[] 
       if (!isObject(m) || typeof m.name !== 'string' || !LABEL_NAME_RE.test(m.name)) return c.err(`${p}.name`, 'matcher name must be a label name', 'Label names contain only letters, digits and underscores.')
       if (typeof m.value !== 'string') return c.err(`${p}.value`, 'matcher value must be a string', 'Quote the value.')
       if (typeof m.isRegex !== 'boolean') return c.err(`${p}.isRegex`, 'isRegex must be true or false', 'Say whether the value is a regular expression.')
-      try {
-        const [compiled] = compileSilenceMatchers([m])
-        if (compiled && !matches(compiled, {})) matchesEmpty = false
-      } catch (e) {
-        c.err(`${p}.value`, `invalid regex: ${e instanceof Error ? e.message : String(e)}`, 'Fix the regular expression.')
-      }
+      const { full } = room
+      const compiled = compileSilenceMatchers([m], room)[0] as Matcher
+      if (room.full) return full ? undefined : c.err('matchers', compiled.re?.problem as string, 'Use a smaller regular expression, or expire silences that are no longer needed.')
+      if (compiled.re && compiled.re.problem !== null) return c.err(`${p}.value`, compiled.re.problem, FIX_REGEX)
+      const later = m.isRegex ? notYet(m.value) : null
+      if (later) return c.err(`${p}.value`, later.message, later.fix)
+      if (holdAll([compiled], {}) !== 'yes') matchesEmpty = false
     })
     if (matchesEmpty && c.errors.length === 0) c.err('matchers', 'the matchers would match alerts with no labels at all', 'Add a matcher that requires a non-empty label value.')
   }
@@ -605,12 +899,8 @@ export function validateSilence(input: unknown, now: number): ValidationError[] 
   return c.errors
 }
 
-/** Ids of the silences muting `labels` at time `at`. */
-export function silencedBy(silences: Iterable<CompiledSilence>, labels: Labels, at: number): string[] {
-  const out: string[] = []
-  for (const s of silences) if (s.startsAt <= at && at < s.endsAt && matchesAll(s.matchers, labels)) out.push(s.id)
-  return out
-}
+/** Ids of those that mute at `at`. */
+export const mutingAt = (silences: CompiledSilence[], at: number): string[] => silences.filter((s) => s.startsAt <= at && at < s.endsAt).map((s) => s.id)
 
 /** What is wrong with an address that could not be saved today, and whether it is still sent to. */
 function addressProblem(i: Integration): string | null {
@@ -688,6 +978,8 @@ export function keepSecrets(incoming: unknown, stored: unknown, marks: Marks): {
   const like = (w: Record<string, unknown>) => JSON.stringify([w.format, w.send_resolved, w.max_alerts])
   const held = receiversOf(stored).flatMap((r) => configs(r.webhook_configs).map((w) => ({ receiver: r.name, url: w.url, like: like(w), secret: typeof w.secret === 'string' ? w.secret : '' })))
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  // What has too many receivers or destinations is refused when it is compiled, whatever its secrets are.
+  if (list(out.receivers).length > MAX_RECEIVERS) return { config: out, errors: [] }
   list(out.receivers).forEach((r, i) => {
     if (!isObject(r)) return
     for (const s of configs(r.slack_configs)) s.api_url = full.get(s.api_url as string) ?? s.api_url
@@ -696,6 +988,7 @@ export function keepSecrets(incoming: unknown, stored: unknown, marks: Marks): {
       delete w.has_secret
       if (shown !== undefined) w.url = shown
     }
+    if (hooks.length > MAX_DESTINATIONS) return
     for (const { w, says, shown, path } of hooks) {
       if (says !== undefined && typeof says !== 'boolean') c.err(`${path}.has_secret`, 'has_secret must be true or false', 'Take it out: it is what a read shows.')
       if (w.secret === '') delete w.secret

@@ -42,6 +42,8 @@ fakes, so they are **ruler overhead only**; part 9's trial is the first run on C
 | `src/history.ts` | Parts 11–14: warm-ups and backtests of every kind read in planned, memory-sized windows (`streamHistory`), the memory and CPU models, the budgets (pure apart from the engine calls) |
 | `src/notifier.ts` | `Notifier`: grouping, flush decisions, acknowledge, silences with undo, outbox, signing, delivery, notification log |
 | `src/amconfig.ts` | Notifier config validation, routing, matchers, inhibition, silence matching, secret redaction (pure) |
+| `src/matching.ts` | The regular expressions of one notifier's matchers (`contracts/regex.ts`): who has a table, and which labels of an alert they are asked about (D142) |
+| `src/silencing.ts` | Which silences hold for an alert, and why one does not mute what it names (D142) |
 | `src/http.ts` | The HTTP API: routes, auth through edge's verifier, Prometheus-compatible reads, monitors, groups, rule files, backtest, placement and shard moves |
 | `src/monitors.ts` | Monitor document → alerting or anomaly rule, error paths in the monitor's own field names, views, history merge (pure) |
 | `src/anomaly.ts` | Anomaly rules (part 8): the `anomaly` block, defaults and the detector guide, one evaluation (pure), the stored form of detector state (version 1, and which version a tick writes) |
@@ -1542,6 +1544,38 @@ notification log and outbox row in one transaction; `Idempotency-Key` =
 hash(tenant, receiver, integration, group key, group creation time, state hash,
 notification number); seeded backoff (part 19).
 
+**Regular expressions in matchers** (D142) are those of Prometheus: Go's syntax, matched against the whole label value, in time in proportion to it
+(`contracts/regex.ts`). `.` takes every character, a newline too, as in Prometheus; in Alertmanager it takes no newline. What differs from the
+releases that used JavaScript's: `\s` has no vertical tab and no blanks outside ASCII; `.` is a whole character outside the Basic Multilingual Plane
+too; `[[:alpha:]]`, `\pL`, `\p{Greek}`, `\Q…\E`, `\A`, `\z`, `\a`, `\101` and `[]a]` mean what they mean in Go, where they were letters, other
+characters or nothing. Refused now: look-around, backreferences, `\uXXXX`, `\cX`, a backslash before a letter that means nothing, `[]` and `[^]`,
+repetitions over 1,000, and an expression with more than 4,000 states. Some forms are read and cannot be saved yet ("Not implemented").
+
+Which routes an alert takes follows from its labels and the config, and not from what was matched before. An expression becomes a table when the config
+is read; where that would be too large, it is matched with its states and counts as often as it has states. Asking about a label costs the bytes of its
+value times what the expressions on that label count. Where that is more than an alert may cost, the labels are asked about from the cheapest on, and no
+expression is asked about the rest. A route that was not asked is not taken, and a silence or an inhibition rule does nothing by it; an alert that
+would come to no address for that reason takes the first such route that sends somewhere. `notifiesNotAsked` of a monitor names the label where a route was left out for it, a note beside
+a saved config says which labels have less than 200 bytes of room, and a silence says it in `problem`. Since nothing is set aside, the same config
+saved again changes nothing, and a silence that is deleted leaves nothing behind; `test/matchers.test.ts` holds both.
+
+A stored expression that cannot be read is neither yes nor no. A route whose other matchers hold is taken, with one group for all its alerts and for those of every route
+below it, the search goes on after it, and the route above it is taken too unless one below it holds for certain. Groups that an earlier release made for
+such a route become that one group when the object loads, with what they have told. An inhibition rule and a silence do not hold by it. `GET` names it
+with what follows (`problems`, `problem`). The bounds:
+
+| What | At most |
+|---|---|
+| Characters and states of one expression | 1,024 and 4,000 |
+| Matchers of one config, and their characters | 4,000 and 262,144, counted before any is read |
+| Tables of one config, and those of all silences | 4 MiB each, and 50,000,000 steps to make them; the first in the config come first |
+| States of the expressions without a table, in one config or all silences | 200,000, with a quarter of the characters of all |
+| Different Unicode categories and scripts, likewise | 8 |
+| What one alert may cost | 50,000 for routes and inhibition rules, and as much for silences |
+| Errors listed for one save | 50, and how many more |
+
+What an alert was answered is kept in memory beside it, as a bit for each route, rule and silence, until its labels, the config or the silences change.
+
 **Dead-man's switch, health, classification, limits** as before: shard 0 carries
 `DeadMansSwitch`; `health()` per group; cost class `tail` / `recent` / `rollup` at save;
 limits on groups, rules, alerts, annotations, silences; every SQL statement on tenant
@@ -1552,10 +1586,13 @@ data names the tenant.
 - **Telling somebody by another way that a receiver is gone** (part 19). The monitor, its history and
   the list of monitors say who could not be told and why; nothing is sent anywhere else about it.
 - **In the app:** `notifiesDependsOnSeries` and `lastFailure` (part 19; the monitor's history does show who was not told),
-  `integrations[].problem` (part 17), and `truncatedAlerts` and `shortened` of a history
+  `integrations[].problem` (part 17), `problems` of the notifier's config and `problem` of a silence (D142), and `truncatedAlerts` and `shortened` of a history
   entry (part 20). The API answers them; no screen shows them yet.
 - **A bound in bytes for the row of a notification group** (part 20): see "Risks".
 
+- **Some of Go's forms in a new matcher** (D142): `(?i)`, `(?s:…)`, `(?P<name>…)`, `\pL`, `[[:alpha:]]`, `\Q…\E`, `\A`, `\z`, `\a` and `\x{…}` are read
+  when they are stored, and refused when a config or a silence is saved, with what to write instead: the release before cannot load them or reads them
+  as something else. The next release takes them.
 - **The detector status of anomaly and SLO rules after a restart** (part 16). A rule's health
   is stored; its detector's own status of the last evaluation (`anomaly.status` and `scored`,
   `slo.status`) is not, and reads `unknown` until the next tick. The monitors list's state does
@@ -1701,7 +1738,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `yaml.test.ts` | 43 | part 5; what the emitter writes holds no character that YAML readers refuse, in values and in comments; half a character, and names longer than a reader takes |
 | `robust.test.ts` | 15 | registry, sweeper, placement, shard splits and moves |
 | `independent.test.ts` | 2 | captures for `tools/promcheck` |
-| `compat.test.ts` | 17 | versioned storage: version 2 storage with anomaly state upgraded to the latest (4) without a row changing, then SLO state surviving eviction; releases knowing 1, 1–2 or 1–3 still rollback targets (of version 4); schema goldens per class and version; the pre-versioning dump adopted; refusal and its effects; newer readable storage; version 1 storage with data upgraded to 2; the previous release still a rollback target |
+| `compat.test.ts` | 18 | the HTTP API with a notifier object that still runs the release before (D142); versioned storage: version 2 storage with anomaly state upgraded to the latest (4) without a row changing, then SLO state surviving eviction; releases knowing 1, 1–2 or 1–3 still rollback targets (of version 4); schema goldens per class and version; the pre-versioning dump adopted; refusal and its effects; newer readable storage; version 1 storage with data upgraded to 2; the previous release still a rollback target |
 | `golden.test.ts` | 7 | golden formats, the stored rule health (`store.rule-health` v1, read back; another version reads as nothing), including the stored anomaly rule and key, its state rows (v1 from an EWMA rule, read back; v2 from a robust z rule, read back) and the `anomaly_detail` annotation; the stored SLO rule, its key and per-tick expression, its rows, the warm-up status and the `slo_detail` annotation |
 | `wiring.test.ts` | 27 | nothing set but the webhook: when an alert arrives, who gets the watchdog, a webhook set while an alert fires, a tenant's own rule that shares the watchdog's alert, a control that does not answer, and the one group of an earlier release, with `groupKey` and `status` until the last of its parts ends; warm-ups and backtests ask `/api/v1/plan` (start, end, step) for every read, and for the series count of a read the rule's bound would cut into windows, before any `/api/v1/query_range`; an SLO warm-up counts its fine read, then reads each read in one window; an over-budget backtest fetches nothing; part 9, against fake query and ingest services behind real service bindings (edge's real `authenticate`, tenant from the key) and control's real `Tenant`: every tick's queries carry the shard's one service key and the tick time; two tenants in one isolate each read only their own data with their own key; a key a person disabled: `unauthorized` within the propagation grace with nothing asked of control, then "disabled" with no new key, then after enabling a new key and the rule `ok` again (two `key.service` audit entries); one engine call in flight with four groups due at once (12 queries); `/api/v1/plan` refuses a parse error with its message and a 503 does not block the save; without a `SINK` binding (a config from before it), recording rules through Remote Write decoded with edge's snappy decoder (labels, `+Inf`, tick time); backtests through `query_range`; `/healthz` (503 naming `SINK` when neither `SINK` nor `INGEST` is bound); notifications to control's destination: the plain JSON body's content and signature, no URL, secret or key in it; the Alertmanager form through a route naming `viz:default`, `viz:default` refused as a tenant receiver, and a URL change in control followed after the refresh; control's destination cleared while a delivery is retried (given up on, the reason in the history, the alarm at rest) or replaced (sent to the new address with its secret), and learned of by a hand-off that brings nothing new; a change that cannot be stored (the old destination stays, the alarm stays armed); 500, a dropped connection, then 200: three attempts, one key, identical bytes, and no secret in any API answer, outbox, health or console output; a stored delivery error with the URL cut out; two tenants' alerts each at their own destination, each signed with its own secret |
 | `slo.test.ts` | 21 | part 10: a series first evaluated at query time 0 keeping that bucket; a severity label from the group's labels reported at the group; detection within one bucket of the SRE Workbook's formula for 100% to 0.1% error ratios (never where it says never), the library's table (1, 9, 44 and 217 minutes; 865 and 2,161), agreement with the library's own `burnRate.detect` at every point of 7,320 buckets (sentence included), the strict threshold with exactly representable numbers, coverage; the sentence and every number of `slo_detail` against an independent computation; in the object: one query per tick in the batch, page at the first bad minute and ticket at the fifth routed by severity, the page resolving 30 minutes after the outage; three rows a steady tick; evictions and replayed ticks, and a crash in the commit, giving exactly the state of a pure reference run; refusals (series cap, unpaired parts, a newer release's rows) changing nothing; a shard move; another tenant's rows neither loaded nor touched; validation with paths, fixes and warnings |
@@ -1842,6 +1879,20 @@ a tenant's rule that shares the watchdog's alert, 500 a pattern for it, 501 a co
 shortest secret: **16 of 16 killed** (1 January 2027, on a copy). 450 to 486 and the 103 older ones were run again after it, with the same result.
 An edit of the second look at the repairs still survives (N2-8): in `decide`, `(!stale && due(o.row))` made `due(o.row)`, so that an end
 whose `status` is out of date is sent as it is once more. The source is right; the line has no test yet.
+
+**Regular expressions in matchers** (D142): 505 to 523 break `contracts/regex.ts` (reading, the table, its bounds, and what an expression without one
+counts), 524 to 533 who gets a table and which labels are asked about, 534 to 543, 547 and 548 what follows from a missing answer, 544 to 546 the one group of a route
+that cannot be read, 549 and 550 the words about a label that is not asked about, 551 to 553 the names in `group_by` and `equal`, 554 to 564 the silences, 565 to 577 what is refused or said at a save and of a stored config,
+578 to 588 what a group has that takes the place of others, which labels are named, and what is made or asked only once, 589 and 590 a notifier object of the release before.
+**86 of 86 killed** (1 January 2027, on a copy). Seven had no kill in the first run: 518, 520, 535, 552, 556 and 563 got a test, and 537 ran out of time until its test looked at the groups earlier.
+The 60 older ones in `amconfig.ts`, and those of `notifier.ts` about groups, silences, inhibitions and a failed read of storage, were run again: killed.
+Mutants of the sets of states that were kept between texts, of the work of a tick and of expressions that were set aside are gone with that code: there is
+nothing left that they could change. Among them are three that no test had caught: when an expression that was set aside took effect, the looks counted for a set when its
+table grew, and storing one that only silences used.
+
+`test/regex.test.ts` holds the module to `test/fixtures/regex-go.json`, 519 expressions (269 chosen, 250 made by chance) with Go's answers.
+`node --experimental-transform-types scripts/regex-diff.mjs <seed> <n>` asks Go about as many more as one likes, each text by the table and by the states.
+Seed 78 with 200,000 expressions and 1.6 million texts: no difference (1 January 2027, here; Go 1.27.5). One of them has no table.
 
 Mutants 1–18 are the earlier ones; 19–45 are this task's (the ten asked for are 19, 23,
 24, 25, 27, 29, 30, 34, 36 and 38; the rest guard the properties around them); 46–50 break
@@ -2808,7 +2859,7 @@ at cents for tail-class rules and dollars for the rest.
   fires then. An end that a destination is owed is kept for a day; Alertmanager keeps it in memory until
   it is told. A try that was not answered may have arrived, so viz says the end of what it said;
   Alertmanager says nothing about an alert that no receiver confirmed.
-- **Regular expressions** are JavaScript's, anchored, at most 1,024 characters.
+- **Regular expressions** have at most 1,024 characters, and `.` takes a newline (part on D142 above).
 - **Payloads:** `generatorURL` empty; at most 500 alerts and 1 MB per webhook body; very long labels and
   annotations are shortened and named in `viz_truncated` (part 20). Alertmanager sends them whole.
 - **Addresses:** https and a public host name only, and redirects are not followed (part 17).
@@ -3195,7 +3246,26 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
   public name can resolve to a private address, today or after it was saved, and a Worker cannot see
   the address it connects to: that is left to the platform, whose `fetch` goes out over the public
   internet (`global_fetch_strictly_public`). Not tested on Cloudflare.
-- **JavaScript regular expressions can backtrack** (length is limited, time is not).
+- **A long label value is not asked about** (D142): with 250 expressions on a label, values over 200 bytes come to the routes that plain matchers
+  choose, or to the root. viz says so at the save, on the monitor and in the API; no message does.
+- **The first route in place of nobody** (D142) may belong to another team than the one meant: it is the first one left out that sends somewhere.
+- **The upgrade to D142, once.** When an alert fires during it, and this release no longer asks about one of its labels because the value is too long, the
+  receiver that the release before told is told nothing more, its end neither, and its group stays stored until a config is saved. The alert takes its new routes, and who
+  is there reads its end. An alert that ended during the upgrade is told to nobody as over. It needs a value whose bytes times the expressions on the label are over 50,000.
+- **A rollback to the release before D142** loads every config and silence that this one saved. Four things read otherwise there: `\s` takes more blanks; a character
+  outside the Basic Multilingual Plane is two for `.` and in `[…]`; `k{01}` repeats there and is text here; and a few classes such as `[\w--x]`. A route with an expression
+  that cannot be read has a group for each set of labels again there: its receiver is told once more of each alert that fires, one message each; an alert that ended around the
+  rollback is never told as over, and the receiver of the route above it, which this release told too, reads no end. Forward again, the groups are joined again.
+- **What matchers take** (D142), measured here in workerd on a busy machine, one run each. Full tables (4 MiB for the routes and 4 MiB for the silences), 5,000 alerts
+  whose values use up what an alert may cost, and walk through the tables: the object loads in 1.1 to 2.8 s, and the silences are asked in another 0.7 to 2.2 s, 5.0 s together
+  at the most. Without any table, 1.1 to 2.1 and 0.2 to 0.5 s. With 8,000 bytes more in each alert 1.1 and 3.2 s; 400 alerts with 120,000 bytes each, 1.5 and 0.3 s. The next tick
+  takes 0.02 to 0.07 s. Most of a load without alerts is the making of tables, 0.3 to 1.9 s. 1,000 silences with 32 matchers each that all hold take 3.9 to 5.4 s
+  for 5,000 alerts the first time, and 0.1 s then (Node, here). Both at once, full tables and 1,000 silences with 31 plain matchers that hold, measured by the reviewer on the
+  same machine: 11.9 to 16.0 s for the load and the first answers in Node; in workerd with 4,750 alerts 2.5 s for the load and 9.5 s for the first read of the silences, and
+  0.1 to 0.3 s for the next tick. One more silence then asks all again when alerts have nearly used up what they may cost, 9 s. An answer of `listAlerts` over 32 MiB cannot leave the object (a limit of the platform): 5,000 alerts with
+  8,000 bytes of labels each are more.
+- **200 routes that cannot be read, and 5,000 alerts** (D142), a million memberships, measured here in workerd beside main with 200 routes that say `continue: true`: first
+  notifications 14.9 and 15.2 s, load 0.7 and 1.2 s, a tick 0.8 and 1.0 s, the end 14.8 and 20.7 s; 201 and 200 groups, messages and rows, 20 MB of bodies each.
 - **The dead-man's switch proves the path to the receiver, not the receiver's watchdog.**
 - **Crash tests compress time**: faults at named points, the alarm retried at once.
 - **Fingerprint collisions** (64 bits) would surface as a spurious duplicate-labelset error.

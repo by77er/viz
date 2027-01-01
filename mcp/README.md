@@ -1475,7 +1475,7 @@ suite ran on the same machine.
   together over every function and aggregation, and what is valid is run). Eleven that the engine does
   not have (`limitk`, `limit_ratio`, `info`, `step`, `range` and six of native histograms) are refused
   by name. This server's parser gives places, types and names only, and does not check regular
-  expressions (JavaScript is not RE2); the plan does.
+  expressions; the plan does. Whether one takes the empty text it reads as Prometheus does (D142).
 - **Every page re-runs its queries** (stateless): page 2 of `read_dashboard` costs what page 1 did.
 - **The structured copy is not counted against `max_tokens`**: it carries the same page, and as JSON
   it is larger than the text. Over MCP only a call that asks for it gets it.

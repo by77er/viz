@@ -41,6 +41,8 @@ export function Words({ words }: { words: StatusWords }) {
           <time key={i} className="vz-qty">
             {p.text}
           </time>
+        ) : p.strong ? (
+          <strong key={i}>{p.text}</strong>
         ) : (
           <span key={i}>{p.text}</span>
         ),
