@@ -451,6 +451,75 @@ fn settling_between_rows_changes_no_answer() {
     }
 }
 
+/// The elements of an instant answer in its order, as `p=value`.
+fn elements(src: &MemSource, q: &str) -> String {
+    match query_instant(src, q, 1_010 * S, &Options::default()).unwrap_or_else(|e| panic!("{q}: {e}")).data {
+        Data::Vector(v) => v.iter().map(|(l, _, x)| format!("{}={x}", l.iter().find(|(n, _)| n == "p").map_or("", |(_, v)| v))).collect::<Vec<_>>().join(" "),
+        d => panic!("{q}: {d:?}"),
+    }
+}
+
+/// `n` lines in a stream of its own for each `p`.
+fn counted(of: &[(&str, i64)]) -> MemSource {
+    MemSource::new(of.iter().map(|(p, n)| LogStream { labels: pairs(&[("app", "x"), ("p", p)]), rows: (0..*n).map(|i| LogRow { ts_ns: (990 + i) * S, line: "line".into(), metadata: pairs(&[("trace_id", &format!("{p}{i}"))]) }).collect() }).collect())
+}
+
+/// The order of a `sort` holds through what stands around it, and any other answer is in the order of
+/// its labels. Each `want` is Loki 3.7.11's answer to the same query over the same lines; where it
+/// gives several orders from one request to the next, the order of the labels is one of them.
+#[test]
+fn the_order_of_a_sort_holds_through_what_stands_around_it() {
+    let src = counted(&[("a", 5), ("b", 1), ("c", 3), ("d", 9), ("e", 2)]);
+    let c = r#"sum by (p) (count_over_time({app="x"}[1m]))"#;
+    for (q, want) in [
+        ("sort(C)", "b=1 e=2 c=3 a=5 d=9"),
+        ("sort_desc(C)", "d=9 a=5 c=3 e=2 b=1"),
+        ("sort_desc(C) > 1", "d=9 a=5 c=3 e=2"),
+        ("sort(C) > bool 2", "b=0 e=0 c=1 a=1 d=1"),
+        ("sort_desc(C) / 2", "d=4.5 a=2.5 c=1.5 e=1 b=0.5"),
+        ("2 * sort(C)", "b=2 e=4 c=6 a=10 d=18"),
+        ("sort_desc(C) * 0", "d=0 a=0 c=0 e=0 b=0"),
+        ("sort(C) / on(p) C", "b=1 e=1 c=1 a=1 d=1"),
+        ("sort_desc(C) * on(p) group_left C", "d=81 a=25 c=9 e=4 b=1"),
+        ("C * on(p) group_right sort_desc(C)", "d=81 a=25 c=9 e=4 b=1"),
+        ("sort_desc(C) and C", "d=9 a=5 c=3 e=2 b=1"),
+        ("sort(C) or C", "b=1 e=2 c=3 a=5 d=9"),
+        (r#"label_replace(sort(C), "z", "$1", "p", "(.*)")"#, "b=1 e=2 c=3 a=5 d=9"),
+        ("topk(3, sort(C))", "d=9 a=5 c=3"),
+        ("bottomk(3, sort_desc(C))", "b=1 e=2 c=3"),
+        ("topk(3, sort(C)) * 2", "d=18 a=10 c=6"),
+        ("sort(topk(3, C))", "c=3 a=5 d=9"),
+        ("sort_desc(sort(C))", "d=9 a=5 c=3 e=2 b=1"),
+        // No order but the labels': no sort, one that an aggregation made new elements of, or one on
+        // the side whose elements are not the answer's.
+        ("C", "a=5 b=1 c=3 d=9 e=2"),
+        ("topk(3, C)", "a=5 c=3 d=9"),
+        ("bottomk(3, C)", "b=1 c=3 e=2"),
+        ("max by (p) (sort(C))", "a=5 b=1 c=3 d=9 e=2"),
+        ("max by (p) (sort(C)) > 1", "a=5 c=3 d=9 e=2"),
+        ("C / on(p) sort(C)", "a=1 b=1 c=1 d=1 e=1"),
+        ("C or sort(C)", "a=5 b=1 c=3 d=9 e=2"),
+    ] {
+        assert_eq!(elements(&src, &q.replace('C', c)), want, "{q}");
+    }
+    // Loki leaves this one open; by labels here, though the left side came largest first.
+    assert_eq!(elements(&src, &"topk(3, C) / on(p) sort(C)".replace('C', c)), "a=1 c=1 d=1");
+    // Equal values by their labels (they change places in Loki), and they keep their places.
+    let src = counted(&[("f", 2), ("b", 3), ("d", 2), ("a", 3), ("c", 2), ("e", 1)]);
+    for (q, want) in [("sort(C)", "e=1 c=2 d=2 f=2 a=3 b=3"), ("sort_desc(C)", "a=3 b=3 c=2 d=2 f=2 e=1"), ("sort_desc(C) * 0", "a=0 b=0 c=0 d=0 f=0 e=0"), ("topk(4, sort(C)) / 2", "a=1.5 b=1.5 c=1 d=1")] {
+        assert_eq!(elements(&src, &q.replace('C', c)), want, "{q}");
+    }
+}
+
+/// Equal values under a `sort` are in the order of their labels, whatever order their series came in.
+#[test]
+fn equal_values_of_a_sort_do_not_depend_on_their_series() {
+    let src = MemSource::new([("1", "c"), ("2", "a"), ("3", "b")].iter().map(|(n, p)| LogStream { labels: pairs(&[("app", "x"), ("n", n), ("p", p)]), rows: vec![LogRow { ts_ns: 1_000 * S, line: "line".into(), metadata: vec![] }] }).collect());
+    for q in ["sort(A)", "sort_desc(A)", "sort(A) * 2 / 2"] {
+        assert_eq!(elements(&src, &q.replace('A', r#"count by (p) (count_over_time({app="x"}[1m]))"#)), "a=1 b=1 c=1", "{q}");
+    }
+}
+
 /// The names that a query lists are looked up, not compared one by one: ten thousand of them take
 /// about as long as one. The times of one process are compared with each other, the least of some runs
 /// each, and the room between them is wide.

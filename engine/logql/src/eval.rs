@@ -1089,7 +1089,9 @@ pub(crate) fn metric_result(e: &MetricExpr, values: Vec<Vec<SeriesV>>, grid: Gri
         match viz_promql::query_instant_expr(&empty, &expr, 0, &popts, Some(&hooks))? {
             viz_promql::Value::Vector(v) => {
                 let mut out: Vec<_> = v.into_iter().map(|s| (s.metric, grid.start, s.value)).collect();
-                in_order(&mut out, matches!(e, MetricExpr::Vector { op: VecOp::Sort | VecOp::SortDesc, .. }));
+                if !sorted(e) {
+                    out.sort_by(|a, b| a.0.cmp(&b.0));
+                }
                 stats.returned = out.len() as u64;
                 Data::Vector(out)
             }
@@ -1120,12 +1122,20 @@ pub(crate) fn metric_result(e: &MetricExpr, values: Vec<Vec<SeriesV>>, grid: Gri
     Ok(QueryResult { data, stats, held_bytes: meter.used })
 }
 
-/// An instant answer's elements by their labels, as Loki returns them, whatever the order they
-/// were made in; under a `sort` only those with equal values (`by_value`: it is in that order).
-fn in_order(v: &mut [(Vec<(String, String)>, i64, f64)], by_value: bool) {
-    let same = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
-    for tied in v.chunk_by_mut(|a, b| !by_value || same(a.2, b.2)) {
-        tied.sort_by(|a, b| a.0.cmp(&b.0));
+/// Whether an instant answer is in the order of a `sort` or `sort_desc` in the query, which stays as
+/// the evaluator left it; any other answer is put in the order of its labels. As Loki 3.7.11 answers
+/// (observed): the order holds through `label_replace`, `topk` and `bottomk` (the largest or least
+/// first) and an operator with a scalar; between two vectors it is that of the side whose elements
+/// are the answer's. An aggregation that makes new elements loses it.
+fn sorted(e: &MetricExpr) -> bool {
+    match e {
+        MetricExpr::Vector { op: VecOp::Sort | VecOp::SortDesc, .. } => true,
+        MetricExpr::Vector { op: VecOp::Topk | VecOp::Bottomk, inner, .. } | MetricExpr::LabelReplace { inner, .. } => sorted(inner),
+        MetricExpr::Binary { lhs, rhs, matching, .. } => {
+            let right = lhs.is_scalar() || matches!(matching.group, Some((false, _)));
+            sorted(if right { rhs } else { lhs })
+        }
+        _ => false,
     }
 }
 

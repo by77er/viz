@@ -71,6 +71,8 @@ MUTS=[
  ("of several calls the first one blamed", 'src/place.rs', '(Some((_, at, args)), None) =>', '(Some((_, at, args)), _) =>'),
  ("a keyword accepted as a function's name", 'src/place.rs', 'if self.is_p("(") && !is(KEYWORDS, w) && !is(FILLS, w) {', 'if self.is_p("(") {'),
  ("what is wrong inside `by (…)` not found", 'src/place.rs', '                _ => return Err(self.unexpected(PLACE, "label")),\n', '                _ => self.i += 1,\n'),
+ ("equal values of a sort in the order their series were made", 'src/eval.rs',
+  'cmp_nan_last(x, y, desc).then_with(|| a.labels.cmp(&b.labels))', 'cmp_nan_last(x, y, desc)'),
 ]
 if '--check' in sys.argv:  # deploy/test/mutants-check.test.mjs runs it
     stale=0

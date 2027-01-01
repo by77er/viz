@@ -749,7 +749,9 @@ impl<'a> Evaluator<'a> {
                     v.retain(|s| s.vals[0].is_some());
                     v.sort_by(|a, b| {
                         let (x, y) = (a.vals[0].unwrap_or(f64::NAN), b.vals[0].unwrap_or(f64::NAN));
-                        cmp_nan_last(x, y, desc)
+                        // Prometheus leaves the order of equal values open: here by labels, so that it does
+                        // not depend on how the series were made.
+                        cmp_nan_last(x, y, desc).then_with(|| a.labels.cmp(&b.labels))
                     });
                 }
                 Ok(Val::Vector(v))
