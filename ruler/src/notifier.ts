@@ -39,6 +39,7 @@ import {
   inhibitors,
   keepSecrets,
   matchRoutes,
+  mayTakeOthers,
   receiverSummary,
   redactConfig,
   shownAddress,
@@ -1844,6 +1845,23 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     return [...cfg.receivers.keys()].map((name) => receiverSummary(cfg, name))
   }
 
+  /** Forget the tenant's own config: everything goes to control's destination again, or nowhere if it has none. */
+  async clearConfig(tenant: string, dryRun = false) {
+    const bad = this.wrongTenant(tenant)
+    if (bad) return bad
+    const now = this.now()
+    const cfg = effectiveConfig(null, this.control?.target ?? null)
+    if (!dryRun && this.storedConfig() !== null) {
+      this.change(() => {
+        this.dropMeta('config')
+        this.marks(null)
+        this.adopt(cfg, false, now)
+      })
+      await this.rearm(now)
+    }
+    return { status: 'ok' as const, receivers: cfg ? this.summaries(cfg) : [] }
+  }
+
   async setConfig(tenant: string, config: unknown) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
@@ -2084,7 +2102,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const { open } = this.outboxRows()
     const inhibition = this.inhibition()
     const results: DescribeResult[] = items.map((item) => {
-      const receivers = cfg ? [...new Set(matchRoutes(cfg.root, item.labels).map((r) => r.receiver))].map((name) => receiverSummary(cfg, name)) : []
+      const firing = item.fingerprints.flatMap((fp) => this.alerts.get(fp) ?? []).filter((a) => a.status === 'firing')
+      const routes = !cfg ? [] : firing.length > 0 ? firing.flatMap((a) => routesOf(cfg, a)) : matchRoutes(cfg.root, item.labels)
+      const receivers = cfg ? [...new Set(routes.map((r) => r.receiver))].map((name) => receiverSummary(cfg, name)) : []
       const alerts = item.fingerprints.map((fp): AlertNotifyState => {
         const a = this.alerts.get(fp)
         if (!a || a.status !== 'firing') {
@@ -2116,7 +2136,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           silencedBy: by, inhibited, lastNotifiedAt: last, nextRepeatAt: quiet ? null : next, lastFailure: failure,
         }
       })
-      return { ref: item.ref, receivers, alerts }
+      return { ref: item.ref, receivers, depends: cfg !== null && firing.length === 0 && mayTakeOthers(cfg.root, item.labels), alerts }
     })
     return { status: 'ok' as const, results, configured: cfg !== null }
   }

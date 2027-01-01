@@ -74,7 +74,7 @@ there is no test, and says what was run.
 | MON-50 | Save a config that was read, without losing the signing secret or seeing it | works | test |
 | MON-51 | Change one route and leave the others alone | broken | MON-F6, `todo` |
 | MON-52 | Have two monitors with one name | broken | MON-F12, repaired since |
-| MON-53 | See on a monitor who is told | works, with a caveat | not when the route is chosen by a label of the series: MON-F16, `todo` |
+| MON-53 | See on a monitor who is told | works, with a caveat | not when the route is chosen by a label of the series: MON-F16, repaired since |
 | MON-70 | Set a webhook and nothing else | works, with a caveat | up to five minutes late: MON-F3, `todo` |
 | MON-60 | Acknowledge an alert, take it back; see who did | works | test. "Who" is a key's id, not its name |
 | MON-61 | Silence what fires now for a while, and undo it | works | test |
@@ -351,6 +351,7 @@ c98a86f.
   `notifies: viz:default`, also while it fires (MON-53), and the app shows what the API says.
 - **Cause:** it is worked out from the monitor's own labels. **Fix:** use those of the alerts that fire, and otherwise
   say that it depends on the series. Small.
+- **Repaired**: as proposed (`notifiesDependsOnSeries`). The app shows who hears of it, and not yet that it depends.
 
 ### MON-F17, minor: `noData: alerting` with an expression advises a field that the API refuses
 
@@ -371,6 +372,8 @@ c98a86f.
   messages of its group as well, for as long as the longest `group_interval`. Alertmanager 0.29.0 lists it once: seen by
   hand, both with the same config and samples.
 - **Cause:** it is kept for the inhibition and not marked as told (`ruler/src/notifier.ts`, `forgetAt`). **Fix:** small.
+- **Repaired in #50** (D112): an end is told once to a destination that has accepted it, however long the alert is kept
+  (`ruler/test/delivery.test.ts`, "although the alert is kept for the inhibition rules").
 
 ### MON-F20, minor: a misspelled field of a receiver, an inhibition rule or `delivery` is ignored
 

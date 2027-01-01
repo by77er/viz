@@ -2557,6 +2557,46 @@ export const MUTANTS = [
     edits: one('src/notifier.ts', '...(a.others ? { others: a.others.map((o) => ({ ...o, generator: withoutMonitor(o.generator, gone) })) } : {}),', ''),
     tests: ['test/delivery.test.ts'],
   },
+  {
+    name: 'told: a monitor says who would hear of it, also while others do',
+    edits: one('src/notifier.ts', 'firing.length > 0 ? firing.flatMap((a) => routesOf(cfg, a)) : ', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'told: a route by a label that only the series have is not mentioned',
+    edits: one('src/amconfig.ts', 'if (known.length < child.matchers.length || mayTakeOthers(child, labels)) return true', 'if (mayTakeOthers(child, labels)) return true'),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'told: a route that ends the search is passed',
+    edits: one('src/amconfig.ts', '    if (!child.continue) return false\n', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'told: the routes of monitors that name a receiver count as a way that depends on the series',
+    edits: one('src/amconfig.ts', ' || child.matchers.some((m) => m.name === RECEIVER_LABEL && !(m.name in labels))', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'removing the notifier config leaves the addresses and their marks',
+    edits: one('src/notifier.ts', '        this.marks(null)\n', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'a dry run removes the notifier config',
+    edits: one('src/notifier.ts', 'if (!dryRun && this.storedConfig() !== null)', 'if (this.storedConfig() !== null)'),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'a receiver that a monitor names is removed without a word',
+    edits: one('src/http.ts', '!receivers.includes(name)) gone.set', 'false) gone.set'),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'a silence of no time is taken for one that is missing, or made',
+    edits: one('src/http.ts', 'if (ms === null || ms <= 0) throw', 'if (ms === null) throw'),
+    tests: ['test/monitors.test.ts'],
+  },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 

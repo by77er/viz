@@ -437,6 +437,18 @@ export function matchRoutes(route: Route, labels: Labels): Route[] {
   return all
 }
 
+/** Whether an alert that has `labels` and others that are not known may take other routes than `matchRoutes` gives for `labels`. */
+export function mayTakeOthers(route: Route, labels: Labels): boolean {
+  for (const child of route.routes) {
+    const known = child.matchers.filter((m) => m.name in labels)
+    // Not a label that alerts get from the series: a monitor that names its receiver has it itself.
+    if (!matchesAll(known, labels) || child.matchers.some((m) => m.name === RECEIVER_LABEL && !(m.name in labels))) continue
+    if (known.length < child.matchers.length || mayTakeOthers(child, labels)) return true
+    if (!child.continue) return false
+  }
+  return false
+}
+
 /** The labels a route groups an alert by: only those the alert actually has. */
 export function groupLabels(route: Route, labels: Labels): Labels {
   const out: Labels = {}

@@ -822,6 +822,13 @@
              }
             ]
            }
+          },
+          "warnings": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Problem"
+           },
+           "description": "Receivers that monitors name in `notify` and that are not there now. The alerts of these monitors go where the routes send them."
           }
          }
         }
@@ -849,6 +856,77 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/NotifierConfig"
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteNotifierConfig",
+    "summary": "Remove the notifier config: every alert goes to the webhook of the tenant's settings again",
+    "description": "Grouped by `alertname`; to nobody, if the settings have no webhook. Stored secrets are removed with it. Answers the same when there is no config.",
+    "tags": [
+     "notifier"
+    ],
+    "security": [
+     {
+      "apiKey": [
+       "monitors:write"
+      ]
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Removed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "dryRun": {
+           "type": "boolean"
+          },
+          "receivers": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Receiver"
+           }
+          },
+          "warnings": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Problem"
+           },
+           "description": "Receivers that monitors name in `notify` and that are not there now. The alerts of these monitors go where the routes send them."
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/dryRun"
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
        }
       }
      }
@@ -2568,13 +2646,19 @@
       "type": [
        "string",
        "null"
-      ]
+      ],
+      "description": "The receiver that its alerts go to directly, ahead of the routes: one of the notifier config, or `viz:default`."
      },
      "notifies": {
       "type": "array",
       "items": {
        "$ref": "#/components/schemas/Receiver"
-      }
+      },
+      "description": "Who hears of its firing alerts. While none fires: who would, going by the monitor's own labels."
+     },
+     "notifiesDependsOnSeries": {
+      "type": "boolean",
+      "description": "Nothing fires, and a label that only the series have can send an alert to somebody else."
      },
      "noData": {
       "enum": [

@@ -181,7 +181,7 @@ last changed it) is the rule's `monitor` block.
 | `GET\|POST /monitors/rulefile` | read / write | Prometheus rule-file YAML (or JSON) import; YAML export, `?extensions=false` for a file Prometheus loads |
 | `POST /monitors/backtest` | read | Part 4, for the monitor about to be saved |
 | `GET /monitors/detectors` | read | Part 8: what each anomaly detector is for, its defaults and the held-out evidence, each line labelled held out, post hoc or not scorable |
-| `GET\|PUT /monitors/notifier` | read / write | Alertmanager-shaped config; secrets and secret-bearing URLs redacted on the way out |
+| `GET\|PUT\|DELETE /monitors/notifier` | read / write | Alertmanager-shaped config, described field by field in `openapi.json`; secrets and secret-bearing URLs redacted on the way out. `DELETE` removes it, and everything goes to `viz:default`. A receiver that monitors still name in `notify` goes with a warning: their alerts then follow the routes |
 
 **A runbook is a web address**, given as `runbookUrl` or as the annotation `runbook_url` of a monitor
 (`runbookLink`); it may contain a template but not begin with one. An imported rule file may hold any
@@ -1303,6 +1303,9 @@ monitor that shares the alert has the messages sent from then on in its history.
 **The watchdog's alert goes only to who is named for it** (`isWatchdog`, `Route.watchdog`): a route that matches
 `alertname` with `DeadMansSwitch`, or one under such a route. A route that takes whatever comes does not get it.
 
+**Who a monitor tells** (`notifies`): while it fires, the receivers of its alerts. Before that, those that its own
+labels lead to; `notifiesDependsOnSeries` says that a route can go by a label that only the series have (`mayTakeOthers`).
+
 **What the history says.** A notification counts as failed, with the reason, once the receiver has
 refused it or `max_attempts` tries at its address were in vain; everything that waits for the same
 address says so too. It is tried on, and when it arrives the entry says so instead. One that is given
@@ -1543,7 +1546,7 @@ data names the tenant.
 
 - **Telling somebody by another way that a receiver is gone** (part 19). The monitor, its history and
   the list of monitors say who could not be told and why; nothing is sent anywhere else about it.
-- **In the app:** `lastFailure` (part 19; the monitor's history does show who was not told),
+- **In the app:** `notifiesDependsOnSeries` and `lastFailure` (part 19; the monitor's history does show who was not told),
   `integrations[].problem` (part 17), and `truncatedAlerts` and `shortened` of a history
   entry (part 20). The API answers them; no screen shows them yet.
 - **A bound in bytes for the row of a notification group** (part 20): see "Risks".

@@ -544,6 +544,7 @@ describe('dryRun on every write', () => {
       'POST /api/v1/monitors/rulefile': { groups: [{ name: 'dry-imported', rules: [{ alert: 'Imported', expr: 'up == 0' }] }] },
       'PUT /api/v1/monitors/notifier': { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/elsewhere' }] }] },
       'POST /api/v1/monitors/silences/undo': { undoToken: a.undoToken },
+      'DELETE /api/v1/monitors/notifier': undefined,
       'DELETE /api/v1/monitors/silences/{silenceId}': undefined,
       'PUT /api/v1/monitors/{id}': { name: 'dry-renamed', query: 'dry_metric', condition: { op: '<', threshold: 5 }, interval: '5m' },
       'DELETE /api/v1/monitors/{id}': undefined,

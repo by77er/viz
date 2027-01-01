@@ -832,7 +832,7 @@ describe('notifications', { concurrency: true }, () => {
     assert.deepEqual(said(await got('twin')), ['firing a'])
   })
 
-  test('MON-53 a monitor names the receiver that its firing alert was sent to', { skip: needsSink, todo: "MON-F16: `notifies` is worked out from the monitor's own labels, so a route on a label of the series, as here, is left out" }, async () => {
+  test('MON-53 a monitor names the receiver that its firing alert was sent to', { skip: needsSink }, async () => {
     const g = await ring('names', ['a'], () => true)
     await g.reached(1)
     await g.stop()
