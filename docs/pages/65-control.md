@@ -1,54 +1,77 @@
 ---
 path: /docs/control
 title: Settings and audit
-description: The tenant's settings (general, retention, limits, pool, notifications), how retention changes take effect, and the audit log.
+description: Set how long data is kept, the limits of your tenant, what agents may do and where alerts go. See who changed what.
 order: 65
-group: HTTP APIs
+group: Administer
 ---
 
-Settings and the audit log need a key with `admin`. The control plane's own OpenAPI document is at [/api/v1/control/openapi.json](/openapi.json) (and is part of /openapi.json).
+Settings belong to the tenant. Reading or changing them needs a key with `admin`. The app cannot change them yet: use the API.
 
-## Settings {#settings}
+## Change a setting {#settings}
 
-`GET /api/v1/control/settings` lists every section; `GET` and `PUT /api/v1/control/settings/{section}` read and replace one. A `PUT` takes `{"value": {…}}`, which replaces the stored value (a field left out returns to its default), optionally `"version"` (the write is refused unless it is the current one) and `"dryRun": true`. `{"value": {}}` sets every field of `general`, `retention`, `limits` or `notifications` back to its default. The sections are {{v:settings.sections}}.
+The settings come in sections: {{codes:settings.sections}}. Each is read and replaced as a whole:
 
-To change one field, read the section, change `value` in the answer, and send the whole answer back. Next to `value`, which is what was set, it has `effective`: what applies, defaults included. `notApplied` names the fields of `value` that viz stores and does not apply yet. `ignored`, in the answer to a `PUT`, names a field that viz sets itself and that you sent with another value.
+1. Read the section with `GET /api/v1/control/settings/{section}`.
+2. Change `value` in the answer.
+3. Send the whole answer back with `PUT` to the same address.
 
-### General {#general}
+Keep the fields that you do not change: a field left out returns to its default. If somebody else changed the section after you read it, viz answers 409 `stale-version` and changes nothing. Then begin again.
 
-`agentsMayApply` (default false): whether an agent's key may change dashboards and apply proposals, rather than propose them for a person. `proposalTtlDays`: how long an open proposal lives.
-
-### Retention {#retention}
-
-{{block:retention}}
-
-Each value is a number of days. viz makes no rollups, so there is no setting for them: `metric_samples_days` is how long metrics are kept. Shortening a retention deletes data that cannot be brought back, so it must be said twice: send `"confirmShorter": true` as well. Data past a new retention is deleted within minutes.
-
-This only tries the change, and its answer begins with `"dryRun": true`. Leave `dryRun` out to make it.
+This keeps logs for 14 days. Put your own numbers for metrics and traces: they are replaced too. It only tries the change:
 
 ```sh title=Keep_logs_for_14_days_(dry_run) check=curl
 curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"value": {"metric_samples_days": 30, "log_days": 14, "trace_days": 30}, "confirmShorter": true, "dryRun": true}'
+  -d '{"value": {"metric_samples_days": 30, "log_days": 14, "trace_days": 30}, "dryRun": true}'
 ```
+
+viz refuses it, and lists what would be deleted, because that cannot be brought back. If the list is what you want, add `"confirmShorter": true`, and take `dryRun` out.
+
+When a change is taken, `value` in the answer is what was set, and `effective` is what holds, defaults included. The section `pool` is viz's own: you can read it.
+
+### Retention {#retention}
+
+{{block:retention}}
+
+A shorter time deletes data that cannot be brought back, within minutes. So viz refuses it until you [confirm it](#settings).
 
 ### Limits {#limits}
 
 {{block:tenant-limits}}
 
-The two ingest rates are refused with 429 past them, and are not limited when left out. The four trace and log query limits can only lower the deployment's own. A tenant without a limits record has {{n:settings.defaultActiveSeries}} active series. The operator may set ceilings that no tenant's value can pass. One instance of a service can use at most half of the active series and of each ingest rate ([why](/docs/ingest#limits)).
+- Whoever runs this viz may have set a ceiling that no value can pass.
+- One server of yours can use at most half of the active series and of each rate: [why](/docs/ingest#limits).
+- viz also stores {{codes:settings.limitsNotApplied}}. It does not use them yet, and `notApplied` in the answer says so.
+
+### General {#general}
+
+| Field | What it does | If left out |
+|---|---|---|
+| `agentsMayApply` | `true` lets agents change dashboards and accept proposals. Otherwise a person accepts what they propose | `false` |
+| `proposalTtlDays` | For how many days a proposal waits, {{n:control.openapi.components.schemas.GeneralSettings.properties.proposalTtlDays.minimum}} to {{n:control.openapi.components.schemas.GeneralSettings.properties.proposalTtlDays.maximum}} | 30 |
 
 ### Notifications {#notifications}
 
-`webhookUrl` (`https`, to a public host: [the rule for webhooks](/docs/dashboards-and-monitors#notifications)), `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). With a secret every message is signed, and [the receiver checks it](/docs/dashboards-and-monitors#receive). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
+| Field | What it does | If left out |
+|---|---|---|
+| `webhookUrl` | The address that every alert goes to. It must be public, and begin with `https` | Nobody is told |
+| `webhookFormat` | The form of the message: `alertmanager` or `json` | `alertmanager` |
+| `sendResolved` | Whether it hears also when an alert is over | `true` |
+| `webhookSecret` | Signs each message, so that the receiver knows it is from viz. viz never shows it again; `webhookSecretSetAt` says when it was set | No signature |
+| `email` | viz stores it, and does not send email yet | |
+
+[Receive notifications](/docs/notifications#receive) has both forms of the message, and how to check the signature. To tell Slack, or several receivers, use [the monitors' own settings](/docs/notifications#receivers) and not these.
 
 ## How much there may be {#amounts}
 
-These are the numbers for one tenant. Whoever runs the deployment can set others.
+These numbers are for one tenant. Whoever runs this viz can set others.
 
 {{block:tenant-caps}}
 
-## Audit log {#audit}
+## Who changed what {#audit}
 
-`GET /api/v1/control/audit` lists every change, newest first: what changed, who made it (a key's name and kind, so a change by an agent says so), and when. `GET /api/v1/control/audit/{entry}` is one entry.
+`GET /api/v1/control/audit` lists every change to keys, dashboards, proposals and settings, newest first: when, by whom, and what it was before and after. A change by an agent says so. Nothing is ever taken out of this list.
+
+Changes to monitors are not in this list. Each monitor has a list of its own: `history` in the answer to `GET /api/v1/monitors/{id}` says who made it, who changed it, and when it fired.

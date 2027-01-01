@@ -1,5 +1,5 @@
 // The web app in a real browser against a deployed viz: what its Help page, its own texts,
-// docs/pages/10-getting-started.md, docs/pages/50-dashboards-and-monitors.md and app/README.md
+// docs/pages/10-getting-started.md, docs/pages/5*.md and app/README.md
 // promise a person. Every figure read off a page is compared with the API's own answer. The app's
 // component suites (app/e2e/) run against a mock and cover far more of each view; these run
 // against the real services, with real keys. Where the network or the API must fail, the browser is
