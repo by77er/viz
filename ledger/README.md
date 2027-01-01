@@ -411,6 +411,10 @@ because the rebuilt ledger lists that file again. `test/tombstone.test.ts` (7 te
 
 ## Mutation checks
 
+**What it says of itself, and what a shard lost (D113; 2027-01-01)**, `node scripts/mutants.mjs D113`, on a copy outside git whose unmutated tests passed:
+**24 of 24 killed**. One survived its first run: a rebuild that replays a unit and then the incarnation that replaced its writer gave the time of the lost one to its
+successor. `test/said.test.ts` has that case since. All tests of `ledger/` the same day: 130 passed.
+
 **Run of 2026-11-19, stage 2 of traces and logs and the drain fix**, each on a scratch copy of
 the tree (never this checkout), against `test/signals.test.ts`, **3 of 3 killed**:
 

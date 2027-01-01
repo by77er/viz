@@ -400,6 +400,11 @@ What the tests establish (each on a fresh tenant and shard):
 
 ### Mutation checks
 
+**A batch set aside (D113, point 14; 2027-01-01)**, `node scripts/mutants.mjs aside`, on a copy outside git whose unmutated tests passed: **11 of
+11 killed**. They reach into the shard and the ledger: the bytes given up before R2 has them, not compared with what R2 was given, a readable batch or one whose rows
+are in files taken, the loss not said, a segment of which nothing is left not said to be empty. Not tested: `Shard.setAside` looks at the
+watermark a second time after it awaited the digest, for a flush that is recorded in between; no test stops it there. All tests of `flush/` the same day: 95 passed.
+
 **After the review of D90** (2026-12-05, `design/reviews/d90-flush-recheck.md`; the same way, on a
 copy in the scratch area, each run with a module cache made by `mkdtempSync` and removed after it,
 which the script now really does: before, the path was fixed per mutant and never removed, review

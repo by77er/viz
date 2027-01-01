@@ -236,6 +236,14 @@ describe('the lines of the data path', () => {
     expect(of(after, 'merge.over').map((l) => [l.kind, l.level])).toEqual(expect.arrayContaining(['metric', 'spans', 'trace_index', 'logs'].map((k) => [k, 'log'])))
     expect(of(after, 'merge.failed')).toEqual([])
 
+    // A retention record that cannot be read: said when it starts and when it is over, not by every run.
+    await env.CONFIG.put(`retention:${tenant}`, `{"metric_samples_days": "${MARK}"}`)
+    for (const _ of [1, 2, 3]) await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant }], sim.env)
+    expect(of(now(), 'retention.unreadable')).toMatchObject([{ tenant, state: 'starts' }])
+    await env.CONFIG.delete(`retention:${tenant}`)
+    for (const _ of [1, 2]) await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant }], sim.env)
+    expect(of(now(), 'retention.unreadable')).toMatchObject([{ tenant, state: 'over', kept: [] }])
+
     // A run that fails as a whole.
     for (const e of [broken(sim, 'LEDGER'), down(sim, 'BUCKET', 'list')]) {
       await env.CONFIG.delete(maintMarkerKey(tenant))

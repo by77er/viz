@@ -327,6 +327,18 @@ describe('a merge that fails costs only itself', () => {
     expect(await left('logs')).toEqual(logs.slice(2))
   })
 
+  it('and what was noted against the others, from an earlier failure, is over: it was not they', async () => {
+    const t = tenant('gone2')
+    await t.flush('logs', 4)
+    const logs = (await t.files('logs')).map((f) => f.key)
+    const hashes = logs.map(contentHash)
+    await env.BUCKET.delete(logs[1]!)
+    const failed = new FailedMerges([{ kind: 'logs', files: hashes, tried: 1, times: 1, at: QUIET - 24 * HOUR, reason: 'exception' }])
+    expect(told(await compactTenant(env, engine, t.name, { now: QUIET, failed, maxSteps: 1 }))).toEqual(['logs:error(missing)'])
+    expect(failed.aside).toMatchObject([{ kind: 'logs', files: [hashes[1]] }])
+    expect(failed.filesOf('logs').has(hashes[0]!)).toBe(false)
+  })
+
   it('a swap the ledger refuses twice for the same files is a failure, not a loop', async () => {
     const t = tenant('refused')
     await t.flush('traces', 4)

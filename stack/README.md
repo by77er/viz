@@ -886,6 +886,10 @@ D47), whose soak, `test/sim.ts` and end phase are the same files.
 
 ### Mutation checks (`node scripts/mutants.mjs all`)
 
+**What goes wrong (D113, points 1 to 14; 2027-01-01)**, `node scripts/mutants.mjs failures`, on a copy outside git whose unmutated tests passed: **95 of 95
+killed**, two of them only after a test was added: a retention record that cannot be read was said by every run (`test/say.test.ts`), and a merge with a file that is not in R2 left the
+earlier notes on the other files (`compact/test/failed.test.ts`).
+
 Each mutant is one text replacement in the source, run against the suite that should
 notice, and restored. Last run, on the final code of this review: **73 of 73 killed**
 (trigger 18, compaction 13, precedence 9, deletion 17, limit 16), each by a named failing

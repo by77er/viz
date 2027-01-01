@@ -966,7 +966,7 @@ PyIceberg wrote itself (an optional `list<struct>` column with a null row reads 
 map stays null), so it is the reader's, not these tables'. TRACES.md's logical view and viz's
 reader treat a null and an empty `events` or `links` alike.
 
-### Workerd tests (155)
+### Workerd tests (157)
 
 | Area | Tests |
 |---|---|
@@ -1007,6 +1007,9 @@ reader treat a null and an empty `events` or `links` alike.
 to the copy, runs the suites it names with at most 2 workers, and restores the copy's file.
 The shared tree is only read (AGENTS.md). `--check` only checks that every mutant's text occurs
 exactly once in the source (until 2026-12-24 that was `DRY=1`, which the older entries below name).
+
+**Run on 2027-01-01 (D113, points 9, 12 and 13)**: M13 and the new F1 to F8 (a failure that lasts not said, or said of a tenant that is only left for later; settings
+taken as they come; a snapshot that goes too early), **9 of 9 killed**. All tests the same day: 157 passed.
 
 **Run on 2026-11-26 after the adversarial review (`design/reviews/publisher-steps.md`): 38 mutants, 38
 killed, 0 survived** (`node tools/mutants.mjs` on a fresh copy under the session's scratch directory).
