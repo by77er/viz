@@ -440,9 +440,15 @@ whose entry would be over 256 KiB is refused; so is a span, and every span of a 
 scope, over the decode limits ("Decode limits"). A span whose end is before its start is
 stored with `end = start` and the span attribute `viz.clamped_end = true` (bool).
 
+An event or a link whose `dropped_attributes_count` is not 0 is stored with the attribute
+`otel.dropped_attributes_count` (int), the name that OpenTelemetry gives it for formats without a
+field of their own (since 2027-01-01, D116; before, the count was lost). It never refuses a span: it
+is left out of an event or link that has an attribute of that name or 128 attributes already, and of
+all of them when the span is over 256 KiB with them. In JSON, a count of the wrong type is as if it
+were not there. It counts towards what one request may decode into, as all of a row does.
+
 Not carried (not in `contracts/TRACES.md`'s tables): `schema_url`, the span's
-`type` (OTLP 1.12, development), event and link `dropped_attributes_count`, link `flags`,
-`entity_refs`, the resource's `dropped_attributes_count`.
+`type` (OTLP 1.12, development), link `flags` (they have no name as an attribute), `entity_refs`, the resource's `dropped_attributes_count`.
 
 **Row key and duplicates.** A span is identified by `(trace_id, span_id)`. If one tenant's
 data holds two rows with the same key, the **later row wins**, everywhere: within a batch the
