@@ -89,7 +89,8 @@ export function structure(rules, { fail, tokens }) {
   for (const r of R) for (const s of r.nsel) { const last = s.split(/[\s>+~]+/).pop(); if (/^(svg)?\.vz-(plot|chart)(\[[^\]]*\]|:[\w-]+(\([^)]*\))?)*$/.test(last)) for (const [p, v] of r.nd) if (/^(background|background-color|fill)$/.test(p)) { checked++
     if (v === 'var(--ground)' && r.ncond.some((c) => c.includes('(forced-colors:active)'))) continue // the page's ground is the system's then, and the lines keep the one their colours were chosen for
     fail(`${s} sets ${p} (line ${r.line}): a chart has no fill of its own`) } }
-  { const forced = (c) => c.some((x) => x.includes('(forced-colors:active)')); for (const part of ['.vz-plot', '.vz-swatch']) need(has(inc(part), 'forced-color-adjust', val('none'), forced), `in forced colours ${part} does not keep its colours: a line and the key of its name no longer have the same one (R16)`) }
+  { const forced = (c) => c.some((x) => x.includes('(forced-colors:active)')); for (const part of ['.vz-plot', '.vz-swatch']) need(has(inc(part), 'forced-color-adjust', val('none'), forced), `in forced colours ${part} does not keep its colours: a line and the key of its name no longer have the same one (R16)`)
+    for (const part of ['.vz-mark', '.vz-status::before', '.vz-states']) need(has(inc(part), 'forced-color-adjust', val('none'), forced), `in forced colours ${part} does not keep its colours: a mark that is a fill is not drawn`) }
   need(has(eq('.vz-chart[data-error] .vz-legend-table .vz-swatch'), 'background', val('transparent')), 'after an error the legend\'s swatches claim colours for lines that are not drawn (v5 review, m3)')
   // narrow and zoom: tables (v5 review, B2)
   need(has(eq('.vz-table-wrap'), 'position', val('relative')), '.vz-table-wrap is not positioned: something absolutely placed inside a table (a visually hidden head) escapes its scroll and widens the page (v5 review, B2.1)')
