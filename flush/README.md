@@ -14,6 +14,8 @@ that the tenant's ledger lists (`design/DESIGN.md` §4.3). It keeps no state.
 | `test/flush.test.ts` | 21 tests in workerd against the real `Shard` and `Ledger` objects and a simulated R2, one of them the protocol model's F12 |
 | `test/consumer.test.ts` | 18 tests of the consumer, the dead-letter path, the sweep, and the review's R-11(b) and R-12 |
 | `test/golden.test.ts`, `test/golden/` | 5 tests: golden files of every format written, and the readers' refusals |
+| `src/aside.ts` | `setAside`: one batch that the engine refuses (`EngineError`) and the ledger does not have goes to R2 as it is, and its stream goes on without it (D113 point 14) |
+| `test/aside.test.ts` | 7 tests of that: the stream stopped and going on, what is kept, what is said, what is refused, a call that stops half-way, every signal |
 | `test/helpers.ts` | Test fixtures shared with `compact/`, `janitor/` and `stack/`: `flushSettled`, ledger fault injection, an independent reader of the ledger's log |
 | `test/read.ts` | A reference read path ("what would a query see now?") used by these tests and by `stack/` |
 | `test/measure.test.ts` | Local timings (1 test) |
@@ -80,6 +82,7 @@ Every answer is handled explicitly:
 | `addUnit` → `incarnation_mismatch`, ledger's incarnation is **lower** | `ledger.registerStream` with the shard's incarnation, then `addUnit` once more; a second mismatch stops with `incarnation_mismatch` |
 | `addUnit` → `incarnation_mismatch`, ledger's incarnation is **higher** | stop: `stale_incarnation` (the shard reported an old stream; registering it would be refused) |
 | `addUnit` → `invalid` | stop: `invalid_unit`, with the ledger's reason |
+| `addUnit` → `full` | stop: `ledger_full`, with the size of the ledger's state and its limit. The rows stay in the shard and are read from there; the run is retried, and after its last retry the sweep brings it back every hour, until merges or retention have made room |
 | `readSegment` → null, the stream now another incarnation | stop: `shard_incarnation_changed` (F12) |
 | `recorded` → `incarnation_mismatch` | stop: `shard_incarnation_changed` |
 | `recorded` → `not_contiguous` | stop: `shard_not_contiguous` |
@@ -141,7 +144,8 @@ Nobody calls `flushTenant` by hand any more (tests still may).
    dead-letter queue, whose consumer (`consumeDeadLetters`) writes the whole batch to R2 as
    **one** object, `{cell}/dead-letters/{queue}/{time}-{first id}.json` =
    `{"v":2,"letters":[…]}` (format `r2.dead-letters` v2; review R-12: one PUT per invocation,
-   never one per message), logs an error per message, and acknowledges them; if the write
+   never one per message), logs a line per message (`dead_letter`, with the object's key and, of the
+   message, only its tenant and shard), and acknowledges them; if the write
    fails, every message of the batch is retried, none acknowledged. `listDeadLetters` reads
    both versions (v1 was one letter per object, no `v`) and refuses an unknown one by name. A
    version-1 message that is not a `{tenant, shard}` at all is written there at once, all
@@ -268,6 +272,10 @@ segments of one run go in sequence, because each unit must extend the watermark.
 
 ## Not implemented
 
+- **A way for a person to call `setAside`.** The function is there and tested; no route, command or page reaches it, and
+  the object it writes is deleted by nobody but that person.
+- **A flush that read a batch before it was damaged, and reports it after `setAside` asked the ledger.** Its rows are then in files although the
+  line says that they are lost; nothing is lost or doubled. The batch has to go bad within the one run that reads it. No test holds this.
 - **One run per stream at a time.** Concurrent invocations of one stream each list it, read the
   watermark and, by default, write the same segments again (S19: 24–31 % of the hot shard's files at
   5 s). The re-read before each segment (D90, off by default) stops the writes but cost ingest
@@ -340,7 +348,8 @@ with which incarnation, what it learns from a refusal, its cap of three refusals
 - **spec F6 liveness** (`LIVE_R2_teeth_no_read_trigger`, 6 steps): registered and logged, two
   appends, the shard loses its storage, nothing more is written: the first attempt is refused,
   the shard holds a fresh incarnation that the ledger already names, the second attempt
-  completes (without the two batches: the declared loss), later queries in one attempt, and the
+  completes (without the two batches: the declared loss, `LedgerChange.lost`), later queries in one
+  attempt, and the
   fresh stream takes writes once logged.
 
 Mutants of the shard and the ledger that these tests kill are listed in `shard/README.md` and
@@ -392,6 +401,13 @@ What the tests establish (each on a fresh tenant and shard):
   marker was lost.
 
 ### Mutation checks
+
+**A batch set aside (D113, point 14; 2027-01-01)**, `node scripts/mutants.mjs aside`, on a copy outside git whose unmutated tests passed: **23 of
+23 killed**. They reach into the shard and the ledger: the bytes given up before R2 has them, not compared with what R2 was given, a readable batch or one whose rows
+are in files taken, the loss not said, a segment of which nothing is left not said to be empty. Of these, twelve came with the
+review (`design/reviews/d113-storage-rest.md`): an engine that fails taken for one that refused the batch, or for one that read it; what the ledger has admitted and not
+logged set aside, a ledger that does not answer or is at a later incarnation passed over; a stream that was replaced, flushed or changed while the shard made the digest (the test
+changes it between the two); a sealed segment that keeps the bytes and rows; a unit without files that always says it is empty. All tests of `flush/` the same day: 99 passed.
 
 **After the review of D90** (2026-12-05, `design/reviews/d90-flush-recheck.md`; the same way, on a
 copy in the scratch area, each run with a module cache made by `mkdtempSync` and removed after it,
@@ -616,6 +632,9 @@ unmutated file passed, 14 of 14): **5 of 5 killed**. X5 and X6 are the review's 
   on the hot shard at 5 s); each lists the stream and reads the watermark, and a slow run holds its queue message (and the stream's unrecorded bytes in the shard) for its
   whole length: at floor 0 the invocation wall time was about 7.6 s p50 either way.
 - **A `gap` or `object_conflict` needs a person.** Flush stops and says so; nothing repairs it.
+- **So does a batch that cannot be read** (`unreadable_segment` with `unreadable`, its sequence numbers, in the run's line). To
+  name it, a failed run encodes each batch of the segment once more by itself: about the CPU of one more encode, at
+  every try.
 - **The read path in `test/read.ts` is test code.** It makes two `plan` calls and compares
   versions; the real query path needs one call that returns both tables.
 - **Tail batches from several shards** are passed to the engine in shard order. If the same

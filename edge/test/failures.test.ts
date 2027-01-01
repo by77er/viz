@@ -70,9 +70,12 @@ describe('a failure of viz\'s own is answered 503 with Retry-After on every inge
       expect(text, what).toContain('retry the whole request')
       expect(text, what).not.toContain('injected')
     }
-    // Whoever runs viz finds the reason in the logs, once per request.
+    // Whoever runs viz finds what failed and where in the log, once per request.
     expect(logged).toHaveBeenCalledTimes(REQUESTS.length)
-    expect(String(logged.mock.calls[0]![1])).toContain('injected')
+    const said = logged.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+    for (const l of said) expect(l).toEqual({ event: 'edge.failed', error: 'Error', at: expect.stringMatching(/^(?:Object\.)?get@failures\.test\.ts:\d+:\d+$/) })
+    // Its text can quote the request, so it is not there.
+    expect(JSON.stringify(logged.mock.calls)).not.toContain('injected')
   })
 
   it('INGEST_LIMITS that is not JSON (a mistake in the deployment): 503', async () => {

@@ -23,7 +23,8 @@
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { listen } from '../../contracts/test/listen'
 import type { Ledger } from '../../ledger/src/ledger'
 import { type AppendResult, DEFAULT_CONFIG, SHARD_SCHEMA, Shard, type ShardConfig } from '../src/shard'
 import { Shard as ShardPrereg } from '../bench/prereg/shard'
@@ -301,16 +302,22 @@ describe('spec test 3 (LIVE_R2, the shard half): a read naming a lost stream sta
 })
 
 describe('review m-1, m-5, m-7', () => {
-  it('m-1: a registration the ledger cannot log is reported once it has waited registerAlertMs (stats and an error line)', async () => {
-    const { s, tenant } = await setup({ registerAlertMs: 0 })
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('m-1: a registration the ledger cannot log is reported once it has waited registerAlertMs (stats and an error line), and when it is logged', async () => {
+    const { s, name, tenant, l } = await setup({ registerAlertMs: 0 })
+    const { lines, stop } = listen()
+    onTestFinished(stop)
     expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
     await s.ensureStream(tenant) // the ledger commits, never drains (its drain is test-driven here)
     await s.ensureStream(tenant)
     const st = await s.stats()
     expect(st.registering).toBe(1)
     expect(st.registeringForMs).toBeGreaterThanOrEqual(0)
-    expect(errors.mock.calls.map((c) => String(c[0])).some((m) => m.includes(`the registration of ${tenant}'s stream`) && m.includes('its writes are refused until it is'))).toBe(true)
+    const said = () => lines.filter((x) => x.event === 'shard.registration')
+    expect(said()).toMatchObject([{ level: 'error', state: 'starts', shard: name, tenant, refusing: true, calls: 1 }])
+    // Logged after all: that is said too.
+    await l.drain()
+    expect(await s.ensureStream(tenant)).toMatchObject({ registered: true })
+    expect(said().slice(1)).toMatchObject([{ level: 'log', state: 'over', since: said()[0]!.since, shard: name, tenant }])
   })
 
   it('m-5: at most maxRegistrations calls in flight per shard, over all tenants', async () => {
@@ -325,7 +332,8 @@ describe('review m-1, m-5, m-7', () => {
 
   it('m-7 (spec S5): a new stream below the ledger\'s incarnation (a clock stepped back) holds nothing, so it starts again above it and is registered', async () => {
     const { s, name, tenant, l } = await setup()
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { lines, stop } = listen()
+    onTestFinished(stop)
     // The ledger already has a newer incarnation of this stream than any the shard's clock can make now.
     const theirs = (Date.now() + 86_400_000) * 1024
     await l.registerStream({ shard: name, incarnation: theirs })
@@ -339,7 +347,7 @@ describe('review m-1, m-5, m-7', () => {
     await l.drain()
     expect(await registered(s, tenant)).toBe(theirs + 1)
     expect(await put(s, tenant, 'x')).toMatchObject({ status: 'ok', incarnation: theirs + 1 })
-    expect(errors.mock.calls.some((c) => String(c[0]).includes('spec S5'))).toBe(true)
+    expect(lines.filter((x) => x.event === 'shard.stream_restarted')).toMatchObject([{ shard: name, tenant, ledger: theirs, next: theirs + 1 }])
   })
 
   it('m-7: a stream that holds acknowledged rows (from before D61) is never renumbered: the ledger keeps refusing it, as before', async () => {

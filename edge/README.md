@@ -177,7 +177,7 @@ shared pool.
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
 | Shard error, no pool, or a pool map naming a pool outside `POOL_NAME` (D38) or a pool ending in `/traces` or `/logs` (contracts/BATCH.md, "Streams per signal") | 503 with `Retry-After` | same |
 | Malformed body | 400 with a short reason | 400, body is a `Status` in the request's encoding |
-| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the reason is in the logs, not in the answer | same |
+| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the log has one line, `edge.failed`, with the kind of exception and where it was thrown (`stack/README.md`, "What it logs"); its text is in neither, because it may quote the request | same |
 | Too large | 413 | 413 |
 
 A 2xx is sent only after every append has returned `ok`.
@@ -330,8 +330,8 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
   attribute has its name and the row has room for it, so none of them refuses a record. They count towards
   `maxDecodedBytes` of the request, as all of a row does. What the
   scope has is written once with the metadata of the scope (`Under.full`), for the records that have room for all of it.
-- **Loki push.** Labels parsed from `{name="value", …}` (Go escapes, `\xHH`, `\u`, octal,
-  trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
+- **Loki push.** Labels parsed from `{name="value", …}` (Go escapes: `\u` and `\U` name a character,
+  `\xHH` and octal a byte, and bytes that are not UTF-8 are refused; trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
   the JSON third element, its names made legal as attribute keys are (`trace.id` is stored as
   `trace_id`; values that meet under a name are joined with `;`). A push without any stream is 400,
   and a JSON stream without `values` is refused and counted: both were acknowledged until D116, and
@@ -1065,6 +1065,9 @@ fresh `--fsModuleCachePath`, 2026-12-31: 179 of 179; `tsc` clean. The mutants be
 | an unforeseen error is echoed to the sender | the same |
 | an unforeseen error on `/v1/metrics` answered in plain text, not as a `Status` | the same |
 | `INGEST_LIMITS` that is not JSON answered 500 | INGEST_LIMITS that is not JSON (a mistake in the deployment): 503 |
+
+The line in the log (D113; `scripts/mutants.mjs "failed (D113)" -- test/failures.test.ts`, 2027-01-01, on a copy): the exception's text in it, and no line at
+all: 2 of 2 killed. All tests of `edge/` the same day: 334 passed.
 
 What the senders themselves do was measured with `scripts/senders/statuses.mjs` ("What senders do with each status").
 

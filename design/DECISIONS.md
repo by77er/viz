@@ -817,8 +817,9 @@ is not recorded, the run marks the tenant due an hour later, so the hourly cron 
 and it nudges again. The publisher's one alarm serves every deadline it has, kept as rows of
 `due` (storage migration 2, additive): `publish` (and its retry after a hole, a refusal or a
 backlog, `retryMs`), `sweep` (an orphan grace period after a commit or a failed attempt, then
-the grace end of what it marked) and `expire:<table>` (when every snapshot beyond the newest
-two has left the window, so one expiry drops them all). The alarm is set at the earliest
+the grace end of what it marked) and `expire:<table>` (when the newest snapshot has been the newest
+for the window, so one expiry drops all the others; until D113 the newest two were kept whatever
+their age). The alarm is set at the earliest
 deadline and deleted when there is none. Nothing on the ingest or flush path, and nothing in
 the cron, calls the publisher. As built in `publisher/`, and **wired since 2026-11-19**:
 `stack/wrangler.jsonc` binds `PUBLISHER` (class `Publisher` of viz-publisher, which deploys
@@ -827,8 +828,7 @@ exists, and the janitor's purge also waits for the publisher's `safeToDelete`
 (`stack/README.md`, "The publisher wired in"; on Cloudflare, `deploy/README.md`, Trial 3).
 A tenant whose only waiting tombstones are held back by the publisher is looked at again after
 6 h, not every delete grace (1 h): a release comes at the earliest a day after the removal is
-published, and in a cell that publishes nothing more it never comes (its objects stay). Would
-change if the publisher told the janitor when it releases a tenant's keys.
+published (since D113 also in a cell that publishes nothing more). Would change if the publisher told the janitor when it releases a tenant's keys.
 
 **Alternatives.** (a) The ledger's drain nudges after writing a segment: the exact moment a
 change becomes readable, but it puts a publisher call on the drain, which shards wait on for
@@ -7793,13 +7793,28 @@ entry records what keeps them going when a part of them fails.
 8. **A merge that may take long is noted before it starts**: one priced at 4 s or more (half of the most), and every merge of a
    batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
    removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
-   its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
-   `cut_off`. Two KV writes (US$0.00001) for each such merge.
-9. **A merge that failed or was cut off is said**, in one line at error level: tenant, kind, reason, the part of
-   the merge and the class of the exception, how many files, how often they have failed, how many merges
-   of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
-   viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
-   change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
+   its files rest as after any failure (point 2), and once the note is five minutes old one line says that
+   the merge was cut off (`cut_off`). Two KV writes (US$0.00001) for each such merge.
+9. **What goes wrong is said, once.** The data path logs through one function (`contracts/say.ts`): one
+   JSON object a line, made of names that viz gives, counts, times and words from closed lists. Nothing
+   that a tenant sent is in a line, and so no text of an exception, which can quote it: only its class and
+   where it was thrown. A run (a flush of a stream, a maintenance run, the hourly cron) has one line every
+   time, whatever came of it. A failure that lasts has a line when it starts, when it changes and when it is
+   over; what was last said is kept where it survives the invocation: a table `trouble` in the ledger's and
+   the publisher's storage, the maintenance marker, the note of failed merges. What nobody else would find is said by
+   the runs too: the line of each maintenance run says that its tenant's retention record cannot be read, and the cron's names the first ten
+   such tenants, and the first ten whose marker is of a newer release. The events are listed in
+   `stack/README.md`, "What it logs". viz-ingest keeps the logs of one invocation in a hundred
+   (`head_sampling_rate`), and this does not change that: a single line is mostly not found in Workers Logs,
+   and what a component remembers of a failure is the lasting trace.
+
+   **Open, for the owner: keep every line of viz-ingest and viz-publisher.** With
+   `"logs": {"enabled": true, "head_sampling_rate": 1, "invocation_logs": false}` under `observability` of those two
+   Workers, every line that is printed is found, and nothing is stored for a run that prints none. Modelled: 100 active tenants write
+   about 6 GB a month, 1,000 about 60 GB. An account has 50 GB of ingestion and 10 GB-month of storage included, for all its
+   Workers together; past that it is US$0.25 a GB and US$0.10 a GB-month, kept seven days (Cloudflare's price list, read 2027-01-01). So nothing at
+   100 tenants if the account's other logs leave room, and about US$3 a month at 1,000. It is not for edge before edge
+   bounds what it prints: a line of 1 KB for each failed request is about US$21 a day at 1,000 failures a second.
 10. **A merge is bounded by the memory it takes.** An isolate has 128 MB, and a merge's inputs and output are in
    it twice, in WebAssembly memory, which never shrinks, and as fetched and written. So (a) the engine merges both
    metric tables as streams: of each input about a page of each column is decoded, and labels, which are most
@@ -7811,7 +7826,9 @@ entry records what keeps them going when a part of them fails.
    Over ordinary data a merge takes at most 45 MiB of WebAssembly memory and, with its inputs and output beside it, 67 MiB (measured
    here, in Node; `compact/README.md`, "Memory"). Of the widest data that was tried, one shape takes at most 85 MiB of
    WebAssembly memory and all others at most 78. That this always leaves room for a flush and the Worker's heap
-   is not shown. (c) A file that alone is
+   is not shown. Measured on Cloudflare, on a stage on 2027-01-01: the invocations that flush and merge what ten of a Collector's
+   default batches at once leave behind took 50 to 89 MiB in all, 32 to 49 MiB of it WebAssembly memory. With the engine before, and the same
+   load, it was 182 to 261 and 158 to 216 (`compact/README.md`, "Memory on Cloudflare"). (c) A file that alone is
    larger than a merge may read is left as it is, readable and correct, and the run that leaves it says
    how many there are (`CompactRun.tooLarge`, in the line of the maintenance run).
    The stored rows are those of before. The bytes are too for ordinary data. They differ where a page or a row group ends elsewhere: label sets of
@@ -7821,6 +7838,50 @@ entry records what keeps them going when a part of them fails.
    US$0.0004 (modelled, at US$4.50 a million writes and US$0.02 a million ms). A large tenant's closed day has up to twice as many files
    (`compact/README.md`, "Known risks", with what that means for a query that cannot be split).
    A price (point 6) also counts long strings that a file holds once for many rows, by the rows that have them.
+11. **What a shard lost with its storage is declared.** A new incarnation of a stream that replaces another
+   means that the shard lost rows it had acknowledged. The ledger's change that registers it carries
+   `lost`: the old incarnation, the last sequence number admitted of it, and the newest time in its files;
+   and one line says the same. It bounds what is gone (rows sent after that time that had not reached
+   files) and does not count it: nobody else knew those rows.
+12. **A setting that cannot be read stops what it is for.** The ledger's limits, the ingest Worker's `FLUSH` and
+   `MAINTENANCE` and the publisher's settings are read strictly (`contracts/settings.ts`): unset keeps the
+   default; anything else that is not what the setting takes throws and names it. A ledger with such a
+   limit does not start, a batch with such a `FLUSH` or `MAINTENANCE` fails and is delivered again, a
+   publisher with such a prefix refuses every call: all of it retryable, and over with the next deploy. `/healthz` of
+   viz-ingest and of viz-publisher answers 503 and names the setting, so a deploy's smoke test finds it.
+13. **A snapshot goes a day after another took its place, in a quiet table too.** The publisher kept every
+   snapshot for 24 hours and the newest two whatever their age. The second newest names the files that
+   the newest removed, so in a table that commits nothing more, files past their retention stayed in R2
+   for good. A snapshot is now kept while it is the newest and for 24 hours after it was replaced
+   (`snapshotWindowMs`; `minSnapshots` is gone). The alarm that expires snapshots is the one there was, at
+   most one metadata commit after a table's last one. A reader gets more by it, not less: a snapshot older
+   than a day that was replaced only now used to go with the next commit, and is now kept for a day. The releases before
+   left tables of two snapshots without a deadline, so the publisher's migration 8 makes the expiry of every committed table due once,
+   and the publisher sets its alarm when it opens storage that the migration was applied to. (A cell rolled back and brought forward
+   again is past that migration: a table that the older release left so waits for its next commit.)
+14. **A batch that cannot be read is set aside by a person, never by itself.** Such a batch stops its stream:
+   no answer leaves it out and no later row of the stream reaches files, which is right until somebody has
+   looked. The flush says which batches they are (each of the segment tried alone). `setAside`
+   (`flush/src/aside.ts`) then writes the batch's bytes to R2 as they are
+   (`{cell}/set-aside/tenant={tenant}/…`, format `r2.set-aside` 1) and only after that puts an empty batch in
+   its place in the shard, so the sequence has no hole and nothing else in the protocol changes, but for a unit that says
+   that it is `empty` when nothing of a segment is left. One line says what is lost: rows, bytes, when they were received and, for
+   spans and logs, their time range. It refuses a batch that the engine reads, one of a newer format, and one whose rows are in
+   files or on their way there: the shard learns of that only once the ledger has logged it, so the ledger is asked for what it has
+   admitted. "Cannot be read" means that the engine refused the batch (`EngineError`); an engine that fails in another way has not
+   judged it, and then the flush fails and is tried again, and `setAside` fails and has changed nothing. So does it when the ledger
+   does not answer. viz never deletes the object: it is the only copy, and it may hold what its tenant sent, so whoever has done with
+   it deletes it. No route or command calls it yet.
+15. **A shard keeps 64 MiB of a tenant while flushing stands still, and no more.** With 1 MB/s of log lines and 50,000
+   series every 15 s, that was full after 69 seconds for the logs and 2 min 54 s for the metrics (measured on Cloudflare, finding OPS-F3);
+   then the sender gets a retryable 429. Room is not what it lacks: an object may store 10 GB, and an hour of those lines in
+   two shards, about 5 GB as they are stored, costs US$0.03 if it stays a whole day (modelled, at US$0.20 a GB-month); the rows
+   written are paid for either way. What ends first is answering. Every query reads all that is not in files yet, and a metrics
+   panel that took 1.3 s took 14 to 23 s from the fourth minute on (measured, same run). At 256 MiB logs
+   would last about five minutes and metrics about twelve (modelled, in proportion), with dashboards that answer nothing for most of it, and the
+   backlog to drain would be four times as long. So the limit stays, and the time has to come from two others: the
+   sender, which keeps what was refused (`retry_on_http_429` and `sending_queue`, as the Ingest page shows them), and somebody who
+   is told at once (OPS-F2). Would change if a query could answer from files and say how much it left out.
 
 **Alternatives.**
 
@@ -7831,6 +7892,12 @@ entry records what keeps them going when a part of them fails.
 - *One merge or flush at a time in an isolate* (point 10). Invocations of one isolate would have to wait for each other, which
   the runtime does not support, and a flush would wait for seconds of merging.
 - *16 MiB, and spans and logs bounded alone* (point 10). A metric merge holds its files twice as well, and would take more than one of logs is allowed.
+- *Set a batch aside after some failed flushes* (point 14). A release that is rolled back cannot read what the newer one
+  took, and a defect of the engine makes good batches unreadable: viz would throw both away by itself.
+- *Any failure of the engine counts as "cannot be read"* (point 14, until its review). An engine instance that did not start fails on
+  every batch: good ones would be named to the person who is to set them aside, and could be.
+- *Delete the batch and let the sequence have a hole* (point 14). Contiguity is what the ledger, the shard and every reader
+  check, and a hole is how they know that something is missing.
 - *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
   the next run chooses the same merge, and pays for it, after every flush.
 - *The consumer's memory.* Lost with the isolate, and two isolates know different things.
@@ -7876,6 +7943,28 @@ entry records what keeps them going when a part of them fails.
 - *The queue one message at a time (`max_batch_size: 1`).* Then a kill costs one tenant a delivery, but every
   tenant's run pays an invocation, and the merge that kills is still tried again as it was.
 
+- *A line for every retry.* The publisher and a stuck ledger retry every minute: 1,440 lines a day say what
+  two do, and the line that matters is lost among them.
+- *The texts of exceptions, with known names removed.* The engine and R2 name what they could not read; a
+  filter that must know every way a label value can be quoted fails open.
+- *A typed list of all events in `contracts/`.* Every new line would be a change of a contract that nothing
+  reads yet.
+- *What was last said in memory only.* A Durable Object is evicted between two alarms a minute apart, and
+  would say the same again each time. (The shard keeps it in memory all the same: it says so of a
+  registration, which is over within minutes, and a write to its storage is on the path of an append.)
+- *The exact time up to which a lost shard's rows are in files.* The segment's seal time would give it, but
+  is not part of the flush unit that the ledger is told of; the newest time in the files is, though it is
+  the senders' clocks'.
+
+- *Keep the default when a setting cannot be read, and log it.* The deployment then runs on a value that its
+  operator believes to have changed; a limit that was set because it was needed is not there.
+- *Check them only when viz is deployed.* `deploy/configure.mjs` could, but a stage, a test or another way to
+  deploy would not have it, and the code would still compare with a value that is no number.
+
+- *An empty commit once a day while removed files wait.* It ends the wait by the old rule: a second commit
+  for each table and day that the new rule does not need, and a snapshot that changes nothing for readers
+  that follow the table.
+
 **Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
 succeed must not be paid for again and again. Naming the files by content, instead of counting
 failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
@@ -7886,11 +7975,18 @@ A price that is far too low for some data ends invocations, one that is far too 
 and rows and bytes gave both. The count of deliveries is the one trace that a stopped invocation always
 leaves, and a note written beforehand the only one that names the merge.
 
+Something nobody waits for is noticed only if it says so itself. A line for each failure while it lasts
+would be paid for and not read; one when it starts and one when it ends can be alerted on as they are.
+
+A limit read as "not a number" is no limit: every comparison with it is false, and nothing says so.
+
 **Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
 million, hours apart once a merge keeps failing); or the ledger
 gets another reason to keep facts about files that readers do not see; or merges move to an invocation
 of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
-engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
+engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used; or
+viz monitors itself (`design/SELF-MONITORING.md`), and these lines become metrics and alerts of a tenant
+of its own.
 
 ## D114. The record of a key says when its secret ends, control writes each KV name on its own, and what a request may contain and a tenant keeps has stated limits
 

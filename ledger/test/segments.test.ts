@@ -698,6 +698,23 @@ describe('the size of the state is bounded (review S-2)', () => {
     const lifted = await runInDurableObject(l, (_i: Ledger, state) => new Ledger(state, { ...env, LEDGER_STATE_MAX_BYTES: String(STATE_MEASURED_MAX_BYTES) } as never))
     expect((lifted as unknown as { stateMaxBytes: number }).stateMaxBytes).toBe(STATE_MEASURED_MAX_BYTES)
   })
+
+  it('does not start with a setting that is not a whole number above 0, and says which', async () => {
+    const { l } = open(tenantName('settings'))
+    await runInDurableObject(l, (_i: Ledger, state) => {
+      const start = (vars: Record<string, unknown>) => new Ledger(state, { ...env, ...vars } as never) as unknown as Record<string, number>
+      const names = { LEDGER_DRAIN_DELAY_MS: 'drainDelayMs', LEDGER_CHECKPOINT_EVERY: 'checkpointEvery', LEDGER_STATE_MAX_BYTES: 'stateMaxBytes' }
+      for (const [name, field] of Object.entries(names)) {
+        for (const bad of ['', '0', '-1', '1.5', '16 MiB', '1e6', ' 7', '0x10', 'NaN', 'Infinity', '9007199254740993', null, -1, 1.5]) {
+          expect(() => start({ [name]: bad }), `${name}=${bad}`).toThrow(new RegExp(`^${name} must be a whole number of at least 1, not `))
+        }
+        expect(start({ [name]: '7' })[field]).toBe(7)
+        expect(start({ [name]: 7 })[field]).toBe(7) // a var written as a JSON number
+      }
+      const unset = start({ LEDGER_DRAIN_DELAY_MS: undefined })
+      expect([unset.drainDelayMs, unset.checkpointEvery, unset.stateMaxBytes]).toEqual([200, 256, STATE_MAX_BYTES])
+    })
+  })
 })
 
 describe('the drain on its own', () => {

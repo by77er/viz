@@ -544,8 +544,9 @@ class Stop extends Error {
   }
 }
 
-/** What a malformed object (bad JSON, UTF-8 or line structure) makes the stream reader throw. Anything else is R2 failing, and propagates. */
-const malformed = (e: unknown): e is Error =>
+/** What a malformed object (bad JSON, UTF-8 or line structure) makes the stream reader throw. Anything else is R2 failing, and propagates. The parser's words quote the object, so a report has these instead. */
+const MALFORMED = 'it is not the lines of JSON that a ledger writes'
+const malformed = (e: unknown): boolean =>
   e instanceof SyntaxError || (e instanceof TypeError && /encod|utf/i.test(e.message)) || (e instanceof Error && /^(json stream|ledger log):/.test(e.message))
 
 /** SQLite's key order (UTF-8 bytes), the order the ledger writes a checkpoint's records in. */
@@ -676,7 +677,7 @@ async function readBaseSegment(store: Store, tenant: string, incarnation: number
     if (streamed.ledgerIncarnation !== incarnation) throw new Stop('corrupt', `${where}: its base is of incarnation ${String(streamed.ledgerIncarnation)}`)
   } catch (e) {
     if (e instanceof Stop) return { status: e.status as 'corrupt' | 'unsupported' | 'no_base', reason: e.message }
-    if (malformed(e)) return { status: 'corrupt', reason: `${where}: ${e.message}` }
+    if (malformed(e)) return { status: 'corrupt', reason: `${where}: ${MALFORMED}` }
     throw e
   }
   return {
@@ -866,7 +867,7 @@ async function readCheckpoint(
     return { status: 'ok', info }
   } catch (e) {
     if (e instanceof Stop) return { status: e.status === 'no_base' ? 'corrupt' : e.status, reason: e.message }
-    if (malformed(e)) return { status: 'corrupt', reason: `${where}: ${e.message}` }
+    if (malformed(e)) return { status: 'corrupt', reason: `${where}: ${MALFORMED}` }
     throw e
   }
 }
@@ -1098,7 +1099,7 @@ async function streamObjectBase(store: Store, cell: string, tenant: string, inca
     return { version: streamed.version as number, source: 'base', format: null, files: out.files, tombstones: out.tombstones, objects: 1, window: 0, passedOver: [] }
   } catch (e) {
     if (e instanceof Stop) return e
-    if (malformed(e)) return new Stop('corrupt', `${where}: ${e.message}`)
+    if (malformed(e)) return new Stop('corrupt', `${where}: ${MALFORMED}`)
     throw e
   }
 }

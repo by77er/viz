@@ -1,3 +1,4 @@
+import { TROUBLE_TABLE } from '../../contracts/say'
 import type { SchemaSpec } from '../../contracts/schema'
 
 /**
@@ -155,6 +156,23 @@ CREATE TABLE IF NOT EXISTS rebase_manifest (
 CREATE TABLE IF NOT EXISTS rebuild (tbl TEXT PRIMARY KEY, version INTEGER NOT NULL, moved INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS rebuild_manifest (tbl TEXT NOT NULL, ord INTEGER NOT NULL, path TEXT NOT NULL, info TEXT NOT NULL, done INTEGER NOT NULL, PRIMARY KEY (tbl, path));
 `),
+    },
+    {
+      // What was last said of each job that fails and each tenant that cannot be published
+      // (contracts/say.ts; design/DECISIONS.md D113), so that it is said once and not at every try.
+      // Additive: releases 1 to 7 neither read nor write it, so each stays a rollback target.
+      // They set no expiry for a table of two snapshots (point 13 of D113), so every table that was ever
+      // committed is looked at once: the expiry drops what is due, or sets the deadline that is right.
+      // The publisher sets its alarm for it when it opens storage that this was applied to.
+      version: 8,
+      name: 'trouble: what was last said of failures that last; every table is due for expiry once',
+      readableFrom: 1,
+      up: (sql) => {
+        sql.exec(TROUBLE_TABLE)
+        for (const [due, tables] of [['due', `name IN ('metric_samples', 'metric_series')`], ['signal_due', `name NOT IN ('metric_samples', 'metric_series')`]]) {
+          sql.exec(`INSERT INTO ${due} (job, at) SELECT 'expire:' || name, 0 FROM tbl WHERE version > 0 AND ${tables} ON CONFLICT (job) DO UPDATE SET at = 0`)
+        }
+      },
     },
   ],
 }

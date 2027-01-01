@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { slotFor } from '../../shard/src/pool'
-import { LogReject } from '../src/logs'
+import { LogReject, parseLabelSet } from '../src/logs'
 import { DEFAULT_MAP, gzip, makeKey, newTenant, refSeriesId } from './helpers'
 import {
   type Attrs,
@@ -631,6 +631,34 @@ describe('OTLP/HTTP logs and Loki push', () => {
     // A stream with an empty list of entries says what it means.
     expect(await push({ streams: [{ stream: { job: 'a' }, values: [] }] })).toEqual([204, '', 0])
     expect(await push(lokiProto([{ labels: '{job="a"}', entries: [] }]), 'application/x-protobuf')).toEqual([204, '', 0])
+  })
+
+  it('Loki push: a label value is read as Go reads the string', () => {
+    // Each value as `strconv.Unquote` gave it (go1.27.5), where that is UTF-8; it refuses the last six itself.
+    const go: [string, string | null][] = [
+      [String.raw`\x41\101`, 'AA'],
+      [String.raw`caf\xc3\xa9`, 'café'],
+      [String.raw`\303\251\xc3\251`, 'éé'],
+      [String.raw`a\xe2\x82\xacb`, 'a€b'],
+      [String.raw`\xf0\x9f\x98\x80`, '\u{1f600}'],
+      [String.raw`é\xc3\xa9\u00e9\U000000e9`, 'éééé'],
+      [String.raw`\xef\xbb\xbfx`, '\ufeffx'],
+      [String.raw`\xe9`, null],
+      [String.raw`\xc3x`, null],
+      [String.raw`\xc3©`, null],
+      [String.raw`\xed\xa0\x80`, null],
+      [String.raw`\377`, null],
+      [String.raw`\400`, null],
+      [String.raw`\777`, null],
+      [String.raw`\41`, null],
+      [String.raw`\x4`, null],
+      [String.raw`\ud800`, null],
+      [String.raw`\q`, null],
+    ]
+    for (const [text, value] of go) expect([text, parseLabelSet(`{a="${text}", b="c"}`)]).toEqual([text, value === null ? null : [['a', value], ['b', 'c']]])
+    // A value of more bytes than one may have is refused for its length later; here it is only known to be longer.
+    const long = parseLabelSet(`{a="${String.raw`\xc3\xa9`.repeat(4096)}", b="${String.raw`\xc3\xa9`.repeat(4097)}"}`) as [string, string][]
+    expect(long.map(([, v]) => v.length)).toEqual([4096, 8193])
   })
 
   it('Loki push: encodings and content types', async () => {

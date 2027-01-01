@@ -355,17 +355,19 @@ describe('the span and log tables, published', () => {
     expect(await p.safeToDelete(t)).toEqual([])
     await p.advanceClock(60_001)
     expect(await p.safeToDelete(t)).toEqual([transient])
-    // Snapshot 1 is retained (the newest two always are) until a later commit to the same table expires it.
-    await p.advanceClock(2 * HOUR)
+    // Snapshot 1 is retained for the window after snapshot 2 took its place, and goes then though nothing more is published.
+    await p.advanceClock(HOUR - 2 * 60_001)
     await p.maintain()
     expect(await p.safeToDelete(t)).toEqual([transient])
+    await p.advanceClock(60_001)
+    await p.maintain()
+    expect(await p.safeToDelete(t)).toEqual([transient])
+    await p.advanceClock(60_001)
+    expect(await p.safeToDelete(t)).toEqual(gone)
     await addUnit(t, logUnit(t, 3, T0 + DAY_MS + 5000), { drain: true })
     await addUnit(t, spanUnit(t, 2, T0 + DAY_MS + 5 * HOUR), { drain: true })
     await mirror(t, cell)
     expect((await p.publish([t])).tenants[0]).toMatchObject({ status: 'ok' })
-    expect(await p.safeToDelete(t)).toEqual([transient])
-    await p.advanceClock(60_001)
-    expect(await p.safeToDelete(t)).toEqual(gone)
     for (const table of ALL) for (const k of await liveKeys(t, table)) expect(gone).not.toContain(k)
     expect(published.every((k) => gone.includes(k))).toBe(true)
     await p.acknowledgeDeleted(t, gone)
@@ -621,7 +623,7 @@ describe('a re-base (D55) over the span and log tables', () => {
     await asLedger(cell, t)
     await verified(p)
     const after = await runInDurableObject(p, (_i, s) => ({ dump: dumpOf(s), row: schemaRow(s) }))
-    expect(after.row).toMatchObject({ version: 7, compat: 1 })
+    expect(after.row).toMatchObject({ version: 8, compat: 1 })
     // The D64 release's record is left as it was; this release reports nothing unpublished.
     expect(after.dump.rows.unpublished).toEqual(wrote.dump.rows.unpublished)
     expect(await p.unpublished()).toEqual([])
@@ -695,7 +697,7 @@ describe('this release and the D64 release side by side (D64 is the oldest rollb
       await runDurableObjectAlarm(now)
       await now.advanceClock(2 * HOUR)
     }
-    expect((await readMetadata(cell, 'spans')).snapshots).toHaveLength(2)
+    expect((await readMetadata(cell, 'spans')).snapshots).toHaveLength(1)
     expect(await runInDurableObject(now, (_i, s) => s.storage.sql.exec(`SELECT COUNT(*) AS n FROM signal_orphan`).one().n)).toBe(0)
     await verified(now, ['spans', 'trace_index'])
   })
@@ -712,7 +714,7 @@ describe('this release and the D64 release side by side (D64 is the oldest rollb
     await now.configure({ deleteGraceMs: 60_000 })
     expect((await now.publish([t])).tenants[0]).toMatchObject({ status: 'ok' })
     const wroteN = await runInDurableObject(now, (_i, s) => ({ dump: dumpOf(s), row: schemaRow(s) }))
-    expect(wroteN.row).toMatchObject({ version: 7, compat: 1 })
+    expect(wroteN.row).toMatchObject({ version: 8, compat: 1 })
     const signalObjects = await icebergObjects(cell, SIGNALS)
     expect(Object.keys(signalObjects).length).toBeGreaterThan(10)
 
@@ -735,7 +737,7 @@ describe('this release and the D64 release side by side (D64 is the oldest rollb
     expect(await old.safeToDelete(t)).toEqual([])
     expect(await icebergObjects(cell, SIGNALS)).toEqual(signalObjects)
     const wroteD64 = await runInDurableObject(old, (_i, s) => ({ dump: dumpOf(s), row: schemaRow(s) }))
-    expect(wroteD64.row).toMatchObject({ version: 7, compat: 1 }) // additive: D64 serves it and leaves the version alone
+    expect(wroteD64.row).toMatchObject({ version: 8, compat: 1 }) // additive: D64 serves it and leaves the version alone
     const cursorsOf = (d: typeof wroteN.dump, tbl: string) => d.rows.cursor!.filter((c) => c.tbl === tbl)
     for (const s of SIGNALS) expect(cursorsOf(wroteD64.dump, s), s).toEqual(cursorsOf(wroteN.dump, s))
     expect(wroteD64.dump.rows.live!.filter((x) => SIGNALS.includes(x.tbl as SignalTable))).toEqual(wroteN.dump.rows.live!.filter((x) => SIGNALS.includes(x.tbl as SignalTable)))

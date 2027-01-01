@@ -90,7 +90,7 @@ describe('flush queue consumer', () => {
     const crash = { afterPut: () => { throw new Error('injected crash after PUT') } }
     const batch = batchOf([a.msg, a.msg, a.msg], [1, 3, 2])
     const first = await deliver(batch, { flush: (t, s) => flushTenant(env, engine, t, s, { hooks: crash }) })
-    expect(first.outcomes[0]).toMatchObject({ action: 'again', why: 'exception: injected crash after PUT', errorName: 'Error' })
+    expect(first.outcomes[0]).toMatchObject({ action: 'again', why: 'exception: injected crash after PUT', deliveries: 3, fault: { error: 'Error' } })
     expect(first.acked).toHaveLength(2)
     // The carrier is the message with the fewest attempts, delayed by the backoff for that attempt.
     expect(first.retried).toEqual([{ msgId: batch.messages[0]!.id, delaySeconds: 5 }])
@@ -112,6 +112,20 @@ describe('flush queue consumer', () => {
     expect(r.outcomes[0]).toMatchObject({ action: 'again', why: 'object_conflict' })
     expect(r.retried).toEqual([expect.objectContaining({ delaySeconds: 40 })])
     expect([1, 2, 3, 4, 7, 20].map(retryDelaySeconds)).toEqual([5, 10, 20, 40, 300, 300])
+  })
+
+  it('a ledger whose state is at its limit is a reason of its own: retried, the rows still the shard\'s, and done once there is room', async () => {
+    const a = await sealed('qfull')
+    const limit = (bytes: number) => runInDurableObject(a.ledger, (i) => void ((i as unknown as { stateMaxBytes: number }).stateMaxBytes = bytes))
+    await limit(10)
+    const first = await deliver(batchOf([a.msg], [2]))
+    expect(first.outcomes[0]).toMatchObject({ action: 'again', why: 'ledger_full', deliveries: 2, result: { status: 'error', reason: 'ledger_full', detail: expect.stringMatching(/^the state of the ledger is \d+ bytes, of 10 at most$/) } })
+    expect(first.retried).toEqual([expect.objectContaining({ delaySeconds: 10 })])
+    expect(await liveKeys(a.ledger)).toEqual([])
+    expect(await a.shard.pendingSegments(a.tenant)).toHaveLength(1)
+    await limit(1_000_000)
+    expect((await deliver(batchOf([a.msg], [3]), { flush: settled })).outcomes[0]).toMatchObject({ action: 'done' })
+    expect((await read(a.tenant, [a.shardName])).canon).toEqual(a.sent.canon())
   })
 
   it('retries while the ledger has admitted the unit but not logged it, and is done once it has', async () => {

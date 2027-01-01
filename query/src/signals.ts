@@ -26,7 +26,7 @@
  */
 import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledger'
 import type { SignalFilePlan } from '../../contracts/engine'
-import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile, type Planned, checkDeadline, fetchFiles, growingReservation, hooks, inPrecedenceOrder, isolateBudget, liveSessions, openSession, plannedBytes, readTails, reserveBytes } from './coordinator'
+import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile, type Planned, checkDeadline, fetchFiles, growingReservation, hooks, inPrecedenceOrder, isolateBudget, liveSessions, openSession, plannedBytes, readTails, refusals, reserveBytes } from './coordinator'
 import { signalByte, signalShards } from './shards'
 import type { SignalBudget } from '../../engine/wasm-query/js/index'
 import { MAX_NS, NS_PER_MS, msRange } from './sigparams'
@@ -169,19 +169,6 @@ const HELP = {
 const budget = (c: Context, bound?: { lo: bigint; hi: bigint }, ranges?: { lo: bigint; hi: bigint }[]): SignalBudget =>
   bound ? { maxBytes: c.limits.maxDecodedBytes, bound, ...(ranges ? { ranges } : {}) } : { maxBytes: c.limits.maxDecodedBytes }
 
-/** A query's re-plan bookkeeping, as for metrics: each shard or missing file may send it back to the ledger `MAX_REFUSALS` times. */
-function refusals(): { refused: (who: string, why: string) => void; known: Map<string, number> } {
-  const counts = new Map<string, number>()
-  return {
-    known: new Map(),
-    refused: (who, why) => {
-      const n = (counts.get(who) ?? 0) + 1
-      counts.set(who, n)
-      if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)
-    },
-  }
-}
-
 /** Fetch these files; a missing one is a refusal (the plan is older than a deletion). */
 async function fetchRound(c: Context, r: Round, have: Map<string, Uint8Array>, refused: (who: string, why: string) => void): Promise<Uint8Array[] | null> {
   try {
@@ -278,7 +265,7 @@ export async function logQuery(c: Context, q: LogQuery): Promise<string> {
   const lo = plan.selectors.reduce((a, s) => (BigInt(s.start) < a ? BigInt(s.start) : a), BigInt(plan.selectors[0]!.start))
   const hi = plan.selectors.reduce((a, s) => (BigInt(s.end) > a ? BigInt(s.end) : a), BigInt(plan.selectors[0]!.end)) - 1n
   const { minTs, maxTs } = msRange(lo, hi)
-  const rf = refusals()
+  const rf = refusals(c)
   const have = new Map<string, Uint8Array>()
   for (let attempt = 1; ; attempt++) {
     checkDeadline(c)
@@ -307,7 +294,7 @@ export async function logQuery(c: Context, q: LogQuery): Promise<string> {
 /** Loki's `/labels`, `/label/<name>/values` and `/series`: the `data` array as JSON text. */
 export async function logLabels(c: Context, kind: 'names' | 'values' | 'series', name: string, selectors: string[], startNs: bigint, endNs: bigint): Promise<string> {
   const { minTs, maxTs } = msRange(startNs, endNs)
-  const rf = refusals()
+  const rf = refusals(c)
   const have = new Map<string, Uint8Array>()
   for (let attempt = 1; ; attempt++) {
     checkDeadline(c)
@@ -430,7 +417,7 @@ async function traceRounds<T>(
   empty: () => T,
   spans?: { op: SpanCall; answer: (out: { json: string; spans: number }) => T },
 ): Promise<T> {
-  const rf = refusals()
+  const rf = refusals(c)
   const have = new Map<string, Uint8Array>()
   const hintless = id !== undefined && bound.lo === 0n && bound.hi === MAX_NS
   for (let attempt = 1; attempt <= MAX_VERSION_RETRIES * (MAX_REFUSALS + 1); attempt++) {
@@ -867,7 +854,7 @@ export async function traceMetrics(c: Context, q: TraceMetrics): Promise<string>
 
 /** The spans that start in `window` (one ledger plan of `spans`) and the tail, to `finish`. */
 async function spansIn<T>(c: Context, window: { lo: bigint; hi: bigint }, finish: (files: Uint8Array[], tails: Uint8Array[]) => T): Promise<T> {
-  const rf = refusals()
+  const rf = refusals(c)
   const have = new Map<string, Uint8Array>()
   const w = msRange(window.lo, window.hi)
   for (let attempt = 1; ; attempt++) {

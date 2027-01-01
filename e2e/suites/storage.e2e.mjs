@@ -344,7 +344,7 @@ test('STO-14 shortening retention is refused until it is confirmed, names what w
   assert.equal(refused.code, 'confirmation-required')
   assert.deepEqual(refused.shortened, ['metric_samples_days', 'log_days'])
   assert.ok(refused.detail.includes(`metric_samples_days: ${metrics} → ${metrics - 1}, log_days: ${logs} → ${logs - 1}`), refused.detail)
-  assert.match(refused.detail, /deleted for good/)
+  assert.match(refused.detail, /gone for good, from every answer usually within minutes .* its files are deleted about a day later/)
   const tried = ok(await tryOut({ value: shorter, confirmShorter: true }), 200).json
   assert.equal(tried.dryRun, true)
   assert.deepEqual(tried.value, shorter)

@@ -18,7 +18,7 @@ export interface PoolMap {
   slots: number
   /** How many of those slots one tenant may use. `spread === slots` means no shuffling. */
   spread: number
-  /** Bumped by the ledger on every change. Shards reject writes carrying an older epoch. */
+  /** Raised by control when it changes a tenant's map (KV `pool:<tenant>`). Shards refuse writes carrying an older epoch. */
   epoch: number
 }
 

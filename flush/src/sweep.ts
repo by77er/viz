@@ -1,4 +1,5 @@
 import { TENANT_ID } from '../../contracts/ledger'
+import { fault, say } from '../../contracts/say'
 import { type PoolMap, enabledSignals, shardName, signalPool } from '../../shard/src/pool'
 import { type FlushMessage, PENDING_MARKER_PREFIX, type Shard } from '../../shard/src/shard'
 import { FLUSH_MESSAGE_VERSION, type VersionedFlushMessage } from './consumer'
@@ -140,7 +141,7 @@ export async function sweepPending(env: SweepEnv, opts: SweepOptions = {}): Prom
         out.enqueued.push(...batch)
       } catch (e) {
         out.unsent += batch.length
-        console.error(`flush sweep: ${batch.length} messages not sent: ${e instanceof Error ? e.message : String(e)}`)
+        say('flush.unsent', { messages: batch.length, ...fault(e) })
       }
     }
   }
@@ -152,9 +153,8 @@ export async function sweepPending(env: SweepEnv, opts: SweepOptions = {}): Prom
     answers.forEach((a, j) => {
       const shard = group[j]!
       if (a.status === 'rejected') {
-        const error = a.reason instanceof Error ? a.reason.message : String(a.reason)
-        out.failed.push({ shard, error })
-        console.error(`flush sweep: shard ${shard} failed: ${error}`)
+        out.failed.push({ shard, error: a.reason instanceof Error ? a.reason.message : String(a.reason) })
+        say('flush.shard_failed', { shard, ...fault(a.reason) })
         return
       }
       for (const p of a.value) if (TENANT_ID.test(p.tenant)) pending.push({ v: FLUSH_MESSAGE_VERSION, tenant: p.tenant, shard })
