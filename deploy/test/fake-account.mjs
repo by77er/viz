@@ -124,6 +124,8 @@ export function installFakeAccount(tmp) {
   process.env.VIZ_FAKE_WRANGLER_STATE = statePath
   process.env.CLOUDFLARE_ACCOUNT_ID = 'fake-account'
   process.env.CLOUDFLARE_API_TOKEN = 'fake-token-not-a-credential'
+  // The same answer on a laptop and on a runner of GitHub's: a test that wants what is said there sets it.
+  delete process.env.GITHUB_ACTIONS
   delete process.env.GITHUB_STEP_SUMMARY
   delete process.env.VIZ_ROTATE_SECRETS
   const restore = () => {
