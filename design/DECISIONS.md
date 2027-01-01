@@ -7837,6 +7837,16 @@ entry records what keeps them going when a part of them fails.
    (`snapshotWindowMs`; `minSnapshots` is gone). The alarm that expires snapshots is the one there was, at
    most one metadata commit after a table's last one. A reader gets more by it, not less: a snapshot older
    than a day that was replaced only now used to go with the next commit, and is now kept for a day.
+14. **A batch that cannot be read is set aside by a person, never by itself.** Such a batch stops its stream:
+   no answer leaves it out and no later row of the stream reaches files, which is right until somebody has
+   looked. The flush says which batches they are (each of the segment tried alone). `setAside`
+   (`flush/src/aside.ts`) then writes the batch's bytes to R2 as they are
+   (`{cell}/set-aside/tenant={tenant}/…`, format `r2.set-aside` 1) and only after that puts an empty batch in
+   its place in the shard, so the sequence has no hole and nothing else in the protocol changes, but for a unit that says
+   that it is `empty` when nothing of a segment is left. One line says what is lost: rows, bytes, when they were received and, for
+   spans and logs, their time range. It refuses a batch that the engine reads, one of a newer format, and one whose rows are in
+   files. viz never deletes the object: it is the only copy, and it may hold what its tenant sent, so whoever has done with
+   it deletes it. No route or command calls it yet.
 
 **Alternatives.**
 
@@ -7847,6 +7857,10 @@ entry records what keeps them going when a part of them fails.
 - *One merge or flush at a time in an isolate* (point 10). Invocations of one isolate would have to wait for each other, which
   the runtime does not support, and a flush would wait for seconds of merging.
 - *16 MiB, and spans and logs bounded alone* (point 10). Metric merges reach 100 MiB with both sides, and a flush beside them does not fit.
+- *Set a batch aside after some failed flushes* (point 14). A release that is rolled back cannot read what the newer one
+  took, and a defect of the engine makes good batches unreadable: viz would throw both away by itself.
+- *Delete the batch and let the sequence have a hole* (point 14). Contiguity is what the ledger, the shard and every reader
+  check, and a hole is how they know that something is missing.
 - *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
   the next run chooses the same merge, and pays for it, after every flush.
 - *The consumer's memory.* Lost with the isolate, and two isolates know different things.

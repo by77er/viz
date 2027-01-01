@@ -138,7 +138,10 @@ export const POOL_NAME = /^(?=.{1,120}$)[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)*$/
 export interface FlushUnit extends StreamRef {
   seqLo: number
   seqHi: number
+  /** At least one, or none with `empty`. */
   files: FileEntry[]
+  /** Every batch of the segment was set aside (aside.ts), so there is no file. A unit without files that does not say so is `invalid`. */
+  empty?: true
 }
 
 export type AddUnitResult =

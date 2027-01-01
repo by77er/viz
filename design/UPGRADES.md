@@ -100,6 +100,8 @@ first, or a rollback put the reader back); "newer reader" the opposite. Status c
 | Manifests, manifest lists (Avro) | `publisher/src/iceberg.ts`, Iceberg v2 field ids | Iceberg's | publisher | publisher, external engines | — | — |
 | `cursors-{snapshot}-{tag}.json` | `publisher/src/publisher.ts` | **versioned** `v: 1` (absent = 1) (this work) | publisher | publisher (resync) | refused (this work) | reads it |
 | Dead letters `dead-letters/{queue}/{iso}-{id}.json` | `flush/src/consumer.ts` `DeadLetter` | none | flush and maintenance consumers | operators (`listDeadLetters`) | operator tooling only | — |
+| Batches set aside `set-aside/tenant=/{shard}-{incarnation}-{seq}-{hash8}.vzb1` (D113) | `contracts/aside.ts`, `contracts/BATCH.md` | **versioned**: custom metadata `v` `1` | `setAside` (`flush/src/aside.ts`) | people | — | — |
+| A unit of a segment whose batches were all set aside: `add_unit` with no `added` (D113) | `contracts/ledger.ts` `FlushUnit.empty` | no new field in the log | ledger | ledger rebuild, publisher | both apply a change without files, as they do `register_stream`; an older ledger refuses the unit (`invalid`) and the flush is retried | — |
 
 ### 3.3 Queue messages (`stack/wrangler.jsonc`; content type `json`)
 
