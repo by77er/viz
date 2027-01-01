@@ -15,8 +15,10 @@ const bytes = (n) => (n % 1048576 === 0 ? `${fmt(n / 1048576)} MiB` : n % 1024 =
 const duration = (ms) => (ms % 3600000 === 0 ? `${fmt(ms / 3600000)} h` : ms % 60000 === 0 ? `${fmt(ms / 60000)} min` : ms % 1000 === 0 ? `${fmt(ms / 1000)} s` : `${fmt(ms)} ms`)
 const seconds = (s) => duration(s * 1000)
 
-/** Each limit's meaning, by field. A field missing here, or one here the code lacks, fails the build. */
-/** By what is refused past them: the request, one series, or what is too old or too new. */
+/**
+ * Each limit's meaning, by field, in three groups by what is refused past it: the request, one series, or what is too
+ * old or too new. A field missing here, or one here that the code lacks, fails the build.
+ */
 const INGEST_LIMITS = {
   request: {
     maxBodyBytes: ['One request body, as sent (compressed)', bytes],
