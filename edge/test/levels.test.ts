@@ -182,6 +182,19 @@ describe('metadata of a record under its scope and resource', () => {
     expect(some!.map(([n, v]) => [n, v.length])).toEqual(all!.map(([n, v], i) => [n, i === 0 ? 60_000 : v.length]))
   })
 
+  it('a level with more than a record may have is written out once many records replace values of it', () => {
+    const replaced = many('r', 9).map(([n, v]) => [n, v] as Attrs[number])
+    const body: LogResourceM[] = [{ attrs: [...SVC, ...many('r', 9, 8000), ...many('s', 100)], scopes: [{ logs: Array.from({ length: 500 }, () => ({ time: TIME, body: { s: 'x' }, attrs: replaced })) }] }]
+    let c: LogCollector | undefined
+    const w = work(() => (c = decode(body)))
+    expect(c!.nRows).toBe(500)
+    // The line, the severity text and the record's nine names and values. The first record is put together by itself, and the level is written for the second.
+    expect(w.strings).toBeLessThan(500 * (2 + 18) + 3 * 2 * 109)
+    const all = metadata(c!)
+    const want = [...replaced, ...many('s', 100)].map(([n]) => [n, 'v']).sort((a, b) => (a[0]! < b[0]! ? -1 : 1))
+    expect([all[0], all[1], all[499]]).toEqual([want, want, want])
+  })
+
   it('costs a refused record only what it brings itself', () => {
     const n = 2000
     const cases: [string, Attrs, Attrs, { time?: bigint; attrs?: Attrs }, string][] = [

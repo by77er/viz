@@ -78,6 +78,9 @@ export const SpanReject = {
   entryValues: 'resource and scope with more than 65,536 attribute values (entries and array elements, as received), or with one nested more than 16 deep',
 } as const
 
+/** Not a refusal: the span fits its limit without the counts of its events and links, which refuse no span. */
+const WITHOUT_COUNTS = 'without counts'
+
 /** The name that OpenTelemetry gives the count in formats without a field for it. */
 const DROPPED = 'otel.dropped_attributes_count'
 
@@ -87,6 +90,12 @@ function withDropped({ attrs, dropped }: { attrs: KV[]; dropped: number }): KV[]
   const keys = new Set(attrs.map(([k]) => k))
   return keys.has(DROPPED) || keys.size >= LIMITS.maxAttrs ? attrs : [...attrs, [DROPPED, { k: 'i', v: BigInt(dropped) }]]
 }
+
+/** What `withDropped` adds to a list as text, without the digits of the count: the entry, and a comma when it is not the only one. */
+const DROPPED_TEXT = canonList([[DROPPED, { k: 'i', v: 0n }]]).length - '[0]'.length
+const droppedText = (attrs: number, dropped: number): number => DROPPED_TEXT + String(dropped).length + (attrs > 0 ? 1 : 0)
+/** The most that the counts of one span's events and links add to its row. */
+const MAX_DROPPED_TEXT = (SPAN.maxEvents + SPAN.maxLinks) * droppedText(1, 0xffffffff)
 
 const zero = (b: Uint8Array): boolean => b.every((x) => x === 0)
 const ZERO8 = new Uint8Array(8)
@@ -185,7 +194,7 @@ export class SpanCollector {
 
   constructor(readonly limits: Limits, now: number) {
     // Rows past the decoded-size limit are refused (413), so the heap need not double past it and one more row.
-    this.heap = new Buf(1 << 16, limits.maxDecodedBytes + SPAN.maxRowBytes)
+    this.heap = new Buf(1 << 16, limits.maxDecodedBytes + SPAN.maxRowBytes + MAX_DROPPED_TEXT)
     this.minMs = Math.max(now - limits.spanAcceptBackMs, 0)
     this.maxMs = now + limits.spanAcceptAheadMs
   }
@@ -287,12 +296,14 @@ export class SpanCollector {
   /** Validate one span of entry `entry` (or refuse it) and add it. */
   add(entry: number, s: SpanIn): void {
     let why = this.row(entry, s, true)
-    // What its events and links left out refuses no span.
-    if (why === SpanReject.tooLarge && (s.events.some((e) => e.dropped > 0) || s.links.some((l) => l.dropped > 0))) why = this.row(entry, s, false)
+    if (why === WITHOUT_COUNTS) why = this.row(entry, s, false)
     if (why !== null) this.reject(why)
   }
 
-  /** Adds the row of a span and returns null, or adds nothing and returns why. `counts`: with what its events and links left out. */
+  /**
+   * Adds the row of a span and returns null, or adds nothing and returns why. `counts`: with what its events and links left out;
+   * if the span is over its limit by no more than these, they are to be left out, and the answer is `WITHOUT_COUNTS`.
+   */
   private row(entry: number, s: SpanIn, counts: boolean): string | null {
     const no = (reason: string): string => reason
     if (s.traceId.length !== 16 || zero(s.traceId)) return no(SpanReject.traceId)
@@ -345,6 +356,8 @@ export class SpanCollector {
     const a0 = h.n
     const why = writeAttrs(attrs, h, maxVar - (a0 - d0))
     if (why !== null) return undo(why === OVER_MAX ? SpanReject.tooLarge : why)
+    // Bytes of the counts so far. A span that is over its limit by more is refused here, and is not put together twice.
+    let counted = 0
     const e0 = h.n
     h.u16(s.events.length)
     for (const e of s.events) {
@@ -352,9 +365,10 @@ export class SpanCollector {
       h.i64(e.lo, e.hi)
       if (e.name.length > SPAN.maxString || h.strU16(e.name) > SPAN.maxString) return undo(SpanReject.field)
       const attrs = counts ? withDropped(e) : e.attrs
-      const j = attrs.length === 0 ? '[]' : checkedList(attrs, maxVar)
+      if (attrs !== e.attrs) counted += droppedText(e.attrs.length, e.dropped)
+      const j = attrs.length === 0 ? '[]' : checkedList(attrs, maxVar + counted)
       if (j.startsWith('!')) return undo(`event ${j.slice(1)}`)
-      if (j.length > maxVar - (h.n - d0)) return undo(SpanReject.tooLarge)
+      if (j.length > maxVar + counted - (h.n - d0)) return undo(SpanReject.tooLarge)
       h.strU32(j)
     }
     const l0 = h.n
@@ -365,13 +379,14 @@ export class SpanCollector {
       h.bytes(l.spanId)
       if (l.traceState.length > SPAN.maxString || h.strU16(l.traceState) > SPAN.maxString) return undo(SpanReject.field)
       const attrs = counts ? withDropped(l) : l.attrs
-      const j = attrs.length === 0 ? '[]' : checkedList(attrs, maxVar)
+      if (attrs !== l.attrs) counted += droppedText(l.attrs.length, l.dropped)
+      const j = attrs.length === 0 ? '[]' : checkedList(attrs, maxVar + counted)
       if (j.startsWith('!')) return undo(`link ${j.slice(1)}`)
-      if (j.length > maxVar - (h.n - d0)) return undo(SpanReject.tooLarge)
+      if (j.length > maxVar + counted - (h.n - d0)) return undo(SpanReject.tooLarge)
       h.strU32(j)
     }
     const size = h.n - at
-    if (size > SPAN.maxRowBytes) return undo(SpanReject.tooLarge)
+    if (size > SPAN.maxRowBytes) return undo(size - counted > SPAN.maxRowBytes ? SpanReject.tooLarge : WITHOUT_COUNTS)
     if (this.nRows >= this.limits.maxSpans) throw tooLarge(`more than ${this.limits.maxSpans} spans in one request`)
     this.charge(size)
     const lens = [nameLen, tsLen, smLen, e0 - a0, l0 - e0, h.n - l0]

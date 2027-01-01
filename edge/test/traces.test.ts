@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { slotFor } from '../../shard/src/pool'
+import { DEFAULT_LIMITS } from '../src/limits'
+import { Buf } from '../src/otel'
+import { SpanCollector, decodeTracesProto } from '../src/spans'
 import { DEFAULT_MAP, gzip, makeKey, newTenant, postOtlp } from './helpers'
 import {
   type Attrs,
@@ -212,6 +215,9 @@ describe('OTLP/HTTP traces', () => {
       one('own', { events: [{ t: NOW, name: 'e', attrs: own, dropped: 2 }], links: [link({ attrs: own, dropped: 2 })] }),
       one('full', { events: [{ t: NOW, name: 'e', attrs: many(128), dropped: 2 }, { t: NOW, name: 'e', attrs: many(127), dropped: 2 }], links: [link({ attrs: many(128), dropped: 2 })] }),
       one('large', { attrs: big, events: Array.from({ length: 128 }, () => ({ t: NOW, name: 'e', dropped: 2 })), links: [link({ dropped: 2 })] }),
+      one('large by a link', { attrs: big, events: [], links: Array.from({ length: 40 }, () => link({ dropped: 2 })) }),
+      // 128 entries of 127 names.
+      one('twice', { events: [{ t: NOW, name: 'e', attrs: [...many(127), ['k0', { b: true }]], dropped: 2 }] }),
       one('too large', { attrs: [...big, ['more', { s: 'x'.repeat(4096) }]], events: [{ t: NOW, name: 'e', dropped: 2 }] }),
     ] }] }]
     for (const json of [false, true]) {
@@ -219,12 +225,29 @@ describe('OTLP/HTTP traces', () => {
       const res = await postSignal('/v1/traces', await makeKey(tenant), json ? tracesJson(rs) : tracesProto(rs), json ? 'application/json' : 'application/x-protobuf')
       expect([res.status, await res.text()]).toEqual([200, expect.stringContaining('1 span over 256 KiB')])
       const stored = new Map((await storedSpans(DEFAULT_MAP, tenant)).map((s) => [s.name, [...s.events, ...s.links].map((x) => x.attrs)]))
-      expect([...stored.keys()].sort()).toEqual(['both', 'full', 'large', 'own'])
+      expect([...stored.keys()].sort()).toEqual(['both', 'full', 'large', 'large by a link', 'own', 'twice'])
       expect(stored.get('both')).toEqual([count(2), '[]', count(4_294_967_295)])
       expect(stored.get('own')).toEqual([canonL(own), canonL(own)])
       expect(stored.get('full')).toEqual([canonL(many(128)), canonL([...many(127), ['otel.dropped_attributes_count', { i: 2n }]]), canonL(many(128))])
       expect(new Set(stored.get('large'))).toEqual(new Set(['[]']))
+      expect(new Set(stored.get('large by a link'))).toEqual(new Set(['[]']))
+      expect(stored.get('twice')).toEqual([canonL([...many(127), ['otel.dropped_attributes_count', { i: 2n }]])])
     }
+  })
+
+  it('puts a span together once that is over 256 KiB by more than such counts', () => {
+    const g = new Gen(rng(5))
+    const events = (len: number) => Array.from({ length: 128 }, () => ({ t: NOW, name: 'e', attrs: [['a', { s: 'x'.repeat(len) }]] as Attrs, dropped: 1 }))
+    const written = vi.spyOn(Buf.prototype, 'strU32')
+    // Each event takes 55 bytes more than its text, and 66 or so with its count: the first span fits without the counts, the second does not.
+    for (const [len, rows, most] of [[1950, 1, 2 * 128], [2000, 0, 128]] as const) {
+      const c = new SpanCollector(DEFAULT_LIMITS, Number(NOW / 1_000_000n))
+      written.mockClear()
+      decodeTracesProto(tracesProto([{ attrs: [], scopes: [{ spans: [span(g, { name: 's', end: NOW, attrs: [], events: events(len), links: [] })] }] }]), c)
+      expect([c.nRows, c.rejectedTotal]).toEqual([rows, 1 - rows])
+      expect(written.mock.calls.length).toBeLessThanOrEqual(most)
+    }
+    written.mockRestore()
   })
 
   it('a JSON count of the wrong type on an event or a link is as if it were not there', async () => {

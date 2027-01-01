@@ -65,7 +65,7 @@ function request(now: number) {
       },
       {
         resource: { attributes: [str('service.name', 'other')] },
-        scopeMetrics: [{ metrics: [{ name: 'http.server.requests', unit: '{request}/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.5 }] } }, { name: 'restarts', unit: '1/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.25 }] } }, { name: 'share', unit: '1/{call}', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }] }],
+        scopeMetrics: [{ metrics: [{ name: 'http.server.requests', unit: '{request}/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.5 }] } }, { name: 'restarts', unit: '1/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.25 }] } }, { name: 'share', unit: '1/{call}', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }, { name: 'failed', unit: '1/min', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }, { name: 'blank', unit: '1 /s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }, { name: 'eleven', unit: '11/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }, { name: 'one', unit: '1/', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }] }],
       },
     ],
   }
@@ -85,6 +85,10 @@ function expected(now: number) {
     { labels: { job: 'other', __name__: 'http_server_requests_per_second' }, ts: now, bits: bitsOf(0.5) },
     { labels: { job: 'other', __name__: 'restarts_per_second' }, ts: now, bits: bitsOf(0.25) },
     { labels: { job: 'other', __name__: 'share' }, ts: now, bits: bitsOf(4) },
+    { labels: { job: 'other', __name__: 'failed_per_minute' }, ts: now, bits: bitsOf(4) },
+    { labels: { job: 'other', __name__: 'blank_per_second' }, ts: now, bits: bitsOf(4) },
+    { labels: { job: 'other', __name__: 'eleven_11_per_second' }, ts: now, bits: bitsOf(4) },
+    { labels: { job: 'other', __name__: 'one' }, ts: now, bits: bitsOf(4) },
   ])
 }
 

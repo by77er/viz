@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { slotFor } from '../../shard/src/pool'
+import { LogReject } from '../src/logs'
 import { DEFAULT_MAP, gzip, makeKey, newTenant, refSeriesId } from './helpers'
 import {
   type Attrs,
@@ -376,21 +377,27 @@ describe('OTLP/HTTP logs and Loki push', () => {
           { ...all, logs: [record('128 entries', some(128)), record('126 entries', some(126)), ...[0, 25, 26, 43].map((n) => record(`${n} bytes left`, leaving(n)))] },
           { name: 'a\u0000b', version: 'v'.repeat(8193), logs: [record('not storable', [])] },
           { name: 'n'.repeat(8192), logs: [record('as long as a value may be', [])] },
+          // 28 bytes left, of which a short value that is not ASCII takes three.
+          { ...all, logs: [record('short, in bytes', [...leaving(28), ['z', { s: 'é' }]])] },
+          // Room for the scope's count, though not for its name; but the record has an attribute of the count's name.
+          { name: 'n'.repeat(8192), dropped: 7, logs: [{ time: NOW, body: { s: 'has the name' }, attrs: [...leaving(70), ['scope_dropped_attributes_count', { s: 'v' }]] }] },
         ],
       }]
       const names = ['scope_name', 'scope_version', 'event_name', 'dropped_attributes_count', 'scope_dropped_attributes_count']
       for (const stored of await metadata(rs)) {
         const kept = (line: string) => names.filter((n) => stored.get(line)!.some(([k]) => k === n))
-        expect(stored.size).toBe(8)
+        expect(stored.size).toBe(10)
         expect(stored.get('128 entries')!.length).toBe(128)
         expect(kept('128 entries')).toEqual([])
         expect(kept('126 entries')).toEqual(['scope_name', 'scope_version'])
         // With their values: scope_name 26 bytes, scope_version 18, event_name 15, the counts 25 and 31.
         expect(kept('0 bytes left')).toEqual([])
         expect(kept('25 bytes left')).toEqual(['scope_version'])
+        expect(kept('short, in bytes')).toEqual(['scope_version'])
         expect(kept('26 bytes left')).toEqual(['scope_name'])
         expect(kept('43 bytes left')).toEqual(['scope_name', 'event_name'])
         expect(kept('not storable')).toEqual(['event_name', 'dropped_attributes_count'])
+        expect(stored.get('has the name')!.filter(([n]) => names.includes(n))).toEqual([['scope_dropped_attributes_count', 'v']])
         expect(stored.get('as long as a value may be')!.find(([n]) => n === 'scope_name')![1].length).toBe(8192)
       }
     })
@@ -564,6 +571,20 @@ describe('OTLP/HTTP logs and Loki push', () => {
     // The name of a stream label is not mended: it names the stream (contracts/LOGS.md §1).
     const res = await postSignal('/loki/api/v1/push', await makeKey(newTenant()), JSON.stringify({ streams: [{ stream: { 'a.b': 'x' }, values: [[String(NOW), 'x']] }] }), 'application/json')
     expect([res.status, await res.text()]).toEqual([400, 'rejected 1 of 1 entries (1 stream label name breaks [A-Za-z_][A-Za-z0-9_]* or is over 1,024 bytes); 0 written'])
+  })
+
+  it('values that meet at one name are over the limit together, though the first alone is as long as a value may be', async () => {
+    const meet: [string, string][] = [['a.b', 'x'.repeat(8192)], ['a-b', 'y']]
+    const key = await makeKey(newTenant())
+    const rs: LogResourceM[] = [{ attrs: [['service.name', { s: 'api' }]], scopes: [{ logs: [{ time: NOW, body: { s: 'l' }, attrs: meet.map(([k, v]) => [k, { s: v }]) }] }] }]
+    for (const [body, type] of [[logsProto(rs), 'application/x-protobuf'], [logsJson(rs), 'application/json']] as const) {
+      const res = await postSignal('/v1/logs', key, body, type)
+      expect([res.status, await res.text()], type).toEqual([200, expect.stringContaining(LogReject.mdValue)])
+    }
+    for (const [body, type] of [
+      [lokiProto([{ labels: '{job="a"}', entries: [{ ts: NOW, line: 'l', md: meet }] }]), 'application/x-protobuf'],
+      [JSON.stringify({ streams: [{ stream: { job: 'a' }, values: [[String(NOW), 'l', Object.fromEntries(meet)]] }] }), 'application/json'],
+    ] as const) expect((await postSignal('/loki/api/v1/push', key, body, type)).status, type).toBe(400)
   })
 
   it('Loki push: an entry may have 128 metadata names, and one more refuses it', async () => {

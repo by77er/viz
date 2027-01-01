@@ -355,8 +355,8 @@ export class LogCollector {
     if (typeof all === 'string') return undo(all)
     const m0 = h.n
     h.u16(all.count)
-    // A level with more than a record may have is not written out for the few of its entries that are left.
-    if (all.under.text <= LOG.maxMetadataBytes) writeEntries(all.under.entries(), all.own, h)
+    // A level with more than a record may have is not written out for the few of its entries that are left to few records.
+    if (all.under.pays()) writeEntries(all.under.entries(), all.own, h)
     else writeEntries(NOTHING.entries(), all.under.with(all.own), h)
     if (this.nRows >= this.limits.maxLogRecords) throw tooLarge(`more than ${this.limits.maxLogRecords} log records in one request`)
     const size = h.n - at
@@ -537,6 +537,8 @@ class Level {
   /** How many have a value that no record may have. A record is stored only when it replaces them all. */
   readonly bad: number
   private all: Entries | null = null
+  /** How many stored records a level over 64 KiB was put together for, one by one. */
+  private uses = 0
   private readonly under: Level | undefined
   private readonly pairs: readonly Pair[]
 
@@ -550,7 +552,7 @@ class Level {
       if (had === undefined) count++
       else if (had === 0) bad--
       else text -= had
-      const bytes = v === '' ? 0 : n.length + utf8(v).length
+      const bytes = v === '' ? 0 : n.length + byteLength(v)
       if (bytes === 0) bad++
       text += bytes
       this.own.set(n, bytes)
@@ -566,13 +568,21 @@ class Level {
   }
 
   /** `own` and what it does not replace here, in order. */
-  with(own: readonly Pair[]): Pair[] {
-    const all = new Map(own)
-    for (let l: Level | undefined = this; l !== undefined; l = l.under) for (const [n, v] of l.pairs) if (!all.has(n)) all.set(n, v)
-    return [...all].sort(byName)
+  with(own: readonly Pair[]): readonly Pair[] {
+    let all = own
+    for (let l: Level | undefined = this; l !== undefined; l = l.under) if (l.pairs.length > 0) all = over(all, l.pairs)
+    return all
   }
 
-  /** All of them, written once. For a level of at most a record's 64 KiB. */
+  /**
+   * Whether to write all of them out, for one more record that is stored: at once if a record may have as much, and otherwise when
+   * the records before this one could have had as much as it is.
+   */
+  pays(): boolean {
+    return this.all !== null || this.text <= LOG.maxMetadataBytes || ++this.uses * LOG.maxMetadataBytes > this.text
+  }
+
+  /** All of them, written once. */
   entries(): Entries {
     if (this.all === null) {
       const all: Entries = { names: [], at: [0], bytes: EMPTY }
@@ -585,6 +595,19 @@ class Level {
     }
     return this.all
   }
+}
+
+/** Two lists in order as one: where both have a name, the first's entry. */
+function over(a: readonly Pair[], b: readonly Pair[]): Pair[] {
+  const out: Pair[] = []
+  let i = 0
+  for (const e of b) {
+    while (i < a.length && a[i]![0] < e[0]) out.push(a[i++]!)
+    if (i < a.length && a[i]![0] === e[0]) continue
+    out.push(e)
+  }
+  while (i < a.length) out.push(a[i++]!)
+  return out
 }
 
 /** No level: what is above a resource, and above an entry of a Loki push. */
@@ -608,6 +631,13 @@ interface Beside {
   name: string
   version: string
   dropped: number
+}
+
+/** Bytes of a string as UTF-8; a short one of ASCII, as most values are, is not encoded to know it. */
+function byteLength(s: string): number {
+  if (s.length > 64) return utf8(s).length
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) >= 128) return utf8(s).length
+  return s.length
 }
 
 const countText = (n: number): string => (n === 0 ? '' : String(n))
@@ -636,10 +666,10 @@ function withBeside({ attrs, full, first, last }: Under, own: Pair[], eventName:
   if (typeof count === 'string') return count
   if (count === LOG.maxMetadata) return { under: attrs, own, count }
   let text = attrs.text
-  for (const [n, v] of own) text += n.length + utf8(v).length - (attrs.size(n) ?? 0)
+  for (const [n, v] of own) text += n.length + byteLength(v) - (attrs.size(n) ?? 0)
   const some = [...own]
   for (const e of [...first.filter(isNew), ...beside, ...last.filter(isNew)]) {
-    const bytes = full.size(e[0]) ?? e[0].length + utf8(e[1]).length
+    const bytes = full.size(e[0]) ?? e[0].length + byteLength(e[1])
     if (count === LOG.maxMetadata || text + bytes > LOG.maxMetadataBytes) continue
     some.push(e)
     text += bytes
@@ -665,7 +695,7 @@ function together(under: Level, own: readonly Pair[]): number | string {
   if (bad > 0) return LogReject.mdValue
   if (count > LOG.maxMetadata) return LogReject.mdTooMany
   if (text + more > LOG.maxMetadataBytes) {
-    for (const [, v] of own) text += utf8(v).length - v.length
+    for (const [, v] of own) text += byteLength(v) - v.length
     if (text > LOG.maxMetadataBytes) return LogReject.mdTooLarge
   }
   return count

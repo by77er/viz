@@ -117,7 +117,7 @@ function unitSuffix(unit: string, ratio: boolean): string {
   if (u === '1') return ratio ? 'ratio' : ''
   const slash = u.indexOf('/')
   if (slash >= 0) {
-    // `1/s` is a rate of nothing in particular: `_per_second`, as Prometheus writes it.
+    // `1/s` or `1/min` is a rate of nothing in particular: `_per_second`, without the 1, as Prometheus writes it.
     const a = u.slice(0, slash).trim().replace(/^1$/, '')
     const b = u.slice(slash + 1).trim()
     if (b === '') return sanitise(UNIT[a] ?? a, false, MAX_METRIC)
