@@ -89,7 +89,9 @@ test('every tool is documented, and every tool a page names exists', () => {
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
-    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone'],
+    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name'],
+    // The metric Python's instrumentations still send, and the label with its route.
+    ...['http_server_duration_milliseconds_bucket', 'http_target'],
   ])
   const unknown = new Set()
   for (const text of Object.values(md)) for (const s of spans(text).filter((x) => !x.includes('/'))) for (const m of s.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) if (!known.has(m[0]) && !/^[a-z]+_(total|seconds|bytes|celsius)$/.test(m[0])) unknown.add(m[0])
@@ -101,10 +103,8 @@ test('the page on sending data names every label of a log stream that the contra
   const list = contract.slice(contract.indexOf('- **Stream labels** are the resource attributes'), contract.indexOf("This is Loki's documented default list"))
   const keys = new Set([...list.matchAll(/`([a-z0-9]+(?:\.[a-z_]+)+)`/g)].map((m) => m[1]))
   assert.equal(keys.size, 15)
-  const row = md['/docs/ingest.md'].split('\n').find((l) => l.startsWith('|') && l.includes('Labels of the stream')) ?? ''
-  // Of the Kubernetes workloads the page names one, "and the like".
-  const workload = /^k8s\.(replicaset|statefulset|daemonset|cronjob|job)\.name$/
-  assert.deepEqual([...keys].filter((k) => !workload.test(k) && !row.includes(`\`${k}\``)), [], 'labels the page does not name')
+  const told = md['/docs/ingest.md'].split('\n').find((l) => l.startsWith('These attributes of the resource become labels: ')) ?? ''
+  assert.deepEqual([...told.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort(), [...keys].sort())
 })
 
 test('every scope a page names is a scope, and every scope is explained', () => {

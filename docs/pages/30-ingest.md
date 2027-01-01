@@ -73,43 +73,74 @@ otelcol.exporter.otlphttp "viz" {
 
 ### What metrics become {#otlp-metrics}
 
-Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, a metric in `By` ends in `_bytes`, and a gauge in `1` in `_ratio`.
+Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, a metric in `By` ends in `_bytes`, and a gauge in `1` in `_ratio`. If you do not see what you sent, go to [If a metric does not appear](#otlp-missing).
 
-The resource's `service.name` becomes `job`, with `service.namespace` in front of it if there is one (`shop/checkout`), and `service.instance.id` becomes `instance`. Every other resource and point attribute becomes a label, with underscores for dots. Set `service.instance.id` when several copies of a service run: without it they write the same series.
+The resource's `service.name` becomes the label `job`, with `service.namespace` in front of it if there is one (`shop/checkout`), and `service.instance.id` becomes `instance`. Every other attribute of the resource and of the data point becomes a label, with underscores for dots. Set `service.instance.id` when several copies of a service run: without it they write the same series.
 
 | OpenTelemetry | In viz |
 |---|---|
-| Gauge, non-monotonic sum (an UpDownCounter) | One series |
-| Cumulative monotonic sum | A counter, `<name>_total` |
-| Cumulative histogram | `<name>_bucket` with a label `le` for each bound and for `+Inf`, `<name>_sum` and `<name>_count` |
-| Summary | `<name>` with a label `quantile`, `<name>_sum` and `<name>_count` |
-| Exponential histogram | Not stored: send explicit buckets |
-| Sum or histogram with delta temporality | Not stored: send cumulative |
+| Counter (a monotonic sum) | `<name>_total` |
+| Gauge, UpDownCounter (a non-monotonic sum) | `<name>` |
+| Histogram with explicit buckets | `<name>_bucket`, a series for each bucket, whose upper bound is the label `le`; `<name>_sum` and `<name>_count` |
+| Summary | `<name>`, a series for each value of the label `quantile`; `<name>_sum` and `<name>_count` |
+| Exponential histogram | Not stored: [send explicit buckets](#otlp-missing) |
+| Counter or histogram with delta temporality | Not stored: [send cumulative](#otlp-missing) |
 
-Explicit buckets and cumulative temporality are the defaults of the SDKs. If yours were changed, these set them back:
+`<name>` has the unit's suffix in it. Exemplars, a histogram's minimum and maximum, and start times are not stored.
 
-```sh title=SDK_settings_viz_needs
+The metrics an SDK sends by default already show request latency and errors:
+
+```promql title=95th_percentile_by_route
+histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job="checkout"}[5m])))
+```
+
+```promql title=Errors_a_second_by_route
+sum by (http_route) (rate(http_server_request_duration_seconds_count{job="checkout", http_response_status_code=~"5.."}[5m]))
+```
+
+**Python** still sends the older metric, `http_server_duration_milliseconds`, in milliseconds and with the route in `http_target`. Set `OTEL_SEMCONV_STABILITY_OPT_IN=http` to get the one above, or put `http_server_duration_milliseconds_bucket` and `http_target` in the query.
+
+### If a metric does not appear {#otlp-missing}
+
+viz answers 200 even when it refuses part of a request. The answer's `partial_success` counts what was refused, says why and what to change, and senders do not send it again. The Collector logs it as a warning, and so does the Node.js SDK when `OTEL_LOG_LEVEL=warn` is set. The Python SDK does not show it: send through a Collector to see it.
+
+- **Look for the name viz gives it.** The query `count by (__name__) ({job="checkout"})` lists every metric of a service.
+- **Delta temporality and exponential histograms are not stored.** The SDKs send cumulative metrics and explicit buckets unless they were told otherwise; the two variables below set that back. A Collector can also make delta metrics cumulative on the way, with its `delta_to_cumulative` processor (`deltatocumulative` before v0.158).
+- **Samples older than {{duration:limits.ingest.acceptBackMs}} are refused** ([Limits](#limits)).
+- **New series are refused when the tenant has as many active ones as it may** ([settings](/docs/control#limits)). A histogram is stored whole or not at all, and with the default buckets it is 17 or 18 series for each combination of attributes.
+- **Histograms that do not fit into a large request are refused** ([Large batches](#otlp-batches)).
+- **A query moved from Prometheus may name another bound.** viz writes bounds as Prometheus does for a scraped target: `le="0.5"`, `le="1.0"`, `le="+Inf"`. Prometheus' own OTLP receiver writes `le="1"`.
+
+```sh title=Only_if_the_defaults_of_your_SDK_were_changed
 export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
 export OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram
 ```
 
-A Collector can also make delta metrics cumulative on the way, with its `delta_to_cumulative` processor (`deltatocumulative` before v0.158).
+### Large batches {#otlp-batches}
 
-So the metrics an SDK sends by default show request latency with the usual queries. The 95th percentile by route:
+If a Collector batches your metrics, cap a batch at 500 data points. A histogram with the default buckets is 17 or 18 series, each with all of its labels: 500 of them with 1 KiB of labels fill about half of the {{bytes:limits.ingest.maxDecodedBytes}} that one request may hold.
 
-```promql title=Latency
-histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket[5m])))
+```yaml title=Collector_batches_of_500_data_points
+exporters:
+  otlp_http/viz:
+    sending_queue:
+      batch:
+        min_size: 500
+        max_size: 500
 ```
 
-An instrumentation that still follows the older naming (Python's, unless `OTEL_SEMCONV_STABILITY_OPT_IN=http` is set) reports `http_server_duration_milliseconds` instead.
+With the `batch` processor, set its `send_batch_size` and `send_batch_max_size` to 500 instead. A request that is larger than viz takes ends in one of two ways:
 
-- **Bounds are written as Prometheus writes them for a scraped target**: `le="0.5"`, `le="1.0"`, `le="+Inf"`. Prometheus' own OTLP receiver writes `le="1"`, so a query moved from there that names a bound has to change.
-- **A histogram is stored whole or not at all.** With an SDK's default buckets it is 17 or 18 active series for each combination of attributes. If there is no room for all of them, that data point is refused.
-- **The library that recorded a histogram or a summary is in its labels**: `otel_scope_name`, `otel_scope_version` and, where they are set, `otel_scope_schema_url` and `otel_scope_<attribute>`. So two libraries that report the same metric stay apart, and `sum by (le)` adds them up. Prometheus writes the same labels when `promote_scope_metadata` is on.
-- **Keep requests small.** One request holds at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels. If a Collector batches your metrics, cap a batch at 500 data points: `sending_queue: { batch: { min_size: 500, max_size: 500 } }` on the exporter, or `send_batch_size` and `send_batch_max_size` of the `batch` processor. Gauges and sums are stored first, and the histograms that no longer fit are refused. A request that is refused as too large (413) stores nothing, and its answer says which limit it met.
-- **Exemplars, a histogram's minimum and maximum, and start times are not stored.**
+- **Some histograms are refused.** Gauges and sums are taken first. Histograms and summaries that no longer fit beside them (at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels) are refused one by one, and the rest is stored. The answer is 200 with `partial_success`.
+- **Nothing is stored.** The request is over another [size limit](#limits), or its gauges and sums alone do not fit. The answer is 413 and names the limit.
 
-Gauges and sums do not have the library in their labels. If two libraries of a service send the same one with the same attributes, both are stored in one series, where of two values at the same time the last counts, and the answer says so with the metric's name. An attribute that tells the two apart makes them two series. The Collector can add it, with a processor that the metrics pipeline names:
+### Two libraries, one metric {#otlp-libraries}
+
+You need this only if an answer names a metric that two libraries of a service send.
+
+Histograms and summaries have the library that recorded them in their labels: `otel_scope_name`, `otel_scope_version` and, where they are set, `otel_scope_schema_url` and `otel_scope_<attribute>`. So two libraries stay apart, and `sum by (le)` adds them up. Prometheus writes the same labels when `promote_scope_metadata` is on.
+
+Gauges and sums do not have them. If two libraries send the same one with the same attributes, both are stored in one series, and of two values at the same time the last counts. This processor gives them the label `otel_scope_name` as well, which makes them two series:
 
 ```yaml title=Collector_processor_for_one_metric
 processors:
@@ -123,23 +154,24 @@ service:
       processors: [transform]
 ```
 
-The answer is 200. What was refused is counted in its `partial_success`, with the reason and what to change, and senders do not retry it. Not every sender shows it: the Collector logs a warning, the Node.js SDK logs it when `OTEL_LOG_LEVEL=warn` is set, and the Python SDK says nothing.
-
 ### What log records become {#otlp-logs}
 
-Each record is a line in a stream. You select streams by the labels in the braces, `{service_name="checkout"}`, and lines by what follows them. A dot becomes an underscore here too.
+Each record is a line in a stream. You choose streams by their labels, in the braces, and lines by what follows the braces. A dot becomes an underscore here too.
 
-| OpenTelemetry | In viz |
-|---|---|
-| The resource's `service.name`, `service.namespace`, `deployment.environment.name`, `cloud.region`, `cloud.availability_zone`, `k8s.cluster.name`, `k8s.namespace.name`, `k8s.container.name`, `container.name`, and the name of its Kubernetes workload (`k8s.deployment.name` and the like) | Labels of the stream |
-| Every other attribute of the resource, the scope and the record | Structured metadata: for a filter after the braces, or a `by` |
-| The severity, the trace and the span | Structured metadata as well: `severity_text`, `severity_number`, `trace_id`, `span_id` |
+| In viz | How you use it | What is there |
+|---|---|---|
+| Labels of the stream | In the braces: `{service_name="checkout"}` | `service_name`, `service_namespace`, `deployment_environment_name` and the others below |
+| Structured metadata: fields of one line | After the braces: `\| severity_text="ERROR"`. Or in `by (...)` | `severity_text`, `severity_number`, `trace_id`, `span_id`, and every other attribute of the record, its scope and its resource |
 
-There is no label `level`: that is `severity_text`, as the sender wrote it, or `severity_number`, from 17 for an error. A record whose resource has no `service.name` is in `{service_name="unknown_service"}`. The errors of a service by route:
+The service is `service_name` here and `job` in metrics, where `service.namespace` stands in front of it. A record whose resource has no `service.name` is in `{service_name="unknown_service"}`.
 
-```logql title=Errors_by_route
-sum by (http_route) (count_over_time({service_name="checkout"} | severity_number >= 17 [5m]))
+The level is not a label. It is in `severity_text`, as the sender wrote it, and in `severity_number`, where 17 and above is an error:
+
+```logql title=Errors_of_a_service
+{service_name="checkout"} | severity_number >= 17
 ```
+
+These attributes of the resource become labels: `service.name`, `service.namespace`, `deployment.environment.name`, `cloud.region`, `cloud.availability_zone`, `k8s.cluster.name`, `k8s.namespace.name`, `k8s.deployment.name`, `k8s.statefulset.name`, `k8s.daemonset.name`, `k8s.cronjob.name`, `k8s.job.name`, `k8s.replicaset.name`, `k8s.container.name` and `container.name`.
 
 ## Loki push {#loki}
 
@@ -168,13 +200,13 @@ Attributes of OTLP traces and logs:
 
 {{block:otel-limits}}
 
-A request over a size limit is refused whole (413, or 400 for a bad item, naming the limit). The tenant's own limits, such as its active series and its trace and log byte rates, are [settings](/docs/control#limits).
+A request over a size limit is refused whole (413, or 400 for a bad item, naming the limit). Only histograms and summaries that do not fit into an OTLP request are [refused one by one](#otlp-batches). The tenant's own limits, such as its active series and its trace and log byte rates, are [settings](/docs/control#limits).
 
 ## Answers and retries {#retries}
 
 | Status | Meaning | What a sender should do |
 |---|---|---|
-| 204 or 200 | Stored. OTLP's `partial_success` counts what was refused | Nothing; fix what `partial_success` names |
+| 204 or 200 | Stored. OTLP's `partial_success` counts what was refused | Nothing; fix what `partial_success` names ([If a metric does not appear](#otlp-missing)) |
 | 400 | Malformed, or partly refused; the body says what and how much was written | Do not retry the same body |
 | 401, 403 | No key, a key that is not valid, or one without `write` | Fix the key |
 | 413 | Over a size limit | Send smaller requests |
