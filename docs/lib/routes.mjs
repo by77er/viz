@@ -429,10 +429,10 @@ export const ROUTES = [
 
   {
     id: 'mcp', tag: 'mcp', path: '/mcp', methods: ['POST'], scope: 'any', what: 'The Model Context Protocol: Streamable HTTP, without sessions',
-    more: 'One JSON-RPC message in the body. The answer is one server-sent event, or JSON. The credential is a key, or a token from the sign-in. See /docs/mcp.', params: [],
-    requestBody: { required: true, content: { 'application/json': { schema: ref('JsonRpcMessage') } } },
+    more: 'One JSON-RPC message in the body; with revision 2025-03-26 of the protocol also a list of at most 10. The answer is server-sent events, one for each message that asks for an answer, or JSON. The credential is a key, or a token from the sign-in. See /docs/mcp.', params: [],
+    requestBody: { required: true, content: { 'application/json': { schema: { oneOf: [ref('JsonRpcMessage'), { type: 'array', items: ref('JsonRpcMessage'), minItems: 1, maxItems: 10 }] } } } },
     answers: {
-      200: { description: 'The answer to the message, an error of the protocol included.', content: { 'application/json': { schema: ref('JsonRpcMessage') }, 'text/event-stream': { schema: said(S, 'One event whose data is a JSON-RPC message.') } } },
+      200: { description: 'The answer to the message, an error of the protocol included.', content: { 'application/json': { schema: ref('JsonRpcMessage') }, 'text/event-stream': { schema: said(S, 'Events whose data is a JSON-RPC message each.') } } },
       202: empty('A notification, taken.'),
       400: rpcOrProblem('Not a JSON-RPC message, or a header that does not agree with it.'),
       401: rpc('No credential, or one that is not valid. `WWW-Authenticate` says where to sign in.'),

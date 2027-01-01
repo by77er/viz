@@ -36,6 +36,8 @@ async function undocumented(request, response) {
 /** The answer as it is when the document says all of it; otherwise an error that names every difference. */
 export async function documented(request, response) {
   const problems = await undocumented(request, response)
+  // Whoever kept a copy of the body for this is done with it. One without an end would otherwise wait for its second reader.
+  if (request.body && !request.bodyUsed) await request.body.cancel()
   if (problems.length) throw new Error(`/openapi.json and the answer to ${request.method} ${request.url} (${response.status}) differ: ${problems.join('; ')}`)
   return response
 }

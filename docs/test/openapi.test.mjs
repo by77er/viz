@@ -53,6 +53,13 @@ test('a key needs the scope that the service asks for, and a client of the MCP s
   assert.deepEqual(Object.keys(openapi.components.securitySchemes.oauth2.flows.authorizationCode.scopes), f.oauth.scopes)
 })
 
+test('/mcp takes a message, or a list of as many as the server handles in one request', () => {
+  const { oneOf } = openapi.paths['/mcp'].post.requestBody.content['application/json'].schema
+  const most = Number(/export const MAX_BATCH_MESSAGES = (\d+)/.exec(readFileSync(join(HERE, '../mcp/src/mcp.ts'), 'utf8'))[1])
+  assert.deepEqual(oneOf, [{ $ref: '#/components/schemas/JsonRpcMessage' }, { type: 'array', items: { $ref: '#/components/schemas/JsonRpcMessage' }, minItems: 1, maxItems: most }])
+  assert.ok(openapi.paths['/mcp'].post.description.includes(`a list of at most ${most}.`))
+})
+
 test('each ingest path has the statuses it answers: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
   const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
   const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
