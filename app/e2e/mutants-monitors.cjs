@@ -58,6 +58,8 @@ const MUTANTS = [
   // ---- PR #15 review: the message row is the ruler's rendering (node e2e/mutants-monitors.cjs message-client-rendered message-first-alert, OUT=mutants-monitors-message.txt)
   { name: 'message-client-rendered', property: 'The message row shows the ruler\'s rendered text, not the app\'s filling under the ruler\'s name', file: 'src/monitors/model.ts', from: "if (live) return { kind: 'ruler', text: live.annotations.summary!, at: rendered!.lastEvaluationMs }", to: "if (live) return { kind: 'ruler', text: renderMessage(template, fired.value ?? null, labels) ?? '', at: rendered!.lastEvaluationMs }", checks: ['unit:src/monitors/model.test.ts', 'e2e:monitor'] },
   { name: 'message-first-alert', property: 'The message row is the alert of the latest firing entry, by its labels', file: 'src/monitors/model.ts', from: "rendered?.alerts.find((a) => sameLabels(a.labels, labels) && typeof a.annotations.summary === 'string')", to: "rendered?.alerts.find((a) => typeof a.annotations.summary === 'string')", checks: ['unit:src/monitors/model.test.ts'] },
+  // ---- D122, reading again (node e2e/mutants-monitors.cjs <names>)
+  { name: 'lost-not-old', property: 'APP-F2: what is on screen grows old from the moment the connection is lost, before its next read', file: 'src/shared/Freshness.tsx', from: 'return !!error || (lost && live && !isFrozen())', to: 'return !!error', checks: ['e2e:offline'] },
   { name: 'not-served', property: '/monitors is a document', file: 'serve.json', from: '"/dashboards", "/monitors",', to: '"/dashboards",', checks: ['unit:src/shell/serve.test.ts'] },
 ]
 
