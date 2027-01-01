@@ -49,9 +49,9 @@ let child
 let log = ''
 
 // A request that is never answered fails: a server that takes the connection and then hangs would keep this file, and who waits for it, for ever.
-const raw = (path, { method = 'GET', headers = {}, port = PORT } = {}) =>
+const raw = (path, { method = 'GET', headers = {}, port = PORT, timeout = 20_000 } = {}) =>
   new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path, method, headers, signal: AbortSignal.timeout(20_000) }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers, signal: AbortSignal.timeout(timeout) }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
       res.on('error', reject)
@@ -78,8 +78,10 @@ before(async () => {
   const deadline = Date.now() + 90_000
   for (;;) {
     if (child.exitCode !== null) throw new Error(`wrangler dev exited ${child.exitCode}:\n${log}`)
+    // A server that cannot build (conflict marks left in docs/site.json, say) listens all the same, and holds every request.
+    if (/Build failed/.test(log)) throw new Error(`wrangler dev could not build the gateway, so it will answer nothing:\n${log}`)
     try {
-      await raw('/healthz/not')
+      await raw('/healthz/not', { timeout: 3_000 })
       return
     } catch {
       if (Date.now() > deadline) throw new Error(`wrangler dev did not listen on ${PORT} within 90 s:\n${log}`)
