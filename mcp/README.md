@@ -836,6 +836,15 @@ with a deadline and partial results; the budget hook.
 
 ## Verification
 
+2027-01-01, traces and logs (D110): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 393 of 393 in 18 files with `main` as of #70, and
+73 of 73 in 5 files against the real query service and write path in one workerd (`--config vitest.real.config.ts`); `tsc` clean. New: `signals.test.ts`,
+`logs.test.ts` and `traces.test.ts` (the tools against a fake of the three APIs, with properties over random traces and lines), the wording a grant was
+approved under in `oauth.test.ts`, small budgets in `budget.test.ts`, and in `test/real/`: `investigation` (an incident from the alert to its cause),
+`limits` (an hour larger than one query may read), `language` (every example an agent is given runs), `verdict` (every PromQL function) and `answers` (what was
+wrong in answers, each against data that showed it). **Mutants** 27 to 33 and 40 to 43 (sign-in, scopes and
+limits) and 54 to 106 (56 to 106 are of D110), on a copy outside git after its whole suite was green: 62 of 64 killed on the first run. 78 ran against a test file
+that does not hold its property, and 106 changed one of five conditions; with the right file, and the whole condition, both are killed. Not tested: on Cloudflare; which calls a model makes with these tools.
+
 2027-01-01, every answer held against `/openapi.json` (D124): `test/helpers.ts` passes what the tests get from `/mcp` and the JSON API through `docs/test/document.mjs`.
 `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 271 of 271 in 14 files; `tsc` clean. On its first run that found that the document allowed no list of messages to `/mcp`. Bodies that no
 client would send (the tests of isolation and the fuzz) are not held against it, only their answers. **Mutant** 56 (new, of the document), on a copy: killed.
@@ -914,9 +923,9 @@ the list of its own that `src/untrusted.ts` had, put back, by `units.test.ts` an
 
 ```
 npm install
-npm test               # 266 tests in 13 files, in workerd (npx vitest run --maxWorkers=2)
+npm test               # 393 tests in 18 files, then 73 in 5 files against the real query service, in workerd
 npx tsc --noEmit       # clean
-npm run mutants        # 53 mutants, in a copy outside git only (it refuses a work tree: AGENTS.md); vitest with at most 2 workers
+npm run mutants        # 106 mutants, in a copy outside git only (it refuses a work tree: AGENTS.md); vitest with at most 2 workers
 npm run conformance    # the official conformance suite against wrangler dev on 127.0.0.1:8921
 npm run oauth-client   # the whole OAuth flow with the official SDK v2 client, against wrangler dev on 127.0.0.1:8922
 npm run measure        # read_dashboard tokens and wall time per example and budget
@@ -1156,7 +1165,8 @@ unchanged, so no proposal was made behind the agent's back either.
 `scripts/mutants.mjs` applies each change on its own, runs the whole suite and restores the
 files. It refuses to run inside a git work tree: run it in a copy of the repository (its
 header lists what the copy needs). A suite that does not finish is reported as `NO RESULT`
-and counts as not killed. **All 23 were run as one set on 2026-11-19, in a copy in a scratch
+and counts as not killed. Since D110 (2027-01-01) the list has one mutant less at 24, so what the
+entries of before that day number 25 to 56 is 24 to 55 here. **All 23 were run as one set on 2026-11-19, in a copy in a scratch
 directory whose unmutated suite was first checked green (179 of 179): 23 of 23 killed.** The
 copy's `src/` was equal to the shared tree's afterwards. 21–23 cover this change (`mayApply`,
 proposals that create a dashboard, `panelOrder`); 2 was rewritten for it (it used to remove
@@ -1187,36 +1197,89 @@ the dry-run probe that `mayApply` replaced).
 | 21 | No answer on `mayApply` (an older control release, or edge's fallback) taken as yes | isolation (1) |
 | 22 | A proposed new dashboard sent as a direct create | write (1) |
 | 23 | `read_dashboard` lists panels in structure in layout order, not in the text's order (`panelOrder`) | examples (3) |
-| 24 | `validate_query` does not ask the query service for its plan (the estimate is the series count alone) | tools (2) |
-| 25 | `validate_query` drops the refusal the plan foresees | tools (1) |
-| 26 | `/healthz` says ok whatever is bound | tools (1) |
-| 27 | OAuth: token passthrough (downstream calls carry the client's access token, not the grant's key) | oauth (3) |
-| 28 | OAuth: audience not this resource (introspection asked about a fixed resource, whatever this server is configured as) | oauth (1) |
-| 29 | OAuth: the JSON agent API accepts access tokens (audience widened) | oauth (2) |
-| 30 | OAuth: no 403 `insufficient_scope` (step-up never signalled) | oauth (2) |
-| 31 | OAuth: the 401 challenge does not name the protected resource metadata | oauth (1) |
-| 32 | OAuth: a binding control does not accept (props naming another caller) is taken for an unknown token (401), not a deployment fault (503). (Replaces "the tenant object asked is the one a request header names": this Worker no longer picks a tenant's object; control's entrypoint takes the tenant from the token, mutated in control/README.md 94–101) | oauth (1) |
-| 33 | OAuth: protected resource metadata names no authorization server | oauth (1) |
-| 34 | `backtest_monitor`: tenant taken from the arguments (accepted by the schema and sent to the ruler) | backtest (1) |
-| 35 | `backtest_monitor`: a refusal swallowed and answered as an empty backtest | backtest, injection (10) |
-| 36 | `backtest_monitor`: intervals past the listing cap dropped without the count (text) | backtest (1) |
-| 37 | `backtest_monitor`: intervals past the listing cap dropped without the count (structure) | backtest (1) |
-| 38 | `backtest_monitor`: `over_budget` does not say which budget (plan, memory, CPU) refused | backtest (5) |
-| 39 | `backtest_monitor`: a refusal retried once | backtest (9) |
-| 40 | review m-6: scopes compared literally (`dashboards:apply` does not cover `dashboards:write`) | oauth (1) |
-| 41 | review m-2: the step-up check reads the whole body (no cap on one without `Content-Length`) | oauth (1) |
-| 42 | D70: control's `rate_limited` not mapped (falls through to the retryable 503 for a status this release does not know) | oauth (3) |
-| 43 | D70: the 429 carries no `Retry-After` | oauth (2) |
-| 44 | A refused cursor is quoted in the refusal | injection (1) |
-| 45 | The kind of an error is repeated as the service sent it | injection (1) |
-| 46 | `query` quotes a label value first and cleans it afterwards | injection (1) |
-| 47 | Two repeats side by side in one expression of `clean()` | units (1) |
-| 48 | Runs of spaces kept, and role tags looked for across any number of them | injection, units (5) |
-| 49 | A batch of any size the SDK takes | protocol (1) |
-| 50 | List changes are promised | protocol (2) |
-| 51 | An answer is waited for without end | protocol, units (2) |
-| 52 | A selector is shown as a cell of a table is: the bars of its regular expressions become other characters | tools (1) |
-| 53 | An answer that is cut off ends in the middle of an event | units (1) |
+| 24 | `validate_query` drops the refusal the plan foresees | tools (1) |
+| 25 | `/healthz` says ok whatever is bound | tools (1) |
+| 26 | OAuth: token passthrough (downstream calls carry the client's access token, not the grant's key) | oauth (3) |
+| 27 | OAuth: audience not this resource (introspection asked about a fixed resource, whatever this server is configured as) | oauth (1) |
+| 28 | OAuth: the JSON agent API accepts access tokens (audience widened) | oauth (2) |
+| 29 | OAuth: no 403 `insufficient_scope` (step-up never signalled) | oauth (2) |
+| 30 | OAuth: the 401 challenge does not name the protected resource metadata | oauth (1) |
+| 31 | OAuth: a binding control does not accept (props naming another caller) is taken for an unknown token (401), not a deployment fault (503). (Replaces "the tenant object asked is the one a request header names": this Worker no longer picks a tenant's object; control's entrypoint takes the tenant from the token, mutated in control/README.md 94–101) | oauth (1) |
+| 32 | OAuth: protected resource metadata names no authorization server | oauth (1) |
+| 33 | `backtest_monitor`: tenant taken from the arguments (accepted by the schema and sent to the ruler) | backtest (1) |
+| 34 | `backtest_monitor`: a refusal swallowed and answered as an empty backtest | backtest, injection (10) |
+| 35 | `backtest_monitor`: intervals past the listing cap dropped without the count (text) | backtest (1) |
+| 36 | `backtest_monitor`: intervals past the listing cap dropped without the count (structure) | backtest (1) |
+| 37 | `backtest_monitor`: `over_budget` does not say which budget (plan, memory, CPU) refused | backtest (5) |
+| 38 | `backtest_monitor`: a refusal retried once | backtest (9) |
+| 39 | review m-6: scopes compared literally (`dashboards:apply` does not cover `dashboards:write`) | oauth (1) |
+| 40 | review m-2: the step-up check reads the whole body (no cap on one without `Content-Length`) | oauth (1) |
+| 41 | D70: control's `rate_limited` not mapped (falls through to the retryable 503 for a status this release does not know) | oauth (3) |
+| 42 | D70: the 429 carries no `Retry-After` | oauth (2) |
+| 43 | A refused cursor is quoted in the refusal | injection (1) |
+| 44 | The kind of an error is repeated as the service sent it | injection (1) |
+| 45 | `query` quotes a label value first and cleans it afterwards | injection (1) |
+| 46 | Two repeats side by side in one expression of `clean()` | units (1) |
+| 47 | Runs of spaces kept, and role tags looked for across any number of them | injection, units (5) |
+| 48 | A batch of any size the SDK takes | protocol (1) |
+| 49 | List changes are promised | protocol (2) |
+| 50 | An answer is waited for without end | protocol, units (2) |
+| 51 | A selector is shown as a cell of a table is: the bars of its regular expressions become other characters | tools (1) |
+| 52 | An answer that is cut off ends in the middle of an event | units (1) |
+| 53 | D139: the 401 of the JSON API is not problem details | killed on 2026-12-31 |
+| 54 | D139: a refused body of the JSON API is answered as a result, not as problem details | tools (3) |
+| 55 | D124: /openapi.json has the problems of /mcp as the protocol's messages only | isolation, protocol (2) |
+| 56 | D110: tenant text is quoted first and cleaned after that | injection (1) |
+| 57 | D110: a trace id is taken from telemetry as it is (it is also written outside the data block) | injection (1) |
+| 58 | D110: a log line comes before the columns this server writes, so that its text can pose as them | logs (2) |
+| 59 | D110: a refused trace search is answered as one that found nothing | oauth, signals (7) |
+| 60 | D110: a refusal over a limit does not name a range that should fit | signals (2) |
+| 61 | D110: search_telemetry reads a shorter range without saying so | signals (2) |
+| 62 | D110: a trace search that reached its limit says that these are all | signals (1) |
+| 63 | D110: the lines read are taken for all the lines that matched | logs (3) |
+| 64 | D110: counts by level are of the lines read, not of the range | budget, logs (4) |
+| 65 | D110: a page of lines starts after the last time shown, not after the last line | budget, logs (4) |
+| 66 | D110: the summary of a trace has no bound on the spans it shows one by one | budget, traces (2) |
+| 67 | D110: spans that are not shown are not counted either | traces (2) |
+| 68 | D110: a trace or log query is started when the call has no time left | budget, units (2) |
+| 69 | D110: a panel that was not run is reported as one without data | examples, oauth, signals (4) |
+| 70 | D110: get_trace needs no scope | signals (1) |
+| 71 | D110: read_dashboard needs dashboards:read alone, though it runs queries | signals (1) |
+| 72 | D110: the structured copy is sent over MCP to calls that did not ask for it | e2e, protocol (4) |
+| 73 | D110: a revision is cut in the text, which is all a model gets | budget, e2e, tools, write (4) |
+| 74 | validate_query: this server's own parser has a say in the verdict | tools (1) |
+| 75 | validate_query: an answer of the query service that is not about the expression is taken for a verdict | tools (1) |
+| 76 | validate_query: an aggregation that drops le under histogram_quantile() is not found | tools (2) |
+| 77 | D110: search_telemetry leaves out log streams that have none of the labels it knows | signals (3) |
+| 78 | D110: every line that was read is made into text, not only those the page shows | units (1) |
+| 79 | D110: of calls that overlap by a moment, the one that began first is left out of where the time went | traces (2) |
+| 80 | D110: a number in any label is read as OpenTelemetry numbers levels | logs (2) |
+| 81 | D110: two values that make a role prefix only together are not broken | injection (1) |
+| 82 | D110: the log view of a trace names streams it could not search as searched | traces (1) |
+| 83 | D110: a short trace id is looked for in log lines as the few digits it ends with | traces (1) |
+| 84 | D110: the names a query should match are taken for a promise of what it finds: a selector that matches no stream is not said | signals (2) |
+| 85 | D110: validate_query promises that a query fits when what it can hold is over the limit | signals (1) |
+| 86 | D110: a log line that cannot be parsed is explained as too many series | signals (1) |
+| 87 | D110: a trace that goes on after what was read around "at" is not said to | traces (1) |
+| 88 | D110: a panel that breaches is not marked so when another of its queries failed | examples (1) |
+| 89 | D110: the lines that only print the trace id are not looked for | traces (3) |
+| 90 | D110: the trace id is looked for in one label only | traces (1) |
+| 91 | D110: a log line does not say its span | budget, logs (2) |
+| 92 | D110: a pattern is printed without the quotes the filter needs | logs (1) |
+| 93 | D110: a pattern is ranked by the level most of its lines have | logs (1) |
+| 94 | D110: the colour codes of a terminal hide the level of a line | logs (1) |
+| 95 | D110: the mean duration is shown as the longest too | signals (1) |
+| 96 | D110: search_telemetry gives up when there are more names than one query may return | signals (1) |
+| 97 | D110: empty braces are TraceQL whatever follows them | signals (1) |
+| 98 | D110: a plan that names no language is taken for one of this query | signals (1) |
+| 99 | D110: an error in PromQL is taken for one in the trace or log query | signals (1) |
+| 100 | D110: a prelude that does not fit pushes the cursor out of the answer | budget (1) |
+| 101 | D110: the address of a resource that is not there comes back changed | protocol (1) |
+| 102 | D110: an error repeats any text as the address of a resource | protocol (1) |
+| 103 | D110: an application approved for metrics reads logs and traces | oauth (2) |
+| 104 | D110: the wording a grant was approved under is not looked at | oauth (2) |
+| 105 | D110: a control plane that does not say the wording is taken to have said the present one | oauth (1) |
+| 106 | D110: a page takes any range from a cursor | injection (1) |
 
 42 and 43 (control's rate limits, D70), with 29 and 32 because their code sits next to the change
 (the JSON surface's refusal of tokens, the line before the new mapping), were run on 2026-11-19 in a
@@ -1284,7 +1347,7 @@ stateless). **24 fail, none for a defect found in this server**: 20 call fixture
 the reference server has (`test_simple_text`, `test://static-text`, `test_simple_prompt`,
 `json_schema_2020_12_tool`, …), and 4 call methods this server does not declare
 (`logging/setLevel`, `completion/complete`, `resources/subscribe`, `/unsubscribe`), which
-correctly get `-32601`. The first run found one real defect, a localhost Origin refused by a
+correctly get `-32601`. Run again on 2027-01-01 with D110: the same 7 pass and the same number fail, 24. The first run found one real defect, a localhost Origin refused by a
 server running on localhost (`LocalhostHostAccepted`); fixed, and a protocol test added.
 There is no conformance scenario for the 2026-07-28 revision in 0.1.16; that revision is
 covered by the official v2 client in `protocol.test.ts`.

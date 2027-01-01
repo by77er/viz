@@ -373,7 +373,7 @@ const MUTANTS = [
   {
     name: "D110: every line that was read is made into text, not only those the page shows",
     changes: [["src/page.ts", "  get text() {\n    return text()\n  },", "  text: text(),"]],
-    tests: ["test/logs.test.ts"],
+    tests: ["test/units.test.ts"],
   },
   {
     name: "D110: of calls that overlap by a moment, the one that began first is left out of where the time went",
@@ -510,7 +510,7 @@ const MUTANTS = [
   },
   {
     name: "D110: a page takes any range from a cursor",
-    changes: [["src/tools/common.ts", "if (pinned.start < 0 ||", "if (false && pinned.start < 0 ||"]],
+    changes: [["src/tools/common.ts", "throw badCursor()\n    return pinned", "void badCursor\n    return pinned"]],
     tests: ["test/injection.test.ts"],
   },
 ]
