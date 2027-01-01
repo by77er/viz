@@ -98,9 +98,11 @@ are dropped, as for metrics), at most 8,192 bytes, with no NUL byte.
   `event.name` maps to (Loki 3.7.11 drops the field). Empty text and a count of 0 add nothing, and
   neither does a JSON field of the wrong type. An attribute with one of these names, at any level,
   wins over it, so a sender that has been setting one itself sees no change (in Loki the scope's own
-  name and version win). They never cost a record: they are added in the order `scope_name`,
+  name and version win). No record is refused because of them: they are added in the order `scope_name`,
   `scope_version`, `event_name`, `dropped_attributes_count`, `scope_dropped_attributes_count`, each
-  only if the row keeps within its limits (§2) with it.
+  only if the row keeps within its limits (§2) with it. They do count, as all of a row does, towards
+  what one request may decode into (16 MiB, `BATCH.md`, "Decode limits"): a request just below it
+  without them is over it with them, and is refused whole with 413.
 - Not stored: `schema_url`, and the resource's count of dropped attributes.
 
 The tenant is never a column: files are tenant-pure and the tenant is part of every object
