@@ -5,5 +5,5 @@
  */
 export * from '../src/index'
 // Named again: the test pool finds a script's entrypoints (for `exports`) without following `export *`.
-export { default, Flush, Ledger, RecordedSamples, Shard } from '../src/index'
+export { default, Flush, Ledger, RecordedSamples, Shard, TenantStreams } from '../src/index'
 export { TestPublisher } from '../../publisher/test/worker'

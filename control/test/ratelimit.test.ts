@@ -76,7 +76,7 @@ function limited(bindings: Bindings) {
   const refresh = (clientId: string, token: string, from?: string) => form('/oauth/token', { grant_type: 'refresh_token', client_id: clientId, refresh_token: token }, from)
   const revoke = (clientId: string, token: string, from?: string) => form('/oauth/revoke', { client_id: clientId, token }, from)
   const introspect = (token: string) => introspectFor(e as never, 'viz-mcp', token, RESOURCE)
-  const health = async () => (await worker.fetch!(new Request('https://control.internal/healthz') as never, e as never, {} as ExecutionContext)).text()
+  const health = async () => ((await (await worker.fetch!(new Request('https://control.internal/healthz') as never, e as never, {} as ExecutionContext)).json()) as { says: string[] }).says.join('\n')
   return { e, gets, send, form, register, refresh, revoke, introspect, health }
 }
 
@@ -115,30 +115,30 @@ afterEach(() => {
 })
 
 describe('the source limits: registration and the authorization page, per network, before the body is read', () => {
-  it('register and authorize share one budget per network; over it, 429 too_many_requests with Retry-After; another network is served; the metadata, preflights and other methods are not counted', async () => {
+  it('register and authorize have a budget each per network; over it, 429 too_many_requests with Retry-After; another network is served; the metadata, preflights and other methods are not counted', async () => {
     const l = limited(ALL)
     const a = ip()
     const clientId = await newClient()
     const { challenge } = await pkce()
-    for (let i = 0; i < 3; i++) expect((await l.register(a)).status).toBe(201)
-    expect((await l.send(authorizeUrl(clientId, challenge), { from: a })).status).toBe(200)
-    expect((await l.send(authorizeUrl(clientId, challenge), { from: a, method: 'HEAD' })).status).toBe(200)
+    for (let i = 0; i < 5; i++) expect((await l.register(a)).status).toBe(201)
     // Not counted: the metadata, a preflight on any of the four, a method an endpoint does not serve.
     expect((await l.send('/.well-known/oauth-authorization-server', { from: a })).status).toBe(200)
     for (const p of ['/oauth/register', '/oauth/authorize', '/oauth/token', '/oauth/revoke']) expect((await l.send(p, { method: 'OPTIONS', from: a })).status, p).toBeLessThan(429)
     expect((await l.send('/oauth/register', { method: 'GET', from: a })).status).toBe(405)
     expect((await l.send('/oauth/authorize', { method: 'POST', from: a })).status).toBe(405)
-    // The sixth counted request in the minute.
+    // The sixth counted registration in the minute. The page has its own five, a HEAD among them.
     const reg = await l.register(a)
     expect429(reg)
     expect(reg.body.error_description).toMatch(/your network/)
+    for (let i = 0; i < 4; i++) expect((await l.send(authorizeUrl(clientId, challenge), { from: a })).status).toBe(200)
+    expect((await l.send(authorizeUrl(clientId, challenge), { from: a, method: 'HEAD' })).status).toBe(200)
     // The authorization page is for a person: a page, with the same code and header.
     const page = await l.send(authorizeUrl(clientId, challenge), { from: a })
     expect(page.status).toBe(429)
     expect(page.headers.get('Retry-After')).toBe('60')
     expect(page.headers.get('Content-Type')).toMatch(/^text\/plain/)
     expect(page.text).toMatch(/too_many_requests/)
-    expect(page.text).not.toMatch(/request: /)
+    expect(page.text).not.toMatch(/"request":/)
     // Another network has its own budget.
     expect((await l.register(ip())).status).toBe(201)
   })
@@ -501,10 +501,9 @@ describe('one budget per request, a share per check (review m-1; round 2, m-1 an
 })
 
 describe('/healthz reports each limiter (review M-2, m-2)', () => {
-  it('bound or absent, one line each after "ok", and whether OAuth can issue anything; an absent limiter is not a 503', async () => {
+  it('bound or absent, one line each, and whether OAuth can issue anything; an absent limiter is not a 503', async () => {
     const some = limited({ OAUTH_RL_SOURCE: env.RL_TEST_SOURCE, OAUTH_RL_BEARER: env.RL_TEST_BEARER })
     const text = await some.health()
-    expect(text.split('\n')[0]).toBe('ok')
     expect(text).toMatch(/^OAUTH_CLIENT_KEY: set$/m)
     expect(text).toMatch(/^OAUTH_RL_SOURCE: bound$/m)
     expect(text).toMatch(/^OAUTH_RL_BEARER: bound$/m)
@@ -512,7 +511,7 @@ describe('/healthz reports each limiter (review M-2, m-2)', () => {
     expect(text).not.toMatch(/test-only-oauth/)
     const res = await worker.fetch!(new Request('https://control.internal/healthz') as never, { ...env, OAUTH_CLIENT_KEY: undefined } as never, {} as ExecutionContext)
     expect(res.status).toBe(200)
-    expect(await res.text()).toMatch(/^OAUTH_CLIENT_KEY: absent$/m)
+    expect(((await res.json()) as { says: string[] }).says).toContain('OAUTH_CLIENT_KEY: absent')
   })
 })
 

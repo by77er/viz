@@ -622,6 +622,11 @@ the second checker (F4, F5, F7 by TLC only); F10–F15 are new; F16 is against D
   inside one query's window, on a stream's first unit). And the refusal of (a) without
   re-registration is the liveness gap above, now in the code (`LIVE_impl`). Both go with
   registration before writes (`IMPL_3_fix_F6b`, `LIVE_impl_F6_fixed`).
+- **Status since D111 (2026-12-24): fixed, (b) too.** The refusing shard registers a fresh stream
+  since D61, and production's shards take a new stream's first write only once its registration is
+  logged (`SHARD_REGISTRATION: "logged"`, variant R2 of "Proposed fixes"). Both traces run against
+  the code through the real coordinator (`query/test/fence.test.ts`), each with its mutant
+  (query/README.md, "Mutation check").
 - **Proposed fix, checked:** variant R2 under "Proposed fixes" (registration logged before
   the first acknowledged write; a shard asked about an incarnation it lost starts and registers
   a fresh one). A registration that is only committed does not close F6(b) (R1: I4 in 15 steps
@@ -1081,12 +1086,14 @@ storage loss as `deleteAll` and eviction), and each has a mutant that must make 
    `results/REPLAY.md`, 15 steps): the query plans before the stream's first unit is admitted
    and the plan names the stream (`inc 1 @ 0`); the unit is admitted and logged; the shard loses
    its storage; the tail read is refused, never `ok`, empty; the re-planned attempt returns b0
-   from the file. F6(b) has no code test today. Mutant: lazy registration (today's code).
+   from the file. Mutant: lazy registration (the code before D111's switch). *Built:*
+   `query/test/fence.test.ts`, "registration before writes (D61)".
 3. **"spec F6 liveness"** (`shard/` + coordinator), `LIVE_R2_teeth_no_read_trigger`'s 6 steps
    (register, log, two appends, shard loss, no further write): the query's first attempt is
    refused; the shard now holds a fresh incarnation that the ledger has registered; the second
    attempt completes, without b0 and b1 (the declared loss). Mutant: `tailRead` does not start
-   and register a fresh incarnation (today's code): every attempt is refused until the cap.
+   and register a fresh incarnation (the code before D61): every attempt is refused until the cap.
+   *Built:* the same file.
 4. **`ledger/`**: `registerStream` answers `logged: false` until `segmentWritten` has committed
    the segment holding the registration, then `true`; `loggedIncarnation` moves only there,
    never at the commit; after `rebuildFromLog` it equals `incarnation`; the migration rule on a
@@ -1154,7 +1161,7 @@ choice for every row marked *modelled*.
 | S3 | `pendingSegments` labels segments with the *current* incarnation. On 2026-11-18 `readSegment(tenant, seqLo)` took no incarnation. **At HEAD** `readSegment(tenant, seqLo, incarnation, seqHi)` returns null unless the stream is that incarnation and the segment exactly that range, and `flush.ts` passes both. | `readBound`. | **F12** fixed (code tests: `shard/test/review.test.ts`, `flush/test/flush.test.ts` "spec F12"). |
 | S4 | `recorded(tenant, inc, through)` trusts its caller; the only caller (`flush.ts`) passes `loggedWatermarks()`. Boundary check: `through > recordedThrough`, a segment starts at `recordedThrough + 1`, one ends at `through`, `through ≤ sealedThrough`. | Same (`recorded` step reads the logged watermark). | Matches. The contract hazard is F8. |
 | S5 | Incarnation = `Date.now() × 1024 + random(1024)`. | A counter that never repeats. | The ledger and `flush.ts` rely on "larger is newer" (refuse lower, register higher). A clock step back across a storage loss gives a lower number: the ledger refuses it for ever (fails closed, not modelled). |
-| S6 | Fingerprints are deleted `fingerprintTtlMs` (15 min) after the batch's first append, only once its payload is discarded; a retry does not refresh the timer. | `fingerprintsExpire` moves the forgotten prefix to the discard mark; `fpHorizon` = no retry after that. | Matches; the retry horizon must be counted from the first send. (e) is what happens otherwise. |
+| S6 | Fingerprints are deleted `fingerprintTtlMs` (15 min) after the batch's first append at the earliest, a minute's worth at a time, only once its payload is discarded; a retry does not refresh the timer. | `fingerprintsExpire` moves the forgotten prefix to the discard mark; `fpHorizon` = no retry after that. | Matches; the retry horizon must be counted from the first send. (e) is what happens otherwise. |
 | S7 | `append` seals in the same call at `sealBytes`; `alarm` discards through the highest eligible boundary. | `seal` and `discard` separate and nondeterministic. | Code behaviours are a subset of the model's. |
 | S8 | Discard waits `retainRecordedMs` = 30 s from `recorded_at`; the coordinator's query timeout is also 30 s (`query/src/config.ts`). Since D82 (as amended 2026-12-05) an append that needs the room may discard a recorded segment `reclaimMinAgeMs` = 5 s after `recorded_at`, oldest first and only as far as it needs. | `retain` timing assumption (F5). | F5's inequality holds at a shard under write pressure only for attempts under 5 s; nothing ties either constant to the coordinator's timeout. |
 | S9 | Epoch: refuse `epoch < stream.epoch`, adopt a higher one; no "closed for epoch", no draining, no fingerprint hand-over. | Not modelled. | Unchecked on both sides. |

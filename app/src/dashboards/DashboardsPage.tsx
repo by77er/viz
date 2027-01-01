@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { substitute } from '../../../dashboard/src/index.ts'
-import { errorKind, whyNotRead } from '../api/errors'
+import { errorKind, isLimited, whyNotRead } from '../api/errors'
 import type { DashboardDocument, DashboardList, DashboardSummary } from '../api/types'
 import { CopyButton } from '../explore/CopyButton'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
@@ -19,6 +19,7 @@ import { Stopped, WaitingLine } from '../shared/Waiting'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { actorWords, agentOf, AgentBy, DashboardsListPage, listKey, PAGE } from './DashboardsListPage'
+import { AgainIn, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { builtinsFor, dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, refreshEvery, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
@@ -384,6 +385,7 @@ function ReadsAgain({ store, every, read }: { store: DashboardStore; every: numb
 function withoutWords({ waiting, halted, error }: PanelState): string {
   if (halted) return 'Stopped before it finished.'
   if (waiting || error === null) return 'Loading.'
+  if (isLimited(error)) return 'Not answered yet: it is asked again with the others, as the line above says.'
   return error instanceof NotSent ? `Its query was not sent. ${error.message}` : errorKind(error) === 'recording' ? 'This recording has no answer for it.' : `Its query failed: ${whyNotRead(error)}.`
 }
 
@@ -403,7 +405,7 @@ function DashboardText({ resolved, store, agent, facts }: { resolved: ResolvedDa
         digests.push(digestOf(s.result.resolved, id, s.result.data, s.result.window))
         w = s.result.window
         if (isBehind(s)) without.push({ id, why: `these figures are from ${new Date(s.result.receivedAt).toISOString().slice(0, 19)}Z and could not be read again since: ${s.halted ? 'no answer within 60 s' : serverWords(s.error)}` })
-      } else without.push({ id, why: s.error && !(s.error instanceof NotSent) ? `its query failed (${serverWords(s.error)})` : withoutWords(s).replace(/\.$/, '').toLowerCase() })
+      } else without.push({ id, why: isLimited(s.error) ? 'not answered yet' : s.error && !(s.error instanceof NotSent) ? `its query failed (${serverWords(s.error)})` : withoutWords(s).replace(/\.$/, '').toLowerCase() })
     }
     return dashboardText(resolved, digests, w, without)
   }
@@ -509,6 +511,7 @@ function VariableField({ name, def, resolved, from, to, store, onChange }: { nam
       return store.limiter.run((s) => client.labelValues(lookup!.label, { ...(lookup!.match ? { match: [lookup!.match] } : {}), ...range }, { signal: s, within }), signal)
     },
   })
+  const againAt = useAskAgain(asked.error, asked.ask)
 
   if (def.kind === 'text')
     return (
@@ -561,7 +564,15 @@ function VariableField({ name, def, resolved, from, to, store, onChange }: { nam
       </select>
       {(unread || failed) && (
         <span className="vz-help" id={`${id}-help`} data-testid={`variable-${name}-help`}>
-          {unread ? 'viz cannot list the other values yet.' : `The other values did not load: ${whyNotRead(asked.error)}.`}
+          {unread ? (
+            'viz cannot list the other values yet.'
+          ) : againAt !== null ? (
+            <>
+              The other values are asked for again <AgainIn retryAt={againAt} />.
+            </>
+          ) : (
+            `The other values did not load: ${whyNotRead(asked.error)}.`
+          )}
         </span>
       )}
     </div>

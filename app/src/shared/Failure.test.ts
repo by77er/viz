@@ -93,11 +93,8 @@ describe('a query that could not run (R4)', () => {
     expect(queryFailure(E.parse).title).toBe('The query has an error')
   })
 
-  it('on a recording: its limit names its own wait, and a refusal is not a fault', () => {
-    const limited = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 12_000)
-    expect(text(queryFailure(limited).next)).toBe('Try again in a moment.')
+  it('on a recording, a refusal is not a fault (its limit is shell/Limited.tsx)', () => {
     setRecording({ tenant: 'demo', notice: 'A recording', frozenAt: Date.UTC(2026, 11, 9), expiresAt: Date.UTC(2026, 11, 16), heldFrom: null, landing: null, examples: [] })
-    expect(text(queryFailure(limited).next)).toBe('Try again in 12 s.')
     const refused = queryFailure(new PromApiError('not_recorded', 'Not in this recording: /api/v1/x was not recorded.', 404))
     expect(refused).toMatchObject({ title: 'Not in this recording', act: null })
     expect(text(refused.next)).toMatch(/^This demo is a recording of one instant.*Nothing failed\./)

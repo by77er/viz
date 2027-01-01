@@ -1,7 +1,9 @@
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { authenticate, clearAuthCache } from './auth'
 import { bodyKey, clearEarly, noteOutcome, refuseKnown } from './early'
 import { Collector } from './batch'
 import { HttpError, badRequest, tooLarge } from './errors'
+import { BINDINGS } from './bindings'
 import { type Limits, limitsFrom } from './limits'
 import { LogCollector, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from './logs'
 import { exportResponse as signalResponse } from './otel'
@@ -16,6 +18,8 @@ import { enabledSignals } from '../../shard/src/pool'
 export { Shard } from '../../shard/src/shard'
 // The ruler's recorded samples, over a service binding (contracts/ingest.ts).
 export { RecordedSamples } from './recorded'
+// A tenant's streams, registered before its senders write, for control (contracts/ingest.ts, D111).
+export { TenantStreams } from './streams'
 
 export interface Env extends RouteEnv {
   /** JSON overriding any of `Limits` (src/limits.ts). */
@@ -95,8 +99,17 @@ const retryAfter = (ms: number): string => String(Math.max(1, Math.ceil(ms / 100
 
 /** What the sender is told when new series were refused: which limit, how full, how much was dropped. */
 export const limitMessage = (l: Limited): string =>
-  `active series limit reached: the limit is ${l.limit} active series per tenant (${l.share} on each of its shards, ${l.current} active on the fullest); ` +
-  `${l.series} new series with ${l.rows} samples refused; samples of series that are already active were accepted`
+  `${limitReached(l)}; ${l.series} new series with ${l.rows} samples refused; samples of series that are already active were accepted`
+
+/** The same for OTLP, whose unit is the data point: a histogram is one point of many series, stored whole or not at all. */
+export const limitMessageOtlp = (l: Limited): string =>
+  `${limitReached(l)}; ${l.points} data points refused for ${l.series} new series they need; points whose series are all active were accepted`
+
+const limitReached = (l: Limited): string =>
+  `active series limit reached: the limit is ${l.limit} active series per tenant (${l.share} on each of its shards, ${l.current} active on the fullest)`
+
+/** The longest list of refusal reasons an OTLP answer carries, in characters: each reason also says what to change. */
+const OTLP_SUMMARY_MAX = 2048
 
 /**
  * The most a rate refusal's `Retry-After` says, in seconds (D85, second re-check m-11): the shard's
@@ -168,7 +181,7 @@ async function remoteWrite(req: Request, env: Env, limits: Limits): Promise<Resp
 
 // ──────────────────────────────── OTLP/HTTP ────────────────────────────────
 
-async function otlpMetrics(req: Request, env: Env, limits: Limits): Promise<Response> {
+async function otlpMetrics(req: Request, env: Env): Promise<Response> {
   const contentType = (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
   const json = contentType === 'application/json'
   const type = json ? 'application/json' : 'application/x-protobuf'
@@ -176,6 +189,7 @@ async function otlpMetrics(req: Request, env: Env, limits: Limits): Promise<Resp
   const fail = (status: number, message: string, headers: Record<string, string> = {}): Response =>
     new Response(statusBody(json, status, message), { status, headers: { 'Content-Type': type, ...headers } })
   try {
+    const limits = limitsFrom(env.INGEST_LIMITS)
     const { tenant } = await authenticate(req, env.CONFIG, 'write')
     if (!json && contentType !== 'application/x-protobuf') {
       return text(415, 'unsupported content type; expected application/x-protobuf or application/json')
@@ -204,23 +218,23 @@ async function otlpMetrics(req: Request, env: Env, limits: Limits): Promise<Resp
     // 200 means: every point not listed as rejected is durably appended.
     // Series refused for the active-series limit are a partial success too: a retry would not fix them.
     const l = outcome.limited
-    const message = [c.rejectionSummary(), l ? limitMessage(l) : ''].filter((x) => x !== '').join('; ')
-    return new Response(exportResponse(json, c.rejectedTotal + (l?.rows ?? 0), message), { status: 200, headers: { 'Content-Type': type } })
+    const message = [c.rejectionSummary(OTLP_SUMMARY_MAX), l ? limitMessageOtlp(l) : '', c.noteSummary(OTLP_SUMMARY_MAX)].filter((x) => x !== '').join('; ')
+    return new Response(exportResponse(json, c.rejectedTotal + (l?.points ?? 0), message), { status: 200, headers: { 'Content-Type': type } })
   } catch (e) {
-    if (e instanceof HttpError) return fail(e.status, e.message, e.headers)
-    throw e
+    return failure(e, fail)
   }
 }
 
 // ─────────────────────── OTLP/HTTP traces and logs ───────────────────────
 
-async function otlpSignal(req: Request, env: Env, limits: Limits, signal: 'traces' | 'logs'): Promise<Response> {
+async function otlpSignal(req: Request, env: Env, signal: 'traces' | 'logs'): Promise<Response> {
   const contentType = (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
   const json = contentType === 'application/json'
   const type = json ? 'application/json' : 'application/x-protobuf'
   const fail = (status: number, message: string, headers: Record<string, string> = {}): Response =>
     new Response(statusBody(json, status, message), { status, headers: { 'Content-Type': type, ...headers } })
   try {
+    const limits = limitsFrom(env.INGEST_LIMITS)
     // The tenant is the credential's; nothing in the request can name another one.
     const { tenant } = await authenticate(req, env.CONFIG, 'write')
     if (!json && contentType !== 'application/x-protobuf') {
@@ -252,8 +266,7 @@ async function otlpSignal(req: Request, env: Env, limits: Limits, signal: 'trace
     const field = signal === 'traces' ? 'rejectedSpans' : 'rejectedLogRecords'
     return new Response(signalResponse(json, c.rejectedTotal, c.rejectionSummary(), field), { status: 200, headers: { 'Content-Type': type } })
   } catch (e) {
-    if (e instanceof HttpError) return fail(e.status, e.message, e.headers)
-    throw e
+    return failure(e, fail)
   }
 }
 
@@ -295,45 +308,57 @@ async function lokiPush(req: Request, env: Env, limits: Limits): Promise<Respons
   return new Response(null, { status: 204 })
 }
 
-/** A request that was not (entirely) appended: never 2xx, always retryable with a hint. */
-function refusal(
-  outcome: Exclude<Outcome, { status: 'ok' }>,
-  render: (status: number, message: string, headers: Record<string, string>) => Response,
-): Response {
+/** Where Remote Write is taken: Prometheus's path, and the one a sender to Mimir or Cortex has in its configuration. One endpoint: nothing differs but the address. */
+const REMOTE_WRITE_PATHS: ReadonlySet<string> = new Set(['/api/v1/write', '/api/v1/push'])
+
+/** An answer in the form the path's senders read: plain text, or a `Status` for OTLP. */
+type Render = (status: number, message: string, headers: Record<string, string>) => Response
+
+/**
+ * A request that was not (entirely) appended: never 2xx, always retryable with a hint. 503 when viz
+ * cannot take it now, which every sender retries; 429, which Prometheus drops unless it is told
+ * to retry it, only for the tenant's own rate (D116).
+ */
+function refusal(outcome: Exclude<Outcome, { status: 'ok' }>, render: Render): Response {
   if (outcome.status === 'backpressure') {
     if (outcome.rate) return render(429, rateMessage(outcome.rate, outcome.retryAfterMs), { 'Retry-After': retryAfter(Math.min(outcome.retryAfterMs, RATE_RETRY_AFTER_MAX_S * 1000)) })
-    return render(429, 'ingest buffer is full; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
+    return render(503, 'ingest buffer is full; nothing was stored; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   if (outcome.status === 'overloaded') {
+    if (outcome.registering) return render(503, 'a new stream is being registered; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
     return render(503, 'ingest shard is overloaded; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   return render(503, `${outcome.reason}; retry the whole request`, { 'Retry-After': retryAfter(outcome.retryAfterMs ?? 1000) })
+}
+
+/**
+ * A request that failed. An error nobody foresaw (the key-value store not answering, say) is a 503
+ * and not a 500: OpenTelemetry senders drop what is answered 500 (D116). Its details stay in the
+ * logs; nothing from the request is echoed.
+ */
+function failure(e: unknown, render: Render): Response {
+  if (e instanceof HttpError) return render(e.status, e.message, e.headers)
+  console.error('edge: unhandled error', e instanceof Error ? e.stack : String(e))
+  return render(503, 'ingest failed; retry the whole request', { 'Retry-After': '1' })
 }
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const path = new URL(req.url).pathname
     try {
-      if (path === '/healthz') {
-        return req.method === 'GET' || req.method === 'HEAD' ? text(200, 'ok\n') : text(405, 'method not allowed', { Allow: 'GET' })
-      }
-      if (path === '/api/v1/write' || path === '/v1/metrics') {
+      if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
+      if (path === '/v1/metrics' || REMOTE_WRITE_PATHS.has(path)) {
         if (req.method !== 'POST') return text(405, 'method not allowed', { Allow: 'POST' })
-        const limits = limitsFrom(env.INGEST_LIMITS)
-        return await (path === '/v1/metrics' ? otlpMetrics(req, env, limits) : remoteWrite(req, env, limits))
+        return await (path === '/v1/metrics' ? otlpMetrics(req, env) : remoteWrite(req, env, limitsFrom(env.INGEST_LIMITS)))
       }
       const signal = path === '/v1/traces' ? 'traces' : path === '/v1/logs' || path === '/loki/api/v1/push' ? 'logs' : null
       if (signal !== null && signalEnabled(env, signal)) {
         if (req.method !== 'POST') return text(405, 'method not allowed', { Allow: 'POST' })
-        const limits = limitsFrom(env.INGEST_LIMITS)
-        return await (path === '/loki/api/v1/push' ? lokiPush(req, env, limits) : otlpSignal(req, env, limits, signal))
+        return await (path === '/loki/api/v1/push' ? lokiPush(req, env, limitsFrom(env.INGEST_LIMITS)) : otlpSignal(req, env, signal))
       }
       return text(404, 'not found')
     } catch (e) {
-      if (e instanceof HttpError) return text(e.status, e.message, e.headers)
-      // Details of unexpected errors stay in the logs; nothing from the request is echoed.
-      console.error('edge: unhandled error', e instanceof Error ? e.stack : String(e))
-      return text(500, 'internal error')
+      return failure(e, text)
     }
   },
 } satisfies ExportedHandler<Env>

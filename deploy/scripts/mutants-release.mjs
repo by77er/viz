@@ -3,7 +3,8 @@
 // marking, the rollback refusal by schema and by format version, the rollback floors a writer's
 // switch raises (D69), what configure.mjs records, and the fixes of the review of D69 (M-1, M-2,
 // m-2, m-3, m-8), D70's gate in configure.mjs, the oauth-public floor, the Rate Limiting ids of
-// resources.mjs and phase 2's retry of a version Cloudflare does not find yet (100146, 2026-12-10)
+// resources.mjs, phase 2's retry of a version or a Worker Cloudflare does not find yet (100146, 10007),
+// what a deploy goes back to (lib/good.mjs, D120), and what a release takes away (lib/losses.mjs)
 // (AGENTS.md, "Tests must have teeth"). Each mutant is one text replacement; `node --test` on the
 // release, release-checks, configure, review-d69, workflow, oauth-gate, resources and
 // upgrade-production tests (or the files a mutant names) must fail with it.
@@ -22,6 +23,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEPLOY_DIR } from '../lib/common.mjs'
 
+const GOOD = ['test/good.test.mjs']
+const LOST = ['test/losses.test.mjs']
 const MUTANTS = [
   ['forward-only: a migration above what the serving release knows is not marked', 'release.mjs', '      if (sc.compat <= knows) continue', '      if (true) continue'],
   ['forward-only: a serving version that declares nothing is taken to know the new version', 'release.mjs', '      const knows = declared ? declared.latest : 1', '      const knows = declared ? declared.latest : sc.latest'],
@@ -63,7 +66,7 @@ const MUTANTS = [
   ['floors rollback: the floor check is never run', 'release.mjs', '    problems.push(...(await floorRollbackProblems(rules, target, now, api)))\n', ''],
   ['floors rollback: a rollback below a floor is allowed whatever the switch did', 'lib/floors.mjs', '  if (!s.seen) return []', '  return []'],
   ['floors rollback: a Worker the record does not name is not judged', 'lib/floors.mjs', '        if (!l?.exists) continue // not in this deployment', '        continue'],
-  ['floors rollback: the live state of Workers the record does not name is not read', 'release.mjs', 'await api.liveState([...new Set([...names, ...deployment, ...rules.flatMap((r) => r.floors.map((f) => f.worker))])], stage)', 'await api.liveState(names, stage)'],
+  ['floors rollback: the live state of Workers the record does not name is not read', 'release.mjs', 'await api.liveState([...new Set([...names, ...deploymentNames(plan, stage), ...rules.flatMap((r) => r.floors.map((f) => f.worker))])], stage)', 'await api.liveState(names, stage)'],
   ['floors: only the newest version of the writer is looked at for the switch', 'lib/floors.mjs', '  for (const v of await api.listVersions(rule.writer)) {', '  for (const v of (await api.listVersions(rule.writer)).slice(0, 1)) {'],
   ['floors: only the signal names edge knows today count as the switch on', 'lib/floors.mjs', ".split(',').map((x) => x.trim()).filter(Boolean)", ".split(',').map((x) => x.trim()).filter((x) => x === 'traces' || x === 'logs')"],
   ['floors: a schema floor off by one (schema 3 passes a floor of 4)', 'lib/floors.mjs', '    return Number.isInteger(n) && n >= floor.atLeast', '    return Number.isInteger(n) && n >= floor.atLeast - 1'],
@@ -111,10 +114,15 @@ const MUTANTS = [
   // The oauth-public floor (D69 point 6)
   ['oauth-public: a release over a viz-control serving below the floor is refused (serving_below_floor ignored)', 'lib/floors.mjs', " && !(w.now && rule.servingBelow === 'forward-only')", ''],
   ['oauth-public: such a release is not marked forward-only', 'lib/floors.mjs', '    forwardOnly.push(...floorForwardOnly(rule, s))\n', ''],
-  ['oauth-public: the deploy drops the floor\'s forward-only reasons', 'release.mjs', '  const forwardOnly = [...forwardOnlyReasons(manifest, before), ...floors.forwardOnly]', '  const forwardOnly = forwardOnlyReasons(manifest, before)'],
+  ['oauth-public: the deploy drops the floor\'s forward-only reasons', 'release.mjs', ' : []), ...floors.forwardOnly].filter(', ' : [])].filter('],
   ['oauth-public: workers.json no longer says forward-only (the 2026-11-19 production is refused)', 'workers.json', '      "serving_below_floor": "forward-only",\n', ''],
   ['oauth-public: the evidence of D70 round 3 (LISTED) dropped from the floor', 'workers.json', '            "control/src/deadlist.ts#recordDead",\n            "control/src/ratelimit.ts#LISTED"\n', '            "control/src/deadlist.ts#recordDead"\n'],
   ['deploy.sh: a release forward-only for a floor is rolled back automatically', 'deploy.sh', 'f.kind==="format"||f.kind==="floor"', 'f.kind==="format"'],
+  // The registration-before-writes floor and its switch (D111)
+  ['registration (D111): the floor lets every viz-ingest pass', 'workers.json', '          "schema": "shard.Shard",\n          "at_least": 3,', '          "schema": "shard.Shard",\n          "at_least": 1,'],
+  ['registration (D111): the rule watches another variable', 'workers.json', '      "var": "SHARD_REGISTRATION",', '      "var": "SHARD_REGISTRATIONS",'],
+  ['registration (D111): production runs its shards lazy', '../stack/wrangler.jsonc', '    "SHARD_REGISTRATION": "logged"', '    "SHARD_REGISTRATION": "lazy"'],
+  ["registration (D111): viz-control's binding does not say who calls", '../control/wrangler.jsonc', ', "props": { "caller": "viz-control" }', ''],
   ['release: a manifest configured --ids-optional is deployed', 'release.mjs', '(manifest.idsOptional === true ? [', '(false ? ['],
   // Rate Limiting namespace ids (resources.mjs)
   ['ids: an id a script that is not viz\'s binds is not excluded', 'resources.mjs', 'for (const s of scripts) if (!ourScripts.has(s)) takenBy.set(id, s)', 'for (const s of scripts) if (!ourScripts.has(s) && s.startsWith(\'viz-\')) takenBy.set(id, s)'],
@@ -124,6 +132,10 @@ const MUTANTS = [
   ['ids: a Rate Limiting binding whose id cannot be read is skipped', 'resources.mjs', "    else unread.push({ name: b.name ?? '(no name)', raw: JSON.stringify(id),", "    else if (false) unread.push({ name: b.name ?? '(no name)', raw: JSON.stringify(id),"],
   ['ids: the deployment\'s own bound ids are not kept (re-allocated)', 'resources.mjs', '    const bound = inUse.byScript.get(w.worker)?.[w.name]', '    const bound = undefined'],
   ['ids: destroy --stage does not free the stage\'s ids', 'resources.mjs', '  if (keys.length) recordRateLimits(keys, {})\n', ''],
+  // How far the deletion of a stage's objects is (CI-14)
+  ['destroy: how many objects are left is never said', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', '    continue\n'],
+  ['destroy: every object is a line in the log', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', ''],
+  ['destroy: the time left is that of all objects', 'resources.mjs', '* left / 60_000)', '* keys.length / 60_000)'],
   // D75: hostnames (configure.mjs, lib/domains.mjs, release.mjs, smoke.mjs)
   ['D75: vis detached (the production gateway holds only the domain)', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).slice(0, 1).map('],
   ['D75: vis listed before viz', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).reverse().map('],
@@ -171,6 +183,89 @@ const MUTANTS = [
   ['promotion: 100146 past the budget is taken as promoted', 'release.mjs', '  if (!last.done) {', '  if (false) {', ['test/release-checks.test.mjs']],
   ['promotion: a 100146 that took effect is deployed again (not idempotent)', 'release.mjs', '        if (servesAt100(await api.currentDeployment(step.name), versionId)) {', '        if (false) {', ['test/release-checks.test.mjs']],
   ['promotion: the version is deployed without waiting for the API to show it', 'release.mjs', '  const info = await readFresh(api, step.name, versionId,', '  const info = true || await readFresh(api, step.name, versionId,', ['test/release-checks.test.mjs']],
+  // What a deploy goes back to (D120): the last good release, never the half of a deploy that was stopped.
+  ['last good: what a stopped deploy left is what the next one goes back to', 'lib/good.mjs', "    return { candidates: ['last-good'], passed: false, says }", "    return { candidates: ['serving'], passed: false, says }", GOOD],
+  ['last good: a mix is gone back to when no release is known', 'lib/good.mjs', '    if (!good.record) return { candidates: [], passed: false, says: [...says,', "    if (!good.record) return { candidates: ['serving'], passed: false, says: [...says,", GOOD],
+  ['last good: a whole release nobody checked goes before the one that passed', 'lib/good.mjs', "    candidates: ['last-good', 'serving'],", "    candidates: ['serving'],", GOOD],
+  ['last good: a release that passed is not recorded', 'release.mjs', '    await api.writeGood(plan, stage, record, good)\n', '', GOOD],
+  ['last good: a smoke test that failed, or of another release, is recorded as passed', 'release.mjs', '  if (smoke.ok !== true || smoke.expected !== record.release) throw', '  if (false) throw', GOOD],
+  ['last good: what a rollback put back is not recorded', 'release.mjs', '  await keepRestored({ plan, stage, full, order: all, after, passed, reason, api })\n', '', GOOD],
+  ['last good: a record of another version of the format is read on a guess', 'lib/good.mjs', '  if (r?.v !== GOOD_VERSION) return', '  if (false) return', GOOD],
+  ['last good: a record of another deployment is used', 'lib/good.mjs', ' || r.target !== targetName(stage)) return', ') return', GOOD],
+  ['last good: a record that cannot be read stops the deploy', 'lib/good.mjs', '    return { record: null, why: `${where} could not be read (${e.message})` }', '    throw e', GOOD],
+  ['last good: whether its versions are still there, and may be restored, is not asked before the deploy', 'release.mjs', '    const { problems, targetInfo } = await rollbackProblems({ stage, full: record, now: before, plan, api })\n', '    const { targetInfo } = await rollbackProblems({ stage, full: record, now: before, plan, api })\n    const problems = []\n', GOOD],
+  ['last good: forward-only is judged over what serves, not over what would be put back', 'release.mjs', '...(was ? forwardOnlyReasons(manifest, { ...live, ...was }) : []), ', '', GOOD],
+  ['last good: a promotion that fails over a mix puts back only what it promoted itself', 'release.mjs', "      if (previous.from === 'last-good') end = await putBackGood(", '      if (false) end = await putBackGood(', GOOD],
+  ['last good: the record of the deploy does not say that nothing can be put back', 'release.mjs', '    rollback: { ...previous.rollback, to:', '    rollback: { possible: true, why: [], to:', GOOD],
+  ['last good: a Worker that did not exist before the release is put back with the others', 'release.mjs', 'const back = promoted.filter((n) => !keyed.has(n) && !previous.absent.includes(n))', 'const back = promoted.filter((n) => !keyed.has(n))', GOOD],
+  ['a Worker that serves already when its triggers fail stays on the release that failed', 'release.mjs', '        promoted.push(step.name)\n        await applyTriggers(step)\n', '        await applyTriggers(step)\n        promoted.push(step.name)\n', GOOD],
+  ['a promotion that took effect although wrangler reported a failure is not put back', 'release.mjs', '    if (!promoted.includes(at) && there?.versions.some((v) => v.version_id === uploaded[at])) promoted.push(at)\n', '', GOOD],
+  ['a migration applied before wrangler failed does not count as applied', 'release.mjs', '    if (step.migration && there?.migrationTag !== step.migration.from) migrationApplied = true\n', '', GOOD],
+  ['deploy.sh: rolls back though there is nothing to go back to', 'deploy.sh', 'if [ -n "$NO_BACK" ]; then\n', 'if false; then\n', GOOD],
+  ['deploy.sh: a release that passed is not recorded', 'deploy.sh', '  if node deploy/release.mjs passed ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}; then', '  if true; then', GOOD],
+  ['deploy.sh: after a rollback the release that failed is expected', 'deploy.sh', ' --after-rollback || rc=$?', ' --no-hosts --no-app --no-docs --expect-release "$VIZ_RELEASE_SHA" || rc=$?', GOOD],
+  // A Worker Cloudflare does not find yet, right after this run made it (10007).
+  // The independent review of D120 (design/reviews/d120-operations.md).
+  ['OPS-1: a read that fails after the last promotion ends the deploy', 'release.mjs', '  const after = await liveState(manifest.order, stage).catch((e) => {', '  const after = await liveState(manifest.order, stage).then((x) => x, (e) => {\n    throw e', GOOD],
+  ['OPS-1: the record made without that read does not name the migration in force', 'release.mjs', 'migrationTag: s.migration?.to ?? before[s.name]?.migrationTag ?? null, release: tag', 'migrationTag: before[s.name]?.migrationTag ?? null, release: tag', GOOD],
+  ['OPS-1: a read that fails after a rollback ends it', 'release.mjs', '    return { ...now, ...stateAfter(target, targetInfo, stage) }', '    throw e', GOOD],
+  ['OPS-1: deploy.sh says that nothing was promoted where it does not know', 'deploy.sh', 'FAILED (see above). Which release each Worker serves is not known here', 'FAILED before anything was uploaded (see above)', GOOD],
+  ['OPS-3: a rollback of some Workers is recorded as having passed', 'release.mjs', '  const passed = whole ? passedAt(full) : null\n', '  const passed = passedAt(full)\n', GOOD],
+  ['OPS-3: a whole rollback to a release that passed does not say that it did', 'release.mjs', '  const passed = whole ? passedAt(full) : null\n', '  const passed = null\n', GOOD],
+  ['OPS-3: a mix is recorded under the name of one release', 'release.mjs', 'const release = releases.length > 1 ? `mix (${servingWords(after, order)})` : ', 'const release = releases.length > 1 ? full.release : ', GOOD],
+  ['OPS-3: a Worker with two versions at once is recorded with the others', 'release.mjs', '  const split = record.workers.filter((w) => !w.versionId)\n', '  const split = []\n', GOOD],
+  ['OPS-4: a step of a rollback is tried once', 'release.mjs', '    for (const pause of [...restorePauses(), null]) {', '    for (const pause of [null]) {', GOOD],
+  ['OPS-4: a step of a rollback that is given up counts as done', 'release.mjs', '        if (pause === null) throw e\n        log(', '        if (pause === null) break\n        log(', GOOD],
+  ['OPS-4: a promotion whose Workers do not go back leaves no summary', 'release.mjs', '          } catch (x) {\n', '          } catch (x) {\n            throw x\n', GOOD],
+  ['OPS-5: where neither may be restored whole, the last good release is named, and what was promoted stays', 'release.mjs', "const from = candidates.includes('serving') ? 'serving' : (candidates[0] ?? 'serving')", "const from = candidates[0] ?? 'serving'", GOOD],
+  ['OPS-6: only the first release that serves is looked at for trailers', '../.github/workflows/deploy.yml', '          for release in ${serving:-none}; do\n', '          for release in $(echo "${serving:-none}" | cut -d" " -f1); do\n', LOST],
+  ['OPS-7: a record that could not be written is said in the log only', 'release.mjs', '    if (process.env.GITHUB_ACTIONS) log(`::warning title=The last good', '    if (false) log(`::warning title=The last good', GOOD],
+  ['OPS-7: nobody is told how to record it', 'release.mjs', 'may go back to an older one. ${remedy}`', 'may go back to an older one.`', GOOD],
+  ['OPS-8: a record whose version is no version id is used', 'lib/good.mjs', 'UUID.test(w.versionId))', 'true)', GOOD],
+  ['OPS-9: a queue that is gone stops the deploy', 'lib/losses.mjs', 'consumers`, undefined, { okStatuses: [404] })', 'consumers`)', LOST],
+  ['OPS-2: deploy.sh asks nothing before the upload', 'deploy.sh', 'if [ $SMOKE -eq 1 ]; then\n', 'if false; then\n', GOOD],
+  ['OPS-2: deploy.sh rolls back for what had failed before', 'deploy.sh', 'if [ $rc -eq 4 ] && [ "$BACK_FROM" = serving ]; then\n', 'if false; then\n', GOOD],
+  ['OPS-2: what the broken half of a stopped deploy failed keeps the last good release out', 'deploy.sh', 'if [ $rc -eq 4 ] && [ "$BACK_FROM" = serving ]; then\n', 'if [ $rc -eq 4 ]; then\n', GOOD],
+  ['OPS-2: deploy.sh does not compare with what failed before', 'deploy.sh', '--compare-before --expect-release', '--expect-release', GOOD],
+  ['OPS-2: deploy.sh rolls back though it was asked not to', 'deploy.sh', 'if [ "${VIZ_NO_ROLLBACK:-0}" = 1 ]; then\n', 'if false; then\n', GOOD],
+  ['OPS2-1: a key refused twice over what never passed is a pass', 'deploy.sh', 'if [ $rc -eq 0 ] && [ "$KEY_REFUSED" = 1 ] && [ "$BACK_FROM" = last-good ]; then\n', 'if false; then\n', GOOD],
+  ['OPS2-1: a key refused twice over a release that passed fails the deploy', 'deploy.sh', '[ "$KEY_REFUSED" = 1 ] && [ "$BACK_FROM" = last-good ]; then\n', '[ "$KEY_REFUSED" = 1 ]; then\n', GOOD],
+  ['OPS2-1: every release over what never passed fails', 'deploy.sh', '[ $rc -eq 0 ] && [ "$KEY_REFUSED" = 1 ] && [ "$BACK_FROM" = last-good ]; then\n', '[ $rc -eq 0 ] && [ "$BACK_FROM" = last-good ]; then\n', GOOD],
+  ['OPS2-1: a refused key hides what else fails', 'deploy.sh', 'if [ $rc -eq 0 ] && [ "$KEY_REFUSED" = 1 ]', 'if [ "$KEY_REFUSED" = 1 ]', GOOD],
+  ['OPS2-1: a way back is named where nothing goes back across', 'deploy.sh', 'if [ -n "$BACK" ] && [ -z "$FORWARD_ONLY$MIGRATED" ]; then PUT_BACK', 'if [ -n "$BACK" ]; then PUT_BACK', GOOD],
+  ['OPS2-2: a good release is named though none is on record', 'deploy.sh', 'r&&r.possible&&r.recorded?r.to', 'r&&r.possible?r.to', GOOD],
+  ['OPS2-2: the record does not say whether a good release is on record', 'release.mjs', 'recorded: Boolean(previous.good), ', '', GOOD],
+  ['OPS2-2: the plan does not say how a repair stays', 'release.mjs', "  if (previous.from === 'last-good') log(", '  if (false) log(', GOOD],
+  ['OPS2-2: the plan says it also over a release that may simply go back', 'release.mjs', "  if (previous.from === 'last-good') log(", '  if (true) log(', GOOD],
+  ['OPS2-2: the checks that have to work are not named', 'deploy.sh', 'console.log(f.length?', 'console.log(false?', GOOD],
+  ['OPS-2: the workflow does not pass the wish not to roll back', '../.github/workflows/deploy.yml', "${{ inputs.no_automatic_rollback && '1' || '0' }}", "'0'", ['test/workflow.test.mjs']],
+  ['first deployment: 10007 is not retried', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      throw e', GOOD],
+  ['first deployment: every error is retried as 10007', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      if (step.exists) throw e', GOOD],
+  ['first deployment: 10007 is retried for a Worker that was there before (it is gone, not new)', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      if (!workerNotFoundYet(e)) throw e', GOOD],
+  ['first deployment: 10007 past the budget is taken as deployed', 'release.mjs', '  if (last.error) {\n    last.error.message', '  if (false) {\n    last.error.message', GOOD],
+  // What a release takes away from the Workers it replaces (lib/losses.mjs), and the acknowledgements of it.
+  ['losses: a binding that is gone is not said', 'lib/losses.mjs', "      if (!is) lose(b, was.type", "      if (false) lose(b, was.type", LOST],
+  ['losses: a binding that points elsewhere is not said', 'lib/losses.mjs', 'else if (is.to !== null && was.to !== null && is.to !== was.to)', 'else if (false)', LOST],
+  ['losses: a name that is another kind of binding now is not said', 'lib/losses.mjs', 'else if (is.type !== null && was.type !== is.type)', 'else if (false)', LOST],
+  ['losses: a binding of a kind without a rule is taken for gone', 'lib/losses.mjs', "      if (typeof x.binding === 'string') out[x.binding] ??= { type: null, to: null }\n", '', LOST],
+  ['losses: a cron that is gone is not said', 'lib/losses.mjs', "    if (gone.length) lose('cron',", "    if (false) lose('cron',", LOST],
+  ['losses: a cron Cloudflare would keep is said to be taken away by the deploy', 'lib/losses.mjs', '${crons === undefined ? ', '${false ? ', LOST],
+  ['losses: a queue consumer that is gone is not said', 'lib/losses.mjs', 'if (!(config.queues?.consumers ?? []).some((c) => c.queue === q)) lose(', 'if (false) lose(', LOST],
+  ['losses: what the deploy stamps on every version counts as a setting', 'lib/losses.mjs', '(VAR.has(b.type) && STAMP.test(b.name))', 'false', LOST],
+  ['losses: a secret counts as a binding of the configuration', 'lib/losses.mjs', '/^secret/.test(b.type)', 'false', LOST],
+  ['losses: a stage asked to go without the web app is refused for its files', 'lib/losses.mjs', "      if (was.type === 'assets' && manifest.withoutApp === true) continue\n", '', LOST],
+  ['losses: the queues of another deployment of viz are asked about', 'lib/losses.mjs', 'x.queue_name.startsWith(stage ? `viz-${stage}-` : \'viz-\')', "x.queue_name.startsWith('viz-')", LOST],
+  ['losses: a stage\'s queue is acknowledged by its own name only', 'lib/losses.mjs', 'manifest.stage ? String(name).replace(`viz-${manifest.stage}-`, \'viz-\') : String(name)', 'String(name)', LOST],
+  ['losses: an acknowledgement for one Worker counts for another', 'release.mjs', 'if (m[2] === \'/\' || !m[3].includes(\':\')) out.add(`${m[1]}${m[2]}${m[3]}`)', 'for (const w of [m[1], \'viz-ingest\']) out.add(`${w}${m[2]}${m[3]}`)', LOST],
+  ['losses: the plan lists them and does not refuse', 'release.mjs', 'const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...lossProblems(taken, stage), ', 'const problems = [...idsOptionalProblems(manifest), ...plan.problems, ', LOST],
+  ['losses: the deploy goes on without an acknowledgement', 'release.mjs', 'const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ...lossProblems(taken, stage), ', 'const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ', LOST],
+  ['losses: what was acknowledged is taken away without a word', 'release.mjs', '  for (const l of taken) if (l.acked) log(', '  for (const l of []) if (l.acked) log(', LOST],
+  ['losses: during a gradual deployment only the first version counts', 'release.mjs', 'Object.assign({}, ...infos.map(bindingsOfVersion))', 'bindingsOfVersion(infos[0])', LOST],
+  ['losses: a version Cloudflare does not show passes for one that binds nothing', 'release.mjs', '  for (const n of there) if (live[n].bindings === null) log(', '  for (const n of []) if (live[n].bindings === null) log(', LOST],
+  ['a stage that does not exist yet needs its migrations acknowledged', 'release.mjs', ' && !(manifest.stage && !now.exists)) problems.push(', ') problems.push(', ['test/release.test.mjs']],
+  ['a stage\'s Worker that has storage migrates without an acknowledgement', 'release.mjs', ' && !(manifest.stage && !now.exists)) problems.push(', ' && !manifest.stage) problems.push(', ['test/release.test.mjs']],
+  ['a new production Worker migrates without an acknowledgement', 'release.mjs', ' && !(manifest.stage && !now.exists)) problems.push(', ' && now.exists) problems.push(', ['test/release.test.mjs']],
+  ['a failure that running the command again cures asks for a commit instead', 'release.mjs', '    const again = workerNotFoundYet(e) || versionNotFoundYet(e)\n', '    const again = false\n', GOOD],
 ]
 
 // --check: which mutants no longer apply to the source. Changes nothing, so it may run in the work tree.
@@ -210,7 +305,7 @@ const chosen = MUTANTS.filter(([name]) => !only || (only.startsWith('re:') ? new
 const base = run([...new Set(chosen.flatMap(([, , , , tests]) => tests ?? TESTS))])
 if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
-  process.exit(1)
+  process.exit(2)
 }
 let killed = 0
 for (const [name, file, from, to, tests] of chosen) {

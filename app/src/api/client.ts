@@ -14,6 +14,7 @@ import type {
   PromQueryData,
 } from './types'
 import { CONNECTION } from '../lib/connection'
+import { NOT_RECORDED, READ_ONLY, RECORDING_ENDED } from '../../../contracts/public'
 import { Limiter } from './limiter'
 import { MatrixParser, NotAMatrix, type ParsedMatrix } from './matrix'
 import type { WorkerReply } from './matrixWorker'
@@ -51,7 +52,7 @@ export class ControlApiError extends PromApiError {
 }
 
 /** The error types only a recording answers with (contracts/public.ts): a read it holds nothing for, a write, and its end. */
-const RECORDING_REFUSALS = ['not_recorded', 'read_only', 'recording_ended']
+const RECORDING_REFUSALS: readonly string[] = [NOT_RECORDED, READ_ONLY, RECORDING_ENDED]
 
 /** Whether an error is a recording's refusal: nothing failed, the recording just cannot answer. */
 export const isRecordingRefusal = (e: unknown): e is PromApiError => e instanceof PromApiError && RECORDING_REFUSALS.includes(e.errorType)
@@ -376,6 +377,8 @@ export class PromClient {
       this.read<unknown>(res, await bodyOf(res))
       throw new PromApiError('parse', 'The response is not a range-query matrix', res.status)
     }
+    // What the headers say is read now: they came long before the last byte, after which only the picture should be left to do.
+    const cost = costOf(res.headers)
     // Each series is put on the grid as it is read (lib/series `placeOnGrid`), while the rest of the body downloads.
     const parser = new MatrixParser({ start, end, step })
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -386,7 +389,7 @@ export class PromClient {
     }
     try {
       const matrix = parser.finish()
-      return { matrix, warnings: matrix.warnings, infos: matrix.infos, cost: costOf(res.headers) }
+      return { matrix, warnings: matrix.warnings, infos: matrix.infos, cost }
     } catch (e) {
       if (!(e instanceof NotAMatrix)) throw e
       // Not a matrix: an error envelope (with HTTP 200), another result type, or not JSON.

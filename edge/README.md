@@ -15,16 +15,21 @@ Durable Object.
 | `src/batch.ts` | Canonical labels, series ids, `Collector` (validation shared by all decoders), `VZB1` encoder and batch splitting |
 | `src/prw.ts` | Remote Write 1.0 decoder |
 | `src/otlp.ts` | OTLP metrics decoders (protobuf, JSON), OpenTelemetry → Prometheus mapping, response bodies |
+| `src/distribution.ts` | One OTLP histogram or summary point between the wire and the series table: its checks, the `le` and `quantile` texts, the values of its rows, and what a refused point's sender is told |
 | `src/route.ts` | Pool maps, routing, room reserved on every shard before a multi-batch request appends (D77), concurrent appends, epoch refetch |
-| `src/early.ts` | Refusing a body this isolate saw refused with 429 before it is decoded, while its shards would still refuse it (D77) |
+| `src/early.ts` | Refusing a body this isolate saw refused (a full buffer, or the tenant's rate) before it is decoded, while its shards would still refuse it (D77) |
 | `src/pb.ts`, `src/snappy.ts` | Protobuf wire reader and snappy block decompressor; no dependencies |
+| `src/text.ts` | Names, values and JSON text built up to a limit |
 | `src/limits.ts` | Limits and the accept window, with defaults |
 | `src/recorded.ts` | `RecordedSamples`: the entrypoint the ruler writes recording-rule samples to over a service binding (contracts/ingest.ts) |
+| `src/streams.ts` | `TenantStreams`: the entrypoint through which control has a tenant's streams registered before its senders write (contracts/ingest.ts, D111) |
 | `src/otel.ts` | What OTLP traces and logs share: AnyValue and KeyValue decoding (protobuf, JSON), canonical OTLP JSON and plain JSON text, the typed attribute list encoding, a byte writer, partial-success bodies |
 | `src/spans.ts` | OTLP/HTTP traces (protobuf, JSON) → validated spans → `VZB1` signal 2 batches |
 | `src/logs.ts` | OTLP/HTTP logs (protobuf, JSON) and Loki push (protobuf, JSON) → validated log records → `VZB1` signal 3 batches; the OTLP-to-labels mapping |
 | `scripts/otel-corpus.mjs` | The cross-language corpus: random requests encoded with protobufjs, decoded by this code into batches, with the expected rows (`engine/storage/readback`) |
 | `bench/otel.mjs` | Decode CPU per request for traces, logs and Loki push |
+| `scripts/prometheus-otlp.mjs` | The same random OTLP requests to a Prometheus server and to this decoder, compared sample by sample |
+| `scripts/senders/statuses.mjs` | What released senders do with each status ("What senders do with each status"): Prometheus, the Collector, Alloy, Promtail, and the Python and Node SDKs in `sdk.py` and `sdk.cjs` beside it, run against a server that refuses on purpose |
 
 There are no runtime dependencies. `snappyjs` and `protobufjs` are dev dependencies, used
 only to cross-check the hand-written codecs.
@@ -34,17 +39,19 @@ only to cross-check the hand-written codecs.
 | | |
 |---|---|
 | `POST /api/v1/write` | Remote Write 1.0: snappy block-compressed `prometheus.WriteRequest` |
+| `POST /api/v1/push` | The same endpoint, at the path that senders to Mimir and Cortex have in their configuration (D116) |
 | `POST /v1/metrics` | OTLP/HTTP metrics, `application/x-protobuf` or `application/json`, optionally `Content-Encoding: gzip` |
 | `POST /v1/traces` | OTLP/HTTP traces, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `traces` (else 404) |
 | `POST /v1/logs` | OTLP/HTTP logs, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `logs` |
 | `POST /loki/api/v1/push` | Loki push: `application/x-protobuf` with a snappy block body, or `application/json` optionally gzipped; only when `INGEST_SIGNALS` contains `logs` |
-| `GET /healthz` | `200 ok` |
+| `GET /healthz` | The Worker's release and the bindings it found and lacks (`contracts/health.ts`); 503 when one it needs is missing. No key; the gateway asks it and does not forward it |
 
-And one RPC entrypoint, reachable only through a service binding (never over HTTP):
+And two RPC entrypoints, reachable only through a service binding (never over HTTP):
 
 | Entrypoint | Method |
 |---|---|
 | `RecordedSamples` (contracts/ingest.ts) | `write(tenant, batches: SampleBatch[]): Promise<void>`: the ruler's recording-rule output |
+| `TenantStreams` (contracts/ingest.ts) | `register(tenant, pool: TenantPool \| null): Promise<TenantStreamsResult>`: a tenant's streams registered before its senders write, for control |
 
 Bindings: `SHARD` (Durable Object namespace), `CONFIG` (KV), `DEFAULT_POOL` (JSON `PoolMap`
 for tenants without their own), optionally `INGEST_LIMITS` (JSON overriding any field
@@ -54,7 +61,8 @@ gateway, but the flag goes on only as "Needed changes" 2 says).
 
 KV layout:
 
-- `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false }`
+- `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false, "expiresAt": 1830297600000 }`;
+  `expiresAt` (Unix ms) only for a secret that ends (D114)
 - `pool:<tenant>` → a `PoolMap` (`{ pool, slots, spread, epoch }`)
 
 ## What is implemented
@@ -65,8 +73,11 @@ Basic (any username). The SHA-256 of the secret is compared with the stored hash
 an early exit, and is computed even when the key id is unknown. The tenant is the one in
 the key record; nothing in the request can change it. A record whose tenant id does not
 match `TENANT_ID` authenticates nobody (review R-9): its rows could never be flushed or read. Records are cached in memory for
-60 s and unknown key ids for 10 s. 401 for a missing, malformed, unknown, wrong, disabled
-or unreadable key; 403 for a key without `write`. Nothing logs or echoes a credential.
+20 s and unknown key ids for 10 s, and KV is asked for a copy of its own that is at most 30 s old
+(`cacheTtl`): a key that was disabled, deleted or rotated is refused everywhere 50 s after KV has the
+change. A secret whose record names an end (`expiresAt`) is refused from that moment on, from the cache
+as from KV; one without the field ends when KV removes its record. 401 for a missing, malformed,
+unknown, wrong, disabled, ended or unreadable key; 403 for a key without `write`. Nothing logs or echoes a credential.
 
 **Remote Write 1.0.** Labels are hashed and copied straight from the decompressed body and
 sample values are copied as their 8 wire bytes, so NaN payloads (the staleness marker
@@ -85,9 +96,13 @@ becomes `job` and `service.instance.id` becomes `instance`. Every other resource
 and every point attribute becomes a label with a sanitised name; a point attribute
 replaces a resource attribute of the same name, and two attributes that sanitise to one
 name are joined with `;`. A point flagged `NO_RECORDED_VALUE` becomes a staleness marker.
-Timestamps are floored from nanoseconds to milliseconds exactly. Histograms, exponential
-histograms, summaries, delta sums, sums without a temporality and points without a value
-are counted in `partial_success`, with the reasons in `error_message`.
+Timestamps are floored from nanoseconds to milliseconds exactly. Cumulative histograms with
+explicit buckets become `_bucket`, `_sum` and `_count` series and summaries become `quantile`,
+`_sum` and `_count` series, a point whole or not at all, labelled with their instrumentation scope
+("Histograms and summaries"). Exponential histograms, sums and histograms with delta or no
+temporality and points without a value are counted in `partial_success`, with the reason and what to
+change in `error_message`. A gauge or sum that shares a series with another metric of the request is
+stored, and the text says so.
 
 **Limits** (defaults, all overridable through `INGEST_LIMITS`):
 
@@ -95,15 +110,18 @@ are counted in `partial_success`, with the reasons in `error_message`.
 |---|---|---|
 | `maxBodyBytes` (as received) | 8 MiB | 413 |
 | `maxDecompressedBytes` | 8 MiB (was 32 MiB; D71) | 413; checked before snappy allocates and while gzip inflates |
-| `maxDecodedBytes` | 16 MiB (D71) | 413, nothing appended: the series table (metrics, Remote Write included), or the entries and rows (spans, logs), counted as they are built |
+| `maxDecodedBytes` | 16 MiB (D71) | 413, nothing appended: the series table (metrics, Remote Write included), or the entries and rows (spans, logs), counted as they are built. Not for OTLP histograms and summaries: one that does not fit after the gauges and sums is refused on its own (D108) |
+| `maxAppendBytes` | 48 MiB (D108) | 413, nothing appended: all batches of the request together (every signal) |
+| `maxLabelBytes` | 32 MiB (D108) | OTLP metrics: the label bytes read to find the series of the points, those of a resource again for each of its series. For a gauge or sum 413, nothing appended; a histogram or summary is refused on its own |
+| series compared in vain (constant, `MAX_COMPARED`) | 131,072 entries or bytes of them (D108) | 413, nothing appended (metrics, Remote Write included). "Memory per request" |
 | `maxJsonTokens` | 1,048,576 (D71) | 413 before parsing: structural characters (`{ [ , :`) of a JSON body outside strings |
-| values per item (constant, `DECODE.maxValues`) | 65,536 key-value entries and array elements, as received | that data point is rejected ("label set too large to fit one batch"); a resource over it rejects all its points. Counted before anything is built ("Memory per request") |
-| `maxSeries` per request | 100,000 | 413 |
-| `maxSamples` per request | 500,000 | 413 |
+| values per item (constant, `DECODE.maxValues`) | 65,536 key-value entries and array elements, as received | that data point is rejected ("label set too large to fit one batch"); a resource with one of its scopes over it rejects all points of that scope. Counted before anything is built ("Memory per request") |
+| `maxSeries` per request | 100,000 | 413; an OTLP histogram or summary is refused on its own, as above |
+| `maxSamples` per request | 500,000 | the same |
 | `maxLabelsPerSeries` | 128 (the contract's ceiling; cannot be raised) | that series is rejected |
 | `maxLabelNameBytes` / `maxLabelValueBytes` | 1,024 / 8,192 (the contract's ceilings; cannot be raised) | that series is rejected |
 | `acceptBackMs` / `acceptAheadMs` | 1 h / 5 min, always clamped to 0..253,402,300,799,999 | that sample is rejected |
-| `maxBatchBytes` | `MAX_BATCH_BYTES` = 1 MiB, imported from `shard/src/shard.ts` (cannot be raised) | the slot's rows are split into several batches |
+| `maxBatchBytes` | `MAX_BATCH_BYTES` = 1 MiB, imported from `shard/src/shard.ts` (cannot be raised) | the slot's rows are split into several batches; the rows of one histogram or summary are never split, so one that needs more than a batch is refused |
 
 **Contracts v2** (`contracts/BATCH.md`), all through `src/limits.ts` `CONTRACT`:
 
@@ -124,13 +142,14 @@ are counted in `partial_success`, with the reasons in `error_message`.
   on a data point or on the resource, becomes `exported_job` / `exported_instance`, so it
   cannot change which shard a sender's rows go to.
 - **Whole-request retry.** Unchanged and re-verified: any refused or failed append gives
-  429 or 503 for the whole request; `partial_success` and Remote Write's 400 are only for
+  a retryable status for the whole request; `partial_success` and Remote Write's 400 are only for
   rows a retry would not fix: rejected by validation, or new series over the active-series
   limit.
 
 **Routing and append.** The routing key of a series is `job=<job>\0instance=<instance>`.
-Rows are grouped by `slotFor(map, tenant, key)`, each slot gets its batches in arrival
-order, and slots are appended concurrently. The fingerprint is the SHA-256 hex of the
+Rows are grouped by `slotFor(map, tenant, key)`, each slot gets its batches one after another,
+the points of a series next to each other and otherwise in arrival order, and at most six slots are
+appended to concurrently. The fingerprint is the SHA-256 hex of the
 batch bytes. The pool map comes from `pool:<tenant>`, else `DEFAULT_POOL`, cached for 30 s.
 A tenant whose own map is present but unreadable gets 503 rather than falling back to the
 shared pool.
@@ -141,16 +160,132 @@ shared pool.
 |---|---|---|
 | Everything appended | 204, `X-Prometheus-Remote-Write-Samples-Written` | 200, empty `ExportMetricsServiceResponse` in the request's encoding |
 | Some rows invalid, the rest appended | 400 with counts and reasons, plus the written-count header | 200 with `partial_success` |
-| Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 429, `Retry-After` in seconds, for the whole request | same |
-| Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After` (senders must retry 5xx); in the second case before the body is read or decoded | same |
+| Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 503 with the shard's `Retry-After`, for the whole request (429 until D116) | same |
+| The tenant is over its ingest rate for spans or logs (`backpressure`, scope `rate`) | does not happen: metrics have no such rate | 429 with `Retry-After`, for the whole request |
+| Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After`; in the second case before the body is read or decoded | same |
+| Any slot is new to the tenant and its registration not yet logged (`backpressure`, scope `registering`, D61): only where nobody registered it ahead (below) | 503 with the shard's `Retry-After` (2 s, which is what a registration usually takes; once one takes longer, the time until the shard asks its ledger again, 1 s at first), "a new stream is being registered"; nothing of the request is stored in that slot | same |
 | New series over the active-series limit | 400 naming the limit (below); the rest is written | 200 with `partial_success` |
 | A shard status this code does not know, a newer key record, pool map or limits record | 503 with `Retry-After`; never counted as stored, never authenticated on a guess | same |
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
 | Shard error, no pool, or a pool map naming a pool outside `POOL_NAME` (D38) or a pool ending in `/traces` or `/logs` (contracts/BATCH.md, "Streams per signal") | 503 with `Retry-After` | same |
 | Malformed body | 400 with a short reason | 400, body is a `Status` in the request's encoding |
+| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the reason is in the logs, not in the answer | same |
 | Too large | 413 | 413 |
 
 A 2xx is sent only after every append has returned `ok`.
+
+## Histograms and summaries (D108, 2026-12-24)
+
+An OTLP histogram or summary is one data point that Prometheus keeps as several series. Why each rule is
+as it is: `design/DECISIONS.md` D108. That the rows of a point stay together: `contracts/BATCH.md`,
+"Points of several series".
+
+| Point | Stored as |
+|---|---|
+| histogram with explicit buckets, cumulative | `<name>_bucket` with the cumulative count for each bound (`le`) and for `le="+Inf"`; `<name>_sum`, if the point has a sum; `<name>_count` |
+| summary | `<name>` with its value for each `quantile`; `<name>_sum`; `<name>_count` |
+| either of them, flagged `NO_RECORDED_VALUE` | a staleness marker on each of those series, and on `_sum` whether or not the point has one. Its bucket counts may be missing |
+| exponential histogram, delta or no temporality, a malformed point | nothing. Counted in `partial_success` with the reason |
+
+**Implemented.**
+
+- **Names, units and labels** are those of a gauge or a sum, except that the unit `1` adds no `_ratio` and that
+  the instrumentation scope is in the labels: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
+  `otel_scope_<attribute>`, each if the scope has it. An attribute of the scope named `name`, `version` or
+  `schema_url` is dropped, as the mapping specification says. Where a point, its scope and its resource have the
+  same label, the point's is stored, then the scope's.
+- **Values.** Bucket counts are added as 64-bit integers and rounded once, to the nearest double. `le="+Inf"`
+  and `_count` are the point's `count`, even when the buckets add up to something else. The eight bytes of
+  the sum are copied.
+- **`le` and `quantile`** are OpenMetrics canonical numbers: `0.005`, `1.0`, `10.0`, `1e+06`, `+Inf`. This is
+  how Prometheus writes them for a target it scrapes, so a metric has the same series whichever way it
+  came. An attribute of the sender's own that is named `le` gives way on the bucket series and stays on the
+  sum and the count (the same for `quantile`).
+- **Whole or not at all.** The rows of a point go into one batch, or the point is refused. When a shard refuses
+  one of its series for the active-series limit, all its rows are left out, those of active series too. A
+  refused point counts as one in `rejected_data_points`, however many series it has.
+- **Gauges and sums first.** A request is read twice: its gauges and sums, then its histograms and
+  summaries, which take what is left of `maxSeries`, `maxSamples`, `maxDecodedBytes` and `maxLabelBytes`. Those that do
+  not fit are refused one by one. Only what is counted for the whole request makes a histogram part of a 413:
+  `maxAppendBytes`, and series compared in vain.
+- **What cannot be read costs its points, not the request.** Bytes that are not UTF-8 become U+FFFD, and a value nested
+  more than 16 deep refuses the points it belongs to (for gauges, sums and resources too since D116). In a histogram, a summary
+  or a scope a JSON field of the wrong type does as well. The gauges and sums beside them are stored.
+- **Two metrics in one series.** Gauges and sums have no scope in their labels, as before, so that their series
+  stay the ones they were. Where two metrics of a request (another scope, name, unit or type) send the same series,
+  the points of both are stored in it, of two at one time readers take the last, and the answer says so: a
+  `partial_success` with a count of 0. A histogram or summary that no label tells from another metric's is refused.
+  A scope is its name, version, schema URL and attributes, in any order; the decoder keeps a hash of the metric for
+  each series, eight bytes. This is seen within one request only.
+- **Attributes that become one label** are joined with `;` in the order of their keys on a histogram, a summary
+  and their scope and resource, as the specification says; on gauges and sums as they arrive, as before.
+
+| Reason in `error_message` | The point |
+|---|---|
+| `exponential histogram (not stored: send explicit buckets, …)` | an exponential histogram. The text names the SDK's environment variable |
+| `data point with delta temporality (cumulative is required: …)` | a sum or histogram with delta temporality. The text names the SDK's environment variable and the Collector's processor |
+| `sum or histogram without an aggregation temporality` | neither delta nor cumulative |
+| `histogram whose bucket counts do not match its bounds (…)` | not one more count than bounds; no counts and no bounds is a histogram with only `+Inf` |
+| `histogram whose bounds are not in increasing order` | a bound that is not above the one before it, or is NaN |
+| `summary that gives one quantile twice` | |
+| `histogram or summary data point of a series that another metric of the same request already sent (…)` | no label tells the two metrics apart; the first is kept |
+| `malformed OTLP JSON: …` | a field of a histogram, a summary or their scope that is not what OTLP says it is |
+| `histogram or summary with too many buckets or label bytes to fit one batch` | its rows and series need more than `maxBatchBytes`: some 3,500 buckets with 250 bytes of labels |
+| `histogram or summary that did not fit the limits of one request (send fewer data points per request: …)` | the room above is used up. The text names the Collector's settings |
+
+One text comes with points that are stored: `data points of gauges or sums stored in a series that another metric
+of the same request sends too, …`, with an attribute that would tell the two apart and the Collector's `transform`
+processor.
+
+Each reason comes with how many points it refused and the name of the first metric, for example `2
+exponential histogram (…), first in http_server_request_duration_seconds`. The reasons of gauges and sums
+(time, labels, too many values) apply as well.
+
+**Not implemented.** Exponential histograms (they need native histograms in the batch format, the files and the
+query engine), delta temporality (it needs a running total per series), exemplars, `min`, `max` and start
+times; the scope of gauges and sums, so two libraries that send the same one are one series. D108 says what each would take.
+## What senders do with each status (D116, 2026-12-24)
+
+Whether data survives a refusal is the sender's doing, and senders differ. **Measured here** with the
+released programs at their default settings, each against a local server that gave the first request of
+a destination the status in the column and took every later one (`scripts/senders/statuses.mjs`;
+`Retry-After: 5` where the status allows one). "again" means that the same body came again, "dropped"
+that it never did in the 60 s of the run.
+
+| Sender | 400, 401, 404, 413 | 429 | 500 | 502, 503, 504 | connection cut | goes on for (its documentation) |
+|---|---|---|---|---|---|---|
+| Prometheus 3.17.0, `remote_write` | dropped | **dropped** | again | again | again | about 2 hours, until its write-ahead log lets go of the samples |
+| OpenTelemetry Collector 0.167.0, `otlp_http` | dropped | again | **dropped** | again | again | 5 minutes a batch (`max_elapsed_time`) |
+| Alloy 1.23.0, `prometheus.remote_write` | dropped | again | again | again | again | up to 8 hours, until its write-ahead log lets go (`max_keepalive_time`) |
+| Alloy 1.23.0, `otelcol.exporter.otlphttp` | dropped | again | **dropped** | again | again | 5 minutes a batch, as the Collector |
+| Alloy 1.23.0, `loki.write` | dropped | again | again | again | again | 10 retries, 0.5 s doubling to 5 minutes apart |
+| Promtail 3.6.24 | dropped | again | again | again | again | 10 retries, the same |
+| Python SDK 1.46.2 (OTLP over HTTP) | dropped | again | **dropped** | again | again | 10 s in all (measured too) |
+| Node SDK 0.303.0 (OTLP over HTTP) | dropped | again | **dropped** | again | again | 10 s in all (measured too) |
+
+- `Retry-After` was waited out by all but the two that speak Loki's push, which came again after 0.5 to
+  1 s whatever it said. An SDK told to wait longer than what is left of its 10 s drops the data at once:
+  answered 503 with `Retry-After: 5` for ever it sent a batch twice and gave up, with `Retry-After: 30`
+  once.
+- So **503 is the one refusal that every sender tries again**, and 429 and 500 each lose somebody's
+  data. An ingest path answers 429 only for the tenant's rate, and never 500.
+
+**What viz answers a sender, and what can be lost.** Every answer of the ingest paths that is not a
+success, from here and from the gateway in front (`deploy/gateway`):
+
+| Answer | When | Can data be lost? |
+|---|---|---|
+| 503, `Retry-After` 1 to 2 s | a full buffer, an overloaded shard, a stream being registered, a shard or the key-value store out of reach, an unforeseen error | only when it goes on for longer than the sender keeps trying (the table above): 10 s for an SDK that sends by itself, 5 minutes for a Collector, 2 hours for Prometheus |
+| 503, `Retry-After: 30` | a record written by a newer release, a pool map, a limits record or a setting of the deployment that cannot be used, the gateway's host aliases unusable | the same; an SDK drops at once |
+| 502, `Retry-After: 1` | from the gateway: the ingest Worker threw or did not answer | the same |
+| 429, `Retry-After` up to 15 minutes | the tenant is over its ingest rate for spans or logs (D85); nothing of the request was stored | yes, by design, for what the sender cannot hold: a Collector drops a batch whose wait is longer than what is left of its 5 minutes. Prometheus never sees it: metrics have no such rate |
+| 400 (Remote Write, Loki push); 200 with `partial_success` (OTLP) | some items refused, the others stored | the refused items: no sender sends them again, and the answer says how many and why. Python's SDK does not look at `partial_success`; Node's logs it, once the application has switched the SDK's own logging on |
+| 400, 404, 413, 415 for the whole request | a body that cannot be read or is too large, a path or a signal that this deployment does not serve | the request: no sender sends it again, or sends it in smaller parts |
+| 401, 403 | no key, or one that may not write | the request, until the key is right |
+
+Not measured: how each sender behaves after more than 60 s, which is from its documentation (read
+2026-12-24); senders other than these; any of this on Cloudflare, where an answer can also come from
+the platform in front of the Worker.
 
 ## Traces and logs (stage 1, behind `INGEST_SIGNALS`)
 
@@ -181,10 +316,19 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
 - **OTLP logs.** Stream labels from the default resource attributes of D58 (`service_name =
   "unknown_service"` when absent), metadata from everything else (flattened, named, joined),
   timestamp `time_unix_nano` else `observed_time_unix_nano`, line = string body or plain
-  JSON. Routed per resource, as spans, to `{pool}/logs`.
+  JSON. Routed per resource, as spans, to `{pool}/logs`. What a record has beside its attributes
+  becomes metadata too since D116: `scope_name`, `scope_version`, `event_name`,
+  `dropped_attributes_count`, `scope_dropped_attributes_count`, in that order, each only if no
+  attribute has its name and the row has room for it, so none of them refuses a record. They count towards
+  `maxDecodedBytes` of the request, as all of a row does. What the
+  scope has is written once with the metadata of the scope (`Under.full`), for the records that have room for all of it.
 - **Loki push.** Labels parsed from `{name="value", …}` (Go escapes, `\xHH`, `\u`, octal,
   trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
-  the JSON third element. Routed by the stream's `job` and `instance` labels.
+  the JSON third element, its names made legal as attribute keys are (`trace.id` is stored as
+  `trace_id`; values that meet under a name are joined with `;`). A push without any stream is 400,
+  and a JSON stream without `values` is refused and counted: both were acknowledged until D116, and
+  stored nothing. Routed by the stream's `job` and `instance` labels, or by the stream itself when it
+  has neither.
 - **Batches** of at most `MAX_BATCH_BYTES` per slot in arrival order, fingerprinted with
   SHA-256, appended with the same `appendAll` as metrics (whole-request retry, backpressure,
   overload, `stale_epoch`, `too_large` re-split), without `seriesIds` (not metered).
@@ -223,10 +367,10 @@ decode is 400 (OTLP: a `google.rpc.Status` in the request's encoding); too large
 |---|---|
 | span | `trace_id` not 16 bytes or all zero; `span_id` not 8 bytes or all zero; `parent_span_id` not 0 or 8 bytes; kind not 0–5; status code not 0–2; start or end past 2^63−1 ns; start outside the accept window (24 h back, 5 min ahead); name, trace_state, status message, event name or link trace_state over 8,192 bytes; more than 128 attributes in a list, an empty key, a key over 1,024 bytes, a value over 65,536 bytes; more than 128 events or links; a link id of the wrong length or all zero; an event time past 2^63−1; the span over 256 KiB |
 | all spans of a resource and scope | a resource or scope attribute list breaking the attribute rules; scope name or version over 8,192 bytes; the entry over 256 KiB |
-| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name breaking `[A-Za-z_][A-Za-z0-9_]*` or over 1,024 bytes, a value over 8,192 bytes or with NUL, a repeated name (Loki), more than 128 entries or 64 KiB; an attribute with an empty key |
-| all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse |
-| span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit |
-| all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit |
+| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name that is empty or over 1,024 bytes, a value over 8,192 bytes or with NUL, more than 128 entries or 64 KiB, those of the resource and the scope counted in; an attribute with an empty key |
+| all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse; a JSON stream without `values` (counts as one entry) |
+| span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit. The same for a value nested more than 16 deep (until D116 that refused the whole request) |
+| all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit, or with a value nested more than 16 deep |
 | the request (413) | more than `maxSpans` / `maxLogRecords` (200,000 each), the body limits of metrics, more than `maxDecodedBytes` decoded or `maxJsonTokens` in a JSON body |
 
 New limits (`INGEST_LIMITS` may set them): `maxSpans`, `maxLogRecords`, `spanAcceptBackMs`,
@@ -264,6 +408,26 @@ involved.
   word therefore comes only from the platform (no entrypoint, the callee's CPU or memory limit, a
   lost connection), which is when the ruler falls back to Remote Write (D52).
 
+## A tenant's streams registered ahead (contracts/ingest.ts, D111)
+
+In production a shard refuses the first write of a new stream until the tenant's ledger has logged the
+stream's registration (`SHARD_REGISTRATION: "logged"`, D61), and edge answers that write 503 with
+`Retry-After`. `TenantStreams`, a second named entrypoint of the ingest Worker, does that step without
+a write. viz-control calls it for a new tenant and before it publishes a changed pool map, so the
+tenant's first writes find their streams registered.
+
+- **Who may call.** As for `RecordedSamples`: only a binding that names the entrypoint and whose
+  `props.caller` is in `TENANT_STREAMS_CALLERS` (`viz-control`).
+- **Which shards.** Exactly those edge would route the tenant's writes to under that map, in the three
+  pools (metrics, `{pool}/traces`, `{pool}/logs`), by the router's own functions. All three whatever
+  `INGEST_SIGNALS` says. The map is the caller's argument; `null` is the shared pool, `DEFAULT_POOL`.
+- **What it does.** It calls `ensureStream` on each shard, at most six at a time, and asks those that
+  are not yet registered again after 0.2 to 0.5 s: the ledger logs a registration about 0.2 s after it
+  committed it, plus one R2 write.
+- **Bounded.** It answers within 4 s whatever the shards do (`TENANT_STREAMS_WAIT_MS`): `registered`,
+  or `pending` with how many are. A shard that was asked goes on by itself. It never throws.
+- **Idempotent.** A stream that exists is left as it is; asked again, nothing is written.
+
 ## Active-series limit
 
 Every batch `edge` appends carries `seriesIds`, the `series_id` of each series table entry
@@ -273,11 +437,14 @@ the tenant's limit: `limits:<tenant>` in KV = `{ "active_series": N }`, default
 not "no limit". The share is the limit divided evenly over the tenant's slots, rounded up.
 
 When a shard answers `series_limit` it has stored nothing of that batch and names the new
-series that do not fit. `edge` marks those series, rebuilds its batches without them and
-appends again (at most three rounds, then the request is answered 429 for a retry). So a
-tenant at its limit keeps writing the series it has; only new series are dropped. Batches
-that come out byte-identical are recognised by their fingerprint; the rest are stored
-again and de-duplicated on read, as with any retry. The sender is told:
+series that do not fit. `edge` leaves the points that need one of them out (a histogram or a
+summary whole) and sends the rest of that batch again, before the next one, so no batch takes room
+that an earlier one counted on and no batch that was stored is sent again. A batch is sent at most five
+times (`MAX_SENDS`): from the third on with the count the shard last gave as its limit, so that the
+shard names every new series at once. That happens only if other requests take the room meanwhile;
+when the fifth is refused too, the request is answered 503 for a retry. So a tenant at its limit keeps
+writing the series it has; only new series are dropped. A series with points in two batches counts as
+refused where it was and as stored where it was. The sender is told:
 
 | Protocol | Answer |
 |---|---|
@@ -285,8 +452,8 @@ again and de-duplicated on read, as with any retry. The sender is told:
 | OTLP | **200** with `partial_success`: `rejected_data_points` includes the refused points and `error_message` carries the same text |
 
 Why the shard returns ids and `edge` filters, rather than `edge` splitting batches per
-series: `design/DECISIONS.md` D21. `test/limit.test.ts` (6 tests); mutants in
-`stack/scripts/mutants.mjs limit`.
+series: `design/DECISIONS.md` D21. `test/limit.test.ts` (11 tests); mutants in
+`stack/scripts/mutants.mjs limit` and `scripts/mutants.mjs 'points (D108): W'`.
 
 ## Memory per request (decode limits, D71; review M-3)
 
@@ -296,8 +463,7 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   push, protobuf and JSON) counts each key-value entry and array element, at any depth, against
   its item (`src/meter.ts`) before building it. At 65,536 the item is refused, the decoder builds
   nothing more of it and reads the rest only to check the wire, so a malformed body is still 400.
-  Items under the limit are checked exactly as before. `BUILT` counts what the decoders build, for
-  the tests.
+  `BUILT` counts what the decoders build, for the tests.
 - **No offsets per child.** A protobuf level is read twice (first what its children need and
   how many there are, then the children), so an empty scope, span or record costs its two bytes
   and nothing more. A resource is encoded once for all its scopes.
@@ -306,6 +472,37 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   `maxDecodedBytes`. A request's entries, streams, rows and series table count against that limit.
   Nothing refers to the body after decoding, and `index.ts` lets it go before the shards are
   written.
+- **At most six batches at once** (D108, every signal). A batch repeats the labels, or the resource, of what it
+  has rows of, so together they can be several times the decoded data. `edge` first plans them: which rows are in
+  which. Of a request of up to six it makes all, once. Of a larger one it makes each for its fingerprint and size,
+  lets it go, and makes it again when it is sent, one for each shard and at most six shards at a time; the
+  memory of a batch is given back when the shard has answered, not when the garbage collector comes to it. While
+  the fingerprints are made it can be seven: the six that are kept until it is known that there are more, and the one in hand.
+  The points of one series are put next to each other first, in the order they arrived, so that its labels are in as
+  few batches as can be. All of them together are at most `maxAppendBytes`.
+- **The series table** grows by doubling up to its limit, and what it did not need is given back once the request
+  is read, if that is more than 2 MiB. A series is found again by 30 bits of its hash mixed with two numbers chosen for the
+  request, and then by comparing its entry; what is compared in vain is counted (`MAX_COMPARED`).
+- **Labels are read only for a point that is stored** (OTLP metrics): its value and its time are looked at first, a gauge or sum
+  point with the attributes of the one before it has that one's series, and `maxLabelBytes` bounds the rest. After 4 MiB of
+  labels the series of a point is looked for by the point's own attributes, under its resource, scope and metric
+  (`src/seen.ts`; for a histogram also by its bounds): every byte is compared, and what is found has its labels read no more. What is
+  remembered for that takes at most 4 MiB, and about as much again while it grows. The buckets of a histogram after the first read only the labels from `le` on. The name of a
+  metric is made once for each of its types, however many data messages it has, and put before the labels of a point
+  only if another one stands there; it counts each time.
+- **Names and values up to their limits** (`src/text.ts`). A label name, a label value, a metadata name
+  or value, a log line, an attribute's typed or plain JSON is built up to its own limit and at most a
+  piece of 1,024 characters more: that is enough to refuse it, and what follows is not built. The JSON
+  of a nested value is exactly `JSON.stringify`'s below the limit. Attributes that become one label are
+  joined first and written once. A point's labels are read up to one more than a series may have, a log
+  level's metadata names up to one more than a record may have, a resource's labels up to
+  `maxBatchBytes`. Between requests only label names of keys up to 128 characters are remembered, at
+  most 4,096 of them. UTF-8 is checked on the bytes, without a string for each name and value.
+- **Metadata of a resource and a scope, once** (`Level` in `src/logs.ts`). What they give to every log
+  record is named, checked and measured once, and put in order and written once, when the first record
+  that is stored needs it. A record is refused or measured by what it brings itself; when it is stored,
+  the written entries are copied and its own put in their places. A scope without attributes uses
+  its resource's.
 - **JSON** is refused (413) above `maxJsonTokens` structural characters before `JSON.parse`, which
   builds every value at once; realistic OTLP and Loki JSON has one per 10 to 35 bytes (measured
   on the bodies below), hostile JSON one per 1.5.
@@ -313,14 +510,16 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
 **The model.** While it decodes, a request holds its body as received (at most `maxBodyBytes`,
 8 MiB) and decompressed (at most 8 MiB; gzip inflates through chunks of up to as much again), the
 decoded data so far (at most `maxDecodedBytes`, 16 MiB, in a buffer at most one row larger), and
-V8 heap: for protobuf, the item being decoded (at most 65,536 values; every protobuf body measured
-peaks at 6.9 MiB or less in workerd), for JSON, the parse tree (28.2 MiB at the token limit, the
-worst shape found) and the body's text (up to 8 MiB more, modelled). While the shards are written
-it holds the decoded data and its batches (about as large again) and no body. All but the V8 heap
-are ArrayBuffers. With every limit reached at once that is about 50 MiB for protobuf and 80 MiB for
-JSON (modelled from the parts); two such requests do not fit one 128 MB isolate. Realistic
-requests of 8,200 items (measured here) peak at 1.4 to 3.2 MiB of V8 heap as protobuf and 8.1 to
-17.1 MiB as JSON in workerd, and decode into 1.9 to 3.7 MiB (`Decoded` in the harness).
+V8 heap: for protobuf, the item being decoded (at most 65,536 values) and a few numbers for each
+series (at most 100,000; a protobuf body of as many series as a request may have peaks at 12.4 to 24.2
+MiB in workerd, every other one measured at 8.9 MiB or less), for JSON, the parse tree (28.2 MiB at
+the token limit, the worst shape found) and the body's text (up to 8 MiB more, modelled). While the
+shards are written it holds the decoded data and at most six batches (6 MiB) and no body. All
+but the V8 heap are ArrayBuffers. With every limit reached at once that is about 65 MiB for protobuf
+and 95 MiB for JSON, both while it decodes (modelled from the parts, which no one body measured reaches together); two such
+requests do not fit one 128 MB isolate. Realistic requests of 8,200 spans, records, entries, gauges or sums
+(measured here) peak at 1.4 to 3.2 MiB of V8 heap as protobuf and 8.1 to 17.1 MiB as JSON in workerd,
+and decode into 1.9 to 3.7 MiB (`Decoded` in the harness). Histograms take more ("With histograms", below).
 
 **Measured here** (`node bench/memory.mjs`; 2026-11-19, one run per case; workerd 2026-11-17 local,
 V8 heap only, from `--trace-gc`: "peak" is the largest heap a GC saw before collecting, garbage
@@ -374,10 +573,35 @@ million metadata pairs have empty values (dropped by the mapping; before, the en
 without them). Every other outcome is the same, and so are the batches of every realistic body
 (`bench/differential.mjs`). Node decode time is wall time of one synchronous run on a shared machine at load 7 to 9.
 
+**With histograms** (D108; measured on a GitHub runner, 2026-12-24, the same harness, workerd 2026-11-17 local). A point
+of the shape SDKs report by default (the 14 bounds of the HTTP conventions, 4 attributes, a scope with a name and a
+version, a resource of 5 attributes) is 17 rows and about 5.4 KiB of series table, against about 270 bytes for a gauge.
+
+| Body | Size | Rows stored | Points refused | Decoded | workerd, V8 heap peak / live / retained (MiB) | Node |
+|---|---|---|---|---|---|---|
+| 100,000 gauge points, no two alike | 3.23 MiB | 100,000 | 0 | 4.28 MiB | 12.4 / 8.6 / 3.7 | 21.0 / 13.3 / 7.3 |
+| histogram points of 400 bounds, no two alike | 3.98 MiB | 100,098 | 400 | 6.20 MiB | 16.9 / 16.7 / 3.9 | 23.3 / 11.0 / 7.4 |
+| 250 such points as JSON | 2.15 MiB | 100,098 | 1 | 5.25 MiB | 16.5 / 8.6 / 3.9 | 22.8 / 17.9 / 7.5 |
+| one histogram point of 4 MiB of buckets | 4.00 MiB | 0 | 1 | 0 | 0.6 / 0.1 / 0.1 | 1.1 / 0.2 / 0.1 |
+| 1,000 points as an SDK reports them | 410 KiB | 17,000 | 0 | 5.31 MiB | 3.5 / 1.6 / 1.2 | 5.0 / 3.1 / 2.1 |
+| the same as JSON | 577 KiB | 17,000 | 0 | 5.31 MiB | 4.1 / 2.2 / 1.2 | 8.1 / 4.3 / 2.1 |
+| 8,200 such points | 3.27 MiB | 51,017 | 5,199 | 16.00 MiB | 8.9 / 5.0 / 2.5 | 12.2 / 6.7 / 4.6 |
+| the same as JSON | 4.59 MiB | 51,017 | 5,199 | 16.00 MiB | 17.9 / 9.5 / 2.5 | 37.2 / 21.6 / 4.6 |
+
+The first row is a request `main` accepts too, which had not been measured: 12.5 / 8.7 / 3.7 there (measured here).
+The peak of the second moves with what V8 has not collected yet: 15.9 to 24.2 MiB in eight runs here (30.0 to 37.4 in
+Node). So `bench/memory.mjs --check` allows a request of 100,000 rows or more the budget of a JSON body, 32 MiB in
+workerd.
+
 Not measured: anything on Cloudflare (the isolate's memory as Workers reports it, under concurrent
 requests); ArrayBuffers in workerd (no API; the harness prints Node's).
 
 ## A 429 stores nothing; a known refusal is not decoded again (D77, 2026-11-28)
+
+(Since D116, 2026-12-24, a full buffer is answered 503 `ingest buffer is full; nothing was stored;
+retry the whole request`. Where this section and its measurements below say 429 for a full buffer,
+read that; 429 is left for the tenant's rate. The rule is the same: an answer that says nothing was
+stored is true, and a refusal after a stored part does not say so.)
 
 Two defects S10 measured on Cloudflare (`spikes/s10-signals-trial/README.md`, "Ingest"): a request
 refused at the end could be partly stored (one of a tenant's two span shards appended, the other
@@ -397,8 +621,8 @@ could store the first and refuse the second.
   drops a grant on a refusal under it).
 - **429 only if nothing was stored.** `appendAll` tracks whether any attempt newly stored a batch (an
   `ok` that is not a duplicate, or an append that threw). A full buffer after that, in any attempt
-  (re-route on a stale epoch, re-split on `too_large`, the active-series rounds, including the
-  third-round give-up that was a 429), is answered **503 `ingest buffer filled while the request was
+  (re-route on a stale epoch, re-split on `too_large`, the active-series limit, including giving up
+  after a batch's fifth send), is answered **503 `ingest buffer filled while the request was
   being appended; retry the whole request`** with the shard's `Retry-After`. The `unavailable`
   outcome now carries an optional `retryAfterMs`.
 - **Skew.** A shard without `reserve` (a release before D77 still running during a deploy), an error
@@ -547,19 +771,23 @@ Conflict risk with the unmerged branches: none in `edge/`.
 
 ## Not implemented
 
+- **Waiting for a registration instead of refusing.** A write to a stream nobody registered ahead (a slot
+  an older tenant never used, a shard that lost its storage) is answered 503 at once and is the sender's
+  to repeat; edge does not hold the request (D111, "Alternatives").
 - **D77's refusal before decoding is per isolate**, and the probe's answer is not carried into the
   append ("A 429 stores nothing; a known refusal is not decoded again").
 
 - Remote Write 2.0 (415), native histograms, exemplars, metadata.
-- OTLP histograms, exponential histograms, summaries and delta sums (reported in
-  `partial_success`). Scope attributes, `target_info`, start timestamps and exemplars
-  are ignored. zstd is refused with 415.
+- OTLP exponential histograms, and sums and histograms with delta temporality (refused in
+  `partial_success` with what the sender can change; D108 has what each would need). Exemplars, a
+  histogram's minimum and maximum, start timestamps, `target_info` and the scope of gauges and sums are
+  ignored without a word in the answer. zstd is refused with 415.
 - OTLP/gRPC. OTLP traces and logs and Loki push are decoded and appended, but only behind
   `INGEST_SIGNALS` (on in production from #21, D91; off by default elsewhere); stage 2 drains their shards into the ledger, `query/` reads
   them behind `QUERY_SIGNALS` (D62), the gateway routes both (stage 3), and the publisher reads
   them without publishing them (D64; "Needed changes" 2).
 - For traces and logs: OTLP `schema_url`, the span `type` field (OTLP 1.12, development), event
-  and link dropped-attribute counts, link flags, log `event_name`, resource `entity_refs`;
+  and link dropped-attribute counts, link flags, a log resource's count of dropped attributes, resource `entity_refs`;
   Loki's service-name discovery (a Loki stream without `service_name` keeps none); Loki's
   `parsed` field; metering active log streams; truncating over-long values instead of
   refusing the item; a per-tenant choice of OTLP stream labels.
@@ -568,7 +796,7 @@ Conflict risk with the unmerged branches: none in `edge/`.
 - Rate limiting at the edge. Quotas are the shard's job; the edge relays its backpressure
   and, while every shard of a tenant is inside an overload `Retry-After`, refuses that
   tenant's requests before decoding (an isolate-local hint, not a limit).
-- Key revocation faster than the 60 s cache, and any tooling to create keys.
+- Key revocation faster than the two caches (50 s together), and any tooling to create keys.
 - Metrics about the edge itself (rejections by reason, bytes per tenant).
 - Decoding without building: an item's attributes are still JavaScript objects while it is
   decoded (at most 65,536 values, 6.0 MiB at worst measured), not written from the wire to
@@ -632,7 +860,7 @@ What the tests establish:
   only their own rows. Five tenant-looking headers, a query string and labels naming
   another tenant do not move a write.
 - **Backpressure and idempotency.** With `tenantMaxBytes: 16` on one of two slots the
-  request gets 429 and `Retry-After: 1` while the healthy slot commits its batch. After
+  request gets 503 (429 until D116) and `Retry-After: 1`, and neither slot keeps a batch (until D77 the healthy one did). After
   the cap is lifted, the identical request gets 204 and each slot holds exactly one batch;
   a further duplicate changes nothing (`nextSeq` stays 2).
 - **Acknowledgement order.** With a stand-in shard namespace whose appends resolve on
@@ -686,8 +914,8 @@ the file. Every one makes at least one test fail.
 | 17 | Empty-valued labels kept |
 | 18 | Series id without the separator after the value |
 | 19 | Series id without the carry between its two halves |
-| 20 | OTLP histograms dropped without being counted |
-| 21 | Delta sums stored as if cumulative |
+| 20 | OTLP exponential histograms dropped without being counted |
+| 21 | Delta sums and histograms stored as if cumulative |
 | 22 | Remote Write 204 despite rejected samples |
 | 23 | Sample value passed through a JS number (NaN payload lost) |
 | 24 | Batches not split at the size limit |
@@ -717,10 +945,14 @@ over the active-series limit is 400 and the existing series are written, also at
 **Registration before writes (D61).** A shard's `registering` refusal (the stream's
 registration is not yet logged) is answered 503 with `Retry-After`, never 429, for Remote
 Write and OTLP, and is not taken for an overloaded shard: the tenant's next request still
-reaches the shard (`test/overload.test.ts`, "a stream being registered (D61)…"). Mutants,
+reaches the shard (`test/overload.test.ts`, "a stream being registered (D61)…"). Its text says what it is,
+"a new stream is being registered; retry the whole request", unless a shard of the same request is
+overloaded too. Mutants,
 run on a scratch copy and both caught by that test: `registering` answered 429 ("expected 429
 to be 503"), and `registering` noted as overload ("expected 1 to be 2"). This is release A's
-edge half of D61 (`shard/README.md`, "Needed changes elsewhere" 1).
+edge half of D61 (`shard/README.md`, "Needed changes elsewhere" 1). Production runs the shards that way since
+D111 ("A tenant's streams registered ahead"); every way in is tested against real shards and ledgers in
+`stack/test/registration.test.ts`.
 
 **Mutation check of 2026-11-19** (`node scripts/mutants.mjs` on a copy of `contracts/`,
 `shard/` and `edge/` in a scratch directory; each mutant against the whole suite): **41 of
@@ -799,13 +1031,136 @@ decoding.
 | E1 no reserve phase | OTLP traces: one shard full…; one shard, several batches… |
 | E2 a refusal at reserve still appends | the same tests |
 | E3 other grants not released | the shard that granted room gets it back… |
-| E4 429 after a stored part | a grant lost between the two calls…: 503, never 429; a shard without `reserve`… |
+| E4 a refusal after a stored part says that nothing was stored (it was "429 after a stored part" until D116) | a grant lost between the two calls…: 503, never 429; a shard without `reserve`… |
 | E5 grants not passed to the appends | inside the Retry-After…; after it, with room… (no grant left) |
 | E6 early refusal outlives the Retry-After | the same test |
 | E7 the probe holds room | the same test |
 | E8 every body of a suspect tenant refused early | another body of a refused tenant, and any body of another tenant… |
 | E9 no refusal before decoding | the same traces body sent while the buffer is full…; inside the Retry-After… |
 | E10 the probe ignored (refused until forgotten) | inside the Retry-After…; after it, with room… |
+
+### A refusal keeps the data (D116, 2026-12-24)
+
+`test/failures.test.ts` (new) sends one good request to every path in every encoding while the key-value store throws, and while
+`INGEST_LIMITS` is no JSON: 503 with `Retry-After`, in the form the path's senders read, with nothing of the error in it; a mistake of the
+sender is still a 4xx. The tests of a full buffer (`flow`, `atomic`, `admission`) expect 503 now. `npx vitest run --maxWorkers=2` with a
+fresh `--fsModuleCachePath`, 2026-12-31: 179 of 179; `tsc` clean. The mutants below: 6 of 6 killed, after the three files were green in the same copy.
+
+| Mutant (`scripts/mutants.mjs "status (D116)" -- test/failures.test.ts test/flow.test.ts test/atomic.test.ts`, on a copy) | Killed by, among others |
+|---|---|
+| a full buffer answered 429, which Prometheus drops | 503 with Retry-After for the whole request when one slot is full, nothing of it stored (D77, D116); a full retry stores nothing twice |
+| an unforeseen error answered 500, which OpenTelemetry senders drop | the key-value store does not answer: 503, and nothing of the error is echoed |
+| an unforeseen error without `Retry-After` | the same |
+| an unforeseen error is echoed to the sender | the same |
+| an unforeseen error on `/v1/metrics` answered in plain text, not as a `Status` | the same |
+| `INGEST_LIMITS` that is not JSON answered 500 | INGEST_LIMITS that is not JSON (a mistake in the deployment): 503 |
+
+What the senders themselves do was measured with `scripts/senders/statuses.mjs` ("What senders do with each status"). Not tested: a real
+sender against a viz whose buffer is full, and any of this on Cloudflare.
+
+### One item and not the request (D116, 2027-01-01)
+
+What the tests hold, each of which fails on the sources before the change:
+
+- *What cannot be read costs its item* (`test/decode.test.ts`, `test/decode-metrics.test.ts`): a value nested 17 deep in a point, span, record,
+  resource or scope refuses what it belongs to, in protobuf and JSON, 16 deep is stored, and so is the rest of the request; a byte that is not
+  UTF-8 becomes U+FFFD wherever a string can stand.
+- *What a log record has beside its attributes* (`test/logs.test.ts`) is stored as metadata, an attribute of the same name wins, and with 128 entries, or
+  64 KiB less a few bytes, what fits is added and nothing is refused. `test/levels.test.ts` compares 400 random resources with a model that is written without the lists made once.
+- *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values`, or with `null`, refused alone, exactly 128 names stored and 129 refused, and streams with neither
+  `job` nor `instance` spread over the tenant's shards.
+
+**Against `main`** (`node bench/differential.mjs origin/main --seeds 1`, 10,254 requests): 9,045 the same, 204 the same but for a reason's words, 1,005 different. To see
+what the differences come from, three parts of the change were taken back in a copy: what stands beside the attributes, the new route, and the words of the
+reason for a name. Then every request for logs and traces over OTLP is the same byte for byte. What is left is 83 Loki pushes with names that are mended (and 7
+with another reason, because the name is no longer one), and 489 damaged metrics requests: 103 that were refused whole are taken, and 386 are refused with another word of what is malformed.
+
+**Decode time**, ordinary bodies of 8,200 items, lower quartile of 30 runs taken by turns with `main` (measured here, load 1 to 3): OTLP logs 25.6 ms and 26.8 ms on `main`, as JSON
+48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
+8,200 entries.
+
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, after the merge with main (#62) and the review (`design/reviews/d116-ingest-rest.md`): 321 of 321; `tsc` clean. Real senders with the files of "Send data" as printed
+(Prometheus, the Collector, Alloy, Promtail; `e2e/suites/ingest-senders.e2e.mjs`) against a whole viz on this machine: 5 of 5.
+
+**Other readers.** `scripts/otel-corpus.mjs` now sends scopes, event names, counts of dropped attributes and metadata names to be mended. Seeds 1 and 2, scale 2 (3,949 spans, 11,576 log entries):
+flushed and read back by `engine/storage/readback`, and by PyArrow 27.0.0 and DuckDB 2.0.1 (549,225 checks), without a difference from what the generator expects.
+
+**Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): 47 of 47 of this change are killed, and so are the six of
+"A refusal keeps the data" again. Of the 20 named `levels:`, which the change touches, 19: "a metric without points is refused" lives, as below. Two older mutants lived
+at first, because the tests that caught them had shown something that is no longer refused: "a value past the limit not read" (they now have a value cut short) and
+"UTF-8 surrogates accepted" (the test of `validUtf8`, which Remote Write uses, now tries every first byte with every second). Both are killed.
+
+| Mutant | Killed by, among others |
+|---|---|
+| deep: a value nested too deep refuses the request (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (traces and logs, JSON) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (metrics, protobuf) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (traces and logs, JSON) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (metrics, protobuf) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: off by one, 16 deep is refused (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: off by one, 16 deep is refused (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| utf8: a byte that is not UTF-8 refuses the request (metrics) | bytes that are not UTF-8 are stored as U+FFFD, in a metric's name and in the key and value of an attribute, as in traces and logs |
+| utf8: a byte that is not UTF-8 refuses the request (traces and logs) | bytes that are not UTF-8 are stored as U+FFFD, and cost nothing else |
+| push: a metadata name that breaks the rule is stored as it came | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: an empty metadata name is stored | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: the last of the metadata values that meet under a name is kept, not all | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: values that are joined are not measured together | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: an entry keeps the metadata of the one before it (JSON) | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: an entry keeps the metadata of the one before it (protobuf) | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: JSON without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: protobuf without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream without values is passed over in silence | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream without values refuses the push | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream whose values are null is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: the 129th metadata name is left out and nobody told | Loki push: an entry may have 128 metadata names, and one more refuses it |
+| beside: the scope name is dropped | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
+| beside: the scope version is dropped | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
+| beside: the event name is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: the record's dropped count is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: the scope's dropped count is dropped | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: an event name is read from protobuf only | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: an event name is read from JSON only | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: a record keeps the event name of the one before it | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: a record keeps the dropped count of the one before it | is stored as metadata: the scope's name, version and dropped count, the event name and the record's dropped count |
+| beside: a JSON count of the wrong type refuses the request | of the wrong type in JSON, it is as if it were not there |
+| beside: the scope wins over an attribute of its name | an attribute of the same name wins, whether it is the resource's, the scope's or the record's |
+| beside: the event name wins over the record's attribute | an attribute of the same name wins, whether it is the resource's, the scope's or the record's |
+| beside: the event name wins over the scope's or resource's attribute | an attribute of the same name wins, whether it is the resource's, the scope's or the record's |
+| beside: a full row is refused for what stands beside its attributes | never costs a record: what does not fit in the row's limits is left out |
+| beside: what does not fit takes the rest with it | never costs a record: what does not fit in the row's limits is left out |
+| beside: what does not fit ends the list, though the next entry would | never costs a record: what does not fit in the row's limits is left out |
+| beside: what stands beside is added in another order | never costs a record: what does not fit in the row's limits is left out |
+| beside: a scope name with a NUL byte or too long is stored | never costs a record: what does not fit in the row's limits is left out |
+| route: Loki streams with neither job nor instance all go to one shard | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
+| route: a stream with an instance and no job is routed by itself | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
+| route: a stream without a sender is routed by its place in the push | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
+| push: /api/v1/push is not served | /api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does |
+| push: /api/v1/push is taken for OTLP | /api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does |
+
+Not tested: any of this on Cloudflare.
+
+### When a secret ends, and how long a changed key is taken as it was (D114, 2026-12-24)
+
+Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: 175 of 175 in 16
+files. (Beside other jobs a test of `admission.test.ts`, which sends bodies of several MiB, once ran past vitest's 5 s.) The three new tests fail on the source before. New, in `test/auth.test.ts`, with the clock given:
+
+- a secret whose record names an end works a millisecond before it and is refused at it, with one read of KV in
+  all: from the record the isolate still has cached;
+- a record without the field, as a release before D114 writes it, has no end of its own; an end that is not a
+  whole number of milliseconds authenticates nobody;
+- a key that is disabled is taken as it was for 20 s in an isolate and refused after them, and KV is asked for a
+  copy at most 30 s old. That KV keeps to that is Cloudflare's documentation, not measured.
+
+| Mutant (`scripts/mutants.mjs`, on a copy, against `test/auth.test.ts`) | Killed by |
+|---|---|
+| a secret's end is ignored | is refused from the moment its record names… |
+| a secret works at the moment it ends | the same test |
+| an end that cannot be read counts as none | without the field… an end that cannot be read authenticates nobody |
+| a changed key is taken as it was for a minute by the isolate | is taken as it was for 20 s in an isolate… |
+| a changed key is taken as it was for a minute by KV's cache | the same test |
 
 ### The review of D77 (2026-11-28)
 
@@ -827,7 +1182,8 @@ killed**, and the fixes' own three killed:
 | R2 the probe ignores a changed pool or epoch | R2: a remembered body is decoded again when the tenant's map moved… |
 | R3 the body key without path, content type and encoding | R3: the same bytes under another content encoding are not the remembered body |
 | R4 a duplicate counts as stored | R4: a duplicate is not counted as stored… (429) |
-| R5 series rounds exhausted: 429 even after a stored part | R5: the series rounds give up after a part was stored: 503, never 429 |
+| R5 series rounds exhausted: 429 even after a stored part (since D116: says that nothing was stored) | R5: the series rounds give up after a part was stored: 503, and not told that nothing was stored |
+| R5 series rounds exhausted: does not say that nothing was stored (2026-12-31; until then it said that the buffer was full) | R5: the series rounds give up with nothing stored: 503 that says so… |
 | R6 an accepted body is not forgotten | R6: an accepted body is forgotten…; m-5 "…an accepted body is forgotten" |
 | R7 every body hashed, no suspect gate | Remote Write: a refused body sent again…; `flow` OTLP gets 429… |
 | R8 the probe's `overload` answer ignored | R8: a probe answered `overload` is a 503 at once, not a decode |
@@ -841,6 +1197,36 @@ that no longer applied to `route.ts` (written before D77 changed it) were re-anc
 killed; **"a shard status edge does not know counts as stored" survived**, equivalent as before (the
 fail-closed check at the end of `appendAll` refuses an unknown status whatever `appendSlot` does with
 it). `node scripts/mutants.mjs --check`: all 127 patterns apply.
+
+### Streams registered ahead, and the refusal's own words (D111, 2026-12-24)
+
+`npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>`: **184 passed (17 files)**; `npx tsc --noEmit` clean.
+New: `test/streams.test.ts` (11) and one test in `test/overload.test.ts`. The shards here have no ledger, so
+these tests cover who is asked, how often and for how long; that a stream is registered in the end, and
+what a sender then sees on each path, is tested with the real ledger in `stack/test/registration.test.ts`
+and through control in `stack/test/gateway/registration.e2e.test.ts`.
+
+**Mutants** (`node scripts/mutants.mjs 'streams (D111)'` and `'D61: a'`, on a GitHub runner, in a full copy of the
+checkout without `.git` in which the unmutated tests passed first, a fresh module cache each): **18 of 18
+killed.** Run again on 2026-12-31 at `cd5c839c`: the suite 192 of 192, the 14 of `'streams (D111)'` killed. For the shard that hangs, that run had
+no result, because the test then ended by its own time limit; its stand-in hangs for three seconds now, and the mutant fails on what the test expects.
+
+| Mutant (`src/streams.ts` unless named) | Caught by |
+|---|---|
+| asked for metrics only; for the tenant's first slot only; for every slot of the pool | "asks once per slot of the tenant for metrics, traces and logs…", "the shards it asks are exactly those edge sends the tenant's writes to…" |
+| a shard that answers "not registered" is taken as done; asked once, never again; a registered one is asked again | "asks the shards still waiting again, and only those…" |
+| a shard that fails is taken as done; one that hangs is waited for without end | "answers in time whatever the shards do…" |
+| more than six calls at once | "holds at most six calls at once" |
+| a shard there was no time to ask is taken as done | "a shard there was no time to ask is not counted as registered…". It survived until that test was added |
+| the caller is not checked | "refuses a binding that does not name control…" |
+| the tenant id is not checked; a map edge would not route with is used; no limit on the slots | "refuses a tenant or a map edge would not route with…" |
+| a registration under way is called an overload (`src/route.ts`) | "a stream being registered (D61)…" |
+| an overload beside a registration is called a registration (`src/route.ts`) | "one shard overloaded and another registering…" |
+| a stream being registered answered 429; or noted as an overloaded shard (`src/route.ts`) | "a stream being registered (D61)…" |
+
+Three older patterns of `scripts/mutants.mjs` do not apply to the present source (`--check` lists them: "no
+re-split after too_large", "E7 the probe holds room", "R9 an early refusal's Retry-After fixed at 1 s"). They did
+not before this change either, and nothing here re-ran them.
 
 ### Stage 3 of traces and logs (2026-11-19)
 
@@ -936,8 +1322,7 @@ apart so it carries over to a tree with metrics only), bodies written by hand in
   more is refused; a span of exactly 128 events and 128 links is stored with every one; a resource
   and its scope are counted together; exactly `maxDecodedBytes` is accepted and a byte less is 413
   (metrics, spans, logs); exactly `maxJsonTokens` is accepted and one less is 413 (each endpoint).
-- **The rest is still read**: past the limit a body nested 18 deep, a truncated field or invalid
-  UTF-8 (metrics) is still 400; JSON still checks every value's type.
+- **The rest is still read**: past the limit a truncated field is still 400; JSON still checks every value's type.
 - **Through the Worker**: each endpoint answers with its status (OTLP `partial_success`, Loki 400)
   and stores the rest; a resource copied into more series or entries than `maxDecodedBytes` is
   413 and nothing is stored.
@@ -990,9 +1375,8 @@ Remote Write 204; 12). The other subsets do not touch the decoders.
 | off by one: events past the 128th built (a span of 128 events loses one) | stores a span of exactly 128 events and 128 links, every one … (**survived** the first run; the test was added for it) |
 | off by one: links past the 128th built | the same |
 | a value past the limit not read (a malformed body accepted) | still reads the rest of an item it has stopped building: a malformed body is 400 |
-| invalid UTF-8 in a key not built goes unchecked (metrics) | still reads the rest of a point it has stopped building: a malformed body is 400 |
 | overlong three-byte UTF-8 accepted | `validUtf8` agrees with a fatal TextDecoder … (its first pattern deleted a line and broke the syntax, a kill that proved nothing; re-anchored to change the bound) |
-| UTF-8 surrogates accepted | still reads the rest of a point …; `validUtf8` agrees … |
+| UTF-8 surrogates accepted | `validUtf8` agrees … (**lived** once the metrics test that caught it was gone, D116: the random strings hold no surrogate; the test now tries every first byte with every second) |
 | JSON tokens off by one (a body of exactly the limit refused) | JSON bodies: more than maxJsonTokens … is 413 before parsing, as many is accepted |
 | JSON structure inside strings counted | the same |
 | series labels past maxDecodedBytes accepted (metrics) | metrics: a resource copied into more series bytes than maxDecodedBytes is refused whole (413), nothing stored |
@@ -1023,6 +1407,371 @@ patch, no conflicts): `npx tsc --noEmit` clean, `npx vitest run --maxWorkers=2` 
 (main's 71 and these 13), and `bench/differential.mjs origin/main` above shows the decoded batches
 equal `main`'s. Its contract text is `contracts/BATCH.md`, "Decode limits" (the metrics bullets).
 
+### Histograms and summaries (D108, 2026-12-24; the bounds and the repairs of its review 2026-12-31)
+
+```
+npx tsc --noEmit && npx vitest run --maxWorkers=2 --fsModuleCachePath <a fresh directory>
+node scripts/prometheus-otlp.mjs http://127.0.0.1:9090 --seeds 1000        # random requests, a Prometheus server beside it
+go run scripts/canonical-numbers.go > test/canonical-numbers.json           # how Go writes 469 numbers
+node bench/differential.mjs origin/main --gauges-and-sums --seeds 1         # everything else is as it was
+node bench/memory.mjs --check
+node scripts/mutants.mjs 'points (D108)' && node scripts/mutants.mjs 'cost (D108)'   # on a copy outside the checkout
+```
+
+**Last run, here, 2026-12-31: 297 passed, 0 failed in 24 files; `tsc --noEmit` clean.** What is about D108:
+
+- `test/histograms.test.ts`: the rules one by one, the last ones through the Worker with real shards.
+- `test/histograms-model.test.ts` against `test/histogram-model.ts`, a second implementation of the mapping that shares
+  no code with `src/`. Random requests, each as protobuf with packed and with unpacked numbers and as JSON, give
+  exactly the model's rows and its count of refusals; cut into batches of any size, no batch ends inside
+  a point. Requests with little room beside their gauges are never a 413 and hold the points the model says. Requests
+  with random series refused lose exactly the points that need them.
+- `test/request-cost.test.ts`: what one request may cost. How many batches are in memory, that a request of up to six
+  makes each once, that the points of a series are in as few batches as can be, both byte limits at their edge for every
+  signal, which points have their labels read, how the series table grows, series that share a hash, and that the place of a
+  series is another in each request.
+- `test/limit.test.ts`: the active-series limit. Random requests over one to three shards, against stand-in shards that only
+  meter series: every request is answered with exact counts, each point is stored whole or not at all, one whose series
+  are all active always is, and no batch that was stored is sent twice.
+- `test/fixtures.json` has two histograms, a summary and an exponential histogram written by protobufjs.
+
+**Against Prometheus** (`scripts/prometheus-otlp.mjs`, 2026-12-24, before the repairs; 6,000 random requests, 117,202 points, 630,692 samples, 415,937 of them
+with a scope's labels): what Prometheus 3.17.0 stored and what these decoders make of the same bytes are equal sample by
+sample. So are 1,000 requests with a build of Prometheus' main branch that writes canonical `le`. Both ran with
+`promote_scope_metadata: true`; the labels it also puts on gauges are left out of the comparison. The program leaves out what the two answer
+differently on purpose (malformed points, exponential histograms, delta, the sum of a stale point, a point's attribute with
+the name of a scope's label); `spikes/s31-otlp-histograms/README.md` has those one by one, and the same comparison with real
+SDKs, the Collector and Grafana. Again on 2026-12-31 with the repairs, here: 1,000 requests, 17,707 points, 93,740 samples, none different from
+3.17.0 or from the build of the main branch, and none from 3.17.0 after the second review's repairs.
+
+**What did not change.** `bench/differential.mjs origin/main --gauges-and-sums --seeds 1` (here, 2026-12-31) compares what each series
+and stream is stored as, the counts and the answer, for metrics without histograms, traces, logs, Loki push and Remote Write.
+Of 10,248 requests 9,991 are the same and 219 differ in the text of a reason only: a point without a value, or outside the accept window,
+is named for that now, whatever is wrong with its labels. 38 differ, all of them damaged protobuf
+bodies: the scope of a metric is read now, so 21 that were stored are 400, and 17 are 400 with another text. A gauge or sum without a
+name is refused now. In 110 requests the rows of a batch are in another order, because the points of a series are put together.
+
+**Decode time of ordinary bodies** (Node 22, here, 2026-12-31, medians of 40, `main` (2378991a) and this branch by turns, milliseconds):
+
+| Body | Decoding, before and now | Batches, before and now |
+|---|---|---|
+| OTLP metrics, protobuf, 8,200 points | 27.8, 29.0 | 2.3, 2.6 |
+| OTLP metrics, JSON | 36.7, 39.0 | 2.4, 2.8 |
+| OTLP traces, protobuf, 8,200 spans | 43.8, 42.7 | 7.7, 6.9 |
+| OTLP traces, JSON | 85.0, 89.3 | 7.9, 7.0 |
+| OTLP logs, protobuf, 8,200 records | 40.6, 30.2 | 5.6, 4.9 |
+| OTLP logs, JSON | 58.9, 55.2 | 5.0, 4.3 |
+| Loki push, snappy and JSON, 8,200 entries | 11.4, 11.2 and 13.0, 13.3 | 3.8, 3.5 and 3.9, 3.5 |
+| OTLP histograms, protobuf, 1,000 and 8,200 points | 0.2, 29.3 and 1.3, 118.5 | none before; 5.8 and 17.9 |
+
+Histograms were counted and not stored before. `main` was without the change to the metadata of logs. On the loaded machine a difference under a fifth says little. Before `main` was merged, a body of 15,200 points and
+one of Remote Write with 16,000 samples took 46.1 and 46.2, and 18.8 and 18.9.
+
+**Memory.** `bench/memory.mjs --check`, here, 2026-12-31: every case within its heap budget. 8,200 default histogram points peak at 8.9 MiB of V8 heap
+in workerd (the harness keeps all batches, where the Worker holds at most six). On Cloudflare, with the six-batch rule, ten default Collector batches at
+once left the isolates of the request path at 71 MiB or less (`spikes/s31-otlp-histograms/README.md`, "The second stage").
+
+**What a name costs** (Node 22, here, 2026-12-31). 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
+in them can be stored, and 0.20 s, to the limit (2027-01-01), if each needs the name again.
+
+**What finding a series costs** (Node 22, here): a request of 100,000 ordinary series takes 0.19 to 0.20 s, 0.21 s before. One whose series
+all share a hash is a 413 after 0.02 to 0.03 s.
+
+**Mutants** (`scripts/mutants.mjs`, here, 2026-12-31, on a copy outside the checkout whose unmutated tests had passed first, no module
+cache): **105 of 105 killed.** "The model" is `test/histograms-model.test.ts`. The third column is the first test that failed.
+Three more survived and are gone with what they were about: two lines that forgot the name of a metric between scopes, though each scope names its
+metrics anew, and the order in which replaced labels get their own values back, of which none is replaced twice any more.
+
+| | Mutant | Caught by |
+|---|---|---|
+| H1 | bucket counts not cumulative | the model: its rows, exactly |
+| H2 | no carry between the halves of a cumulative count | the model: its rows, exactly |
+| H3 | counts rounded to doubles before they are added | the model: its rows, exactly |
+| H4 | +Inf is the sum of the buckets, not the count | the model: its rows, exactly |
+| H5 | a sum of 0 stored for a histogram without one | the model: its rows, exactly |
+| H6 | a summary without a sum gets no _sum | without quantiles only the sum and the count; a summary always has a sum |
+| H7 | a last bound of +Inf stored as a second +Inf bucket | the model: its rows, exactly |
+| H8 | le as JavaScript writes the number | the model: its rows, exactly |
+| H9 | le has no exponent below 1e21 | the model: its rows, exactly |
+| H9b | le has an exponent of one digit | the model: its rows, exactly |
+| H10 | the sum of the point before is kept | the model: its rows, exactly |
+| H11 | a quantile without a value gets the one of the point before | the model: its rows, exactly |
+| H12 | unpacked bucket counts not read | the model: its rows, exactly |
+| H13 | 64-bit counts of JSON read as doubles | adds counts as 64-bit integers, and rounds only the result to a double |
+| H14 | the unit 1 written as _ratio on a histogram | names: the unit is added as for a gauge, but the unit 1 gives no _ratio |
+| H15 | a sender's own le on the bucket series as well | the model: its rows, exactly |
+| H16 | a sender's own le lost from the sum and the count | the model: its rows, exactly |
+| H17 | a resource's own le lost after a refused point | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| S1 | a stale point leaves its _sum alone | the model: its rows, exactly |
+| S2 | a stale point needs its counts | ends every series the metric may have, the sum included, without needing counts |
+| S3 | NO_RECORDED_VALUE ignored on a histogram or summary | ends every series the metric may have, the sum included, without needing counts |
+| R1 | bounds out of order accepted | the model: its rows, exactly |
+| R2 | a bound given twice accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R3 | a first bound of NaN accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R4 | counts that do not match the bounds accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R5 | bounds without any counts accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R6 | one quantile twice accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R7 | a histogram outside the accept window stored | a JSON field of the wrong type is named |
+| R8 | the first metric refused for a reason not named | partial_success counts data points, not series, and names the first metric of each reason |
+| R9 | more buckets held than a batch can have | a point of more rows than one batch holds is refused, however many buckets the sender claims |
+| W1 | no check for room: a histogram over the limits is a 413 | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W2 | a sender's own le not in the room asked for | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W3 | a point of more than one batch accepted | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W4 | histograms decoded before gauges | the model: its rows, exactly |
+| W5 | the rows of a point not marked as one | the model: its rows, exactly |
+| W6 | at the series limit only the refused series' rows left out | at the active-series limit lose the points of the refused series, whole, and nothing else moves |
+| W7 | partial_success counts samples, not points, at the series limit | at the active-series limit a point is left out whole, the rows of its active series too |
+| W8 | a batch is sent once at the series limit | R2: a metrics request at the active-series limit (its batches sent again, then 400): no grant is left, and another tenant is not refused for load |
+| W9 | a batch sent again until it is given up | R5: the edge gives up at the active-series limit when other senders keep taking the room: 503, which says that nothing was stored only if that is so |
+| W10 | the limit is not lowered when others take the room | leaves no room from the third time on, when others take what there was |
+| W11 | a batch refused for the series limit is dropped whole | Remote Write: 400 (not retried) naming the limit when new series do not fit; existing series are written, also at the limit (review R-4) |
+| W12 | only the last refusal is reported | a request of many batches at the limit is answered at once: every point is stored whole or counted |
+| W13 | what the attempt before a newer map was refused is reported | reports only what the attempt that counts was refused, when the shard map is a newer one |
+| W14 | the count of the last shard reported, not of the fullest | names the count of the fullest shard, whichever answered last |
+| C1 | the scope not on the series of a histogram (protobuf) | the model: its rows, exactly |
+| C2 | the scope on gauges and sums as well | the model: its rows, exactly |
+| C3 | a gauge or sum of two metrics in one series: the sender is not told | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C4 | a histogram of another metric written over the first | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C5 | only a histogram's first series looked up | a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one |
+| C6 | only a histogram's first series taken | a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one |
+| C7 | a series goes to each metric that is noted | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C8 | a scope known by its name alone | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C9 | a scope's attributes do not make it another | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C10 | the order of its attributes makes a scope another | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C11 | the fields of a scope run together | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C12 | an attribute called name in the place of the scope's name | the model: its rows, exactly |
+| C13 | the same, only of a scope without a name | the model: its rows, exactly |
+| C14 | a field the scope does not have hides the resource's label | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C15 | the resource's label wins over the scope's | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C16 | the resource's label stays replaced under the next scope | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C17 | the labels of the last scope looked for under the next | the model: its rows, exactly |
+| C19 | a scope with too many attributes accepted | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C20 | a scope counted without its resource (protobuf) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C21 | a scope counted without its resource (JSON) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C22 | the scope's fields read only where they stand before the metrics | the model: its rows, exactly |
+| N1 | the marks of a point's rows lost when the arrays grow | the model: its rows, exactly |
+| N2 | the metrics of the first series forgotten when the array grows | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| N19 | the stale flag seen only when it is the only one | ends every series the metric may have, the sum included, without needing counts |
+| N21 | counts past 2^64 do not wrap | adds counts as 64-bit integers, and rounds only the result to a double |
+| U4 | a JSON field of the wrong type is not reported | a JSON field of the wrong type is named |
+| U5 | a JSON scope that cannot be read refuses the request | a JSON field of the wrong type is named |
+| U6 | the flags of a JSON point that are not a number ignored | the flags of a JSON point may be a decimal string |
+| J1 | attributes of a histogram joined as they arrive | the model: its rows, exactly |
+| J2 | attributes of a scope joined as they arrive | are joined in the order of their names on a histogram, a summary and their scope and resource, whatever order they come in |
+| J3 | attributes of a gauge's resource joined in the order of their names | are joined as they come on a gauge or sum, as those that are stored have been |
+| G1 | a point's labels taken from a buffer they are no longer in | stores a data point of exactly 65,536 values, and refuses one more |
+| K1 | all batches of a request in memory | whatever it was decoded into: 12 shards of 4 batches |
+| K2 | every shard at once | whatever it was decoded into: 12 shards of 4 batches |
+| K3 | a batch stays in memory after it is sent | whatever it was decoded into: 12 shards of 4 batches |
+| K4 | a batch made for its fingerprint stays in memory | whatever it was decoded into: 12 shards of 4 batches |
+| K5 | the batches of a small request made twice | one of no more than six batches makes each of them once |
+| K6 | the bytes of a request's batches not limited | metrics: exactly as many are taken, one byte less is a 413 |
+| K7 | those of spans not counted | every signal: 413 that says what to do, and nothing is stored |
+| K8 | those of logs not counted | every signal: 413 that says what to do, and nothing is stored |
+| K9 | the points of a series where they arrived | puts the points of one series together, so that its labels are in as few batches as can be |
+| K10 | the labels of a point outside the accept window read | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| K11 | the labels of the point before read again | once for points that follow one another in a series, and for each that does not |
+| K12 | a point with another attribute value taken for the one before | histograms take what the gauges and sums leave of a request, wherever they stand in it, and are never the reason for a 413 |
+| K13 | a point of another metric taken for the one before | every signal: 413 that says what to do, and nothing is stored |
+| K14 | label bytes of gauges not limited | gauges and sums past it: 413 that says what to do, nothing stored |
+| K15 | label bytes of histograms not limited between points | histograms past it are refused one by one, also in the middle of one, and the gauges are stored |
+| K16 | label bytes of a histogram not limited between its series | histograms past it are refused one by one, also in the middle of one, and the gauges are stored |
+| K17 | labels without a value not counted | counts labels without a value, which are looked at and dropped |
+| K18 | what is compared in vain not limited | compares series that share a hash up to a limit, then the request is a 413 |
+| K19 | the same places in the series table for every request | chooses the place of a series anew for each request |
+| K20 | the series table grows by an entry at the limit | grows by doubling, also at the limit, and is copied for no point of a series it has |
+| K21 | the room of the series table not given back | grows by doubling, also at the limit, and is copied for no point of a series it has |
+| K22 | a metric's name not counted | once for points that follow one another in a series, and for each that does not |
+| K23 | a metric's name written for each of its data messages | once for points that follow one another in a series, and for each that does not |
+| K24 | a metric named before a point of it is stored | not for a point that has no value or no time to be stored at |
+| K25 | the name of a metric left where the last scope had it | the name of a metric is behind the labels of its own scope and resource |
+| K26 | the comparisons that put labels in order not counted | counts what it takes to put labels in order |
+
+**The mutants of earlier changes.** The code of 19 of them moved, so their patterns were rewritten and they ran again, here, against the
+test files of the request path: 19 of 19 killed. Three of them (a label set larger than a batch, no re-split after `too_large`, an overload refusal not remembered) by files that
+the first selection left out, so they ran against the whole suite. The 16 mutants of `stack/scripts/mutants.mjs limit`: 16 of 16 killed, here.
+The others were not run again since the run of 2026-12-24, on GitHub runners, in which 124 of 127 were killed. The three that
+survived there: "2xx on shard error" and "a shard status edge does not know counts as stored" each remove one of two checks, and "JSON tokens
+counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"` catches it.
+`node scripts/mutants.mjs --check`: all 325 patterns apply.
+
+### The series of a point is found again by its own attributes (D108, 2027-01-01)
+
+`src/seen.ts` and `test/request-cost.test.ts`; the model in `test/histograms-model.test.ts` takes its JSON and its unpacked
+protobuf requests with the look from the first point on (`Collector.seenFrom = 0`) and its packed ones without.
+
+**Decode time of ordinary bodies** (here, 2027-01-01, `main` (83190574) and this branch by turns, milliseconds; the lower quartile of 40 in Node 22, the
+median of 20 requests in workerd):
+
+| Body | Node, before and now | workerd, before and now |
+|---|---|---|
+| OTLP metrics, protobuf, 8,200 points | 28.4, 31.1 | 32.1, 36.2 |
+| OTLP metrics, JSON | 35.2, 38.6 | |
+| OTLP histograms, protobuf, 1,000 points | 28.0, 16.9 | 26.4, 21.0 |
+| OTLP histograms, JSON, 1,000 points | 31.1, 19.9 | |
+| OTLP histograms, protobuf, 8,200 points | 107.6, 85.1 | 97.0, 81.6 |
+| OTLP histograms, JSON, 8,200 points | 137.2, 111.2 | |
+
+So histograms take a fifth to two fifths less time, and gauges and sums about a tenth more. Slower too are points that are all new and have large labels of their
+own, which are hashed once more: 1,000 gauges with one value of 7,900 characters take 51 ms and took 36 (measured here, in the review).
+
+**On Cloudflare** (measured there 2027-01-01, on a stage with this change, five requests a kind, each in a minute of its own): bodies of 3.2 to 4.0 MB that are refused at the
+label limit (413) cost the ingest Worker 0.2 to 0.6 s of CPU (medians 0.21 to 0.50 s). Before the change the three worst kinds cost 3.3 to 3.7, 1.3 to 2.0 and 7.6 to 8.2 s. Part of that was the hash:
+numbers over 2^30 are heap objects in workerd's code that is not optimised yet, and no number in it needs more than 30 bits now.
+
+**Label bytes read**, MiB, before and now, with the resource of a Java service in Kubernetes (18 attributes, measured here): 8,192 gauge points in 8 exports of
+1,024 series 6.7, 4.8; 30,000 in 5 exports 24.6, 8.9; 8,192 histograms of their own series 25.6, 14.8; 512 histograms in 16 exports 139.5, 12.0; with 30 attributes more,
+8,192 histograms of their own series 44.2, 29.6. The last is the most that a request of this kind was seen to read.
+
+**Nothing else changed.** `bench/differential.mjs origin/main --seeds 1,2`, and again with `--seen`: 10,476 requests each, all identical, the reasons of refusals too.
+Prometheus 3.17.0 stored the same for 1,000 random requests, looked for from the first point on.
+
+**Mutants** (here, on a copy outside the checkout, no module cache): 64 of 64 killed: the 32 below (R2, R7 and R8 are the review's, `design/reviews/d108-histograms-3.md`), K1 to K26
+of D108, four of its others and the two of the series hash whose code moved. Two more survived and are gone with what they were about: a check before a write that does nothing, and a
+place that was noted again for each bucket though the first stays right.
+
+| | Mutant | Caught by |
+|---|---|---|
+| F1 | the bytes of a part not compared | parts are told apart by all their bytes and by what they stand under |
+| F2 | what a part stands under not compared | parts are told apart by all their bytes and by what they stand under |
+| F3 | the length of a part not compared | parts are told apart by all their bytes and by what they stand under |
+| F4 | no limit on what is remembered | there is room for 4 MiB of them, and what does not fit, or what is under it, is not found |
+| F5 | a part under one that has no room taken for one under the root | there is room for 4 MiB of them, and what does not fit, or what is under it, is not found |
+| F6 | a node counts for nothing | there is room for 4 MiB of them, and what does not fit, or what is under it, is not found |
+| F7 | the bytes lost when their array grows | a resource is read once for each series, in every export that has it |
+| F8 | the nodes lost when their array grows | parts are told apart by all their bytes and by what they stand under |
+| F9 | no mark between a name and its value | once for points that follow one another in a series, and for each that does not |
+| F10 | a label in the place of another without its name | not under another resource, scope, metric or type, nor with other attributes, bounds or rows |
+| F11 | a histogram without its bounds | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| F12 | a histogram without whether it has a sum | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| F13 | the resource before | not under another resource, scope, metric or type, nor with other attributes, bounds or rows |
+| F14 | the scope before | not under another resource, scope, metric or type, nor with other attributes, bounds or rows |
+| F15 | the metric before | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| F16 | a point that is refused read each time | also why it has none |
+| F17 | points looked for from the first | once for points that follow one another in a series, and for each that does not |
+| F18 | points never looked for | a resource is read once for each series, in every export that has it |
+| F19 | a histogram that is found takes no room | a point that is found still needs room for all its rows |
+| F20 | the size of a histogram that is found forgotten | a point that is found still needs room for all its rows |
+| F21 | the series of a histogram that is found one off | a resource is read once for each series, in every export that has it |
+| L1 | the start of a like series not hashed | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L2 | a like series without its place | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| L3 | a like series that the request had not counted whole | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| L4 | the labels behind the value of a like series not counted | a resource is read once for each series, in every export that has it |
+| L5 | the start of a like series a byte too long | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L6 | a like series as long as the one before | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L7 | the sum taken for a like series | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L8 | no series like the one before | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| R2 | a histogram that is refused remembered like one that is stored | not for a histogram that is refused, which has no series |
+| R7 | what stands before `le` lost when the table grows after the first bucket | the buckets keep what stands before `le` when the table grows after the first |
+| R8 | another reason for a refused point that is found | also why it has none |
+
+### Names and values up to their limits (2026-12-31)
+
+`test/names.test.ts` looks at what is built and held: the size of the metrics mapper's scratch buffer,
+the strings put into maps, the characters `JSON.stringify` writes, the calls of `TextDecoder`, for
+metrics, logs, Loki pushes and traces. `test/text.test.ts` compares the bounded JSON writer with
+`JSON.stringify` on 3,000 random values, each at five limits.
+
+The same requests before and after (`node bench/differential.mjs origin/main --seeds 1,2`, before =
+83e88423, measured here): 8,072 requests of every signal in protobuf and JSON, 7,000 of them random
+with names and values around the limits or with damaged bytes. 8,058 have identical answers and batches,
+14 are the same but for the reason of a refusal, none is different. Most of the random rows are refused;
+257,015 Remote Write samples and 3,729 other rows of them are stored. No limit changes.
+Where a point or a record breaks two rules at once and one of them is the number of its labels
+or metadata entries, the reason given can be the number, because the rest is no longer read
+(`contracts/BATCH.md`, "Decode limits"); a resource
+with more label bytes than a batch holds is refused as "label set too large to fit one batch", also
+where the points replace so many of its labels that the rest would fit (D140).
+
+Ordinary bodies take as long as before. Decoding 8,200 rows, both versions by turns in one process,
+median of 40, milliseconds (measured here, 2026-12-31, on a machine shared with other work):
+
+| Body | Before | After |
+|---|---|---|
+| OTLP metrics, protobuf | 25.4 | 26.7 |
+| OTLP metrics, JSON | 32.4 | 32.8 |
+| OTLP traces, protobuf | 43.3 | 42.8 |
+| OTLP traces, JSON | 78.0 | 78.4 |
+| OTLP logs, protobuf | 32.7 | 32.6 |
+| OTLP logs, JSON | 56.5 | 56.6 |
+| Loki push, protobuf | 12.4 | 12.0 |
+| Loki push, JSON | 13.5 | 13.2 |
+
+Not measured: the memory of an isolate on Cloudflare. How V8 keeps a string inside is not looked at,
+only its length.
+
+Mutants (`node scripts/mutants.mjs "text: " -- test/names.test.ts test/text.test.ts test/logs.test.ts
+test/decode.test.ts test/otlp.test.ts`): 45 of 45 caught, the last eleven with `test/names.test.ts` alone;
+seven of the eleven are mutants of the independent review that the tests of its day let pass. All 45 again, here, 2027-01-01, with the code
+of D108: 44 caught, the last (a name kept for one of another kind) after its test was widened. The first
+test that failed for each:
+
+| Test | Mutants it catches |
+|---|---|
+| attributes that become one label are written once, joined | a joined label written at every attribute; a value replacing a resource's not restored; a joined label counted twice |
+| a point stops at one label more than a series may have | a point's attributes read to the end |
+| a name and a value are written up to one character over their limits | a label's value written whole; a value over a resource's written whole; cut at the limit, not one over |
+| keys are remembered from one request to the next only when they are short | a long key remembered; a run of other characters over the end of a piece kept twice |
+| names are built up to their limit | metric label names built whole; log label and metadata names built whole |
+| values at their limits are stored, one over is refused | a metric name built up to the limit of a value, without room for what it loses |
+| a resource stops at a batch's size, and its points are refused | a resource read to its end; a resource's joined values counted each time; a resource stops at half a batch |
+| a value inside a list is written as JSON up to the limit | a nested value's JSON written whole (metrics); JSON of a long string without its limit |
+| is what JSON.stringify writes, or longer than the limit where that is | a piece ends inside a surrogate pair |
+| base64 joins its pieces without padding between them | base64 in pieces that are not whole groups |
+| metadata from a list of many keys is named up to the limit of a name, and of their number | a metadata name carried whole into every leaf; metadata past the most a record may have collected; metadata collected up to the most a record may have |
+| values joined under one metadata name stop at the limit | a metadata value joined without its limit |
+| a line, a metadata value and a stream label made of a list stop at their limits | a metadata value's JSON written whole; a log line's JSON written whole; a stream label's JSON written whole; a routing value's JSON written whole |
+| a label string is read to its end, its value kept up to the limit | a value of a label string, or a run of it without escapes, kept whole |
+| an error names a long label by its start | an error carries a label's whole name |
+| attributes of a span, an event, a link and a scope made of a list stop at their limits | an attribute's typed JSON written whole; a listed attribute's typed JSON written whole |
+| UTF-8 is checked without making a string of each name and value | UTF-8 checked by decoding |
+| a point of as many labels as a series may have is read to its end | a point stops before the labels a series may have; a label without a value counted |
+| at most 4,096 short keys are remembered, and each is still named by itself | remembered keys without a most |
+| a metric after one of the same name has its own unit and kind | a metric's name kept for one of another unit, of another kind, of another name |
+| bytes become base64, whole up to the limit of a value | bytes cut before the limit of a value |
+| the attributes of an event, a link and a scope are stored whole, over the limit of one value together | an event's, a link's, a scope's attributes built up to the limit of one value |
+| a unit loses its annotations in one pass | a unit's annotations searched from every opening brace |
+| a metadata value is measured in bytes | a string of three bytes a character measured by its characters |
+
+### Metadata of a resource and a scope, once (2026-12-31)
+
+`test/levels.test.ts` compares what is stored with a plain model of the mapping (three lists, the more
+specific wins, the limits looked at for the whole record) for 400 random resources in protobuf and
+JSON: 823 records stored and 1,651 refused; 44 of the stored replace a value of their resource or
+scope that would have refused them. It counts what is written into buffers, copied and put into maps, for
+records that are stored and for records that are refused for each reason.
+
+The same requests before and after (`node bench/differential.mjs origin/main --seeds 1,2`, measured
+here): every batch is the same, byte for byte, and no other record is stored or refused. Of a record that
+breaks two rules, another one can be named than before (`contracts/BATCH.md`, "Decode limits").
+
+Decoding and building batches, both versions by turns in one process, median of 41 (the realistic
+bodies of `bench/bodies.mjs`) or of 15, milliseconds (measured here, 2026-12-31, Node 22, on a machine
+shared with other work):
+
+| Body | Before | After |
+|---|---|---|
+| OTLP logs, protobuf, 8,200 records | 37.3 | 31.3 |
+| OTLP logs, JSON, 8,200 records | 56.8 | 51.3 |
+| Loki push, JSON, 8,200 entries | 16.1 | 15.9 |
+| 20,000 records with 2 entries of their own under a resource with 8 | 95.5 | 49.3 |
+| 20,000 records with 2 entries of their own under a resource with 20 | 157.5 | 59.8 |
+| 1,400 records with 1 entry of their own under a resource with 100 | 73.3 | 20.7 |
+
+Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 19 of 20 caught, here, 2027-01-01. The first run left three
+alive, all about a value that is replaced (counted beside the new one, or still refusing the record);
+the test for that was added then. The first test that failed for each:
+
+| Test | Mutants it catches |
+|---|---|
+| is what the three lists make together, for 400 random resources | a scope does not see its resource; a scope's value counted beside the one it replaces; a scope's value does not make up for the resource's; a value over the limit is not remembered; a record under a value over the limit is stored; a record's value does not make up for the one above; a record's value counted beside the one it replaces; a name given twice counted twice; values counted as characters; values that count as characters refused for what they could be; a replaced value is written too; a name in the wrong place; an entry's place off by the ones before it; a name that breaks the rule is kept; a scope's attributes in the order they came |
+| may have 128 entries and 64 KiB together, counted in bytes | one entry more than allowed; one byte less than allowed |
+| is written once for all records, and copied into each | written again for every record |
+| costs a scope only what it brings itself | a scope without attributes writes the resource's again |
+
+Not caught: a metric without points is refused. A refusal of no points counts nothing and a name is made only for a
+point that is stored, so the check that it takes away saves a little work and changes no answer.
+
 ### Decode throughput
 
 `npm run bench`, Node 22 on a shared and noisy development machine; medians of 15 runs,
@@ -1034,6 +1783,17 @@ ranges over four invocations. This is V8 but not the Workers runtime or its CPU.
 | Remote Write, 50,000 series × 1 sample | 15.7 MB, 2.4 MB snappy | 270–415 ms total | 18–28 ms |
 | OTLP protobuf, 50,000 points, one resource | 7.7 MB | 227–327 ms decode and mapping | 30–45 ms |
 | OTLP JSON, same points | 16.3 MB | 270–320 ms parse, decode and mapping | 17–21 ms |
+| OTLP protobuf, 1,000 histogram points of 14 bounds, 17,000 rows (D108) | 420 KB | 33–41 ms decode and mapping, 5 ms batches, 4 ms SHA-256 | 103–127 ms |
+| OTLP JSON, same points | 591 KB | 37–38 ms parse, decode and mapping | 65–67 ms |
+| OTLP protobuf, 8,200 such points, of which 3,001 fit one request | 3.4 MB | 123 ms decode and mapping, 19–22 ms batches, 14–17 ms SHA-256 | 48–50 ms |
+| OTLP JSON, same points | 4.8 MB | 156 ms parse, decode and mapping | 34 ms |
+
+The histogram rows are from 2026-12-24, two runs. On that day the older rows were measured with the code before D108
+(c98a86f) and with this one, by turns, two runs each: OTLP protobuf 209 and 238 ms before, 193 and 201 now; OTLP JSON
+267 and 328 before, 232 and 286 now; 50,000 series by Remote Write 268 and 380 before, 266 and 274 now. So gauges and
+sums are decoded no slower than before; the machine was loaded (a load average of 9 to 12 on 4 cores), and differences
+under a fifth say nothing. A body of histograms is dearer per megabyte because it is small for what it stores: about 25
+bytes for each row, against 154 for each point of the 50,000 above.
 
 So roughly 4–7 µs of CPU per sample, or roughly 100–150 ms per megabyte of snappy on the wire.
 Most of it is the series id: FNV-1a is one multiply per byte in a serial chain, about
@@ -1169,25 +1929,47 @@ typed, and every request's resource is hashed over its canonical JSON.
 - **CPU.** A request at the default limits (8 MiB decompressed) costs up to a few hundred
   ms of CPU by the numbers above (modelled from Node). Nothing has been measured on
   Cloudflare, and nothing has been run under concurrent load.
-- **Memory.** Bounded per request ("Memory per request", D71): about 50 MiB (protobuf) or 80 MiB
-  (JSON) with every limit reached at once (modelled from measured parts), 1.4 to 17.1 MiB of V8
-  heap for realistic requests (measured here, local workerd). Two requests at every limit do not
+- **Memory.** Bounded per request ("Memory per request", D71): about 65 MiB (protobuf) or 95 MiB
+  (JSON) with every limit reached at once (modelled from measured parts), 1.4 to 18.5 MiB of V8
+  heap for realistic requests (measured here and on a GitHub runner, local workerd). Two requests at every limit do not
   fit one 128 MB isolate; nothing was measured on Cloudflare or under concurrent requests.
 - **413 drops a sender's batch.** OTLP senders do not retry 413 (training knowledge: the
   Collector treats it as permanent and does not split the batch). A Collector whose batches
-  exceed 8 MiB decompressed, or decode into more than 16 MiB, loses them and logs why; set its
-  batch processor's `send_batch_max_size` (8,192 items is 1.3 to 7.1 MiB here). Metrics whose
-  resources carry many attributes come closest to the decoded limit, because each series copies
-  its resource (about 11.5 MiB for 8,192 points with a Kubernetes-sized resource, modelled).
+  exceed 8 MiB decompressed, or decode into more than 16 MiB, loses them and logs why; limit
+  their size (`sending_queue.batch.max_size` of the exporter, or `send_batch_max_size` of the batch
+  processor; 8,192 items is 1.3 to 7.1 MiB here). Metrics whose resources carry many attributes come
+  closest to the decoded limit, because each series copies its resource (about 11.5 MiB for 8,192 points
+  with a Kubernetes-sized resource, modelled).
+- **A large batch loses histograms** (D108). A request has room for some 3,000 default histogram points
+  with a resource of 5 attributes (16 MiB of series, measured with the bodies above) and for about 970 with the
+  resource that the Java agent sends (measured in the review), and the Collector's default batch is 8,192 items
+  with no upper bound. What does not fit is refused and named in the answer, which the Collector logs and
+  the SDKs do not show. The next export carries the totals again, but a sender whose order does not
+  change loses the same histograms every time. `docs/pages/30-ingest.md` asks for batches of 500.
+  One that repeats the same histograms, as a sender does that catches up, is stored whole as long as its series fit: 512 histograms
+  in 16 exports (8,192 points, 3.6 MiB, a resource of 18 attributes) read 12 MiB of labels for 7.4 MiB of series (measured here).
+- **At the active-series limit a histogram that can never fit keeps smaller ones out** (D108). A shard names what does
+  not fit after the series before it in the batch, and `edge` does not ask again about a series that was named. So with room for
+  36 series, a histogram of 53 before one of 17 has both refused, in every export.
+- **Two gauges or sums in one series** (D108). Two libraries that send the same one take turns in it, and `rate` over it
+  means nothing, whatever viz keeps. The sender is told only if both are in one request, and only if its exporter
+  reads the answer.
+- **Histograms use up the active-series limit.** A default histogram is 17 series for each combination of
+  attributes, 18 with the SDKs' own 15 bounds, where a gauge is one.
+- **A library's new version starts new series** of its histograms and summaries, because `otel_scope_version` is one of
+  their labels (D108); so does a Collector's, for the histograms that its Prometheus receiver scrapes.
+- **`le="1.0"`, not `le="1"`** (D108). A query with a matcher written for the OTLP receiver of Prometheus 3.17
+  or older finds nothing in viz. Quantiles are not affected.
 - **Decode limits name the values limit first.** An item over 65,536 values is refused for it
   even when it also breaks an attribute rule; a repeated key (which OTLP forbids) and entries
   that a mapping drops (empty values) count like any other.
-- **Caches are per isolate.** A disabled key keeps working for up to 60 s in each isolate
-  that has it cached, and KV's own propagation delay comes on top.
+- **Caches are per isolate.** A disabled key keeps working for up to 20 s in each isolate that has it
+  cached, after up to 30 s in KV's own cache in that location. The sum is the bound the documentation
+  gives (60 s, `docs/pages/60-keys-and-scopes.md`); it is not measured on Cloudflare.
 - **OTLP labels.** Resource attributes are copied onto every series rather than into
   `target_info`, which the compatibility spec prefers; high-cardinality resources make
-  wide series. The `;` join of colliding attribute names follows arrival order, not the
-  spec's sorted order.
+  wide series. On gauges and sums the `;` join of colliding attribute names follows arrival order, not the
+  spec's sorted order; changing it would start new series for those that are stored (D108).
 - **Traces and logs CPU.** An 8,000-span request costs 100 to 230 ms of CPU here (Node, noisy);
   OTLP's recommended 64 MiB body would cost seconds. `maxDecompressedBytes` (8 MiB) bounds
   it; nothing was measured on Cloudflare. Two million empty spans or records (4 MiB) cost
@@ -1227,7 +2009,7 @@ The original list:
    point attribute named `job` or `instance` changes the route of that point.
 5. **`DESIGN.md` §4.2 step 3** suggests OTLP `partial_success` when one shard of several
    fails. `partial_success` tells the client not to retry, which would lose the rows. The
-   edge answers 429 or 503 for the whole request instead.
+   edge answers 503 for the whole request instead (429 when it is the tenant's rate).
 6. **Fingerprint scope.** The fingerprint covers the batch bytes, so it depends on how the
    edge splits a request (map, limits, accept window). See the first two risks above; a
    fingerprint handed over on map changes, as §4.1 describes, is needed for the second.

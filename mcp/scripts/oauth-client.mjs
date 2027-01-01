@@ -47,7 +47,6 @@ function redact(s) {
     .replace(/viz_[A-Za-z0-9]{16}_[A-Za-z0-9]{40}/g, 'viz_<redacted>')
     .replace(/vzk1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}/g, 'vzk1.<client id>')
     .replace(/"request":"[A-Za-z0-9_-]+"/g, '"request":"<handle>"')
-    .replace(/request: [A-Za-z0-9_-]+/g, 'request: <handle>')
   for (const k of known) out = out.split(k).join('<redacted>')
   return out
 }
@@ -186,11 +185,11 @@ try {
   check('registered as a public client (vzk1 client id, no secret)', /^vzk1\./.test(provider.info?.client_id ?? '') && provider.info?.client_secret === undefined)
   check('authorization URL: S256 challenge, resource = the MCP endpoint, scope from the 401 challenge', au.searchParams.get('code_challenge_method') === 'S256' && au.searchParams.get('resource') === SERVER && au.searchParams.get('scope') === 'read dashboards:read monitors:read')
 
-  say('\n2. the person opens the authorization URL (a plain-text page; no sign-in page exists yet)')
+  say('\n2. the person opens the authorization URL (this script asks for its plain-text form; a browser gets the page at /connect, D107)')
   const pageRes = await traced(au)
   const page = await pageRes.text()
   for (const l of page.split('\n').slice(0, 12)) say(`  | ${l}`)
-  const handle = /^request: (\S+)$/m.exec(page)?.[1]
+  const handle = /"request":"([A-Za-z0-9_-]+)"/.exec(page)?.[1]
   check('the page shows the client name, the redirect host and the approval command', page.includes('viz scripted client') && page.includes(`127.0.0.1:${CALLBACK_PORT}`) && page.includes('/api/v1/control/oauth/approve') && Boolean(handle))
 
   say('\n3. the person previews (dryRun), then approves with their key')

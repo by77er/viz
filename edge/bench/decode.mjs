@@ -11,6 +11,7 @@ import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 import protobuf from 'protobufjs'
 import snappy from 'snappyjs'
+import { NOW, realistic } from './bodies.mjs'
 
 const out = join(mkdtempSync(join(tmpdir(), 'viz-edge-bench-')), 'edge.mjs')
 await build({
@@ -20,6 +21,11 @@ await build({
     loader: 'ts',
   },
   bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'error',
+  // The shard's module needs the Workers runtime; the decoders take one constant from it.
+  plugins: [{ name: 'stubs', setup(b) {
+    b.onResolve({ filter: /shard\/src\/shard$/ }, () => ({ path: 'shard', namespace: 'shard-stub' }))
+    b.onLoad({ filter: /.*/, namespace: 'shard-stub' }, () => ({ contents: 'export const MAX_BATCH_BYTES = 1_048_576', loader: 'js' }))
+  } }],
 })
 const { Collector, buildBatches, decodeRemoteWrite, decodeOtlpProto, decodeOtlpJson, snappyDecompress, DEFAULT_LIMITS, fnv1a64 } = await import(pathToFileURL(out).href)
 
@@ -30,7 +36,8 @@ message Label { string name = 1; string value = 2; }
 message Sample { double value = 1; int64 timestamp = 2; }`, { keepCase: true }).root.lookupType('p.WriteRequest')
 
 const now = Date.now()
-const limits = { ...DEFAULT_LIMITS, maxDecompressedBytes: 256 << 20, maxSamples: 5e6, maxSeries: 5e6 }
+// Bodies of 50,000 points are over what one request may have; the limits are not what is measured here.
+const limits = { ...DEFAULT_LIMITS, maxDecompressedBytes: 256 << 20, maxDecodedBytes: 256 << 20, maxJsonTokens: 1e9, maxSamples: 5e6, maxSeries: 5e6 }
 
 // A Prometheus-like request: N series, ~10 labels each, one sample per series (what the
 // Prometheus queue manager sends: max_samples_per_send = 2000 by default).
@@ -90,6 +97,7 @@ function time(label, bytes, samples, fn) {
 }
 
 const slotAll = (c) => new Int32Array(c.nSeries)
+const made = (plan) => plan.map((b) => b.make())
 for (const n of [2000, 50_000]) {
   const raw = prwBody(n)
   const comp = snappy.compress(raw)
@@ -99,14 +107,14 @@ for (const n of [2000, 50_000]) {
   const c = new Collector(limits, now)
   decodeRemoteWrite(raw, c)
   let batchBytes = 0
-  time('  build VZB1 batches', raw.length, n, () => { batchBytes = 0; for (const b of buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0)) batchBytes += b.bytes.length })
-  const batches = buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0)
+  time('  build VZB1 batches', raw.length, n, () => { batchBytes = 0; for (const b of made(buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0))) batchBytes += b.bytes.length })
+  const batches = made(buildBatches(c, slotAll(c), limits.maxBatchBytes).get(0))
   time('  SHA-256 fingerprints (node:crypto)', raw.length, n, () => { for (const b of batches) createHash('sha256').update(b.bytes).digest('hex') })
   time('  TOTAL request CPU (all of the above)', raw.length, n, () => {
     const body = snappyDecompress(comp, limits.maxDecompressedBytes)
     const cc = new Collector(limits, now, body.length)
     decodeRemoteWrite(body, cc)
-    for (const b of buildBatches(cc, slotAll(cc), limits.maxBatchBytes).get(0)) createHash('sha256').update(b.bytes).digest('hex')
+    for (const b of made(buildBatches(cc, slotAll(cc), limits.maxBatchBytes).get(0))) createHash('sha256').update(b.bytes).digest('hex')
   })
   console.log(`  → ${batches.length} batch(es), ${batchBytes} bytes of VZB1 (${(batchBytes / raw.length).toFixed(2)}x the protobuf)`)
 }
@@ -121,6 +129,26 @@ for (const n of [2000, 50_000]) {
   console.log(`\nOTLP, 1 resource, ${n} points: ${proto.length} bytes protobuf, ${json.length} bytes JSON (gzip: ${gzipSync(proto).length} / ${gzipSync(json).length})`)
   time('  OTLP protobuf decode + map + series ids', proto.length, n, () => decodeOtlpProto(proto, new Collector(limits, now, proto.length)))
   time('  OTLP JSON parse + map + series ids', json.length, n, () => decodeOtlpJson(json, new Collector(limits, now, json.length)))
+}
+
+// Request durations as an SDK reports them: 17 series a point. The larger body is over the default
+// limits. (A request builds each batch twice, for its fingerprint and to send it, but for the first of each shard.)
+for (const [name, , json, , make] of (await realistic()).filter(([name]) => name.includes('histograms'))) {
+  const body = make()
+  const run = () => {
+    const c = new Collector(DEFAULT_LIMITS, NOW, body.length)
+    ;(json ? decodeOtlpJson : decodeOtlpProto)(body, c)
+    return c
+  }
+  const c = run()
+  console.log(`\n${name}: ${body.length} bytes, gzip ${gzipSync(body).length}; ${c.nRows} rows in ${c.nRows / 17} points, ${c.rejectedTotal} refused, ${c.decoded} bytes of series`)
+  time('  decode + map + series ids', body.length, c.nRows, run)
+  if (json) continue
+  const slots = Int32Array.from({ length: c.nSeries }, (_, i) => c.routeOf[i] % 4)
+  const build = () => made([...buildBatches(c, slots, DEFAULT_LIMITS.maxBatchBytes).values()].flat())
+  time(`  build ${build().length} VZB1 batches`, body.length, c.nRows, build)
+  const batches = build()
+  time('  SHA-256 fingerprints (node:crypto)', body.length, c.nRows, () => { for (const b of batches) createHash('sha256').update(b.bytes).digest('hex') })
 }
 
 {

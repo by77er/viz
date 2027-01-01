@@ -10,14 +10,17 @@
 // - a rollback says which build, or none, the restored viz-gateway serves.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
 
 // Before the deploy modules load: generated/ is this test's own.
 const tmp = mkdtempSync(join(tmpdir(), 'viz-app-test-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
+// The pages of these builds draw nothing; whether a build's does is test/drawn.test.mjs's (and one test's here, which says so).
+process.env.VIZ_CHROME = 'none'
 const A = await import('../lib/app.mjs')
 const { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJson, readJsonc } = await import('../lib/common.mjs')
 const { APP_FIXTURE, WITHOUT_APP, appBuilt, callsLike, captured, cmd, installFakeAccount, serving } = await import('./fake-account.mjs')
@@ -71,25 +74,30 @@ const serveWith = (change) => {
 test('app/serve.json is read as the specification; workers.json names it, and the app as built from app/ and design-system/', () => {
   const found = A.appWorker(PLAN)
   assert.equal(found.worker.name, 'viz-gateway')
-  // dashboard/src: the app's dashboards views import the viz.dashboard/v1 model from it by relative path.
-  assert.deepEqual([found.app.dir, found.app.serve, found.app.needs], ['app', 'app/serve.json', ['design-system', 'dashboard/src']])
-  // Everything the app imports from outside app/ lies in a directory the build exports: an import
-  // of another one builds in the checkout and fails in the export (it did, for dashboard/, on 2026-11-27).
-  const outside = new Set()
-  const scan = (dir) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.name === 'node_modules' || e.name === 'dist') continue
-      const p = join(dir, e.name)
-      if (e.isDirectory()) scan(p)
-      else if (/\.(ts|tsx|css)$/.test(e.name)) for (const m of readFileSync(p, 'utf8').matchAll(/(?:from|import|url\()\s*\(?['"]((?:\.\.\/)+[^'"]+)['"]/g)) {
-        const target = relative(REPO_ROOT, join(dir, m[1])).split(sep).join('/')
-        if (!target.startsWith('app/') && !target.startsWith('..')) outside.add(target)
-      }
+  // dashboard/src: the app's dashboards views import the viz.dashboard/v1 model from it by relative path. contracts/: how the mock
+  // reads a request (D139), and the OAuth contract of the approval page (D107).
+  assert.deepEqual([found.app.dir, found.app.serve, found.app.needs], ['app', 'app/serve.json', ['design-system', 'dashboard/src', 'contracts']])
+  // Everything that the build compiles (app/tsconfig.json: the pages, their tests, the mock and two files of the local stack) imports from outside
+  // app/ only what the build exports: an import of anything else builds in the checkout and fails in the export (it did for dashboard/ on 2026-11-27,
+  // and for the mock's contracts/ on 2026-12-31, when only app/src was looked at here).
+  const outside = new Map()
+  const scan = (path) => {
+    if (['node_modules', 'dist'].includes(basename(path))) return
+    if (statSync(path).isDirectory()) return readdirSync(path).forEach((e) => scan(join(path, e)))
+    if (!/\.(ts|tsx|css)$/.test(path)) return
+    for (const m of readFileSync(path, 'utf8').matchAll(/(?:from|import|url\()\s*\(?['"](\.\.?\/[^'"]+)['"]/g)) {
+      const target = relative(REPO_ROOT, join(dirname(path), m[1])).split(sep).join('/')
+      if (!target.startsWith('app/') && !target.startsWith('..')) outside.set(target, relative(REPO_ROOT, path))
     }
   }
-  scan(join(REPO_ROOT, 'app', 'src'))
-  for (const target of outside) assert.ok(found.app.needs.some((d) => target.startsWith(`${d}/`)), `app/src imports ${target}, which is in none of ${found.app.needs.join(', ')} (deploy/workers.json app.needs): the release's build would not have it`)
-  assert.ok([...outside].some((t) => t.startsWith('dashboard/src/')) && [...outside].some((t) => t.startsWith('design-system/')), [...outside].join(' '))
+  const compiled = JSON.parse(readFileSync(join(REPO_ROOT, 'app', 'tsconfig.json'), 'utf8')).include
+  assert.ok(compiled.includes('src') && compiled.includes('mock'), compiled.join(' '))
+  for (const p of compiled) scan(join(REPO_ROOT, 'app', p))
+  // What a file that is named on its own imports would have to be named too.
+  for (const d of found.app.needs) if (d.endsWith('.ts')) scan(join(REPO_ROOT, d))
+  const exported = (target) => found.app.needs.some((d) => target.startsWith(`${d}/`) || [target, `${target}.ts`].includes(d))
+  for (const [target, by] of outside) assert.ok(exported(target), `${by} imports ${target}, which is in none of ${found.app.needs.join(', ')} (deploy/workers.json app.needs): the release's build would not have it`)
+  for (const d of found.app.needs) assert.ok([...outside.keys()].some((t) => t.startsWith(`${d}/`) || `${t}.ts` === d), `nothing that the build compiles imports ${d}`)
   assert.deepEqual(SERVE.documents, RAW.documents)
   assert.equal(SERVE.assetsPrefix, RAW.assetsPrefix)
   assert.deepEqual(SERVE.headers, RAW.headers)
@@ -125,6 +133,12 @@ test('serve.json: a rule this code does not serve by is refused, not ignored', (
     [(v) => delete v.headers.asset['Cache-Control'], /headers\.asset must carry a Cache-Control/],
     [(v) => (v.headers.asset['Content-Type'] = 'text/javascript'), /comes from "contentTypes"/],
     [(v) => delete v.headers.file, /headers\.file must be an object/],
+    // D107: a list of documents, never of anything else, and never a way to change another header.
+    [(v) => (v.keepsOpener = []), /non-empty/],
+    [(v) => (v.keepsOpener = '/connect'), /non-empty/],
+    [(v) => v.keepsOpener.push('/connect'), /distinct/],
+    [(v) => v.keepsOpener.push('/nowhere'), /"keepsOpener": \/nowhere is not one of the documents/],
+    [(v) => (v.keepsOpener = { '/connect': { 'Content-Security-Policy': 'none' } }), /non-empty/],
   ]
   for (const [change, why] of refused) assert.throws(() => A.readServe(serveWith(change)), why)
   assert.throws(() => A.readServe(join(tmp, 'nowhere', 'serve.json')), /not found/)
@@ -248,8 +262,8 @@ test('staging: the build\'s files and _headers, never index.html; the document g
   assert.equal(readFileSync(join(out, 'assets', 'index-OLD00001.js'), 'utf8'), 'old')
 
   const v = JSON.parse(A.appVar(SERVE, b))
-  assert.deepEqual(Object.keys(v).sort(), ['build', 'document', 'documents', 'etag', 'headers', 'v'])
-  assert.deepEqual([v.v, v.build, v.documents, v.headers, v.document], [1, b.hash, SERVE.documents, SERVE.headers.document, b.document])
+  assert.deepEqual(Object.keys(v).sort(), ['build', 'document', 'documents', 'etag', 'headers', 'keepsOpener', 'v'])
+  assert.deepEqual([v.v, v.build, v.documents, v.keepsOpener, v.headers, v.document], [1, b.hash, SERVE.documents, SERVE.keepsOpener, SERVE.headers.document, b.document])
   assert.equal(v.etag, A.documentEtag(b.documentSha256, SERVE))
   assert.match(v.etag, /^"[0-9a-f]{32}"$/)
   // m-3: the entity tag and the build hash cover the document's headers. A release that only
@@ -263,6 +277,19 @@ test('staging: the build\'s files and _headers, never index.html; the document g
   for (const change of [(x) => (x.headers.asset['Cache-Control'] = 'public, max-age=600'), (x) => (x.headers.file['Cache-Control'] = 'no-cache'), (x) => (x.contentTypes['.svg'] = 'image/svg+xml; charset=utf-8'), (x) => x.documents.push('/another')]) {
     assert.notEqual(A.readBuild(APP_FIXTURE, A.readServe(serveWith(change))).hash, b.hash, 'a rule a browser can tell apart is part of the build')
   }
+  // D107: a document that keeps its opener is served with other headers, so the tag, the build and the stage's evidence all change
+  // with the list; a serve.json without one hashes as it did before there was a list.
+  const none = A.readServe(serveWith((x) => delete x.keepsOpener))
+  assert.deepEqual(none.keepsOpener, [])
+  assert.equal('keepsOpener' in JSON.parse(A.appVar(none, A.readBuild(APP_FIXTURE, none))), false)
+  assert.equal(A.documentEtag(b.documentSha256, none), `"${createHash('sha256').update(`${b.documentSha256}\0${JSON.stringify(Object.entries(none.headers.document))}`).digest('hex').slice(0, 32)}"`)
+  assert.notEqual(A.documentEtag(b.documentSha256, none), v.etag)
+  assert.notEqual(A.readBuild(APP_FIXTURE, none).hash, b.hash)
+  assert.deepEqual(A.documentHeaders(SERVE, '/explore'), SERVE.headers.document)
+  const { 'Cross-Origin-Opener-Policy': coop, ...rest } = SERVE.headers.document
+  assert.equal(coop, 'same-origin')
+  assert.deepEqual(A.documentHeaders(SERVE, '/connect'), rest)
+  assert.deepEqual(A.documentHeaders(none, '/connect'), SERVE.headers.document)
   // Only the comment changed: the same rules, the same build, the same tag.
   const commented = A.readServe(serveWith((x) => (x.comment = 'another comment')))
   assert.notEqual(commented.sha256, SERVE.sha256)
@@ -462,7 +489,9 @@ function toyRepo({ git = true } = {}) {
   w('design-system/dist/stale.css', 'generated, ignored')
   w('design-system/.gitignore', 'dist/\nnode_modules/\n')
   w('design-system/reviews/big.png', 'not a source')
-  const plan = { domain: 'vis.example', workers: [{ name: 'viz-gateway', component: 'deploy/gateway', app: { dir: 'app', serve: 'app/serve.json', needs: ['design-system'], not_built_from: ['app/reviews', 'design-system/reviews'], keep_builds: 3 } }] }
+  w('contracts/one.ts', 'export const one = 1\n')
+  w('contracts/other.ts', 'export const other = 2\n')
+  const plan = { domain: 'vis.example', workers: [{ name: 'viz-gateway', component: 'deploy/gateway', app: { dir: 'app', serve: 'app/serve.json', needs: ['design-system', 'contracts/one.ts'], not_built_from: ['app/reviews', 'design-system/reviews'], keep_builds: 3 } }] }
   const g = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } }).trim()
   if (git) {
     g('init', '-q')
@@ -477,9 +506,10 @@ test('sources: tracked and unignored files of app/ and what it needs, never igno
     const t = toyRepo({ git })
     const s = A.listSources(t.root, t.app)
     assert.equal(s.by, git ? 'git' : 'walk')
-    const want = ['app/.gitignore', 'app/build.mjs', 'app/package.json', 'app/prepared/assets/Editor-Fx1LazyC.js', 'app/serve.json', 'app/src/main.ts', 'design-system/.gitignore', 'design-system/tokens.json']
+    const want = ['app/.gitignore', 'app/build.mjs', 'app/package.json', 'app/prepared/assets/Editor-Fx1LazyC.js', 'app/serve.json', 'app/src/main.ts', 'contracts/one.ts', 'design-system/.gitignore', 'design-system/tokens.json']
     for (const f of want) assert.ok(s.files.includes(f), `${git ? 'git' : 'walk'}: ${f}`)
     for (const f of s.files) assert.doesNotMatch(f, /reviews\/|\/dist\/|node_modules/, f)
+    assert.ok(!s.files.includes('contracts/other.ts'), 'a file beside the one that is named')
     // git knows what is ignored; without it only the dependency and output directories are known.
     assert.equal(s.files.includes('app/local.env'), !git)
     const h = A.hashSources(t.root, s.files)
@@ -496,7 +526,7 @@ test('sources: tracked and unignored files of app/ and what it needs, never igno
     t.w('app/reviews/another.png', 'x')
     assert.equal(A.hashSources(t.root, A.listSources(t.root, t.app).files), h)
   }
-  assert.throws(() => A.listSources(scratch('empty'), toyRepo().app), /app\/ is not in this checkout/)
+  assert.throws(() => A.listSources(scratch('empty'), toyRepo().app), /^Error: app is not in this checkout/)
 })
 
 test('sources: a link is never a source, with git or without; git is asked about THIS checkout whatever GIT_ variables are inherited (m-9)', () => {
@@ -689,6 +719,48 @@ test('M-1: a build handed over by a job without secrets is taken as data and onl
   const no = await captured(() => handover({ stage: 'apptest', release: 's-2', out: precious, plan: t.plan, repoRoot: t.root, env: {} }))
   assert.match(no.error?.message ?? '', /is not empty and holds no build\.json: refusing to replace/)
   assert.equal(readFileSync(join(precious, 'notes.txt'), 'utf8'), 'x')
+})
+
+test('what the start page draws: a build that draws nothing is not handed over, staged or taken; that nobody looked is said; and either travels with the build', async () => {
+  const t = toyRepo()
+  const base = scratch('drawn')
+  const look = (answer) => {
+    const asked = []
+    return { asked, look: async (o) => (asked.push([o.serve.documents[0], existsSync(join(o.dist, 'index.html'))]), answer) }
+  }
+  const EMPTY = { ok: false, by: 'Chrome 1', said: 'nothing: the page is empty' }
+  const DRAWN = { ok: true, by: 'Chrome 1', said: 'Sign in' }
+  const args = { stage: 'apptest', release: 'd-1', plan: t.plan, repoRoot: t.root }
+  const refused = [
+    [(l) => handover({ ...args, out: join(base, 'no'), env: {}, look: l.look }), () => existsSync(join(base, 'no'))],
+    [(l) => build({ ...args, carry: false, look: l.look }), () => A.readStamp(join(GENERATED_DIR, 'stage-apptest')) !== null],
+    [(l) => build({ ...args, carry: false, dist: APP_FIXTURE, look: l.look }), () => A.readStamp(join(GENERATED_DIR, 'stage-apptest')) !== null],
+  ]
+  for (const [make, left] of refused) {
+    const l = look(EMPTY)
+    const r = await captured(() => make(l))
+    assert.match(r.error?.message ?? '', /the web app's start page draws nothing: the page is empty \(opened three times in Chrome 1, .*This build is not released$/)
+    assert.deepEqual([l.asked, left()], [[['/', true]], false])
+  }
+  const good = await captured(() => handover({ ...args, out: join(base, 'good'), env: {}, look: look(DRAWN).look }))
+  assert.match(good.log, /\n {2}its start page draws "Sign in" \(Chrome 1\)/)
+  // Taking it over runs no page: what the job without secrets saw is what the stamp and the smoke test say.
+  const never = look(EMPTY)
+  const staged = await captured(() => build({ ...args, carry: false, from: join(base, 'good'), look: never.look }))
+  assert.deepEqual([staged.error, never.asked, staged.result?.draws, A.appSummary(staged.result).draws], [undefined, [], DRAWN, DRAWN], staged.log)
+  // Nobody looked (no Chrome): said in the log, and to GitHub as a warning; the build goes on.
+  const unseen = await withEnv({ GITHUB_ACTIONS: 'true' }, () => captured(() => handover({ ...args, out: join(base, 'unseen'), env: {}, look: look({ ok: null, by: null, said: 'this machine has no Chrome' }).look })))
+  assert.equal(unseen.error, undefined, unseen.log)
+  assert.match(unseen.log, /WARNING: nobody looked at what its start page draws: this machine has no Chrome[^]*::warning title=Web app not opened::nobody looked/)
+  const from = await captured(() => build({ ...args, carry: false, from: join(base, 'unseen') }))
+  assert.match(from.log, /WARNING: nobody looked at what its start page draws: this machine has no Chrome/)
+  // A description that says so itself, however it came to be, and one from before anybody looked.
+  const rewrite = (f) => writeFileSync(join(base, 'good', 'build.json'), JSON.stringify(f(JSON.parse(readFileSync(join(base, 'good', 'build.json'), 'utf8')))))
+  rewrite((d) => ({ ...d, draws: EMPTY }))
+  assert.match((await captured(() => build({ ...args, carry: false, from: join(base, 'good') }))).error?.message ?? '', /is refused:\n {2}- its start page draws nothing: the page is empty/)
+  rewrite(({ draws: _, ...d }) => d)
+  const older = await captured(() => build({ ...args, carry: false, from: join(base, 'good') }))
+  assert.deepEqual([older.error, older.result?.draws], [undefined, null], older.log)
 })
 
 test('m-1: production with a release that is a commit fails closed when git cannot read the checkout: nothing is built, handed over or accepted', async () => {
@@ -1211,6 +1283,7 @@ test('M-2: what counts as a stage that went before: a complete entry for this re
   changed('an asset header', () => {}, null, A.readServe(serveWith((v) => (v.headers.asset['Cache-Control'] = 'public, max-age=600'))))
   changed('a content type', () => {}, null, A.readServe(serveWith((v) => (v.contentTypes['.svg'] = 'image/svg+xml; charset=utf-8'))))
   changed('the document\'s policy', () => {}, null, A.readServe(serveWith((v) => (v.headers.document['Content-Security-Policy'] += '; object-src \'none\''))))
+  changed('which documents keep their opener (D107)', () => {}, null, A.readServe(serveWith((v) => v.keepsOpener.push('/explore'))))
   // What does not: another document path (data in a variable, served by the same code), a comment.
   assert.equal(fp(A.readServe(serveWith((v) => (v.documents.push('/another'), (v.comment = 'x'))))).fingerprint, base.fingerprint)
   // This checkout's own: it names the real gateway and the pinned wrangler.

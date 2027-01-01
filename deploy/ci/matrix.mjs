@@ -52,12 +52,15 @@ export const TS = [
   { dir: 'control' },
   { dir: 'dashboard' },
   { dir: 'anomaly' },
-  // ruler: one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
-  { dir: 'ruler', optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
+  // ruler: the tests of what a rule counts and records run PromQL in the built query engine (test/metrics.ts);
+  // one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
+  { dir: 'ruler', wasm: true, optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
   { dir: 'publisher' },
   { dir: 'mcp' },
   { dir: 'engine/wasm', wasm: true, install: ['bench'] },
   { dir: 'deploy' },
+  // The end-to-end harness's own tests. The suites need a deployed stage: the workflow "End to end" (e2e.yml) runs them, by hand.
+  { dir: 'e2e', tsc: false },
   // The web app. Its sources import the design system's generated dist/ (git-ignored), which
   // scripts/ensure-design-system.mjs generates before tsc; the token check (check:tokens, without
   // the rendered audit) parses with css-tree and parse5 from design-system/node_modules. After
@@ -73,7 +76,8 @@ export const TS = [
     dir: 'app',
     // dashboard: the dashboards views import the viz.dashboard/v1 model from dashboard/src by
     // relative path (no package of its own is needed for that: nothing is installed there).
-    needs: ['design-system', 'dashboard'],
+    // contracts: the approval page imports the OAuth contract (its path, its media type, the scopes' words; D107).
+    needs: ['design-system', 'dashboard', 'contracts'],
     install: ['design-system'],
     prepare: ['node scripts/ensure-design-system.mjs'],
     commands: ['npm run check:tokens', `node ../deploy/app.mjs handover --release ci-export --out "${APP_EXPORT}"`, `node ../deploy/ci/app-build.mjs "${APP_EXPORT}/dist"`],
@@ -82,6 +86,12 @@ export const TS = [
   // corpus except the mutants only a browser can catch (VIZ_SLOW=1, not run in CI); the check runs
   // here without its rendered part, which browsers.mjs runs with the page audit (tools/audit.mjs).
   { dir: 'design-system', tsc: false, commands: ['node tools/check.mjs --no-render'] },
+  // The public demo (D97): a synthetic shop's generator and feeder, and the one Worker that serves the recording of it. Its sources
+  // and tests read other components' sources by relative path (nothing is installed there): the dashboards' and monitors' own
+  // validators, the ingest decoder and the storage engine, through which the metric snapshot is made, the query engine and query's
+  // reading of parameters, and the app's list of files and its reading of a recording. `npm test` makes the snapshot (4 MB,
+  // git-ignored, under a minute) and holds it to the stage's recorded answers. Not run in CI: the browser tour (frozen/e2e/tour.mjs).
+  { dir: 'demo', wasm: true, needs: ['contracts', 'dashboard', 'ruler', 'anomaly', 'edge', 'query', 'shard', 'app', 'design-system'], commands: ['npm run typecheck'] },
   // The public docs (D98): plain Node, no TypeScript of their own. The tests import the TypeScript sources they document
   // (Node's type stripping) and ask the MCP server for its tools/list, so mcp/'s packages are installed; they fail when
   // docs/site.json is not what the sources build, or when a page names something the code does not have.

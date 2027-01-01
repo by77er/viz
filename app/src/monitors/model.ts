@@ -9,6 +9,7 @@ import { errorKind } from '../api/errors'
 import { ACK_SCOPE, type DeliveryFailure, type Monitor, type MonitorDocument, type MonitorFilter, type MonitorState, type RenderedAlerts, type TimelineEntry } from '../api/monitors'
 import { LOCAL, spanWords, type Zone } from '../lib/timeInput'
 import { inferUnit, type UnitId } from '../lib/units'
+import { chartUnit, figureWords, writtenWords } from '../charts/spec'
 
 export interface MonitorsSearch {
   id?: string
@@ -275,9 +276,6 @@ export function renderMessage(template: string, value: number | null, labels: Re
 
 // ---- the unit (M-M2 of the third design review)
 
-/** A unit the app knows how to write, or the one a condition names in its own words ("items"), which is written after the number as it is. */
-export type MonitorUnit = UnitId | { own: string }
-
 /** The units a condition may name (ruler's `condition.unit`, free text), as the app's units. */
 const CONDITION_UNIT: Record<string, UnitId> = { s: 'seconds', seconds: 'seconds', bytes: 'bytes', B: 'bytes', '/s': 'rps', '%': 'percent', percent: 'percent', ratio: 'percentunit', cores: 'cores', 'bytes/s': 'bytes/s', 'B/s': 'bytes/s' }
 
@@ -310,14 +308,15 @@ export function isShare(query: string): boolean {
 }
 
 /**
- * The unit of a monitor's values: the one its condition names, known here or not; else the one its message
- * template formats its value in (`humanizePercentage` is a share, `humanizeDuration` seconds,
+ * The unit of a monitor's values: the one its condition names, also one the app does not know
+ * ("messages"), which is written after the number as it is; else the one its message template
+ * formats its value in (`humanizePercentage` is a share, `humanizeDuration` seconds,
  * `humanize1024` bytes); else a share when its query divides part of a metric by all of it;
  * else what Explore's "Automatic" unit guesses from the query (lib/units `inferUnit`).
  */
-export function monitorUnit(m: Pick<Monitor, 'condition' | 'message' | 'query' | 'expr'>): MonitorUnit {
+export function monitorUnit(m: Pick<Monitor, 'condition' | 'message' | 'query' | 'expr'>): UnitId | (string & {}) {
   const named = m.condition?.unit?.trim()
-  if (named) return Object.hasOwn(CONDITION_UNIT, named) ? CONDITION_UNIT[named]! : { own: named }
+  if (named) return Object.hasOwn(CONDITION_UNIT, named) ? CONDITION_UNIT[named]! : named
   const msg = m.message ?? ''
   if (/\|\s*humanizePercentage\b/.test(msg)) return 'percentunit'
   if (/\|\s*humanizeDuration\b/.test(msg)) return 'seconds'
@@ -327,52 +326,26 @@ export function monitorUnit(m: Pick<Monitor, 'condition' | 'message' | 'query' |
   return inferUnit(q)
 }
 
-/** Three digits; a number below a million has all of those before its point, because "> 1.50e+3" is not what somebody set who wrote 1500. */
-const sig = (n: number, p = 3): string => (Math.abs(n) >= 1e6 ? `${sig(n / 1e6)}M` : String(Math.abs(n) >= 1000 ? Math.round(n) : Number(n.toPrecision(p))))
-const BINARY = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
-function binary(v: number): string {
-  let i = 0
-  while (i < BINARY.length - 1 && Math.abs(v) >= 1024 ** (i + 1)) i++
-  return `${sig(v / 1024 ** i)} ${BINARY[i]}`
-}
-/** A percentage as it is read: one decimal place, none when it is whole ("8.4%", "2%"), two digits when it is below 0.1. */
-const percent = (n: number) => `${n !== 0 && Math.abs(n) < 0.1 ? sig(n, 2) : String(Number(n.toFixed(1)))}%`
-
-/** A value in a unit, as the monitor's views write it everywhere: "8.4%", "312 ms", "1.5 GiB", "0.8/s", "5 items". */
-export function unitValue(v: number, unit: MonitorUnit): string {
-  if (typeof unit === 'object') return `${sig(v)} ${unit.own}`
-  switch (unit) {
-    case 'percentunit':
-      return percent(v * 100)
-    case 'percent':
-      return percent(v)
-    case 'seconds': {
-      const a = Math.abs(v)
-      return a >= 1 || a === 0 ? `${sig(v)} s` : a >= 1e-3 ? `${sig(v * 1e3)} ms` : `${sig(v * 1e6)} µs`
-    }
-    case 'bytes':
-      return binary(v)
-    case 'bytes/s':
-      return `${binary(v)}/s`
-    case 'rps':
-      return `${sig(v)}/s`
-    case 'cores':
-      return `${sig(v)} cores`
-    default:
-      return sig(v)
-  }
+/**
+ * A value in a unit, as the monitor's views write it everywhere, in the chart's words: "312 ms", "1.5 GiB", "0.8/s", "1,235 messages".
+ * A percentage has one decimal place, none when it is whole ("8.4%", "2%"), and two digits when it is below 0.1.
+ */
+export function unitValue(v: number, unit: UnitId | (string & {})): string {
+  if (!Number.isFinite(v) || (unit !== 'percentunit' && unit !== 'percent')) return figureWords(chartUnit(unit), v)
+  const n = unit === 'percentunit' ? v * 100 : v
+  return `${n !== 0 && Math.abs(n) < 0.1 ? Number(n.toPrecision(2)) : Number(n.toFixed(1))}%`
 }
 
 /** A value as the history, the alerts and the list say it, in the monitor's unit. */
 export function valueWords(v: number | null | undefined, m: Pick<Monitor, 'condition' | 'message' | 'query' | 'expr'>): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return 'no value'
+  if (v === null || v === undefined) return 'no value'
   return unitValue(v, monitorUnit(m))
 }
 
 /** The threshold as the app writes it ("> 2% for 5 min", o1), from the condition; the ruler's text when there is no condition. */
 export function thresholdWords(m: Pick<Monitor, 'condition' | 'message' | 'query' | 'expr' | 'forMs' | 'thresholdText'>, withFor = true): string | null {
   if (!m.condition) return m.thresholdText
-  return `${m.condition.op} ${valueWords(m.condition.threshold, m)}${withFor && m.forMs > 0 ? ` for ${lasted(m.forMs)}` : ''}`
+  return `${m.condition.op} ${writtenWords(chartUnit(monitorUnit(m)), m.condition.threshold)}${withFor && m.forMs > 0 ? ` for ${lasted(m.forMs)}` : ''}`
 }
 
 /** What a condition's comparison has found, before the threshold: "Above 2%". */
@@ -402,7 +375,7 @@ export function historyLines(doc: MonitorDocument, me: readonly string[]): Histo
         break
       case 'pending': {
         // "Above 2% (8.4%)": the comparison as a word, never as its symbol (review round 4, n-o5).
-        const found = e.noData ? 'No data' : m.condition ? `${OP_WORDS[m.condition.op] ?? m.condition.op} ${valueWords(m.condition.threshold, m)} (${valueWords(e.value, m)})` : `Past its threshold (${valueWords(e.value, m)})`
+        const found = e.noData ? 'No data' : m.condition ? `${OP_WORDS[m.condition.op] ?? m.condition.op} ${writtenWords(chartUnit(monitorUnit(m)), m.condition.threshold)} (${valueWords(e.value, m)})` : `Past its threshold (${valueWords(e.value, m)})`
         const wait = e.noData ? m.noDataForMs || m.forMs : m.forMs
         line('warn', `${found}.${wait ? ` Fires if it lasts ${lasted(wait)}.` : ''}`)
         break
@@ -532,11 +505,8 @@ export function listText(list: readonly Monitor[], filter: MonitorFilter, total:
   return [head, ...rows].join('\n')
 }
 
-/**
- * One monitor as text: the head, the definition, the alerts and the history, in that order. `readOnly`: on a recording nobody can
- * acknowledge, so an alert nobody acknowledged is not said to be unacknowledged.
- */
-export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: number, done: string | null, readOnly = false): string {
+/** One monitor as text: the head, the definition, the alerts and the history, in that order. */
+export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: number, done: string | null): string {
   const m = doc.monitor
   const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true))}.${done ? ` ${done}.` : ''}`]
   const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs) : troubles(m)
@@ -550,7 +520,7 @@ export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: 
   lines.push(m.alerts.length ? `${m.alerts.length} alert${m.alerts.length === 1 ? '' : 's'}:` : 'No alerts.')
   for (const a of m.alerts) {
     const labels = Object.entries(a.labels).map(([k, v]) => `${k}=${v}`).join(', ')
-    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged, me)} at ${when(a.acknowledged.at, nowMs)}.` : readOnly ? '' : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
+    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged, me)} at ${when(a.acknowledged.at, nowMs)}.` : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
   }
   const hist = historyLines(doc, me)
   lines.push(`History, newest first${doc.history.dropped ? ` (${doc.history.dropped} older entries are not kept)` : ''}:`)

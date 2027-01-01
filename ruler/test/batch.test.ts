@@ -55,7 +55,7 @@ describe('one failing expression does not fail the batch', () => {
   it('the failed rule is err with the engine message and keeps its alerts; every other rule in the batch is evaluated and transitions', async () => {
     const { tenant, stub, w } = await batchSetup()
     const notifier = notifierStub(tenant)
-    ok(await notifier.setConfig(tenant, { route: { receiver: 'hook', group_wait: '0s', group_interval: '1m', repeat_interval: '4h' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }] }))
+    ok(await notifier.setConfig(tenant, { route: { receiver: 'hook', group_wait: '0s', group_interval: '1m', repeat_interval: '4h' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }] }))
     let fail = false
     w.evaluate = (q) => {
       if (fail && q === 'bad') throw new Error('parse error: unexpected right parenthesis ")"')

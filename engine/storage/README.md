@@ -272,6 +272,10 @@ counted. A `+simd128,+bulk-memory` build also compiles and passes (2.76 MB).
 
 ### Mutation checks
 
+**Series files in pieces (2026-12-31).** `select` decodes a series file 1,024 rows at a time (`PIECE_ROWS`, `src/pq.rs`), labels only where a
+series is not decided yet; what that holds is tested in `engine/query/tests/many_series.rs`, and its two mutants are in `engine/query/README.md`.
+`cargo test -j 2`: 78 tests, all passing.
+
 **Series-level pruning (2026-11-19).** `tools/mutants.py` now copies the crate to a scratch
 directory and mutates only the copy (it edited the shared tree in place before; AGENTS.md). Run
 with `pruning` (2026-11-19, 04:28 to 04:45 UTC, load average 8 to 9): **18 of 18 killed**, the

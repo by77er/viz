@@ -10,9 +10,9 @@ Numbers, units, durations and ages. Two elements: `vz-num` for a cell or a value
 - Rates: the unit, a slash, the period: "req/s", "MiB/s".
 - Counts above 9,999 in a sentence are written with a word: "5.76 billion samples". "5.76 B" is never a count. On an axis, "k" and "M" are allowed if every tick uses the same one.
 - Always abbreviate a unit that follows a number. Spell a unit out only where there is no number ("for a few minutes").
-- One scale and one precision per column, axis and readout: never "357 m" beside "1.42"; never four digits in the readout and three in the legend.
+- One unit and one scale per column, axis and readout: never "357 m" beside "1.42". Each figure has **three significant digits, at most three decimals** ("795", "62.4", "8.37", "0.456"), so that two values that differ read differently, and the decimal points of a column are in line. The same value has the same digits in the legend, the readout, a table and a sentence. A value too small to write is "< 0.001", never "0"; a value just under 100% is "99.99%" or "> 99.999%", never "100%". A number somebody chose, such as a threshold, keeps every digit it was given: "99.95%".
 
-**Where the unit goes.** Once. In a column of one unit: in the column head ("Last, ms"), cells are bare numbers, right-aligned. In a chart: once at the top of the value axis, and in the legend's column head; ticks are bare. In a sentence: after each number.
+**Where the unit goes.** Once. In a column of one unit: in the column head ("Last, ms"), cells are bare numbers, right-aligned; a cell with fewer decimals than its column holds the rest free after the figure, invisibly (`data-pad=".00"`), so that the points stand under each other. In a chart: once at the top of the value axis, and in the legend's column head; ticks are bare. In a sentence: after each number.
 
 **Mixed units.** A column whose cells have different units (a "Now" column holding "912 ms", "4 min 10 s", "1.3%") cannot align on the decimal. It is left-aligned mono, each cell carrying its own unit. Right alignment is for columns of one unit only.
 
@@ -24,6 +24,6 @@ Numbers, units, durations and ages. Two elements: `vz-num` for a cell or a value
 | 5 to 59 s | "12 s ago" | every second |
 | 1 to 59 min | "14 min ago" | every minute |
 | 1 to 24 h | "3 h ago" | every hour |
-| over a day | the absolute time: "17 Nov, 09:30" (with the year if it is not this year) | never |
+| over a day | the absolute time: "17 Nov 09:30" (with the year if it is not this year) | never |
 
 Never "0 s ago". For a fixed past range the age is the age of the fetch, so the head also states the range. Clock times are 24-hour, "13:07"; dates are "18 Nov" or "18 Nov 2026"; never a locale-dependent form.

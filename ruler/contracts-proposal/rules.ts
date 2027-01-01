@@ -37,6 +37,10 @@
  * Version 5 (2026-11-19, additively): `WarmupStatus.exceeded` and the type `HistoryBudget` name the
  * budget a refused warm-up was over. A reader that does not know the field ignores it (it reads
  * `message`, as before); a status stored without it means the same as before.
+ * Version 6 (2026-12-24, additively, decision D117): an SLO's buckets are counted from the counter's
+ * samples instead of extrapolated ("The SLI" below), so an SLI whose samples come as seldom as its
+ * buckets has events; `SloEvalStatus` has `'no_data'`, for an SLI that shows none; `WarmupStatus` has
+ * the optional `nextAttemptAt`. No rule file, stored rule or stored bucket changes form.
  */
 
 import type { PromScalar, PromVector } from '../../contracts/engine'
@@ -388,11 +392,13 @@ export interface AnomalyRuleStatus {
 // and the rule starts cold, saying so here.
 
 /**
- *   pending      not run yet, or a transient failure that is retried at the next tick (`attempts`)
+ *   pending      not run yet, or a transient failure that is retried (`attempts`): at the next tick, or, for
+ *                a rule that keeps its state meanwhile, after a pause (`nextAttemptAt`)
  *   done         the state was filled from `points` points of history
  *   refused      over the budget, or the engine's plan refused the read: nothing was fetched; the rule
  *                started cold (`message` says why, `plan` and `budget` the numbers)
- *   failed       the engine failed `attempts` times; the rule started cold
+ *   failed       the engine failed `attempts` times; the rule started cold, or goes on with the state it
+ *                had (`message` says which)
  *   not_needed   nothing to read (a detector without history)
  */
 export type WarmupState = 'pending' | 'done' | 'refused' | 'failed' | 'not_needed'
@@ -422,6 +428,8 @@ export interface WarmupStatus {
   message: string | null
   /** When it finished (done, refused, failed); null while pending. */
   finishedAt: number | null
+  /** ADDED (contract version 6). While pending after a failure: not tried again before this time. Null or absent: at the next tick. */
+  nextAttemptAt?: number | null
   /**
    * ADDED (contract version 5). With status `refused` over a budget: which one (`plan` and `budget`
    * hold the plan's numbers, `message` every number). Null or absent otherwise: not refused, or
@@ -445,7 +453,9 @@ export interface WarmupStatus {
 // 6×, ticket 1 d / 2 h at 3×, ticket 3 d / 6 h at 1×.
 //
 // Evaluation: ONE expression per rule per tick (`SloRule.expr`, derived): the events of the last
-// interval (one bucket), good or bad and total, distinguished by the label `SLO_PART_LABEL`. The
+// interval (one bucket), good or bad and total, distinguished by the label `SLO_PART_LABEL`. It is
+// read for the last two minutes of buckets as well, so a sample that arrives up to that late, and an
+// evaluation that was skipped, still count (version 6). The
 // ruler keeps each series' buckets for the longest window, and coarser buckets for the compliance
 // window (to say how much budget is left), as state (warmed from history, contract version 4). An
 // alert carries `severity` (`page` or `ticket`): one alert per series and severity, firing while any
@@ -457,10 +467,28 @@ export interface WarmupStatus {
  * bucket width: the group interval each tick (so `increase(x[$window])` is one bucket's events),
  * or a coarser width when it reads the compliance window. `rate()` works too (only ratios and
  * `min_events` see the unit).
+ *
+ * `increase(<selector>[$window])` and `rate(<selector>[$window])` are counted, not extrapolated
+ * (version 6): a bucket's events are the counter's increments, resets taken out, from the last sample
+ * at or before the bucket's start to the last one at or before its end. PromQL's own `increase` needs
+ * two samples inside the bucket and scales what it finds to the bucket's width, so it sees nothing
+ * when a sample comes once a bucket. Counted, the buckets of a window add up to the counter's increase
+ * over that window whatever the scrape interval, as long as samples are less than five minutes (or
+ * three group intervals, if longer) apart: further apart they have nothing between them. Samples that
+ * always arrive more than two minutes after their time are not counted. A series' first sample is where
+ * its count starts, as in Prometheus. Any other use of `$window` is PromQL as it is written.
+ *
  *   { good, total }   bad = total - good; a series in `good` without one in `total` is an error;
- *                     a `total` series without a `good` one counts as all bad
+ *                     a `total` series without a `good` one counts as all bad. As the good count may arrive
+ *                     after the total, an alert must also hold without the newest bucket: it fires one
+ *                     group interval later than with { bad, total }. A bucket that was read only at its own
+ *                     evaluation counts as missing until it is read again, so while the engine refuses to
+ *                     read more than one bucket such an alert has too few and does not fire (`message` says so)
  *   { bad, total }    a `total` series without a `bad` one counts as no errors
- *   { error_ratio }   one value per bucket, each bucket weighted equally (time-weighted, not by events)
+ *   { error_ratio }   one value per bucket, each bucket weighted equally (time-weighted, not by events). A
+ *                     bucket without events has no ratio and is missing, so a window counts only while
+ *                     `min_coverage` of its buckets have events: with samples about as seldom as buckets, or
+ *                     little traffic, such an alert can stay silent, which { bad, total } does not. Saving one warns
  */
 export type SloSliInput = { good: string; total: string } | { bad: string; total: string } | { error_ratio: string }
 
@@ -483,7 +511,10 @@ export interface SloSpecInput {
   alerts?: SloAlertInput[]
   /** Low-traffic guard: events a long window must hold before its alert may fire. Default 0. */
   min_events?: number
-  /** Fraction of a window's buckets that must be present for the window to count. Default 0.9. */
+  /**
+   * Fraction of a window's buckets that must be present for the window to count, rounded down to
+   * whole buckets (version 6), but at least one: of five, 0.9 asks for four. 0 asks for none. Default 0.9.
+   */
   min_coverage?: number
   /** Most series the SLI may return; above it the evaluation is refused, never cut. Default 10. */
   max_series?: number
@@ -554,7 +585,11 @@ export interface SloRule {
   kind: 'slo'
   /** The `alertname` of its alerts. */
   name: string
-  /** The per-tick query, derived from the SLI with `$window` = the group interval: both parts, in one expression. */
+  /**
+   * The per-tick query, derived from the SLI with `$window` = the group interval: both parts, in one
+   * expression, with counters counted as `SloSliInput` says. Derived again by each release from
+   * `slo.sli`, so a rule stored by an earlier one is evaluated, and shown, by the present rules.
+   */
   expr: string
   slo: SloSpec
   forMs: number
@@ -602,13 +637,20 @@ export interface SloDetail {
  * How an SLO rule's last evaluation went.
  *   ok                    evaluated
  *   warming               some window has less than `min_coverage` of its buckets (`message` says which)
+ *   no_data               there are no events to judge, so no alert can fire on it and it is not `ok`: the
+ *                         SLI returns no series, has no value over the shortest alert window, has
+ *                         counted no event over the longest, or has counted none for at least the
+ *                         shortest and more than twice as long as it ever paused in the buckets on
+ *                         record (`message` says which; version 6). Once silent it stays so until an
+ *                         event is counted
  *   series_cap_exceeded   refused: the SLI returned more than `maxSeries` series
  *   invalid_result        refused: the parts do not pair up (a good or bad series without a total)
  *   state_unreadable      refused: the stored state is in a format this release does not read
  *   unknown               not evaluated yet
- * A refused evaluation changes no state and no alert.
+ * A refused evaluation changes no state and no alert. `message` also says, with any status, when samples
+ * that come after their evaluation are not counted because the engine refused a longer read (version 6).
  */
-export type SloEvalStatus = 'ok' | 'warming' | 'series_cap_exceeded' | 'invalid_result' | 'state_unreadable' | 'unknown'
+export type SloEvalStatus = 'ok' | 'warming' | 'no_data' | 'series_cap_exceeded' | 'invalid_result' | 'state_unreadable' | 'unknown'
 
 export interface SloRuleStatus {
   status: SloEvalStatus
@@ -738,7 +780,11 @@ export interface RulerConfig {
   hotWindowMs: number
   recentWindowMs: number
   lookbackMs: number
-  /** Evaluate the built-in always-firing `DeadMansSwitch` rule. */
+  /**
+   * Evaluate the built-in always-firing `DeadMansSwitch` rule. Its alert goes only to a receiver that is
+   * named for it: by a route that matches `alertname` with that name, or one under such a route. A route that
+   * takes whatever comes does not get it.
+   */
   deadman: boolean
   deadmanIntervalMs: number
 }
@@ -882,11 +928,18 @@ export interface RouteInput {
   routes?: RouteInput[]
 }
 
+/** A field that is not listed here is refused: viz would not use it, and it may hold a credential. */
 export interface WebhookConfig {
+  /**
+   * https and a public host name: the rule is `webhook.ts` (D112). Its path or query can be the
+   * credential, so every read shows where it points and a mark: `https://hooks.example.com/…#7f3a9c21…`.
+   * The mark is random and says nothing about the address; it is the same wherever the same address
+   * stands, so two on one host can be told apart. Sent back exactly so, it means the stored address.
+   */
   url: string
   /** Default true. */
   send_resolved?: boolean
-  /** 0 = all. Extra alerts are counted in `truncatedAlerts`. */
+  /** 0 = all that one message holds. Alerts over that are counted in `truncatedAlerts`. */
   max_alerts?: number
   /**
    * EXTENDED (contract version 3). The body: `alertmanager` (default), Alertmanager's webhook
@@ -899,20 +952,23 @@ export interface WebhookConfig {
  * ADDED (contract version 3). The receiver that stands for the tenant's default destination,
  * set through control (`contracts/control.ts` `NotificationTarget`). The notifier adds it to
  * every config: a route may name it, and when the tenant has no notifier config of its own the
- * whole config is `route: { receiver: CONTROL_RECEIVER }` with Alertmanager's default timers.
+ * whole config is `route: { receiver: CONTROL_RECEIVER, group_by: ['alertname'] }` with Alertmanager's
+ * default timers.
  * A tenant config may not define a receiver of this name. With no destination set in control
  * it has no integration, and nothing is sent to it.
  */
 export const CONTROL_RECEIVER = 'viz:default'
 
+/** A field that is not listed here is refused, as in `WebhookConfig`. */
 export interface SlackConfig {
-  /** A Slack-compatible incoming-webhook URL. */
+  /** A Slack-compatible incoming-webhook URL: the rule and the shown form of a webhook's `url`. */
   api_url: string
   channel?: string
   /** Default false, as in Alertmanager. */
   send_resolved?: boolean
 }
 
+/** At most 16 destinations, the two lists together (D112). */
 export interface ReceiverInput {
   name: string
   webhook_configs?: WebhookConfig[]
@@ -935,15 +991,30 @@ export interface NotifierConfigInput {
   inhibit_rules?: InhibitRuleInput[]
   /** Printed in payloads as `externalURL`. */
   external_url?: string
-  /** Delivery policy; not part of Alertmanager's file. */
+  /**
+   * Delivery policy; not part of Alertmanager's file. A destination has been told once it answered
+   * 2xx. Until then it is tried again, for as long as there is something to say: that an alert fires
+   * while it does, that one it was told of is over for a day (D112).
+   */
   delivery?: {
-    /** Attempts before a notification is dead-lettered. Default 8. */
+    /**
+     * Tries after which a notification that no try delivered counts as failed: the monitor's history
+     * then says so, with the reason, and it is still tried. 1 to 50. A 4xx other than 408 and 429
+     * counts as failed at once, and so does a 3xx: as the message may have arrived there, it is sent
+     * again no sooner than `repeat_interval` later (one that tells of an end, four hours later at most),
+     * or when the settings change. Default 8.
+     */
     max_attempts?: number
-    /** First retry delay; doubles each attempt up to `max_backoff`, with seeded jitter. Default "1s". */
+    /** Wait after the first try that failed, at least "1s"; doubles with each up to a minute, with seeded jitter. Default "1s". */
     base_backoff?: string
-    /** Default "5m". */
+    /**
+     * The longest wait between two tries, `base_backoff` to "1h". More than a minute is waited only
+     * at an address that has failed for long: a hundredth of that time. Less than a minute holds for
+     * the first `max_attempts` tries; after them the longest wait is at least a minute. Default "5m", or
+     * `base_backoff` where that is longer.
+     */
     max_backoff?: string
-    /** Per-request timeout. Default "10s". */
+    /** Per-request timeout, "100ms" to "30s". Default "10s". */
     timeout?: string
   }
 }
@@ -973,10 +1044,16 @@ export interface Silence extends SilenceInput {
 
 // ───────────────────────────── payloads ─────────────────────────────
 
-/** Alertmanager's webhook body, version "4". Times are RFC 3339. */
+/**
+ * Alertmanager's webhook body, version "4". Times are RFC 3339. In every format, an alert whose
+ * labels or annotations are longer than one alert may be is sent with the longest shortened, each
+ * ending in `…`, and with an annotation `viz_truncated` that names them and says how much of each is
+ * there.
+ */
 export interface WebhookPayload {
   version: '4'
   groupKey: string
+  /** Alerts the body leaves out: over `max_alerts`, or more than one message holds. */
   truncatedAlerts: number
   status: 'firing' | 'resolved'
   receiver: string
@@ -1010,7 +1087,7 @@ export interface JsonNotification {
   groupKey: string
   groupLabels: Record<string, string>
   externalURL: string
-  /** Alerts the body leaves out (`max_alerts`, or the 500 cap). */
+  /** Alerts the body leaves out: over `max_alerts`, or more than one message holds. */
   truncatedAlerts: number
   /** Firing first, then resolved; each ordered by fingerprint. */
   alerts: {
@@ -1037,14 +1114,17 @@ export interface OutboxEntry {
   receiver: string
   /** `webhook[0]`, `slack[1]`, ... within the receiver. */
   integration: string
+  /** Shortened, as every read shows an address. */
   url: string
   /**
    * `hash(tenant, receiver, integration, group key, state hash, notification number)`.
    * The same for every delivery attempt of one notification; different for a repeat.
    */
   idempotencyKey: string
+  /** `dead`: not tried. Nothing can arrive at its address, or a release before D112 gave it up. */
   status: 'pending' | 'dead'
   attempts: number
+  /** Since when its destination has had something to be told. */
   createdAt: number
   nextAttemptAt: number
   lastError: string | null
@@ -1056,8 +1136,10 @@ export interface NotifierHealth {
   alerts: { firing: number; resolved: number }
   groups: number
   silences: number
+  /** Notifications that wait for their destination to take them. */
   outboxDepth: number
   oldestUndeliveredAgeMs: number | null
+  /** Those that are not tried (`OutboxEntry.status` `dead`). */
   deadLetters: number
   alarmAtMs: number | null
   /** Since this instance was constructed (resets on eviction). */
@@ -1077,6 +1159,12 @@ export interface NotifierAlert {
 }
 
 export interface NotifierRpc {
+  /**
+   * Replace the config. A shortened address, as a read shows it, stands for the stored one; it is
+   * refused when it stands for none. Every destination the config names then hears at once what
+   * fires, unless it has been told. A notification still waiting stays only for the same address
+   * and the same messages; any other is given up on, and decided again.
+   */
   setConfig(tenant: string, config: unknown): Promise<{ status: 'ok' } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   /** Apply a batch of transitions from one ruler shard (`source` = the shard's object name). Idempotent. */
   ingest(tenant: string, source: string, updates: AlertUpdate[]): Promise<IngestResult>
@@ -1085,10 +1173,7 @@ export interface NotifierRpc {
   expireSilence(tenant: string, id: string): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   listSilences(tenant: string): Promise<{ status: 'ok'; silences: Silence[] } | Refused>
   listAlerts(tenant: string): Promise<{ status: 'ok'; alerts: NotifierAlert[] } | Refused>
-  /** Undelivered and dead-lettered notifications. */
+  /** The notifications that no destination has taken yet. */
   outbox(tenant: string): Promise<{ status: 'ok'; entries: OutboxEntry[] } | Refused>
-  /** Put a dead-lettered notification back in the queue with its original idempotency key. */
-  retryDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
-  discardDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   health(tenant: string): Promise<({ status: 'ok' } & NotifierHealth) | Refused>
 }

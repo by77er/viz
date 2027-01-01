@@ -34,6 +34,8 @@ would meet the budget is a design change to the system's chart that has not been
 **The waiver takes effect when C1 to C4 are done, and lapses on 2026-12-31 unless F1 is decided by then.** Until C1
 to C4 are done, B1 stands as the first reviewer wrote it.
 
+**What became of it (2026-12-31).** The waiver never took effect and lapsed. Version 10 of the chart meets the budget at 36 and 200 series without it (D118c; `../chart-v10/README.md`, "Speed").
+
 ## Why, tied to the rubric
 
 - **The row.** Speed: "Are the budgets met at both layouts … and the 36- and 200-series cases measured?", blocker,

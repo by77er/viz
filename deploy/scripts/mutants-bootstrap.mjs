@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEPLOY_DIR } from '../lib/common.mjs'
 
+const TURNS = ['test/bootstrap-turns.test.mjs']
 const MUTANTS = [
   // the reviewer's eight (d83-keys, m-6), against the code as it now stands
   ['no retry on 401', 'lib/owner.mjs', 'if (res.status !== 401 || now() > deadline) return', 'if (true) return'],
@@ -34,7 +35,13 @@ const MUTANTS = [
   ['a lost delete answer said to be a refusal', 'lib/owner.mjs', '    if (!removedFirst && unknownOutcome(removed.status))', '    if (false)'],
   ['the tenant from whoami not compared (n-1)', 'lib/owner.mjs', '&& me.json.tenant !== tenant)', '&& false)'],
   ['the first key not handed over until the owner key exists', 'bootstrap.mjs', '    if (provisioned) {\n      if (!keyOut)', '    if (false) {\n      if (!keyOut)'],
-  ['the secret not removed when the hand-over throws (no finally; d83-keys-r2 N-2)', 'bootstrap.mjs', '  } finally {\n    // Whatever happened above, the one-time secret goes (N-2).\n', '  }\n  {\n'],
+  ['the secret not removed when the hand-over throws (no finally; d83-keys-r2 N-2)', 'bootstrap.mjs', '    else failure = e\n  } finally {\n', '    else throw e\n  }\n  {\n'],
+  ['what failed hides that the secret is still set', 'bootstrap.mjs', "  if (failure) throw problems.length ? new Error([failure.message, ...problems].join(' Also: '), { cause: failure }) : failure\n", '  if (failure) throw failure\n'],
+  ['a secret that is still set is said to be this run\'s, whoever set it', 'bootstrap.mjs', "is still set on ${gateway}. If another bootstrap of ${gateway} is running, it is that run's: leave it. If not, ${byHand", 'is still set on ${gateway}: ${byHand'],
+  ['the one-time secret is good for ten hours', 'bootstrap.mjs', 'const WINDOW_MS = 10 * 60_000', 'const WINDOW_MS = 600 * 60_000', ['test/bootstrap.test.mjs']],
+  ['the API is not tried when wrangler cannot delete the secret', 'bootstrap.mjs', '    if (!removed) await d.deleteSecret(gateway, SECRET).catch(() => {})\n', '    if (atOnce) await d.deleteSecret(gateway, SECRET).catch(() => {})\n', ['test/bootstrap.test.mjs']],
+  ['a second Ctrl-C while the secret is set does not say that it may be', 'bootstrap.mjs', "    stop.secret = { gateway, expiresAt }\n    // A signal lets this finish: what a put cut off half-way had sent might take effect after the deletion below.\n    await d.wrangler(['secret', 'put', SECRET, '--name', gateway], { input: secret, label: 'secret put', quiet: true, ownGroup: true })\n", "    await d.wrangler(['secret', 'put', SECRET, '--name', gateway], { input: secret, label: 'secret put', quiet: true, ownGroup: true })\n    stop.secret = { gateway, expiresAt }\n", ['test/bootstrap-signals.test.mjs']],
+  ['a 404 that lasts is said to mean another address only', 'bootstrap.mjs', ", or that another bootstrap of ${gateway}, which ended first, deleted this run's secret (run one at a time)", ''],
   ['a secret left set is not reported', 'bootstrap.mjs', '  if (problems.length) throw new Error(`the keys above were handed over', '  if (false) throw new Error(`the keys above were handed over'],
   ['a 409 after an unanswered attempt says "created nothing"', 'bootstrap.mjs', '      why = unanswered\n', '      why = false\n'],
   ['the sign-in sentence without confirmed scopes (m-5)', 'bootstrap.mjs', "owner.scopes?.includes(SIGN_IN_SCOPE) ? ' It signs in", "[SIGN_IN_SCOPE].includes(SIGN_IN_SCOPE) ? ' It signs in"],
@@ -76,7 +83,7 @@ const MUTANTS = [
   ['a closed terminal is not listened to', 'bootstrap.mjs', "const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']", "const SIGNALS = ['SIGINT', 'SIGTERM']", ['test/bootstrap-signals.test.mjs']],
   ['the secret is not deleted at a signal', 'bootstrap.mjs', 'const secretProblem = await removeSecret(d, gateway, expiresAt, cutShort)', 'const secretProblem = cutShort ? null : await removeSecret(d, gateway, expiresAt, cutShort)', ['test/bootstrap-signals.test.mjs']],
   ['it asks once more after a signal', 'bootstrap.mjs', '      while (!stop.signal) {', '      while (!stop.signal || asked === 1) {', ['test/bootstrap-signals.test.mjs']],
-  ['a signal does not cut the wait short', 'bootstrap.mjs', 'await Promise.race([d.sleep(ASK_AGAIN_MS), stop.arrived])', 'await d.sleep(ASK_AGAIN_MS)', ['test/bootstrap-signals.test.mjs']],
+  ['a signal does not cut the wait short', 'bootstrap.mjs', '        if (d.now() > deadline) break\n        await Promise.race([d.sleep(ASK_AGAIN_MS), stop.arrived])', '        if (d.now() > deadline) break\n        await d.sleep(ASK_AGAIN_MS)', ['test/bootstrap-signals.test.mjs']],
   ["wrangler's put is in the terminal's reach", 'bootstrap.mjs', "{ input: secret, label: 'secret put', quiet: true, ownGroup: true }", "{ input: secret, label: 'secret put', quiet: true }", ['test/bootstrap-signals.test.mjs']],
   ['wrangler is never in a group of its own', 'lib/wrangler.mjs', '      detached: ownGroup,\n', '', ['test/bootstrap-signals.test.mjs']],
   ['a request under way is abandoned at a signal', 'bootstrap.mjs', 'result = await post(d, `${base}/api/v1/bootstrap`, token)', "result = await Promise.race([post(d, `${base}/api/v1/bootstrap`, token), stop.arrived.then(() => ({ status: 0, body: null, error: 'stopped' }))])", ['test/bootstrap-signals.test.mjs']],
@@ -91,10 +98,25 @@ const MUTANTS = [
   ['what a second Ctrl-C may leave is not said', 'bootstrap.mjs', "again: ended at once.${stop.secret ? ", "again: ended at once.${false ? ", ['test/bootstrap-signals.test.mjs']],
   ['a line nobody can read any more ends the run where it stands', 'bootstrap.mjs', "  for (const out of [process.stdout, process.stderr]) out.on('error', () => {})\n", '', ['test/bootstrap-signals.test.mjs']],
   ['it still listens once the secret is gone', 'bootstrap.mjs', '    stop.end() // nothing left', '    // nothing left', [...['test/bootstrap-signals.test.mjs'], ...['test/bootstrap.test.mjs']]],
-  ['it listens on after a run that ended early', 'bootstrap.mjs', '    for (const f of files) d.keyFiles.close(f.fd, f.path)\n    stop.end()\n', '    for (const f of files) d.keyFiles.close(f.fd, f.path)\n', ['test/bootstrap.test.mjs']],
+  ['it listens on after a run that ended early', 'bootstrap.mjs', '    stop.tidy()\n    stop.end()\n', '    stop.tidy()\n', ['test/bootstrap.test.mjs']],
   ['a signal before the secret is set does not stop the run there', 'bootstrap.mjs', '  if (stop.signal) throw new Stopped(stop.signal, `stopped by ${stop.signal}. Nothing was done.`)\n', '', ['test/bootstrap.test.mjs']],
   ['a signal during the deletion hides how the asking ended', 'bootstrap.mjs', '      if (cutShort && (', '      if (stop.signal && (', ['test/bootstrap.test.mjs']],
-  ['a put that failed is not said after a signal', 'bootstrap.mjs', '    problems.push(e.message) // said below, with what exists\n', '', ['test/bootstrap.test.mjs']],
+  ['a put that failed is not said after a signal', 'bootstrap.mjs', '    if (stop.signal) problems.push(e.message)\n    else failure = e\n', '    if (!stop.signal) failure = e\n', ['test/bootstrap.test.mjs']],
+  // Beside another run, or what a killed one left (test/bootstrap-turns.test.mjs).
+  ['turns: another run\'s secret is replaced without a look', 'bootstrap.mjs', '  await waitForOther(d, gateway, stop)\n', '', TURNS],
+  ['turns: it waits and does not say for whom', 'bootstrap.mjs', '      if (until === null) d.log(`bootstrap: another', '      if (false) d.log(`bootstrap: another', TURNS],
+  ['turns: it says so again at every look', 'bootstrap.mjs', '      if (until === null) d.log(`bootstrap: another', '      d.log(`bootstrap: another', TURNS],
+  ['turns: a secret that a killed run left is waited for for ever', 'bootstrap.mjs', '      if (d.now() >= end) return d.log(', '      if (false) return d.log(', TURNS],
+  ['turns: a secret whose token is refused by now is waited for', 'bootstrap.mjs', 'const end = (Number.isFinite(set) ? set : until', 'const end = (false ? set : until', TURNS],
+  ['turns: any version\'s time is taken for the secret\'s', 'bootstrap.mjs', ".find((v) => v.annotations?.['workers/triggered_by'] === 'secret')", '.find(() => true)', TURNS],
+  ['turns: a secret set while it waited is taken for the first one', 'bootstrap.mjs', '    if (until === null || d.now() >= until) {\n      const set = await secretSetAt(d, gateway)\n', '    if (until !== null && d.now() >= until) return\n    if (until === null) {\n      const set = await secretSetAt(d, gateway)\n', TURNS],
+  ['turns: a date Cloudflare never says counts as now each time', 'bootstrap.mjs', ': until === null ? d.now() : -Infinity)', ': d.now())', TURNS],
+  ['turns: a signal is not heard while it waits for another run', 'bootstrap.mjs', '  while (!stop.signal && (await d.listSecrets(gateway))', '  while ((await d.listSecrets(gateway))', TURNS],
+  ['a second signal leaves the empty key files', 'bootstrap.mjs', '        stop.tidy?.()\n', '', TURNS],
+  ['a second signal takes the file with the key in it', 'lib/keyfile.mjs', '    if (fstatSync(fd).size === 0 && namesFd(fd, path)) unlinkSync(path)', '    if (namesFd(fd, path)) unlinkSync(path)', TURNS],
+  ['an empty key file is said to hold a key', 'lib/keyfile.mjs', '  if (st.isFile() && st.size === 0) throw', '  if (false) throw', TURNS],
+  ['a link or a directory is said to be an empty file', 'lib/keyfile.mjs', '  if (st.isFile() && st.size === 0) throw', '  if (st.size === 0 || !st.isFile()) throw', TURNS],
+  ['the smoke key may not read monitors', 'bootstrap.mjs', "scopes: ['write', 'read', 'monitors:read']", "scopes: ['write', 'read']", TURNS],
   ['a request that got no answer before the signal: "nothing was created"', 'bootstrap.mjs', '      if (asked > 0 && unknownStatus(result.status)) why +=', '      if (false) why +=', ['test/bootstrap.test.mjs']],
 ]
 
@@ -135,7 +157,7 @@ const chosen = MUTANTS.filter(([name]) => !only || (only.startsWith('re:') ? new
 const base = run([...new Set(chosen.flatMap(([, , , , tests]) => tests ?? TESTS))])
 if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
-  process.exit(1)
+  process.exit(2)
 }
 let killed = 0
 for (const [name, file, from, to, tests] of chosen) {

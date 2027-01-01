@@ -9,6 +9,8 @@ The scratch directory receives a copy of the crate, a copy of the shared regex c
 (engine/goregex, a path dependency, so `../goregex` resolves to the copy) and its own
 CARGO_TARGET_DIR; all are removed at the end. The original sources are never written.
 Mutants of the regex crate are also run against its own tests (suite `goregex`).
+The suites must first pass without a mutant: one that fails anyway, or cannot be built, says
+nothing about any of them. When one does not, the script exits with 2.
 """
 import os, shutil, subprocess, sys
 
@@ -134,6 +136,23 @@ MUTANTS = [
      "            if self.unholdable.is_none() {\n                if name.starts_with",
      "            if name.starts_with(|c: char| c.is_ascii_digit()) {\n                return Err(Error::Unsupported(String::new()));\n"
      "            }\n            if self.unholdable.is_none() {\n                if name.starts_with"),
+    # The instant answer, nil and root spans (tests/api.rs).
+    ("an instant answer written as samples", "src/json.rs", "        if req.instant {", "        if false && req.instant {"),
+    ("an instant series without a number written", "src/json.rs",
+     "!req.instant || s.values.first().is_some_and(|v| !v.is_nan())", "!req.instant || !s.values.is_empty()"),
+    ("`= nil` of what is never missing accepted", "src/parser.rs",
+     "                        if *op == BinOp::Eq {\n                            // Every span", "                        if false {\n                            // Every span"),
+    ("`!= nil` of what is never missing refused", "src/parser.rs",
+     "                        if *op == BinOp::Eq {\n                            // Every span", "                        if true {\n                            // Every span"),
+    ("the root names of a trace without its root are nil", "src/eval.rs",
+     "Intrinsic::TraceRootName => Val::Str(Cow::Borrowed(trace.summary.root.as_ref().map_or(\"\", |(_, n)| n))),",
+     "Intrinsic::TraceRootName => trace.summary.root.as_ref().map_or(Val::Nil, |(_, n)| Val::Str(Cow::Borrowed(n))),"),
+    ("nestedSetParent compared with 0 as if every other span were 0", "src/ast.rs",
+     "BinOp::Lte | BinOp::Gt | BinOp::Eq | BinOp::Neq => v < 0.0,", "BinOp::Lte | BinOp::Gt | BinOp::Eq | BinOp::Neq => v <= 0.0,"),
+    ("nestedSetParent with its sides exchanged compares as written", "src/ast.rs",
+     "(FieldExpr::Static(v), b) if is(b) => (op.flipped(), v),", "(FieldExpr::Static(v), b) if is(b) => (*op, v),"),
+    ("every span a root", "src/eval.rs", "if span.parent_span_id.is_none() { -1 } else { 0 }", "-1"),
+    ("nestedSetParent of a span that is no root shown", "src/lib.rs", "|| v == Val::Int(-1);", "|| true;"),
 ]
 
 SUITES = [
@@ -194,10 +213,21 @@ def main():
     shutil.copytree(os.path.join(os.path.dirname(CRATE), "goregex"), goregex, ignore=shutil.ignore_patterns("target", "__pycache__"))
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(scratch, "target-mutants"), PROPTEST_CASES="48")
     goregex_env = dict(env, CARGO_TARGET_DIR=os.path.join(scratch, "target-mutants-goregex"))
+    chosen = [(number, m) for number, m in enumerate(MUTANTS, 1) if not only or number in only]
+    goregex_suite = ("goregex", ["cargo", "test", "-j", "2"], goregex, goregex_env)
+    first = [(s, c, copy, env) for s, c in SUITES]
+    if any(m[1].startswith("../goregex/") for _, m in chosen):
+        first.append(goregex_suite)
+    for suite, cmd, cwd, e in first:
+        r = subprocess.run(cmd, cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode != 0:
+            lines = [l for l in r.stdout.splitlines() if l.rstrip().endswith("FAILED") or "panicked" in l or "rror" in l]
+            print(f"the unmutated tests fail ({suite}):\n" + "\n".join(lines[:8]), file=sys.stderr)
+            for d in (copy, goregex, env["CARGO_TARGET_DIR"], goregex_env["CARGO_TARGET_DIR"]):
+                shutil.rmtree(d, ignore_errors=True)
+            sys.exit(2)
     results = []
-    for number, (name, path, old, new) in enumerate(MUTANTS, 1):
-        if only and number not in only:
-            continue
+    for number, (name, path, old, new) in chosen:
         f = os.path.join(copy, path)
         original = open(f).read()
         mutated = original
@@ -210,7 +240,7 @@ def main():
         caught = []
         suites = [(s, c, copy, env) for s, c in SUITES]
         if path.startswith("../goregex/"):
-            suites.append(("goregex", ["cargo", "test", "-j", "2"], goregex, goregex_env))
+            suites.append(goregex_suite)
         for suite, cmd, cwd, e in suites:
             r = subprocess.run(cmd, cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if r.returncode != 0:

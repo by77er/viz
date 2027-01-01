@@ -16,14 +16,14 @@
  * they are.
  */
 import { PromApiError, type PromClient } from '../api/client'
-import { errorKind, whyNotRead, type ErrorKind } from '../api/errors'
+import { errorKind, isLimited, LIMITED_RETRY_MS, whyNotRead, type ErrorKind } from '../api/errors'
 import type { PromQueryData } from '../api/types'
 import type { SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import { Later } from './later'
 import type { ResolvedDashboard } from './model'
 import { Limiter, Loader, type PanelOutcome, type PanelRequest } from './scheduler'
-import { isFrozen, now as clockNow } from '../lib/clock'
+import { now as clockNow } from '../lib/clock'
 
 /** What a load asks, apart from the moment: the dashboard's revision, the range as written and the variable values. */
 export interface Question {
@@ -102,14 +102,6 @@ export interface Limited {
   panels: number
   retryAt: number
 }
-
-/**
- * Refused by a recording's limit per address, the only 429 it has: the wait is short and known, so the panels are asked again
- * together when it is over. On a live deployment a 429 is one panel's error, with its own "Try again".
- */
-export const isLimited = (e: unknown): e is PromApiError => isFrozen() && e instanceof PromApiError && e.status === 429
-/** Without a `Retry-After`, a limited panel is asked again after this long. */
-export const LIMITED_RETRY_MS = 60_000
 
 const IDLE: PanelState = { waiting: false, since: 0, result: null, stale: null, error: null, halted: null }
 /** The waiting table's last row: stop, keep what arrived, and say so. */

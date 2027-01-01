@@ -6,8 +6,9 @@ import react from '@vitejs/plugin-react'
 
 // The dev and preview servers proxy /api to the mock backend (or whatever VIZ_API_TARGET
 // points at), so the app's "same origin" API address works as it does behind the gateway.
+// /oauth too, which the approval page (/connect) asks about its request; the mock has none.
 const apiTarget = process.env.VIZ_API_TARGET ?? 'http://127.0.0.1:8821'
-const proxy = { '/api': { target: apiTarget, changeOrigin: true } }
+const proxy = { '/api': { target: apiTarget, changeOrigin: true }, '/oauth': { target: apiTarget, changeOrigin: true } }
 
 // The design system's generated bundle (tokens, components, fonts, the chart and the press
 // script). main.tsx imports viz.css from here and charts/systemChart.ts the two scripts; Vite

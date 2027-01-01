@@ -18,8 +18,9 @@
  *   4. Ruler RPC: `snapshot`, `timeline`, `backtest`, `exportGroup` / `importGroup` /
  *      `releaseGroup` (shard moves), `saveGroups` unchanged.
  *   5. Notifier RPC: acknowledge / unacknowledge, alert-scoped silences with undo, a bounded
- *      notification log per monitor, `describe` (who is notified, acknowledged, silenced),
- *      `getConfig` (secrets redacted).
+ *      notification log per monitor, `describe` (who is notified, what has not arrived, who
+ *      acknowledged or silenced it), `getConfig` (secrets redacted), `checkConfig` (a dry run of
+ *      `setConfig`).
  *   6. `WebhookConfig.secret`: outbound requests are signed (`SIGNATURE_HEADER`).
  *   7. `AlertUpdate.generator` names the monitor so the notifier can key its log by it.
  *   8. `RulerIndexRpc`: the registry of ruler objects the cron sweeper walks.
@@ -29,6 +30,8 @@
  *      an `over_budget` refusal; `POST /api/v1/monitors/{id}/backtest`; SLO monitors.
  *  10. (D95) Group bundles carry each evaluated rule's health and last evaluation (`RuleHealthV2`),
  *      so a group moved to another shard keeps them.
+ *  11. (D117, with contract version 6) `EvalRequest.range`: one expression at several times in one
+ *      call, for an SLO rule's last buckets.
  */
 import type { PromMatrix, PromScalar, PromVector } from '../../contracts/engine'
 import type {
@@ -74,11 +77,17 @@ export interface EvalRequest {
   id: string
   promql: string
   timeMs: number
+  /**
+   * ADDED (with contract version 6). The expression at every `stepMs` from `startMs` to `timeMs`, which is
+   * on that grid: the result is a matrix. An evaluator from before the field answers the instant
+   * at `timeMs`, and the caller takes that as the last step alone.
+   */
+  range?: { startMs: number; stepMs: number }
 }
 
-/** ADDED. `durationMs`, when the engine can attribute time to one expression, feeds `evaluationTime`. */
+/** ADDED. `durationMs`, when the engine can attribute time to one expression, feeds `evaluationTime`. A matrix answers a request with a `range`. */
 export type EvalResult =
-  | { id: string; ok: true; result: PromVector | PromScalar; durationMs?: number }
+  | { id: string; ok: true; result: PromVector | PromScalar | PromMatrix; durationMs?: number }
   | { id: string; ok: false; error: string; durationMs?: number }
 
 /**
@@ -283,8 +292,17 @@ export type TimelineEntry =
       idempotencyKey: string
       /** Null until the receiver answered 2xx. */
       deliveredAt: number | null
-      /** Set when the notification was dead-lettered. */
+      /**
+       * Why it has not arrived: set once it was refused or `delivery.max_attempts` tries failed, and
+       * when it is given up on, with what came between (the alert was over, a newer notification
+       * took its place). While its alerts fire it is still tried, so it may be null again, with
+       * `deliveredAt` set.
+       */
       failed: string | null
+      /** Alerts that the message only counts: over the receiver's `max_alerts`, or more than one message holds. Absent when it names all. */
+      truncatedAlerts?: number
+      /** Labels and annotations that were too long for the message, and how much of each is in it ("label url: 900 of 8000 characters"). Absent when nothing was cut. */
+      shortened?: string[]
     }
   | { at: number; source: 'notifier'; kind: 'acknowledged' | 'unacknowledged'; by: string; fingerprints: string[] }
   | { at: number; source: 'notifier'; kind: 'silenced'; by: string; until: number; silenceIds: string[]; fingerprints: string[] }
@@ -339,6 +357,8 @@ export interface GroupBundle {
   anomalyState?: Record<string, string[]>
   /** EXTENDED (contract version 4). SLO rule key → its stored state rows (`slo_state`: part, block, body). Absent: the rules start cold. */
   sloState?: Record<string, { part: string; block: number; body: string }[]>
+  /** EXTENDED (contract version 6). The buckets in `sloState` are counted. Absent (a bundle from a release before it): the SLO rules are warmed again where they arrive. */
+  sloCounted?: 1
   /** EXTENDED (contract version 4). Anomaly and SLO rule key → its warm-up status, so a moved rule is not warmed again. */
   warmup?: Record<string, WarmupStatus>
   /**
@@ -490,6 +510,11 @@ export interface AlertGeneratorV2 {
   group: string
   rule: string
   monitor?: string
+  /**
+   * The rule's own key. Several rules can have one name and one set of labels; their alerts are one alert
+   * to a receiver, which fires while one of them does. Absent from rulers before it: then group and rule say which.
+   */
+  key?: string
 }
 
 export interface AlertUpdateV2 extends Omit<AlertUpdate, 'generator'> {
@@ -510,8 +535,12 @@ export interface NotifierAlertV2 extends NotifierAlert {
 
 export interface ReceiverSummary {
   name: string
-  /** How it notifies: one entry per integration. Never a URL or a secret. */
-  integrations: { kind: 'webhook' | 'slack'; channel: string | null; signed: boolean }[]
+  /**
+   * How it notifies: one entry per integration. Never a URL or a secret. `problem`: null, or what is
+   * wrong with an address that was saved before the rule for them (contracts/webhook.ts, D112), and
+   * whether it is still sent to.
+   */
+  integrations: { kind: 'webhook' | 'slack'; channel: string | null; signed: boolean; problem: string | null }[]
 }
 
 /** ADDED. Per alert, what the Monitor screens ask the notifier. */
@@ -523,9 +552,26 @@ export interface AlertNotifyState {
   silencedUntil: number | null
   silencedBy: string[]
   inhibited: boolean
+  /** When a destination last took a notification that lists the alert as firing; null when none has. */
   lastNotifiedAt: number | null
   /** Null when nothing will repeat (acknowledged, silenced, or never notified). */
   nextRepeatAt: number | null
+  /** ADDED (D112): absent when the notifier runs an older release. Null when nothing is outstanding. */
+  lastFailure?: DeliveryFailure | null
+}
+
+/** ADDED (D112). A destination that should have been told that an alert fires, and has not taken it: its last try. */
+export interface DeliveryFailure {
+  at: number
+  receiver: string
+  /** `webhook[0]`, `slack[1]`. */
+  integration: string
+  /** What a person knows the destination by, as the history shows it: the Slack channel. Null for a webhook. */
+  channel: string | null
+  /** In the words of the history's `failed`. */
+  reason: string
+  /** When it is tried again; null when it is not, because nothing can arrive at its address. */
+  nextAttemptAt: number | null
 }
 
 export interface DescribeItem {
@@ -537,7 +583,10 @@ export interface DescribeItem {
 
 export interface DescribeResult {
   ref: string
+  /** Who hears of its firing alerts. While none fires: who would, going by the monitor's own labels. */
   receivers: ReceiverSummary[]
+  /** Nothing fires, and a label that only the series have can send an alert to somebody else. */
+  depends?: boolean
   alerts: AlertNotifyState[]
 }
 
@@ -560,7 +609,8 @@ export type SilenceAlertsResult =
 export interface WebhookConfigV2 extends WebhookConfig {
   /**
    * Shared secret for `SIGNATURE_HEADER`. Write-only: no RPC or HTTP response returns it.
-   * Omitted on a later `setConfig`, the secret stored for the same receiver and URL is kept;
+   * Omitted on a later `setConfig`, the secret stored for the same receiver and URL is kept, and
+   * an address in its shown form brings its secret along, whatever its receiver is called now;
    * an empty string removes it.
    */
   secret?: string
@@ -585,8 +635,12 @@ export interface NotifierRpcV2 extends NotifierRpc {
   undoSilence(tenant: string, undoToken: string, by: string, dryRun?: boolean): Promise<{ status: 'ok'; removed: string[] } | { status: 'not_found' } | { status: 'expired'; undoUntil: number } | Refused>
   describe(tenant: string, items: DescribeItem[]): Promise<{ status: 'ok'; results: DescribeResult[]; configured: boolean } | Refused>
   notificationLog(tenant: string, monitorId: string): Promise<({ status: 'ok' } & Timeline) | Refused>
-  /** The stored config with every secret and secret-bearing URL redacted. */
+  /** The stored config with every secret and address redacted (`WebhookConfig.url`), and a field viz does not know shown as `…`. */
   getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[] } | Refused>
+  /** ADDED. What `setConfig` would answer, with the receivers there would be. Changes nothing. */
+  checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
+  /** ADDED. Forget the tenant's config: everything goes to `CONTROL_RECEIVER`'s destination again. Answers with the receivers there are then. */
+  clearConfig(tenant: string, dryRun?: boolean): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | Refused>
   dropLogs(tenant: string, monitorIds: string[]): Promise<{ status: 'ok' } | Refused>
 }
 
@@ -627,6 +681,7 @@ export interface MonitorInput {
   description?: string
   /** Template; becomes the `summary` annotation. */
   message?: string
+  /** An http(s) address; the rule holds for `annotations.runbook_url` too. A template may follow the host. */
   runbookUrl?: string
   owner?: string
   /** A receiver name from the notifier config. */
@@ -776,8 +831,11 @@ export interface MonitorAlertView {
   acknowledged: Acknowledgement | null
   silencedUntil: number | null
   inhibited: boolean
+  /** When a destination last took a notification that lists the alert as firing; null when none has. */
   lastNotifiedAt: number | null
   nextRepeatAt: number | null
+  /** ADDED (D112). A destination that should have been told that it fires, and has not taken it. Null when nothing is outstanding. */
+  lastFailure?: DeliveryFailure | null
   /** False while the notifier has not received the alert yet. */
   handedOff: boolean
 }
@@ -803,10 +861,14 @@ export interface MonitorView {
   intervalMs: number
   description: string
   message: string
+  /** The `runbook_url` annotation if it is an http(s) address, else empty: safe to make a link of. */
   runbookUrl: string
   owner: string
   notify: string | null
+  /** `DescribeResult.receivers`. */
   notifies: ReceiverSummary[]
+  /** `DescribeResult.depends`. */
+  notifiesDependsOnSeries: boolean
   noData: NoDataMode
   noDataForMs: number
   startInvestigation: boolean
@@ -819,6 +881,10 @@ export interface MonitorView {
   /** Set when every active alert is acknowledged / silenced. */
   acknowledged: Acknowledgement | null
   silencedUntil: number | null
+  /** ADDED (D112), for a list that shows no history: the latest `lastNotifiedAt` of its firing alerts. */
+  lastNotifiedAt?: number | null
+  /** ADDED (D112). The newest `lastFailure` of its firing alerts: somebody who should know of one does not. */
+  lastFailure?: DeliveryFailure | null
   alerts: MonitorAlertView[]
   /** False for a rule saved without monitor metadata: no history is recorded for it. */
   historyRecorded: boolean

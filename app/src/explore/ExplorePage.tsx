@@ -1,21 +1,21 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { busyLine, errorKind, limitName, retryDelayMs, shouldRetry } from '../api/errors'
+import { busyLine, errorKind, isLimited, limitName, retryDelayMs, shouldRetry } from '../api/errors'
 import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
-import { Chart, figureFormat, toSpec, type ShownRange } from '../charts'
+import { Chart, chartUnit, figuresOf, toSpec, type ShownRange } from '../charts'
 import { reservedStyle } from '../charts/Chart'
-import { chartRules } from '../charts/systemChart'
 import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
+import { HeldBody } from '../lib/HeldBody'
 import { nameSeries } from '../lib/naming'
 import { useReadAgain } from '../lib/readAgain'
 import { countRender } from '../lib/renders'
-import { alignSeries, oddWords, seriesStats } from '../lib/series'
+import { alignSeries, latest } from '../lib/series'
 import { alignWindow, autoStep, bucketWidth, type QueryWindow } from '../lib/step'
 import { parseDuration, resolveTimeSpec, stepWords } from '../lib/time'
-import { dayPrefix, LOCAL, momentText, rangeWords, zoneShiftMs } from '../lib/timeInput'
+import { momentText, rangeWords } from '../lib/timeInput'
 import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
@@ -23,6 +23,7 @@ import { StoppedLine } from '../shared/Waiting'
 import { useBackendInfo } from '../shell/AppShell'
 import { MOD, useCommands } from '../shell/commands'
 import { Boundary, isMissingFile, ReloadButton } from '../shell/ErrorBoundary'
+import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
 import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
@@ -135,18 +136,10 @@ interface PreparedTable {
 /** The table of a result: the latest value of each series, in the chart's unit and number format. */
 function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
   const naming = nameSeries(aligned.series.map((s) => s.labels))
-  const stats = aligned.series.map((s) => seriesStats(aligned.xs, s.values))
-  let lo = 0
-  let hi = 0
-  for (const s of stats) {
-    if (s.min != null && s.min < lo) lo = s.min
-    if (s.max != null && s.max > hi) hi = s.max
-  }
-  const format = figureFormat(chartRules(), chart.unit, lo, hi)
-  const rows: TableRow[] = aligned.series.map((s, i) => {
-    const { last, lastAt } = s.odd ? { last: s.odd.value, lastAt: s.odd.at } : stats[i]!
-    return { id: s.key, full: naming.names[i]!.full, labels: s.labels, last, lastAt, text: s.odd ? oddWords(s.odd.value) : format.value(last) }
-  })
+  const ends = aligned.series.map((s) => latest(aligned.xs, s))
+  const figures = figuresOf(chart)
+  const points = figures.column(ends.map((e) => e.last))
+  const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, ...ends[i]!, text: figures.value(ends[i]!.last), pad: points(ends[i]!.last) }))
   // The columns: the labels that differ, most distinguishing first. A single series shows every label.
   let columns = naming.distinguishing
   let common = naming.common
@@ -155,7 +148,7 @@ function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
     columns = keys.includes('__name__') ? ['__name__', ...keys.filter((k) => k !== '__name__')] : keys
     common = {}
   }
-  return { rows, unit: format.unit, columns, common }
+  return { rows, unit: figures.unit, columns, common }
 }
 
 /** Run `work` when the page has nothing to paint or answer (within a second at the latest). Returns its cancellation. */
@@ -327,20 +320,16 @@ export function ExplorePage() {
   const isEmpty = !!result && result.matrix.series.length === 0
 
   // ---- the chart: the design system's, given the result as it takes one (charts/spec.ts).
-  // Its clock is UTC; the result's times are moved by the local offset at the window's end, so
-  // it reads local time, the zone the time range fields state.
-  const shiftMs = useMemo(() => (result ? zoneShiftMs(LOCAL, result.window.end * 1000) : 0), [result])
+  // That the API sent a warning is said beside the result, in the chart's name and in its text form (design review M2).
+  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
   const chart = useMemo(
     () =>
       hasData && result && description
-        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: description.unit, query: result.request.q, shiftMs, typed: true })
+        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: chartUnit(description.unit), query: result.request.q, partial })
         : null,
-    [hasData, aligned, result, description, shiftMs],
+    [hasData, aligned, result, description, partial],
   )
   const [shownRange, setShownRange] = useState<ShownRange | null>(null)
-  // What the head says beside the range the chart writes: the day, and that the API sent a warning. The chart's name and its text form say both too (design review M2).
-  const day = result ? dayPrefix(result.window.start, result.window.end, clockNow()) : ''
-  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
 
   // ---- keyboard & commands
   // The form of the result is local: it changes in this render and the URL follows.
@@ -500,8 +489,12 @@ export function ExplorePage() {
   const autoStepSet = search.step === 'auto'
   const character = error ? errorCharacter(error, () => (editorReady ? (editorRef.current?.syntaxErrorAt(q) ?? null) : null)) : null
   const failure = error ? queryFailure(error, { tries: Math.max(1, query.failureCount), elapsedMs: lastWaitMs.current, autoStep: autoStepSet, keySet: hasKey, character }) : null
+  // Refused by a recording's limit: nothing is wrong with the query, and it goes again by itself.
+  const againAt = useAskAgain(error, () => void query.refetch())
   const errorNode: ReactNode =
-    error && failure ? (
+    isLimited(error) && againAt !== null ? (
+      <LimitedState error={error} retryAt={againAt} />
+    ) : error && failure ? (
       <ErrorState
         error={error}
         words={failure}
@@ -513,7 +506,8 @@ export function ExplorePage() {
         onAutoStep={() => setSearch({ step: 'auto' })}
       />
     ) : null
-  const chartError = useMemo(() => (failure && errorNode ? { title: failure.title, node: errorNode } : null), [failure, errorNode])
+  const errorTitle = error && failure ? (isLimited(error) ? error.message : failure.title) : ''
+  const chartError = useMemo(() => (errorNode ? { title: errorTitle, node: errorNode } : null), [errorTitle, errorNode])
   const now = clockNow()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
@@ -606,14 +600,7 @@ export function ExplorePage() {
                 <span data-testid="result-range">
                   {shown.staleText ? '· ' : ''}
                   {/* The chart writes the range it shows here, and again when it is zoomed (Chart, draw). With no chart (no series matched) the page writes the range that was asked. */}
-                  {hasData ? (
-                    <>
-                      {day ? `${day}, ` : ''}
-                      <span data-range="" />
-                    </>
-                  ) : (
-                    rangeWords(result.window.start, result.window.end, now)
-                  )}
+                  {hasData ? <span data-range="" /> : rangeWords(result.window.start, result.window.end, now)}
                 </span>
                 <span data-testid="result-step">
                   · every <span className="vz-qty">{stepWords(result.window.step)}</span>
@@ -623,9 +610,20 @@ export function ExplorePage() {
             ) : (
               // The meta's place while no result is on screen, so the head is the same height when one lands.
               <span className="vz-panel-meta is-reserved" aria-hidden="true">
-                <span>18 Nov, 09:30 to 12:30</span>
-                <span>· every 15 s</span>
-                <span>· updated just now</span>
+                {isFrozen() && window_ ? (
+                  // A recording's are known before the answer, and shorter or longer by a year: on a phone that is a line.
+                  <>
+                    <span>{rangeWords(window_.start, window_.end, now)}</span>
+                    <span>· every {stepWords(window_.step)}</span>
+                    <span>· as recorded</span>
+                  </>
+                ) : (
+                  <>
+                    <span>18 Nov 09:30 to 12:30</span>
+                    <span>· every 15 s</span>
+                    <span>· updated just now</span>
+                  </>
+                )}
               </span>
             )}
             <div className="vz-segmented" role="group" aria-label="Show the result as">
@@ -649,25 +647,24 @@ export function ExplorePage() {
           )}
           {shown && partial && <Warnings words={partial} />}
 
-          <div className="vz-panel-body region" data-view={view}>
+          <HeldBody form={`${view} ${drawn} ${!result && !error}`} view={view}>
             {progress}
             {chart && result && (
               <Chart
-                spec={chart.spec}
-                shiftMs={shiftMs}
-                stepWords={stepWords(result.window.step)}
+                spec={chart}
                 view={CHART_VIEW}
                 textFormId={TEXT_FORM}
                 error={view === 'chart' ? chartError : null}
                 onShownRange={setShownRange}
                 parked={view !== 'chart' || !drawn}
-                day={day}
-                partial={partial}
               />
             )}
             {error && !(hasData && view === 'chart') ? (
-              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height.
-              <div className="vz-chart">{errorNode}</div>
+              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height. A query that goes again by
+              // itself holds the whole of the chart's, which comes by itself too.
+              <div className="vz-chart" style={againAt !== null ? reservedStyle(CHART_VIEW) : undefined}>
+                {errorNode}
+              </div>
             ) : isEmpty && shown && result ? (
               <div className="vz-chart">
                 <div className="vz-empty" data-testid="empty-state" role="status">
@@ -703,7 +700,7 @@ export function ExplorePage() {
             {/* The chart writes its text form into this element whenever it draws, so it is always here. */}
             <TextView id={TEXT_FORM} hidden={!(drawn && hasData && view === 'text')} />
             {drawn && hasData && result && view === 'json' && <JsonView data={result.matrix} elapsedMs={result.elapsedMs} />}
-          </div>
+          </HeldBody>
         </section>
       )}
     </div>
@@ -731,8 +728,8 @@ export function warningWords(warnings: readonly string[]): string | null {
 }
 
 /**
- * Where in the query the error is, counted from 1: what Prometheus writes before a parse error ("1:48"; a query is one line), or,
- * as the viz API gives no position (README, "Needed changes in query/"), where the editor's own parser underlines it.
+ * Where in the query the error is, counted from 1: what viz and Prometheus write before a parse error ("1:48"; a query is one line),
+ * or, for a message without it, where the editor's own parser underlines it.
  */
 function errorCharacter(error: Error, fromEditor: () => number | null): number | null {
   if (errorKind(error) !== 'query') return null

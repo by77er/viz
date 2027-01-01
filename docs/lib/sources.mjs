@@ -130,6 +130,9 @@ export async function liveMcp(calls = []) {
   }
 }
 
+/** The limits of an item that a sender can meet: without the size of what viz itself adds to a row. */
+const received = ({ rowFixedBytes: _own, ...limits }) => limits
+
 /** Everything the docs state that the code defines. */
 export async function loadFacts() {
   const registry = await imp('mcp/src/registry.ts')
@@ -144,6 +147,9 @@ export async function loadFacts() {
   const gateway = { ...gatewayModule, ...gatewayModule.ROUTE_TABLES }
   const edgeLimits = await imp('edge/src/limits.ts')
   const otel = await imp('edge/src/otel.ts')
+  const logs = await imp('edge/src/logs.ts')
+  const meter = await imp('edge/src/meter.ts')
+  const spans = await imp('edge/src/spans.ts')
   const limits = await imp('contracts/limits.mjs')
   const mcpSource = read('mcp/src/mcp.ts')
   const restSource = read('mcp/src/rest.ts')
@@ -164,11 +170,14 @@ export async function loadFacts() {
     return m[1]
   }
   const num = (t) => (t.trim() === 'MIN_INGEST_RATE' ? limits.MIN_INGEST_RATE : t.trim() === 'null' ? null : Number(t.trim().replace(/_/g, '')))
+  const caps = await imp('control/src/caps.ts')
   const settings = {
+    caps: caps.DEFAULT_CAPS,
     sections: [...grab(/export const SECTIONS = \[([^\]]*)\]/, 'SECTIONS').matchAll(/'([a-z]+)'/g)].map((m) => m[1]),
     limitRanges: Object.fromEntries([...grab(/const LIMIT_KEYS: Record<string, \[number, number\]> = \{([\s\S]*?)\n\}/, 'LIMIT_KEYS').matchAll(/^\s*([a-z_]+): \[([^,]+), ([^\]]+)\],$/gm)].map((m) => [m[1], [num(m[2]), num(m[3])]])),
-    retentionKeys: [...grab(/const RETENTION_KEYS = \[([^\]]*)\]/, 'RETENTION_KEYS').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
-    retentionWhenAbsent: Object.fromEntries([...grab(/const KEPT_WHEN_ABSENT: Record<RetentionKey, number \| null> = \{([^}]*)\}/, 'KEPT_WHEN_ABSENT').matchAll(/([a-z0-9_]+): (\w+)/g)].map((m) => [m[1], num(m[2])])),
+    retentionKeys: [...grab(/const KEPT_KEYS = \[([^\]]*)\]/, 'KEPT_KEYS').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
+    limitsNotApplied: [...grab(/const NOT_APPLIED[^=]*= \{[\s\S]*?\n  limits: \[([^\]]*)\]/, 'NOT_APPLIED.limits').matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
+    retentionWhenAbsent: Object.fromEntries([...grab(/\n  retention: \{ ([^}]*) \},/, 'the default retention').matchAll(/([a-z0-9_]+): (\w+)/g)].map((m) => [m[1], num(m[2])])),
     defaultActiveSeries: num(grab(/limits: \{ active_series: ([0-9_]+) \}/, 'the default active_series')),
   }
   // The scope each data service checks (edge/src/auth.ts `authenticate(req, kv, scope)`): one per service, read from its calls.
@@ -251,13 +260,17 @@ export async function loadFacts() {
       minIngestRate: limits.MIN_INGEST_RATE,
       ingest: { ...edgeLimits.DEFAULT_LIMITS },
       contract: { ...edgeLimits.CONTRACT },
-      otel: { ...otel.LIMITS },
+      otel: { ...otel.LIMITS, maxValues: meter.DECODE.maxValues },
+      span: received(spans.SPAN),
+      log: received(logs.LOG),
     },
     errors: {
       // control: new Problem(status, 'code', …); mcp: problem(status, 'code', …), new AuthError(status, 'code', …) and
-      // new ToolError('code', …, { status }); query: its STATUS map (Prometheus errorType → HTTP status).
+      // new ToolError('code', …, { status }); query: its STATUS map (Prometheus errorType → HTTP status). monitors: new ApiError(status,
+      // 'code', …), an answer written out, and the codes errorResponse() gives a refused key.
       control: scanCodes(['control/src'], [/new Problem\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9-]*)'/g]),
       mcp: scanCodes(['mcp/src'], [/\bproblem\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9-]*)'/g, /new AuthError\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9-]*)'/g, /new ToolError\(\s*'(?<code>[a-z][a-z0-9-]*)'/g]),
+      monitors: scanCodes(['ruler/src'], [/new ApiError\(\s*(?<status>\d{3}),\s*'(?<code>[a-z][a-z0-9_]*)'/g, /json\((?<status>\d{3}), \{ error: \{ code: '(?<code>[a-z][a-z0-9_]*)'/g, /e\.status === (?<status>\d{3}) \? '(?<code>[a-z][a-z0-9_]*)'/g]),
       query: [...queryStatus[1].matchAll(/^\s*([a-z_]+): (\d{3}),/gm)].map((m) => ({ errorType: m[1], status: Number(m[2]) })),
     },
   }

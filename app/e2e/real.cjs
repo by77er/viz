@@ -87,8 +87,8 @@ async function main() {
     // ---- refusals of the real API, as a person meets them
     await page.goto(at(real, Q_BAD))
     await page.waitForSelector('[data-testid=error-state]')
-    const parse = { message: await page.textContent('[data-testid=failure-next]'), server: await page.textContent('[data-testid=server-words]'), fix: await page.textContent('[data-testid=error-fix]') }
-    check('real API: a parse error is the API\'s message, its status, and a button to the character (from the editor\'s parser: the API gives no position)', /parse error/i.test(parse.message) && parse.server === 'bad_data, HTTP 400' && /^Go to character \d+$/.test(parse.fix), JSON.stringify(parse))
+    const parse = { title: await page.textContent('[data-testid=error-state] .vz-empty-title'), message: await page.textContent('[data-testid=failure-next]'), server: await page.textContent('[data-testid=server-words]'), fix: await page.textContent('[data-testid=error-fix]') }
+    check('real API: a parse error is the API\'s message, its status, and a button to the character it names', /parse error/i.test(parse.message) && parse.server === 'bad_data, HTTP 400' && /^Go to character \d+$/.test(parse.fix) && parse.title.endsWith(parse.fix.replace('Go to', 'at')), JSON.stringify(parse))
     await page.goto(at(real, Q_RATE, '&step=500ms'))
     await page.waitForSelector('[data-testid=error-state]')
     const step = { message: await page.textContent('[data-testid=failure-next]'), server: await page.textContent('[data-testid=server-words]'), fix: await page.textContent('[data-testid=error-fix]') }

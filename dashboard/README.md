@@ -84,11 +84,11 @@ The schema is published at `schema/viz.dashboard.v1.schema.json` (generated from
 | Function | What it does |
 |---|---|
 | `validate(spec) → { ok, errors[] }` | Schema, then references, duplicates, cycles, variable use. Each error: `path` (JSON Pointer), `code`, `message`, `suggestion` |
-| `lint(spec, { maxPanels?, disable? }) → warnings[]` | 16 non-fatal rules, listed in `LINT_RULES` |
+| `lint(spec, { maxPanels?, disable? }) → warnings[]` | 17 non-fatal rules, listed in `LINT_RULES` |
 | `getSchema(kind?) → { schema, example, catalog, units, builtins, kinds }` | A self-contained schema slice plus one valid example. Kinds: dashboard, timeseries, stat, table, heatmap, text, panel, query, variable, layout, fragment, threshold |
 | `revisionOf(spec) → string` | 32 hex chars: SHA-256 of canonical JSON, truncated to 128 bits |
 | `applyPatch(spec, ops, { baseRevision }) → { ok, spec, revision } \| { ok:false, conflict } \| { ok:false, errors }` | RFC 6902 edit; rejects a stale revision; re-validates the result |
-| `applyOps(doc, ops)` | Generic, atomic RFC 6902 on any JSON |
+| `applyOps(doc, ops)` | Generic, atomic RFC 6902 on any JSON; leaves at most 100 levels, and copies add at most 1 MiB (over several calls when given one `CopyBudget`) |
 | `diff(a, b) → ops`, `summarizeDiff(a, b) → string[]` | Patch from a to b; one line per change in words |
 | `resolve(spec, { variables, builtins }) → ResolvedDashboard` | Expands fragments, substitutes variables with context-aware escaping |
 | `digestPanel(panel, data, opts) → PanelDigest` | Per-series last/min/max/mean, trend, outlier, threshold state, gaps; top-k |
@@ -161,7 +161,7 @@ Not implemented:
 
 - **Perses import**: skipped.
 - **Grafana v2 (schemaVersion 42+, `elements`/`layout`) import**: only the classic model is read.
-- **Query parsing and type-checking**: `validate` checks variables and references, not PromQL syntax; that needs the engine. The same goes for dry-run against real data and cost estimates (research/09 §1.5 item 9). `lint`'s rate-window rule is a regular expression, not a parse.
+- **Query parsing and type-checking**: `validate` checks variables and references, not PromQL syntax; that needs the engine, which control asks when a dashboard is written (`control/src/querycheck.ts`). The same goes for dry-run against real data and cost estimates (research/09 §1.5 item 9). `lint`'s rate-window rule is a regular expression, not a parse.
 - **Provenance and revision history**: the spec carries no author or revision number; `revisionOf` is a content hash. Who made a revision belongs to whatever stores revisions.
 - **`outline` projection**, `showIf`, tabs, annotations, panel links, logs/traces/flame panel kinds, variables in panel titles: not in v1 of this schema.
 - **Heatmap digests** treat bucket series like any other series (no quantile reconstruction). `PromScalar` results are not accepted by `digestPanel`.
@@ -174,9 +174,10 @@ All numbers from this directory on Node 22.23, vitest 5.1, TypeScript 5.9.
 
 | Check | Result |
 |---|---|
-| `npm test` | 319 tests in 9 files, all pass |
+| `npm test` | 322 tests in 9 files, all pass |
 | `npx tsc --noEmit` (strict, `noUncheckedIndexedAccess`, `erasableSyntaxOnly`) | clean |
 | Official JSON Patch suite, fetched from `json-patch/json-patch-tests` (stored verbatim in `test/fixtures/jsonpatch/`) | `tests.json` 92/92 active cases pass (3 disabled upstream); `spec_tests.json` 16/16 (1 disabled upstream). 108/108 |
+| Bounds of a patch (D114) | at most 100 levels whichever operation puts a value there, one less is taken; at most 1 MiB added by copies over one patch, or over several that share a `CopyBudget`; copies of what holds earlier copies count in full |
 | Invalid-spec table | 48 cases; each yields exactly one error with the expected code, pointer and suggestion |
 | Differential vs Ajv 8 (draft 2020-12, strict) on the same schema | 48 table cases + 6,000 seeded random mutations of the examples (2,025 valid / 3,975 invalid): 0 disagreements |
 | `applyOps(a, diff(a, b))` deep-equals `b` | 2,000 runs on arbitrary JSON + 2,000 on edited copies + 100 on dashboards through `applyPatch` |
@@ -189,7 +190,7 @@ All numbers from this directory on Node 22.23, vitest 5.1, TypeScript 5.9.
 
 ### Mutation checks
 
-Each behaviour was broken in the source, one at a time; `npm test` was run; the source was restored. All 22
+Each behaviour was broken in the source, one at a time; `npm test` was run; the source was restored. All 24
 mutants were killed (number of failing tests in brackets).
 
 1. Skip the `baseRevision` check in `applyPatch` [2]
@@ -215,7 +216,10 @@ mutants were killed (number of failing tests in brackets).
 21. `continuation: false` ignored: the footer is written anyway [2]
 22. `panelOrder` returns layout order while `renderDigest` keeps its own sort, so the two disagree [1]
 
-21 and 22 were run on a copy of the package in a scratch directory (AGENTS.md), with the source compared
+23. Copies are not counted [control's `bodies.test.ts`: 2]
+24. A patch nests as deep as it likes [control's `bodies.test.ts`: 1]
+
+23 and 24 are in `control/scripts/mutants.mjs` (`D114 body`) and were run against control's tests only. 21 and 22 were run on a copy of the package in a scratch directory (AGENTS.md), with the source compared
 byte for byte with the shared tree afterwards.
 
 ## Dependencies

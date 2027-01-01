@@ -170,13 +170,13 @@ function edgeBatches(kind: 'traces' | 'otlplogs' | 'loki', body: unknown, limits
     const c = new SpanCollector(limits, NOW)
     decodeTracesJson(bytes, c)
     const m = c.build(Array.from({ length: c.nSeries }, (_, i) => (r ? r.int(slots) : i % slots)), MAX_BATCH_BYTES)
-    return { batches: [...m.values()].flat().map((b) => b.bytes), rejected: c.rejectedTotal, why: c.rejectionSummary() }
+    return { batches: [...m.values()].flat().map((b) => b.make().bytes), rejected: c.rejectedTotal, why: c.rejectionSummary() }
   }
   const c = new LogCollector(limits, NOW)
   if (kind === 'otlplogs') decodeLogsJson(bytes, c)
   else decodeLokiJson(bytes, c)
   const m = c.build(Array.from({ length: c.nSeries }, (_, i) => (r ? r.int(slots) : i % slots)), MAX_BATCH_BYTES)
-  return { batches: [...m.values()].flat().map((b) => b.bytes), rejected: c.rejectedTotal, why: c.rejectionSummary() }
+  return { batches: [...m.values()].flat().map((b) => b.make().bytes), rejected: c.rejectedTotal, why: c.rejectionSummary() }
 }
 
 const rowsOf = (payload: Uint8Array) => new DataView(payload.buffer, payload.byteOffset).getUint32(8, true)

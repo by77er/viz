@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
+import { READ_ONLY, RECORDING_ENDED } from '../../../contracts/public'
 import { PromApiError } from '../api/client'
+import { recordingAdvice } from '../api/errors'
 
 /**
  * A recording's refusal (`not_recorded`, `read_only`, `recording_ended`) where a page or a panel would show an error. Nothing
@@ -14,12 +16,12 @@ const counted = (n: number, noun: string) => `${NUMBER_WORDS[n] ?? String(n)} ${
 /** The title and the sentence for a refusal of `what`; `count` is how many of that kind the recording holds, when known. Pure. */
 export function refusalWords(error: unknown, what: Refused, count: number | null = null): { title: string; text: string } {
   const type = error instanceof PromApiError ? error.errorType : ''
-  if (type === 'recording_ended') return { title: 'This recording has ended', text: 'This demo was a recording, and it has ended: it no longer answers.' }
-  if (type === 'read_only') return { title: 'Nothing can be changed here', text: 'This demo is a recording: nothing in it can be changed.' }
+  if (type === RECORDING_ENDED) return { title: 'This recording has ended', text: recordingAdvice(error) }
+  if (type === READ_ONLY) return { title: 'Nothing can be changed here', text: recordingAdvice(error) }
   const title = 'Not in this recording'
   switch (what) {
     case 'monitor':
-      return { title, text: count !== null ? `This demo recorded ${counted(count, 'monitor')}; this link names another.` : 'This demo recorded the shop\'s monitors as they stood; this link names none of them.' }
+      return { title, text: count !== null ? `This recording has ${counted(count, 'monitor')}; this link names another.` : 'This recording holds the shop\'s monitors as they stood; this link names none of them.' }
     case 'dashboard':
       return { title, text: count !== null ? `This recording has ${counted(count, 'dashboard')}; this link names another.` : 'This recording holds the shop\'s dashboards; this link names none of them.' }
     case 'monitors':

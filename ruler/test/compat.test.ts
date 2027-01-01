@@ -22,7 +22,8 @@ import { alertsOf, MIN, newTenant, notifierStub, ok, rulerStub, runNotifierUntil
 import v0 from './fixtures/storage/v0.json'
 import { type Dump, dumpOf, install, replaceWith, schemaRow, withoutVersion } from './storage'
 
-const V0 = v0 as unknown as { tenant: string; now: number; ruler: Dump; notifier: Dump; index: Dump }
+// Its receiver is at a name reserved for tests, to which viz sends nothing any more (README part 17): moved to a public one.
+const V0 = JSON.parse(JSON.stringify(v0).replaceAll('https://receiver.test/', 'https://receiver.example.com/')) as { tenant: string; now: number; ruler: Dump; notifier: Dump; index: Dump }
 const indexStub = (name: string) => env.RULER_INDEX.get(env.RULER_INDEX.idFromName(name))
 const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim()
 const plus = (spec: SchemaSpec, m: Omit<Migration, 'version'>): SchemaSpec => ({ ...spec, migrations: [...spec.migrations, { ...m, version: spec.migrations.length + 1 }] })
@@ -102,16 +103,21 @@ describe('versioned storage: storage written by the pre-versioning release', () 
       notifier: await runInDurableObject(notifier, (_i, s) => look(s)),
       index: await runInDurableObject(index, (_i, s) => look(s)),
     }
+    // One row is new: `outbox` above showed the receiver's address, and an address gets its mark when it is first shown.
+    const meta = seen.notifier.dump.rows.meta!
+    expect(meta.filter((r) => r.k === 'marks')).toHaveLength(1)
+    seen.notifier.dump.rows.meta = meta.filter((r) => r.k !== 'marks')
     // Adopted as version 1, then migrated to the latest: every later migration is additive
     // (`compat` stays 1, so the pre-versioning-era release 1 may still open it) and adds only
-    // empty tables; no row the old release wrote changes.
+    // empty tables and empty columns; no row the old release wrote changes.
     const SPECS = { ruler: RULER_SCHEMA, notifier: NOTIFIER_SCHEMA, index: INDEX_SCHEMA }
     for (const name of ['ruler', 'notifier', 'index'] as const) {
       const after = seen[name]
       expect(after.row, name).toMatchObject({ version: SPECS[name].migrations.length, compat: 1 })
       const added = Object.keys(after.dump.rows).filter((t) => !(t in V0[name].rows))
       for (const t of added) expect(after.dump.rows[t], `${name}: table ${t} added by a later migration`).toEqual([])
-      expect(canon(Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t)))), name).toEqual(canon(V0[name].rows))
+      const old = (t: string, r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).filter(([column, v]) => column in V0[name].rows[t]![0]! || v !== null))
+      expect(canon(Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t)).map(([t, rows]) => [t, rows.map((r) => old(t, r))]))), name).toEqual(canon(V0[name].rows))
     }
 
     // It keeps working: the next tick changes nothing (still down), and the two notifications the old
@@ -169,7 +175,7 @@ describe('versioned storage: newer storage', () => {
 
   it('Notifier: refused, and a current ruler handing alerts to it keeps them in its outbox (nothing acknowledged, nothing lost)', async () => {
     const { tenant, stub, notifier, w } = await setup({ heartbeatMs: 30 * MIN })
-    ok(await notifier.setConfig(tenant, { route: { receiver: 'hook', group_wait: '0s' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }] }))
+    ok(await notifier.setConfig(tenant, { route: { receiver: 'hook', group_wait: '0s' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }] }))
     ok(await stub.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'Down', expr: 'up == 0' }] }] }))
     const before = await runInDurableObject(notifier, (_i, s) => {
       openSchema(s.storage, breaking(NOTIFIER_SCHEMA))
@@ -319,7 +325,8 @@ describe('versioned storage: upgrade to version 2 (anomaly rules), 3 (SLO rules,
       if (at !== last) [seen, last] = [seen + 1, at]
     }
     const rows = await runInDurableObject(stub, (_i, s) => s.storage.sql.exec('SELECT part, block, body FROM slo_state WHERE tenant = ? ORDER BY part, block', tenant).toArray())
-    expect(rows.map((r) => r.part)).toEqual(['coarse', 'fine', 'head'])
+    // (Two blocks of `fine` when the first tick is just after the hour: it reads the two buckets before its own as well.)
+    expect([...new Set(rows.map((r) => r.part))]).toEqual(['coarse', 'fine', 'head'])
     await evictDurableObject(stub)
     expect(await runInDurableObject(stub, (_i, s) => openSchema(s.storage, RULER_SCHEMA))).toMatchObject({ status: 'ok', migrated: [] })
     expect((await slo()).slo).toMatchObject({ stateSeries: 1, warmup: { status: 'done' } })

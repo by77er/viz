@@ -47,8 +47,8 @@
   --text-code-size: 13px;
   --text-code-lh: 22px;
   --text-code-weight: 400;
-  --text-micro: 400 11px/16px var(--font-mono);
-  --text-micro-size: 11px;
+  --text-micro: 400 12px/16px var(--font-mono);
+  --text-micro-size: 12px;
   --text-micro-lh: 16px;
   --text-micro-weight: 400;
 }
@@ -100,6 +100,9 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 .vz-link:active, .vz-link[data-pressed] { background: var(--pressed); }
 .vz b, .vz strong { font-weight: var(--text-ui-strong-weight); } /* strong words in prose take the strong weight of the type scale, not the browser's 700 (v8: the token trace) */
 .vz-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
+.vz-links > li:has(> .vz-link + span) { display: flex; flex-wrap: wrap; align-items: baseline; align-self: stretch; } /* what a link leads to, as one block beside it: its second line stands under its first, whatever the link's own height */
+.vz-links > li > .vz-link:has(+ span) { flex: none; max-width: 100%; } /* the name is never squeezed for the words; one longer than half the line has them under it */
+.vz-links > li > .vz-link + span { flex: 1 1 50%; min-width: 0; }
 .vz-cut { display: inline-flex; max-width: 100%; min-width: 0; white-space: nowrap; } /* an identifier cut in the middle: <span class="vz-cut"><span>checkout-api-7d9f8</span><span>c6b5-3742c</span></span> */
 .vz-cut > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .vz-cut > :last-child { flex: none; }
@@ -381,6 +384,11 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
    once drawn. Its paint is clipped at its box plus space-3, more than the reach of a ring (2 strokes) and of a small control's 44 px hit area
    (10 px), so neither is cut (overflow-clip-margin takes no calc() in Chromium). */
 .vz-chart { content-visibility: auto; contain-intrinsic-size: auto none; overflow-clip-margin: var(--space-3); }
+/* While it is skipped, what is inside a chart stands where it was last laid out. A browser that keeps something in view while the page changes
+   (scroll anchoring) may hold on to a row of the legend, and moves the page when the chart is laid out: a jump to a chart landed 147 px
+   beside it on a phone. The page holds on to the chart itself, whose height does not change. The words for a screen reader are named apart:
+   they are placed absolutely in the chart, and the browser finds them there although the part they are written in is left out (156 px). */
+.vz-chart > *, .vz-chart .vz-sr { overflow-anchor: none; }
 /* A chart reserves its whole height before its data arrives, including on first load: the plot, strip, foot and legend head always, and
    the rows and note lines it knows from its last result (--legend-rows: coloured series, plus Other and the legend's action row when there
    is an Other; --legend-notes: shared labels, and Other's sentence), set inline or from a stylesheet. Without them it reserves its fixed parts. */
@@ -388,6 +396,8 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-plot { display: block; width: 100%; height: calc(var(--chart-plot) - var(--space-6) + var(--strip)); overflow: visible; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
 .vz-plot[hidden] { display: none; }
 .vz-chart > .vz-empty { height: calc(var(--chart-plot) - var(--space-6) + var(--strip)); padding-top: var(--strip); max-width: none; } /* empty in the plot's place, at its height */
+.vz-chart > .vz-empty > p { max-width: var(--measure); } /* its ground covers the plot; its sentences keep the measure */
+@media (forced-colors: active) { .vz-chart :is(.vz-plot, .vz-swatch) { forced-color-adjust: none; } .vz-plot { background: var(--ground); } } /* a line and its key keep the one colour that ties them together, on the ground they were chosen for */
 /* An error after a result was drawn: the message lies over the plot (laid out, hidden), the legend keeps the previous result's figures and is inert. */
 .vz-chart[data-error] > .vz-empty { position: absolute; inset: 0 0 auto 0; z-index: var(--layer-raised); background: var(--ground); }
 .vz-chart[data-error] > .vz-plot, .vz-chart[data-error] .vz-chart-foot > .vz-controls { visibility: hidden; }
@@ -428,7 +438,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-chart-foot { display: flex; align-items: center; gap: var(--space-3); height: var(--chart-foot); min-width: 0; font: var(--text-small); color: var(--ink-secondary); }
 .vz-readout { display: flex; align-items: baseline; gap: var(--space-3); flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; } /* one line, always: reading a value never moves the page */
 .vz-chart-foot > .vz-controls { flex: none; flex-wrap: nowrap; margin-left: auto; }
-.vz-readout b { font-weight: var(--text-ui-strong-weight); color: var(--ink); }
+.vz-readout b, .vz-probe > b { font-weight: var(--text-ui-strong-weight); color: var(--ink); }
 /* Legend: a table of series. Each row is a toggle. */
 .vz-swatch { display: inline-block; flex: none; width: var(--space-3); height: var(--space-1); background: var(--series); box-shadow: 0 0 0 var(--stroke) var(--ground); } /* its own ground ring: on a pressed row (2.7:1) the ring carries it */
 .vz-swatch[data-series="5"], .vz-swatch[data-series="6"], .vz-swatch[data-series="7"], .vz-swatch[data-series="8"], .vz-swatch[data-pattern="dash"] { background: transparent; border-inline: var(--space-1) solid var(--series); } /* dashed: two dashes and a gap */
@@ -451,7 +461,9 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-table.vz-legend-table tr:has(.vz-series:focus-visible) td { box-shadow: inset 0 var(--stroke) 0 var(--focus), inset 0 calc(-1 * var(--stroke)) 0 var(--focus); }
 .vz-table.vz-legend-table tr:has(.vz-series:focus-visible) td:first-child { box-shadow: inset var(--stroke) 0 0 var(--focus), inset 0 var(--stroke) 0 var(--focus), inset 0 calc(-1 * var(--stroke)) 0 var(--focus); }
 .vz-table.vz-legend-table tr:has(.vz-series:focus-visible) td:last-child { box-shadow: inset calc(-1 * var(--stroke)) 0 0 var(--focus), inset 0 var(--stroke) 0 var(--focus), inset 0 calc(-1 * var(--stroke)) 0 var(--focus); }
-.vz-table.vz-legend-table { table-layout: fixed; } /* the script sets each figure column's width once per draw; the name takes the rest */
+.vz-chart > .vz-table-wrap { border-right: 0; animation: none; } /* a legend is never wider than its chart, so it has no edge that says there is more to see; in forced colours that edge was a bar alone at the far side of the panel */
+.vz-table.vz-legend-table { table-layout: fixed; } /* the script sets the table's width and each figure column's once per draw: as wide as its names and figures, so a value stands beside its name; the name takes the rest */
+.vz-table td[data-pad]::after { content: attr(data-pad); visibility: hidden; } /* what a figure lacks after its point: its place is held free, so the points of a column stand under each other. Not shown, not read out, not copied */
 .vz-table.vz-legend-table th, .vz-table.vz-legend-table td { overflow: hidden; }
 .vz-table.vz-legend-table .vz-sort:focus-visible, .vz-table.vz-legend-table .vz-legend-actions .vz-button:focus-visible { outline-offset: calc(-1 * var(--stroke)); }
 .vz-table.vz-legend-table th .vz-sort { padding-block: calc(var(--space-1) - var(--hairline)); margin-block: 0; vertical-align: top; } /* it fills the head (legend-head: a label line and space-1 above and below, less the head's rule), so its ring, drawn inside, keeps a hairline clear of its letters (v9: with space-half it touched the descenders) */ /* inside the legend, whose cells and scrolling wrap clip: the ring is drawn inside the control, as in a tab strip (v8: the rendered focus guard found it cut) */
@@ -466,6 +478,9 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-legend-note[hidden] { display: none; }
 .vz-legend-note > p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* one line per fact, so the reserved height holds; the script cuts long label sets in the middle */
 @container (max-width: 639px) { .vz-table.vz-legend-table [data-priority="2"] { display: none; } }
+.vz-probe { position: absolute; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; white-space: nowrap; font: var(--text-small); } /* one character of each kind of text the script measures: it reads their real size and spacing here */
+.vz-probe > [data-text="micro"] { font: var(--text-micro); } .vz-probe > [data-text="small"] { font: var(--text-small); } .vz-probe > [data-text="label"] { font: var(--text-label); }
+.vz-probe > [data-text="strong"] { font: var(--text-small); font-weight: var(--text-ui-strong-weight); }
 /* Text form: the view's digest, the same facts as the picture, in sentences. */
 .vz-text-form ul { margin: 0; padding-left: var(--space-4); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
 .vz-details > summary { display: inline-flex; align-items: center; min-height: var(--control-sm); cursor: pointer; font: var(--text-small); color: var(--ink-secondary); }

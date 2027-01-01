@@ -1,3 +1,4 @@
+import { BLANK_SIGNS, INVISIBLE_CLASS } from '../../contracts/text'
 import { Problem, invalid } from './errors'
 
 export const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -43,11 +44,37 @@ export function str(v: unknown, field: string, { min = 1, max = 200, optional = 
   return s
 }
 
+/**
+ * What a name may not hold: what shows as nothing or turns the text around it (contracts/text.ts), the line and paragraph separators, and
+ * signs that are drawn as a blank. Sixteen variation selectors are let through: signs are written with them (U+FE0F makes an emoji of one).
+ */
+const UNSEEN = new RegExp(String.raw`(?![\u{FE00}-\u{FE0F}])${INVISIBLE_CLASS}|[\p{Zl}\p{Zp}${BLANK_SIGNS}]`, 'u')
+
+/**
+ * `str` for a text that names somebody or something: every character of it can be seen, and none changes how
+ * its neighbours are shown (U+202E): lists and the audit log tell keys and people apart by it.
+ */
+export function nameStr(v: unknown, field: string, limits: { min?: number; max?: number; optional?: boolean } = {}): string | undefined {
+  const s = str(v, field, limits)
+  const unseen = s === undefined ? null : UNSEEN.exec(s)
+  if (unseen) {
+    const point = unseen[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')
+    throw invalid(`"${field}" has a character that is not shown, or that changes how the text around it is shown: U+${point}.`, `Leave it out: "${field}" may have letters, digits, punctuation, symbols and spaces of any script.`, { field })
+  }
+  return s
+}
+
 export function int(v: unknown, field: string, min: number, max: number): number {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
     throw invalid(`"${field}" must be an integer from ${min} to ${max}.`, `Send "${field}" as a whole number in that range.`, { field })
   }
   return v
+}
+
+/** A query parameter that has a list of values; undefined when it was not sent. */
+export function oneOf<T extends string>(raw: string | undefined, name: string, allowed: readonly T[]): T | undefined {
+  if (raw === undefined || (allowed as readonly string[]).includes(raw)) return raw as T | undefined
+  throw new Problem(400, 'bad-parameter', `"${name}" cannot be "${raw.slice(0, 80)}".`, `Use one of: ${allowed.join(', ')}, or leave it out.`, { field: name })
 }
 
 // ---- opaque cursors ----

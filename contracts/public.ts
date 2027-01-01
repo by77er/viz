@@ -29,7 +29,11 @@ export interface RecordingDescriptor {
   readOnly: true
   /** The tenant whose data was recorded. */
   tenant: string
-  /** One phrase for the page to show, which it completes with the instant: "A recording of the synthetic demo shop". */
+  /**
+   * What was recorded, in one phrase without a full stop: "A made-up shop in a payments outage". It names what a visitor walks into.
+   * The app shows it on every page and completes it with what is so of every recording: when it was recorded, that it is not live,
+   * and that it is read-only. All of it should fit two lines on a phone: about 40 characters are the phrase's.
+   */
   notice: string
   /**
    * The instant every answer is as of. The app takes it as "now" everywhere: default ranges end at

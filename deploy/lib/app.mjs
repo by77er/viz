@@ -74,7 +74,9 @@ export const isCommit = (release) => /^[0-9a-f]{40}$/.test(String(release))
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const TOKEN = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/ // an HTTP header name
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/ // a path segment a build may emit: no dot files, nothing to decode
-const SERVE_KEYS = new Set(['comment', 'documents', 'assetsPrefix', 'files', 'links', 'headers', 'contentTypes'])
+const SERVE_KEYS = new Set(['comment', 'documents', 'keepsOpener', 'assetsPrefix', 'files', 'links', 'headers', 'contentTypes'])
+/** The one header a document of `keepsOpener` is served without (D107). No other header differs between documents: every one carries the policy. */
+const OPENER_POLICY = 'cross-origin-opener-policy'
 /** A path a document may link to that the gateway answers itself: segments may start with a dot (/.well-known/…), nothing to decode. */
 const LINK_SEGMENT = /^[A-Za-z0-9_.][A-Za-z0-9._-]*$/
 const HEADER_KINDS = ['document', 'asset', 'file']
@@ -106,6 +108,10 @@ export function readServe(file) {
     return [...list]
   }
   const documents = paths(spec.documents, 'documents')
+  // Documents another site's page may open in a window and keep hold of (D107). A list of paths and not of headers, so that
+  // nothing here can loosen a document's policy, its framing or its caching.
+  const keepsOpener = spec.keepsOpener === undefined ? [] : paths(spec.keepsOpener, 'keepsOpener')
+  for (const p of keepsOpener) if (!documents.includes(p)) fail(`"keepsOpener": ${p} is not one of the documents`)
   const files = spec.files === undefined || (Array.isArray(spec.files) && spec.files.length === 0) ? [] : paths(spec.files, 'files')
   if (typeof spec.assetsPrefix !== 'string' || !/^\/[A-Za-z0-9_][A-Za-z0-9._-]*\/$/.test(spec.assetsPrefix)) fail(`"assetsPrefix" must be one directory, like "/assets/", not ${JSON.stringify(spec.assetsPrefix)}`)
   const assetsPrefix = spec.assetsPrefix
@@ -169,10 +175,17 @@ export function readServe(file) {
   }
   // What a browser can tell apart: everything but the comment. A build's hash and the document's
   // entity tag cover it (review of D74, m-3).
-  // `links` joins the hash only when there are some, so a serve.json without them keeps the hash it had (D98).
-  const rules = sha256(JSON.stringify({ documents, assetsPrefix, files, headers: HEADER_KINDS.map((k) => Object.entries(headers[k])), contentTypes: Object.entries(contentTypes), ...(links.length ? { links } : {}) }))
-  return { documents, assetsPrefix, files, links: [...links], headers, contentTypes, sha256: sha256(raw), rules }
+  // `links` and `keepsOpener` join the hash only when there are some, so a serve.json without them keeps the hash it had (D98, D107).
+  const rules = sha256(JSON.stringify({ documents, assetsPrefix, files, headers: HEADER_KINDS.map((k) => Object.entries(headers[k])), contentTypes: Object.entries(contentTypes), ...(links.length ? { links } : {}), ...(keepsOpener.length ? { keepsOpener } : {}) }))
+  return { documents, keepsOpener, assetsPrefix, files, links: [...links], headers, contentTypes, sha256: sha256(raw), rules }
 }
+
+/** The headers one document is served with: `headers.document`, less the opener policy for a document of `keepsOpener`. The gateway does the same (gateway/src/index.ts `appDocument`). */
+export const documentHeaders = (serve, path) =>
+  Object.fromEntries(Object.entries(serve.headers.document).filter(([name]) => !(name.toLowerCase() === OPENER_POLICY && (serve.keepsOpener ?? []).includes(path))))
+
+/** What the documents' headers are, for a hash of them: the common ones, and which documents keep their opener. As before D107 when none does. */
+const documentHeadersKey = (serve) => `${JSON.stringify(Object.entries(serve.headers.document))}${serve.keepsOpener?.length ? `\0${JSON.stringify(serve.keepsOpener)}` : ''}`
 
 /** The app block of deploy/workers.json for a Worker, checked: `{ dir, serve, needs, notBuiltFrom, keepBuilds }`. */
 export function appBlock(worker) {
@@ -227,7 +240,7 @@ function git(root, args) {
 
 /**
  * The files a build is made from: everything under the app's directory and the directories it
- * needs, except what workers.json says it is not built from (review images, measurements). In a git
+ * needs (`needs` may name a single file too), except what workers.json says it is not built from (review images, measurements). In a git
  * work tree: tracked files and untracked ones git does not ignore, so that a generated, ignored file
  * lying in a checkout can never reach a build; elsewhere: every file but dependency and build
  * output directories; `by` is then "walk" and `why` says what git answered. That fallback is for a
@@ -238,7 +251,7 @@ function git(root, args) {
  */
 export function listSources(root, app) {
   const dirs = [app.dir, ...app.needs]
-  for (const d of dirs) if (!existsSync(join(root, d))) throw new Error(`${d}/ is not in this checkout, and the app is built from it`)
+  for (const d of dirs) if (!existsSync(join(root, d))) throw new Error(`${d} is not in this checkout, and the app is built from it`)
   const excluded = (p) => app.notBuiltFrom.some((x) => p === x || p.startsWith(`${x}/`))
   const top = git(root, ['rev-parse', '--show-toplevel'])
   // Only when `root` is the work tree itself: a copy of the tree inside some other repository is not one.
@@ -253,7 +266,10 @@ export function listSources(root, app) {
   }
   const why = top === null ? `git: ${gitError || 'no answer'}` : `${root} is inside another work tree (${top.trim()}), not one itself`
   const files = []
-  for (const d of dirs) walk(root, d, files)
+  for (const d of dirs) {
+    if (lstatSync(join(root, d)).isFile()) files.push(d)
+    else walk(root, d, files)
+  }
   return { files: files.filter((p) => !excluded(p)).sort(), commit: null, dirty: null, dirtyFiles: [], by: 'walk', why }
 }
 
@@ -369,11 +385,11 @@ export function assetsConfig(directory) {
  * tighter policy) changes it too, so a revalidation gets the new headers on a 200, not a 304 that
  * a browser may not take them from (review of D74, m-3).
  */
-export const documentEtag = (documentSha256, serve) => `"${sha256(`${documentSha256}\0${JSON.stringify(Object.entries(serve.headers.document))}`).slice(0, 32)}"`
+export const documentEtag = (documentSha256, serve) => `"${sha256(`${documentSha256}\0${documentHeadersKey(serve)}`).slice(0, 32)}"`
 
 /** The VIZ_APP var: what the Worker serves the documents from. */
 export function appVar(serve, build) {
-  const text = JSON.stringify({ v: 1, build: build.hash, etag: documentEtag(build.documentSha256, serve), documents: serve.documents, headers: serve.headers.document, document: build.document })
+  const text = JSON.stringify({ v: 1, build: build.hash, etag: documentEtag(build.documentSha256, serve), ...(serve.keepsOpener?.length ? { keepsOpener: serve.keepsOpener } : {}), documents: serve.documents, headers: serve.headers.document, document: build.document })
   if (bytes(text) > VAR_MAX_BYTES) throw new Error(`${APP_VAR} would be ${bytes(text)} bytes (the document is ${bytes(build.document)}); a Worker variable holds 5 KB. The document has outgrown a variable: serve it another way (design/DECISIONS.md D74, "would change if")`)
   return text
 }
@@ -524,7 +540,7 @@ export function servingFingerprint({ repoRoot, serve, worker }) {
     worker: sha256(JSON.stringify(code)),
     assets: sha256(JSON.stringify(assetsConfig('app'))),
     headers: sha256(headersFile(serve)),
-    document: sha256(JSON.stringify(Object.entries(serve.headers.document))),
+    document: sha256(documentHeadersKey(serve)),
     wrangler: uploader,
   }
   return { fingerprint: sha256(JSON.stringify(parts)), parts }
@@ -536,7 +552,7 @@ export function servingFingerprint({ repoRoot, serve, worker }) {
  * were installed; `kept` the earlier builds' files, fetched and verified by the caller; `dropped`
  * those it could not keep, with why.
  */
-export function stampBuild({ targetDir, repoRoot, release, target, serveFile, dist, sources, via, install = via === 'prebuilt' ? 'unknown' : 'ci', handover = null, worker = null, kept = [], dropped = [], carry = { skipped: 'not asked' } }) {
+export function stampBuild({ targetDir, repoRoot, release, target, serveFile, dist, sources, via, install = via === 'prebuilt' ? 'unknown' : 'ci', handover = null, draws = null, worker = null, kept = [], dropped = [], carry = { skipped: 'not asked' } }) {
   if (!['export', 'handover', 'prebuilt'].includes(via)) throw new Error('stampBuild: via must be "export" (built by this process, from an export of the sources), "handover" (built by a job without secrets and verified against the sources here) or "prebuilt" (a build made elsewhere, which nothing ties to the sources: a stage only)')
   const serve = readServe(serveFile)
   const build = readBuild(dist, serve)
@@ -566,8 +582,9 @@ export function stampBuild({ targetDir, repoRoot, release, target, serveFile, di
     // "ci": `npm ci` from the lockfiles in the export. "linked": the checkout's node_modules, which no lockfile check touched.
     install,
     handover,
+    draws,
     sources,
-    serve: { file: relative(repoRoot, serveFile).split(sep).join('/'), sha256: serve.sha256, rules: serve.rules, documents: serve.documents, assetsPrefix: serve.assetsPrefix, files: serve.files, headers: serve.headers, contentTypes: serve.contentTypes },
+    serve: { file: relative(repoRoot, serveFile).split(sep).join('/'), sha256: serve.sha256, rules: serve.rules, documents: serve.documents, keepsOpener: serve.keepsOpener, assetsPrefix: serve.assetsPrefix, files: serve.files, headers: serve.headers, contentTypes: serve.contentTypes },
     serving: worker ? servingFingerprint({ repoRoot, serve, worker }) : null,
     build: { hash: build.hash, document: { sha256: build.documentSha256, bytes: bytes(build.document), etag: documentEtag(build.documentSha256, serve) }, files: build.files, bytes: build.files.reduce((n, f) => n + f.bytes, 0) },
     kept: keptIn.map(({ path, sha256: h, age, since }) => ({ path, sha256: h, age, ...(Number.isInteger(since) ? { since } : {}) })),
@@ -595,6 +612,7 @@ export const appSummary = (stamp) => ({
   via: stamp.via,
   install: stamp.install,
   handover: stamp.handover,
+  draws: stamp.draws ?? null,
   filesNamed: stamp.filesVar.named,
   sources: { hash: stamp.sources.hash, commit: stamp.sources.commit, dirty: stamp.sources.dirty, files: stamp.sources.files, by: stamp.sources.by },
   carry: stamp.carry,
@@ -742,7 +760,7 @@ export function exportAndBuild({ repoRoot, app, files, skipInstall = false, log 
  * from (release, the sources' hash and commit, how dependencies were installed, serve.json's hash)
  * and names every file with its SHA-256.
  */
-export function writeHandover({ outDir, dist, serve, release, sources, install }) {
+export function writeHandover({ outDir, dist, serve, release, sources, install, draws = null }) {
   if (existsSync(outDir) && readdirSync(outDir).length > 0 && !existsSync(join(outDir, HANDOVER_FILE))) throw new Error(`${outDir} is not empty and holds no ${HANDOVER_FILE}: refusing to replace a directory that is no handed-over build`)
   const build = readBuild(dist, serve)
   rmSync(outDir, { recursive: true, force: true })
@@ -762,6 +780,8 @@ export function writeHandover({ outDir, dist, serve, release, sources, install }
     install,
     serve: { sha256: serve.sha256, rules: serve.rules },
     build: { hash: build.hash, document: { sha256: build.documentSha256, bytes: bytes(build.document) }, files: build.files },
+    // What its start page drew in a browser (lib/drawn.mjs), or that nobody looked.
+    draws,
   }
   writeFileSync(join(outDir, HANDOVER_FILE), JSON.stringify(description, null, 2) + '\n')
   return description
@@ -803,6 +823,7 @@ export function readHandover({ dir, serve, release, stage, sources }) {
   if (d.release !== release) problems.push(`it was built for release ${d.release}, not ${release}`)
   if (d.sources.hash !== sources.hash) problems.push(`it was built from other sources than this checkout holds (source hash ${String(d.sources.hash).slice(0, 12)}, here ${sources.hash.slice(0, 12)})`)
   if (d.serve?.sha256 !== serve.sha256) problems.push('it was built under another app/serve.json than this checkout holds')
+  if (d.draws?.ok === false) problems.push(`its start page draws ${d.draws.said}`)
   if (!stage && isCommit(release)) {
     if (d.sources.by !== 'git') problems.push(`its sources were not listed by git (${d.sources.by})`)
     if (d.sources.commit !== release) problems.push(`it says it was built from commit ${d.sources.commit ?? 'none'}, not ${release}`)

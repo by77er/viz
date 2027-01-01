@@ -4,17 +4,14 @@
  * here, once, before anything is drawn, and asks nothing. Every other deployment serves the document as it was built: the
  * element is not there, `recording()` is null, and the app behaves as if this file did not exist.
  *
- * The app does not import contracts/ (its build exports only what deploy/workers.json `app.needs` names), so the name and the
- * shape are repeated here; the tests of demo/frozen/ read what it serves with this file.
+ * The element's name and the descriptor's fields are the contract's; the tests of demo/frozen/ read what it serves with this file.
  */
+import { RECORDING_META, type RecordingDescriptor } from '../../../contracts/public'
 
-/** contracts/public.ts `RECORDING_META`. */
-export const RECORDING_META = 'viz-recording'
-
-/** contracts/public.ts `RecordingDescriptor`, with its instants as Unix ms. */
+/** A `RecordingDescriptor` as the app uses it: its instants as Unix ms, and null for what it does not say. */
 export interface Recording {
   tenant: string
-  /** "A recording of the synthetic demo shop": the page completes it with the instant. */
+  /** What was recorded, "A made-up shop in a payments outage": the page completes it with the instant. */
   notice: string
   /** The instant every answer is as of: the app's "now" (`clock.ts`). */
   frozenAt: number
@@ -37,7 +34,8 @@ export function parseRecording(json: string | null | undefined): Recording | nul
     return null
   }
   if (v === null || typeof v !== 'object') return null
-  const o = v as Record<string, unknown>
+  // Only the fields of the contract can be read from here on, and none is taken to be of its type.
+  const o = v as Partial<Record<keyof RecordingDescriptor, unknown>>
   const instant = (x: unknown) => (typeof x === 'string' ? Date.parse(x) : NaN)
   const frozenAt = instant(o.frozenAt)
   const expiresAt = instant(o.expiresAt)

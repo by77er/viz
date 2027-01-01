@@ -3,10 +3,10 @@
  * authentication, and a small Prometheus API client (test/client.ts, written from the API
  * documentation; the tests need nothing outside query/) run against the Worker.
  */
-import { exports } from 'cloudflare:workers'
+import { env, exports } from 'cloudflare:workers'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { EngineLoadError, createQueryEngine } from '../../engine/wasm-query/js/index'
-import { engine } from '../src/index'
+import query, { engine } from '../src/index'
 import { PromApiError, PromClient } from './client'
 import { makeKey } from '../../edge/test/helpers'
 import { QUERIES, type World, api, cost, expected, flushAll, ingest, seriesIn, workload, world } from './world'
@@ -258,7 +258,7 @@ describe('labels, label values and series', () => {
 describe('other endpoints, methods and CORS', () => {
   it('healthz needs no key; buildinfo and metadata have the documented shapes', async () => {
     const h = await api(null, '/healthz')
-    expect([h.status, await h.text()]).toEqual([200, 'ok\n'])
+    expect([h.status, await h.json()]).toEqual([200, { v: 1, ok: true, release: null, bindings: ['CONFIG', 'SHARD', 'LEDGER', 'LEAF', 'BUCKET'], missing: [], absent: [] }])
     const b = await api(w.a.key, '/api/v1/status/buildinfo')
     const info = await b.json<{ status: string; data: Record<string, string> }>()
     expect(info.status).toBe('success')
@@ -278,6 +278,29 @@ describe('other endpoints, methods and CORS', () => {
       expect([path, res.status]).toEqual([path, 405])
       expect(res.headers.get('Allow')).toContain('GET')
     }
+  })
+
+  it('every route, whatever it answers, says no-store and nosniff', async () => {
+    const paths = [
+      '/healthz', '/', '/api/v1/nope', '/api/v1/query', '/api/v1/query_range', '/api/v1/labels', '/api/v1/label/job/values', '/api/v1/series', '/api/v1/metadata', '/api/v1/plan',
+      '/api/v1/status/buildinfo', '/api/v1/status/tsdb', '/api/v1/status/cardinality',
+      '/api/echo', '/api/search', '/api/search/tags', '/api/v2/search/tags', '/api/search/tag/service.name/values', '/api/v2/search/tag/service.name/values', '/api/traces/00ff', '/api/v2/traces/00ff', '/api/metrics/query', '/api/metrics/query_range',
+      '/loki/api/v1/query', '/loki/api/v1/query_range', '/loki/api/v1/labels', '/loki/api/v1/label/service_name/values', '/loki/api/v1/series',
+    ]
+    const e = { ...env, QUERY_SIGNALS: 'traces,logs' } as never
+    const statuses = new Set<number>()
+    const params = `query=up&q=&time=${sec(END)}&start=${sec(S)}&end=${sec(END)}&step=60&match[]=up`
+    for (const path of paths) {
+      const key = { Authorization: `Bearer ${w.a.key}` }
+      const asked: RequestInit[] = [{ headers: key }, {}, { method: 'OPTIONS' }, { method: 'DELETE', headers: key }, { method: 'POST', headers: { ...key, 'Content-Type': 'text/plain' }, body: 'x' }]
+      for (const init of asked) {
+        const res = await query.fetch(new Request(`https://viz.test${path}?${params}`, init), e)
+        await res.arrayBuffer()
+        statuses.add(res.status)
+        expect([path, init.method, res.headers.get('Cache-Control'), res.headers.get('X-Content-Type-Options')]).toEqual([path, init.method, 'no-store', 'nosniff'])
+      }
+    }
+    expect([...statuses].sort()).toEqual(expect.arrayContaining([200, 204, 400, 401, 404, 405]))
   })
 
   it('CORS: only origins on the allow-list are echoed; never a wildcard, never credentials', async () => {

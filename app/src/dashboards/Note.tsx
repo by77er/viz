@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react'
-import { webAddress } from '../shared/webAddress'
+import { AppLink, placeOf } from '../shell/AppLink'
 
 /**
  * A text note's Markdown as text a person reads (D-M1 of the third design review): headings as
  * headings, paragraphs and lists as the system's prose, strong emphasis as weight. Only the
  * Markdown a note uses is read: `#` headings, paragraphs, `-`/`*`/`1.` lists, `**strong**`,
  * `*emphasis*` (shown as plain text: the system has no italics), `` `code` `` (mono) and
- * `[text](https://…)` links. Nothing is ever written as HTML: every part is a React text node.
+ * `[text](https://…)` links, whose address may also be a page of this app (`/monitors`). A list whose every item begins with a
+ * link is a way on, not prose: it is drawn as the system's list of links, a finger tall each. Nothing is ever written as HTML: every part is a React text node.
  */
 export interface NoteBlock {
   kind: 'heading' | 'paragraph' | 'list'
@@ -84,10 +85,7 @@ function inlineParts(line: string): Part[] {
     if (m.index > at) out.push({ text: line.slice(at, m.index) })
     if (m[1] !== undefined || m[2] !== undefined) out.push({ text: (m[1] ?? m[2])!, strong: true })
     else if (m[3] !== undefined) out.push({ text: m[3], code: true })
-    else if (m[4] !== undefined) {
-      const href = webAddress(m[5]!)
-      out.push(href ? { text: m[4], href } : { text: m[4] })
-    }
+    else if (m[4] !== undefined) out.push(placeOf(m[5]!, '') ? { text: m[4], href: m[5]! } : { text: m[4] })
     else out.push({ text: (m[6] ?? m[7])! })
     at = m.index + m[0].length
   }
@@ -95,10 +93,13 @@ function inlineParts(line: string): Part[] {
   return out
 }
 
-function Inline({ line }: { line: string }) {
+/** Whether a list is a way on: each of its items begins with a link. Pure. */
+export const leadsOn = (b: NoteBlock): boolean => b.kind === 'list' && !b.ordered && b.lines.every((l) => inlineParts(l)[0]?.href !== undefined)
+
+function Inline({ line, parts = inlineParts(line) }: { line: string; parts?: Part[] }) {
   return (
     <>
-      {inlineParts(line).map((p, i) =>
+      {parts.map((p, i) =>
         p.strong ? (
           <b key={i}>{p.text}</b>
         ) : p.code ? (
@@ -106,14 +107,29 @@ function Inline({ line }: { line: string }) {
             {p.text}
           </code>
         ) : p.href ? (
-          <a key={i} className="vz-link" href={p.href} rel="noreferrer noopener" target="_blank">
+          <AppLink key={i} href={p.href}>
             {p.text}
-          </a>
+          </AppLink>
         ) : (
           <span key={i}>{p.text}</span>
         ),
       )}
     </>
+  )
+}
+
+/** An item of a list of links: the link, and its explanation as one block beside it, so that a second line stands under the first. */
+function LinkItem({ line }: { line: string }) {
+  const [link, ...rest] = inlineParts(line)
+  return (
+    <li>
+      <Inline line={line} parts={[link!]} />
+      {rest.length > 0 && (
+        <span>
+          <Inline line={line} parts={rest} />
+        </span>
+      )}
+    </li>
   )
 }
 
@@ -138,6 +154,12 @@ export function Note({ markdown, level, lead }: { markdown: string; level: 2 | 3
                 </li>
               ))}
             </ol>
+          ) : leadsOn(b) ? (
+            <ul key={i} className="vz-links">
+              {b.lines.map((l, j) => (
+                <LinkItem key={j} line={l} />
+              ))}
+            </ul>
           ) : (
             <ul key={i} className="vz-text">
               {b.lines.map((l, j) => (

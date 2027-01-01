@@ -5,7 +5,7 @@
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-monitors.cjs [name …]
 //   node e2e/mutants-monitors.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
-// The copy is <dir>/app, with ../dashboard and ../ruler linked beside it, ../design-system copied (its sources; its dist is
+// The copy is <dir>/app, with ../dashboard, ../ruler and ../contracts linked beside it, ../design-system copied (its sources; its dist is
 // generated there, again for a mutant of them), and node_modules linked. For each mutant: the text is replaced (it must occur once), the
 // checks it names run (`unit:<files>` the unit suite on those files; `e2e:<sections>` a build of
 // the copy and those sections of e2e/monitors.cjs), and the file is restored. A mutant is killed
@@ -31,7 +31,7 @@ const MUTANTS = [
   { name: 'failed-write-shown', property: 'A failed write leaves the screen unchanged', file: 'src/monitors/MonitorPage.tsx', from: 'setFailure({ action, error: err })', to: "setFailure({ action, error: err })\n        setOverride(action === 'acknowledge' ? { acknowledged: { by: me ?? 'you', at: Date.now() } } : { silencedUntil: Date.now() + 3_600_000 })", checks: ['e2e:failure'] },
   { name: 'colour-alone', property: 'State never shown by colour alone', file: 'src/monitors/Status.tsx', from: '<span className="vz-status" data-state={words.mark || undefined} data-testid={testId}>\n      <span>', to: '<span className="vz-status" data-state={words.mark || undefined} data-testid={testId}>\n      <span hidden>', checks: ['e2e:list'] },
   { name: 'superseded-painted', property: 'Superseded reads not painted', file: 'src/monitors/model.ts', from: 'return stamp === this.generation', to: 'return stamp === stamp', checks: ['unit:src/monitors/model.test.ts', 'e2e:superseded'] },
-  { name: 'touch-clipped', property: '44 px targets take the tap', file: 'src/monitors/MonitorPage.tsx', from: '{monitor && (\n          <div className="vz-notice-group" data-testid="monitor-actions">', to: "{monitor && (\n          <div className=\"vz-notice-group\" data-testid=\"monitor-actions\" style={{ overflow: 'hidden' }}>", checks: ['e2e:touch'] },
+  { name: 'touch-clipped', property: '44 px targets take the tap', file: 'src/monitors/MonitorPage.tsx', from: '{monitor && !recorded && (\n          <div className="vz-notice-group" data-testid="monitor-actions">', to: "{monitor && !recorded && (\n          <div className=\"vz-notice-group\" data-testid=\"monitor-actions\" style={{ overflow: 'hidden' }}>", checks: ['e2e:touch'] },
   { name: 'dry-run-sent', property: 'dryRun is used nowhere', file: 'src/api/monitors.ts', from: "fingerprint ? { fingerprint } : {}, opts)", to: '{ dryRun: true }, opts)', checks: ['unit:src/api/monitors.test.ts', 'e2e:ack'] },
   // ---- the third design review: M-M1, M-M2 and the minors (node e2e/mutants-monitors.cjs <names>, OUT=mutants-monitors-rereview.txt)
   { name: 'chart-without-unit', property: 'M-M2: the chart in the query\'s unit', file: 'src/monitors/MonitorPage.tsx', from: 'const unit = monitorUnit(monitor)', to: "const unit = 'none' as const", checks: ['e2e:monitor'] },
@@ -52,7 +52,7 @@ const MUTANTS = [
   { name: 'nothing-changed-twice', property: 'n-o4: "nothing changed" said once', file: 'src/monitors/MonitorPage.tsx', from: "{failureAfter(failure.action, /nothing (was )?changed/i.test(failure.error.message))}", to: '{failureAfter(failure.action, false)}', checks: ['e2e:failure'] },
   { name: 'went-symbol', property: 'n-o5: the comparison in words in the history', file: 'src/monitors/model.ts', from: '${OP_WORDS[m.condition.op] ?? m.condition.op}', to: '${m.condition.op}', checks: ['e2e:monitor'] },
   { name: 'warm-chart-left', property: 'M-B1: the chart drawn out of sight to warm the code is removed', file: 'src/charts/warm.ts', from: '      host.remove()\n', to: '', checks: ['e2e:list'] },
-  { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: "sessionStorage.removeItem('vz-series8:' + VIEW)", to: 'void VIEW', checks: ['e2e:list'] },
+  { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: 'view: null,', to: "view: 'viz-warm-up',", checks: ['e2e:list'] },
   // ---- the fifth design review: n-o8 (node e2e/mutants-monitors.cjs menu-into-hit-area, OUT=mutants-monitors-r5.txt)
   { name: 'menu-into-hit-area', property: 'n-o8: with a coarse pointer the menu opens past the hit areas beside it', file: '../design-system/src/components.css', from: '.vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }', to: '.vz-menu-anchor > .vz-menu { top: calc(100% + var(--space-1)); }', checks: ['e2e:menuplace'] },
   // ---- PR #15 review: the message row is the ruler's rendering (node e2e/mutants-monitors.cjs message-client-rendered message-first-alert, OUT=mutants-monitors-message.txt)
@@ -71,7 +71,7 @@ function copy() {
     fs.cpSync(path.join(SRC, entry), path.join(APP, entry), { recursive: true, filter: (p) => !p.includes(`${path.sep}measurements${path.sep}`) })
   }
   fs.symlinkSync(fs.realpathSync(path.join(SRC, 'node_modules')), path.join(APP, 'node_modules'))
-  for (const sib of ['dashboard', 'ruler']) {
+  for (const sib of ['dashboard', 'ruler', 'contracts']) {
     const at = path.join(DIR, sib)
     if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
   }
@@ -90,9 +90,9 @@ function buildDesignSystem() {
   if (r.status !== 0) throw new Error(`the design system does not build: ${(r.stdout + r.stderr).slice(-600)}`)
 }
 
+let built = false // whether dist/ is of the copy as it is now
 function runChecks(checks) {
   const out = []
-  let built = false
   for (const c of checks) {
     const [kind, what] = c.split(':')
     if (kind === 'unit') {
@@ -116,13 +116,25 @@ function runChecks(checks) {
   return out
 }
 
+/** Every check the chosen mutants name must pass on the copy as it is: one that fails anyway, or cannot start, would "kill" every mutant. */
+function unmutated(list) {
+  for (const check of new Set(list.flatMap((m) => m.checks))) {
+    const failed = runChecks([check]).filter((r) => r.failed)
+    if (failed.length === 0) continue
+    console.error(`the unmutated tests fail (${check}):\n${failed.map((r) => `${r.check}: ${r.detail}`).join('\n')}`)
+    process.exit(2)
+  }
+}
+
 function main() {
   copy()
   const pick = process.argv.slice(2)
   const lines = [`mutants of the monitors views, ${new Date().toISOString()}, on a copy at ${APP}`]
   let killed = 0
   const list = MUTANTS.filter((m) => pick.length === 0 || pick.includes(m.name))
+  unmutated(list)
   for (const m of list) {
+    built = false
     const file = path.join(APP, m.file)
     const orig = fs.readFileSync(file, 'utf8')
     const n = orig.split(m.from).length - 1
@@ -146,6 +158,7 @@ function main() {
   console.log(lines.at(-1))
   fs.mkdirSync(path.join(SRC, 'e2e/measurements'), { recursive: true })
   fs.writeFileSync(path.join(SRC, 'e2e/measurements', process.env.OUT || 'mutants-monitors.txt'), lines.join('\n') + '\n')
+  process.exitCode = list.length > 0 && killed === list.length ? 0 : 1
 }
 
 if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SRC, MUTANTS.map((m) => ({ name: m.name, edits: [[m.file, m.from, m.to]] })))

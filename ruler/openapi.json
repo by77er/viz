@@ -3,7 +3,7 @@
  "info": {
   "title": "viz ruler API",
   "version": "1.0.0",
-  "description": "Two faces over a tenant's rules and alerts. `/api/v1/rules` and `/api/v1/alerts` return Prometheus' own response shapes, read-only. `/api/v1/monitors/...` is viz's API. The tenant is always the one the API key belongs to; no path, query, header or body field selects it. Every write accepts `dryRun` (query parameter, or a `dryRun: true` body field): it validates and reports what would happen and changes nothing."
+  "description": "Two faces over a tenant's rules and alerts. `/api/v1/rules` and `/api/v1/alerts` return Prometheus' own response shapes, read-only. `/api/v1/monitors/...` is viz's API. The tenant is always the one the API key belongs to; no path, query, header or body field selects it. Every write accepts `dryRun` (query parameter, or a `dryRun: true` body field, a DELETE's too): it validates and reports what would happen and changes nothing. A `dryRun` that is not `true` or `false`, that is spelled another way, or that differs between the query and the body is refused with 422, so that a dry run is never carried out by mistake."
  },
  "servers": [
   {
@@ -480,6 +480,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -497,7 +500,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/rulefile": {
@@ -718,6 +736,7 @@
    "get": {
     "operationId": "getNotifierConfig",
     "summary": "The notifier config (Alertmanager shape) with every secret redacted",
+    "description": "A webhook's `secret` is shown as `has_secret`. An address is shown as where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`: its path or query can be a credential. The mark is random, and the same wherever the same address stands. A field viz does not use (a config saved by an earlier release can hold one) is shown as `…`.",
     "tags": [
      "notifier"
     ],
@@ -737,10 +756,15 @@
          "type": "object",
          "properties": {
           "config": {
-           "type": [
-            "object",
-            "null"
-           ]
+           "oneOf": [
+            {
+             "$ref": "#/components/schemas/NotifierConfig"
+            },
+            {
+             "type": "null"
+            }
+           ],
+           "description": "Null while the tenant has none: then everything goes to the webhook of its settings, grouped by `alertname`."
           },
           "receivers": {
            "type": "array",
@@ -764,6 +788,7 @@
    "put": {
     "operationId": "putNotifierConfig",
     "summary": "Replace the notifier config. A webhook `secret` is write-only: omitted, the stored one is kept; empty, it is removed",
+    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery, and as the message may have arrived all the same, it is sent there again only after `repeat_interval` (one that tells of an end after four hours at the latest), or when the settings change. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. Every destination the new config names hears at once what fires, unless it has been told already. A notification still waiting for an address that is gone, or that gets other messages now, is given up on, with the reason in the monitor's history, and decided again.",
     "tags": [
      "notifier"
     ],
@@ -797,6 +822,13 @@
              }
             ]
            }
+          },
+          "warnings": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Problem"
+           },
+           "description": "Receivers that monitors name in `notify` and that are not there now. The alerts of these monitors go where the routes send them."
           }
          }
         }
@@ -823,8 +855,78 @@
      "content": {
       "application/json": {
        "schema": {
+        "$ref": "#/components/schemas/NotifierConfig"
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteNotifierConfig",
+    "summary": "Remove the notifier config: every alert goes to the webhook of the tenant's settings again",
+    "description": "Grouped by `alertname`; to nobody, if the settings have no webhook. Stored secrets are removed with it. Answers the same when there is no config.",
+    "tags": [
+     "notifier"
+    ],
+    "security": [
+     {
+      "apiKey": [
+       "monitors:write"
+      ]
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Removed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "dryRun": {
+           "type": "boolean"
+          },
+          "receivers": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Receiver"
+           }
+          },
+          "warnings": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Problem"
+           },
+           "description": "Receivers that monitors name in `notify` and that are not there now. The alerts of these monitors go where the routes send them."
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/dryRun"
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
         "type": "object",
-        "description": "Alertmanager's route / receivers / inhibit_rules, plus delivery"
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
        }
       }
      }
@@ -997,6 +1099,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -1019,7 +1124,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/{id}": {
@@ -1183,6 +1303,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -1200,7 +1323,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/{id}/acknowledge": {
@@ -1227,6 +1365,9 @@
         }
        }
       }
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1282,6 +1423,9 @@
         }
        }
       }
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1479,6 +1623,61 @@
    }
   }
  },
+ "webhooks": {
+  "notification": {
+   "post": {
+    "operationId": "receiveNotification",
+    "summary": "What viz sends to a webhook when alerts fire or resolve",
+    "description": "Sent until it is answered with 2xx, with the same body and `Idempotency-Key` each time. Redirects are not followed.",
+    "tags": [
+     "notifier"
+    ],
+    "security": [],
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "description": "The same on every copy of one message, and on no other.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "X-Viz-Signature",
+      "in": "header",
+      "required": false,
+      "description": "`t=<Unix seconds>,v1=<hex>`: the HMAC-SHA256, with the webhook's secret, of `<t>.<Idempotency-Key>.<body>`. Absent when no secret is set. `t` is when this copy was sent.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "$ref": "#/components/schemas/AlertmanagerNotification"
+         },
+         {
+          "$ref": "#/components/schemas/JsonNotification"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "2XX": {
+      "description": "Taken. Any other answer, or none in time, and it is sent again."
+     }
+    }
+   }
+  }
+ },
  "components": {
   "securitySchemes": {
    "apiKey": {
@@ -1491,7 +1690,7 @@
    "dryRun": {
     "name": "dryRun",
     "in": "query",
-    "description": "Validate and report what would happen; change nothing.",
+    "description": "Validate and report what would happen; change nothing. `true` or `false`: any other value is refused. A write takes it as a field of its JSON body as well.",
     "schema": {
      "type": "boolean",
      "default": false
@@ -2021,7 +2220,7 @@
      },
      "runbookUrl": {
       "type": "string",
-      "format": "uri"
+      "description": "An http(s) address. The rule holds for the annotation `runbook_url` too. It may contain a template, but not begin with one."
      },
      "owner": {
       "type": "string"
@@ -2192,9 +2391,62 @@
         },
         "signed": {
          "type": "boolean"
+        },
+        "problem": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "description": "What is wrong with an address that was saved before the rule for them (https, a public host name), and whether it is still sent to; else null"
         }
        }
       }
+     }
+    }
+   },
+   "DeliveryFailure": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "description": "A destination that should have been told that an alert fires, and has not accepted a notification of it: the last try there. Null when nothing is outstanding.",
+    "required": [
+     "at",
+     "receiver",
+     "integration",
+     "channel",
+     "reason",
+     "nextAttemptAt"
+    ],
+    "properties": {
+     "at": {
+      "type": "integer",
+      "description": "When it was last tried, unix milliseconds"
+     },
+     "receiver": {
+      "type": "string"
+     },
+     "integration": {
+      "type": "string",
+      "description": "`webhook[0]`, `slack[1]`: the kind and the place in the receiver's list"
+     },
+     "channel": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The Slack channel; null for a webhook"
+     },
+     "reason": {
+      "type": "string",
+      "description": "For example `HTTP 503`; never quotes the address"
+     },
+     "nextAttemptAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "When it is tried again; null when it is not, because nothing can arrive at its address"
      }
     }
    },
@@ -2268,14 +2520,17 @@
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When a destination last accepted a notification that lists the alert as firing, unix milliseconds; null when none has"
      },
      "nextRepeatAt": {
       "type": [
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When it is notified again if nothing changes, unix milliseconds; null when nothing will repeat"
+     },
+     "lastFailure": {
+      "$ref": "#/components/schemas/DeliveryFailure"
      },
      "handedOff": {
       "type": "boolean"
@@ -2381,7 +2636,8 @@
       "type": "string"
      },
      "runbookUrl": {
-      "type": "string"
+      "type": "string",
+      "description": "The annotation `runbook_url` if it is an http(s) address, else empty: safe to make a link of."
      },
      "owner": {
       "type": "string"
@@ -2390,13 +2646,19 @@
       "type": [
        "string",
        "null"
-      ]
+      ],
+      "description": "The receiver that its alerts go to directly, ahead of the routes: one of the notifier config, or `viz:default`."
      },
      "notifies": {
       "type": "array",
       "items": {
        "$ref": "#/components/schemas/Receiver"
-      }
+      },
+      "description": "Who hears of its firing alerts. While none fires: who would, going by the monitor's own labels."
+     },
+     "notifiesDependsOnSeries": {
+      "type": "boolean",
+      "description": "Nothing fires, and a label that only the series have can send an alert to somebody else."
      },
      "noData": {
       "enum": [
@@ -2455,6 +2717,16 @@
        "null"
       ],
       "description": "Unix milliseconds"
+     },
+     "lastNotifiedAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "The latest `lastNotifiedAt` of its firing alerts"
+     },
+     "lastFailure": {
+      "$ref": "#/components/schemas/DeliveryFailure"
      },
      "alerts": {
       "type": "array",
@@ -2580,13 +2852,25 @@
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When the receiver accepted it (2xx), unix milliseconds; null until then"
      },
      "failed": {
       "type": [
        "string",
        "null"
-      ]
+      ],
+      "description": "Why it has not arrived. Set once the receiver refused it or `delivery.max_attempts` tries failed; while its alerts fire it is still tried, and this is null again once it arrives. A notification that is given up on also says what came between: the alert was over, a newer notification took its place, the destination was removed."
+     },
+     "truncatedAlerts": {
+      "type": "integer",
+      "description": "Alerts the message only counts: over the receiver's `max_alerts`, or more than one message holds. Absent when it names all"
+     },
+     "shortened": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Labels, annotations and lines that the message holds only in part, because they were too long. Absent when none"
      },
      "until": {
       "type": "integer",
@@ -3872,6 +4156,13 @@
       ],
       "description": "Unix milliseconds"
      },
+     "nextAttemptAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "While pending after a failure: not tried again before this time (Unix milliseconds). Null or absent: at the next evaluation"
+     },
      "exceeded": {
       "oneOf": [
        {
@@ -3914,7 +4205,7 @@
      },
      "sli": {
       "type": "object",
-      "description": "{ bad, total }, { good, total } or { errorRatio }: PromQL with $window, which the ruler replaces with the bucket width (the interval), e.g. sum(increase(http_requests_total{code=~\"5..\"}[$window]))",
+      "description": "{ bad, total }, { good, total } or { errorRatio }: PromQL with $window, which the ruler replaces with the bucket width (the interval), e.g. sum(increase(http_requests_total{code=~\"5..\"}[$window])). increase(<selector>[$window]) and rate(<selector>[$window]) are counted from the counter's samples, whatever the scrape interval up to five minutes, instead of extrapolated as in PromQL",
       "properties": {
        "good": {
         "type": "string"
@@ -3978,7 +4269,7 @@
       "type": "number",
       "minimum": 0,
       "maximum": 1,
-      "description": "Fraction of a window's buckets that must have data for the window to count. Default 0.9"
+      "description": "Fraction of a window's buckets that must have data for the window to count, rounded down to whole buckets but at least one (of five, 0.9 asks for four). Default 0.9"
      },
      "maxSeries": {
       "type": "integer",
@@ -4051,12 +4342,13 @@
       "enum": [
        "ok",
        "warming",
+       "no_data",
        "series_cap_exceeded",
        "invalid_result",
        "state_unreadable",
        "unknown"
       ],
-      "description": "A refused evaluation (series_cap_exceeded, invalid_result, state_unreadable) changes no state and no alert"
+      "description": "no_data: there are no events to judge, so no alert can fire: the SLI returns no series, has no value over the shortest alert window, has counted no event over the longest, or has counted none for at least the shortest and more than twice as long as it ever paused before; message says which. Once silent it stays so until an event is counted. With any status, message also says when samples that arrive after their evaluation are not counted because the engine refused a longer read. A refused evaluation (series_cap_exceeded, invalid_result, state_unreadable) changes no state and no alert"
      },
      "message": {
       "type": [
@@ -4314,6 +4606,517 @@
        }
       ],
       "description": "The CPU model; null when another budget refused the run"
+     }
+    }
+   },
+   "NotifierConfig": {
+    "type": "object",
+    "description": "Alertmanager's `route`, `receivers` and `inhibit_rules`, with `delivery` beside them. A field that is not listed is refused. Not there: `global`, `templates`, `time_intervals`, and every kind of receiver but webhook and Slack.",
+    "required": [
+     "route",
+     "receivers"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "route": {
+      "$ref": "#/components/schemas/NotifierRoute"
+     },
+     "receivers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/NotifierReceiver"
+      },
+      "description": "At most 64. `viz:default`, the webhook of the tenant's settings, is always there and is not defined here.",
+      "maxItems": 64
+     },
+     "inhibit_rules": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/InhibitRule"
+      },
+      "maxItems": 64
+     },
+     "external_url": {
+      "type": "string",
+      "description": "Sent in every message as `externalURL`."
+     },
+     "delivery": {
+      "$ref": "#/components/schemas/NotifierDelivery"
+     }
+    }
+   },
+   "NotifierRoute": {
+    "type": "object",
+    "description": "Where an alert goes. What a route does not set, it has from the route it is under.",
+    "additionalProperties": false,
+    "properties": {
+     "receiver": {
+      "type": "string",
+      "description": "The name of a receiver, or `viz:default`. The first route must have one; a route under it without one uses that of the route it is under."
+     },
+     "group_by": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Label names: alerts with the same values share a message. `[\"...\"]` is every label. Not set: everything the route takes is one group."
+     },
+     "match": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Labels that have exactly these values."
+     },
+     "match_re": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Labels whose whole value matches these regular expressions."
+     },
+     "matchers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "`name=\"value\"`, `name!=\"value\"`, `name=~\"regex\"` or `name!~\"regex\"`. All of them, and those of `match` and `match_re`, must hold. Not on the first route, which takes every alert."
+     },
+     "continue": {
+      "type": "boolean",
+      "default": false,
+      "description": "Try the routes after this one as well, when this one matches."
+     },
+     "group_wait": {
+      "type": "string",
+      "description": "A duration such as \"30s\", \"5m\" or \"4h\". How long the first message of a group waits for more alerts.",
+      "default": "30s"
+     },
+     "group_interval": {
+      "type": "string",
+      "description": "A duration such as \"30s\", \"5m\" or \"4h\". How often a group is looked at for changes after that, at least \"1s\".",
+      "default": "5m"
+     },
+     "repeat_interval": {
+      "type": "string",
+      "description": "A duration such as \"30s\", \"5m\" or \"4h\". After this long without a change, what still fires is told again, at least \"1s\".",
+      "default": "4h"
+     },
+     "routes": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/NotifierRoute"
+      },
+      "description": "Tried in order, before this one. At most 256 in the whole tree."
+     }
+    }
+   },
+   "NotifierReceiver": {
+    "type": "object",
+    "description": "At most 16 destinations, both lists together.",
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Not `viz:default`, which is reserved."
+     },
+     "webhook_configs": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/WebhookConfig"
+      }
+     },
+     "slack_configs": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/SlackConfig"
+      }
+     }
+    }
+   },
+   "WebhookConfig": {
+    "type": "object",
+    "required": [
+     "url"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "`https`, and a public host name. `GET` shows where it points and a mark; sent back in that form it means the stored address."
+     },
+     "send_resolved": {
+      "type": "boolean",
+      "default": true
+     },
+     "max_alerts": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "0 is as many as a message holds."
+     },
+     "format": {
+      "enum": [
+       "alertmanager",
+       "json"
+      ],
+      "default": "alertmanager",
+      "description": "The body: `AlertmanagerNotification` or `JsonNotification`."
+     },
+     "secret": {
+      "type": "string",
+      "description": "Signs every message (`X-Viz-Signature`). Write-only. Left out, the stored one stays; `\"\"` removes it.",
+      "maxLength": 512,
+      "anyOf": [
+       {
+        "minLength": 16
+       },
+       {
+        "const": ""
+       }
+      ],
+      "writeOnly": true
+     },
+     "has_secret": {
+      "type": "boolean",
+      "readOnly": true,
+      "description": "In what `GET` answers, in place of `secret`. Sent back, it must be what is stored."
+     }
+    }
+   },
+   "SlackConfig": {
+    "type": "object",
+    "required": [
+     "api_url"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "api_url": {
+      "type": "string",
+      "description": "A Slack incoming webhook, or one that takes the same messages. The rules of a webhook's `url`."
+     },
+     "channel": {
+      "type": "string",
+      "description": "Left out: the channel the address is for."
+     },
+     "send_resolved": {
+      "type": "boolean",
+      "default": false
+     }
+    }
+   },
+   "InhibitRule": {
+    "type": "object",
+    "description": "While an alert that matches the source fires, those that match the target are not told of. Both need a matcher.",
+    "additionalProperties": false,
+    "properties": {
+     "source_match": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "source_match_re": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "source_matchers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "target_match": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "target_match_re": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "target_matchers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "equal": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Labels that must have the same value on both."
+     }
+    }
+   },
+   "NotifierDelivery": {
+    "type": "object",
+    "description": "How messages are delivered. Not part of Alertmanager's configuration.",
+    "additionalProperties": false,
+    "properties": {
+     "max_attempts": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 8,
+      "description": "After this many tries the monitor's history says that it failed. It is still tried."
+     },
+     "base_backoff": {
+      "type": "string",
+      "description": "A duration such as \"30s\", \"5m\" or \"4h\". The wait after the first try that failed, \"1s\" to \"1h\". It doubles up to a minute.",
+      "default": "1s"
+     },
+     "max_backoff": {
+      "type": "string",
+      "description": "A duration such as \"30s\", \"5m\" or \"4h\". The longest wait, at an address that has failed for long, `base_backoff` to \"1h\".",
+      "default": "5m"
+     },
+     "timeout": {
+      "type": "string",
+      "description": "A duration such as \"30s\", \"5m\" or \"4h\". For an answer, \"100ms\" to \"30s\".",
+      "default": "10s"
+     }
+    }
+   },
+   "AlertmanagerNotification": {
+    "type": "object",
+    "description": "The body with the format `alertmanager`: version 4 of Alertmanager's webhook.",
+    "required": [
+     "version",
+     "groupKey",
+     "truncatedAlerts",
+     "status",
+     "receiver",
+     "groupLabels",
+     "commonLabels",
+     "commonAnnotations",
+     "externalURL",
+     "alerts"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "version": {
+      "const": "4"
+     },
+     "groupKey": {
+      "type": "string",
+      "description": "Which group of alerts it is about. It stays the same for as long as the group lasts."
+     },
+     "truncatedAlerts": {
+      "type": "integer",
+      "description": "Alerts that the message leaves out."
+     },
+     "status": {
+      "enum": [
+       "firing",
+       "resolved"
+      ],
+      "description": "`firing` while an alert of the group that `groupKey` names fires, also one that the message does not list."
+     },
+     "receiver": {
+      "type": "string"
+     },
+     "groupLabels": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "commonLabels": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "commonAnnotations": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "externalURL": {
+      "type": "string",
+      "description": "`external_url` of the config, or empty."
+     },
+     "alerts": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "status",
+        "labels",
+        "annotations",
+        "startsAt",
+        "endsAt",
+        "generatorURL",
+        "fingerprint"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "status": {
+         "enum": [
+          "firing",
+          "resolved"
+         ]
+        },
+        "labels": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "annotations": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "startsAt": {
+         "type": "string",
+         "format": "date-time"
+        },
+        "endsAt": {
+         "type": "string",
+         "format": "date-time",
+         "description": "`0001-01-01T00:00:00Z` while it fires."
+        },
+        "generatorURL": {
+         "type": "string",
+         "description": "Empty."
+        },
+        "fingerprint": {
+         "type": "string",
+         "description": "The same for the same labels."
+        }
+       }
+      }
+     }
+    }
+   },
+   "JsonNotification": {
+    "type": "object",
+    "description": "The body with the format `json`.",
+    "required": [
+     "version",
+     "idempotencyKey",
+     "status",
+     "receiver",
+     "groupKey",
+     "groupLabels",
+     "externalURL",
+     "truncatedAlerts",
+     "alerts"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "version": {
+      "const": "viz.notification/v1"
+     },
+     "idempotencyKey": {
+      "type": "string",
+      "description": "As in the header."
+     },
+     "status": {
+      "enum": [
+       "firing",
+       "resolved"
+      ],
+      "description": "`firing` while an alert of the group that `groupKey` names fires, also one that the message does not list."
+     },
+     "receiver": {
+      "type": "string"
+     },
+     "groupKey": {
+      "type": "string",
+      "description": "Which group of alerts it is about. It stays the same for as long as the group lasts."
+     },
+     "groupLabels": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "externalURL": {
+      "type": "string",
+      "description": "`external_url` of the config, or empty."
+     },
+     "truncatedAlerts": {
+      "type": "integer",
+      "description": "Alerts that the message leaves out."
+     },
+     "alerts": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "status",
+        "name",
+        "labels",
+        "annotations",
+        "startsAt",
+        "endsAt",
+        "value",
+        "fingerprint"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "status": {
+         "enum": [
+          "firing",
+          "resolved"
+         ]
+        },
+        "name": {
+         "type": "string",
+         "description": "The label `alertname`."
+        },
+        "labels": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "annotations": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "startsAt": {
+         "type": "string",
+         "format": "date-time"
+        },
+        "endsAt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "format": "date-time",
+         "description": "Null while it fires."
+        },
+        "value": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "description": "Null when it is not a finite number."
+        },
+        "fingerprint": {
+         "type": "string",
+         "description": "The same for the same labels."
+        }
+       }
+      },
+      "description": "Those that fire first."
      }
     }
    }

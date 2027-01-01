@@ -201,12 +201,6 @@ function nestingDepth(q: string): number {
   return max
 }
 
-/**
- * The mock's parser reports positions ("1:48: parse error: …"); the real API does not
- * (README, "Needed changes in query/"), so neither does this envelope.
- */
-const apiMessage = (e: PromQLError): string => e.message.replace(/^\d+:\d+: /, '')
-
 export function createMockApi(opts: MockOptions = {}) {
   const storage = opts.storage ?? syntheticStorage()
   const now = opts.now ?? (() => Date.now() / 1000)
@@ -398,7 +392,7 @@ export function createMockApi(opts: MockOptions = {}) {
       }
       return answered([...found].sort())
     } catch (e) {
-      if (e instanceof PromQLError) return failed(e.errorType, apiMessage(e))
+      if (e instanceof PromQLError) return failed(e.errorType, e.message)
       return failed('internal', 'internal error')
     }
   }

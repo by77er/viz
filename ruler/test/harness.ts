@@ -13,7 +13,7 @@ import { TENANT_ID } from '../../contracts/ledger'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
 import { snappyDecompress } from '../../edge/src/snappy'
-import { batchFromSingle, permissiveValidator } from '../src/evaluator'
+import { answer, batchFromSingle, permissiveValidator } from '../src/evaluator'
 import type { AlertUpdate, BatchEvaluator, EvalRequest, EvalResult, Evaluator, HistoryPlan, HistoryPlanner, IngestResult, RangeEvaluator, SampleBatch, Sink, Validator } from '../contracts-proposal/rules.v2'
 import { countExpr } from '../src/history'
 import { createApi, type ApiEnv } from '../src/http'
@@ -36,6 +36,8 @@ export interface Received {
   raw?: string
 }
 
+type Answer = number | 'timeout' | 'network' | { status: number; location: string }
+
 export interface TenantWorld {
   evaluate: EvalFn
   /** Every evaluator call: [promql, timeMs]. */
@@ -50,13 +52,19 @@ export interface TenantWorld {
    * What the receiver does with request number `n` (0-based): a status, 'timeout' = process
    * it, then never answer in time, or 'network' = fail the way a runtime does when the
    * connection drops, with an error message that quotes the URL (which may hold a credential).
+   * A status with a location is a redirect, which `fetch` follows unless it is told not to.
+   * A promise of one keeps the request open until it settles, so something else can happen meanwhile.
    */
-  respond: (req: Received, n: number) => number | 'timeout' | 'network'
+  respond: (req: Received, n: number) => Answer | Promise<Answer>
   notifierDown: boolean
+  /** Control takes the notifier's question and does not answer it. */
+  controlSilent: boolean
   ingestCalls: AlertUpdate[][]
   faults: Set<string>
   /** True: the ruler is given a real batch evaluator (one call per group and tick) instead of the adapter. */
   batch: boolean
+  /** With `batch`: an evaluator from before `EvalRequest.range`, which answers every request at its `timeMs` alone. */
+  instantOnly: boolean
   /** Every batch call the batch evaluator received. */
   batchCalls: EvalRequest[][]
   /** Set: the whole batch call rejects with this message. */
@@ -167,6 +175,7 @@ export function tenantWorld(tenant: string): TenantWorld {
       ingestCalls: [],
       faults: new Set(),
       batch: false,
+      instantOnly: false,
       batchCalls: [],
       batchFail: null,
       validate: null,
@@ -178,6 +187,7 @@ export function tenantWorld(tenant: string): TenantWorld {
       planCalls: [],
       http: false,
       sinkBinding: 'SINK',
+      controlSilent: false,
     }
     world.tenants.set(tenant, w)
   }
@@ -216,16 +226,15 @@ export class TestRuler extends Ruler {
     const w = tenantWorld(this.tenant)
     if (w.http) return super.batchEvaluator()
     if (!w.batch) return batchFromSingle(this.evaluator())
+    const single = this.evaluator()
     return {
       evaluate: async (requests) => {
         w.batchCalls.push(requests)
         if (w.batchFail !== null) throw new Error(w.batchFail)
         const out: EvalResult[] = []
         for (const r of requests) {
-          w.evalCalls.push([r.promql, r.timeMs])
           try {
-            const result: PromVector | PromScalar = r.promql === 'vector(1)' ? { resultType: 'vector', result: [{ metric: {}, value: [r.timeMs / 1000, '1'] }] } : await w.evaluate(r.promql, r.timeMs)
-            out.push({ id: r.id, ok: true, result })
+            out.push({ id: r.id, ok: true, result: w.instantOnly ? await single.instant(r.promql, r.timeMs) : await answer(single, r) })
           } catch (e) {
             out.push({ id: r.id, ok: false, error: e instanceof Error ? e.message : String(e) })
           }
@@ -303,21 +312,27 @@ export class TestRuler extends Ruler {
 }
 
 export class TestNotifier extends Notifier {
+  protected override controlTarget() {
+    return tenantWorld(this.tenant).controlSilent ? new Promise<never>(() => {}) : super.controlTarget()
+  }
   protected override now(): number {
     return world.now
   }
   protected override fetcher(): (url: string, init: RequestInit) => Promise<Response> {
     const w = tenantWorld(this.tenant)
-    return async (url, init) => {
+    const send = async (url: string, init: RequestInit, hops = 0): Promise<Response> => {
+      if (hops > 20) throw new TypeError('Too many redirects.')
       const headers = new Headers(init.headers)
       const req: Received = { url, key: headers.get('Idempotency-Key'), body: JSON.parse(init.body as string), at: world.now, signature: headers.get('X-Viz-Signature'), raw: init.body as string }
       const n = w.received.length
       w.received.push(req)
-      const r = w.respond(req, n)
+      const r = await w.respond(req, n)
       if (r === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
       if (r === 'network') throw new TypeError(`Network connection lost while sending to ${url} (url=${url})`)
+      if (typeof r === 'object') return init.redirect === 'manual' ? new Response(null, { status: r.status, headers: { location: r.location } }) : send(r.location, init, hops + 1)
       return new Response(r === 200 ? 'ok' : 'no', { status: r })
     }
+    return (url, init) => send(url, init)
   }
   protected override fault(point: string): void {
     const w = tenantWorld(this.tenant)
@@ -396,8 +411,13 @@ export class FakeQuery extends WorkerEntrypoint<{ CONFIG: KVNamespace }> {
       if (url.pathname === '/api/v1/query_range') {
         const [start, end, step] = [params.start, params.end, params.step].map((x) => Math.round(Number(x) * 1000)) as [number, number, number]
         w.rangeCalls.push([query, start, end, step])
-        if (!w.range) return promEnvelope(422, { status: 'error', errorType: 'execution', error: 'no range scripted' })
-        return promEnvelope(200, { status: 'success', data: await answerRange(w, query, start, end, step) })
+        try {
+          // Unscripted: the instants of the range, as the engine would answer them.
+          const data = w.range ? await answerRange(w, query, start, end, step) : await answer({ instant: async (q, t) => w.evaluate(q, t) }, { id: '', promql: query, timeMs: end, range: { startMs: start, stepMs: step } })
+          return promEnvelope(200, { status: 'success', data })
+        } catch (e) {
+          return promEnvelope(422, { status: 'error', errorType: 'execution', error: e instanceof Error ? e.message : String(e) })
+        }
       }
       return promEnvelope(404, { status: 'error', errorType: 'not_found', error: 'not found' })
     } finally {

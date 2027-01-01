@@ -4,7 +4,7 @@ import { HttpError } from './errors'
 /**
  * API keys: `viz_<keyId>_<secret>`.
  *
- * KV holds `key:<keyId>` → { tenant, secretSha256, scopes, disabled? }. Only the SHA-256 of
+ * KV holds `key:<keyId>` → { tenant, secretSha256, scopes, disabled?, expiresAt? }. Only the SHA-256 of
  * the secret is stored. The tenant is whatever the key record says and nothing else:
  * no header, path or body field is ever consulted. Secrets are never logged or echoed;
  * error messages name the problem, not the credential.
@@ -19,6 +19,12 @@ export interface KeyRecord {
   secretSha256: string
   scopes: string[]
   disabled?: boolean
+  /**
+   * Unix ms at which this secret ends: the key expires, or the overlap after a rotation is over. It is
+   * refused from that moment on, whatever a cache still holds. Absent: it has no end, or a release
+   * that does not write the field did; its end is then the record's own removal from KV.
+   */
+  expiresAt?: number
 }
 
 export interface Principal {
@@ -28,7 +34,14 @@ export interface Principal {
 }
 
 const KEY_RE = /^viz_([A-Za-z0-9]{1,64})_([A-Za-z0-9_\-]{8,256})$/
-const HIT_TTL_MS = 60_000
+/**
+ * How long a key that was changed may go on being taken as it was. An isolate keeps a record for 20 s, and
+ * the one it asks for may have been in KV's own cache, in that location, for 30 s (the least KV allows; 60
+ * if not asked). So a disabled, deleted or rotated key is refused everywhere 50 s after KV has the change:
+ * within the 60 s that the documentation gives. Raise one of the two and that sentence is no longer true.
+ */
+const HIT_TTL_MS = 20_000
+const KV_CACHE_TTL_S = 30
 /** Unknown key ids are remembered briefly too, so a bad key cannot hammer KV. */
 const MISS_TTL_MS = 10_000
 const MAX_CACHE = 10_000
@@ -80,14 +93,16 @@ function parseRecord(v: unknown): KeyRecord | null | NewerRecord {
   if (typeof r.tenant !== 'string' || !TENANT_ID.test(r.tenant)) return null
   if (typeof r.secretSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(r.secretSha256)) return null
   if (!Array.isArray(r.scopes) || !r.scopes.every((s) => typeof s === 'string')) return null
-  return { tenant: r.tenant, secretSha256: r.secretSha256, scopes: r.scopes as string[], disabled: r.disabled === true }
+  // An end that cannot be read is not "no end".
+  if (r.expiresAt !== undefined && !Number.isSafeInteger(r.expiresAt)) return null
+  return { tenant: r.tenant, secretSha256: r.secretSha256, scopes: r.scopes as string[], disabled: r.disabled === true, expiresAt: r.expiresAt as number | undefined }
 }
 
 async function lookup(kv: KVNamespace, keyId: string, now: number): Promise<KeyRecord | null> {
   const hit = cache.get(keyId)
   if (hit && hit.expires > now) return hit.record
   let record: KeyRecord | null = null
-  const stored = await kv.get(`key:${keyId}`)
+  const stored = await kv.get(`key:${keyId}`, { cacheTtl: KV_CACHE_TTL_S })
   if (stored !== null) {
     let parsed: KeyRecord | null | NewerRecord = null
     try {
@@ -126,7 +141,7 @@ const NO_SUCH_KEY = new Uint8Array(32)
 
 /**
  * Authenticate a request and require a scope. Throws 401 for a missing, malformed,
- * unknown, disabled or wrong key, and 403 for a valid key without the scope.
+ * unknown, disabled, ended or wrong key, and 403 for a valid key without the scope.
  */
 export async function authenticate(req: Request, kv: KVNamespace, scope: 'write' | 'read', now = Date.now()): Promise<Principal> {
   const key = presentedKey(req)
@@ -139,6 +154,7 @@ export async function authenticate(req: Request, kv: KVNamespace, scope: 'write'
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m[2]!)))
   const match = constantTimeEqual(digest, record ? hexBytes(record.secretSha256) : NO_SUCH_KEY)
   if (!record || !match || record.disabled) throw unauthorized('invalid API key')
+  if (record.expiresAt !== undefined && now >= record.expiresAt) throw unauthorized('invalid API key')
   if (!record.scopes.includes(scope)) throw new HttpError(403, `API key lacks the ${scope} scope`)
   return { tenant: record.tenant, keyId, scopes: record.scopes }
 }

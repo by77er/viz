@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { PromApiError } from '../api/client'
 import { errorKind, limitName, recordingAdvice, seconds, sentence } from '../api/errors'
-import { isFrozen } from '../lib/clock'
 import { useSession } from '../shell/session'
 
 /**
@@ -82,8 +81,6 @@ export function queryFailure(error: unknown, { tries = 1, elapsedMs = 0, autoSte
     case 'scope':
       return { title: 'Your key cannot read metrics', next: signInWith('read'), act: 'sign-in' }
     case 'busy':
-      // All that is ever busy on a recording is its limit per address, which names its own wait.
-      if (isFrozen() && error instanceof PromApiError && error.status === 429) return { title: 'viz is busy', next: `Try again in ${seconds(error.retryAfterMs ?? 60_000)}.`, act: 'again' }
       return { title: 'viz is busy', next: tries > 1 ? `It did not answer ${tries} tries in ${seconds(elapsedMs)}. Try again in a moment.` : 'Try again in a moment.', act: 'again' }
     case 'timeout':
       return { title: 'The query took too long', next: 'Choose a shorter time range, or select fewer series.', act: 'again' }

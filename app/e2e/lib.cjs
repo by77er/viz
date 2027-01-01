@@ -10,6 +10,7 @@ const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
 const http = require('node:http')
+const zlib = require('node:zlib')
 
 const ROOT = path.resolve(__dirname, '..')
 const APP_PORT = Number(process.env.VIZ_E2E_APP_PORT || 8820)
@@ -260,6 +261,42 @@ async function startPreview(port, target, root = ROOT) {
   return stop
 }
 
+/**
+ * The build as the gateway serves it: a static server over dist/ that follows serve.json (which paths are documents, which
+ * are hashed assets, which headers each carries, a JSON 404 for the rest). The API's paths go to `apiPort` when one is given.
+ * `csp` overrides the policy (a negative control). Returns a function that stops it.
+ */
+function serveBuild(port, apiPort, csp) {
+  const DIST = path.join(ROOT, 'dist')
+  const SERVE = JSON.parse(fs.readFileSync(path.join(ROOT, 'serve.json'), 'utf8'))
+  const document = (p) => Object.fromEntries(Object.entries({ ...SERVE.headers.document, ...(csp ? { 'Content-Security-Policy': csp } : {}) }).filter(([k]) => !(k === 'Cross-Origin-Opener-Policy' && SERVE.keepsOpener.includes(p))))
+  const notFound = (res) => { const body = JSON.stringify({ status: 'error', errorType: 'not_found', error: 'not found' }); res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body) }
+  const send = (req, res, file, headers) => {
+    let body
+    try { body = fs.readFileSync(file) } catch { return notFound(res) }
+    const type = SERVE.contentTypes[path.extname(file)] ?? headers['Content-Type']
+    const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && !/\.woff2$/.test(file)
+    const out = gzip ? zlib.gzipSync(body) : body
+    res.writeHead(200, { ...headers, ...(type ? { 'Content-Type': type } : {}), ...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}), 'Content-Length': out.length })
+    res.end(req.method === 'HEAD' ? undefined : out)
+  }
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x')
+    // The API comes first, as in the gateway: its paths are never the app's.
+    if (apiPort && /^\/(api|oauth)\//.test(u.pathname)) {
+      const proxied = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${apiPort}` } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
+      proxied.on('error', () => { res.writeHead(502); res.end() })
+      return void req.pipe(proxied)
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return notFound(res)
+    if (SERVE.documents.includes(u.pathname)) return send(req, res, path.join(DIST, 'index.html'), document(u.pathname))
+    if (u.pathname.startsWith(SERVE.assetsPrefix) && !u.pathname.includes('..')) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.asset)
+    if (SERVE.files.includes(u.pathname)) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.file)
+    notFound(res)
+  })
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(() => server.close())))
+}
+
 /** The mock server on `port` with extra arguments; returns a stop function. */
 async function startMock(port, args = []) {
   if (await ping(`http://127.0.0.1:${port}/__mock/delay`)) throw new Error(`port ${port} is already in use`)
@@ -282,15 +319,32 @@ async function contextWithKey(browser, key, options = {}) {
   return ctx
 }
 
+/** The centre of a control once it has stood still for 200 ms: a person aims at it where it stays, not where it first appears. */
+const atRest = (page, selector) => page.evaluate(async (s) => {
+  const place = () => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }
+  let at = place(), since = performance.now()
+  for (const end = since + 3000; performance.now() < end && performance.now() - since < 200;) {
+    await new Promise((r) => requestAnimationFrame(r))
+    const now = place()
+    if (now.x !== at.x || now.y !== at.y) { at = now; since = performance.now() }
+  }
+  return at
+}, selector)
+
 /**
  * What a finger can reach, for every control in the viewport: found by asking the page which
  * element is at each point (as design-system/tools/shots.mjs measures it), so an area clipped
  * by a scrolling strip or covered by a neighbour is measured as it behaves. Returns the
  * controls under 44 px, those covered at their centre, and whether the pointer is coarse.
+ *
+ * `least`: 44 px less one step of the walk below, which is all it can tell apart. Firefox snaps the far edge of a small
+ * button's area (a pseudo-element centred by a transform) to a whole pixel, so an area that lies between two pixels takes
+ * taps over 43.5 to 44 px of it (measured with a search to a thousandth, at 24 offsets): half a pixel more is let pass there.
  */
-const hitAreas = (page) => page.evaluate(() => {
+const hitAreas = (page) => page.evaluate((least) => {
   const sel = 'a[href], button, input, select, textarea, summary, [role^="menuitem"], label.vz-check, [tabindex="0"]'
-  const owner = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.closest(sel) }
+  // The well round the query editor gives it the focus (explore/ExplorePage.tsx): a tap beside its one line of text is one on the editor.
+  const owner = (x, y) => { const e = document.elementFromPoint(x, y); return e && (e.closest(sel) ?? e.closest('[data-testid="query-well"]')?.querySelector('[tabindex="0"]')) }
   const name = (el) => (el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent || el.value || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 32)
   const out = { count: 0, small: [], covered: [], coarse: matchMedia('(pointer: coarse)').matches }
   const modal = document.querySelector('dialog:modal')
@@ -314,10 +368,11 @@ const hitAreas = (page) => page.evaluate(() => {
     while (right < cx + 60 && owner(right + q, cy) === el) right += q
     out.count++
     const w = right - left + q, h = bottom - top + q // true to one step of `q`: a control between two pixels measures a step less
-    if (h < 44 - q || w < 44 - q) out.small.push(`${name(el)} ${w.toFixed(0)}x${h.toFixed(0)}`)
+    const px = (v) => v.toFixed(v < least && v >= 43.5 ? 2 : 0) // never "44" of a side that is refused
+    if (h < least || w < least) out.small.push(`${name(el)} ${px(w)}x${px(h)}`)
   }
   return out
-})
+}, ENGINE === 'firefox' ? 43.25 : 43.75)
 
 /**
  * Makes the pointer coarse in Blink itself, with no touch emulation: the only way to read a
@@ -396,5 +451,5 @@ async function axe(page, label, check) {
 module.exports = {
   launch, readsClipboard, ENGINE, chromium, clock, dated: clock.dated, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
   makeChecker, startServers, setMockDelay, setMockFailure, overflow, seen, axe, ping, waitFor,
-  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
+  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, serveBuild, contextWithKey, atRest, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
 }

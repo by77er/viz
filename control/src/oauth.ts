@@ -13,11 +13,14 @@ import {
   OAUTH_LIFETIMES,
   OAUTH_LIMITS,
   OAUTH_SCOPES,
+  OAUTH_SCOPE_INCLUDES,
+  OAUTH_WORDS_VERSION,
   type OAuthScope,
   credentialExpiresAt,
   hostAliases,
   oauthResources,
 } from '../../contracts/oauth'
+import { BLANK_SIGNS, INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { B62, randomId } from './util'
 
@@ -292,7 +295,10 @@ export async function signRegistration(secret: string, reg: ClientRegistration):
   return `vzk1.${payload}.${b64url(mac)}`
 }
 
-/** The registration a client id carries, if its signature holds under `secret`. Age is not checked here. */
+/**
+ * The registration a client id carries, if its signature holds under `secret`. Age is not checked here. Its name is cleaned as it is read:
+ * a client id lives as long as the application keeps it, and an earlier release may have signed it.
+ */
 export async function verifyClientId(secret: string | null, clientId: string): Promise<ClientRegistration | null> {
   if (secret === null || typeof clientId !== 'string') return null
   const m = CLIENT_ID.exec(clientId)
@@ -312,7 +318,7 @@ export async function verifyClientId(secret: string | null, clientId: string): P
   }
   if (r.v !== 1 || typeof r.n !== 'string' || !Number.isSafeInteger(r.iat) || typeof r.name !== 'string') return null
   if (!Array.isArray(r.uris) || r.uris.length === 0 || !r.uris.every((u) => typeof u === 'string' && redirectProblem(u) === null)) return null
-  return { v: 1, n: r.n, iat: r.iat!, name: r.name, uris: r.uris }
+  return { v: 1, n: r.n, iat: r.iat!, name: displayName(r.name), uris: r.uris }
 }
 
 // ---- redirect URIs ----
@@ -359,18 +365,25 @@ export function callback(redirectUri: string, params: Record<string, string | nu
 
 const KNOWN = new Set<string>(OAUTH_SCOPES)
 
+/** What a scope looks like, for one this server does not offer: such a word may be named in an answer, and no other word of a request is. */
+const SCOPE_SHAPED = /^[a-z0-9:._-]{1,40}$/
+
 /**
  * A `scope` parameter: space-separated, every one known. Empty or absent: the default (read
- * only). `offline_access` is accepted and dropped: refresh tokens are always issued.
+ * only). `offline_access` is accepted and dropped: refresh tokens are always issued. `unknown`: the first scope that is
+ * not offered, when it looks like one, else null.
  */
-export function parseScope(raw: string | undefined | null): { ok: OAuthScope[] } | { unknown: string[] } {
+export function parseScope(raw: string | undefined | null): { ok: OAuthScope[] } | { unknown: string | null } {
   const words = (raw ?? '').split(' ').filter((w) => w !== '' && w !== 'offline_access')
   if (words.length === 0) return { ok: [...OAUTH_DEFAULT_SCOPES] }
   const unknown = words.filter((w) => !KNOWN.has(w))
-  if (unknown.length) return { unknown: [...new Set(unknown)].map((w) => w.slice(0, 40)) }
+  if (unknown.length) return { unknown: unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null }
   // In OAUTH_SCOPES order, once each.
   return { ok: OAUTH_SCOPES.filter((s) => words.includes(s)) }
 }
+
+/** Whether `held` lets its holder do what `s` does: `s` itself, or a scope that includes it (contracts/oauth.ts, `OAUTH_SCOPE_INCLUDES`). */
+export const covers = (held: readonly OAuthScope[], s: OAuthScope): boolean => held.some((h) => h === s || OAUTH_SCOPE_INCLUDES[h].includes(s))
 
 /** What an approver's key may hand on: its own scopes, plus the dashboards scopes `admin` stands for in control. */
 export function approverScopes(scopes: readonly string[]): Set<string> {
@@ -408,7 +421,12 @@ export interface AuthzRequest {
    * it cannot verify a URL client id and refuses the approval (`client-unknown`).
    */
   client_doc?: string
+  /** The wording of the scopes that this request was shown in (`OAUTH_WORDS_VERSION` of the release that made it). Absent: 1. Added within version 1 of `oauth.request`. */
+  words?: number
 }
+
+/** The wording a grant is recorded under: what the person was shown, and never one that this release does not know. */
+export const wordsShown = (r: Pick<AuthzRequest, 'words'>): number => Math.min(r.words ?? 1, OAUTH_WORDS_VERSION)
 
 export const encodeRequest = (r: AuthzRequest): string => b64url(utf8(JSON.stringify(r)))
 
@@ -424,14 +442,38 @@ export function decodeRequest(handle: unknown): AuthzRequest | null {
     if (r.state !== null && (typeof r.state !== 'string' || r.state.length > OAUTH_LIMITS.stateLength)) return null
     if (!CODE_CHALLENGE.test(r.code_challenge) || redirectProblem(r.redirect_uri) !== null) return null
     if (r.client_doc !== undefined && (typeof r.client_doc !== 'string' || r.client_doc.length > 12_000)) return null
-    return { v: 1, client_id: r.client_id, redirect_uri: r.redirect_uri, scope: r.scope as OAuthScope[], code_challenge: r.code_challenge, state: r.state ?? null, resource: r.resource, ...(r.client_doc !== undefined ? { client_doc: r.client_doc } : {}) }
+    if (r.words !== undefined && !(Number.isSafeInteger(r.words) && r.words >= 1)) return null
+    return { v: 1, client_id: r.client_id, redirect_uri: r.redirect_uri, scope: r.scope as OAuthScope[], code_challenge: r.code_challenge, state: r.state ?? null, resource: r.resource, ...(r.client_doc !== undefined ? { client_doc: r.client_doc } : {}), ...(r.words !== undefined ? { words: r.words } : {}) }
   } catch {
     return null
   }
 }
 
-/** Untrusted text from a client (its name), made safe to show as one line: control and invisible characters dropped, cut. */
+const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
+const WHITE = new RegExp(String.raw`[\s${BLANK_SIGNS}]+`, 'gu')
+/** Marks drawn over or under the letter before them. Tibetan and pointed Hebrew put three on one letter; more are drawn over the lines beside it. */
+const TOO_MANY_MARKS = /([\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]+/gu
+const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+/**
+ * Untrusted text from a client (its name), made safe to show as one line: what shows as nothing becomes a space, white space is
+ * one space, letters are in one form (NFC) with at most three marks each, and it is cut, between letters. A sign that is drawn as a blank
+ * (contracts/text.ts, `BLANK_SIGNS`) counts as white space. A name of which nothing shows is "unnamed application". Doing it
+ * again changes nothing.
+ */
 export function displayName(s: string): string {
-  const one = s.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, ' ').replace(/\s+/g, ' ').trim()
-  return one.length > OAUTH_LIMITS.clientNameLength ? `${one.slice(0, OAUTH_LIMITS.clientNameLength)}…` : one || 'unnamed application'
+  const one = s
+    .replace(INVISIBLE, ' ')
+    .normalize('NFC')
+    .replace(TOO_MANY_MARKS, '$1')
+    .replace(WHITE, ' ')
+    // A mark at the start has no letter of the name to stand on: it would be drawn over whatever is before the name.
+    .replace(/^[\s\p{M}]+/u, '')
+    .trimEnd()
+  let taken = 0
+  for (const { segment, index } of LETTERS.segment(one)) {
+    taken += [...segment].length
+    if (taken > OAUTH_LIMITS.clientNameLength) return `${one.slice(0, index).trimEnd()}…`
+  }
+  return one || 'unnamed application'
 }

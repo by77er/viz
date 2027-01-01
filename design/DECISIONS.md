@@ -567,8 +567,9 @@ a person in the control plane. `write_dashboard` mode `apply` is refused for an 
 with an offer to propose) rather than silently turned into a proposal; whether a caller may
 apply comes from the control plane's `whoami` (`mayApply`). The agent surface has no apply,
 approve, revert or delete tool, and it does not honour `admin`: agent keys get explicit
-scopes. A tenant can let agents apply (`agentsMayApply`); applying a proposal that creates a
-dashboard then follows the same rule as a direct create.
+scopes. A tenant can let agents apply (`agentsMayApply`). Applying a proposal, of whatever kind and whoever wrote it,
+follows the same rule as a direct write (since 2026-12-24 for a change too, so that "a person applies" holds with several
+agents).
 
 **Alternatives.** (a) The control plane turns an agent's apply into a proposal and says so
 (its behaviour for `PATCH`), with the agent surface passing that through. (b) New dashboards
@@ -667,7 +668,7 @@ total orders for `min`/`max`/`topk`), so a split answer is byte-identical to one
 bound (plus tail) over `maxSamples`, and the series the query loads, estimated from the
 series files' row groups before any fetch, over `maxSeries`. A query splits when either is
 above its threshold (`splitAboveSamples`, `splitAboveSeries`), or its files do not fit one
-place. `/api/v1/plan` returns that decision from the ledger alone.
+place. `/api/v1/plan` returns that decision from the ledger and, since D138, the series files of the range.
 
 **Why.** Sized by samples alone, a query over many series with few samples each ran in one
 place, or on too few leaves, and was refused by `max_series`: measured here, `sum by (job)`
@@ -807,7 +808,8 @@ fit to page.
 ## D34. The publisher is nudged by the maintenance run and driven by its own alarm; no cron, no queue
 
 **Decision.** Every maintenance run (`stack/src/maintain.ts`, the consumer of `viz-maint`)
-ends by nudging its cell's publisher with `nudge(PUBLISHER, cell, [tenant])`
+nudges its cell's publisher (since D113 before its merges, and again if they changed the ledger) with
+`nudge(PUBLISHER, cell, [tenant])`
 (`publisher/src/nudge.ts`): one RPC to `Publisher.notify`, which writes the tenant to
 `pending` and a `publish` deadline (`publishIntervalMs`, 2 min, after the first nudge, so
 nudges coalesce into one commit per table). The nudge is best effort and bounded (2 s); if it
@@ -820,7 +822,7 @@ two has left the window, so one expiry drops them all). The alarm is set at the 
 deadline and deleted when there is none. Nothing on the ingest or flush path, and nothing in
 the cron, calls the publisher. As built in `publisher/`, and **wired since 2026-11-19**:
 `stack/wrangler.jsonc` binds `PUBLISHER` (class `Publisher` of viz-publisher, which deploys
-first), `maintainTenant` (`stack/src/maintain.ts`) ends with the nudge only when that binding
+first), a run (`stack/src/maintain.ts`) nudges only when that binding
 exists, and the janitor's purge also waits for the publisher's `safeToDelete`
 (`stack/README.md`, "The publisher wired in"; on Cloudflare, `deploy/README.md`, Trial 3).
 A tenant whose only waiting tombstones are held back by the publisher is looked at again after
@@ -970,8 +972,9 @@ transaction at the end of the current event (or at 4 MB); each caller is answere
 after that transaction, with its own sequence number; a failed transaction answers every
 member with the error and stores nothing. `edge` answers an overload refusal with **503**
 and the shard's `Retry-After`, and refuses a tenant's next request before decoding it while
-every shard it may write to is inside that wait. A full buffer (tenant or shard cap) stays
-429.
+every shard it may write to is inside that wait. A full buffer (tenant or shard cap) is **503**
+too since D116, which replaces "a full buffer stays 429" here: that is the one refusal a sender
+meets when flush has stopped, the hour in which it must keep its data.
 
 **Alternatives.** (a) As built: one transaction per append, and the runtime's own overload
 errors at saturation. (b) Early refusal answered 429. (c) A group window of a few
@@ -979,9 +982,10 @@ milliseconds instead of the end of the event. (d) Larger in-flight limits (256) 
 
 **Why.** (a) saturated at 230–340 requests per second per shard with the 99th percentile
 near 1 s under overload, and its 503s came from the runtime after the request had queued.
-(b) Remote Write senders must retry 5xx and may retry 429; Prometheus does not retry 429
-by default, so an overload answered 429 can be dropped by the sender (training knowledge,
-the Remote Write 1.0 specification; not checked here). (c) and (d) were tried only in local
+(b) Remote Write senders must retry 5xx and may retry 429, and the commonest one does not:
+measured 2026-12-24 with the released programs (`edge/README.md`, "What senders do with each
+status"), Prometheus 3.17.0 with its default `queue_config` drops a batch answered 429 at the first
+answer, and every sender tried sends one answered 503 again. (c) and (d) were tried only in local
 workerd, where the clients and the shard share one thread (`shard/bench/results/tuning.log`):
 at 64 clients a 2 ms window raised throughput by a quarter and the 99th percentile from 243
 to 409 ms; at 160 clients a limit of 256 refused nothing and gave the most throughput (821/s,
@@ -1321,7 +1325,8 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   person of that tenant approves it; that is where the per-tenant bounds apply (clients, live
   grants, approvals per hour). A registration nobody approved within 24 h is refused; a bound
   client with no live grant is deleted after 30 days.
-- **Consent through the control API.** There is no web UI, so `/oauth/authorize` validates the
+- **Consent through the control API.** (Since D107 a browser gets a page to approve on, which sends the
+  approval described here; every other client gets the text.) There is no web UI, so `/oauth/authorize` validates the
   request and answers a plain-text page that says what is asked (client name marked unverified,
   redirect host, scopes, resource, lifetimes) and how to approve: `POST
   /api/v1/control/oauth/approve` with the request handle, by a person (kind `key` or `user`, never
@@ -1331,6 +1336,12 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   afterwards: suspended while it is disabled, ended once it is deleted. The answer carries the
   redirect with the code, `state` and `iss`, which the person opens. The server never redirects
   by itself.
+- **A wider dashboards scope includes the narrower ones, and the person is told** (2026-12-24). `OAUTH_SCOPE_INCLUDES` in
+  `contracts/oauth.ts` says what control's routes and the agent surface decide: the page names it beside the scope, the answer warns of what
+  is included without having been granted by name, and `withheld` holds only what the application cannot do. *Alternatives:* scopes that
+  stand each for itself (a key with `dashboards:write` could then not read what it changes, and every key in use would lose
+  something); refusing an approval that leaves a narrower one out (an error for what can be said in a sentence). *Would change if* a scope
+  is added that can be used without the one below it.
 - **A grant is backed by an agent key.** Approval creates an ordinary key `oauth:<grantId>`
   (kind `agent`, the grant's scopes, expiring with the grant). The resource calls the query
   service, the control plane and the ruler with that key, never with the client's token. The
@@ -1867,8 +1878,7 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
-the production deploy job since D106); the
+key it created or rotated where it is; a version just created is read again for up to 60 s (D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -2373,6 +2383,9 @@ stops being a window of values on the grid.
 
 ## D61. Registration before writes: a shard accepts a new stream only once its registration is LOGGED, derived by the ledger from its outbox; registration runs in the background; reads and the janitor re-register a lost stream
 
+(Switched on in production by D111, which also has a new tenant's streams, and those of a changed pool
+map, registered ahead of senders: the m-4 of "Would change if" below.)
+
 **Decision.** Variant R2 of spec/README.md "Proposed fixes", with the F16 fix and the changes
 of the adversarial review (`design/reviews/registration-before-writes.md`, verdict "build R2
 with changes"). A shard in registration mode `logged` accepts no write to a NEW stream (first
@@ -2382,9 +2395,9 @@ accepting while it is confirmed. The ledger DERIVES `logged`, and each stream's
 `loggedIncarnation`, at call time from its outbox (a committed registration is logged exactly
 when no pending `register_stream` change names it), never from a stored flag (B-1). An append
 to an unconfirmed new stream is refused at once, `backpressure` scope `registering` with
-`Retry-After` 0.5–1 s, nothing stored or held; the registration runs in the background, one
-call per stream at a time, at most four per shard, retried with backoff from the shard's one
-alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
+`Retry-After` 0.5–1 s (D111: 1.5–2 s at first), nothing stored or held; the registration runs in
+the background, one call per stream at a time, at most 64 per shard (four until D111), retried with
+backoff from the shard's one alarm (M-1). Edge answers `registering` 503 with `Retry-After`, never 429 (M-2; edge's
 change is its owner's, `shard/README.md` "Needed changes elsewhere"). A tail read naming an
 incarnation the shard lost starts a fresh, newer stream, registers it and names it, so a query
 can finish (F6 liveness). The janitor asks a stream's shard (`ensureStream`) when its flush
@@ -2812,7 +2825,7 @@ the query sends a time range). `INGEST_SIGNALS`
 must stay off in any deployment with a publisher until the publisher reads these tables (it
 stops a tenant at the first change naming one). (Since 2026-11-19 the publisher reads them and
 `removedFiles` is typed `LedgerTable`: D64, which also gives the rule for turning the flag on.)
-Control holds its own copy of the readers' defaults (`KEPT_WHEN_ABSENT` in
+Control holds its own copy of the readers' defaults (`DEFAULTS.retention` in
 `control/src/ops-settings.ts`), not the janitor's constant: importing the janitor's source would
 bring compaction and flush into control's Worker, and `contracts/` has no type for the record yet
 (control README, "Contract issues"). A control test runs random PUT sequences, with days on both
@@ -3301,8 +3314,7 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
-   production deploy job since D106), and an upload
+   created is read again, backing off from 250 ms, for up to 60 s of wall-clock time (D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -3668,13 +3680,20 @@ person's admin key and was already bounded exactly (20 a tenant an hour).
 
   | Binding | Key | Proposed limit per 60 s, per Cloudflare location | Where | What it bounds |
   |---|---|---|---|---|
-  | `OAUTH_RL_SOURCE` | client network: IPv4 address or IPv6 /64, from `CF-Connecting-IP` | 120 | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD) before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag) | one network's Worker CPU: 2 a second |
-  | `OAUTH_RL_SOURCE_48` | IPv6 /48 | 1,200 | the same, after the /64 | one host's routed /48 (65,536 /64s): ten networks' worth |
+  | `OAUTH_RL_SOURCE` | client network: IPv4 address or IPv6 /64, from `CF-Connecting-IP` | 120 | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD) before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Since 2026-12-24 each of the three has a count of its own (below) | one network's Worker CPU: 2 a second for each use, 6 in all |
+  | `OAUTH_RL_SOURCE_48` | IPv6 /48 | 1,200 | the same, after the /64, for each use | one host's routed /48 (65,536 /64s): ten networks' worth |
   | `OAUTH_RL_CREDENTIAL` | the presented code, refresh token or access token (SHA-256 prefix), tagged, not expired, not listed dead | 5 | `/oauth/token` and `/oauth/revoke` | one credential's object requests: a code or token is presented once, plus retries |
   | `OAUTH_RL_TENANT` | its tenant | 6,000 | the same, after the credential | a fuse: OAuth token traffic on one object, 100 a second |
   | `OAUTH_RL_BEARER` | the access token (SHA-256 prefix), tagged, not expired, not listed dead | 1,200 | introspection (`OAuthIntrospection`) | one agent's `/mcp` requests: 20 a second |
   | `OAUTH_RL_BEARER_TENANT` | its tenant | 30,000 | introspection, after the token | a fuse: introspection on one object, 500 a second |
 
+  - **A network's requests are counted for each use** (added 2026-12-24): registrations, the authorization page, and what
+    `/oauth/token` and `/oauth/revoke` refuse by themselves, so that one cannot spend another's. And what a page of another site asks of
+    `/oauth/authorize` other than as a window that a person sees (`Sec-Fetch-Site`, `-Mode`, `-Dest`) is answered with 403 before it is counted.
+    *Alternatives:* one count for all three, as before; a count for each kind of sender too, which was in the first version of
+    this change and which its review turned down, because only a browser is bound to what these headers say and a program could choose
+    among as many limits as there are senders; that and a total beside it, which needs one more binding with a larger limit, for
+    something the 403 already does. *Would change if* the authorization page came to ask for what it shows by itself, which would be a use of its own.
   - **The narrower key is asked first**, and a refused call does not count. So one credential
     spends its own allowance and at most that much of its tenant's fuse a minute, in each location.
     A request refused by a fuse has still been counted against its credential.
@@ -4071,7 +4090,7 @@ attribute names were matched with `indexOf` (quadratic: 0.5 s for 229 KiB).
   log scope, a log record, a Loki entry or label set, a metric resource, a data point. At 65,536
   the item is refused on its own (OTLP `partial_success`, Loki 400; a metric point as "label set
   too large to fit one batch"), its remainder is read only to check the wire (lengths, wire
-  types, nesting, UTF-8 for metrics), and the rest of the request is decoded as before. Events and
+  types; until D116 nesting and UTF-8 for metrics too), and the rest of the request is decoded as before. Events and
   links past the 128th are read and not built. Remote Write needs no count: its labels are read
   into a fixed scratch as byte ranges. Contract: `contracts/BATCH.md`, "Decode limits".
 - **Per request: 413, nothing appended**, when the decoded series table (metrics) or entries and
@@ -4698,20 +4717,22 @@ Would change if: vis's analytics show requests under `/assets/` (then (ii), or t
 this (it has no custom domain): `deploy/smoke.mjs` checks the documents and a missing asset on vis
 after every production deploy.
 
-## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with a value that is not finite for a gap
+## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with NaN for one
 
-**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; built in the design system's
-Chart, `project/components/Chart/preview.html`, and so in `dist/viz-chart.js`). `spec.series[k].values`
-is either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which a
-value that is not finite (NaN, ±Infinity) is a gap. The chart reads a series' window once on entry
-(`windowOf`): a typed series with no gap in the window is held as a view of the caller's array, with no
-copy; one with a gap becomes an array with `null` for each gap, the first form. Everything after that
-point reads one form, so the picture, the legend, the readout and the text form are the same for the
-same values in either form (checked over 600 random results: `design-system/reviews/chart-speed/
-model-equivalence.test.mjs`, and in the browser by `design-system/reviews/chart-speed/tools/identity.cjs`).
-The chart never writes to what it is given. The first form stays: the system's own preview and fixture
-and the app's dashboards use it. The app's Explore view passes its result's own Float64Arrays
-(`app/src/charts/spec.ts`, `toSpec(…, typed: true)`), copied only when the unit is scaled.
+**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; amended 2026-12-24 with D118b, when
+an infinite value stopped being a gap; built in `design-system/src/chart.js`). `spec.series[k].values` is
+either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which NaN is
+one. An infinite value is a value in both: it is not drawn, and the figures say it. A NaN that a query
+answered cannot be told from a gap in a `Float64Array`, so the last value, the one the legend shows, can be
+given beside it (`last: NaN`). The chart reads a series' window once on entry (`windowOf`): a typed series
+with nothing but numbers in the window is held as a view of the caller's array, with no copy; any other
+becomes an array with `null` for each step that is not drawn, the first form. Everything after that point
+reads one form, so the picture, the legend, the readout and the text form are the same for the same values
+in either form (`tools/test/chart-figures.test.mjs`; over 600 random results,
+`design-system/reviews/chart-speed/model-equivalence.test.mjs`; in the browser,
+`design-system/reviews/chart-speed/tools/identity.cjs`). The chart never writes to what it is given. The
+first form stays: the system's own preview and fixture use it. The app passes its results' own arrays from
+every view and copies none, because the chart takes the unit they came in (D118b).
 
 **Alternatives.** (a) Arrays only, as before: the app copied every value of a result into a new array
 before the chart copied its window again, 144,000 values twice at 200 series, after the last byte of
@@ -4730,6 +4751,12 @@ extended to gaps), or the chart moves its drawing to a worker or a canvas (then 
 is decided there).
 
 ## D77. A 429 stores nothing: a request of more than one batch reserves room on every shard it routes to before it appends; a body refused with 429 is refused before it is decoded while its shards would still refuse it
+
+**Changed by D116** (2026-12-24). A full buffer is answered 503, not 429; only a tenant's own rate is
+a 429. What this decision promises holds for the words and not for the status: an answer that says
+`nothing was stored` stored nothing, and a refusal after a stored part does not say so. Where the
+text below says 429 for a full buffer, read that. Refusing a known body before decoding it (point 3)
+is unchanged.
 
 **Decision.** (Added 2026-11-28, from S10's two findings: `spikes/s10-signals-trial/README.md`,
 "A request refused at the end can be partly stored" and "A 429 costs edge a full decode", measured
@@ -4921,10 +4948,10 @@ between real alternatives; the text is theirs, unchanged in substance.
    in the app from the rules' pure functions. Why: the rules (colour map, Other, D73, labels,
    readout, reserved height, text form) are 500 lines that the system tests as properties and
    audits as rendered; a second implementation is a second set of findings, and the first
-   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the fifteen
-   needs above, the slower first paint of a result among them ("Speed"). Would change if the chart must draw what the reference does not (stacked
-   charts, heatmaps), if a typed step's 11,000 points a series prove too slow in SVG, or if
-   the system ships a chart package with a zone and events.
+   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the slower first
+   paint of a result ("Speed"). The app loads it as a module with a zone, callbacks and an end of
+   its own (D118a). Would change if the chart must draw what the reference does not (stacked
+   charts, heatmaps), or if a typed step's 11,000 points a series prove too slow in SVG.
 2. **The key is kept in `sessionStorage`**, with the identity the API gave it. Alternatives:
    memory only (a reload signs out, and a reload is how a link is opened); `localStorage`
    (survives the tab; the app before did this). Why: a link and a reload are Explore's main
@@ -4936,9 +4963,9 @@ between real alternatives; the text is theirs, unchanged in substance.
    in a shadow root, where CodeMirror uses constructed stylesheets, plus a chart that sets
    widths through the CSSOM. Why: scripts are what the policy is for, and they are strict.
    Would change if either dependency stops writing inline styles.
-4. **Times are shown in the device's zone**, as before, by moving the chart's clock (need 1).
+4. **Times are shown in the device's zone**, which the chart is told (D118a).
    Alternative: UTC everywhere, stated. Would change if the lead prefers UTC for an
-   operations tool, or when the chart takes a zone.
+   operations tool.
 5. **A zoom on the chart stays inside the result**, as the Chart rules say, and a separate
    control asks the API for that range. Before, a drag asked the API at once. Would change if
    people expect the drag to refetch (the evidence: how often "Query the chart's range" is
@@ -4967,7 +4994,7 @@ monitors approved) and D-M4's fix, the views are listed (D78, rewritten).
 | A kind that is not drawn is shown as its digest and says so | Hide the panel; draw the nearest kind | A dashboard that silently lacks a panel, or shows a heatmap as lines, misleads | The kind is drawn |
 | Permission is the API's answer (403), not read from the stored identity | Hide "Dashboards" for keys without the scope | The identity in the tab can be older than the key's scopes; the refusal carries control's own reason | Scopes become part of a session the app can trust |
 | A busy answer is the panel's error, not retried | Retry as Explore does (three times) | Twelve panels retrying together is a load the API asked not to have; kept simple for this slice | The API says how a client should spread retries |
-| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
+| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | A dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
 
 **Monitors, the on-call slice.**
 
@@ -5690,8 +5717,8 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
    arithmetic the cache uses when it stores them; a check reads the level without changing it. So
    the cached and the rebuilt level are equal for the same rows (second re-check B-1: the rebuild
    replayed rows sent without a rate, and a tenant given its first rate after 2 MB of traffic was
-   refused for 32 minutes). The alarm keeps a row `fingerprintTtlMs` (15 minutes) after its payload
-   is given up, so a debt older than that (one request larger than 15 minutes of the rate) is
+   refused for 32 minutes). The alarm keeps a row for at least `fingerprintTtlMs` (15 minutes) whatever
+   becomes of its payload, so a debt older than that (one request larger than 15 minutes of the rate) is
    forgotten after an eviction, and rows written before version 4 are not counted: the rebuild is
    low, never high. Housekeeping is unchanged. A rate edge cannot use (not a positive integer) refuses
    that signal's writes with 503, never "no limit". (contracts/BATCH.md "Ingest byte rate".)
@@ -5844,6 +5871,12 @@ the hanging mutant), and amended after the fifth (`design/reviews/d83-keys-r5.md
 revocation row that breaks a limit is now set aside too). This entry replaces the earlier D88, which set a write aside when KV *threw* a
 TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
 reachable through the keys API.
+
+**Since D114 (d)** (2026-12-24) the outbox writes each KV name on its own (`control/src/outbox.ts`), so there
+is no head for a row to block and no drain to bound. What this entry decides still holds: KV's limits are
+checked before the write, only a row that breaks one is set aside, with its audit entry, a key's record
+becoming a delete, and whatever KV throws is retried. "Head", "behind it" and "drain" below describe the
+outbox as it was.
 
 **The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
 `drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
@@ -6514,10 +6547,11 @@ answers as of one instant T, in the middle of an incident of a synthetic shop.
   one: it reads the element before it draws, and asks nothing for it. A deployment without the element
   (production, every stage) gets the app exactly as it is, with no request more.
 - **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
-  earlier than the metrics do. It says "A recording of the synthetic demo shop as of" T under the bar
+  earlier than the metrics do. It says "A made-up shop in a payments outage, recorded" T "Not live, read-only." under the bar
   on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
   nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
-  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry.
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry. A query over
+  the limit is not a refusal: the page says when it is asked again, and asks.
 - **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
   CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
 
@@ -6557,6 +6591,9 @@ is in `docs/README.md`.
 | **Two exact site paths sit inside the API's roots** (`/mcp/server-card`, `/.well-known/api-catalog`): allowed only while `routeOf` routes them nowhere, which `deploy/gateway/test/site.test.ts` holds; the app may not claim any site path (`parseApp`, `deploy/lib/app.mjs`) | Put the card under `/docs/` | Clients look for the card beside the endpoint and for the catalog at its well-known path | A backend needs one of those paths |
 | **The app links to the docs from Help** (a Documentation section of plain links, served by the gateway, not the router) and its document carries the discovery links; the docs pages are a component of the design system (Docs: contents beside the page, a closed "Contents" disclosure below 640 px, code that scrolls and never wraps, Copy buttons only with script) | A link in the top bar; docs inside the single-page app | The top bar holds the four sections and, below 640 px, is two fixed rows (D92); Help is where a person looks for how-to. Docs inside the app would need script and a key to read | People cannot find the docs from the app (then: a top-bar link, through the design review) |
 | **The deploy's smoke test checks the docs** (step 5: `/docs` with its `Link` and CSP, `/docs.md`, `/` as Markdown with `Vary: Accept`, `/llms.txt` naming `/mcp`, `/openapi.json` as 3.1, and an unauthenticated `POST /mcp` answered 401 with `resource_metadata` and `scope`); rollbacks pass `--no-docs` | Not checking the deployed docs | A docs regression is a deploy problem: the gateway serves them. A rollback may restore a release from before D98 | — |
+| **The guide's key has `write` and `read` only** (2027-01-01). A command elsewhere that needs more says so in the line above it: which scopes will do, whether `admin` is one, and where to make such a key. A test takes each command's route and method and holds that line against the scopes the services ask for | Give the guide's key every scope the documentation uses; say nothing and leave it to the 403 | The key is the first one somebody makes, and it is pasted into a shell: it should be able to do no more than the guide does. The 403 comes after the failure, and three commands of one page gave it to everyone who followed the guide (DOC-F1, DOC-F2) | The guide itself needs more, or a key can be made for one command |
+| **Getting started says that there is no sign-up**, whom to ask, and links to the public demo for somebody who has no key (2027-01-01) | Leave it out, as before; name an address to write to | A newcomer otherwise stops at step 1 and does not learn why. Which address to name is the owner's to decide, and there is none yet | viz gets a sign-up, an address, or a demo that ends (D97: this one on 31 March 2027) |
+| **The monitors API's codes are read from its source, and what to do about each is written by hand**; the build stops at a code without words (2027-01-01) | Take the words from the service's messages; code and status alone, as in the older tables | Whoever looks a code up has the code and the status already. The messages are made for one request ("the group … is managed by viz") and do not stand alone in a table | The API's errors get a `fix`, as the control plane's have |
 
 Reviewed 2026-12-10 by two reviewers who had not seen the reasoning: security, merge after fixes
 (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"); design, reject on two blockers and five majors
@@ -6644,7 +6681,7 @@ and `none` among its token endpoint methods. viz advertised `false`, so every cl
    keeps its own fetch time too) and whether it was a copy past its freshness (`stale`, since
    `fetched < iat` cannot tell a cached copy from a stale one; added after the consent page's second
    design review, R2-1). A client bound in the tenant takes the document's current name and redirect URIs at each approval.
-   The page shows the document's URL under "Published on: <host>", the one verified fact about the
+   The page shows the document's URL under "Described at", the one verified fact about the
    client (the draft §10.6), and says what that is worth: it shows only where the description is
    published, and anyone who can put files on that host could have written it (review A7, and the
    design review of the page, C1); when the redirect URI's host is not the client id's host, the page
@@ -6860,27 +6897,401 @@ again.
 
 **Would change if.** MCP annotations gain per-argument effects.
 
-## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
+## D106. A deploy tries again when Cloudflare does not find yet what it has just made, a version or a Worker, for at most 60 s
 
 **Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
 read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
-not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
-inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
-deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
-applies to the secret re-reads in that job too.
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff.
+A Worker that did not exist before the run goes out through `deployNew`: on 10007 ("This Worker does not
+exist on your account") alone, the whole `wrangler deploy` runs again. Both stay inside the one freshness
+budget the secret re-reads use (`VIZ_FRESH_READ_MS`), which `deploy.sh` sets to 60 s wherever it runs,
+production or a stage; `release.mjs` alone, and the tests, keep 10 s. Past the budget the deploy stops and
+says that running the same command again is the remedy, not a new commit.
 
-**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
-uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
-and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
-delays a deploy that would otherwise fail; it never lets a missing key or version through.
+**Why.** Measured on Cloudflare: `versions deploy` of a version uploaded 24.7 s earlier answered 100146
+though the version list showed it (deploy of `5538e83`, 2026-12-10); the release rolled back and a re-run
+passed. First deployments of a stage stopped on 10007 in each of three trials, at one to four Workers each,
+and a person had to know that the cure is to run the command again. 60 s is chosen above the one lag that was
+timed, not measured as a bound. A longer wait only delays a deploy that would otherwise fail; it never lets a
+missing key or version through.
 
-**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
-(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
-promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release, or a first
+deployment. (b) Retry any error: hides real failures and can deploy twice. (c) Separate variables for a
+version, a Worker and a secret: several budgets for the same read-after-write lag, with no measurement that they
+differ. (d) After 10007, only the triggers again (`wrangler triggers deploy`), since the version is uploaded:
+wrangler's command does more after the upload than that (the workers.dev address, the deployment itself), and
+which of it had happened is not known.
 
-**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
-100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or either
+answer is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D107. A person approves an MCP client on a page of the app, `/connect`, which control's `/oauth/authorize` opens for a browser and answers with the request's facts; a request has one approval
+
+(Written 2026-12-24.)
+
+**What was wrong.** `GET /oauth/authorize` answered everyone with a `text/plain` page, whose way to approve was a
+`curl` command with an admin key. On a phone the page lost its columns and there was no way to approve at all. The
+page's words are the work of two security reviews and two design reviews of D99 to D105, and each of its facts is kept here
+(the table of where each went: `design-system/reviews/mcp-approval-page/README.md`).
+
+**Decision.**
+1. *The page is the app's document `/connect`* (`app/src/connect/`), drawn outside the app's shell and router, in a chunk of its own.
+   It uses the key of the tab when the tab is signed in to viz, and otherwise asks for one: also in a window that another page opened,
+   to which the browser gives a copy of what the tab before it held.
+2. *A browser gets there by a page, not a redirect.* `/oauth/authorize` has three forms, chosen by `Accept`
+   (`authorizeForm` in `control/src/oauth-http.ts`). A request that names `text/html` gets a small HTML page, the
+   door: one script that opens `/connect` with the same query, and, for a browser that runs none, what this is, the rule
+   and a link to the text form, which a browser gets as a page whose lines fit its window. Everyone else (a wildcard, `application/json`, no `Accept`) gets plain text, as
+   before: its words are for people and may change, its last line, `request: ` and the handle, is for programs and does not.
+   The door checks, fetches and counts nothing: it is the same for every request.
+3. *The facts come from control.* The page asks `/oauth/authorize` with the query it was opened with and the media type
+   `application/vnd.viz.oauth-request+json` (`OAuthRequestView` in `contracts/oauth.ts`): the client's name and where its
+   description is published, where the answer goes, the scopes, how long the request can be approved, the handle to approve
+   it with, and the link that declines it. Text and JSON are made from one checked request. A refusal is a problem
+   document with the words of the text page.
+4. *The approval is the API's.* `POST /api/v1/control/oauth/approve` with the key in the `Authorization` header, as before
+   D107. On signing in the page asks `whoami` and a dry run at once: it shows the tenant and the key before
+   anything can be approved, and unticks what the key does not hold. The person may allow less than was asked for: a scope
+   left out, or in the place of `dashboards:apply` or `dashboards:write` a narrower one that it includes. A scope that a wider one includes
+   (`OAUTH_SCOPE_INCLUDES`) is listed even when only the wider one was asked for. Their boxes are linked: ticking the wider one ticks it, and
+   unticking it unticks the wider one, and a line under the list says which others changed and why. The services let the holder of
+   the wider one do both, so an empty box beside it would say what is not so. (Not a box that is ticked and cannot be changed: it
+   takes from the person the choice they came to make, and is drawn too faintly to read.) `dashboards:apply` is not ticked beforehand,
+   stands last, and says that colleagues see each change at once and whether this tenant lets applications do it now (`agentsMayApply`
+   in the answer to the dry run). At a limit of the tenant the page says so before the press, in its own words, and Approve waits:
+   until "Check again" finds room, or the person ticks an earlier connection whose end makes some.
+5. *Declining* opens the link control made (`access_denied`, with the application's state and viz's `iss`), needs no key,
+   and happens only by a press. For a program on the person's device that is the press on Decline. For a website it is a second one,
+   "Tell <host>": the link opens that site, which somebody who has just said no did not ask for. Closing the page tells nobody anything. This departs from RFC 9700 §4.11.2, by which a server
+   signs a person in before it sends their browser to an address of the client's, also with an error. The rule is there
+   so that nobody is sent on by a link alone; here a press on a button that names the host does it, and asking for a key of
+   somebody who came to say no would be the worse habit.
+6. *A request has one approval*, known by its application and its PKCE challenge. Approved again while its code is unused, by the same
+   key or another, the first grant ends (`replaced`) and the second takes its place; once its code was used, the approval is refused
+   (`already-approved`), also when the grant has ended since: the code's row stays, without what it sealed, until the code would have expired.
+7. *`/connect` is served without `Cross-Origin-Opener-Policy`* (`keepsOpener` in `app/serve.json`), and otherwise with the headers
+   of every document. A client that is itself a web page opens the approval in a window and waits for that window; under
+   the policy the browser cuts the two apart and the client waits for ever.
+8. *An application's earlier connections end here if the person says so.* An application that signs in again gets a new grant, and
+   the one it had goes on until somebody ends it or its 90 days are over. The answer to an approval, and to its dry run, lists the
+   application's other grants that the same key approved and whose code was taken (`earlier`: when each was approved and last
+   got a token). The body may name the ones to end (`ends`): they end in the approval's transaction, before the
+   tenant's bounds are counted, and stand in its audit entry. A refusal because the tenant is full lists them too, since ending one makes
+   room. The page offers this as one box, not ticked.
+9. *A grant keeps the wording it was approved under.* What a scope is said to allow will change: `read` is metrics today. The words
+   (`OAUTH_SCOPE_WORDS`) have a version beside them (`OAUTH_WORDS_VERSION`, 1), raised with them whenever a grant approved under the old
+   ones would otherwise reach more than they said. The page and the text show the words that control sent with the request, the request carries their
+   version, the grant records it and keeps it through every renewal, and the agent surface is told it with each token and
+   gives no more than those words said. Approving the application again makes a grant under the current words. Grants from before this are version 1.
+   There is only that version so far, so the agent surface has nothing to hold back and does not read it yet. The first raise brings the code that does;
+   a test of `mcp/` fails until it is there.
+
+**What could go wrong, and what stops it.** Written before the page, but for the two rows about earlier connections, which came with point 8. *Tested*: the test that fails when the defence is
+removed; `connect` is `app/e2e/connect.cjs`, `flow` is `app/e2e/connect-flow.cjs`, `forms` and `once` are
+`control/test/authorize-forms.test.ts` and `approve-once.test.ts`, `earlier` is `control/test/earlier-connections.test.ts`, `names` is
+`control/test/client-names.test.ts`, `limits` is `control/test/ratelimit.test.ts`, `model` is `app/src/connect/model.test.ts`.
+
+| Someone could | What stops it | Tested |
+|---|---|---|
+| show the page in a frame, under buttons of their own | the door and `/connect` both send `frame-ancestors 'none'` and `X-Frame-Options: DENY` | forms, connect, flow |
+| ask for a double click, or for a key to be held, and bring this window up under it | a press counts only if it began 500 ms or more after the button appeared or the window came to the front; a repeated key never counts; nothing has the focus on load, and signing in moves it to the title, which now names the tenant, not to Approve. The same holds for every control that appears or moves with the sign-in. A press that is not counted says so | model, connect |
+| hide what the page says: a link that opens it further down (`#:~:text=`), a window a few lines high, a fragment added later by the window that opened it | a press counts only once the name and the return address have been on screen; the page's ids are new on every load; the fragment it is opened with is dropped | model, connect |
+| have another site approve (a forged request) | what approves is a header no other site can send: there is no cookie, and control's API answers no other origin | flow |
+| name an application "Claude", or give it a name that speaks for viz | the name is said to be what the application calls itself, stands once, on a line of its own, in quotation marks it cannot close, isolated as text, cut at 40 signs until the person asks for the rest; it is in no title and in no sentence of viz's; control puts a space where a character is that shows as nothing or changes direction (the set mcp uses for what agents read, `contracts/text.ts`), cuts it at 100, and calls one of which nothing shows "unnamed application"; a name in letters that only look like others is not found out. What viz did check, the host that publishes the description, is said with what that is worth | names, forms, connect, flow |
+| prepare a request and have someone else approve it | the rule comes first on the page and says who gets access: a program on this device, or whoever runs a named site; the return address is marked when it is another site than the publisher's; the tenant is shown before the button works; a grant never exceeds the key, is audited, and can be revoked. This risk stays (below) | connect |
+| have the answer sent somewhere else | control accepts only a registered address and builds every link; the page opens a link only if it is the address it showed (scheme, host, port, path), and says so when it is not | model, connect |
+| use viz to send people elsewhere (an open redirect) | no OAuth endpoint answers with a redirect; the door's only destination is written into it; a refused address is never offered as a link; telling the application takes a press | forms, connect |
+| read the handle, or the page's address, from a `Referer` or a history | the handle is never in an address: it comes in an answer that is not stored and goes back in a request body, and it is worth nothing without an admin key; both pages send `no-referrer` and are replaced in the tab's history | forms, connect, flow |
+| approve what is no longer true: a page left open, or brought back by Back | the page counts the 60 minutes of a document's snapshot with a running clock from control's answer, and then offers only "Try again", which asks control anew; control checks the same limit; a page brought back from the browser's memory is loaded afresh | connect; control's `cimd.test.ts` |
+| approve twice: a double click, two tabs, a retry after a lost answer | one request in flight; point 6; a lost answer is said to be one, and pressing again is safe | connect, flow, once |
+| end a connection somebody else needs, or have a person end their own by a link | control ends only grants of the same application that the same key approved, each named by its id; any other id refuses the whole approval; a dry run ends nothing. The box is not ticked, nothing in the address ticks it, and it is asked anew with another key | earlier, connect, flow |
+| pass for an application the person knows, because the page says that it was connected before | the line comes after signing in, stands beside the key and not beside the name, and speaks of the earlier connection only. What says who asks now stays the rule, the publisher's host and the return address | connect |
+| run a script through a client's name or address | everything is written as text; the app's policy allows no inline script; the door's script is allowed by its hash and the door holds nothing of the request but a percent-encoded link; the facts have a media type no browser renders | forms, connect, flow |
+| find the key in the page | it is typed into a field with no name, held in memory, and dropped when it is replaced, used or the page is left; it is in no storage, address, attribute or message, and is sent only to control's `whoami` and approval, in a header | connect |
+| write facts into the page's address | nothing shown is read from the address; the query goes to control as it came | connect |
+| have viz say their words, by a request that is refused | no answer of an OAuth endpoint repeats text of a request in a sentence of its own: it says which kind of thing is wrong and what viz offers. One scope that viz does not offer is named, when it looks like one (at most 40 of `a-z 0-9 : . _ -`), and never in a title. What the application is told holds only the characters OAuth allows | forms, connect |
+| reach further, after an update of viz, than the person read | point 9 | control's `words-version.test.ts` |
+| use up viz's requests, or an application's address, or the page's own share of them | the door does nothing; the facts are counted per network and per document as the text page was (D70, D99). The approval page and registrations each have a count of their own (`limitSource`), and a request of another site's page that is not a window is refused before it is counted | forms, limits |
+
+*What stays.* (a) A person can be talked into approving a website they did not start from: the page can only say plainly who gets
+the code. For an address on their own device the code reaches only that device, which is why the documentation says to give
+the address the browser failed to open to nobody. (b) A page that opened this one in a window can send that window elsewhere,
+for example to a copy that asks for a key; the browser's address bar is the check, as with every sign-in in a window. It can also put
+another request there after the person has read the first, and so can a window that was opened from this tab earlier, which this page
+cannot see. The facts are then the second one's. The tab's key is not used by itself in a window that another page opened, nor in
+a tab that showed another request before to which there was no answer (`app/src/connect/tab.ts` keeps a hash of its query): the page asks for the key
+again and says why. A person who gives it without reading approves what is in front of them.
+(c) In a tab that is signed in to viz, one press approves, as on every such page. (d) A release puts control in place before the gateway: for
+those seconds a browser is sent to a `/connect` that is a 404, and in the other order the page says that viz is being
+updated. (e) Ten minutes after an approval whose code was never used, the same request can be approved again; that
+grant too ends by itself unless its code is used. (f) A connection the person leaves stays, and so does one the page does not
+know to be the same application's: one that another key approved, and one of an application that registers itself anew at every sign-in, which gives it
+a new id each time. Its name would not do instead, since anyone can take it. `GET /api/v1/control/oauth/grants` shows an admin all of them.
+(g) People behind one address (an office, a carrier) share its counts: enough of them at once are told to wait a minute.
+
+**Why, and the alternatives.**
+- *Where the page lives.* Control could render it: one component, no second request. It would need its own sign-in, theme,
+  fonts, components, focus and waiting rules, all of which the app has, and with a strict policy either scripts of its own
+  or a form that carries the key in its body. The app has the session, so a signed-in tab approves with one press. The price is
+  a request more and a contract between the two, which is written down.
+- *How a browser gets there.* A 303 is one round trip less. It would put a browser without scripts on the app's static
+  document, which cannot say anything about this request or link to its text, and it would be the first redirect any of these
+  endpoints answers with. A page control always shows, with a button to go on, is a step for nothing.
+- *How the details get there.* In the address or its fragment: whoever writes the address writes the facts. As a
+  signed handle in the address: it lands in the history, and still has to be opened by control. Stored by control under an id: a
+  write by anyone who opens a link. A path of its own (`/oauth/request`): a second endpoint with the same checks to keep
+  equal. `application/json`: clients that ask for JSON have been answered with the text since D44.
+- *How the approval is sent.* A form posted to control needs the key in its body, or a cookie, and with a cookie a defence against
+  forged posts. The API's approval exists, takes a header, and is what a terminal uses.
+- *One approval per request.* Without it a retry after a lost answer leaves a grant nobody holds (it ends by itself after ten
+  minutes) and two pages make two grants for one application. Refusing every second approval would leave a person whose answer was lost with no
+  way on. RFC 9700 §2.1.1 asks that a challenge be made for one transaction, and encourages a server to notice when it is not.
+- *Earlier connections.* Ending them with every approval is right for a laptop that signs in again and wrong for the second laptop,
+  whose connection would stop without anybody having asked. viz cannot tell the two apart: an application that publishes its description
+  has one id on every device, and no protocol message says which grant a sign-in replaces. Ending those that have been quiet for
+  a while guesses at the same question. Ticking the box beforehand makes the wrong answer the one a hurried person gives.
+  Saying nothing, as before, left grants that nobody uses until their 90 days were over. `earlier` lists only what the same key
+  approved, because another person's connection is not this person's to end from here.
+- *A version of the words.* Letting a scope grow in silence makes yesterday's approval cover what nobody was asked about. Ending every
+  grant when the words change signs everybody in again for something most do not need. A scope for each addition (one for logs, one for traces)
+  is right for what a person would want to allow by itself; here it would be three boxes for one thing, and every client that asks for `read` would have
+  to learn it. Keeping the text of the words with each grant tells a person but no program what was allowed.
+- *Telling a website that the person declined.* Doing it with the press on Decline is the usual way of OAuth, and it opens a site that the person has just refused, with viz's own link.
+  Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
+  own device is told at once: nothing opens that was not running already.
+- *Decline while an approval is on its way.* It could end the wait and say "Declined", but the approval was sent and may stand. So Decline cannot be pressed then, and after
+  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat.
+- *What may be said once an approval was sent.* From the press on no sentence of the page says that nothing was approved or allowed, until viz has answered: also not when
+  a press does not count, the key stops working, the request is over, or the page is loaded again. For the last the tab keeps a hash of the request from the press to
+  the answer. Words that claim nothing for anybody would need no such mark, but most people who open the page want to know that closing it allows nothing.
+  If the hour of the page ends while an approval is on its way, the page waits for its answer: control decides whether it came in time, not the page's clock.
+- *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
+- *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
+  other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.
+- *Asking for the key every time*, also in a signed-in tab, would add a paste to every approval and teach people to paste admin keys
+  into pages that ask for them.
+
+**Would change if.** People sign in to viz (OIDC) instead of pasting keys: the field goes, the session approves, and if it is a cookie,
+the approval needs its own defence against forged requests. Approvals of websites are abused: a tenant setting that
+allows only named publishers. Clients say which grant a new sign-in replaces: it ends without a question. Browsers agree on an opener policy that keeps a window's closed state and nothing else:
+`/connect` takes it.
+
+## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
+
+(Written 2026-12-24, before the code. The evidence, the probes of two Prometheus servers and the
+measurements are in `spikes/s31-otlp-histograms/README.md`.)
+
+**The gap.** `POST /v1/metrics` counted histograms, exponential histograms, summaries and delta sums
+in `partial_success` and stored none of them. Every OpenTelemetry SDK reports request durations as
+explicit-bucket histograms with cumulative temporality by default, so a service instrumented the
+ordinary way showed no latency at all.
+
+**Decision.**
+
+1. **An explicit-bucket histogram with cumulative temporality becomes a classic Prometheus
+   histogram**: `<name>_bucket` with cumulative counts and an `le` label for every bound and for
+   `+Inf`, `<name>_sum` when the point has a sum, `<name>_count`. Name, unit, attributes and resource
+   labels are mapped as for a gauge or a sum. `le="+Inf"` and `_count` both come from the point's
+   `count`. Counts are added as 64-bit integers and stored as the nearest double; the sum's eight
+   bytes are copied.
+2. **A summary becomes what Prometheus makes of one**: `<name>` with a `quantile` label per quantile
+   value, `<name>_sum` and `<name>_count`.
+3. **`le` and `quantile` are written as OpenMetrics canonical numbers**: `0.005`, `1.0`, `10.0`,
+   `1e+06`, `1e-05`, `+Inf` (Go's shortest `%g`, with `.0` when it has neither a point nor an
+   exponent).
+4. **A point is stored whole or not at all.** Its series are all found valid, its time is inside the
+   accept window and there is room for it, or nothing of it is stored and it is counted once in
+   `partial_success`. Its rows go in one batch, so a shard has all of them or none. If any of its
+   series is refused for the active-series limit, the whole point is left out, the rows of its series
+   that are already active included (`contracts/BATCH.md`, "Points of several series"). Requests now
+   hold many more series, so a request that meets the limit in several batches must be answered as
+   well: `edge` settles one batch with a shard before it sends the next, in at most five sends, instead
+   of sending all of them again for at most three rounds (`contracts/BATCH.md`, "Active series").
+5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
+   `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
+   are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
+   sent.
+6. **Exponential histograms are refused**, and the answer says to send explicit buckets.
+7. **Delta sums and histograms are refused**, and the answer names the SDK's setting and the
+   Collector's `delta_to_cumulative` processor (`deltatocumulative` before its v0.158). So is a sum or
+   histogram with no temporality.
+8. **A point flagged `NO_RECORDED_VALUE` marks its series stale**: `_bucket` for each of its bounds and
+   `+Inf`, `_count`, and `_sum` always, although the point carries none. Its bucket counts are not
+   read, so they may be missing.
+9. **Min, max, start time and exemplars are not stored.** A restart is seen as a decrease.
+10. **A request holds its gauges and sums first.** They are decoded before the histograms and summaries,
+    which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
+    16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
+    smaller requests. Gauges and sums past those limits are 413 as before. For the same reason nothing in a
+    histogram, a summary or a scope that cannot be read costs the request: bytes that are not UTF-8 become
+    U+FFFD, a value nested too deep or a JSON field of the wrong type refuses the points it belongs to.
+11. **A histogram's or summary's series carry the instrumentation scope they were recorded under**, as the
+    mapping specification has it: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
+    `otel_scope_<attribute>`, each if the scope has one. A scope attribute called `name`, `version` or
+    `schema_url` is dropped, as the specification says. Of a label that a point, its scope and its resource
+    all give, the point's is stored, then the scope's. Attributes whose names become one label are joined in
+    the order of their keys, as the specification says; on gauges and sums they are joined as they arrive,
+    as those that are stored have been.
+12. **Gauges and sums are stored as before, and the sender is told where two metrics share a series.** They
+    carry no scope. If two scopes of one request send the same series, the points of both are stored, and of
+    two at one time readers take the last. The answer is a `partial_success` that rejects nothing (a count of
+    0 with a text, which OTLP has for warnings), names the metric and says to add an attribute that tells the
+    two apart. A histogram or summary that no label tells from another metric's of the request is refused.
+13. **What one request may take is bounded by what it makes, not only by its size** (`contracts/BATCH.md`,
+    "Decode limits"). At most six of its batches are in memory at once (seven while they are fingerprinted), one for each shard being written to;
+    the points of one series go next to each other, so that its labels are in as few batches as can be; all
+    its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
+    at most 32 MiB (`maxLabelBytes`, OTLP metrics; 128 until 2027-01-01), and what is compared in vain to find its series again at
+    most 131,072 entries or bytes (metrics). Past one of them the request is a 413 that says to send smaller
+    or separate requests, and nothing of it is stored; only histograms and summaries past `maxLabelBytes` are
+    refused one by one, as in (10).
+
+**Why these.**
+
+- *The canonical `le` (3)*. The mapping specification asks for it ("SHOULD", stable section, 1.64.0) so
+  that a series has one identity whether it was scraped or pushed. Prometheus has written `le="1.0"`
+  for scraped histograms since 3.0, so the series that reach viz by Remote Write already look like
+  that. Prometheus' own OTLP receiver still writes `le="1"` in 3.17; its main branch has the canonical
+  form behind a flag (both measured here), which its documentation plans to make the default in 4.0.
+  `histogram_quantile` reads either; a matcher such as `le="1"` does not. viz has no stored OTLP
+  histograms, so choosing the form everyone is moving to costs nothing now, and changing it later
+  would split every histogram's series in two.
+- *Whole or not at all (4)*. Half a histogram is not a smaller answer but a wrong one: with some
+  buckets missing, `histogram_quantile` interpolates over a wider range and returns a number that
+  looks right. The limits and the shards refuse series one by one, so the grouping has to be stated.
+- *Refusing a malformed point (5)*. Prometheus 3.17 stores what it can of one and answers 200: with
+  one count too few it drops the last bucket, with bounds out of order it stores counts that decrease
+  (measured here). Each is a wrong quantile that nobody is told about. A `count` that differs from the
+  buckets is different: it has a meaning (`+Inf` is the count), and Prometheus stores it the same way.
+- *`_sum` of a stale point (8)*. Prometheus marks `_sum` only if the stale point has a sum, and the
+  Collector's Prometheus receiver sends stale points without one, so `_sum` alone would go on for
+  five minutes after its series ended. A stale marker on a series that never existed changes no answer.
+- *Gauges first (10)*. A request that was accepted before this change, with its histograms refused, must not
+  become a 413 that loses its gauges and sums too. A histogram costs much more than its size on the
+  wire: a default one is 17 series, each with every label. The Collector's default batch of 8,192
+  points holds more histograms than a request may, and the Collector drops a batch answered 413.
+- *The scope on histograms (11)*. Two libraries in one process may report one metric with the same
+  attributes: a Node program that uses both `http` and `fetch` sends `http.client.request.duration` from
+  two scopes, which stay apart today only because one of them adds `url.scheme`. In one series two
+  histograms take turns, every smaller value reads as a restart, and `rate` and the quantiles are wrong
+  without an error. Only labels prevent that for certain, because the two need not be in one request: a
+  Collector cuts its batches anywhere. The specification says that exporters MUST add these labels;
+  Prometheus' OTLP receiver has them behind `promote_scope_metadata`, off "for backwards compatibility".
+  viz has no stored histograms to be compatible with, so it can start with them, and adding them later would
+  split every histogram in two. Two differences from Prometheus (measured here): there the scope's label
+  replaces a point's of the same name, and a scope without a name gets no labels at all. Whoever put
+  `otel.scope.name` on a point did it to tell points apart, and two scopes that differ in what else they
+  have are two; either way they would be one series there.
+- *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
+  each of their series would become another one: a chart over the change shows both, `rate` has a gap,
+  the active series double for an hour. Nor are their points refused: existing senders would see another
+  value from one day to the next (an SDK's program with two meters that both have an `active` counter shows
+  the last one's 11 today and would show the first one's 3), and a batch that holds a service's points from
+  before and after the update of a library would lose the newer ones. The note works where the two are in
+  one request, which is how an SDK sends them; in two requests the edge cannot see it, and they are still
+  one series, as in a Prometheus by default.
+- *The size of the bounds (13)*. **Six batches**: a request can have six connections open, so more would only
+  wait. A request of at most six batches keeps them all; of a larger one each is made for its fingerprint and
+  made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
+  ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
+  64 MiB of one tenant, so a request that needed more could never be stored whole. **32 MiB**: this replaces
+  128 MiB, which was what ordinary requests needed while the labels of a resource were read for every point. Now the series
+  of a point is found again by the point's own attributes, and a resource is read for each series, of which the
+  decoded size allows 16 MiB. Requests of 8,192 points with resources of 18 and 48 attributes read 5 to 30 MiB, and
+  512 histograms in 16 exports 12 MiB where it was 140 (measured here); the last are all stored now, where the limit refused a part.
+  *Looking for every point from the first one on* was slower for what most senders send, each series once: 5 to 15%
+  (measured here). So the look starts after 4 MiB of labels, which the points before it may have to be read for
+  once more. *A hash of the series from hashes of its parts* would read a resource once for a request, but `series_id` is
+  FNV-1a over all labels in order (`contracts/BATCH.md`), and is stored.
+  **131,072**: of 100,000 series about five pairs
+  share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
+- *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
+  request would be 141 MiB of batches, and 21 MiB so (modelled).
+- *Five sends (4)*. The first two with the shard's share of the limit, because other requests may take room
+  between them. Then with the count the shard gave as its limit: there is no room, so it names every new
+  series and what is left needs none. Not 0, because a shard sizes its filter of active series by the limit.
+  One more for a window that turns over in between. What a request costs a shard is then a few times its
+  batches.
+
+**What a user loses, and what they are told.**
+
+- *Exponential histograms.* A service set to send them has no latency in viz until it sends explicit
+  buckets, and then has the resolution of the buckets it chose. Explicit buckets are the SDKs' default;
+  `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram` restores them.
+- *Delta temporality.* Senders set to delta must change to
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` (the default), or pass through one
+  Collector with the `delta_to_cumulative` processor, which keeps the running totals.
+- *Exemplars.* No jump from a latency chart to a trace that made it. They are dropped without a word in
+  the answer: they are not data points, some SDKs attach them without being asked, and a warning on
+  every export that the user cannot act on would be noise. The documentation says so.
+- *Series.* A default histogram is 17 active series per combination of attributes: the default limit of
+  1,000,000 active series is about 58,000 of them.
+- *Longer labels.* The scope adds 83 to 149 bytes to each of those series before compression (measured on
+  the exports of the Node.js and Python SDKs and of the Collector's Prometheus receiver), so a request holds
+  somewhat fewer histograms. A new version of a library starts new series, as every changed resource attribute
+  does. An expression that matches a histogram's `_count` with a gauge label by label has to leave the scope
+  out (`ignoring`, `on` or an aggregation).
+
+**Alternatives.**
+
+- *Exponential histograms as native histograms.* The right end state. It needs a sample that is not a
+  double: in `VZB1`, in the shard's filtered tail reads, in the Parquet files with flush and compaction,
+  in the Iceberg tables others read, and in the PromQL engine (`histogram_quantile` and `rate` over
+  histograms, `histogram_count`, `_sum`, `_avg`, `_fraction`, and the API's histogram results). None of
+  these exists. It is a project of its own, not a part of this one.
+- *Exponential histograms converted to classic buckets*, which the specification allows. Merging
+  exponential buckets down to a coarser scale is exact, so the counts would be right. But the buckets a
+  point carries change as values arrive: a new `le` series appears in the middle of the data and its
+  first increase is lost to `rate`, so quantiles are wrong exactly when latency moves. Writing a fixed
+  range of bounds on every point avoids that at 40 to 80 series per histogram at a resolution worse than
+  a chosen set of explicit buckets. All of it would be thrown away with native histograms, and the
+  sender can produce better classic buckets itself with one setting.
+- *Explicit histograms as native histograms with custom buckets (NHCB)*, an opt-in of Prometheus. One
+  series instead of 17, but it needs all that native histograms need, and existing dashboards query
+  `_bucket`.
+- *Delta made cumulative at the edge.* It needs each series' running total, one writer per series and
+  each point counted once. The edge has none of these: many isolates, no state, senders that retry
+  whole requests, and a 503 after which part may be stored. Prometheus' own conversion (a feature flag,
+  now deprecated) keeps totals in memory and loses them at a restart. A Durable Object could hold them,
+  at a storage write per series and point, which is what batches exist to avoid.
+- *Delta stored as it is*, as Prometheus' experimental flag does. `rate`, `increase` and
+  `histogram_quantile` over it are wrong without an error, because each smaller value reads as a reset.
+- *The `le` text of Prometheus 3.17's OTLP receiver* (`1`, `0.00001`). See above.
+- *Storing the rows that fit of a point*, or *the series that fit the active-series limit*: see (4).
+- *413 for a request whose histograms do not fit*: see (10). *Appending a large request in parts* would
+  store all of it, but a request that has stored a part may no longer be answered 429 (D77), and one
+  Collector batch of 8,192 default histograms is about 50 MiB of batches (modelled), three times what a
+  shard takes in flight.
+- *A histogram as one row with its buckets in one value*: the native format again.
+- *The scope on gauges and sums too.* For everyone: see (12). By a tenant's choice, as Prometheus offers it:
+  sound, and the way to go when someone needs it; until then the attribute that the note asks for does the
+  same, for the one metric that needs it.
+- *The scope's labels only where two scopes collide.* A series' identity would depend on what else was in
+  the request, so one counter would be written to two series by turns.
+- *The scope's name alone.* Shorter, and the same over a library's versions. But two scopes that differ in
+  the rest would be one series again, and the form would be neither the specification's nor Prometheus'.
+- *Refusing the second scope's histograms as well, instead of labels.* It would refuse a library's latency
+  for good in the ordinary case above, and still mix the two when they arrive in two requests.
+- *Refusing a gauge or sum of a second scope*, the first form of (12). It changes what existing senders see
+  and loses points, as above, and "the first" is not the same one twice: the Go SDK sends the scopes of an
+  export in random order.
+- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did. The sender
+  is the only one who can tell the two apart, and an answer with a warning costs nothing.
+- *Only one 413 bound, on the decoded size.* It counts a series once, however many batches repeat its labels
+  and however many points have them read. Counting every copy against 16 MiB would refuse ordinary requests.
+- *A batch built while it is decoded and sent as soon as it is full.* Least memory, but then a part is stored
+  before the rest is known to be valid and to have room (D77).
+
+**Would change if.** Native histograms are built (exponential histograms then go there, and explicit
+ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
+at the documented batch size (then the series table shares the labels that a point's series repeat, or
+a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` in its OTLP receiver
+(then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
+senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
+first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
+for the trace and span ids, kept per series and time, and a place in the chart to show them; senders are
+seen to get the note of (12) often, or Prometheus turns `promote_scope_metadata` on by default (then a
+tenant can choose the scope's labels for gauges and sums as well); an ordinary sender meets a bound of (13).
 
 ## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
 
@@ -6891,13 +7302,16 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 - **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
   took are printed there and not judged: a shared runner's speed is not the reference machine's.
 - **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
-  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a branch
-  that changes Playwright's version, since that brings new builds of all three browsers.
+  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a pull
+  request that changes Playwright's version, since that brings new builds of all three browsers.
 - **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
   browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
+- **A suite passes when it exits with 0, says FAIL nowhere and made at least the number of checks its entry names.**
+  A suite that stopped half-way or was emptied by a change exits with 0 too.
 - **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
   to do ran and passed (`deploy/ci/passed.mjs`).
-- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
+- **The suites of `e2e/` run by hand only**, from `main` only, with the secrets of the `production` environment
+  (`e2e.yml`; `deployment: false`, so no deployment to production is recorded for a test stage): they need
   a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
   run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
   not make.
@@ -6913,10 +7327,1108 @@ pending for ever, so none of it could be required. (c) Playwright's container im
 the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
 WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
 end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
-second spends money and holds them when nobody looks.
+second spends money and holds them when nobody looks. (f) An environment of their own for the end-to-end suites: a rule
+set on `production` (a reviewer, a waiting time) would then not hold back the job that deletes the stage; but the owner
+would have to copy two secrets into it and keep them in step.
 
 **Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
 until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
 protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
+
+## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
+
+**Decision.** Three parts, one release.
+1. **The switch.** viz-ingest runs with `SHARD_REGISTRATION: "logged"` (`stack/wrangler.jsonc`), and so
+   does every local and test configuration that puts edge, shards and ledger together. A shard takes the
+   first write of a stream only once the tenant's ledger has logged the stream's registration (D61).
+2. **Registered ahead.** viz-ingest exports a second named entrypoint, `TenantStreams`
+   (`contracts/ingest.ts`; edge/README.md). `register(tenant, pool)` has every shard edge would route the
+   tenant to under that map register the stream (`ensureStream`), in the metrics pool, `{pool}/traces` and
+   `{pool}/logs`, six calls at a time, and asks again until each is logged or four seconds have passed.
+   Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
+   Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
+   owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
+   What the shard does while a ledger is slow or silent used to concern lost streams only and now concerns
+   every new one, so five things changed there. Its alarm starts the calls and does not wait for them:
+   it also seals, notifies and discards for every other tenant. A call that outlasts its deadline moves
+   that deadline on. "Not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
+   the first second, then after a quarter of the time since it first asked, and doubles the pause only while
+   the ledger fails. It has up to 64 such calls in flight, not four: calls between objects take none of its
+   six connections (measured, `spikes/s34-object-calls/`). And ledgers in trouble hold up others little: the
+   first call for a stream waits two seconds at most; ledgers that failed the last time come last and leave
+   a quarter of the calls free; new streams take turns with those whose ledger has answered, since one that
+   answers and cannot log asks again and again. What is left: a new tenant waits for the first call of every
+   one that came before it, two seconds for each 64 silent ledgers (11 s behind 320 of them, 21 s behind
+   640, measured here), and after an eviction, which forgets that they failed, once more.
+3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
+   release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
+   edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
+   samples unless told to retry.
+
+**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
+after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
+a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
+down or an older release. When hundreds of tenants come at once it can be a few refusals: on Cloudflare, with 300
+whose ledgers had never run, half were registered after 3.3 s and all after 5.4 and 6.1 s; with four calls at a time
+after 33 and 65 s (S27, second run). Here, after a shard of 1,000 tenants lost its storage, each was refused once and
+all were let in within three seconds (ledgers that take 0.1 s to answer and 0.5 s to log). A stream that holds rows is never refused, whatever state its registration is in. A
+recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
+longer than the tick's retries (two to three seconds), that tick's sample is missing.
+
+**Alternatives.**
+- *The switch alone.* Every stream of every new tenant refuses its first write once.
+- *Ask a ledger that has not logged a stream yet at a constant pace.* A sender would be let in a few seconds
+  sooner after a wait of half a minute; a tenant whose ledger cannot log for a day would cost four alarms a
+  second all day. A quarter of the time already taken makes nobody wait more than a quarter longer.
+- *Four questions at a time, as D61 had it.* The four kept two of a shard's six connections free for its queue
+  send and its KV write, in case calls to other objects take them. They do not. With four, the last of those
+  1,000 tenants was let in after 43 s, and one beside 40 new tenants whose ledgers did not answer not within
+  140 s.
+- *64 at a time, whoever asked first.* Enough until hundreds of ledgers fail at once, as in a region whose R2 is
+  down; then the well ones would wait behind every call to them, not only the first. The order costs a few lines.
+- *Streams whose ledger has answered always before new ones*, since one more call usually opens them: how it was built
+  first. Tenants that all come back were let in no sooner for it, and beside 600 ledgers that take 1.5 s to answer and
+  never log, a new tenant had not been let in after 100 s; in turn it was after 29 s (the second review, REG-14).
+- *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
+  for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
+  that cannot log behind slow writes. The refusal is what senders already repeat.
+- *Control binds the Shard class.* Another Worker's Durable Object class, which the repository's rule
+  forbids: control would have to know pools, slots and signals, and a change of the shard's methods would
+  be a change of two Workers.
+- *The entrypoint reads the map from KV.* The map to register for is the one not yet published, and KV may
+  answer with an older one for a minute after it is. So the map is an argument.
+- *Refuse a pool change until its streams are registered* (what `shard/README.md` first asked for). One 503
+  for a sender is less than an operator who cannot move a tenant while a ledger is down.
+- *Publish the map, then register.* Leaves the window this decision closes, for every sender at once.
+- *Only the signals a tenant uses.* Nothing records which those are, and the first span would be refused.
+- *No repeat after a failure.* A tenant made during a release of viz-ingest would meet the refusal on every
+  stream instead of on those it writes to in the first seconds.
+
+**Why now.** F6(b) (`spec/README.md`) is a silent wrong answer: a query that plans before a stream's first
+flush can miss rows that are safe in a file, if the shard then loses its storage. Edge has answered the
+refusal 503 on every way in since `375e9ba` (2026-11-28); production has run that code for four weeks, and
+no release on `main` above shard schema 1 answers it otherwise.
+
+**A cost nobody had recorded, and its fix.** Registering ahead gives every tenant a stream in span and log
+shards it may never write to. After every group commit a shard asked SQLite two or three questions about
+*each* of its streams, so appends of all tenants of a shared shard slowed with the number of tenants: from
+1 ms to 8 ms beside 500 streams that hold nothing and to 34 ms beside 2,500 (measured here,
+`shard/bench/results/manystreams.txt`). The shard now passes over streams that never held a batch, and the
+same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
+risks").
+
+**What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
+longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes 32 to 36 requests and 7 alarms
+more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
+With the shard's repairs named in 2 it is the same 108 rows, three requests more, and fewer alarms (second run). Counted in
+workerd, where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it is 127 rows with an
+R2 that answers at once and 145 with one whose PUT takes 0.4 s (163 before the repairs): the longer the ledger takes
+to log, the more often it is asked. A tenant that writes to all six streams pays for the same registrations at its
+first flushes without this; one that never uses a signal pays for streams it does not need.
+
+**Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
+tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
+pool's shards exist already.
+
+**Would change if.** The refusal on slots older tenants never used is seen to matter (then register all
+tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
+held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
+pools of their own write from another continent than they are managed from (then a location hint in the
+map); stream retirement is built (D61, m-3), which must also undo a registration nobody used. Until then a
+tenant that is given a pool of its own before it has written anything keeps its six empty streams in the shared
+pool, and each of its queries goes on asking those shards (4 shards asked instead of 2, seen in a test).
+
+## D112. A webhook points to a public host over https, and a destination has been told what it accepted
+
+### Where a webhook may point
+
+**Decision.** One function, `webhookUrlProblem` in `contracts/webhook.ts`, says where a webhook may
+point. The ruler applies it to every receiver of a notifier config, control to the default destination.
+
+1. **The rule.** `https:` only, to a public host name: not an IP address in any spelling, not a name
+   without a dot, not one under a top-level name that is reserved or private by convention. No user
+   name or password in the address, at most 2,000 characters. Any port. An address that breaks it is
+   refused when it is saved, with the field and what to do.
+2. **Redirects are not followed.** A 3xx is a delivery that failed, and the monitor's history says to
+   save the address the receiver points to. The message may have arrived there all the same, so it is sent
+   there again as a repeat would be, after `repeat_interval`: at the default six times a day at most. A
+   message that tells of an end is sent again after 4 h at the latest, because an end is not repeated and is
+   kept for a day only. It goes at once when the settings change or its group has something new to say.
+3. **An address stored before the rule** does not take the rest of the config with it. One over
+   http, with a user name or a password, or too long is still sent to, but nothing in its config can
+   be saved until it is replaced, because a config is checked and saved whole. One where nothing can
+   arrive (an IP address, a name that is not public) is not tried: each notification for it fails at
+   once, with the reason in the monitor's history. Both are named wherever a receiver is shown
+   (`integrations[].problem`).
+4. **A read shows where an address points and a mark, never its path** or query, which for many
+   services are the credential: `https://hooks.example.com/…#7f3a9c21…`. The mark is random, stored
+   beside the config and the same wherever the same address stands. An address sent back in that
+   form means the stored one; one that means none is refused. So is a shown one that a tool has
+   changed on its way: that is why there is a `…` at both ends and why an address may have no
+   fragment. A webhook's secret goes with its address; where that leaves two answers, or
+   `has_secret` says something else than what is stored, the save is refused. A field viz does not
+   use is refused, and in a config stored before that it is shown without its value.
+5. **What one receiver may spend is bounded.** At most 16 destinations, and `delivery` within bounds:
+   `max_attempts` 1 to 50, `base_backoff` 1 s to 1 h, `max_backoff` from that to 1 h, `timeout` 100 ms
+   to 30 s. A config stored before this keeps its destinations, and a value outside counts as the
+   nearest one inside.
+
+**Why.** viz sends these requests from its own network to an address somebody typed, and the body holds
+the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
+receiver's place so that nobody is told. An address that can never be reached is better refused in
+front of the person who types it than found out when an alert does not arrive. The rule would say
+nothing about the second hop if redirects were followed, and a 302 turns the request into a `GET`
+without its body: the receiver gets nothing and answers 200. Stored addresses are treated by what they do
+today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
+noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
+on. Every destination is a stored row for each group that has something to say, and requests until it is
+accepted; `base_backoff` and `max_backoff` say how close together they are, and a request that never
+answers holds one of five places for `timeout`. So these are what a config can cost.
+
+**Not covered.** A public name can resolve to a private address, today or after it was saved. A Worker
+does not see the address it connects to, so that is left to the platform: `fetch` goes out over the
+public internet, and the ruler keeps the flag `global_fetch_strictly_public`. An address that worked
+only through a redirect stops working with this release, and the history says why. A receiver behind a page
+that redirects for a while hears what it missed only after `repeat_interval`, because nothing in the answer
+tells that page from a receiver that has done its work.
+
+**Alternatives.** (a) Look the name up first (DNS over HTTPS) and refuse private addresses: a request
+more for each delivery, and the answer can change before the connection is made, which a Worker cannot
+pin. (b) A list of allowed receivers: the narrowest rule, and most webhooks are a team's own service.
+(c) Not to send again what a redirect answered until the settings change (as this entry first had it): one
+such answer ended the repeats for as long as the alert fired. (d) Follow redirects and apply the rule to each hop: the body and its signature would go to a host the
+tenant never named, and an address that moved is a setting to correct. (e) Refuse every stored address
+that breaks the rule from the deploy on: working alert channels would stop without anybody having
+changed anything. (f) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
+would be changing what the tenant wrote. For what a read shows: the host alone, as Slack's addresses
+were shown (two on one host look the same, and one sent back can only be matched by its place in the
+list, which is wrong after a deletion); the last characters of the address (a part of the
+credential); a hash of it (a short or guessable path can be tried against it).
+
+**Would change if.** A Worker can see or pin the address it connects to (then private addresses are
+refused at delivery too); a tenant needs a receiver inside a private network (then a tunnel, as a
+feature of its own, not an exception to the rule).
+
+**Storage.** The marks are a new row of the notifier's `meta` (k `marks`), which earlier releases do
+not read. After a rollback a config is shown as that release did, and an address sent to it in the new
+shown form would be saved as it stands; this release then names it as a problem and fails its
+notifications with the reason.
+
+### When somebody has been told
+
+**Decision.** A destination has been told something once it answered 2xx, and not before.
+
+1. **Only what was accepted counts:** for the notification log a group decides from, for
+   `repeat_interval`, and for what a monitor says (`lastNotifiedAt`, and beside it `lastFailure`).
+2. **What was not accepted is decided anew at every tick of its group**, from what the destination had
+   been told before. The same notification goes on waiting, with its key and its bytes; or a newer one
+   takes its place; or there is nothing left to say, and it is withdrawn.
+3. **It is tried for as long as it is true,** whatever the receiver answered. The pause grows to a
+   minute, and at an address that has failed for more than 100 minutes to a hundredth of that time, at
+   most `max_backoff` (5 min); a `max_backoff` below a minute holds for the first `max_attempts` tries.
+   The address has a pause of its own, so one that is gone is asked once for all that waits for it.
+   Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
+   answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
+   tried at once. Up to five addresses are sent to at the same time, and at most four where nobody is
+   there. `max_attempts` says when the
+   history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
+   exception: it is tried again no sooner than a repeat (above, 2).
+4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
+   said is ended or taken back like something that was heard.
+5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
+   and went while a destination did not answer is not told to it. When new settings take a destination from
+   a group, the group tells it first what is over. An end that waits and has no group any more is withdrawn
+   when its alert fires again.
+6. **When the settings change, whoever they name now is told what fires,** at once and once. A
+   destination is its address: what it has been told moves with it, whatever its receiver is called and
+   wherever in the list it stands, and an address that takes another's place has been told nothing. A
+   notification that waits stays only for the same address and the same messages; any other is given up
+   on, and decided again for whoever stands there now. An alert that came while the stored config could
+   not be used is told when one can.
+7. **Nobody waits for another's answer.** While requests are out, groups look at their own times, what
+   is decided is sent, and pauses end. Only what goes to the same address waits. When a group looks does
+   not change: a change that comes a moment after its turn is told at the next one, a `group_interval`
+   later, as in Alertmanager.
+8. **A route is the same one wherever it stands in its list.** When another is put in front of it or taken
+   away, its groups go along, with what they have told and what waits. It is known by its matchers and by
+   the route it is under; of several with the same matchers, the one with the same receiver is meant. The
+   `groupKey` in a message does not hold the place either.
+
+**Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
+holds a notification from the moment it is decided says that somebody was told when nobody was, and has
+nothing more to say until `repeat_interval`, four hours by default. Alertmanager writes its log after the
+delivery, and so tells the receiver when it is back. A person who opens a monitor must be able to see that
+nobody was told.
+
+**Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
+an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
+Three cases, all with a receiver that is away while the settings are changed, in which it is not told that
+an alert is over and goes on believing that it fires: (a) `group_by` or a route changes while the alert
+fires, and the alert ends before the receiver has accepted the first message of its new group. That group
+does not know what the receiver heard from the old one. (b) An end waits without a group, and is withdrawn because another
+alert in the same message fires again. (c) The last message of a group that goes is tried
+`max_attempts` times (about two minutes at the default), and only once if it is answered with a redirect or
+a 4xx; then it is given up, and the history says so.
+(a) and (b) would go if new groups were given what their destinations had been told, (c) if such a message were kept
+for a day like any other end. Both change what is decided or kept after every change of the settings, so they are
+left for a change of their own.
+
+**Alternatives.** (a) Alertmanager's own way: try for one `group_interval`, stop at once at a 4xx, and
+decide again at the next flush. A receiver that answers 404 for a minute while it is deployed is then
+told five minutes later, and a retry holds its group. (b) Deliver every notification in order, however
+old: after an hour's outage a receiver would get a pile of messages, most of them no longer true. (c)
+Keep the log as it was and only raise `max_attempts`: the longest outage it covers is still a number
+somebody chose, and what is told after it may be over. (d) Try on without end at a fixed pause: a
+receiver that is gone for good costs the most, for every tenant that has one. (e) Say the end of every
+alert, heard of or not: a "resolved" about something nobody was told is a riddle at night. (f) Keep what
+was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
+renamed hears everything again, and an address that takes another's place hears nothing until
+`repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
+the old entry, and a receiver that refuses that is never told. (h) For point 7, let the alarm end and the requests go
+on by themselves: it is less code, but what keeps an object in memory then is not written down by
+Cloudflare for a request that no event waits for, and an alarm that waits can be tested. (i) An object for each
+destination: nobody shares anything, for one more object to call, store for and keep in step with the settings
+for each address. (j) For point 8, leave the place out of the stored keys: one change of all keys at a release,
+which a rollback would undo by telling everything again, and two routes with the same matchers would still
+have to be told apart. So the keys stay as they are and change with the settings.
+
+**Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
+5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
+$0.06 to $0.30 a month, for each address and however many alerts wait. Measured here on a fake clock,
+the first day of a dead address: 609 tries with one group, 1,097 with 500 groups that began at once. To settle: the object's rows and
+duration from the analytics API over a day with one dead address.
+
+**Would change if.** The tries at dead addresses show in the bill (then a longer pause after a day, or
+the address is switched off and its owner told by another way); receivers need every change and not
+the state (then a log of changes to read, not more messages).
+
+**Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log, and `name` in a group: the `groupKey` that its
+destinations know. A group that an earlier release began has none and keeps the one it had, with the place. A row of an
+earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
+told, and one that was given up on is tried again if its alert still fires. After a rollback the
+earlier release reads the log as if everything in it had been told, and tries what waits until
+`max_attempts`; what it gives up on then is taken up again by this release.
+
+### With nothing set but a webhook
+
+**Decision.**
+
+1. **The watchdog's alert goes only to who is named for it.** `DeadMansSwitch`, which viz adds to every tenant
+   and which always fires, is sent through a route with a matcher on `alertname` that this name passes and an
+   arbitrary other one does not (`="DeadMansSwitch"`, `=~"DeadMans.*"`), or one under such a route. A route that takes
+   whatever comes does not get it, the root neither, nor one that finds it by another label. An alert of the tenant's own
+   rules with that name goes where the routes say. If it has the watchdog's labels too, the two are one alert, and its end
+   is told to who is not named for the watchdog, for whom nothing fires then.
+2. **The default route groups by `alertname`.** That is the route of a tenant that has no config of its own.
+   One that saves a config gets what it writes: no `group_by` is one group, as in Alertmanager.
+3. **An alert that began less than an hour ago makes the notifier ask control each minute** for the default
+   webhook, if the alert goes there, or nowhere because there is none. After that it asks when something is
+   handed to it, and the watchdog sees to that every five to six minutes. It waits three seconds for an answer, as
+   alerts and deliveries wait with it, and then goes by what it has stored.
+
+The first alert of a name so comes after `group_wait`, 30 s, and not at the next `group_interval` of a group that the
+watchdog keeps open. Changes after that keep the rule of point 7 above: a resolution that comes a moment after its
+group's turn is told at the next one, five minutes later at the default.
+
+**Why.** The watchdog proves that alerts arrive, to a service that raises the alarm when it stays away. To anybody
+else it is a message about nothing, every four hours, and the first that a new tenant gets. Somebody who sets a
+webhook because an alert fires looks at the receiver now.
+
+**Alternatives.** (a) Leave the watchdog in the default route, in a group of its own: nothing is late, and everybody
+still gets its messages. (b) Not to evaluate it unless a route names it: its heartbeat is also what makes the
+notifier ask control. (c) Group every tenant's root by `alertname` when `group_by` is not set: a config from
+Alertmanager would mean something else here. (d) Have control tell the notifier when the setting changes: at once,
+and nothing to ask. Control is deployed before the ruler, which calls it, so a binding back would need two rounds for
+each new deployment, for a minute's wait. (e) Ask each minute for as long as an alert fires: at 2026 list prices
+$0.06 to $0.75 a month for each tenant with an alert that stays (modelled; what it turns on is how long an object stays in
+memory after an alarm, which the analytics API would show over a day of a stage with one such alert).
+
+**Would change if.** A new deployment can bind both ways in one round (then d).
+
+**Storage.** An earlier release had one group for all that goes to the default destination. At the first load it
+becomes one for each `alertname`, with the same times and what has been told about its alerts, or may have been when a
+message was not answered or was out while the release changed. All of them keep the one `groupKey`, `{}:{}`, which the
+receiver knows. A receiver that keeps one incident for each `groupKey` closes it at `status: resolved`, so a message that tells of
+an end says `firing` while another of these groups has an alert that fires (`About.also`), and the last end says `resolved`. A name for each part
+would be simpler, but nothing would ever close the incident that is open under the old one. A rollback finds groups it
+does not know and tells everything that fires once more. Who got the watchdog's messages without naming it gets
+none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
+be named.
+
+### Several rules, one alert
+
+**Decision.** Alerts with the same name and labels are one alert, whichever rules they come from, and it fires while
+one of these rules does. The notifier knows for each rule what it last heard of it, so an end counts for its own
+rule only. What is shown (value, annotations, monitor) is that of the rule that fired first and still does. An
+acknowledgement and a silence belong to the alert. Every monitor that shares it has the messages that are sent from then on in its history.
+
+**Why.** Two people each make a "High error rate" over a `sum(…)`, which has no labels. The first to recover told the
+receiver that it was over, while the other still fired. Alertmanager knows an alert by its labels too. It is put right
+there because Prometheus sends every firing alert again and again, and viz hands over changes only.
+
+**Alternatives.** (a) The monitor's id in the alert's identity: two alerts whose labels are the same, which a receiver
+that goes by labels or fingerprint (most of those made for Alertmanager) takes for one, and the first end ends it there
+all the same. (b) The id as a label of its own: every label of every alert that is grouped, matched, silenced or read
+changes, and a rule file from Prometheus gives other alerts here than there. (c) Warn when the second is saved: the one
+who saves it is not the one who is told at night, and templates can make the labels equal later. (d) Have the rulers
+hand over every firing alert again and again: a request a minute for each shard, to learn nothing new.
+
+**Would change if.** People ask to be told of each of two such monitors (then b, for the monitors that ask for it).
+
+**Storage.** `others` in an alert's row, only while several rules have had it, with the annotations of ten of them at
+most. An earlier release reads none of it and ends the alert with the first end, as it always did; after it this
+release takes the others for ended too, until they fire again. That release stored one rule only, which need not be
+the one that still fires; an alert from it that names no rule's key ends with an end that matches nobody. `AlertUpdate.generator.key` is the rule's key. A ruler
+from before it sends none, and the notifier then goes by the group and the name of the rule.
+
+### What a row holds
+
+**Decision.** Labels and annotations are bounded in bytes before they reach a row, and what does not fit
+is shortened or left out, counted, and said where people read it: in the message (`truncatedAlerts`, an
+annotation `viz_truncated` that names what is shortened) and in the monitor's history. The bounds are for
+2 MB a row (`ruler/src/sizes.ts`; the table is in `ruler/README.md`, part 20). Which alert it is stays
+decided from the whole labels. Only a rule whose alerts take more than 16 MB together, and an SLO whose
+series' labels take more than 1 MB, are refused at their evaluation, with an error that names the longest
+label.
+
+**Why.** An alert whose label holds a whole address or a stack trace is still an alert, and somebody has
+to hear of it. The first few hundred characters say what it is; the rest is in the data. Cloudflare's page
+named 2 MB for long and 8 MB on 2026-12-24; the smaller number is the one that is safe in every place, and
+a message of more than 1 MB is one that few receivers take.
+
+**Alternatives.** (a) Refuse the rule: one long value would end the alerts of all its other series. (b)
+Leave the long alert out: nobody hears of it. (c) Split a text over several rows: every reader and every
+release has to know how, for something that a receiver does not take either. (d) Move large bodies to R2: a
+write to R2 on the way to every such notification, for the same reason not worth it. (e) Bounds for 8 MB:
+four times as much, on the strength of one reading of a page.
+
+**Would change if.** A tenant needs a long value whole in a message (then a link to the alert, which has
+it from the data, not a longer message).
+
+## D113. The work nobody waits for goes on when a part of it fails
+
+Compaction, retention, deletion and publication have no caller who would notice that they stopped. This
+entry records what keeps them going when a part of them fails.
+
+**Decision.**
+
+1. **A merge that fails costs only itself.** A merge that ends in an error, or throws anywhere between
+   reading its inputs and the ledger's answer, ends the run's work on its kind of table (the two metric
+   tables together, `spans`, `trace_index` or `logs`). The other kinds go on with what is left of the
+   run's CPU budget, and so does the rest of the maintenance run. A swap that the ledger refuses twice
+   in one run for the same files counts as a failure too: planning again changes nothing.
+2. **Its files rest.** The merge is noted with the names of its files, and they are left out of every
+   other merge for ten minutes, after a second failure for an hour, then six hours, then a day each
+   time. They are then tried among themselves, half as many at a time as the merge that failed had, so
+   a file that no merge can take is soon alone and what it was merged with goes on without it. (While
+   its day is open the fewest are two: one file alone is a merge only once the day has closed.)
+   Whatever else is due goes first, in every table. Files that rest are still live: no merge may jump
+   over them (D22), so some of their neighbours can wait with them until a day closes.
+
+   A file that failed alone is **set aside**: of all such files of a kind one is tried a day, in turn, and
+   if it merges the next is due at once. While any file of a kind is known to fail, the kind is merged from
+   its newest day and newest files backwards, not from its oldest. So old files that no merge can take, however
+   many, do not hold up new ones: with 32, 128, 320 and 960 of a closed day, files that arrive every ten minutes
+   are merged as if there were none (counted in a pretend lake over six days). Each run also pays
+   for one merge that fails until all are set aside, about two in all for each such file. Point 3 has the one delay.
+3. **A kind of which nothing can be merged pauses.** Eight merges of a kind that fail one after another,
+   none succeeding in between, begin a pause of six hours. If the last of them was of new files of the newest
+   day, the kind itself seems at fault (an engine that is broken for it, or a store that did not answer) and nothing
+   of it is merged, whatever is flushed and whatever is due again. If it was of older files or a retry, that says nothing
+   of new ones: those of the newest day go on, and the rest waits. After the pause one merge
+   is tried, the newest first. If it fails the kind pauses again; if it succeeds the row is forgotten and the kind goes on in
+   the same run. So a tenant pays for eight merges and then for about four a day, however many files it has (eight a day at
+   most, if merges of older files and of the newest day fail in turn),
+   and a kind that works again is merged within six hours. The price is one delay: if a kind has nothing to merge
+   but eight merges' worth of files that fail, or such files are of the newest day itself, its new files wait for that
+   pause: the first was merged after 7.2 hours in the pretend lake. The pause comes back for as long as so many of the
+   new files fail that nearly every merge of the newest day holds one: with one bad file for every two good ones nothing
+   of the kind was merged from the second day on, at four failing merges a day, and merging went on the day after the bad ones
+   stopped; with one for every three it never stopped. A failure during the pause does not make the
+   files of that merge wait longer: it says nothing new of them. Those of its last failures before the
+   pause wait their time, a day at most. Of each kind a hundred failed merges are
+   remembered one by one; past that, the files of the one that had the fewest are set aside (point 2). At most 5,000 files
+   of a kind are set aside, 40 KB. Past that the one that has waited the longest is forgotten and tried again
+   like any other file, after all that is newer: a run then pays for one such merge again, and new files still go first.
+4. **The notes live in KV**, in a key of their own, `maint-failed:<tenant>` (format `kv.maint-failed`
+   version 1): the content hashes of the files, how many the merge had, how often and when it failed,
+   and a reason from a closed list; and of each kind how many merges failed in a row, when the last did and whether it was of new files of the newest day, and the files set aside, eight characters each. It has at most 160 KB of those. The key is deleted with its last note and expires by itself a day
+   after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
+   is tried once more; no answer depends on it. A release that does not know the key does not read it,
+   so it holds back no rollback.
+5. **The merges come last.** A maintenance run first expires, deletes what may be deleted, sweeps and
+   nudges the publisher, for every tenant of its batch, and only then merges, tenant by tenant. If the
+   first half fails, the merges run all the same and the message comes back for the rest; but if it was
+   refused (an old copy of the retention record, D89, or a marker of a later version), nothing is merged. If the merges
+   changed the ledger, the publisher is nudged again.
+6. **A merge's price is what its files hold.** D82 priced a merge by the rows and the size that the ledger
+   knows of its files. Neither says how much work is in them: a day of constant series was priced at
+   0.12 of what it costs, log lines with many metadata entries at 0.17. After the policy has picked files
+   their Parquet footers are read (the last 128 KiB of each, by range), which say how many values and how
+   many bytes before compression every column has. The price is a factor for each, by table, fitted to
+   merges measured on Cloudflare (S28) so that none that the policy can pick costs more. If it does not
+   fit, the policy picks again. Until a footer is read the price is a guess from rows and size, which
+   decides only which footers are read first. A tenant can have very many files that look as if they could be
+   merged and, by what they hold, cannot. So prices are kept in the isolate's memory from run to run (files
+   never change; 10,000 of them), and one invocation reads at most 2,000 footers (up to 4,000 requests, since a footer above 128 KiB takes two; an
+   invocation may make 10,000), shared equally by the
+   tenants of its batch, 512 for one tenant, a quarter of that for each kind of table. Half of a kind's
+   part is read in the policy's order and, if that is not enough, the other half from a random place on, so
+   every file has its turn even if no run remembers a price. A run that passed files over is followed by
+   another at once if it merged something, otherwise within six hours.
+7. **What is delivered again does less.** A message that comes back may follow an invocation that a merge
+   ended; nobody can tell. The whole batch then does one merge, for the tenant whose message came back
+   most often if it has one to do, of half the files and half the price for each time it was delivered
+   before. Everything else that is due goes to a message of its own.
+8. **A merge that may take long is noted before it starts**: one priced at 4 s or more (half of the most), and every merge of a
+   batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
+   removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
+   its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
+   `cut_off`. Two KV writes (US$0.00001) for each such merge.
+9. **A merge that failed or was cut off is said**, in one line at error level: tenant, kind, reason, the part of
+   the merge and the class of the exception, how many files, how often they have failed, how many merges
+   of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
+   viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
+   change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
+
+**Alternatives.**
+
+- *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
+  the next run chooses the same merge, and pays for it, after every flush.
+- *The consumer's memory.* Lost with the isolate, and two isolates know different things.
+- *The maintenance marker.* Its metadata holds 1,024 bytes, too few for eight merges of eight files. Its
+  value has room, but every flush rewrites the marker from the copy it can read, which may be a minute
+  old, and would undo what a run had just noted.
+- *The ledger.* It would never be stale. It costs a migration and new content in the change log of the
+  one object that everything depends on, to keep a hint.
+- *An object in R2.* No expiry of its own, and one more kind of object for the orphan sweep to know.
+- *Set a file aside for good after some failures.* Nobody would look at it again, and a failure can end
+  by itself: a release with a corrected engine, a merge with other neighbours. One attempt a day costs
+  next to nothing.
+- *Delete in a `finally` after the merges.* That covers a merge that throws. An invocation stopped at its
+  CPU limit runs no `finally`.
+- *The merges in a message of their own.* It gives what the order gives, for a send and a delivery more
+  on every run (three queue operations, US$1.2 per million runs) and a second state to keep between the
+  two. It would also give every tenant's merges an invocation of their own, which nothing needs yet.
+- *One tenant a batch.* Tenants would no longer wait for each other's merges, but each tenant's own
+  deletion and publication still would.
+- *A bound on the merges that rest* (eight of a kind; point 3 until its review). Whichever way it counts, it
+  fails: if only those still waiting count, one comes due every few minutes and a merge of other files
+  takes its place, about one a run for ever; if all count, eight files that no merge can take end the
+  merging of their kind for good.
+- *Forget a failed merge when there are too many* (point 3 until the second round of its review). Its files are then as new
+  as any and fail again: with more than a hundred such files of an old day nothing newer of the kind was merged.
+- *The newest day first always.* Without failures the order makes no difference to what is merged, and oldest first
+  finishes a day before it starts the next.
+- *Try all files that were set aside once a day.* That is a merge a day for each, for as long as they live.
+- *A pause that grows.* It saves two merges a day and makes a kind that works again wait longer.
+- *A price kept in the ledger or in KV*, so that no run ever reads a footer twice. A second store to keep true,
+  for US$0.36 per million reads that the bound already limits.
+- *A place in the note where the next run goes on reading.* The policy does not ask for files in one order, so
+  a file that it asks for late would be passed over each time. A random place needs no memory.
+- *A worst-case price for each row and byte.* A row of spans has from 57 to more than 500 values: priced for
+  the most, ordinary data would be merged two files at a time.
+- *The number of values in the ledger's entries.* It would save the reads. It is a change of the ledger's
+  format for a number that the file itself holds, existing files would not have it, and the footers of a
+  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads. (A run
+  can also read footers and merge nothing: point 6 bounds that.)
+- *A higher CPU limit for the Worker.* It holds for every invocation of viz-ingest, and so also for a request
+  or an object that runs away. A batch needs a price in any case, to know when to stop.
+- *Stopping a merge midway.* It would need a clock that runs while code does.
+- *The queue one message at a time (`max_batch_size: 1`).* Then a kill costs one tenant a delivery, but every
+  tenant's run pays an invocation, and the merge that kills is still tried again as it was.
+
+**Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
+succeed must not be paid for again and again. Naming the files by content, instead of counting
+failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
+stays true, and a merge of other files is another merge. The order costs nothing: what a merge removes
+may be deleted an hour later at the earliest, so the run that merged never deleted it.
+
+A price that is far too low for some data ends invocations, one that is far too high leaves files unmerged,
+and rows and bytes gave both. The count of deliveries is the one trace that a stopped invocation always
+leaves, and a note written beforehand the only one that names the merge.
+
+**Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
+million, hours apart once a merge keeps failing); or the ledger
+gets another reason to keep facts about files that readers do not see; or merges move to an invocation
+of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
+engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
+
+## D114. The record of a key says when its secret ends, control writes each KV name on its own, and what a request may contain and a tenant keeps has stated limits
+
+**Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
+expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
+`edge/src/auth.ts`, which every service uses) refuses the secret from that moment on, from its own cached copy too. The readers were released first
+(`contracts/COMPATIBILITY.md`, readers before writers). The record's KV expiration only clears it away: a record that ends sooner than 90 s from the write is given an expiration 90 s away, so an
+overlap of 60 s, the shortest that is taken, lasts 60 s. *And a changed record is seen everywhere
+50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
+
+(b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
+of at most 100 levels, and its copies add at most 1 MiB of JSON together, counted over all changes of a proposal
+(`MAX_PATCH_DEPTH`, `MAX_PATCH_COPIED`, `CopyBudget` in `dashboard/src/patch.ts`, so mcp's preview says the same as control). A dashboard has about ten levels and at most 256 KiB.
+
+(c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
+blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
+
+(d) *From storage to KV, each name on its own* (`control/src/outbox.ts`; this replaces the drain in order that
+D88 and D89 describe):
+- One waiting record a KV name. A newer one takes its place, in the transaction of its own change.
+- One write at a time for a name, and a row goes only when KV has taken it or a newer one. So the records of
+  a name land in order, also after an eviction or a crash, when the rows that are left are written again.
+- Names do not wait for each other. One that KV refuses, whatever the reason, is tried again after 1 s, then
+  after 2, 4 and so on up to 60 s, and the others go on.
+- The request writes what it queued: up to five names at a time for the whole object, keys before settings,
+  and among waiting keys the newest and the oldest by turns. It answers `kv: "published"`, or `"pending"`
+  after 3 s. The alarm takes what is left after 5 s, or when a refused name is due.
+- `revocation:<tenant>` is no longer written, since nothing ever read it, and its name is retired.
+
+(e) *What is kept of dashboards and proposals gives way before a change is refused* (`control/src/kept.ts`, caps in `control/src/caps.ts`):
+- Dashboards in use, deleted ones and proposals are counted apart. Deleting a dashboard, or closing a proposal, makes room at once.
+- Past 500 revisions of a dashboard, or 64 MiB in use, old revisions go, those left being spread over the whole history (`grid`). What a dashboard
+  was at the end of each of the last seven days and of the last five weeks (UTC) stays, and so do the current one and what an open proposal is based on; the newest 50 go last.
+- Deleted dashboards stay for 30 days, within 2,000 and 64 MiB; past that, the ones that existed for the shortest time go first, so a later deletion can shorten
+  the time that an earlier one was given.
+- Open proposals are limited for each proposer as well as for the tenant. Closed ones go after 30 days, or sooner past 1,000 or 16 MiB, those closed first going first. The audit log has their outline, not their content.
+
+**Why.** (a) An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
+says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
+
+(b) Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
+
+(c) Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+
+(d) KV takes about one write a second for a name and refuses more. Changes to one name that come faster have to be joined, and a refusal of one name says nothing about another.
+
+(e) Nobody should have to tidy up before they can work, and the removal of history must not lose what a person may want back: however often a
+dashboard is changed in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
+Simulated with hourly edits and 12 of 60 kept, the largest gap is 10 h, against 49 h for the two orders below; after 40 good versions and a script
+that writes each minute for two days, all 40 are kept, against 3 for oldest first.
+The ends of days and weeks are fixed in time, and the end of a week is one of a day, so what has to stay later has stayed all along. They cost at most
+twelve revisions a dashboard with the current one, and that many only when it changes every day: a tenant that changes all its dashboards daily has room for about 5 MiB of
+current ones (680 of 8 KB) before a change is refused, against 64 MiB when they rarely change.
+
+**Alternatives.** (a) *A longer shortest overlap* (120 s): refuses what callers send today, and the end stays late by the caches. *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
+reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
+(modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
+document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
+(D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same. (d) *One queue in order, with a time for the next try on each row*: finding the
+next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
+own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
+request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody
+has to see to it each time. *What it was 1, 7 and 30 days before each removal*: what it was three days ago is then free to go, and missing
+four days later. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
+
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
+the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
+(`tries`, `retry_at`) and three indexes. The release before reads and empties the same rows in the order of
+the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and four indexes. The release before,
+after a rollback, has one limit of 64 MiB for dashboards in use, deleted ones and proposals together: once they pass it, it answers every change to a dashboard, and every new proposal, with 409
+`tenant-storage-full`. It counts deleted dashboards towards the 2,000, and refuses changes to dashboards numbered 500 or higher.
+
+**Not covered.** (d) KV has no conditional write. When an object is lost while a write is on its way, its
+successor waits a second before it writes; a write that needs longer to arrive would land after a newer one.
+(e) The 64 MiB are the tenant's, not shared out: the new dashboards of one key with `dashboards:apply` can take the place of most of the history of the others, all but what has to stay. That is accepted, because
+such a key may change and delete every dashboard anyway, the ends of days and weeks stay, and the audit entry says what went and by whose change; a share for each key would leave room unused
+in a tenant with one busy key. Closed proposals are not shared out either: many closed by one proposer make those of others go sooner. One proposer can hold all 50 open proposals of one dashboard.
+A change in a tenant at its 64 MiB looks at every dashboard when little may go: about 10 rows read for each.
+
+**Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
+case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
+the name they need without a joiner. (d) KV gets a conditional write, or a
+tenant needs more than five names written at a time. (e) A tenant needs every revision for good (an export to R2),
+or the audit log gets a limit of its own.
+
+## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate
+
+**Decision.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the request now: a full buffer (it was
+429, D37 and D77), too much in flight, a stream being registered, a shard or the key-value store out of reach, a setting or record that
+cannot be used, and an error nobody foresaw (it was 500). **429** is left for the tenant's own ingest rate (D85). The gateway answers 503
+too when its host aliases are not usable (it was 500). The Prometheus file on the page "Send data" sets `retry_on_http_429` as well, for a
+proxy on the way that answers so.
+
+**Why.** An end-to-end review with released senders found data dropped without a word to the person who sent it (ING-F5, DOC-F8). What
+decides is what senders do with an answer, so that was measured, on 2026-12-24 with the released programs at their defaults
+(`edge/README.md`, "What senders do with each status"): Prometheus 3.17.0 drops a batch answered 429 at once; the OpenTelemetry Collector
+0.167.0, Alloy's OTLP exporter and the Python and Node SDKs drop one answered 500; all of them, Promtail and Alloy's other writers
+send one answered 502, 503 or 504 again. A full buffer is what a sender meets when flush has stopped, so a 429 there threw away the data of
+exactly the hours in which somebody would want it.
+
+**Alternatives.** (a) Keep 429 and tell people to set `retry_on_http_429`: it protects those who read that line, not those who already
+send. (b) 503 on Remote Write only, 429 elsewhere: the other senders retry both, so a second rule buys nothing. (c) 503 for the rate as well:
+the one refusal that is the tenant's doing would look like an outage of viz in every sender's log, and Prometheus, the sender that drops
+it, sends no spans or logs, the only signals with a rate. (d) 500 for a defect, so that a request that always fails is dropped at once:
+it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
+
+**Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
+
+**The other findings of the same review**, each with what it was chosen over:
+
+- **`/api/v1/push` is Remote Write**, as `/api/v1/write` is. It is the path Mimir and Cortex document, so it is in the files of people who
+  come from there; it answered 404, which Prometheus drops. To take it off viz's own lists instead would have left them that.
+- **What viz cannot read costs the item it is in.** Bytes that are not UTF-8 in an OTLP request are stored as U+FFFD, in metrics as in
+  traces and logs; a value nested more than 16 deep refuses its own point, span or record. A sender drops a request answered 400, all of it,
+  so one bad byte cost a whole batch, and U+FFFD is what the OTLP specification recommends. To refuse the item with bad bytes: traces and
+  logs already mend them, and the rest of the item is what somebody wants. Two values that
+  differ only in such bytes are one value then, and in a metric one series, which keeps one of two points with the same time though both are answered as stored.
+- **A Loki push is mended or refused, and not acknowledged and lost.** Names of structured metadata are made legal and joined as OTLP
+  attributes are; a push without a stream is 400, and a JSON stream without `values` is refused on its own. Loki refuses the first and
+  acknowledges the second. A stream *label* that breaks the rule is still refused: it names the stream.
+- **What a log record has beside its attributes is structured metadata**: the event name, the scope's name and version, the counts of
+  dropped attributes, which viz dropped. The names are those Loki gives them, so that queries written for Loki find them, and not
+  `otel_scope_name`, which is right for Prometheus. An attribute of the same name wins, which Loki does the other way: a sender that sets
+  `scope_name` today would see its value change. What has no room in the row, or is of the wrong type, is left out and costs no record.
+- **A pushed stream with neither `job` nor `instance`** is routed by its `stream_id`. All of a tenant's such streams went to one of its
+  shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
+  sender's streams in one batch, and each further shard that a push touches is billed again.
+
+What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
+count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
+whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in
+the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. To leave the entries out of a
+nearly full request would make what is stored depend on the order in it. Metadata is part of a row's key, so a log request answered by the release before and sent again to
+this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
+push with several jobs always was: with two shards, two reservations and two appends where there was one append.
+
+## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
+
+An end-to-end review of the deployed product found monitors that said `ok` through an outage, sent
+"resolved" because somebody edited them, or came late because another group was busy. These are the choices
+made in repairing the half of `ruler/` that evaluates.
+
+### D117a. An SLO's bucket is the difference of a counter's values at its two ends
+
+**Decision.** Each `increase(<selector>[$window])` or `rate(…)` of an SLI is evaluated as the sum of the
+counter's increments between cells of at most 15 s, each cell's value being the last sample up to five
+minutes back (`sum_over_time(irate(last_over_time(x[5m])[30s:15s])[1m:15s]) * 15`), shifted so that the
+bucket ends at the evaluation time. A tick reads its own bucket and again those that ended in the last two
+minutes, or as far back as evaluations were skipped or late samples still turn up (at most 60), and
+corrects what it had. When the engine refuses the read as over a limit, the same tick asks for less, at last for its own bucket alone;
+the rule says so, and asks for more again after 5, 10, 20 … 60 answers. An alert of `{ good, total }` must also hold for the windows that
+end one bucket earlier, and a bucket of `{ good, total }` that was read only at its own tick is missing until it is read again. `min_coverage` is rounded down to whole buckets. A rule with no events to judge has the
+status `no_data` (contract version 6): no series, no value over the shortest alert window, no event over
+the longest, or silence more than twice as long as the series ever paused, until the next event. Buckets of ten minutes and more, for
+the compliance window, are read with plain `increase`. Every SLO rule is warmed from history once more when this
+release first loads it, and tried again for about an hour when that read fails. The stored rule and the stored state keep their form.
+
+**Why.** Buckets are added up, so each event has to be in exactly one of them. `increase` over one interval
+looks only at the samples inside it: with one sample a minute, the default of Prometheus and of the
+OpenTelemetry SDKs, a one-minute bucket was always empty and the monitor said `ok` while every request failed. With more samples
+it was a few percent off in nearly every bucket. Counted this way the buckets of 42 cases (intervals of 10 s
+to 5 min, samples from a twelfth of the interval to twice the interval apart, missed ones, restarts) add up to
+the true count, 100.0% in 41 and 99.5% in one; `increase` gave nothing in 24 of them (measured here, viz's engine and
+Prometheus 3.8.0 over the same samples, which agree exactly; `ruler/README.md`, part 21). The live state, the
+state after an eviction, a warm-up from history and a backtest ask the same expression and give the same buckets.
+
+The good count and the total of one scrape can arrive in different requests, and a tick between them sees a minute of
+failures that were none: at a sample a minute that paged a healthy service at every tick. The newest bucket alone therefore
+fires nothing for `{ good, total }`. That holds only where every bucket is read a second time. One that is not (a refused read, skipped
+evaluations) is taken out: a missing minute is harmless for the default windows, a minute of false failures is a page.
+
+A refused read is replaced in the same tick because a bucket that no read brings is missing for good. In a group of five minutes an hour
+has twelve and a page needs ten, so three refusals ended a page during an outage. The answered tick also stores how much
+the rule reads, so an eviction does not forget it.
+
+An `{ error_ratio }` is 0 / 0 in a bucket without events, which no counting can change, so it can stay silent where samples are as seldom
+as buckets. Saving one warns and names `{ bad, total }`.
+
+**Cost** (measured here). An alert of `{ good, total }` comes one group interval later (a minute at the default), one of `{ bad, total }` does not. Samples evaluated a tick: 8 times as many (two more buckets and five minutes of look-back: 32,000
+instead of 4,000 for 1,000 series at 15 s), 3.5 ms instead of 2.0; a warm-up scans the same samples and
+takes about three times the engine's time (207 ms instead of 75 for 50 series over three days). Rows: three a tick as before, and a
+fourth when a late sample changes a bucket of the block before, at most twice an hour. In a group of 10 s the factor is
+43 instead of 8 (worked out, not measured).
+
+**Not covered.** Samples five minutes apart in a group of one minute (some are a little further apart, and nothing is counted between those); samples
+that always arrive more than two minutes late (`no_data`); a good count more than one interval behind its total; an alert of `{ good, total }`
+while the engine answers for one bucket only (`warming`, with the reason); events that came late while reads were refused, further back than
+60 buckets or in what a refused read was for (the budget figure can be off for the compliance window).
+
+**Alternatives.** (a) A wider `$window`, divided by its width: every event is counted, but smeared over several buckets, and
+every bucket is wrong (94.4–104.6% in total). (b) The wide window minus what earlier buckets were credited: needs a
+query of its own per bucket, and a mistake in one is carried into the next. (c) The difference of two `last_over_time` selectors:
+exact, but loses what was counted before a restart (93.1–99.7%), selects each series four times (3.5 times the samples),
+and its `or` cannot be split over the engine's leaves. (d) PromQL's `anchored` modifier, made for this: not in viz's parser, and
+experimental in Prometheus. (e) Keep the counters' raw values in the ruler and take the difference there: exact, but
+state per input series instead of per output series, unbounded by `max_series`. (f) Evaluate every SLO two minutes late:
+no corrections needed, but pages two minutes later. (g) Judge `{ good, total }` without its newest bucket at all: the same delay, and an alert would go on for
+a bucket longer too. (h) Judge an `{ error_ratio }` over the buckets that have a value: a window of an hour with three ratios
+in it would page; a choice of its own. (i) Look for the last sample six minutes back: samples five minutes apart would count, a dead source would
+be noticed a minute later, and every tick would read an eighth more. (j) After a refusal, write the head row and ask for less at the next tick: one request a tick at most and one row a refusal, but the
+tick's bucket is lost. (k) No try for more while an alert is pending or firing: an outage would keep the rule from
+counting late samples as long as it lasts. (l) For `{ good, total }`, never read less than the usual buckets: a limit that stays would
+fail every evaluation, and after skipped ones the bucket seen once would still lie outside. (m) Refuse an SLO whose scrape interval is not much shorter than its group's: the ruler cannot
+know it, and it is most people's.
+
+**Would change if.** The engine gets `anchored` (then the expression becomes that), or a sample's lateness is known to the
+query service (then a tick re-reads only what has changed).
+
+## D118. The chart is a module an application draws with, hears from and takes away
+
+**D118a. What an application needs of the chart is in the chart's interface. Nothing the chart wrote is
+corrected afterwards.**
+
+**Decision.** The chart's one source is an ES module, `design-system/src/chart.js`, with its types beside it
+(`src/chart.d.ts`). `tools/build.mjs` makes every other form from it: `dist/viz-chart.mjs` and its types for
+applications, and one script for pages that hold demonstration charts (`dist/viz-chart.js`, the Chart
+preview, the fixture). `vzChart(element, spec, options)` takes the zone its times are in, the view whose
+colours it uses, the names of its rows, where its text form goes and what to call when the crosshair, the
+range or the chosen series change; `setError` takes an element of the page's; `destroy()` ends it. A result
+says itself what was made of each step and why it may be incomplete. The app's `charts/fixups.ts`, its two
+MutationObservers and the offset it added to every time are gone.
+
+**Alternatives.** (a) The Chart preview as the source, copied into `dist/`, as through version 9: a page's
+script is no unit an application can import, type or test, and the types were written again in the app. (b) A
+React component: the system's own pages, the documentation and the compositions have no framework. (c)
+Events on the element in place of callbacks: they reach every ancestor, have no types, and a page that wants
+none still pays for them. (d) The source in TypeScript: the system has no compiler in its build, and what is
+reviewed would not be what runs. The types are held to the exports by a test and to their use by the app's
+`tsc`. (e) A zone by its IANA name: only `Intl` knows the offsets, one formatter call for each time read.
+The device's zone and a function cover what the app needs.
+
+**Why.** The app watched the chart draw and rewrote its words: nine corrections that found their place by
+the chart's class names and English, each undone in silence by a change to either, and all of them inside
+the 100 ms in which a result is painted. A chart also could not be taken away: each one left behind kept
+its result, its listeners and its observer until the tab was closed.
+
+**Would change if** a second kind of chart needs the same axes and legend (then the module is split along
+them), or the system gets a compiler for another reason (then (d)).
+
+
+**D118b. Two values that differ read differently: three significant digits, in the unit the typical value reads
+in, and one scale for charts that are read together.**
+
+**Decision.** The legend, the readout, the text form and every figure a page writes beside a chart have three
+significant digits, at most three decimals, and their decimal points in line. The display unit is the one in
+which the middle one of the series' last values is at least 1, and one step larger while the largest value
+would need five digits on the axis. The chart takes values in the unit they came in: it knows bytes, bytes a
+second, time and ratios, and keeps any other name. It writes ±Infinity and NaN as they are and draws neither.
+`scaleFacts` and `shareScales` choose the unit, and for charts compared by height the span of the value axis,
+for several results together; a chart takes that scale with its result or later (`setScale`). An axis has a
+tick on its threshold only for a step the threshold is a whole number of, and no words longer than its
+gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
+(`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
+In the readout under the plot a figure and its unit are whole or not there. What else the line would say gives way in a fixed
+order: of two series the second, the word "nearest:", a marker's words (whole or not there as well: cut, they read as the series'
+name), the name, then of the time its seconds, its date and the rest (`readoutOf`).
+
+**Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
+version 9: the largest series decided how much of the smallest was left. The readability review measured it:
+0.125 s and 0.062 s both read "0.1", and of 36 rates 15 read "< 1" though they differ by a factor of 33. (b)
+As many decimals as the smallest value needs, for every figure ("414.216" beside "0.014"): digits nobody
+compares, and wider columns. (c) A letter for large figures alone ("41.2k" beside "3.20"): two scales in one
+column. (d) A unit for each row ("62.4 ms", "1.2 s"): the column cannot be compared at a glance. (e) The unit
+of the largest value: after one spike to 30 s three services at 40 to 70 ms all read "< 1"; and the median of
+all samples in place of the last ones: the figures compared are the last ones. (f) The page
+scales, the chart formats, as before: the app copied 144,000 values to turn a ratio into per cent, two
+functions chose units, and the chart called 2 GB on an axis in GiB "2,147,483,648". (g) Figures padded with
+no-break spaces to line up: they are copied, read out and searched with the cell; the room is made by the
+style sheet instead (`data-pad`). For the readout: (h) let the line be cut at its end, as through version 9: with three digits
+and seconds in the time, that was the figure on every phone, and "11.0G" read "11.0" (the design review's blocker); (i) a line of its own under
+the buttons at phone width: 20 px more on every chart of a phone, empty while nobody reads, and not needed down to 320 px; (j) the
+seconds before the name: where there is no room for both, the legend's head has the seconds, but the ring and the legend's rows name the series too, and
+the time is what a reader passes on.
+
+**Why.** People come to a legend to compare. Figures that are equal although the values are not are wrong
+answers without a sign that something is missing.
+
+**Would change if** results whose series share nothing but a query become common (a rate beside a count), where
+one unit for the column is a fiction: then a unit for each row, (d), with the points in line.
+
+
+**D118c. A result of many series is painted inside the 100 ms, and nothing says that an answer is awaited once it
+is there. The exception for 37 to 200 series lapses.**
+
+**Decision.** (1) What stands between the last byte and the picture is less. While the rest of an answer downloads,
+the app already works out each series' key and name; a line's path is written as bytes, in whole tenths and relative to the
+point before, and handed to the browser in one piece; the lowest and highest value of a window are read in one loop; a figure
+of the legend is written only where it changed; the colours of a view are saved when the page is idle. The drawing stays
+SVG and stays the same picture, but for places rounded to a tenth of a pixel. (2) `vz-progress` goes in the frame that shows
+what was waited for. The rule that it stays at least 300 ms once shown is taken out of the system. (3) The exception that
+would have let a result of 37 to 200 series miss the budget (`design-system/reviews/chart-speed/second-review.md`) never took effect,
+since its conditions were never all met. It lapsed on 2026-12-31, as it was written to, and is not prolonged: with 200 series the
+chart stands still 54 to 68 ms after the last byte on a desktop (`main` 68 to 77, three sessions) and 40 and 43 ms on a phone (`main` 130 and 131, two sessions), at the 75th percentile of 20 runs.
+That was measured on a quicker machine than the one the exception was written on; there, in the same proportion, a desktop would be at the limit (95 to 106 ms, modelled).
+
+**Alternatives.** For (1): (a) a canvas for the lines: it is drawn on the main thread all the same, and loses the style
+sheet, forced colours and the marks a test or a person's own style can reach; (b) a worker that reads and draws: the matrix
+is read as it arrives already, and what is left is the browser's own work with the picture; (c) coarse lines first and the rest a frame later: the system allows it,
+and it was not needed. For (2): (d) keep the line its 300 ms and count only the result in the tool: the figure would be right
+and the page wrong, with "Waiting for the query." over a drawn chart and over its unit; (e) keep the line and change
+its words ("Answered in 0.6 s"): true, and a second change after the one the person waited for; (f) hold the answer back
+until the line has had its time: a wait made for the sake of its indicator. For (3): (g) another date.
+
+**Why.** On a phone with 200 series the chart was painted 41 ms after the last byte, and "Waiting for the query." left it 80 to 100 ms
+later: the budget counts until the panel is still, so two thirds of what looked like slow drawing was that line. The
+minimum was there so that the line never flashes. But a wait always ends in a change of the region, the answer, an error or "Stopped", and that
+change is what the eye follows.
+
+**Would change if** a session of the budget on the machine it is judged on reads over 100 ms again (`third-review.md`, the
+session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
+than 400 ms, not its end.
+
+## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
+
+**Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
+versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
+the token every deploy has. The next deploy reads it before it uploads anything (`deploy/lib/good.mjs`):
+- What serves is that release: it goes back to that, as before.
+- What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
+  smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
+- The recorded release may not be restored over what has run since (the rules of every rollback, D46, D53, D69): it goes back to
+  what serves, if that is one whole release and may be restored.
+- Neither may, or no whole release is known: it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts. A promotion that fails
+  still puts the Workers it had promoted back to what they served seconds before, if that was one whole release.
+
+A rollback of some Workers is recorded as the mix it leaves, and as one that no smoke test passed.
+
+The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
+that Worker are restored. A record that cannot be read or written never fails a deploy.
+
+**Why.** The way back used to be whatever served when a run started. A deploy that was killed half-way left some Workers of
+the broken release serving, and the run that was meant to repair it kept those as "previous" and put them back. The bucket
+is one place that a run of the workflow, a laptop and a stage can all read and write with what they have; it outlives the
+workflow's artifacts, and goes away with a stage. A read after a write is consistent there.
+
+**Alternatives.** (a) Cloudflare's own list of deployments: it says what served, not what passed, and holds each Worker's
+history separately. (b) The artifact of the last successful workflow run: 90 days, needs a permission the deploy job does
+not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
+rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
+
+**Decision, what a deploy checks.** With a key in `SMOKE_KEY` the smoke test asks what a sender, a person, an agent and a rule
+would (`deploy/lib/checks.mjs`): samples, log lines and a trace are written and must come back, exactly; 4.5 MB of log lines, more
+than an ingest shard keeps to itself, must come back from a file in R2, because a viz that acknowledges and never stores passes
+every other check; `whoami` and one tool of `/mcp` must answer; and the tenant's rules must be evaluated. With a key that may
+write rules the check keeps a recording rule of its own while it runs, and its result must come back; with one that may only read them
+it asks when the tenant's watchdog was last evaluated. Everything written carries the run's id and leaves with the tenant's
+retention. Without a key the deploy passes on the rest, and its summary, the run's annotations and `smoke.json` carry a warning
+that names what was not checked and how to set the key.
+
+**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that stored
+nothing would have been called healthy, and one line of a log said so.
+
+**Alternatives.** (a) A deploy without a key fails: then nobody can release until the owner has set it, also a repair. (b) The
+one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just released, each taking up
+to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for one secret. (c) A key the
+deploy makes for itself with the credentials it has, for a tenant of its own: no chore and nothing long-lived outside Cloudflare,
+but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
+itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
+
+**Decision, what is not held against a release.** The same checks run before the upload too. A key that `whoami` refuses, or that lacks
+`write` or `read`, is asked again after the deploy; the checks are made if it works by then, and it is treated as no key if not. Where it is refused both times and what
+served was not a release that passed, the deploy ends with exit 1, and nothing is recorded or put back. A check that had failed already does not put the release that served back when nothing
+else fails: the new one stays, the deploy fails and says so, and the release is not recorded as good. This holds only where what served is
+what the deploy would go back to: that a stopped deploy's broken half failed says nothing of the last good release, which is then put back. `no_automatic_rollback` (`VIZ_NO_ROLLBACK=1`)
+does the same whatever the smoke test finds.
+
+**Why.** An expired key would have rolled back every healthy release after minutes of serving it, and the release that repairs a stuck flush
+would have been replaced by the broken one, because a backlog drains more slowly than a smoke test waits. A 401 does not say whether the key or what answers is at
+fault: after a stopped deploy of a release that refuses every key, the same release again would have passed and taken the place of the last good one on record. So a refusal
+counts against the key alone only where what served had passed. It is no reason to go back either, because the key may really have expired. *Cost:* one more run of the
+checks, some seconds and 4.5 MB of log lines where viz works, up to a minute and a half where it does not (modelled from their
+time limits). *Risk taken:* a check that fails once by chance before the deploy, and then for a reason of the release's, does not roll back;
+the deploy still fails, names it and gives the command that puts the older release back. And a second repair, after a first that stayed without
+passing, goes back to the last good release unless `no_automatic_rollback` is set, and a push to `main` cannot set it: the tool cannot tell a trouble of viz's surroundings from one of the first repair's.
+The plan, the summary of the release that stayed and the summary after such a rollback say so.
+
+**Alternatives.** (a) Refuse a deploy whose key does not work: then an expired key blocks a repair. (b) Only the input: whoever repairs a
+viz in a hurry has to know of it beforehand. (c) Give the checks more time: a backlog has no bound, and a release that is broken would serve longer.
+
+**Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
+binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
+anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
+workflow's input, or `VIZ_ACK_MIGRATIONS` in a shell.
+
+**Why.** A Worker without its queue or its cron answers every request and stores nothing. Nobody removes one by accident and
+notices it in a log.
+
+**Alternatives.** (a) Only a warning: a deploy from the workflow has no reader. (b) A list of allowed losses in `workers.json`: it
+would have to be emptied again after each release, or the next loss of the same name passes. (c) Compare with the last release's
+config in Git: it says what was meant, not what serves.
+
+**Decision, whether the start page draws.** The build is opened in Chrome where it is made, and its description says what the page
+drew. A build whose page draws nothing is not handed over. The machine that holds the Cloudflare token never opens it. Where there
+is no Chrome the build passes, with a warning in the log and again in the smoke test's.
+
+**Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
+root element in the document: it is there also when the script throws.
+
+**Would change if.** The deploy's own key, (c) under what a deploy checks, passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
+deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
+release has to be known to something that does not hold the deploy's token.
+
+## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+
+**Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
+400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
+with nothing honoured and ends. (3) The answer of any request ends at the latest 10 s after the longest a tool may take.
+
+**Why.** Only MCP 2025-03-26 has batches; later revisions removed them, and neither official SDK's client sends any
+(1.32.2 and 2.4.0, read in their sources), so 10 is room for a client nobody here has seen. The lists
+change only with a release or with the credential, and a stateless server has no connection to say so on, so it does not promise
+to. An answer ends whether or not every request in it was answered: a client may cancel one in the same batch.
+
+**Alternatives.** (a) Refuse batches altogether: simpler, but 2025-03-26 is a revision this server says it speaks. (b) The SDK's own
+bound, 100: more than any client needs. (c) Hand the subscriber's stream on as it is: a connection on which nothing would be said.
+
+**Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
+something to announce.
+
+## D136. An instant TraceQL metrics answer is Tempo's: one `value` a series, and no `samples`
+
+**Decision.** `GET /api/metrics/query` answers `{"series":[{"labels":[…],"value":0.2}]}`, as Tempo 3.1.2 was seen to do, and leaves
+out a series that has no number. `GET /api/metrics/query_range` is as it was. A value of 0 is written, which Tempo leaves
+out: a JSON reader takes an absent field for "nothing", and Grafana shows the written 0 as 0. `nestedSetParent` is answered
+where a query only asks whether a span is a root; compared with another number it stays refused, because the numbers are Tempo's own.
+
+**Why.** Before, both routes answered `samples`. Grafana reads `value` alone, found none and showed 0 for every series, without an
+error; an alert "more than 0 spans a second" could not fire (QRY-F1). The route is offered for Tempo's clients, so their reading is the contract.
+
+**Alternatives.** (a) *Both forms at once*, `value` beside a `samples` of one: nothing breaks for a reader of the old form, but the
+contract would promise for good a field that no client of Tempo reads. Nothing in viz read it. (b) *A new route for the new form*: Grafana
+calls this one. (c) *Leave out 0 as Tempo does*: the same to Grafana, and worse for every other reader.
+
+**Would change if.** Tempo's instant answer changes, or gains a time beside the value.
+
+## D137. The gateway refuses the API over plain http, and tells browsers to keep to https for one day at first
+
+**Decision.** Over plain http, on any host but a loopback one, the gateway answers 403 (`https_required`, with the https address)
+to a path of the API, to a method other than GET and HEAD, and to any request with `Authorization`; a page gets a 308 to https. Every
+https answer of the canonical host carries `Strict-Transport-Security: max-age=86400`, without `includeSubDomains` or
+`preload`; an alias host and workers.dev names do not carry it (`deploy/README.md`, "Schemes").
+
+**Why.** A program set up with an `http://` address and redirected goes on working, and nobody learns that its key is sent
+unencrypted; a refusal is seen in its log the first time. A page holds no key and people type addresses without a scheme. A
+cookie does not count: viz sets none, one it sets will be `Secure`, so one that comes over http is another site's. The
+short `max-age` limits what a mistake costs: a browser that has seen the header cannot be told otherwise before it ends.
+
+**Alternatives.** (a) Redirect everything: see above, and many senders do not follow a redirect on POST. (b) 426: it must name a
+protocol to change to on the same connection (RFC 9110 §15.5.22), which is not what is meant. (c) A `max-age` of a year at once.
+(d) The zone's settings alone: they are not in this repository, hold for sites that are not viz's, and do not reach a stage.
+
+**Would change if.** The header has been in production without trouble (then raise `max-age` to a year), the alias host goes, or a
+sender turns out to retry a 403 without end.
+
+## D138. A query over many series: its series files are read in pieces, and past 8 MiB of label sets the evaluating place reads them itself
+
+**Decision.** A series file is decoded 1,024 rows at a time, labels only where a series is not decided yet. Resolving a query's matchers
+keeps an id a series, a mark a row group, and the label sets of the selected series (the carrier) only up to 8 MiB; past that the
+carrier is let go, and whoever evaluates reads the series files as before D41. A plan (`/api/v1/plan`) resolves the matchers too, so
+that it can say what `max_series`, `max_step_points` and `max_samples` will answer.
+
+A leaf of a split holds the label sets of its own part, at most 8 MiB of them (their text and 40 bytes a label). A split is cut for 4 MiB
+a part where the matchers were resolved; a part that turns out to have more is refused by its leaf before anything is written, with the
+whole number, and the query is cut again, at most twice. When there are no more parts to have, the query is refused
+(`max_label_bytes`) and the refusal says what loads fewer.
+
+The bound comes before `maxQuerySeries` for ordinary series: 32 parts hold 256 MiB so counted, about 475,000 series with ten ordinary labels (computed;
+565 bytes counted for each). When the tail does not fit the coordinator, at most `maxTailReadParts` (16) parts, over all runs, may read it (D54): the first
+split is then sized by the label sets of what was read of the tail, and a query that needs more than those parts is refused, naming both limits, until the
+tail is flushed. The reads of refused runs are in the answer's figures.
+
+**Why.** What one isolate holds must not grow with the label sets it passes. Measured here: resolving
+123,000 series with labels of about 680 bytes takes 63 MiB of WebAssembly memory (`engine/query/README.md`, "Many series"), and as much on a stage, whose leaves held 53 at most. The carrier saves one
+place a second parse; a query over more series than fit in it mostly runs over leaves, which read their own parts. A leaf's memory
+follows the bytes of its label sets more closely than their number, for a few long labels as for many short ones (measured here), and a leaf
+shares its isolate with others, so the bound leaves room (`query/README.md`, "What a part holds").
+
+**Alternatives.** (a) A lower `max_query_series`: it bounds what a query loads, not what finding its series holds. (b) No
+carrier at all: every query that is resolved would parse its label sets twice. (c) Resolve in the leaves: one more round of calls
+for every such query. (d) A plan from the ledger alone, as before: it counted every series that shares a row group with the query's own.
+(e) Only the size of the split, no bound: a query that selects by name alone is not resolved, so the size is not known before the leaves
+read. (f) Only the bound: most queries over many series would run twice. (g) Resolve every query first: a round of reads and a parse of
+all its label sets for queries that do not need it. (h) An estimate from the series files' sizes: how far labels compress depends on what is in them.
+(i) More than `maxTailReadParts` readers for such a query: each scans the shards' tails on the object
+that acknowledges writes.
+
+**Would change if.** Queries in one place over 10,000 to 20,000 series with long labels turn out to be common and the second parse to
+matter (then a larger bound), or series files get an index of labels; for the leaves, if `max_label_bytes` refuses queries people need
+(then more leaves, or parts evaluated one after another); or if queries by name alone over so many series are common: each is run twice, 6 to 10 s for
+123,000 series on a stage (then the ledger keeps the bytes of a file's label sets, so that the first split is right).
+
+## D139. The control API does what a request asks for or refuses it, and an answer says what applies
+
+**Decision.** (a) *One way to ask for a dry run* (`contracts/dry-run.ts`), for control and the monitors API: `dryRun`, `true` or `false`,
+in the body or the query of every write. Another value, another spelling of the name, `true` in one place and `false` in the other, or a body that cannot hold the field
+is a 422 and changes nothing. It is read once, for every route, before the operation runs.
+
+(b) *Nothing in a query is ignored.* The route table (`control/src/routes.ts`) names the parameters of each route. Any other is a 400
+(`unknown-parameter`), as is a value outside a parameter's list, or a name that is sent twice and has one value
+(`bad-parameter`). Only a variable (`var.<name>`) has several values so, and `dryRun` keeps the rule of (a): every value must be the same. A time is RFC 3339 with a zone (`contracts/time.ts`, with which the app's mock reads one too).
+
+(c) *The answer to a dry run cannot be taken for the change.* `"dryRun": true` is its first field, the rest is what the change would answer. A key or a proposal that would have been made has
+no id, prefix or secret there, and the answer no `ETag`. A dashboard has the `revision` and the `number` that the change would give it: a revision follows from the content, so the change itself, made from the same
+state, gets the same, and a script can compare the two. The exception is `POST /oauth/approve`: the approval page shows a person its dry run.
+
+(d) *A settings section says what applies.* `effective` is the value with the default of every field left out and without the fields that nothing
+applies; `notApplied` names those. `{}` is a value: every field at its default. The document may be sent back as it was read with `value` changed. What viz sets beside `value`
+must then be as it is now, or be left out. `webhookSecretSetAt`, which is inside `value`, is never taken from the request, and `ignored` in the answer says so when it differs.
+
+(e) *Days for rollups are refused*, since viz makes none. A tenant that stored some may send them back unchanged, and they go when they are left out.
+The record `retention:<tenant>` always has `metric_samples_days`, because the janitor expires nothing by a record without it.
+
+(f) *An extra field of an error never replaces one of the six that every error has.* The state of a closed proposal is `proposalStatus`.
+Whoever may propose and tries to apply is told the request that proposes the same, or that there is none.
+
+(g) *The audit log of a dashboard has its proposals.* `targetId` with its id also finds the entries of the proposals for it, which name it in `after`. No column was
+added: a filter by target already reads the log from its end, since none of the filters has an index.
+
+(h) *Every error of the agent JSON API is problem details*, a tool's refusal too, with the tool's own fields beside the six.
+
+(i) *A PromQL query that a write brings is put to the query service* (`/api/v1/plan`, `control/src/querycheck.ts`), and one that cannot be read is a warning beside those
+of `lint`. The Worker asks after the tenant's object has answered, with the caller's own key: at most 30 queries, three at a time, three seconds in all. It asks for a plan at the
+beginning of 1970, where no tenant has data: a plan for now reads the files that describe the selected series (D138), and what is asked is only whether the expression can be read. What it could not ask, past the thirty, without an answer or
+without the scope `read`, is counted in `queriesNotChecked`, and nothing is refused. Four things are neither checked nor counted: LogQL and TraceQL; a query that the defaults of its variables do not fill in (`lint` has `bare-variable` for it);
+the uses of a fragment after its first, which differ in their arguments only; and what only the data can tell. A query that names its own time (`@`) is planned for that time, so files may be read for it, within the three seconds. viz-control therefore binds viz-query and is deployed after it.
+
+(j) *The OpenAPI document describes everything the control API takes and answers*: the schema of `viz.dashboard/v1` itself, taken from `dashboard/src/schema.ts`, one schema for the
+value of each section, every status, every field. `control/test/helpers.ts` holds every answer of every test against it with the reader that the suites use on a deployment (`e2e/lib/contract.mjs`),
+so a field that is added without a word there fails.
+
+(k) *The list of keys says where last use comes from only when something reports it.* `usage` is null until then, which is so for every tenant today.
+
+**Why.** A script that quotes `true`, or a filter with a typing error, got an answer that looked right: the key was deleted, the whole log was returned.
+Whoever set a limit that nothing reads was told that it applied. A refusal costs one more request; an answer that misleads costs what it was asked to protect.
+
+**Alternatives.** (a) *Take `"true"` and `1` as a dry run*: the next spelling is carried out again. *Take every other value as a dry run*: a change somebody
+wants is then not made, and `"false"` would be one. (b) *Ignore and warn in the answer*: a program does not read warnings. (c) *An outcome of its own* (`would-apply`): every client that reads the outcome would need to know two
+words for each. (d) *Refuse the six limits that nothing applies*: values that tenants have stored could no longer be sent back, and
+a limit set today is meant to apply once a reader exists. For rollups that is different: a person who shortens raw days because hourly ones are kept for a year loses the year. (i) *Parse in control*: a second parser would accept other queries than the one that runs them, and control's Worker would carry the engine. *Refuse a query that cannot be read*: a dashboard could not be saved while the query service is away, and one with a single broken query could not be repaired panel by panel. *Ask with a key of control's own*: a caller without `read` would learn what the engine says of the tenant's data. (d) *Refuse the document when `webhookSecretSetAt` differs*: it
+differs whenever somebody set the secret in between, and nothing is lost by the rest. (f) *Allow dry runs with `dashboards:write` for every change*: the
+answer to a dry run of applying or deleting is what a person with that right would see; scopes stay exact, and the documentation says which changes need `dashboards:apply`.
+
+**Compatibility.** No storage or record version changes. Requests that worked by being ignored are now refused: an unknown parameter, one sent twice, `?dryRun=1`, a date without a time. `status` of `proposal-closed` was a word and is 409.
+
+**Known limit.** A JSON body that has the field `dryRun` twice counts as its last one says: the parser of the runtime keeps no other, so nobody can see that they differ.
+
+**Would change if.** Something applies one of the limits (then its name leaves `NOT_APPLIED`), or rollups are built.
+
+## D140. A name or a value is built up to its limit, and refused with the first reason that is met
+
+**Decision.** Ingest builds a label name, a label value, a metadata name or value, a log line and the JSON of a nested value up to its own limit and at most a
+piece of 1,024 characters more. A point's labels are read up to one more than a series may have, the metadata of a log level up to one more than a record may have,
+a resource's labels up to the size of a batch. What comes after that is not read. No limit changes, and what was stored before is stored
+byte for byte as before, but for the second case below. The contract is `contracts/BATCH.md`, "Decode limits".
+
+Two things follow for a sender. A point or a record that breaks two rules is refused with the one that is met first, which can now be the number of its labels. And a
+resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
+
+What a resource and a scope give to every one of their log records is made once: named, checked and measured when they are read, put in order and written when the first record that is stored needs it.
+A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can. A metric without points has nothing to name or
+to refuse, so nothing of it is worked out.
+
+**Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
+was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.
+
+**Alternatives.** (a) A lower limit for the whole body: it refuses large ordinary requests and leaves the relation of one value to its limit as it was. (b) A budget of bytes built for each
+request: one number for everything, but which record is refused then depends on what stood before it in the same request. (c) Measure each value first and build it afterwards: two readings of every
+ordinary value to save work on the rare one. (d) Truncate instead of refuse: a sender would not learn that its data changed.
+
+For the metadata of log records: (e) A most for the bytes of metadata read in one request, as the series table has one for labels: a number that large ordinary requests can meet, for work that need not be done.
+(f) Encode the resource's metadata once in the batch and let the reader put the lists together: smaller batches, but another batch format for every reader and for the shard, and the row key of a record is over the whole metadata.
+
+**Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
+pay for the pieces (measured here: no difference beyond the noise).
