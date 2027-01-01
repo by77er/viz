@@ -1,6 +1,6 @@
 # The Query page says how a chart of log lines is made (2027-01-01)
 
-**Status: waits for a review by somebody who did not write it.**
+**Status: approved with changes by somebody who did not write it (`review.md`: no major, four minors, two nits), and all six are repaired.**
 
 Text, one code block and a list only: no token, class or component is new or changed. What it describes is D115 in `design/DECISIONS.md`.
 
@@ -10,8 +10,8 @@ lines that a parser cannot read, and wants to know what to change; and someone w
 | Where | Before | After |
 |---|---|---|
 | `/docs/query`, Loki API | after the example, its `severity_text` | the same, then "Charts of log lines": which charts have one series for each group, what to add to the others, and a query that counts the lines that did not parse |
-| | | "Differences from Loki": three, one point each |
-| `/docs/query`, Not supported | functions are not named | which functions of PromQL, LogQL and TraceQL are refused, `lookback_delta`, hints, and the longest text of a query |
+| | | "Differences from Loki": four, one point each |
+| `/docs/query`, Not supported | functions are not named | which functions of PromQL, LogQL and TraceQL are refused, a point for each language, `lookback_delta`, hints, and the longest text of a query |
 
 `/docs/changelog` gains an entry and is not pictured.
 
