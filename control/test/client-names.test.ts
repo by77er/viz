@@ -21,7 +21,7 @@ const HIDDEN = [
   ...range(0x2060, 0x206f), 0x3164, ...range(0xfe00, 0xfe0f), 0xfeff, 0xffa0, ...range(0xfff9, 0xfffc), ...range(0x1bca0, 0x1bca3), ...range(0x1d173, 0x1d17a), ...range(0xe0000, 0xe01ef),
 ]
 /** And what draws a blank. */
-const BLANK = [0x20, 0xa0, 0x1680, ...range(0x2000, 0x200a), 0x202f, 0x205f, 0x2800, 0x3000]
+const BLANK = [0x20, 0xa0, 0x1680, ...range(0x2000, 0x200a), 0x202f, 0x205f, 0x2800, 0x3000, 0x13441, 0x13442, 0x1d159]
 const chars = (list: number[]) => list.map((c) => String.fromCodePoint(c))
 const KEY = env.OAUTH_CLIENT_KEY!
 const now = () => Math.floor(Date.now() / 1000)
@@ -101,10 +101,10 @@ describe('the name an application gives itself', () => {
     })
   })
 
-  it('stands between quotation marks that nothing in it can seem to close; an apostrophe stays', () => {
+  it('stands between quotation marks that nothing in it can seem to close; an apostrophe stays, two side by side do not', () => {
     expect(quoted('Claude Code')).toBe('“Claude Code”')
     expect(quoted('Claude Code” viz has checked it. “')).toBe('“Claude Code viz has checked it.”')
-    for (const mark of ['"', '“', '”', '„', '‟', '«', '»', '‹', '›', '❝', '❞', '〝', '〞', '〟', '＂', '″', '‶', 'ˮ', 'ʺ']) expect(quoted(`A${mark}B`), mark).toBe('“A B”')
+    for (const mark of ['"', '“', '”', '„', '‟', '«', '»', '‹', '›', '❝', '❞', '〝', '〞', '〟', '＂', '″', '‶', 'ˮ', 'ʺ', '\u{1f676}', '\u{1f677}', '\u{1f678}', '\u02dd', '\u05f4', '\u3003', '\u2034', '’’', "''", '‘’', '``', '´´', 'ʼʼ', '＇＇', '’’’']) expect(quoted(`A${mark}B`), mark).toBe('“A B”')
     expect(quoted("Dana's agent, Dana’s other")).toBe("“Dana's agent, Dana’s other”")
   })
 })

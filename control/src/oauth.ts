@@ -20,7 +20,7 @@ import {
   hostAliases,
   oauthResources,
 } from '../../contracts/oauth'
-import { INVISIBLE_CLASS } from '../../contracts/text'
+import { BLANK_SIGNS, INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { B62, randomId } from './util'
 
@@ -450,22 +450,23 @@ export function decodeRequest(handle: unknown): AuthzRequest | null {
 }
 
 const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
+const WHITE = new RegExp(String.raw`[\s${BLANK_SIGNS}]+`, 'gu')
 /** Marks drawn over or under the letter before them. Tibetan and pointed Hebrew put three on one letter; more are drawn over the lines beside it. */
 const TOO_MANY_MARKS = /([\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]+/gu
 const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
 /**
  * Untrusted text from a client (its name), made safe to show as one line: what shows as nothing becomes a space, white space is
- * one space, letters are in one form (NFC) with at most three marks each, and it is cut, between letters. The empty braille cell (U+2800)
- * counts as white space: it draws a blank, though Unicode calls it a sign. A name of which nothing shows is "unnamed
- * application". Doing it again changes nothing.
+ * one space, letters are in one form (NFC) with at most three marks each, and it is cut, between letters. A sign that is drawn as a blank
+ * (contracts/text.ts, `BLANK_SIGNS`) counts as white space. A name of which nothing shows is "unnamed application". Doing it
+ * again changes nothing.
  */
 export function displayName(s: string): string {
   const one = s
     .replace(INVISIBLE, ' ')
     .normalize('NFC')
     .replace(TOO_MANY_MARKS, '$1')
-    .replace(/[\s\u2800]+/g, ' ')
+    .replace(WHITE, ' ')
     // A mark at the start has no letter of the name to stand on: it would be drawn over whatever is before the name.
     .replace(/^[\s\p{M}]+/u, '')
     .trimEnd()

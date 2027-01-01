@@ -9,7 +9,7 @@ import { Client, InsufficientScopeError, SdkHttpError, StreamableHTTPClientTrans
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES } from '../../contracts/oauth'
+import { OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, OAUTH_WORDS_VERSION } from '../../contracts/oauth'
 import { hasScopes, retryAfterSeconds } from '../src/auth'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
 import { readCapped } from '../../contracts/body'
@@ -331,6 +331,14 @@ describe('scopes, audience and tenancy at the resource', () => {
     const misbound = harness({ env: { OAUTH: env.OAUTH_AS_RULER } })
     expect((await list(s.access, misbound)).status).toBe(503)
     expect((await list(s.access, misbound)).body.error.data.code).toBe('oauth-unavailable')
+  })
+})
+
+describe('the wording a grant was approved under (D107, point 9)', () => {
+  it('has one version, so there is nothing that an older grant may not reach', () => {
+    // It fails when the version is raised. Then a grant under an older one (`IntrospectionResult.wordsVersion`; absent: 1) is to be served no more than the
+    // words of its version said, and the tests of that stand here in place of this one.
+    expect(OAUTH_WORDS_VERSION).toBe(1)
   })
 })
 

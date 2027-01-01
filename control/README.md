@@ -1540,7 +1540,7 @@ in `scripts/mutants.mjs` named "D107:", on a copy, against `authorize-forms`, `a
 since their tests were changed: a name that an earlier release signed is now asked of `verifyClientId` itself (the page's facts clean it once more), and a test of half a character compares
 it escaped, because the character itself ended the test runner's report. `mcp/` against the same contracts: 269 of 269 in 14 files, `tsc` clean.
 
-2026-12-24, D107, second round (refusals in viz's own words, a count for each use and sender, what a wider scope includes, limits that say what could make room, names, a
+2026-12-24, D107, second round (refusals in viz's own words, a count for each use, what a wider scope includes, limits that say what could make room, names, a
 used code that stays when its grant ends, the wording a grant was approved under): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 488 of 488 in 35
 files; `tsc` clean. New: `test/client-names.test.ts` and `test/words-version.test.ts`; the other cases are in the files of the behaviour they
 belong to.
