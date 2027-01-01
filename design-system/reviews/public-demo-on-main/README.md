@@ -3,8 +3,8 @@
 What changed for a person: the app, when the page it was served in says that it is a recording (D97,
 `contracts/public.ts`). A page without that `meta` element is main's page, but for three things that change there on
 purpose, after the first review: a monitor says "The ruler runs the same query, which is why the monitor cannot be evaluated"
-only beside a query refused for what it says; a note's list whose items all begin with a link is the system's list of links; and a link to the
-app's own origin, in a note or as a monitor's runbook, opens in place. The last section says how that was checked.
+only beside a query refused for what it says; a note's list whose items all begin with a link is the system's list of links; and a link to a
+page of the app, in a note or as a monitor's runbook, opens in place, while everything else opens a new tab, which has no key. The last section says how that was checked.
 
 This is the recording mode that `../public-demo-frozen/` was approved for (its `review-3.md`), brought to the
 app as it is now, with three additions: Explore's start page offers five queries; the monitor page of a
@@ -12,9 +12,10 @@ detector says why no threshold line is drawn, and writes its threshold as text, 
 dashboards and notes were reworked (`demo/src/catalog.ts`), so that the landing page says what is happening and
 leads on.
 
-**The first review rejected it** (`review-1.md`, with its images in `review-1-images/`): two blockers, three majors, five
-minors. All ten are repaired; the line "Disposition" under each says how. **The images here show the repairs, and are not reviewed
-yet**: nothing here is a verdict.
+**The first review rejected it** (`review-1.md`, images in `review-1-images/`): two blockers, three majors, five minors. **The
+second look** (`review-2.md`, `review-2-images/`) found all ten repaired and rejected it for two findings in the new waiting state,
+with three minors. All five are repaired too; the line "Disposition" under each finding says how. **The images here show
+the last repairs, and are not reviewed yet**: nothing here is a verdict.
 
 ## How the images were taken
 

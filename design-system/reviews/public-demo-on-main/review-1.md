@@ -52,7 +52,7 @@ Two blockers and three majors. The base is sound and each fix is small. The rubr
 - **Do instead:** treat an address of the page's own origin as a link inside the app, and keep the new tab for other origins. In a local copy the links then also stay in the copy; today they leave for the public address.
 - **Cause:** `main` opens every note link this way. The demo depends on it for its main path.
 
-**Disposition:** Fixed, on every deployment. An address of the app's own origin opens in place, any other in a new tab. The demo's notes link by path, so a copy stays in the copy. A monitor's runbook is a whole address, as the ruler takes no other: in place on `demo.viz.bitcru.sh`, a new tab from a copy elsewhere.
+**Disposition:** Fixed, on every deployment. A page of the app opens in place, any other address in a new tab, which has no key. The demo's notes link by path, so a copy stays in the copy. A monitor's runbook is a whole address, as the ruler takes no other: in place on `demo.viz.bitcru.sh`, a new tab from a copy elsewhere.
 
 ### M3. One figure has different values on neighbouring pages
 
