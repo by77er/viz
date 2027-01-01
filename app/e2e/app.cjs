@@ -383,7 +383,8 @@ async function main() {
         requestAnimationFrame(frame)
       })
       await page.click('[data-testid=run]')
-      await page.waitForSelector('[data-testid=progress]', { timeout: 5000 })
+      // Drawn at least once: on a loaded machine the first frame after the line can take longer than 80 ms.
+      await page.waitForFunction(() => window.__frames.line > 0, null, { timeout: 5000 })
       await sleep(80)
       answer()
       await page.waitForFunction(() => window.__frames.after >= 20, null, { timeout: 5000 })
@@ -850,7 +851,7 @@ async function main() {
       const help = await text(page, 'main')
       check('review 2, M1: Help says the palette lists the commands of the page it is opened on, and that each is also a control', help.includes('The command palette lists the commands of the page it is opened on.') && help.includes('every command is also a control on its page'))
       const helpSections = await page.evaluate(() => [...document.querySelectorAll('main h2.vz-section-title')].map((h) => h.textContent.trim()))
-      check('released views: Help has sections for the documentation, Explore, Dashboards, Monitors, the keyboard and API keys', helpSections.join(',') === 'Documentation,Explore,Dashboards,Monitors,Keyboard,API keys', helpSections.join(','))
+      check('released views: Help has sections for the documentation, Explore, Dashboards, Monitors, the keyboard and your key', helpSections.join(',') === 'Documentation,Explore,Dashboards,Monitors,Keyboard,Your key', helpSections.join(','))
       // m12: a query that finds the API unreachable raises the page's banner, and is asked again by itself when the API answers.
       await page.goto(url(Q_RATE)); await ready(page)
       let sentWhileDown = 0
@@ -1022,6 +1023,58 @@ async function main() {
       check('APP-F12: the table shows an infinite value and NaN as the API writes them, not as empty cells', inf.length === 4 && inf.every((c) => c === '+Inf') && nan.length === 4 && nan.every((c) => c === 'NaN'), JSON.stringify([inf, nan]))
       await ctx.close()
 
+      // F26: what is typed is what a range or a step asks, and it is still there after a reload.
+      {
+        const { ctx, page } = await newPage()
+        const asked = []
+        page.on('request', (r) => { if (/\/query_range/.test(r.url())) asked.push(queryOf(r)) })
+        const inEditor = () => page.evaluate(() => document.querySelector('.cm-content')?.textContent ?? null)
+        await page.goto(url(Q_RATE)); await ready(page)
+        await typeQuery(page, Q_CPU); await page.keyboard.press('Escape')
+        await page.reload(); await ready(page)
+        await page.waitForSelector('.cm-content')
+        const back = { typed: await inEditor(), drawn: await text(page, '[data-testid=result-query]') }
+        check('APP-F26: a query typed and not run is still in the editor after a reload, over the result of the one that was', back.typed === Q_CPU && back.drawn === Q_RATE, JSON.stringify(back))
+        check('… and is kept nowhere once the editor has it', (await page.evaluate(() => sessionStorage.getItem('viz.draft'))) === null)
+        asked.length = 0
+        await page.click('[data-testid=preset-1h]')
+        const ran = await answers(page, Q_CPU)
+        check('APP-F26: a range preset asks the query that is typed, once', ran && asked.join() === Q_CPU, JSON.stringify({ ran, asked }))
+        await typeQuery(page, Q_MEM); await page.keyboard.press('Escape')
+        asked.length = 0
+        await page.fill('[data-testid=step]', '30 s')
+        await page.keyboard.press('Enter')
+        check('… and so does a step', (await answers(page, Q_MEM)) && asked.join() === Q_MEM, asked.join(' | '))
+        await ctx.close()
+      }
+
+      // F21: the device's clock is wrong. The mock says when it answers, as the API does.
+      {
+        const hook = (on) => fetch(`${MOCK}/__mock/clock?on=${on}`)
+        await hook(1)
+        const at = async (ahead) => {
+          const { ctx, page } = await newPage()
+          await ctx.addInitScript(lib.clock.shiftDate, ahead)
+          const ends = []
+          page.on('request', (r) => { if (/\/query_range/.test(r.url())) ends.push(Number(new URLSearchParams(r.postData()).get('end')) - Date.now() / 1000) })
+          await page.goto(`${APP}/explore?${new URLSearchParams({ q: Q_RATE, from: 'now-1h', to: 'now' })}`); await ready(page)
+          await sleep(600)
+          const said = await page.evaluate(() => document.querySelector('[data-testid=clock-banner]')?.textContent.replace(/\s+/g, ' ').trim() ?? null)
+          const first = ends.at(-1)
+          ends.length = 0
+          await page.reload(); await ready(page)
+          const out = { said, off: Math.round(first), reload: ends.map(Math.round), kept: await page.evaluate(() => sessionStorage.getItem('viz.clock') !== null) }
+          if (ahead === 120_000) await axe(page, 'Explore on a device whose clock is wrong', check)
+          await ctx.close()
+          return out
+        }
+        const [right, ahead, behind] = [await at(0), await at(120_000), await at(-120_000)]
+        await hook(0)
+        const near = (r) => Math.abs(r.off) <= 31 && r.reload.length === 1 && Math.abs(r.reload[0]) <= 31
+        check('APP-F21: on a device 2 min ahead or behind a range that ends now ends at viz\'s now, after a reload from the first query on, and a banner says by how much the device is wrong', near(ahead) && near(behind) && ahead.said === 'This device\'s clock is 2 min ahead. The times on this page are by viz\'s clock instead.' && behind.said === 'This device\'s clock is 2 min behind. The times on this page are by viz\'s clock instead.', JSON.stringify({ ahead, behind }))
+        check('… and on one that is right nothing is said or kept', right.said === null && !right.kept && near(right), JSON.stringify(right))
+      }
+
       // F7: the editor's file is gone (a release replaced it), or its request dies.
       for (const [how, answer] of [['404', (r) => r.fulfill({ status: 404, body: 'gone' })], ['cut off', (r) => r.abort('connectionreset')]]) {
         const { ctx, page } = await newPage()
@@ -1084,6 +1137,8 @@ async function main() {
       await other.waitForSelector('[data-testid=sign-in]')
       check('another tab is not signed in: the key lives in the tab it was pasted into', (await other.evaluate(() => sessionStorage.getItem('viz.key'))) === null)
       await other.close()
+      // A query typed and not run, kept over a reload whose editor has not loaded when the person signs out.
+      await page.evaluate((of) => sessionStorage.setItem('viz.draft', JSON.stringify({ of, text: 'mine' })), Q_RATE)
       await page.goto(`${KEYED}/settings`)
       await page.waitForSelector('[data-testid=sign-out]')
       const who = await text(page, '[data-testid=settings-key] dl')
@@ -1091,6 +1146,7 @@ async function main() {
       await axe(page, 'settings', check)
       await page.click('[data-testid=sign-out]')
       await page.waitForFunction(() => sessionStorage.getItem('viz.key') === null)
+      check('APP-F26: signing out forgets what was typed as well', (await page.evaluate(() => sessionStorage.getItem('viz.draft'))) === null)
       await page.goto(deep)
       await page.waitForSelector('[data-testid=sign-in]')
       check('Sign out forgets the key; Explore asks for one again and says why', ['You are signed out', 'Sign in'].includes(await text(page, '[data-testid=sign-in] h1')))

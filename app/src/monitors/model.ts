@@ -349,6 +349,9 @@ export function thresholdWords(m: Pick<Monitor, 'condition' | 'message' | 'query
 }
 
 /** What a condition's comparison has found, before the threshold: "Above 2%". */
+/** What the query did when the monitor began to wait: passed its threshold, on either side, or what else its rule asks for. */
+export const passedWord = (op: string): string => (op.startsWith('<') ? 'Below' : op.startsWith('>') ? 'Above' : 'Pending')
+
 const OP_WORDS: Record<string, string> = { '>': 'Above', '>=': 'At or above', '<': 'Below', '<=': 'At or below', '==': 'At', '!=': 'Not at' }
 
 export interface HistoryLine {

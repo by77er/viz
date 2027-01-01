@@ -9,6 +9,7 @@ import { windowOf } from '../dashboards/model'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
 import { Age, useWaiting } from '../explore/waiting'
 import { isFrozen, now as clockNow } from '../lib/clock'
+import { useClockSet } from '../lib/deviceClock'
 import { useConnection } from '../lib/connection'
 import { READ_EVERY_MS, useReadAgain } from '../lib/readAgain'
 import { alignSeries, type SampleColumns } from '../lib/series'
@@ -25,7 +26,7 @@ import { listKey } from './MonitorsListPage'
 import { AppLink, placeOf } from '../shell/AppLink'
 import { LIMITED_TEXT, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, stateWords, telling, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type Action, type MonitorsSearch, type Undo } from './model'
+import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type Action, type MonitorsSearch, type Undo } from './model'
 import { ChartFailure } from './ChartFailure'
 import { Status, Words } from './Status'
 
@@ -792,10 +793,9 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
   // Primitives, not the condition object: each read of the monitor parses a new one, and a new object would redraw the chart (M-B1).
   const { activeAt, firingSince, name } = monitor
   const threshold = monitor.condition?.threshold ?? null
-  // What the query did when the monitor began to wait: passed its threshold, on either side, or what else its rule asks for.
   const op = monitor.condition?.op ?? ''
   const below = op.startsWith('<')
-  const began = below ? 'Below' : op.startsWith('>') ? 'Above' : 'Pending'
+  const began = passedWord(op)
   const next = useMemo<Picture | null>(() => {
     if (!samples || samples.series.length === 0) return null
     const { start, end, step } = samples.window
@@ -831,6 +831,8 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
     wanted.current = true
     askNow.current()
   }, [refreshes])
+
+  useClockSet(ask)
 
   const shown: Samples | null = drawn ?? samples ?? null
   // When a query refused for a recording's limit is asked again; null: it is no such refusal.
