@@ -212,6 +212,8 @@ query is at the 300 ms median, and a trace by id is inside one second without th
   not need.
 - **Cause:** `docs/lib/openapi.mjs:20`: one helper gives every query path Prometheus' answer and errors.
 - **Fix:** small.
+- **Repaired** (D124): each query path has its own answer, errors and parameters. A test sends every parameter of the
+  list to every path and sees which ones it reads, and QRY-43 asks a deployment for each form of an answer.
 
 ### QRY-F7 (minor): a PromQL typing error is refused without its place
 
