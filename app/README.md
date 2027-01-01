@@ -398,8 +398,8 @@ holding the descriptor of `contracts/public.ts`. **Without that element nothing 
 makes the same requests, draws the same pages and says the same words as if this section did not exist.
 The gateway never writes the element.
 
-Three things did change on every deployment, on purpose, after the design review of the demo
-(`design-system/reviews/public-demo-on-main/review-1.md`):
+Four things did change on every deployment, on purpose, after the design reviews of the demo
+(`design-system/reviews/public-demo-on-main/`, `review-1.md` and, for the last, `review-3.md`):
 
 1. A monitor's page says "The ruler runs the same query, which is why the monitor cannot be evaluated" only when the query
    is refused for what it says (400, 422), and not for an answer that has nothing to do with the ruler
@@ -409,6 +409,8 @@ Three things did change on every deployment, on purpose, after the design review
 3. A link in a note, and a monitor's runbook, that leads to a page of this app opens in the same tab, and a note may
    write it as a path (`/monitors`). Everything else opens a new tab, which has no key: other sites as before, and what else this
    origin serves, such as the documentation (`src/shell/AppLink.tsx`, whose list of pages a test holds to the router's).
+4. Help no longer says that a text note is not drawn (`src/shell/HelpPage.tsx`): it has been since the third design review of
+   dashboards.
 
 ### What is implemented (recording)
 
@@ -455,7 +457,7 @@ whose kind is `recording`, and has its requests recorded (`demo/README.md`, "Add
 Main is c98a86f1, the commit this was built on. Both trees were run the same way on GitHub's runners (Ubuntu
 24.04, 4 cores, Chromium of Playwright 1.63), on 2026-12-24, each with its own production build.
 
-**A page that is not a recording is main's page**, but for the three things above. What follows was measured before they
+**A page that is not a recording is main's page**, but for the four things above. What follows was measured before they
 were made, and holds for everything else; the mock's notes, monitors and refusals show none of the three (its suites count the
 same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.ts`).
 
@@ -509,10 +511,11 @@ same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.
   budget on main misses it here too: a dashboard's slowest panel on screen, counted from the answer's last byte (205 ms
   on main, 195 here, on desktop). Every row is in `e2e/measurements/d97-*.compare.md`.
 
-- *After the three changes, and with the chart as a module (D118)*, on 2027-01-01, on the machine this was written on, against main at
+- *After the first three changes, and with the chart as a module (D118)*, on 2027-01-01, on the machine this was written on, against main at
   c8cff613: **the same 100 pages have the same pixels, words and requests, all 100**. `npm test` 326 of 326, and with
   `deploy/ci/browsers.mjs run` `app` 159 of 159, `dashboards` 130 of 130, `monitors` 88 of 88, `errors` 14 of 14, `prod` 24 of 24,
-  `spacing` 479 of 479, `layers` 212 of 212, `keys` 135 of 135. The speed was not measured again.
+  `spacing` 479 of 479, `layers` 212 of 212, `keys` 135 of 135. The speed was not measured again. With main at #62 merged and the
+  words of Help changed, the same day: `npx tsc --noEmit` clean, `npm test` 397 of 397.
 
 **A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
@@ -539,9 +542,8 @@ Not done: the browser suites do not know recordings (no mock serves one); the to
 
 ### Known risks (recording)
 
-- `RECORDING_META` and the descriptor's shape are written twice: in `contracts/public.ts` and in
-  `src/lib/recording.ts`, because the app's build does not take `contracts/`. The demo's tests read what
-  its Worker serves with the app's own reader, so a difference fails there, not here.
+- No test here opens a document that says it is a recording: the app's name for the element and the descriptor's fields are the
+  contract's (`contracts/public.ts`), and the demo's tests read what its Worker serves with the app's own reader.
 - A view that reads `Date.now()` where it should read `now()` shows ages of weeks on the demo. The unit
   tests hold the views that exist; the demo's tour looks for such words on every page.
 

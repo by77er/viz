@@ -6,8 +6,7 @@ import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import worker, { frozenOf, type Env } from '../src/worker'
 import { api, canonical, LANDING, NOTICE } from '../src/api'
-import { parseRecording, RECORDING_META as APP_META } from '../../../app/src/lib/recording'
-import { RECORDING_META } from '../../../contracts/public'
+import { parseRecording } from '../../../app/src/lib/recording'
 import site from '../../../contracts/site.json'
 import tokens from '../../../design-system/project/tokens.json'
 import recording from '../recording/recording.json'
@@ -53,7 +52,6 @@ describe('what it says it is', () => {
       expect(JSON.parse(json), path).toEqual(said)
       expect(parseRecording(json), path).toEqual({ tenant: 'demo', notice: NOTICE, frozenAt: T, expiresAt: EXPIRES, heldFrom: T - 25 * HOUR, landing: LANDING, examples: EXAMPLES.map((x) => ({ title: x.title, q: x.query })) })
     }
-    expect(APP_META).toBe(RECORDING_META)
     // HEAD has the document's headers and no body.
     const head = await get('/dashboards', { method: 'HEAD' })
     expect(head.status).toBe(200)

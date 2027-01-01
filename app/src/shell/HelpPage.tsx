@@ -106,7 +106,7 @@ export function HelpPage() {
             <p className="vz-text">
               {"Dashboards lists this tenant's dashboards and shows one at a time, read-only: its panels over a time range, with its variables as controls. The range " +
                 "and the variables' values are in the address. Each panel has a text form and a link that opens its query in Explore. A panel of a kind this app does " +
-                'not draw yet (a heatmap, a text note) is shown as its text form, and says so. ' +
+                'not draw yet (a heatmap) is shown as its text form, and says so. ' +
                 (recorded ? 'Dashboards cannot be edited here.' : 'Dashboards cannot be edited here yet, and the key needs the dashboards:read scope.')}
             </p>
           </section>
