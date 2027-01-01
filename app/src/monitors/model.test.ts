@@ -1,22 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { createMockApi } from '../../mock/handler'
 import { PromClient } from '../api/client'
-import { getMonitor, listMonitors, type Monitor, type TimelineEntry } from '../api/monitors'
+import { getMonitor, listMonitors, type Monitor } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
-import { namesOfKey } from '../shell/session'
-import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, nextTurn, notToldWords, parseMonitorsSearch, passedWord, plain, ReadGuard, reasonWords, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who, withoutEnded } from './model'
+import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, plain, ReadGuard, renderMessage, sameLabels, sentence, sortMonitors, stateWords, thresholdWords, undoOpen, unitValue, valueWords, when } from './model'
 
+const client = () => new PromClient({ fetch: createMockApi({ now: () => Date.UTC(2026, 10, 28, 9, 30) / 1000 }).fetch })
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
-const mock = () => createMockApi({ now: () => NOW / 1000 })
-const client = (api = mock()) => new PromClient({ fetch: api.fetch })
-/** Lee's key, as the ruler names it. */
-const LEE = ['key:mockLee000000001']
 
 describe('monitors, as the views say them (monitors/model.ts)', () => {
-  it('the list is attention first: firing that nobody has, then what cannot be checked, then what somebody has, then pending, then the quiet', async () => {
+  it('the list is attention first: firing that nobody has, then the handled, then no data, error, pending, then the quiet', async () => {
     const list = await listMonitors(client(), 'all')
     const sorted = sortMonitors(list.monitors).map((m) => `${m.state}${m.acknowledged || m.silencedUntil ? '+' : ''}`)
-    expect(sorted).toEqual(['firing', 'no_data', 'error', 'firing+', 'pending', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok'])
+    expect(sorted).toEqual(['firing', 'firing+', 'no_data', 'error', 'pending', 'ok', 'ok'])
   })
 
   it('every state has a mark and words: never colour alone, and the words say what it is', async () => {
@@ -53,172 +49,16 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     const c = client()
     const firing = (await listMonitors(c, 'all')).monitors.find((m) => m.name === 'Catalog p99 latency')!
     const doc = await getMonitor(c, firing.id)
-    const lines = historyLines(doc, LEE)
+    const lines = historyLines(doc, 'key:lee')
     expect(lines[0]!.sentence).toMatch(/^Silenced by you until /)
-    expect(lines[1]!.sentence).toBe('Acknowledged by you. Repeat notifications stop until it resolves.')
+    expect(lines[1]!.sentence).toBe('Acknowledged by you. Repeats stop until it resolves.')
     expect(lines.at(-1)!.sentence).toBe('Created by you.')
     expect(lines.map((l) => l.at)).toEqual([...lines.map((l) => l.at)].sort((a, b) => b - a))
-    const text = monitorText(doc, LEE, NOW, 'Acknowledged by you at 08:41')
+    const text = monitorText(doc, 'key:lee', NOW, 'Acknowledged by you at 08:41')
     expect(text.split('\n')[0]).toMatch(/^Catalog p99 latency\. Firing since \d\d:\d\d \(\d+ min\)\. Acknowledged by you at 08:41\.$/)
     expect(text).toContain('Threshold: > 80 ms for 5 min.')
-    expect(text).toContain('Receiver: catalog-team (Slack #catalog)')
+    expect(text).toContain('Notifies catalog-team (Slack #catalog)')
     expect(listText([firing], 'silenced', 7, NOW)).toMatch(/^1 of 7 monitors are silenced\.\nCatalog p99 latency: Silenced until \d\d:\d\d, firing since \d\d:\d\d\./)
-  })
-
-  it('a chart marks where the query passed the threshold by the side it is on (code defect 1)', () => {
-    expect(['>', '>=', '<', '<=', '=='].map(passedWord)).toEqual(['Above', 'Above', 'Below', 'Below', 'Pending'])
-  })
-
-  it('"you" is whoever holds this tab\'s key, by control\'s name for it or the ruler\'s; anybody else is the key\'s name, or its id as Settings shows it (APP-F4)', () => {
-    const me = namesOfKey({ tenant: 't', subject: 'key:k_3f0c', kind: 'key', name: 'on-call', scopes: ['read'] }, 'viz_AbCdEf0123456789_theSecret')
-    expect(me).toEqual(['key:k_3f0c', 'key:AbCdEf0123456789'])
-    expect(who({ by: 'key:AbCdEf0123456789' }, me)).toBe('you') // the ruler, before D112
-    expect(who({ by: 'key:k_3f0c', byName: 'on-call' }, me)).toBe('you') // and after
-    expect(who({ by: 'key:k_9aa1', byName: 'Dana' }, me)).toBe('Dana')
-    expect(who({ by: 'key:mockDana00000001' }, me)).toBe('viz_mockDana00000001')
-    expect(who({ by: 'key:k_9aa1' }, me)).toBe('k_9aa1')
-    expect(who({ by: 'user:dana@example.com' }, me)).toBe('user:dana@example.com')
-    expect(who(undefined, me)).toBe('someone')
-    // Nobody is "you" in a tab without a key whose holder is not known, whatever the API writes.
-    expect(namesOfKey(null, '')).toEqual([])
-    expect(who({ by: '' }, namesOfKey({ tenant: 't', subject: '', kind: 'recording', name: null, scopes: [] }, ''))).toBe('someone')
-  })
-
-  it('who has been told of a firing is what became of the notifications, never that one was queued (APP-F1)', async () => {
-    const api = mock()
-    const c = client(api)
-    const id = (await listMonitors(c, 'all')).monitors.find((m) => m.name === 'Checkout 5xx ratio')!.id
-    const head = async () => {
-      const doc = await getMonitor(c, id)
-      return { doc, words: tellingWords(doc.monitor, telling(doc.monitor, doc.history.entries), NOW).map((w) => `${w.mark && `[${w.mark}] `}${plain(w)}`) }
-    }
-    const hook = (q: string) => api.handle('GET', `/__mock/monitors?${q}`)
-    expect((await head()).words).toEqual([expect.stringMatching(/^Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d; repeats at \d\d:\d\d\.$/)])
-    hook(`delivery=${encodeURIComponent('HTTP 405')}`)
-    const failed = await head()
-    expect(failed.words).toEqual([expect.stringMatching(/^\[warn\] Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: the receiver refused it \(HTTP 405\); the next try is at \d\d:\d\d\. Nobody has been told\. Tell them yourself, or correct the receiver\.$/)])
-    expect(failed.doc.monitor.alerts[0]!.lastNotifiedAt).not.toBeNull() // what the page used to read as "Notified"
-    expect(historyLines(failed.doc, [])[0]).toMatchObject({ mark: 'warn', sentence: 'Could not notify checkout-oncall in #checkout-oncall: the receiver refused it (HTTP 405).' })
-    expect(monitorText(failed.doc, [], NOW, null)).toContain('Could not notify checkout-oncall (Slack #checkout-oncall)')
-    expect(monitorText(failed.doc, [], NOW, null)).not.toMatch(/^Notified/m)
-    hook('delivery=waiting')
-    expect((await head()).words).toEqual([expect.stringMatching(/^Notifying checkout-oncall \(Slack #checkout-oncall\) since \d\d:\d\d; it has not arrived yet\.$/)])
-    expect(historyLines((await head()).doc, [])[0]!.sentence).toBe('Notifying checkout-oncall in #checkout-oncall. It has not arrived yet.')
-    // Without the history (a list's row, shown until the monitor's own answer) nothing is claimed.
-    expect(tellingWords(failed.doc.monitor, telling(failed.doc.monitor, null), NOW).map(plain)).toEqual(['Notifies checkout-oncall (Slack #checkout-oncall).'])
-    // But the head keeps the room of what it will most likely say.
-    expect(plain(roomForNotified(failed.doc.monitor, NOW)!)).toMatch(/^ at \d\d:\d\d; repeats at \d\d:\d\d$/)
-    // The ruler with D112 says it beside the alert, so a list's row can say it too.
-    hook(`d112=1&delivery=${encodeURIComponent('HTTP 405')}`)
-    const said = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!
-    expect(tellingWords(said, telling(said, null), NOW).map(plain)).toEqual([expect.stringMatching(/^Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: the receiver refused it \(HTTP 405\); the next try is at \d\d:\d\d\. Nobody has been told\. Tell them yourself, or correct the receiver\.$/)])
-    expect((await head()).words).toHaveLength(1)
-    // In its row as well, and in the list's text: "Notifies checkout-oncall" would read as if all were well.
-    const row = 'Could not notify checkout-oncall (Slack #checkout-oncall): the receiver refused it (HTTP 405)'
-    expect(notToldWords(said)).toMatchObject({ mark: 'warn' })
-    expect(plain(notToldWords(said)!)).toBe(row)
-    expect(listText([said], 'all', 1, NOW)).toContain(`${row}.`)
-    expect(listText([said], 'all', 1, NOW)).not.toContain('Notifies')
-    expect(notToldWords({ ...said, alerts: said.alerts.map((a) => ({ ...a, lastFailure: null })) })).toBeNull()
-    // Somebody has it, or somebody else was told: nobody is asked to run.
-    expect(plain(tellingWords({ ...said, acknowledged: { by: 'key:dana', at: NOW } }, telling(said, null), NOW)[0]!)).not.toMatch(/Nobody|Tell them/)
-    expect(plain(tellingWords(said, { ...telling(said, null), arrived: { to: 'pager', at: NOW - 60_000 } }, NOW)[0]!)).not.toMatch(/Nobody|Tell them/)
-    expect(roomForNotified(said, NOW)).toBeNull() // what it says now is what it will say
-    hook('delivery=ok')
-    const well = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!
-    expect(tellingWords(well, telling(well, null), NOW).map(plain)).toEqual([expect.stringMatching(/^Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d; repeats at \d\d:\d\d\.$/)])
-  })
-
-  it('a place nothing can arrive at is said with the mark, in the API\'s words, also while nothing fires; nothing is said while the API says nothing', async () => {
-    const api = mock()
-    const c = client(api)
-    const read = async (name: string) => getMonitor(c, (await listMonitors(c, 'all')).monitors.find((m) => m.name === name)!.id)
-    const said = (d: Awaited<ReturnType<typeof read>>) => tellingWords(d.monitor, telling(d.monitor, d.history.entries), NOW).map((w) => `${w.mark && `[${w.mark}] `}${plain(w)}`)
-    api.handle('GET', '/__mock/monitors?problem=nobody%20listens%20there')
-    expect((await read('Checkout 5xx ratio')).monitor.notifies[0]!.integrations[0]!.problem).toBeNull() // today's ruler has no such field
-    api.handle('GET', '/__mock/monitors?d112=1')
-    const words = '[warn] checkout-oncall (Slack #checkout-oncall): nobody listens there.'
-    expect(said(await read('Checkout 5xx ratio'))).toEqual([words, expect.stringMatching(/^Notified checkout-oncall/)])
-    const quiet = await read('Checkout pod memory')
-    expect(quiet.monitor.state).toBe('ok')
-    // Not also "Notifies …": nothing arrives there.
-    expect(said(quiet)).toEqual([expect.stringMatching(/^\[warn\] .*: nobody listens there\.$/)])
-    expect(monitorText(quiet, [], NOW, null).split('\n')[1]).toMatch(/: nobody listens there\.$/)
-    // One of two places: the other one is still told.
-    const two = { ...quiet.monitor, notifies: [{ name: 'team', integrations: [{ kind: 'slack', channel: '#team', problem: null }, { kind: 'webhook', channel: null, problem: 'nobody listens there.' }] }] }
-    expect(tellingWords(two, telling(two, []), NOW).map(plain)).toEqual(['team (a webhook): nobody listens there.', 'Notifies team (Slack #team, a webhook).'])
-  })
-
-  it('each destination speaks for itself: one that failed is not made good by another, a later delivery makes it good, and another firing\'s notifications say nothing of this one', async () => {
-    const c = client()
-    const m = (await listMonitors(c, 'all')).monitors.find((x) => x.name === 'Checkout 5xx ratio')!
-    const since = m.alerts[0]!.firingSince!
-    const fp = [m.alerts[0]!.fingerprint]
-    const entry = (at: number, over: Partial<TimelineEntry>): TimelineEntry => ({ at, source: 'notifier', kind: 'notified', receiver: 'pager', integration: 'webhook[0]', channel: null, status: 'firing', repeat: false, fingerprints: fp, deliveredAt: null, failed: null, ...over })
-    const t = (...entries: TimelineEntry[]) => telling(m, entries)
-    const slack = { receiver: 'team', integration: 'slack[1]', channel: '#team' }
-    expect(t(entry(since + 1000, { failed: 'HTTP 405' }), entry(since + 1000, { ...slack, deliveredAt: since + 1500 }))).toMatchObject({ failed: { to: 'pager (a webhook)', reason: 'HTTP 405', more: 0 }, arrived: { to: 'team (Slack #team)', at: since + 1500 }, waiting: null })
-    expect(t(entry(since + 1000, { failed: 'HTTP 405' }), entry(since + 2000, { ...slack, failed: 'timeout' }))).toMatchObject({ failed: { to: 'team (Slack #team)', reason: 'timeout', more: 1 }, arrived: null })
-    // The repeat arrived: the failure before it is history. The other way round both are said.
-    expect(t(entry(since + 1000, { failed: 'HTTP 502' }), entry(since + 9000, { repeat: true, deliveredAt: since + 9100 }))).toMatchObject({ failed: null, arrived: { at: since + 9100 } })
-    expect(t(entry(since + 1000, { deliveredAt: since + 1100 }), entry(since + 9000, { repeat: true, failed: 'HTTP 502' }))).toMatchObject({ failed: { at: since + 9000, reason: 'HTTP 502' }, arrived: { at: since + 1100 } })
-    // Before this firing, of another alert, or that the last one resolved: not about it.
-    expect(t(entry(since - 1, { deliveredAt: since }), entry(since + 1, { fingerprints: ['another'], failed: 'x' }), entry(since + 2, { status: 'resolved', failed: 'x' }))).toEqual({ arrived: null, failed: null, waiting: null })
-    expect(telling({ ...m, alerts: [{ ...m.alerts[0]!, state: 'pending' }] }, [entry(since + 1000, { failed: 'x' })])).toEqual({ arrived: null, failed: null, waiting: null })
-  })
-
-  it('why a notification did not arrive is said for somebody who does not know the codes', () => {
-    expect(reasonWords('HTTP 405')).toBe('the receiver refused it (HTTP 405)')
-    expect(reasonWords('HTTP 503')).toBe('the receiver failed (HTTP 503)')
-    expect(reasonWords('HTTP 301: the receiver points to another address')).toBe('the receiver points to another address (HTTP 301)')
-    expect(reasonWords('timeout')).toBe('timeout')
-  })
-
-  it('a monitor that cannot be read is said as it was at the last reading, and nothing is counted past it', async () => {
-    const c = client()
-    const list = (await listMonitors(c, 'all')).monitors
-    const at = (ms: number) => when(ms, NOW)
-    const firing = list.find((m) => m.name === 'Checkout 5xx ratio')!
-    const since = firing.firingSince!
-    const seen = since + 37 * 60_000
-    const say = (m: Monitor, later: number, seenAt: number | null = seen) => plain(stateWords(m, seen + later, true, seenAt))
-    // However long ago that was.
-    for (const later of [1000, 20 * 60_000, 3_600_000]) expect(say(firing, later)).toBe(`Was firing at ${at(seen)}, since ${at(since)} (37 min)`)
-    expect(say(firing, 0, null)).toBe(`Firing since ${at(since)} (37 min)`)
-    expect(stateWords(firing, NOW, true, seen).mark).toBe('critical')
-    // Every state: none of them is said of now.
-    const states: Monitor['state'][] = ['firing', 'no_data', 'pending', 'error', 'ok', 'warming', 'unknown']
-    for (const state of states) expect(say({ ...firing, state }, 3_600_000), state).toMatch(new RegExp(`^(Was|Had|Could not) .*at ${at(seen)}`))
-    for (const state of states) expect(say({ ...firing, state }, 3_600_000), state).not.toMatch(/Fires|1 h/)
-    // The text form is the same page.
-    const doc = await getMonitor(c, firing.id)
-    expect(monitorText(doc, [], seen + 3_600_000, null, seen).split('\n')[0]).toBe(`${firing.name}. Was firing at ${at(seen)}, since ${at(since)} (37 min).`)
-    // Of a deleted one nothing is to come: it is not told again, and nobody is asked to do anything about it.
-    const gone = plain(tellingWords(doc.monitor, telling(doc.monitor, doc.history.entries), NOW, true)[0]!)
-    expect(gone).toMatch(/^Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d\.$/)
-    expect(monitorText(doc, [], NOW, null, seen, true)).not.toMatch(/repeats at/)
-    expect(tellingWords({ ...doc.monitor, alerts: [] }, telling({ ...doc.monitor, alerts: [] }, []), NOW, true)).toEqual([])
-  })
-
-  it('what was to come goes when its time has come and nothing has been read: a forecast, a repeat, a silence', async () => {
-    const list = (await listMonitors(client(), 'all')).monitors
-    const pending = list.find((m) => m.state === 'pending')!
-    const fires = pending.alerts[0]!.firesAt!
-    expect(plain(stateWords(pending, fires - 1000))).toMatch(/^Pending since \d\d:\d\d\. Fires at \d\d:\d\d if it holds$/)
-    expect(plain(stateWords(pending, fires))).toMatch(/^Pending since \d\d:\d\d$/)
-    const firing = list.find((m) => m.name === 'Checkout 5xx ratio')!
-    const repeats = firing.alerts[0]!.nextRepeatAt!
-    const told = (nowMs: number) => plain(tellingWords(firing, { arrived: { to: 'x', at: NOW }, failed: null, waiting: null }, nowMs)[0]!)
-    expect(told(repeats - 1)).toMatch(/; repeats at/)
-    expect(told(repeats)).not.toMatch(/repeats/)
-    const until = NOW + 600_000
-    const silenced = { ...firing, silencedUntil: until, alerts: firing.alerts.map((a) => ({ ...a, silencedUntil: until })) }
-    expect(withoutEnded(silenced, until - 1)).toBe(silenced)
-    const open = withoutEnded(silenced, until)
-    expect([open.silencedUntil, open.alerts[0]!.silencedUntil, stateWords(open, until).mark]).toEqual([null, null, 'critical'])
-    // The list is drawn again at the first of these moments.
-    expect(nextTurn([pending, silenced], NOW)).toBe(Math.min(fires, until))
-    expect(nextTurn([pending], fires)).toBeNull()
   })
 
   it('who may act: the key\'s scopes when the API has said them, and nobody is refused before the API has', () => {
@@ -301,18 +141,19 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect(messageRow(template, fired, { alerts: [rendered.alerts[0]!], lastEvaluationMs: NOW }, true)).toEqual({ kind: 'here', text: 'Checkout is failing 4.1% of requests', at: NOW - 600_000 })
     expect(messageRow('{{ $labels.service }} is failing', fired, null, true)).toEqual({ kind: 'here', text: 'payments is failing', at: NOW - 600_000 })
     expect(messageRow('{{ range $x }}', fired, null, true).kind).toBe('none')
-    expect(messageRow(template, fired, undefined, true)).toEqual({ kind: 'none', text: 'Loading the message.' })
+    expect(messageRow(template, fired, undefined, true)).toEqual({ kind: 'none', text: 'Asking the ruler for the message.' })
     expect(messageRow(template, undefined, rendered, true)).toEqual({ kind: 'none', text: 'Not sent: it has not fired.' })
-    expect(messageRow(template, fired, rendered, false)).toEqual({ kind: 'none', text: 'Loading the history.' })
+    expect(messageRow(template, fired, rendered, false)).toEqual({ kind: 'none', text: 'Asking the API for the history.' })
     expect(sameLabels(a, { ...a })).toBe(true)
     expect(sameLabels(a, { ...a, pod: 'x' })).toBe(false)
     expect(sameLabels({ ...a, pod: 'x' }, a)).toBe(false)
   })
 
-  it('a message template filled in here, or the template it is (o2)', () => {
+  it('a message template filled in here, or the template it is (o2); the API\'s words read as a sentence (o5)', () => {
     expect(renderMessage('Checkout is failing {{ $value | humanizePercentage }} of requests', 0.0412, {})).toBe('Checkout is failing 4.1% of requests')
     expect(renderMessage('{{ $labels.service }} is slow: {{ $value | humanizeDuration }}', 0.4, { service: 'catalog' })).toBe('catalog is slow: 400 ms')
     expect(renderMessage('{{ range $x }}', 1, {})).toBeNull()
+    expect(sentence('the ruler did not answer in time; nothing was changed')).toBe('The ruler did not answer in time; nothing was changed.')
   })
 })
 

@@ -20,9 +20,8 @@ import {
   type Variable,
 } from '../../../dashboard/src/index.ts'
 import type { SampleColumns } from '../lib/series'
-import { READ_EVERY_MS } from '../lib/readAgain'
 import { alignWindow, autoStep, type QueryWindow } from '../lib/step'
-import { absoluteSpec, formatDuration, isValidTimeSpec, parseDuration, resolveTimeSpec, type TimeSpec } from '../lib/time'
+import { absoluteSpec, formatDuration, isValidTimeSpec, resolveTimeSpec, type TimeSpec } from '../lib/time'
 import { LOCAL, readRange, type Zone } from '../lib/timeInput'
 
 export type { Dashboard, Issue, PanelDigest, ResolvedDashboard, ResolvedPanel, Variable }
@@ -106,21 +105,6 @@ export function windowOf(from: TimeSpec, to: TimeSpec, nowSec: number): QueryWin
   const end = resolveTimeSpec(to, nowSec)
   if (!(end > start)) return null
   return alignWindow(start, end, autoStep(end - start, CHART_COLUMNS))
-}
-
-/** The least time between two reads of a dashboard by itself, whatever it asks for. */
-export const REFRESH_FLOOR_MS = 10_000
-
-/**
- * How often a dashboard is read by itself, in ms (design/DECISIONS.md D122): as often as its `time.refresh` says, not at all when that
- * is zero; without one at its step, which is how often there is something new to draw, but not more often than every 30 s. Null when
- * its range does not end by the clock: what is on screen is then all there is.
- */
-export function refreshEvery(refresh: string | undefined, to: TimeSpec, stepSec: number): number | null {
-  if (!to.startsWith('now')) return null
-  const asked = refresh === undefined ? null : parseDuration(refresh)
-  if (asked === 0) return null
-  return asked === null ? Math.max(READ_EVERY_MS, stepSec * 1000) : Math.max(REFRESH_FLOOR_MS, asked * 1000)
 }
 
 /** The model's built-in variables for a window: the rate window covers at least four steps (and five minutes), the interval is the step. */
@@ -248,13 +232,10 @@ export function panelText(resolved: ResolvedDashboard, digest: PanelDigest): str
   return (at >= 0 ? text.slice(at) : text).trimEnd()
 }
 
-/**
- * The whole dashboard's text form, as the model renders it for a reader that cannot see the panels. `without`: the panels it has no
- * figures of, or old ones, each with why: a reader who is not told takes a panel that is missing for one with nothing to say.
- */
-export function dashboardText(resolved: ResolvedDashboard, digests: PanelDigest[], w: QueryWindow | null, without: readonly { id: string; why: string }[] = []): string {
+/** The whole dashboard's text form, as the model renders it for a reader that cannot see the panels. */
+export function dashboardText(resolved: ResolvedDashboard, digests: PanelDigest[], w: QueryWindow | null): string {
   const variables = Object.entries(resolved.variables)
-  const text = renderDigest(
+  return renderDigest(
     {
       id: resolved.metadata.id,
       title: resolved.metadata.title,
@@ -266,8 +247,6 @@ export function dashboardText(resolved: ResolvedDashboard, digests: PanelDigest[
     },
     { format: 'markdown', maxTokens: 6000 },
   ).text.trimEnd()
-  if (!without.length) return text
-  return `${text}\n\n${without.length === 1 ? '1 panel is' : `${without.length} panels are`} missing or old here:\n${without.map(({ id, why }) => `- ${resolved.panels[id]!.title} (${id}): ${why}`).join('\n')}`
 }
 
 /** What "Open in Explore" carries: the resolved query and the dashboard's range. */
@@ -275,13 +254,9 @@ export function exploreSearch(expr: string, from: TimeSpec, to: TimeSpec): { q: 
   return { q: expr, from, to }
 }
 
-/**
- * A window as the time fields read a range, without its length and zone: "18 Nov 09:30 to 12:30", or both days when it spans two. One of
- * an hour or more is read to the minute: a range that follows the clock ends on another second each time it is read.
- */
+/** A window as the time fields read a range, without its length and zone: "18 Nov 09:30 to 12:30", or both days when it spans two. */
 export function rangeWords(startSec: number, endSec: number, nowMs: number, zone: Zone = LOCAL): string {
-  const at = (sec: number) => absoluteSpec(endSec - startSec >= 3600 ? Math.floor(sec / 60) * 60 : sec)
-  return readRange(at(startSec), at(endSec), nowMs, zone).text.split(', ').slice(0, -2).join(', ')
+  return readRange(absoluteSpec(startSec), absoluteSpec(endSec), nowMs, zone).text.split(', ').slice(0, -2).join(', ')
 }
 
 /** What a panel calls one of its queries where a person reads it: a table column's title, a fixed legend ("p95"), else the query's id. */

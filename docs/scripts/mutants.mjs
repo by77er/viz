@@ -97,7 +97,7 @@ const MUTANTS = [
   ['D59 a limit of a log record the page has no words for', 'docs/lib/generate.mjs', "  maxSeverityText: ['The severity text of an OTLP record', bytes],\n", '', R],
   ['D60 the page divides a limit otherwise than the configuration does', 'docs/pages/30-ingest.md', 'in two parts, each with half the limit', 'in three parts, each with a third of the limit', R],
   ['D61 a longer metadata value is not said beside a label\'s', 'docs/lib/generate.mjs', 'if (maxMetadataValue === values.maxValueBytes) return', 'return', { tests: ['test/render.test.mjs'] }],
-  ['D62 the row of a metadata entry is named after a label', 'docs/lib/generate.mjs', "['The value of a metadata entry (in OTLP, an attribute)', bytes]", "['The value of a label', bytes]", { tests: ['test/render.test.mjs'] }],
+  ['D62 the row of a metadata entry is named after a label', 'docs/lib/generate.mjs', "['The value of a metadata entry', bytes]", "['The value of a label', bytes]", { tests: ['test/render.test.mjs'] }],
   // /openapi.json, the list of the routes that no service describes, and the tables made from both (D124).
   ['D77 a route of the agent API has another method in the list', 'docs/lib/routes.mjs', "agent('getPrompt', 'POST',", "agent('getPrompt', 'GET',", R],
   ['D78 a query path is listed with the scope that writes', 'docs/lib/routes.mjs', "return { id, tag, path, methods, scope: 'read',", "return { id, tag, path, methods, scope: 'write',", R],

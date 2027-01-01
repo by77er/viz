@@ -92,7 +92,7 @@ test('the value of a label and of a metadata entry share a row while they have o
   const examples = JSON.parse(readFileSync(join(HERE, 'examples', 'tools.json'), 'utf8')).tools
   const rows = (maxMetadataValue) => blocks({ ...f, limits: { ...f.limits, log: { ...f.limits.log, maxMetadataValue } } }, live, examples)['log-limits']().split('\n').filter((l) => l.includes('The value of a'))
   assert.deepEqual(rows(8192).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label, or of a metadata entry | 8 KiB |'])
-  assert.deepEqual(rows(65_535).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label | 8 KiB |', '| The value of a metadata entry (in OTLP, an attribute) | 65,535 bytes |'])
+  assert.deepEqual(rows(65_535).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label | 8 KiB |', '| The value of a metadata entry | 65,535 bytes |'])
 })
 
 test('a row that explains a code can be led to: it has an id of its own, the first of them where two tables of the page have the code', () => {

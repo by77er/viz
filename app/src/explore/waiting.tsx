@@ -21,10 +21,9 @@ export const WAIT = {
  * Whether the progress line is shown for a wait, and how long the wait has run. `shown` turns true
  * after `showAfter` ms of continuous waiting, and false in the render that shows what was waited for:
  * the change that ends a wait is the answer, and nothing on the page may still say that it is awaited
- * (D118c, which says why it has no shortest time). When something else is asked for meanwhile
- * (`what`), the time counts from then.
+ * (D118c, which says why it has no shortest time).
  */
-export function useWaiting(active: boolean, what: unknown = null): { shown: boolean; elapsedMs: number } {
+export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number } {
   const [shown, setShown] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
   const startedAt = useRef(0)
@@ -37,7 +36,7 @@ export function useWaiting(active: boolean, what: unknown = null): { shown: bool
       setShown(true)
     }, WAIT.showAfter)
     return () => clearTimeout(show)
-  }, [active, what])
+  }, [active])
 
   // The running time, ten times a second, only while the line is up and the wait is on.
   useEffect(() => {

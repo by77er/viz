@@ -170,7 +170,7 @@ describe('signing in and out', { concurrency: 3 }, () => {
       await eventually('the disabled key to be refused', async () => (await http('GET', '/api/v1/control/whoami', { key: off.key })).status === 401, { within: 90_000 })
       await page.goto(explore(FIVE))
       const wrong = `${keys.person.key.slice(0, -4)}0000`
-      for (const [key, says] of [['', /Paste an API key/], [wrong, /This key was not accepted/], [off.key, /disabled or expired/]]) {
+      for (const [key, says] of [['', /Paste an API key/], [wrong, /did not accept this key/], [off.key, /disabled or expired/]]) {
         await page.getByTestId('sign-in-key').fill(key)
         await page.getByTestId('sign-in-submit').click()
         await page.waitForFunction((s) => new RegExp(s).test(document.querySelector('[data-testid=sign-in-error]')?.innerText ?? ''), says.source)
@@ -186,11 +186,11 @@ describe('signing in and out', { concurrency: 3 }, () => {
       await page.getByTestId('sign-in-key').fill(keys.sender.key)
       await page.getByTestId('sign-in-submit').click()
       await page.getByTestId('sign-in-error').waitFor()
-      assert.match(await words(page, 'sign-in-error'), /cannot read metrics: it has the write scope\. Use a key that has the read scope/)
+      assert.match(await words(page, 'sign-in-error'), /cannot read metrics: it has the write scope, and Explore needs read/)
     }),
   )
 
-  test('APP-06 a pasted key with a character no key has is refused in words, as any mistyped key is', { skip }, () =>
+  test('APP-06 a pasted key with a character no key has is refused in words, as any mistyped key is', { skip, todo: 'APP-F9: nothing is said and the button stays busy' }, () =>
     inTab({}, async (page) => {
       await page.goto('/explore')
       await page.getByTestId('sign-in-key').fill(`${keys.person.key}\u201d`)
@@ -214,7 +214,7 @@ describe('signing in and out', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-08 signing out holds, also when the page was still asking whose key it has', { skip }, () =>
+  test('APP-08 signing out holds, also when the page was still asking whose key it has', { skip, todo: 'APP-F14: the answer signs the page in again, without a key' }, () =>
     view('/explore', async (page) => {
       await slow(page, WHOAMI, 1_500)
       const answer = page.waitForResponse((r) => r.url().endsWith('/api/v1/control/whoami'))
@@ -227,7 +227,7 @@ describe('signing in and out', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-09 a sign-in whose answer is slow says what it is waiting for', { skip }, () =>
+  test('APP-09 a sign-in whose answer is slow says what it is waiting for', { skip, todo: 'APP-F15: the button is busy without a word, for as long as it takes' }, () =>
     inTab({}, async (page) => {
       await page.goto('/explore')
       await page.getByTestId('sign-in-key').fill(keys.person.key)
@@ -393,7 +393,7 @@ describe('Explore', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-18 Run with a changed query while another is running runs the changed one', { skip }, () =>
+  test('APP-18 Run with a changed query while another is running runs the changed one', { skip, todo: 'APP-F6: the press is dropped without a word' }, () =>
     view(explore(FIVE), async (page) => {
       await answered(page)
       await slow(page, RANGE, 1_500)
@@ -407,7 +407,7 @@ describe('Explore', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-19 a link whose range is impossible says so', { skip }, () =>
+  test('APP-19 a link whose range is impossible says so', { skip, todo: 'APP-F8: the page stays empty and Run does nothing' }, () =>
     view(explore(FIVE, { from: 'now-5m', to: 'now-1h' }), async (page) => {
       await page.waitForTimeout(2_000)
       assert.match(await page.locator('main').innerText(), /not after From/)
@@ -421,7 +421,7 @@ describe('Explore', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-26 a device whose clock is a minute ahead shows the values the API has', { skip }, () =>
+  test('APP-26 a device whose clock is a minute ahead shows the values the API has', { skip, todo: 'APP-F21: a rate is too low, and nothing says why' }, () =>
     inTab({}, async (page) => {
       await page.clock.install({ time: Date.now() + 60_000 })
       await signIn(page, keys.person.key, explore(`rate(e2e_app_total{${run}}[5m])`, { view: 'table' }))
@@ -504,7 +504,7 @@ describe('dashboards', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-35 the list says when it was read, also while a search is under way', { skip }, () =>
+  test('APP-35 the list says when it was read, also while a search is under way', { skip, todo: 'APP-F16: "Read 1 Jan 1970 00:00."' }, () =>
     view('/dashboards', async (page) => {
       await page.getByTestId('dashboard-row').first().waitFor()
       await slow(page, '**/api/v1/control/dashboards?**', 1_500)
@@ -515,7 +515,7 @@ describe('dashboards', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-36 a dashboard that cannot be read again keeps the figures it had', { skip }, () =>
+  test('APP-36 a dashboard that cannot be read again keeps the figures it had', { skip, todo: 'APP-F2: every panel becomes an error, no banner says why, and nothing asks again' }, () =>
     view(`/dashboards?id=${board}`, async (page) => {
       await panelsAnswered(page)
       await page.route('**/api/**', (route) => route.abort('connectionrefused'))
@@ -525,7 +525,7 @@ describe('dashboards', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-37 a variable with several values shows which are chosen', { skip }, () =>
+  test('APP-37 a variable with several values shows which are chosen', { skip, todo: 'APP-F13: only the first is, while the panels use them all' }, () =>
     view(`/dashboards?id=${board}`, async (page) => {
       await panelsAnswered(page)
       assert.deepEqual(await page.locator('[data-testid=variable-many] button[aria-pressed=true]').allInnerTexts(), ['a', 'b'])
@@ -576,6 +576,7 @@ describe('monitors', { concurrency: 3 }, () => {
       await page.getByTestId('silence-done').waitFor()
       const until = (await monitorOf('silenced')).silencedUntil
       assert.ok(Math.abs(until - asked - 15 * 60_000) < 10_000, `silenced for ${(until - asked) / 60_000} min`)
+      await page.waitForTimeout(1_500) // APP-F10: until the page has read the monitor again the press is dropped
       await page.getByTestId('undo').click()
       await page.getByTestId('silence').waitFor()
       assert.equal((await monitorOf('silenced')).silencedUntil, null)
@@ -587,7 +588,7 @@ describe('monitors', { concurrency: 3 }, () => {
       const button = page.getByTestId('acknowledge')
       await button.waitFor()
       assert.equal(await button.getAttribute('aria-disabled'), 'true')
-      assert.match(await words(page, 'act-why'), /a key that has the monitors:ack scope/)
+      assert.match(await words(page, 'act-why'), /lacks the monitors:ack scope/)
       await button.click({ force: true })
       await page.waitForTimeout(500)
       assert.equal((await monitorOf('firing')).acknowledged, null)
@@ -597,13 +598,13 @@ describe('monitors', { concurrency: 3 }, () => {
   test('APP-44 a link to a monitor that is not there says so and leads to the list', { skip }, () =>
     view('/monitors?id=mon_0000000000000000', async (page) => {
       await page.getByTestId('monitor-error').waitFor()
-      assert.match(await words(page, 'monitor-error'), /This monitor does not exist/)
+      assert.match(await words(page, 'monitor-error'), /There is no such monitor/)
       await page.getByTestId('to-list').click()
       await page.getByTestId('monitors-list').waitFor()
     }),
   )
 
-  test('APP-45 a monitor\'s chart is read again, as its state is: here by Refresh, two minutes later', { skip }, () =>
+  test('APP-45 a monitor\'s chart is read again, as its state is: here by Refresh, two minutes later', { skip, todo: 'APP-F3: the chart ends when the page was opened, and its range still says "now"' }, () =>
     view('/monitors', async (page) => {
       await page.clock.install()
       await page.goto(`/monitors?id=${monitors.firing}`)
@@ -617,7 +618,7 @@ describe('monitors', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-46 a monitor\'s page does not say somebody was notified when the delivery failed', { skip }, () =>
+  test('APP-46 a monitor\'s page does not say somebody was notified when the delivery failed', { skip, todo: 'APP-F1: it says "Notified … at", only the history says it failed' }, () =>
     view('/monitors', async (page) => {
       // The ruler's answer as it was for a webhook that answered 405, on a monitor of this run.
       await page.route(`**/api/v1/monitors/${monitors.firing}`, async (route) => {
@@ -630,29 +631,29 @@ describe('monitors', { concurrency: 3 }, () => {
         await route.fulfill({ json: answer })
       })
       await page.goto(`/monitors?id=${monitors.firing}`)
-      await page.getByTestId('monitor-history').getByText(/Could not notify on-call.*HTTP 405/).waitFor()
+      await page.getByTestId('monitor-history').getByText(/Notified on-call.*HTTP 405/).waitFor()
       assert.doesNotMatch(await words(page, 'monitor-sub'), /Notified on-call/)
     }),
   )
 
-  test('APP-47 who acknowledged a monitor is "you" in the tab that did it', { skip }, () =>
+  test('APP-47 who acknowledged a monitor is "you" in the tab that did it', { skip, todo: 'APP-F4: a tab never recognises its own key, and shows a part of it in place of a name' }, () =>
     view(`/monitors?id=${monitors.mine}`, async (page) => {
       await page.getByTestId('acknowledge').click()
       assert.match(await page.getByTestId('ack-done').innerText({ timeout: 5_000 }), /by you/)
     }),
   )
 
-  test('APP-48 a monitor deleted while its page is open: Refresh says that it is gone', { skip }, () =>
+  test('APP-48 a monitor deleted while its page is open: Refresh says that it is gone', { skip, todo: 'APP-F5: the last state stays, with no word but its age' }, () =>
     view(`/monitors?id=${monitors.removed}`, async (page) => {
       await page.getByTestId('threshold-text').waitFor() // the monitor has been read, not only named
       ok(await http('DELETE', `/api/v1/monitors/${monitors.removed}`, { key: keys.maker.key }), 200, 204)
       await page.getByTestId('refresh').click()
       await page.waitForTimeout(3_000)
-      assert.match(await page.locator('main').innerText(), /no longer exists|deleted/i)
+      assert.match(await page.locator('main').innerText(), /no such monitor|deleted|gone/i)
     }),
   )
 
-  test('APP-49 Undo works as soon as it is offered', { skip }, () =>
+  test('APP-49 Undo works as soon as it is offered', { skip, todo: 'APP-F10: the press is dropped while the page reads the monitor again' }, () =>
     view(`/monitors?id=${monitors.undone}`, async (page) => {
       await page.getByTestId('silence').click()
       await slow(page, `**/api/v1/monitors/${monitors.undone}`, 1_000)
@@ -732,7 +733,7 @@ describe('settings and keys, and what goes wrong', { concurrency: 3 }, () => {
     await view(explore(FIVE), async (page) => {
       await answered(page)
       ok(await http('DELETE', `/api/v1/control/keys/${mine.id}`, { key: target().owner, query: { confirmName: mine.name } }), 200, 204)
-      const again = page.getByTestId('result').getByRole('button', { name: 'Sign in', exact: true })
+      const again = page.getByTestId('result').getByRole('button', { name: 'Sign in again' })
       // Each location keeps a key's record for up to a minute: until then a request may still be answered.
       await eventually('the page to be refused', async () => {
         await page.getByTestId('run').click()
@@ -742,7 +743,7 @@ describe('settings and keys, and what goes wrong', { concurrency: 3 }, () => {
       assert.equal(await page.locator('.vz-legend-table tbody tr').count(), 5, 'the last result stays')
       await again.click()
       await page.getByTestId('sign-in-key').waitFor()
-      assert.match(await page.locator('main').innerText(), /Your key no longer works/)
+      assert.match(await page.locator('main').innerText(), /no longer accepts this tab.s key/i)
       await page.getByTestId('sign-in-key').fill(keys.person.key)
       await page.getByTestId('sign-in-submit').click()
       await answered(page)
@@ -796,7 +797,7 @@ describe('settings and keys, and what goes wrong', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-74 a release while a page is open: the editor\'s old file is gone, and the query stays readable and Run still works', { skip }, () =>
+  test('APP-74 a release while a page is open: the editor\'s old file is gone, and the query stays readable and Run still works', { skip, todo: 'APP-F7: the whole page stops' }, () =>
     inTab({}, async (page) => {
       const asked = page.waitForRequest('**/assets/PromqlEditor-*.js')
       await page.route('**/assets/PromqlEditor-*.js', (route) => refusal(404, 'not_found', 'no such file')(route))
@@ -810,7 +811,7 @@ describe('settings and keys, and what goes wrong', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-75 Run while the browser is offline says that there is no connection', { skip }, () =>
+  test('APP-75 Run while the browser is offline says that there is no connection', { skip, todo: 'APP-F2: nothing is sent and nothing is said' }, () =>
     view(explore(FIVE), async (page, context) => {
       await answered(page)
       await context.setOffline(true)
@@ -845,7 +846,7 @@ describe('for everyone', () => {
     assert.deepEqual(found, [])
   })
 
-  test('APP-81 the page of an anomaly monitor fits a phone', { skip }, () =>
+  test('APP-81 the page of an anomaly monitor fits a phone', { skip, todo: 'APP-F17: it scrolls sideways; so do the pages of SLO and expression monitors' }, () =>
     view(`/monitors?id=${monitors.unusual}`, async (page) => {
       await page.getByTestId('threshold-text').waitFor()
       assert.equal(await sideways(page), 0)

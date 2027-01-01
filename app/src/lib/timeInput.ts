@@ -189,8 +189,8 @@ export interface ReadRange {
   endSec: number
 }
 
-/** The range two specs name, in words, with its length and the zone, stated once. `held`: `nowMs` is not now but when the page last read. */
-export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zone = LOCAL, held = false): ReadRange {
+/** The range two specs name, in words, with its length and the zone, stated once. */
+export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zone = LOCAL): ReadRange {
   const startSec = resolveTimeSpec(from, nowMs / 1000)
   const endSec = resolveTimeSpec(to, nowMs / 1000)
   const a = wallOf(startSec * 1000, zone)
@@ -200,7 +200,7 @@ export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zon
   // A time that follows the clock is read to the minute: its seconds change as it is read.
   const clock = (w: Wall, spec: TimeSpec) => (spec.startsWith('now') ? `${pad(w.h)}:${pad(w.mi)}` : clockText(w))
   // On a recording "now" is its end, and says so rather than reading as live.
-  const end = `${clock(b, to)}${to === 'now' && !held ? (isFrozen() ? " (the recording's end)" : ' (now)') : ''}`
+  const end = `${clock(b, to)}${to === 'now' ? (isFrozen() ? " (the recording's end)" : ' (now)') : ''}`
   const span = endSec > startSec ? `, ${spanWords(endSec - startSec)}` : ''
   const text = sameDay ? `${day(a, startSec)} ${clock(a, from)} to ${end}${span}` : `${day(a, startSec)} ${clock(a, from)} to ${day(b, endSec)} ${end}${span}`
   return { text: `${text}, ${zoneName(zone, endSec * 1000)}`, startSec, endSec }

@@ -104,13 +104,7 @@ function timeLimitMs(params: URLSearchParams): number {
   return Number.isFinite(s) && s > 0 ? Math.min(TIME_LIMIT_MS, s * 1000) : TIME_LIMIT_MS
 }
 
-/** Whether answers say when they were made (`/__mock/clock?on=1`): left out otherwise, because the suites move a page's clock and not this one. */
-let saysDate = false
-
 const server = createServer((req, res) => {
-  res.sendDate = false
-  // Not Node's own header: that keeps the machine's clock when a suite runs at another time (e2e/clock.cjs).
-  if (saysDate) res.setHeader('Date', new Date().toUTCString())
   const c = cors(req.headers.origin)
   if (req.method === 'OPTIONS') {
     res.writeHead(204, c).end()
@@ -124,11 +118,6 @@ const server = createServer((req, res) => {
       stall = reqUrl.searchParams.get('stall') === '1'
     }
     res.writeHead(200, { ...c, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ queryDelayMs: queryDelay, stall }))
-    return
-  }
-  if (reqUrl.pathname === '/__mock/clock') {
-    saysDate = reqUrl.searchParams.get('on') === '1'
-    res.writeHead(200, { ...c, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ saysDate }))
     return
   }
   if (reqUrl.pathname === '/__mock/inflight') {

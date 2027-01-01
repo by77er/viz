@@ -147,8 +147,6 @@ happen. DOC-F8 is the same finding from the documentation's side.
   16-bit length); the 8,192 bytes stand in `contracts/BATCH.md` (column `metadata`), `contracts/LOGS.md` §1, the edge and
   `engine/storage/src/otel.rs:624`. **Or small:** cut the value and mark it as cut, since losing the end of a stack trace
   is better than losing the record. In either case correct the table.
-- **Repaired** (D116, in two releases): #69 made every reader take a value of up to 65,535 bytes, and the release after it
-  stores them (`INGEST_LOG_VALUE_BYTES` on viz-ingest). The table has a row for a label's value and one for a metadata entry's.
 
 ### ING-F2 (major): the page and viz itself name `/api/v1/push` for metrics, and it answers 404
 

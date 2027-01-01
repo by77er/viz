@@ -56,11 +56,6 @@
     // refused unless viz-publisher, viz-query and viz-ingest serve at their rollback floors (D64,
     // D69). Roll back by removing it (and QUERY_SIGNALS in query/wrangler.jsonc): the data stays.
     "INGEST_SIGNALS": "traces,logs",
-    // The longest value of a log record's metadata that edge stores (D116): what a row can hold, so a
-    // stack trace of 20 KB costs no line. A release that sets this is refused unless viz-query and
-    // viz-ingest serve at their floors (`log-metadata-values` in deploy/workers.json). Taking it out
-    // stores no new ones; those already in a shard still need the readers of #69.
-    "INGEST_LOG_VALUE_BYTES": "65535",
     // Registration before writes (D61, switched on by D111): a shard takes the first write of a new
     // stream only once the tenant's ledger has logged its registration, so no query's plan can miss
     // it. Until then it refuses, and edge answers 503 with `Retry-After`; control has a tenant's

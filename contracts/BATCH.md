@@ -500,8 +500,8 @@ fragment that names the stream and in every query answer.
 The layout does not change, so nothing in the header says that a batch holds such a value, and a
 decoder of a release from before refuses the **whole batch** for it. In `flush` the segment would be
 tried again, then go to the dead letters, and hold back its stream; in `viz-query` every query that
-reads the shard's tail would fail. So the readers come first (`COMPATIBILITY.md` §3.3): a release that
-reads such values and does not write them (#69), then one that writes them. `edge` stores a value of more than 8,192 bytes only when
+reads the shard's tail would fail. So the readers come first (`COMPATIBILITY.md` §3.3): this release
+reads such values and does not write them. `edge` stores a value of more than 8,192 bytes only when
 `INGEST_LOG_VALUE_BYTES` on viz-ingest says so (a whole number, 8,192 to 65,535; unset, 8,192), and
 the release tool refuses a release that sets it, or a rollback once one has, unless viz-query and
 viz-ingest read them (`log-metadata-values` in `deploy/workers.json`, D69). Files need no such step:

@@ -24,7 +24,7 @@ const [browsers, workflow, stage, harnesses] = ['browsers', 'workflow', 'e2e-sta
 
 const MUTANTS = [
   // Which suites a pull request gets
-  ['a suite is dropped from its job', B, "suite('node e2e/monitors.cjs', 127)", "suite('node e2e/keys.cjs', 88)", browsers],
+  ['a suite is dropped from its job', B, "suite('node e2e/monitors.cjs', 88)", "suite('node e2e/keys.cjs', 88)", browsers],
   ['the design system\'s check loses its rendered part', B, "suite('node tools/check.mjs', 890)", "suite('node tools/check.mjs --no-render', 890)", browsers],
   ['a change to the dashboard model starts no app suite', B, "app: ['app/', 'design-system/', 'dashboard/src/', ", "app: ['app/', 'design-system/', ", browsers],
   ['a file the gateway imports is not among the local stack\'s', B, "'deploy/lib/', 'docs/site.json',", "'deploy/lib/',", browsers],
@@ -45,7 +45,7 @@ const MUTANTS = [
   ['a suite that says FAIL and exits 0 passes', B, "  if (fails.length) return `exit 0, and", "  if (false) return `exit 0, and", browsers],
   ['a suite that made fewer checks than its entry names passes', B, '  if (pass < checks) return `exit 0 after', '  if (false) return `exit 0 after', browsers],
   ['a suite that checked nothing passes', B, '  if (pass < checks) return `exit 0 after', '  if (pass && pass < checks) return `exit 0 after', browsers],
-  ['a suite whose entry names no number of checks', B, "suite('node e2e/keys.cjs', 140)", "step('node e2e/keys.cjs')", browsers],
+  ['a suite whose entry names no number of checks', B, "suite('node e2e/keys.cjs', 135)", "step('node e2e/keys.cjs')", browsers],
   ['the pages the audit read are not counted', B, ' + pages * configurations\n', '\n', browsers],
   ['the results take the place of somebody\'s files', B, "  if (existsSync(out) && readdirSync(out).length && !existsSync(join(out, OURS))) throw", '  if (false) throw', browsers],
   ['a suite that was killed passed', B, 'done(code ?? `killed: ${signal}`)', 'done(code ?? 0)', browsers],

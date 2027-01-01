@@ -930,10 +930,6 @@ which it fetches through leaves as a query does; no sample is read and no shard 
   answers arrive, the rest as they come near (D86). Monitors: the list, one monitor with its
   chart, acknowledge and silence with undo, gated by the key's scopes; the list warms the chart's
   code once when idle (D87), which a press landing in that task pays for (measured, recorded).
-- **What is on screen is never silently old** (D122). Lists, monitors, keys and dashboards whose range ends "now" are read again
-  by themselves while somebody can see the page, every 30 s or as often as the dashboard says. A newer chart is drawn when the page
-  is idle and nobody is reading the one before, and a dashboard is neither asked for nor drawn while somebody scrolls it. A read that fails takes nothing away: what is there says for how long it was not
-  updated, and why is said once. "Now" is viz's clock, learnt from the API's answers, and a device that is wrong is told so.
 - **One model, three readers.** Every view has a visual form, a text digest and a structured
   form, generated from the same spec and data. Agents read digests (value, range, trend,
   outliers, threshold state per panel) instead of raw series or screenshots; the digest is

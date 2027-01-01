@@ -48,14 +48,3 @@ The running page at 1440 px (mouse and coarse pointer) and at 1024, 400 and 320 
 each theme and at each width; the page's text; and the source that makes a metric's name, for F1 and F2.
 
 Not looked at: a real screen reader, and a query over both names on a running viz (the query in F1 was not run).
-
-# The table "One log record", when viz stores the longer values
-
-Reviewed on 2027-01-01 from the four pictures in `stored/`, by someone who did not write the change.
-
-**Verdict: approve.** No blocker, no major. The two rows are clear, in the right place (after the name's limit, before the count and the total), and agree
-with the total of 64 KiB and with the changelog. Nothing is cut or scrolls sideways at 400 px.
-
-- **Minor (Words).** Somebody with OTLP looks for "attribute", and the last table sends them here ("One attribute value, except of a log record"), but the row
-  says only "metadata entry". Say what it is in OTLP. **Repaired**: "The value of a metadata entry (in OTLP, an attribute)".
-- **Nit (Words).** 65,535 bytes beside 64 KiB looks like the same limit twice. **Repaired**: "All of that metadata, names and values together".

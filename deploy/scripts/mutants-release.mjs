@@ -118,8 +118,7 @@ const MUTANTS = [
   ['log-metadata-values (D116): query says it reads less than edge can be set to write', '../query/src/shards.ts', 'LOG_METADATA_VALUE_BYTES = 65_535', 'LOG_METADATA_VALUE_BYTES = 32_768'],
   ['log-metadata-values (D116): flush says it reads less than edge can be set to write', '../flush/src/formats.ts', 'LOG_METADATA_VALUE_BYTES = 65_535', 'LOG_METADATA_VALUE_BYTES = 32_768'],
   ['log-metadata-values (D116): edge can be set to write more than anyone reads', '../edge/src/limits.ts', 'max: 65_535 }', 'max: 131_072 }'],
-  ['log-metadata-values (D116): production stores less than a row can hold', '../stack/wrangler.jsonc', '"INGEST_LOG_VALUE_BYTES": "65535"', '"INGEST_LOG_VALUE_BYTES": "32768"', ['test/configure.test.mjs']],
-  ['log-metadata-values (D116): production no longer stores them', '../stack/wrangler.jsonc', '    "INGEST_LOG_VALUE_BYTES": "65535",\n', '', ['test/configure.test.mjs']],
+  ['log-metadata-values (D116): the release with the readers writes such values too', '../stack/wrangler.jsonc', '    "INGEST_SIGNALS": "traces,logs"', '    "INGEST_SIGNALS": "traces,logs",\n    "INGEST_LOG_VALUE_BYTES": "65535"'],
   // The oauth-public floor (D69 point 6)
   ['oauth-public: a release over a viz-control serving below the floor is refused (serving_below_floor ignored)', 'lib/floors.mjs', " && !(w.now && rule.servingBelow === 'forward-only')", ''],
   ['oauth-public: such a release is not marked forward-only', 'lib/floors.mjs', '    forwardOnly.push(...floorForwardOnly(rule, s))\n', ''],

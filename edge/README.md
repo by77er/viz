@@ -56,16 +56,17 @@ And two RPC entrypoints, reachable only through a service binding (never over HT
 
 Bindings: `SHARD` (Durable Object namespace), `CONFIG` (KV), `DEFAULT_POOL` (JSON `PoolMap`
 for tenants without their own), optionally `INGEST_LIMITS` (JSON overriding any field
-of `Limits`), optionally `INGEST_LOG_VALUE_BYTES` (below), and optionally `INGEST_SIGNALS` (`traces`, `logs` or `traces,logs`; both in
-production since D91, unset here in the tests' configuration).
+of `Limits`), optionally `INGEST_LOG_VALUE_BYTES` (below), and optionally `INGEST_SIGNALS` (`traces`, `logs` or `traces,logs`; unset in
+every deployment: stage 2 drains those shards and stage 3 routes their paths through the
+gateway, but the flag goes on only as "Needed changes" 2 says).
 
 `INGEST_LOG_VALUE_BYTES` is the longest structured metadata value of a log record to store, a whole
 number from 8,192 to 65,535. Unset it is 8,192, because a release from before D116 cannot read a
 longer one from a shard (`contracts/BATCH.md`, "Longer metadata values"); the release tool refuses
 to set it, or to roll back once it was set, while a reader of that kind is about
 (`log-metadata-values` in `deploy/workers.json`). A value outside the range answers 503 to every
-request for logs, and touches nothing else. `stack/wrangler.jsonc` sets it to 65,535, all that a row can
-hold: #69 brought the readers, and the release after it set this.
+request for logs, and touches nothing else. **Set in no deployment yet**: one release has to serve
+with the readers first.
 
 KV layout:
 

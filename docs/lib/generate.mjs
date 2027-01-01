@@ -73,7 +73,7 @@ const LOG_LIMITS = {
   maxNameBytes: ['The name of a label, or of a metadata entry', bytes],
   maxValueBytes: ['The value of a label, or of a metadata entry', bytes],
   maxMetadata: ['Structured metadata entries on one record. For OTLP these are its attributes, and those of its resource and scope that are not labels', fmt],
-  maxMetadataBytes: ['All of that metadata, names and values together', bytes],
+  maxMetadataBytes: ['All of that metadata, names and values', bytes],
   maxSeverityText: ['The severity text of an OTLP record', bytes],
 }
 const MCP_LIMITS = {
@@ -168,7 +168,7 @@ function limitPart(name, values, parts, part) {
 /** One row for the value of a label and of a metadata entry while they have one limit, two when they do not. */
 function logLimits({ maxMetadataValue, ...values }) {
   if (maxMetadataValue === values.maxValueBytes) return itemLimits('log', values, LOG_LIMITS)
-  const words = Object.entries(LOG_LIMITS).flatMap(([k, w]) => (k === 'maxValueBytes' ? [[k, ['The value of a label', bytes]], ['maxMetadataValue', ['The value of a metadata entry (in OTLP, an attribute)', bytes]]] : [[k, w]]))
+  const words = Object.entries(LOG_LIMITS).flatMap(([k, w]) => (k === 'maxValueBytes' ? [[k, ['The value of a label', bytes]], ['maxMetadataValue', ['The value of a metadata entry', bytes]]] : [[k, w]]))
   return itemLimits('log', { ...values, maxMetadataValue }, Object.fromEntries(words))
 }
 

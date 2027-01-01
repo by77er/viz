@@ -1,24 +1,20 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { Link } from '@tanstack/react-router'
-import { errorKind, isLimited, whyNotRead } from '../api/errors'
+import { PromApiError } from '../api/client'
+import { answerLine, errorKind, isLimited } from '../api/errors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
-import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
-import { useConnection } from '../lib/connection'
-import { NotUpdated, saidAbove, StaysBecause, useBehind } from '../shared/Freshness'
-import { useLegendFocus, useReadingOf } from '../shared/held'
-import { Stopped } from '../shared/Waiting'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
-import { isBehind, isBlocked, isKept, NotSent, type DashboardStore, type Earlier, type PanelResult, type PanelState } from './store'
+import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { bucketsOf, exactFigure, formatFor, leftOutWords, panelSentences, seriesFormat, tableOf, thresholdWords, type AgentName } from './textForm'
+import { bucketsOf, exactFigure, formatFor, panelSentences, seriesFormat, tableOf, thresholdWords, type AgentName } from './textForm'
 import { now as clockNow } from '../lib/clock'
 
 /** The series a stat panel shows as figures; the rest are in its text form, and the panel says how many. */
@@ -51,33 +47,14 @@ interface Props {
   colours: DashboardColours
   /** The range the page asks for now, as words: what the head would say of it while a later one waits. */
   rangeNow: string
-  /** The page reads the panels again by itself: what they show grows old when it cannot. */
-  live: boolean
 }
-
-/** Whether a panel's head, or its text, says for how long its figures have not been updated, and why, unless the page says that above. */
-export function usePanelBehind(state: PanelState, live: boolean): { behind: boolean; why: string | null } {
-  const { told } = useConnection()
-  const unread = useBehind(state.error, live)
-  const behind = state.error !== null ? unread && (isBehind(state) || isKept(state)) : isBehind(state) || (unread && !state.waiting && state.result !== null && state.stale === null)
-  const kind = state.error === null ? null : errorKind(state.error)
-  const why = state.halted ? 'viz did not answer within 60 s' : kind === null || kind === 'auth' || kind === 'scope' || saidAbove(state.error, told) ? null : whyNotRead(state.error)
-  return { behind, why: behind ? why : null }
-}
-
-/** What a panel's head says of an answer to an earlier question. The range is named: it is what the figures are read against. */
-export const earlierWords = (stale: Earlier, result: PanelResult, now: number) =>
-  stale === 'range' ? `Showing ${rangeWords(result.window.start, result.window.end, now)}, the previous range` : `Showing the previous ${stale}`
-/** The words of a range that follows the clock at their longest: with seconds, where a short range has them, whatever second it ends on now. */
-const longestWords = ({ start, end }: PanelResult['window'], now: number) => rangeWords(start - (start % 60) + 30, end - (end % 60) + 30, now)
 
 /**
  * One panel. Everything it says about data (its queries, range, step, age, figures and text
  * form) comes from the answer that is drawn (`state.result`), never from what the page asks now;
- * while the two differ the head says "Showing …, the previous range". An answer that could not be
- * read again stays, and the head says for how long it has not been updated.
+ * while the two differ the head says "Showing the previous range".
  */
-export const PanelView = memo(function PanelView({ id, span, resolved, store, from, to, level, onSignIn, agent, colours, rangeNow, live }: Props) {
+export const PanelView = memo(function PanelView({ id, span, resolved, store, from, to, level, onSignIn, agent, colours, rangeNow }: Props) {
   const state = useSyncExternalStore(
     (fn) => store.subscribe(id, fn),
     () => store.get(id),
@@ -87,7 +64,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   const shown = result?.resolved ?? resolved
   const panel = (shown.panels[id] ?? resolved.panels[id])!
   const current = resolved.panels[id]!
-  const wait = useWaiting(state.waiting, state.since)
+  const wait = useWaiting(state.waiting)
   const [textOpen, setTextOpen] = useState(false)
   const drawn = isDrawn(panel.kind)
   const titleId = `panel-${id.replace(/\./g, '-')}`
@@ -101,8 +78,9 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   const hasQueries = current.kind !== 'text' && current.queries.length > 0
   const empty = !!result && hasQueries && seriesCount === 0
 
-  const blocked = isBlocked(state)
-  const { behind, why } = usePanelBehind(state, live)
+  const error = state.error
+  const halted = state.halted
+  const failed = error !== null || halted !== null
 
   // The dashboard's colours are given in page order (D-M4): a timeseries panel reports its first answer (its series, ranked as its
   // chart ranks them) or its failure when it comes, drawn or not, so the panels below it know what the panels above them hold.
@@ -111,15 +89,9 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   const query = result ? chartQuery(result, panel) : ''
   if (panel.kind === 'timeseries' && current.kind === 'timeseries') {
     if (aligned) colours.seed(view, aligned, query)
-    else if (blocked || empty) colours.settle(view)
+    else if ((failed && !state.waiting) || empty) colours.settle(view)
   }
   const now = clockNow()
-
-  // What the page reads by itself waits while somebody reads this panel or looks at a part of its range: it would take that from them.
-  const reading = useReadingOf(sectionRef)
-  const zoomed = useRef(false)
-  const onZoom = useCallback((range: unknown) => void (zoomed.current = range !== null), [])
-  useEffect(() => store.readBy(id, () => zoomed.current || reading()), [store, id, reading])
 
   const progress = wait.shown ? (
     <div className="vz-progress" data-unmeasured="" data-testid="panel-progress">
@@ -129,7 +101,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           {(wait.elapsedMs / 1000).toFixed(1)} s
         </span>
         {wait.elapsedMs >= WAIT.cancelAfter && state.waiting && (
-          <button className="vz-progress-action" onClick={() => store.cancelPanel(id)} data-testid="panel-cancel" data-focus-after={`[data-panel="${CSS.escape(id)}"] [data-testid=try-again]`}>
+          <button className="vz-progress-action" onClick={() => store.cancelPanel(id)} data-testid="panel-cancel" data-focus-after={`#${titleId}-retry`}>
             Cancel
           </button>
         )}
@@ -138,20 +110,19 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   ) : null
 
   let body: ReactNode
-  if (blocked) body = <PanelFailure state={state} kind={panel.kind} onAgain={() => store.reload(id)} onSignIn={onSignIn} />
+  if (failed && !state.waiting) body = <PanelError error={error} halted={halted} kind={panel.kind} retryId={`${titleId}-retry`} onRetry={() => store.reload(id)} onSignIn={onSignIn} />
   else if (!result) body = <Reserved panel={current} view={viewName(resolved, id)} agent={agent} colours={colours} range={rangeNow} />
   else if (!drawn) body = <NotDrawn panel={panel} digest={digest} result={result} now={now} level={level} agent={agent} />
   else if (empty) body = <Empty result={result} now={now} chart={panel.kind === 'timeseries'} />
-  else if (panel.kind === 'timeseries' && aligned) body = <DeferredChart id={id} result={result} panel={panel} colours={colours} place={sectionRef} aligned={aligned} query={query} onZoom={onZoom} />
+  else if (panel.kind === 'timeseries' && aligned) body = <DeferredChart id={id} result={result} panel={panel} colours={colours} place={sectionRef} aligned={aligned} query={query} />
   else if (panel.kind === 'stat' && digest) body = <StatBody digest={digest} panel={panel} result={result} now={now} agent={agent} />
   else if (panel.kind === 'table' && digest) body = <TableBody digest={digest} panel={panel} />
   else body = null
 
   const queries = current.kind === 'text' ? [] : current.queries
-  const leftOut = useMemo(() => leftOutWords(panel), [panel])
 
   return (
-    <section ref={sectionRef} className="vz-panel" data-span={span === 6 ? undefined : span} aria-labelledby={titleId} aria-busy={state.waiting} data-testid="panel" data-panel={id} data-kind={panel.kind} data-state={state.waiting ? 'waiting' : blocked ? 'failed' : behind ? 'behind' : result ? 'answered' : 'idle'}>
+    <section ref={sectionRef} className="vz-panel" data-span={span === 6 ? undefined : span} aria-labelledby={titleId} aria-busy={state.waiting} data-testid="panel" data-panel={id} data-kind={panel.kind} data-state={state.waiting ? 'waiting' : failed ? 'failed' : result ? 'answered' : 'idle'}>
       <div className="vz-panel-head">
         <Heading className={agent ? 'vz-panel-title vz-agent' : 'vz-panel-title'} id={titleId} data-testid="panel-title">
           {agent && <span className="vz-sr">The agent's title: </span>}
@@ -162,31 +133,24 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           height before the first answer, with an answer, and while a new range waits: nothing under it moves when the words change.
         */}
         <span className="meta-hold">
-          {state.stale && result && !blocked ? (
+          {state.stale && result && !failed ? (
             <span className="vz-panel-meta" data-testid="panel-meta">
               <span className="vz-panel-note" data-testid="panel-stale">
-                {earlierWords(state.stale, result, now)}
+                Showing {rangeWords(result.window.start, result.window.end, now)}, the previous range
               </span>
-              {behind && <NotUpdated since={result.receivedAt} why={why} />}
             </span>
           ) : (
             // The words it would say, at their length: the answer's own range once there is one, else the range asked for now.
             <span className="vz-panel-meta is-reserved" aria-hidden="true">
-              <span className="vz-panel-note">Showing {!result ? rangeNow : live ? longestWords(result.window, now) : rangeWords(result.window.start, result.window.end, now)}, the previous range</span>
+              <span className="vz-panel-note">Showing {result ? rangeWords(result.window.start, result.window.end, now) : rangeNow}, the previous range</span>
             </span>
           )}
-          {result && !blocked && !state.stale && hasQueries ? (
+          {result && !failed && !state.stale && hasQueries ? (
             <span className="vz-panel-meta" data-testid="panel-meta">
-              {behind ? (
-                <NotUpdated since={result.receivedAt} why={why} />
-              ) : (
-                <>
-                  <span>
-                    every <span className="vz-qty">{stepWords(result.window.step)}</span>
-                  </span>
-                  <Age at={result.receivedAt} />
-                </>
-              )}
+              <span>
+                every <span className="vz-qty">{stepWords(result.window.step)}</span>
+              </span>
+              <Age at={result.receivedAt} />
             </span>
           ) : (
             <span className="vz-panel-meta is-reserved" aria-hidden="true">
@@ -207,23 +171,17 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           </p>
         )
       ) : null}
-      {leftOut && (
-        <p className="vz-panel-desc" data-testid="panel-left-out">
-          {leftOut}
-        </p>
-      )}
-      {behind && result && !state.waiting && <StaysBecause error={state.error} earlier={state.stale !== null} onAgain={() => store.reload(id)} focusAfter={`[data-panel="${CSS.escape(id)}"] .vz-links a`} />}
       <div className="vz-panel-body" data-view={panel.kind === 'timeseries' ? 'chart' : panel.kind}>
         {progress}
         {body}
       </div>
       {/* Its place is kept before the first answer and beside a failure (not seen, not reachable), so the panel is as tall waiting, answered and failed. */}
-      {drawn && (blocked || !result) && (
+      {drawn && (failed || !result) && (
         <div className="vz-details is-reserved" aria-hidden="true">
           <summary>Text form</summary>
         </div>
       )}
-      {drawn && result && !blocked && (
+      {drawn && result && !failed && (
         <details className="vz-details" onToggle={(e) => setTextOpen((e.target as HTMLDetailsElement).open)} data-testid="panel-text">
           <summary>Text form</summary>
           {sentences !== null && <Sentences lines={sentences} label={`Text form of ${panel.title}`} />}
@@ -304,6 +262,7 @@ function alignedOf(result: PanelResult, panel: ResolvedPanel): AlignedData {
   return out ?? { xs: [], series: [] }
 }
 
+/** A chart drawn at once when its panel is on screen; else in its reserved place, at the height it draws, until `drawSoon` draws it. */
 /** What a series with no labels is called: what the dashboard calls its query ("p95") when it gives it a fixed name, else the query itself, as in Explore. */
 function chartQuery(result: PanelResult, panel: ResolvedPanel): string {
   const queries = panel.kind === 'text' ? [] : panel.queries
@@ -318,15 +277,10 @@ interface ChartProps {
   colours: DashboardColours
   aligned: AlignedData
   query: string
-  /** The panel. */
-  place: RefObject<HTMLElement | null>
-  /** The part of the range the chart shows changed; null: all of it again. */
-  onZoom: (range: unknown) => void
 }
 
-/** A chart drawn at once when its panel is on screen; else in its reserved place, at the height it draws, until `drawSoon` draws it. */
-function DeferredChart(props: ChartProps) {
-  const { id, result, place } = props
+function DeferredChart({ place, ...props }: ChartProps & { place: RefObject<Element | null> }) {
+  const { id, result } = props
   // Where the panel is now, read in the render of its answer, not where an observer last said: a jump in this task (a key, a
   // link) is not known to one yet. Near the window (`drawSoon.ts`): the chart is drawn in this render, in the answer's task, unless
   // a scroll's frame is owed and the chart is not in its view (`drawNow`): then right after that frame.
@@ -349,7 +303,7 @@ function DeferredChart(props: ChartProps) {
   return <ChartBody {...props} />
 }
 
-const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned, query, place, onZoom }: ChartProps) {
+const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned, query }: ChartProps) {
   const base = viewName(result.resolved, id)
   // The name the chart draws under: the view's own, or a provisional one while a panel above it has not answered (D-M4). When the
   // dashboard colours it again in page order before anyone has seen it, the name changes and the chart is drawn anew under it.
@@ -370,10 +324,9 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
     layOutNow(view)
     colours.drawn(base, document.querySelector(`.vz-chart[data-view="${CSS.escape(view)}"]`))
   }, [drawn, view, base, colours])
-  useLegendFocus(place, drawn)
   return (
     <>
-      <Chart key={view} spec={drawn} view={view} textFormId={`chart-text-${id}`} error={null} onShownRange={onZoom} parked={false} />
+      <Chart key={view} spec={drawn} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
       <ColourNote others={others} />
     </>
   )
@@ -389,7 +342,7 @@ function ColourNote({ others }: { others: number }) {
   if (others <= 0) return null
   return (
     <div className="vz-legend-note" data-testid="panel-colour-note">
-      <p>{others === 1 ? 'One color here names' : `${others} colors here name`} other series elsewhere on this dashboard.</p>
+      <p>{others === 1 ? 'One colour here names' : `${others} colours here name`} other series elsewhere on this dashboard.</p>
     </div>
   )
 }
@@ -644,33 +597,57 @@ function Empty({ result, now, chart }: { result: PanelResult; now: number; chart
   )
 }
 
-/** Why a panel's query could not run. It cannot be changed here, so what is wrong with the query itself is left to Explore, whose link is under the panel. */
-function panelFailure({ error, halted }: PanelState, above: boolean): FailureWords {
-  if (halted) return { title: 'No answer after 60 s', next: 'The query was stopped. A shorter time range is answered sooner.', act: 'again' }
-  if (error instanceof NotSent) return { title: 'This panel has no query viz can run', next: error.message, act: null }
-  const kind = errorKind(error)
-  if (kind === 'query' || kind === 'unsupported') return { title: "This panel's query does not work in viz", next: 'Open it in Explore to see why.', act: null }
-  return queryFailure(error, { above })
+function advice(error: unknown): string {
+  if (error instanceof NotSent) return 'The query was not sent. The dashboard needs changing, which this app cannot do yet.'
+  switch (errorKind(error)) {
+    case 'network':
+      return 'Check the connection, then run the panel again.'
+    case 'auth':
+      return 'The API no longer accepts the key this tab signed in with. Sign in again with a key that is valid now.'
+    case 'scope':
+      return 'The key this tab signed in with cannot read metrics. Sign in again with a key that has the read scope.'
+    case 'busy':
+      return 'The API was busy. Run the panel again in a moment.'
+    case 'timeout':
+      return 'The API stopped the query at its time limit. Choose a shorter time range, then run the panel again.'
+    case 'limit':
+    case 'resolution':
+      return 'The query asks for more than the API allows over this range. Choose a shorter time range.'
+    case 'unsupported':
+      return 'viz does not run this part of PromQL yet. The dashboard\'s query needs changing, which this app cannot do yet.'
+    case 'query':
+      return 'The dashboard\'s query needs changing, which this app cannot do yet. Open it in Explore to see what the API refuses.'
+    case 'server':
+      return 'The API failed on its side. Run the panel again; if it keeps failing, note the time and report it.'
+    default:
+      return 'The answer was not an API response. Run the panel again.'
+  }
 }
 
-/** In the place of a panel's figures when there are none for what the page asks: the other panels are not touched by it. */
-function PanelFailure({ state, kind, onAgain, onSignIn }: { state: PanelState; kind: string; onAgain: () => void; onSignIn: () => void }) {
-  const { error, halted } = state
-  const { told } = useConnection()
-  const failure = error instanceof NotSent ? 'not-sent' : (halted ?? errorKind(error))
-  // In a chart's place, at the chart's height.
+/** This panel's failure, in this panel: the other panels are not touched by it. */
+function PanelError({ error, halted, kind, retryId, onRetry, onSignIn }: { error: unknown; halted: 'cancelled' | 'stopped' | null; kind: string; retryId: string; onRetry: () => void; onSignIn: () => void }) {
+  const k = errorKind(error)
+  const again = (
+    <button className="vz-button" data-size="sm" onClick={onRetry} id={retryId} data-testid="panel-retry">
+      Run this panel again
+    </button>
+  )
+  if (halted)
+    return (
+      <div className={kind === 'timeseries' ? 'vz-chart' : undefined}>
+        <div className="vz-empty" role="status" data-testid="panel-halted">
+          <p className="vz-empty-title">{halted === 'cancelled' ? 'Cancelled' : 'Stopped after 60 s without an answer'}</p>
+          <p>{halted === 'cancelled' ? 'This panel\'s request was cancelled before it was answered.' : 'This panel\'s request was stopped. A shorter time range is answered sooner.'}</p>
+          <div className="vz-controls">{again}</div>
+        </div>
+      </div>
+    )
   const box = kind === 'timeseries' ? 'vz-chart' : undefined
   // A recording's refusal: nothing failed.
-  if (failure === 'recording')
+  if (k === 'recording')
     return (
       <div className={box}>
         <RecordingRefusal error={error} what="panel" testId="panel-refused" />
-      </div>
-    )
-  if (halted === 'cancelled')
-    return (
-      <div className={box}>
-        <Stopped onAgain={onAgain} />
       </div>
     )
   // The page says why once, and the store asks every such panel again.
@@ -683,9 +660,29 @@ function PanelFailure({ state, kind, onAgain, onSignIn }: { state: PanelState; k
         </div>
       </div>
     )
+  const api = error instanceof PromApiError ? error : null
   return (
     <div className={box}>
-      <FailureNotice words={panelFailure(state, told === 'banner')} server={halted || error instanceof NotSent ? '' : serverWords(error)} kind={failure} asking={false} onAgain={onAgain} onSignIn={onSignIn} testId="panel-error" />
+      <div className="vz-empty" role="alert" data-testid="panel-error" data-kind={error instanceof NotSent ? 'not-sent' : k}>
+        <p className="vz-empty-title">
+          <span className="vz-mark" data-state="critical" />
+          This panel's query could not run
+        </p>
+        <p data-testid="panel-error-message">{error instanceof Error ? error.message : String(error)}</p>
+        <p>
+          {api ? `${answerLine(api)} ` : ''}
+          {advice(error)}
+        </p>
+        {k === 'auth' || k === 'scope' ? (
+          <div className="vz-controls">
+            <button className="vz-button" data-size="sm" onClick={onSignIn}>
+              Sign in again
+            </button>
+          </div>
+        ) : error instanceof NotSent || k === 'unsupported' || k === 'query' ? null : (
+          <div className="vz-controls">{again}</div>
+        )}
+      </div>
     </div>
   )
 }

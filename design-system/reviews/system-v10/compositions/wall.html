@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout overview, on a wall · viz</title>
+<!-- Written by reviews/system-v10/compose.mjs. Do not edit: change the script and run it. -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../../../dist/fonts/SchibstedGrotesk-Variable.woff2">
+<link rel="stylesheet" href="../../../dist/viz.css">
+<link rel="stylesheet" href="../stand-in.css">
+<script src="../../../dist/viz-press.js" defer></script>
+<style>html{background:var(--ground)}body{margin:0}</style></head>
+<body class="vz">
+<svg xmlns="http://www.w3.org/2000/svg" class="vz-icons" aria-hidden="true" hidden>
+  <symbol id="i-viz" viewBox="0 0 16 16"><path d="M1 12 5 5l3 4 3-6 4 9"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.75"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.1 9.1A5.25 5.25 0 1 1 12 4.6M12.5 1.75V5H9.25"/></symbol>
+  <symbol id="i-full-screen" viewBox="0 0 16 16"><path d="M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M8 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M12.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6.5 3.25H2.75v10h10V9.5M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.75 2.75 2.5 6l3.25 3.25M2.5 6h7.25a3.6 3.6 0 0 1 0 7.25H6.5"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 16 16"><path d="M10.25 2.75 13.5 6l-3.25 3.25M13.5 6H6.25a3.6 3.6 0 0 0 0 7.25H9.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.5c.5-2.9 2.6-4.25 5.25-4.25s4.75 1.35 5.25 4.25"/></symbol>
+</svg>
+<main class="vz-wall" id="main"><header class="vz-wall-head"><h1 class="vz-wall-title">Checkout overview</h1><p class="vz-wall-clock"><time class="vz-qty">15:16</time></p></header>
+  <div class="vz-wall-band" data-state="critical" role="status"><p><span class="vz-mark" data-state="critical"></span>Firing: <b>checkout p99 latency</b> is <span class="vz-qty">912 ms</span>, above <span class="vz-qty">500 ms</span> since 13:02. Nobody has it.</p><p><span class="vz-mark" data-state="ack"></span>ingest lag: Sam has it.</p></div>
+  <div class="vz-wall-numbers"><section class="vz-wall-panel"><h2>Requests</h2><p class="vz-wall-figure">1,284<span>req/s</span></p><p>Mean of 5 min</p></section><section class="vz-wall-panel"><h2>Errors</h2><p class="vz-wall-figure">1.69<span>%</span></p><p><span class="vz-status" data-state="warn"><span>Above 1%</span></span></p></section><section class="vz-wall-panel"><h2>Orders, p99</h2><p class="vz-wall-figure">912<span>ms</span></p><p><span class="vz-status" data-state="critical"><span>Above 500 ms</span></span></p></section><section class="vz-wall-panel"><h2>Error budget left</h2><p class="vz-wall-figure">61.4<span>%</span></p><p><span class="vz-status" data-state="critical"><span>Gone in 1 d 2 h</span></span></p></section></div><div class="vz-wall-charts"><section class="vz-wall-panel"><h2>Latency by route, p99 <span>ms</span></h2><div class="vz-wall-chart"><div class="vz-chart" data-size="sm" data-chart="latency" data-view="v10-wall-latency" data-plot="fill" data-legend="none" data-scale="1.5" data-shade="none"></div><ul class="vz-wall-names"><li><span class="vz-swatch" data-series="1"></span><span>POST /v2/orders</span><span>912</span></li><li><span class="vz-swatch" data-series="2"></span><span>GET /v2/cart/{id}</span><span>315</span></li><li><span class="vz-swatch" data-series="3"></span><span>GET /v2/products</span><span>117</span></li></ul></div></section><section class="vz-wall-panel"><h2>Errors by route <span>% of requests</span></h2><div class="vz-wall-chart"><div class="vz-chart" data-size="sm" data-chart="errors" data-view="v10-wall-errors" data-plot="fill" data-legend="none" data-scale="1.5" data-shade="none"></div><ul class="vz-wall-names"><li><span class="vz-swatch" data-series="1"></span><span>POST /v2/orders</span><span>9.8</span></li><li><span class="vz-swatch" data-series="2"></span><span>GET /v2/cart/{id}</span><span>0.1</span></li><li><span class="vz-swatch" data-series="3"></span><span>GET /v2/products</span><span>&lt; 0.1</span></li></ul></div></section></div>
+  <p class="vz-wall-foot"><span>acme-prod, Wed 18 Nov, UTC. The last <span class="vz-qty">6 h</span>.</span><span>Updated <span class="vz-qty">12 s</span> ago. Page 1 of 3.</span></p></main>
+<script src="../../../dist/viz-chart.js"></script><script src="../../../flows/fixture.js"></script><script src="../stand-in.js"></script><script src="../../../src/parts-demo.js"></script>
+</body></html>
