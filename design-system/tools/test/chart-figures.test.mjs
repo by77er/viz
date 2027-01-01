@@ -79,13 +79,14 @@ test('the readout gives way in order: the word, the name, the seconds, the date,
   const say = (room, what) => line(R.readoutOf(what, room, wide)).join(' | '), one = at(TIMES, '', ['nearest', 'catalog', '45,266/s'])
   for (const [room, words] of [[275, '31 Dec 11:18:30 | nearest: catalog 45,266/s'], [274, '31 Dec 11:18:30 | catalog 45,266/s'], [221, '31 Dec 11:18:30 | catalog 45,266/s'], [220, '31 Dec 11:18:30 | cat…og 45,266/s'],
     [208, '31 Dec 11:18:30 | 45,266/s'], [173, '31 Dec 11:18:30 | 45,266/s'], [172, '31 Dec 11:18 | 45,266/s'], [151, '11:18 | catalog 45,266/s'], [150, '11:18 | cat…og 45,266/s'], [103, '11:18 | 45,266/s'], [102, 'cat…og 45,266/s'], [56, '45,266/s'], [55, '11:18'], [34, '']]) assert.equal(say(room, one), words, `in ${room} px`)
-  // a marker under the crosshair: the name makes room for its words, and they for the figure
+  // a marker under the crosshair: its words are whole or not there, and go before the name does: cut, they would stand where a name stands
   const marked = at(['11:18'], 'deploy 1.4.2', ['nearest', 'catalog', '11.0G'])
-  for (const [room, words] of [[268, '11:18 | deploy 1.4.2 | nearest: catalog 11.0G'], [267, '11:18 | deploy 1.4.2 | catalog 11.0G'], [190, '11:18 | deploy 1.4.2 | 11.0G'], [140, '11:18 | dep…4.2 | 11.0G'], [90, '11:18 | 11.0G']]) assert.equal(say(room, marked), words, `in ${room} px`)
+  for (const [room, words] of [[268, '11:18 | deploy 1.4.2 | nearest: catalog 11.0G'], [267, '11:18 | deploy 1.4.2 | catalog 11.0G'], [214, '11:18 | deploy 1.4.2 | catalog 11.0G'],
+    [213, '11:18 | catalog 11.0G'], [130, '11:18 | catalog 11.0G'], [129, '11:18 | cat…og 11.0G'], [117, '11:18 | 11.0G'], [90, '11:18 | 11.0G']]) assert.equal(say(room, marked), words, `in ${room} px`)
   // two series: their names are cut while there is room for a name worth reading, then the second one goes
   const two = at(['11:18'], '', ['nearest', 'checkout-api-7d9f', '62.4 ms'], ['highest', 'orders', '795 ms'])
   for (const [room, words] of [[433, '11:18 | nearest: checkout-api-7d9f 62.4 ms | highest: orders 795 ms'], [380, '11:18 | nearest: checko…-7d9f 62.4 ms | highest: orders 795 ms'], [354, '11:18 | nearest: chec…d9f 62.4 ms | highest: orders 795 ms'], [353, '11:18 | nearest: checkout-api-7d9f 62.4 ms'], [300, '11:18 | nearest: checkout-api-7d9f 62.4 ms']]) assert.equal(say(room, two), words, `in ${room} px`)
-  assert.equal(say(100, at(['11:18'], 'deploy 1.4.2')), '11:18 | depl…4.2', 'no series has a value there')
+  for (const [room, words] of [[119, '11:18 | deploy 1.4.2'], [118, '11:18']]) assert.equal(say(room, at(['11:18'], 'deploy 1.4.2')), words, 'no series has a value there')
 })
 test('the readout in any room: what it shows fits, every figure in it is whole, and more room never takes something away', () => {
   const r = lcg(31), pick = (list) => list[Math.floor(r() * list.length)], word = (n) => Array.from({ length: n }, () => pick('abcdefgh-0123')).join('')
@@ -93,7 +94,7 @@ test('the readout in any room: what it shows fits, every figure in it is whole, 
     const figures = ['2,194 ms', '45,266/s', '1,256 MiB/s', '11.0G', '99.99%', '−3.25', '+Inf', '0'], what = at(pick([TIMES, ['11:18:30', '11:18'], ['11:18']]), pick(['', '', word(4 + Math.floor(r() * 16))]), ...Array.from({ length: pick([1, 1, 2]) }, (_, i) => [['nearest', 'highest'][i], word(2 + Math.floor(r() * 40)), pick(figures)]))
     let was = null
     for (let room = 0; room < 700; room += 3) { const shown = R.readoutOf(what, room, wide), told = `${JSON.stringify(what)} in ${room} px: ${line(shown).join(' | ')}`
-      assert.ok(widthOf(shown) <= room || !line(shown).length, `wider than its room: ${told}`); shown.parts.forEach((p, i) => assert.equal(p.figure, what.parts[i].figure, told)); assert.ok(shown.time === '' || what.times.includes(shown.time), told)
+      assert.ok(widthOf(shown) <= room || !line(shown).length, `wider than its room: ${told}`); shown.parts.forEach((p, i) => assert.equal(p.figure, what.parts[i].figure, told)); assert.ok(shown.time === '' || what.times.includes(shown.time), told); assert.ok(shown.mark === '' || shown.mark === what.mark, told)
       const rank = [shown.parts.length, shown.parts.length ? shown.time.length : 0]; if (was) assert.ok(rank[0] > was[0] || (rank[0] === was[0] && rank[1] >= was[1]), `less than in less room: ${told}`); was = rank }
     assert.deepEqual(line(R.readoutOf(what, 1e4, wide)), [what.times[0], ...(what.mark ? [what.mark] : []), ...what.parts.map((p) => `${p.word}: ${p.name} ${p.figure}`)]) }
 })

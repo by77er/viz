@@ -7733,7 +7733,8 @@ tick on its threshold only for a step the threshold is a whole number of, and no
 gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
 (`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
 In the readout under the plot a figure and its unit are whole or not there. What else the line would say gives way in a fixed
-order: of two series the second, the word "nearest:", the name, then of the time its seconds, its date and the rest (`readoutOf`).
+order: of two series the second, the word "nearest:", a marker's words (whole or not there as well: cut, they read as the series'
+name), the name, then of the time its seconds, its date and the rest (`readoutOf`).
 
 **Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
 version 9: the largest series decided how much of the smallest was left. The readability review measured it:

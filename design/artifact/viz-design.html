@@ -91,7 +91,7 @@ a code{color:inherit}
   <h1>viz: an observability store that lives in one Cloudflare account</h1>
   <p class="lede">Metrics in Parquet on R2, published as Iceberg tables, with PromQL on top; spans and logs stored and published the same way and read through Tempo's and Loki's APIs by the TraceQL and LogQL engines, built on main behind two flags, on in production from #21 (D91). Monitors and dashboards that agents and people share. This page is the architecture as built on main, what the one open pull request would change, what has been measured and how, what reviews and a protocol model changed, and what is still open.</p>
   <div class="status">
-    <span><b>#1 to #@@PR@@</b> merged to main</span>
+    <span><b>#1 to #59</b> merged to main</span>
     <span><b>production</b> live since 19 Nov, at viz.bitcru.sh (D75)</span>
     <span><b>10</b> spikes measured on Cloudflare</span>
     <span><b>3</b> staged trials</span>
@@ -185,7 +185,7 @@ a code{color:inherit}
 <section>
   <div class="col">
     <h2>What exists</h2>
-    <p><span class="tag v">main</span> merged through pull requests #1 to #@@PR@@ (#10 is the address change, D75; #12 the web app, D74; #21 turns traces and logs on, D91); production runs main's newest release (#8's until 28 November, #9's from then, and each one after it). <span class="tag">dev branch</span> on the development branch only, not on main; built and tested unless the row says otherwise (no row at present). <span class="tag m">proposed</span> designed, not built.</p>
+    <p><span class="tag v">main</span> merged through pull requests #1 to #59 (#10 is the address change, D75; #12 the web app, D74; #21 turns traces and logs on, D91); production runs main's newest release (#8's until 28 November, #9's from then, and each one after it). <span class="tag">dev branch</span> on the development branch only, not on main; built and tested unless the row says otherwise (no row at present). <span class="tag m">proposed</span> designed, not built.</p>
   </div>
   <div class="tw"><table>
     <thead><tr><th>Part</th><th>Status</th><th>What it is</th><th>Read</th></tr></thead>
@@ -466,7 +466,7 @@ a code{color:inherit}
 
 <section class="col">
   <h2>Where everything is</h2>
-  <p>Repository <a href="https://github.com/by77er/viz"><code>by77er/viz</code></a>. Branch <code>main</code> holds pull requests #1 to #@@PR@@; #21 turned traces and logs on in production. Work in progress is on the development branch, <code>claude/cloudflare-observability-platform-ibaqya</code>. Links go to main. Each component's README says what is implemented, what is not, how it was verified and its known risks.</p>
+  <p>Repository <a href="https://github.com/by77er/viz"><code>by77er/viz</code></a>. Branch <code>main</code> holds pull requests #1 to #59; #21 turned traces and logs on in production. Work in progress is on the development branch, <code>claude/cloudflare-observability-platform-ibaqya</code>. Links go to main. Each component's README says what is implemented, what is not, how it was verified and its known risks.</p>
   <div class="files">
     <a href="https://github.com/by77er/viz/blob/main/design/DESIGN.md">design/DESIGN.md</a> <span>— the architecture, draft 3.1, with as-built notes</span><br>
     <a href="https://github.com/by77er/viz/blob/main/design/DECISIONS.md">design/DECISIONS.md</a> <span>— each decision, its alternatives, and what would change it</span><br>

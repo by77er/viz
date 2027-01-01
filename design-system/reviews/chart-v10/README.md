@@ -22,7 +22,7 @@ The chart has an interface now (`src/chart.js`, `src/chart.d.ts`): the applicati
 | `figures-*` | latency, a spike to 30 s, memory with a limit, one series: legend, axis, text form |
 | `many-*` | 8, 36 and 200 series |
 | `numbers-*` | whole numbers, values below zero, a ratio with infinite and missing values |
-| `crosshair-*`, `filter-*` | the crosshair's figures; rows chosen in the legend |
+| `crosshair-*`, `filter-*` | the crosshair's figures, and a deploy marker under it; rows chosen in the legend |
 | `grey-*`, `forced-*`, `spacing-*` | without colour; in forced colours; with a person's own letter and word spacing |
 
 `app/`: Explore (four services, 36 and 200 series, latency, bytes, no unit, crosshair, a chosen row, Other opened, table, text, no result, an error, waiting), three dashboards and a firing monitor, before and after.
@@ -71,12 +71,12 @@ chart was painted 41 ms after the last byte and the panel was still only 80 to 1
 After the repairs of the design review, here, 2027-01-01:
 
 - **The system's own.** `npm run check`: 895 of 895, no literal value, and the rendered audit of 31 previews without a finding. Its tests that need no page 228 of 228, those of the chart in a page 22 of 22.
-- **The regression corpus**: the 7 new edits (F41 to F47) and the 4 older ones about the same lines (F29, F34, F35, F39) are caught, 11 of 11.
+- **The regression corpus**: the 8 new edits (F41 to F48) and the 4 older ones about the same lines (F29, F34, F35, F39) are caught, 12 of 12.
 
 Before those repairs:
 
 - **The whole corpus**, then 273 edits, on GitHub's runners: each of the 265 that must be caught is, and the 8 that must pass do. A first run over the whole (a1daba17) let three pass; the two tests and the style rule they showed wanting were repaired, and those edits with the others that
-  need a page were run again (123bace0). All 280 edits still apply to the files as they are.
+  need a page were run again (123bace0). All 281 edits still apply to the files as they are.
 - **The audit of every page**, in full: no finding (123bace0).
 - **The application's suites in Chromium** (b04e4ac2; afterwards two rules of the style sheet and one of the axis changed, so they run again with the pull request): app 159, dashboards 130, monitors 88, keys 135, layers 212, errors 14, prod 24, spacing 479 checks, none failed.
 

@@ -10,6 +10,7 @@ const SERVICES = ['checkout', 'catalog', 'orders', 'auth', 'cart', 'search', 'pa
 export const lib = { MIN, H, T1, lcg, walk, spec, from }
 export const cases = {
   latency: { title: 'p95 latency by service', spec: () => from(3, 's', [[{ service: 'orders' }, 0.795], [{ service: 'checkout' }, 0.459], [{ service: 'catalog' }, 0.125], [{ service: 'auth' }, 0.0624]]) },
+  marker: { title: 'p95 latency by service, a deploy under the crosshair', spec: () => from(26, 's', [[{ service: 'checkout' }, 2.16], [{ service: 'auth' }, 0.585]], 0.03, { markers: [{ t: T1 - (180 - 64) * MIN, label: 'Deploy checkout 4f2a9c' }] }) },
   spike: { title: 'p95 latency by service, after a spike to 30 s', spec: () => from(4, 's', [[{ service: 'orders' }, 0.795], [{ service: 'auth' }, 0.0601], [{ service: 'catalog' }, 0.0702], [{ service: 'cart' }, 0.0404]], 0.12, {}, (i, v, k) => (k === 0 && i > 60 && i < 66 ? 30 - Math.abs(63 - i) * 6 : v)) },
   rates: { title: 'Requests by route and status', spec: () => { const rows = []; const r = lcg(8); for (const [k, route] of ROUTES.entries()) for (const [status, share] of [['200', 1], ['404', 0.013], ['400', 0.0021], ['500', 0.0011]]) if (rows.length < 36) rows.push([{ service: k < 3 ? 'auth' : 'catalog', route, status }, 414 / 1.7 ** k * share * (0.7 + 0.6 * r())]); return from(9, '/s', rows) } },
   one: { title: 'Requests', spec: () => from(12, '/s', [[{ service: 'checkout' }, 572.4]]) },
@@ -26,7 +27,7 @@ export const scenes = {
   figures: { cases: ['latency', 'spike', 'bytes', 'one'], text: true },
   many: { cases: ['eight', 'rates', 'many'] },
   numbers: { cases: ['whole', 'below', 'odd'], text: true },
-  crosshair: { cases: ['latency', 'rates', 'odd'], then: each("c.state.cursor = 64; c.draw()") },
+  crosshair: { cases: ['latency', 'rates', 'odd', 'marker'], then: each("c.state.cursor = 64; c.draw()") },
   filter: { cases: ['rates', 'rates'], then: "const [a, b] = document.querySelectorAll('.vz-chart'), own = (s) => s.labels.route === '/v1/login' || s.labels.status === '500'; a.vz.setFilter(own); b.vz.setFilter(own); b.vz.setFilter(null)" },
   grey: { cases: ['latency', 'eight', 'rates'], css: 'html{filter:grayscale(1)}' },
   forced: { cases: ['latency', 'bytes', 'rates'], forced: true },

@@ -10,4 +10,16 @@
 | **m3** very small figures without a unit read alike | Open. It needs an exponent in a column of figures, and so a width for it; a typical value below 1e−7 without a unit has not been seen in a real result |
 | **m4** one extreme series: the axis says P, the legend M | Open, with m3: both are the same question, what a scale does when its values are more than ten powers of ten apart |
 | **m5** "+Inf" out of its column | **Repaired.** What is no number stands at the column's edge, under its head. Mutant F45 |
-| Speed: one more desktop session on the final build; the crosshair before and after | **Done.** `desk4`, a full session on this build: 54 ms at 200 series (`main` 68), 45 ms at 36 (`main` 55). The crosshair, from a move of the mouse to the end of the frame that shows it, at the 75th percentile of 30 moves a run and 8 runs a build, on a desktop at 36 series: 29.7 ms (`main` 28.6) |
+| Speed: one more desktop session on the final build; the crosshair before and after | **Done.** `desk4`, a full session on this build: 54 ms at 200 series (`main` 68), 45 ms at 36 (`main` 55). The crosshair, from a move of the mouse to the end of the frame that shows it: 29.7 ms at 36 series (`main` 28.6), the 75th percentile of eight runs a build, each run's figure the 75th percentile of its 30 moves (`data/crosshair-desk.json`). That record has 200 series too, 29.6 and 31.5 ms, but other work ran on the machine then: the session rule would count two of those eight runs |
+
+## The second look
+
+[review-2.md](review-2.md) judged `fff4ad5e` and **approves**. It has two new remarks, both about a phone:
+
+| Finding | What was done |
+|---|---|
+| **n1** a deploy marker cut short stands where the series' name does ("De…9c 2,158 ms") | **Repaired**, as asked: a marker's words are whole in the readout or not there, and go before the name does. `compare/crosshair-*` has the case now ("p95 latency by service, a deploy under the crosshair"); there `main` shows the marker, cut, and no figure. Mutant F48 |
+| **n2** at 320 to 360 px the time and the name come and go with the length of the figure | Open. Chosen once for a chart, from its widest figure, the parts would stay; but where the widest does not fit, every shorter one would have to go as well. To be decided with the cursor that several charts share (D118, part B) |
+| the crosshair's 29.7 ms had no record | It is `data/crosshair-desk.json` |
+
+The reviewer looked at neither n1's repair nor the merge with `main`.

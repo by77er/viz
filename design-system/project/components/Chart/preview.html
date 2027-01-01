@@ -129,11 +129,12 @@ function fit(values, width, measure) {
   return text()
 }
 /* What the readout shows in `room` pixels. A value and its unit are whole or not there: what is left of a figure that was cut reads as
-   another one ("11.0" of "11.0G"). Everything else gives way to them, in this order: of two series the second; the word before the name;
-   the name and a marker's words, down to nothing, since the ring on the line and the legend's rows name the series too; and the time, form
-   by form (`times`, the longest first), which the legend's head has whole. `wide` measures each part in the face it is written in, and has
-   the gap between two parts and the least room a name that is cut needs for a second series to stay. Returned: the time, the marker's words,
-   and for each series the words before its figure, and the figure. */
+   another one ("11.0" of "11.0G"). Everything else gives way to them, in this order: of two series the second; the word before the name; a
+   marker's words, which are whole or not there too: cut, they stand where a name stands and read as one; the name, down to nothing, since
+   the ring on the line and the legend's rows name the series too; and the time, form by form (`times`, the longest first), which the
+   legend's head has whole. `wide` measures each part in the face it is written in, and has the gap between two parts and the least room a
+   name that is cut needs for a second series to stay. Returned: the time, the marker's words, and for each series the words before its
+   figure, and the figure. */
 function readoutOf({ times, mark, parts }, room, wide) {
   const of = (time, mark, shown) => { const w = [time && wide.time(time), mark && wide.words(mark), ...shown.map((p) => wide.words(p.words) + wide.figure(p.figure))].filter(Boolean); return w.reduce((a, b) => a + b, 0) + wide.gap * Math.max(0, w.length - 1) }
   const say = (p, name, word = '') => ({ words: word + (name && name + ' '), figure: p.figure }), named = (p) => p.word + ': '
@@ -143,10 +144,11 @@ function readoutOf({ times, mark, parts }, room, wide) {
     if (needs.every((need) => has(need) >= Math.min(need, wide.least))) return { time: times[0], mark, parts: parts.map((p, i) => say(p, cut(p.name, has(needs[i])), named(p))) } }
   const first = parts[0], bare = first ? [say(first, '')] : [], time = [...times, ''].find((x) => of(x, '', bare) <= room)
   if (time === undefined) return { time: times.find((x) => of(x, '', []) <= room) ?? '', mark: '', parts: [] }
-  if (!first) return { time, mark: cut(mark, room - of(time, '', []) - wide.gap), parts: [] }
-  const all = [say(first, first.name, named(first))]; if (of(time, mark, all) <= room) return { time, mark, parts: all }
-  const name = cut(first.name, room - of(time, mark, [say(first, '', ' ')]))
-  return name ? { time, mark, parts: [say(first, name)] } : { time, mark: cut(mark, room - of(time, '', bare) - wide.gap), parts: bare }
+  const fits = (...shown) => of(time, mark, shown) <= room, plain = first && say(first, first.name), full = first && say(first, first.name, named(first))
+  if (!first) return { time, mark: fits() ? mark : '', parts: [] }
+  if (fits(full)) return { time, mark, parts: [full] }
+  if (fits(plain)) return { time, mark, parts: [plain] }
+  return { time, mark: '', parts: [say(first, cut(first.name, room - of(time, '', [say(first, '', ' ')])))] }
 }
 /* A value that can be drawn and compared: not a gap, not NaN, not infinite. A result may hold the others ("0 / 0", "1 / 0"): they are
    written as they came and not drawn. */
