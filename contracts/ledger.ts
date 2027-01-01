@@ -436,7 +436,7 @@ export interface LedgerJanitorRpc {
    */
   orphanCheck(keys: string[]): Promise<OrphanCheck>
 }
-/* ───────────────────────────── end of proposed addition ───────────────────────────── */
+/* ─────────────────────────────── end of the tombstones ─────────────────────────────── */
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────────

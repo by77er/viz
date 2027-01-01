@@ -1,7 +1,8 @@
 # Contracts
 
 The interfaces every component builds against. If a component needs something different,
-change it here first; nothing else may redefine these.
+change it here first; nothing else may redefine these. The words they use (slot, stream,
+incarnation, segment, watermark, tail, logged) are explained in `design/DESIGN.md` §15.
 
 | File | Contract |
 |---|---|
