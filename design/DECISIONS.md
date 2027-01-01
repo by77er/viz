@@ -7855,6 +7855,16 @@ entry records what keeps them going when a part of them fails.
    spans and logs, their time range. It refuses a batch that the engine reads, one of a newer format, and one whose rows are in
    files. viz never deletes the object: it is the only copy, and it may hold what its tenant sent, so whoever has done with
    it deletes it. No route or command calls it yet.
+15. **A shard keeps 64 MiB of a tenant while flushing stands still, and no more.** With 1 MB/s of log lines and 50,000
+   series every 15 s, that was full after 69 seconds for the logs and 2 min 54 s for the metrics (measured on Cloudflare, finding OPS-F3);
+   then the sender gets a retryable 429. Room is not what it lacks: an object may store 10 GB, and an hour of those lines in
+   two shards, about 5 GB as they are stored, costs US$0.03 if it stays a whole day (modelled, at US$0.20 a GB-month); the rows
+   written are paid for either way. What ends first is answering. Every query reads all that is not in files yet, and a metrics
+   panel that took 1.3 s took 14 to 23 s from the fourth minute on (measured, same run). At 256 MiB logs
+   would last about five minutes and metrics about twelve (modelled, in proportion), with dashboards that answer nothing for most of it, and the
+   backlog to drain would be four times as long. So the limit stays, and the time has to come from two others: the
+   sender, which keeps what was refused (`retry_on_http_429` and `sending_queue`, as the Ingest page shows them), and somebody who
+   is told at once (OPS-F2). Would change if a query could answer from files and say how much it left out.
 
 **Alternatives.**
 

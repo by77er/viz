@@ -169,6 +169,7 @@ little chance that anybody is told.
 - **Expected:** `design/DESIGN.md:237` has every reader drop duplicates by row key. An outside reader is not told to, and
   no column says which row is the later.
 - **Fix:** say so where the tables are described (small), with STO-F3.
+- **Repaired**: `publisher/README.md`, "What is implemented", says it where it describes the tables, and how to count without the doubles.
 
 ### STO-F9, minor: when a shard loses its storage, the acknowledged rows it held disappear without a word
 

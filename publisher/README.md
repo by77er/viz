@@ -56,6 +56,13 @@ snap-{snapshot}-{tag}.avro         manifest list of a snapshot
 cursors-{snapshot}-{tag}.json      {tenant: {ledgerIncarnation, version}} for every tenant
 ```
 
+**One row can be there twice for a while.** A sample that is sent again, or sent with another value for the same time, lies in
+two files until compaction merges them, and a reader that is not viz's sees both rows: on a stage, 22 of 63 times of a series that had just been
+rewritten were doubled in PyIceberg and DuckDB, and none 27 minutes later. Spans and log lines that are sent again do the same. A merge
+keeps the later one; before it, no column says which that is. Count and add up over distinct row keys (`tenant`, `metric_name`, `series_id`, `ts` for samples; `tenant`,
+`trace_id`, `span_id` for spans; `tenant`, `stream_id`, `ts`, `line`, `metadata` for logs). Two hours after its day few are left, but the day of a large tenant stays in several files, so a row that was sent
+again hours later can stay in two. viz's own queries drop the earlier row by themselves.
+
 **Driving it: nobody has to (design/DECISIONS.md D34).** Every maintenance run (the
 `viz-maint` consumer in `stack/`, which every flush that changed something already causes, and
 which itself makes the ledger's compactions and expiries) calls `nudge(PUBLISHER, cell,
