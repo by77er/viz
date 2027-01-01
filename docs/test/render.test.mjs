@@ -82,6 +82,12 @@ test('a substitution that names nothing, and a generated block that is not descr
   assert.ok(!entry.includes('Example arguments') && entry.includes('fold=Show_the_input_schema'), `${firstTool} has its schema and no example`)
 })
 
+test('the value of a label and of a metadata entry share a row while they have one limit, and stand in two when the deployment stores longer ones', () => {
+  const rows = (maxMetadataValue) => blocks({ ...f, limits: { ...f.limits, log: { ...f.limits.log, maxMetadataValue } } }, live, examples)['log-limits']().split('\n').filter((l) => l.includes('The value of a'))
+  assert.deepEqual(rows(8192).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label, or of a metadata entry | 8 KiB |'])
+  assert.deepEqual(rows(65_535).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label | 8 KiB |', '| The value of a metadata entry | 65,535 bytes |'])
+})
+
 test('docs/site.json is what docs/build.mjs builds from the sources now (run npm run build in docs/ when this fails)', async () => {
   const have = readFileSync(join(HERE, 'site.json'), 'utf8')
   const out = `${JSON.stringify(await build(), null, 1)}\n`
