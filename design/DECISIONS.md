@@ -8267,7 +8267,8 @@ view, truthful states and undo in place stay as they are.
   a panel opened alone); a tap on a dashboard's chart stays the reading of a point, so "Open alone" is in
   the menu and not on the plot.
 - **c. A border of 3:1 only where the line is what identifies the control** (WCAG 1.4.11): fields, ticks, a
-  typed query. A button is identified by its words or its icon.
+  typed query. A button is identified by its words or its icon. One exception: on the page where an application
+  asks for access, the answer that refuses keeps that line beside the blue button, so no is found as fast as yes.
 - **d. Fifteen icons**, drawn here, 16 px, one stroke, only for acts everybody knows, each with a name and a
   tooltip. No icon stands for a thing that has a word.
 - **e. The range is one control for every view**: the words, then an arrow each way that moves by half the
@@ -8294,6 +8295,10 @@ view, truthful states and undo in place stay as they are.
   list of six columns folds as on a phone; the name and its acts stand side by side or one under the other,
   whole; what is open from a list takes the place of the list and of the question that found it.
 - **q. New classes where the anatomy changes**; the old parts stay until the last page has moved.
+- **r. A number in a sentence is set like the sentence.** "912 ms, above 500 ms since 13:02" changed its face six
+  times. The code face is for what stands under each other, for axes and readouts, and for what somebody typed or
+  a machine is called. A figure that changes while it is read (seconds left, "3 of 12 panels loaded") has digits
+  of one width and stays together with its words: without that the count jumped from line to line on a phone.
 
 **Why.** Measured by the review on the app of c98a86f: no chart on a dashboard's first screen (the first at
 y 927 of 900), Explore's chart on 15% of it, a monitor's on 10%, "Open in Explore" ten times on a page.

@@ -37,6 +37,39 @@ in one line, a foot only for a chart that is alone, a strip for a monitor's stat
 
 Every class of version 9 is still there, so the app runs on this CSS until its pages have moved.
 
+## What changes for people on the day it is merged
+
+Today's pages keep their layout. `compare/<name>-<light|dark>-<1440|400>.png` has each of them before (left) and after (right), of one build of data at one moment:
+
+- **The app**, 17 views: `dashboard`, `dashboard-kinds` (one panel of each kind), `dashboard-none`, `dashboards`, `explore`, `explore-36-series`, `explore-nothing-found`, `explore-refused`,
+  `explore-start`, `explore-table`, `explore-text`, `help`, `monitor-firing`, `monitors`, `no-such-page`, `search`, `settings` (`app/e2e/system-shots.cjs` draws them).
+- **The documentation**, five pages: `docs-home`, `docs-getting-started`, `docs-send-data`, `docs-limits`, `docs-marked` (an address that names a heading).
+- **The approval page**, seven states: `connect-request`, `connect-signed-in`, `connect-hostile`, `connect-key-refused`, `connect-apply`, `connect-declined`, `connect-unknown-app`
+  (`app/e2e/connect-shots.cjs`).
+
+What is different on them: the borders of buttons and of groups of buttons are lighter, those of fields are not, nor that of Decline on the approval page; a time or a number inside a sentence is in the sentence's own face, a query, an
+address and a scope in the code face; a line of text ends sooner (52 characters of the width of a zero, about 63 letters); a figure and its unit stand apart (`5 ms`).
+
+## Speed
+
+Measured here on 1 January 2027: today's app on both style sheets, run by run in turn, a dashboard of twelve panels opened from the list, with the processor slowed four times and the network of a phone
+(`app/e2e/measure-dashboards.cjs`, 12 runs each; every row is in `app/e2e/measurements/system-v10-{desktop,phone-phone}.compare.md`). 75th percentile in ms, version 9 to version 10:
+
+| | 1440 px | 400 px, a finger | Budget |
+|---|---|---|---|
+| A press on the dashboard's name to the new page | 50 to 61 | 62 to 62 | 100 |
+| The first answer, drawn after it arrived | 23 to 38 | 29 to 22 | 100 |
+| All twelve panels drawn | 1,023 to 1,112 | 983 to 1,016 | none |
+| Another range: every panel says that it shows the previous one | 40 to 40 | 48 to 48 | 100 |
+| Layout shift while it opens | 0.0001 to 0.0002 | 0.0002 to 0.0300; 0.0002 since the repair below | 0.05 |
+
+- **The last panel comes 30 to 60 ms later** (paired median; at 400 px the middle half of the pairs is 16 to 39 ms). Why is not known: the page's script, style and layout together take less time than before (857 ms against 1,064 ms
+  for the whole load, 8 runs each), and the panels stand where they stood.
+- **The shift on a phone was the count "3 of 12 panels loaded."**: in the sentence's own face a 1 is narrower than a 2, so the line broke somewhere else with each number. A figure that changes while it is read now has digits of one
+  width (`vz-qty` with `data-running`), and that count stays together as one phrase. Held by a check in `app/e2e/dashboards.cjs` (section `keep`; mutant "v10: the count of loaded panels …" in `app/e2e/mutants.cjs`, killed) and by
+  the audit's finding `running` (mutant P39).
+- The style sheet is 98 KB (17 KB compressed) where it was 67 KB (12 KB); the scripts are as large as before.
+
 ## How to check it
 
 From `design-system/`, with Playwright on `NODE_PATH`:

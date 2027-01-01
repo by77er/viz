@@ -52,6 +52,8 @@
 .connect-who > :empty { display: none; }
 /* Yes and no are further apart than two controls that belong together: a slip here is not undone by the next press. */
 .connect .connect-answers { column-gap: var(--space-4); }
+/* And no is found as fast as yes: beside the blue button the one that refuses keeps the line of a field (design system, "Colour": the one exception to a button's hairline). */
+.connect .connect-answers > .vz-button:not([data-tone], :disabled) { border-color: var(--rule-control); }
 
 /* An outcome's mark is beside its title, at the height of its letters. */
 .connect .vz-page-title { --mark-size: var(--space-3); }
