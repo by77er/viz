@@ -3581,6 +3581,7 @@ production").
   - **Deleting a stage's objects 1,000 at a time has not run on Cloudflare.** `destroy` asks R2's S3 API for it, with the deployment's own token
     (`lib/r2-batch.mjs`). Should R2 refuse, it says so and deletes them one at a time, about seven minutes for each thousand, and says how far it is.
     The signature equals the one in AWS's documentation and that of botocore 1.45.11 for the same request (`test/r2-batch.test.mjs` holds the first).
+    Mutants (`scripts/mutants-release.mjs many:` and `destroy:`, on a copy): 9 of 9 and 3 of 3 killed.
 
 - **CI in a browser (D109), not done:**
   - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until
