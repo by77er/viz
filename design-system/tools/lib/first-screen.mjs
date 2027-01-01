@@ -15,7 +15,7 @@ export function count() {
   const plots = [...main.querySelectorAll('svg.vz-plot')].filter(shown).map((s) => { const g = [...s.querySelectorAll('.vz-gridline, .vz-baseline')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 40)
     return g.length ? { left: Math.min(...g.map((r) => r.left)), right: Math.max(...g.map((r) => r.right)), top: Math.min(...g.map((r) => r.top)), bottom: Math.max(...g.map((r) => r.bottom)) } : null }).filter(Boolean)
   const figures = [...main.querySelectorAll('.vz-stat-value, .vz-wall-figure, .vz-spark')].filter(shown).map((e) => e.getBoundingClientRect()).filter((r) => r.width)
-  const rows = [...main.querySelectorAll('tbody tr')].filter(shown).map((e) => { const r = e.getBoundingClientRect(), last = [...e.children].filter((c) => c.textContent.trim() || c.querySelector('svg, .vz-waterfall-bar')).at(-1)?.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: r.bottom, right: Math.min(r.right, last ? last.right : r.right) } })
+  const rows = [...main.querySelectorAll('tbody tr')].filter(shown).map((e) => { const r = e.getBoundingClientRect(), last = [...e.children].filter((c) => shown(c) && (c.textContent.trim() || c.querySelector('svg, .vz-waterfall-bar'))).at(-1)?.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: r.bottom, right: Math.min(r.right, last ? last.right : r.right) } })
   const all = [...plots, ...figures, ...rows], share = (a) => Math.round(1000 * a.reduce((s, r) => s + cut(r), 0) / (W * H)) / 10
   const whole = (r) => r.top >= 0 && r.bottom <= H, first = (a) => (a.length ? Math.round(Math.min(...a.map((r) => r.top)) + scrollY) : null)
   const results = !!main.querySelector('svg.vz-plot, .vz-log, .vz-waterfall') && !main.matches('.vz-entry-main')
@@ -33,8 +33,10 @@ export function count() {
   // name is there for the name: what stands beside it costs no height ----
   const start = Math.max(0, ...[...document.querySelectorAll('.vz-bar, .vz-nav')].filter(shown).map((e) => e.getBoundingClientRect().bottom)), end = all.length ? Math.min(...all.map((r) => r.top)) : H, bands = []
   const name = [...main.querySelectorAll('.vz-head-title')].filter(shown)[0]?.getBoundingClientRect()
+  // what stands beside the answer, in a column of its own, costs it no height either: the theme's three buttons at the right of a table of keys
+  const from = all.length ? Math.min(...all.map((r) => r.left)) : 0, to = all.length ? Math.max(...all.map((r) => r.right)) : W
   for (const e of main.querySelectorAll('button, input, select, textarea, a.vz-button, .vz-query[tabindex], .vz-segmented')) { if (!shown(e) || e.closest('.vz-panel, .vz-menu, p, .vz-table-wrap')) continue
-    const r = e.getBoundingClientRect(); if (r.top < start - 1 || r.bottom > end + 1 || !r.height || (name && r.top < name.bottom - 2 && r.bottom > name.top + 2)) continue
+    const r = e.getBoundingClientRect(); if (r.top < start - 1 || r.bottom > end + 1 || !r.height || r.right <= from || r.left >= to || (name && r.top < name.bottom - 2 && r.bottom > name.top + 2)) continue
     const b = bands.find((x) => r.top < x.bottom - 2 && r.bottom > x.top + 2); if (b) { b.top = Math.min(b.top, r.top); b.bottom = Math.max(b.bottom, r.bottom) } else bands.push({ top: r.top, bottom: r.bottom }) }
   // ---- what is offered or said more than once on the whole page. A table's rows, a menu's items and the words of a failure repeat by design ----
   const tally = (list) => Object.fromEntries([...list.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map())].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]))

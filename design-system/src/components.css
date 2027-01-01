@@ -105,6 +105,7 @@ fieldset.vz-field > legend { padding: 0; margin-bottom: var(--space-1); }
 }
 textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * var(--space-2)); padding-block: var(--space-2); resize: vertical; } /* a message, a description: wraps, grows by hand */
 .vz-input::placeholder { color: var(--ink-muted); }
+.vz-input::-webkit-search-cancel-button { filter: grayscale(1); } /* token-lint-ignore: the browser draws its cross in a blue of its own, which here is the primary action's; this takes the colour away and brings none */
 .vz-input[size] { width: auto; max-width: 100%; } /* a short field in a row of controls: its size attribute is its width in characters (flows G22) */
 .vz-input:hover, .vz-select:hover { border-color: var(--ink-secondary); }
 .vz-input[data-mono] { font: var(--text-data); }
@@ -189,7 +190,7 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-table td[data-key]:not(:first-child) { position: relative; }
 .vz-table td[data-key] .vz-link::after { content: ""; position: absolute; inset: 0; } /* the key link fills its cell */
 .vz-table td:has(> .vz-link:active), .vz-table td:has(> .vz-link[data-pressed]) { background: var(--pressed); }
-.vz-table td.vz-row-actions { width: 0; text-align: right; } /* the last column: "Actions…", a quiet small button that opens the row's menu */
+.vz-table td.vz-row-actions { width: 0; text-align: right; } /* the last column: the row's menu, a quiet small icon button */
 /* Sortable head: a button in the th; the th carries aria-sort. The arrow's space is always reserved. */
 .vz-sort { position: relative; display: inline-flex; align-items: center; gap: var(--space-1); font: inherit; color: inherit; background: none; border: 0; border-radius: var(--radius-1); cursor: pointer; padding: var(--space-half) var(--space-1); margin: calc(-1 * var(--space-half)) calc(-1 * var(--space-1)); }
 .vz-sort::after { content: ""; flex: none; border: var(--space-1) solid transparent; border-top-width: 0; visibility: hidden; }
@@ -202,15 +203,16 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 /* Fold form (v7): below breakpoint-narrow of table width (breakpoint-wide with data-fold="wide") a fold table keeps its key and its
    data-priority="1" columns (one or two) as columns and folds the rest into a line under them. Per row, in order:
    - the whole row is the key link's target (v8: a folded row is read and tapped as one item, so its key's line needs no touch height of its
-     own; other controls in the row, "Actions…", lie above it); the key's line: the key, then the kept columns, each keep wide (a quarter of the row) and never narrower than its longest phrase
+     own; other controls in the row, such as its menu, lie above it); the key's line: the key, then the kept columns, each keep wide (a quarter of the row) and never narrower than its longest phrase
      that cannot break ("for 10 min"), and aligned down the list because their width does not depend on their words; the key takes the
      rest and never less than key-min (half the row). Its link, and a vz-cut in it, shrink with it, so a long identifier is cut in the
      middle and a long name wraps inside the key: nothing in the key is drawn outside it (v6 review, B1). Below breakpoint-narrow a table
      with two kept columns gives the key the whole line (rule after these blocks);
    - the folded cells, label and value, on the next line;
-   - "Actions…" at the right end of the line after the key's (after the folded cells; after the kept columns when the key has its line
-     to itself), never on the key's line, so it never takes the key's room (v6 review, B1); with a coarse pointer its line is
-     control-touch tall, so its hit area stays inside the row (flows G26).
+   - the row's menu ends the line of the kept columns, at the row's right edge: the key's own line, or the next where the key has its line
+     to itself. It is one icon wide, so the key keeps well over key-min; a wider control ("Actions…") that would take the key under it wraps
+     to a line of its own (v6 review, B1: it squeezed the key). The head keeps its width free, so each head stands over its column. With a
+     coarse pointer its hit area reaches into the row's own lines and not past the row: the key's line has space-2 above it.
    A state in a kept column wraps between words (v5 review, B2.2). The row, not its cells, carries the hover, chosen and pressed fill, so
    the fill is whole. No gutter after a right-aligned column once the columns are folded (flows G21). The two forms are one pattern: each
    rule below has its twin in the other block (check.mjs). tools/audit.mjs fails a word whose centre is not its own element's (drawn over
@@ -238,7 +240,8 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] tbody tr:hover { background: var(--hover); }
   .vz-table[data-fold] tbody tr[aria-selected="true"], .vz-table[data-fold] tbody tr[aria-current], .vz-table[data-fold] tbody tr:target { background: var(--rule); }
   .vz-table[data-fold] [data-priority="1"] .vz-status { white-space: normal; }
-  .vz-table[data-fold] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto; margin-left: auto; display: flex; align-items: center; align-self: baseline; padding-block: 0; }
+  .vz-table[data-fold] td.vz-row-actions:not([data-key]) { order: 1; flex: none; width: auto; height: calc(var(--text-ui-lh) + 2 * var(--space-1)); margin-left: auto; display: flex; align-items: center; align-self: flex-start; padding-block: 0; }
+  .vz-table[data-fold]:has(td.vz-row-actions) thead tr::after { content: ""; order: 1; flex: none; width: calc(var(--control-sm) + 2 * var(--space-2)); }
   .vz-table[data-fold] .vz-right + :not(.vz-right) { padding-left: var(--space-2); }
   .vz-table[data-fold] tbody tr:has(.vz-waterfall-span:active), .vz-table[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) { background: var(--pressed); }
   .vz-table[data-fold] tbody tr td, .vz-table[data-fold] tbody tr:hover td, .vz-table[data-fold] tbody tr[aria-selected="true"] td, .vz-table[data-fold] tbody tr[aria-current] td, .vz-table[data-fold] tbody tr:target td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
@@ -266,21 +269,20 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] tbody tr:hover { background: var(--hover); }
   .vz-table[data-fold="wide"] tbody tr[aria-selected="true"], .vz-table[data-fold="wide"] tbody tr[aria-current], .vz-table[data-fold="wide"] tbody tr:target { background: var(--rule); }
   .vz-table[data-fold="wide"] [data-priority="1"] .vz-status { white-space: normal; }
-  .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 3; flex: none; width: auto; margin-left: auto; display: flex; align-items: center; align-self: baseline; padding-block: 0; }
+  .vz-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { order: 1; flex: none; width: auto; height: calc(var(--text-ui-lh) + 2 * var(--space-1)); margin-left: auto; display: flex; align-items: center; align-self: flex-start; padding-block: 0; }
+  .vz-table[data-fold="wide"]:has(td.vz-row-actions) thead tr::after { content: ""; order: 1; flex: none; width: calc(var(--control-sm) + 2 * var(--space-2)); }
   .vz-table[data-fold="wide"] .vz-right + :not(.vz-right) { padding-left: var(--space-2); }
   .vz-table[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active), .vz-table[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) { background: var(--pressed); }
   .vz-table[data-fold="wide"] tbody tr td, .vz-table[data-fold="wide"] tbody tr:hover td, .vz-table[data-fold="wide"] tbody tr[aria-selected="true"] td, .vz-table[data-fold="wide"] tbody tr[aria-current] td, .vz-table[data-fold="wide"] tbody tr:target td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span:active) td, .vz-waterfall[data-fold="wide"] tbody tr:has(.vz-waterfall-span[data-pressed]) td { background: transparent; }
 }
 /* Below breakpoint-narrow a row cannot hold a readable key beside two kept columns: the key takes the whole first line, and the kept
-   columns open the second, under their heads, which fold the same way, with "Actions…" at its right end, where there is room (v6 review,
-   B1: a pod name was squeezed to 87 px at 400 px). */
+   columns open the second, under their heads, which fold the same way, with the row's menu at its right end (v6 review, B1: a pod name was
+   squeezed to 87 px at 400 px). */
 @container (max-width: 639px) {
   .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) :is(th:first-child, td[data-key]) { flex-basis: 100%; }
-  .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) td.vz-row-actions:not([data-key]) { order: 1; }
   @media (pointer: coarse) {
-    /* in the middle line "Actions…" is drawn at its own height and its 44 px hit area reaches past it: the line stays as tall as the figures
+    /* in the middle line the menu is drawn at its own height and its 44 px hit area reaches past it: the line stays as tall as the figures
        (v7 review, m1: density). The key's line ends that far above it, so a tap on the key's last words is the key's (audit: hit-area). */
-    .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) td.vz-row-actions:not([data-key]) { min-height: 0; }
     .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) tbody td[data-key] { padding-bottom: calc((var(--control-touch) - var(--control-sm)) / 2); }
   }
 }
@@ -740,9 +742,14 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-table .vz-log-detail > td:not([data-key]):not([data-priority]) { position: static; flex: 1 1 100%; height: auto; padding: var(--space-2) var(--space-2) var(--space-3) var(--space-6); white-space: normal; box-shadow: none; }
 .vz-table .vz-log-detail > td, .vz-table tbody .vz-log-detail:hover > td, .vz-log[data-fold] tbody tr.vz-log-detail, .vz-log[data-fold] tbody tr.vz-log-detail:hover { background: var(--sunken); }
 .vz-table .vz-log-detail[hidden] { display: none; }
-.vz-log-detail .vz-controls { margin-top: var(--space-2); }
-@container (max-width: 1199px) { .vz-log[data-fold="wide"] tr:has(> td > .vz-log-open) > td[data-label] { display: none; } }
+.vz-log-detail .vz-controls { margin-top: var(--space-3); } /* so far that a finger on the last label's link does not meet Copy's hit area */
+/* Nor does a folded log have a head: over one column it would say "Time" above times, and take a line's height. The order is in the view's menu. */
+@container (max-width: 1199px) {
+  .vz-log[data-fold="wide"] thead { display: none; }
+  .vz-log[data-fold="wide"] tr:has(> td > .vz-log-open) > td[data-label] { display: none; }
+}
 @container (max-width: 639px) {
+  .vz-log[data-fold] thead { display: none; }
   .vz-log[data-fold] tr:has(> td > .vz-log-open) > td[data-label] { display: none; }
   .vz-table .vz-log-detail > td:not([data-key]):not([data-priority]) { padding: var(--space-1) var(--space-2) var(--space-2); }
 }
@@ -796,6 +803,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-notice-group > :first-child { align-self: flex-start; }
 .vz-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); background: var(--ground); border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2); }
 .vz-notice p { margin: 0; flex: 1 1 var(--overlay-min); min-width: 0; }
+.vz-notice > .vz-mark { align-self: flex-start; margin-top: calc((1lh - var(--mark-size)) / 2); } /* beside the first line, whatever the words' number of lines */
 .vz-notice[data-floating] { position: fixed; left: var(--space-4); bottom: var(--space-4); z-index: var(--layer-notice); width: var(--dialog); max-width: calc(100% - 2 * var(--space-4)); margin: 0; padding: var(--space-3) var(--space-4); background: var(--raised); border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); }
 
 /* First run: no data yet, and how to send some. */
@@ -892,7 +900,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-head-state { --mark-size: var(--space-3); grid-column: 1 / -1; margin: 0; font: var(--text-heading); letter-spacing: var(--text-heading-track); }
 .vz-head-line { grid-column: 1 / -1; min-height: 1lh; margin: 0; color: var(--ink-secondary); } /* text, always there, so nothing under the head moves when something fires: what the view is for, or what is wrong */
 .vz-statement:not(:last-child) { margin-right: var(--space-4); } /* one of several things that are true, each a sentence with its own mark: apart by space, not by a sign */
-:is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((1lh - var(--control-sm)) / 2); margin-left: var(--space-2); vertical-align: middle; } /* Undo, Try again, Use histogram_quantile: the act that helps ends the sentence, in its line and no taller than it */
+:is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((1lh - var(--control-sm)) / 2); vertical-align: middle; } /* Undo, Try again, Use histogram_quantile: the act that helps ends the sentence, in its line and no taller than it. An en space parts the two: it stays at the line's end when the act wraps, so the act then stands where lines begin */
 :is(.vz-head-state, .vz-head-line, .vz-answer) .vz-mark { margin-right: var(--space-2); vertical-align: middle; }
 .vz-head-line b, .vz-head-line .vz-link { color: var(--ink); }
 .vz-head-vars { grid-area: 1 / 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; } /* what a dashboard is shown for: a menu each, one menu for all of them on a phone, always beside the name */
@@ -1050,7 +1058,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
 .vz-entry-main > p { margin: 0; }
 .vz-entry-main > .vz-stack > .vz-button { width: 100%; }
 .vz-entry-foot { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); margin-top: auto; }
-.vz-entry-example { display: none; }
+.vz-entry-example { display: none; } /* narrower than breakpoint-wide, vz-entry-try is the way into it: one line under the form */
 .vz-input-group { position: relative; display: flex; min-width: 0; } /* a field with one act inside it: Show */
 .vz-input-group > .vz-input { padding-right: calc(2 * var(--control-md)); }
 .vz-input-group > .vz-button { position: absolute; top: calc((100% - var(--control-sm)) / 2); right: var(--space-1); }
@@ -1059,6 +1067,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   .vz-entry { grid-template-columns: var(--entry) minmax(0, 1fr); }
   .vz-entry-main { max-width: none; padding: var(--space-8) calc((var(--entry) - var(--entry-content)) / 2) var(--space-8); }
   .vz-entry-title { margin-top: calc(2 * var(--space-12)); }
+  .vz-entry-try { display: none; }
   .vz-entry-example { display: flex; flex-direction: column; justify-content: center; gap: var(--space-4); min-width: 0; padding: var(--space-12); background: var(--sunken); }
 }
 
@@ -1124,8 +1133,9 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   .vz-table th:has(.vz-sort) { padding-block: 0; }
   .vz-sort { min-height: var(--control-touch); margin-block: 0; }
   .vz-sort:focus-visible { outline-offset: calc(-1 * var(--stroke)); } /* it fills its head, at the top of a table that scrolls: the ring is drawn inside (v8: the rendered focus guard at the coarse pointer) */
-  .vz-table[data-fold] tbody tr, .vz-table[data-fold] td.vz-row-actions { min-height: var(--control-touch); } /* the row is the key's target, at least 44 px; the line "Actions…" ends keeps its 44 px inside the row */
-  .vz-table[data-fold] tbody tr { padding-top: var(--space-2); } /* 22 px from the row's top to the middle of the key's first line: a finger on the name has 44 px of its own row around it */
+  .vz-table[data-fold] tbody tr { min-height: var(--control-touch); } /* the row is the key's target, at least 44 px */
+  .vz-table[data-fold]:has(td.vz-row-actions) thead tr::after { width: calc(var(--control-touch) + 2 * var(--space-2)); } /* as wide as the menu under it */
+  .vz-table[data-fold] tbody tr { padding-top: var(--space-2); } /* 22 px from the row's top to the middle of the key's first line: a finger on the name has 44 px of its own row around it, and so has one on the row's menu beside it */
   .vz-tabs button, .vz-nav a { padding-block: var(--space-3); } /* a scrolling strip clips overflow, so the hit area has to be real height */
   .vz-segmented { row-gap: calc(var(--control-touch) - var(--control-md) + 2 * var(--hairline)); } /* a segmented control that wraps (320 px) keeps its segments' 44 px hit areas apart by space between its rows; they are drawn at their own height (v7 review, m3) */
   .vz-menu [role^="menuitem"] { height: var(--control-touch); }

@@ -60,6 +60,7 @@ line and does not make it taller; a link inside a sentence is text. The same hol
 | Step and unit, forms of a result | Explore's first row, its answer row | Explore's `⋯` | |
 | Acknowledge, Remove acknowledgement | first in a monitor's row (`data-lead`), blue while nobody has it | the same, as wide as the row leaves | A |
 | Silence… | second in a monitor's row | the same | |
+| Newest first, Oldest first | the head of a log's first column | Explore's `⋯` | |
 | Run query | at the right of the query, blue, with Explore's `⋯` | under the query, as wide as the row leaves | Ctrl or Cmd Enter |
 | New key | the row of the section "Keys", blue | the same | |
 

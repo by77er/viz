@@ -142,7 +142,7 @@ export function entry({ title, lead, refused = '', value = '', stay = false, exa
   <p>${lead}</p>
   <form class="vz-stack"><div class="vz-field"><label class="vz-label" for="${key}">Your key</label><div class="vz-input-group"><input class="vz-input" id="${key}" type="password" data-mono value="${value}" autocomplete="current-password" spellcheck="false"${refused ? ` aria-invalid="true" aria-describedby="${key}-says"` : ''}><button class="vz-button" type="button" data-size="sm" data-quiet aria-pressed="false" aria-label="Show the key">Show</button></div>${refused ? `<p class="vz-help" id="${key}-says" data-error role="alert">${mark('critical')}${refused}</p>` : ''}</div>
     ${stay ? `<label class="vz-check"><input type="checkbox"><span>Stay signed in on this device for ${q('30 d')}</span></label>\n    ` : ''}<button class="vz-button" data-tone="blue" type="submit">Sign in</button></form>
-  <p class="vz-secondary">No key? An administrator of your viz makes one in Settings. It needs the scope ${code('read')}.</p>
+  <p class="vz-secondary">No key? An administrator of your viz makes one in Settings. It needs the scope ${code('read')}.</p>${example ? `\n  <p class="vz-entry-try">${link('Look around an example')} without a key.</p>` : ''}
   <nav class="vz-entry-foot" aria-label="Documentation">${link('Getting started')}${link('Connect an agent')}${link('Documentation')}</nav>
 </${tag}>`
   return only ? main : `<div class="vz-entry">${main}${example ? `\n<section class="vz-entry-example" aria-label="An example">${example}</section>` : ''}</div>`
