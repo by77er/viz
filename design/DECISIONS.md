@@ -7803,7 +7803,8 @@ entry records what keeps them going when a part of them fails.
    rows: a name once for all the rows that have it, the resources and scopes of spans 4 MiB at a time, a row group of logs
    about 16 MiB, its labels as they are written. (b) A merge reads at most 10 MiB (`maxInputBytes`; it was 16).
    Over ordinary data a merge takes at most 45 MiB of WebAssembly memory and, with its inputs and output beside it, 67 MiB (measured
-   here, in Node; `compact/README.md`, "Memory"). Wider data takes more, and that it always leaves room for a flush and the Worker's heap
+   here, in Node; `compact/README.md`, "Memory"). Of the widest data that was tried, one shape takes at most 85 MiB of
+   WebAssembly memory and all others at most 78. That this always leaves room for a flush and the Worker's heap
    is not shown. (c) A file that alone is
    larger than a merge may read is left as it is, readable and correct, and the run that leaves it says
    how many there are (`CompactRun.tooLarge`, in the line of the maintenance run).

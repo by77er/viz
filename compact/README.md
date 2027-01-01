@@ -520,7 +520,8 @@ object (§3.2).
   a merge that ends an invocation all the same is remembered (`stack/README.md`). After a change of the
   engine's merge, S28's part 1 is to be run again.
 - **Memory of a merge beside other work.** A merge, a flush and the Worker's heap share an isolate's 128 MB. Merges of ordinary data
-  leave room for both; for the widest data that ingest accepts that is not shown. Nothing of it was measured on Cloudflare.
+  leave room for both; for the widest data that ingest accepts that is not shown: of what was tried, one
+  shape takes at most 85 MiB of WebAssembly memory for a merge, all others at most 78 (measured here). Nothing of it was measured on Cloudflare.
 - **A file over `maxInputBytes` stays at its level.** Files of 10 to 16 MiB from before the bound, and a flush file
   of more than that, are not merged again. A merge can write such a file too: one of `logs` adds the token filter, so that its output can be
   larger than its inputs (6.6 MiB became 10.9, measured here). They are readable and correct, and `too large to merge` in the maintenance
