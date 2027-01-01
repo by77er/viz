@@ -969,7 +969,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
     kind: 'release',
     previousRelease: previous.release,
     // What an automatic rollback goes back to, or why there is none (previous.json has the versions).
-    rollback: { ...previous.rollback, to: previous.rollback.possible ? previous.release : null, from: previous.from, passed: passedAt(previous) },
+    rollback: { ...previous.rollback, to: previous.rollback.possible ? previous.release : null, from: previous.from, recorded: Boolean(previous.good), passed: passedAt(previous) },
     migrations: plan.migrations.map((s) => ({ worker: s.name, from: s.migration.from, to: s.migration.to })),
     // contracts/COMPATIBILITY.md §6: what each class's code knows, and whether no rollback may cross this release.
     schemas: schemasOfManifest(manifest),
@@ -1064,7 +1064,9 @@ function sayWhereBack(previous, plan, forwardOnly) {
   }
   log(`  if this deploy fails, it goes back to release ${previous.release} (${previous.good ? goodWords(previous) : 'it serves now'})`)
   for (const s of previous.says) log(`    ${s}`)
-  if (previous.from === 'last-good' && process.env.GITHUB_ACTIONS) log(`::warning title=What serves is not the last good release::${previous.says.join('; ')}. If this deploy fails, release ${previous.release} is put back`)
+  // What serves may be a release that stayed without passing, and this one its repair, or the same again (deploy.sh says so then too).
+  if (previous.from === 'last-good') log('    a smoke test that fails undoes this release; if it is a repair that needs time, start the workflow by hand with no_automatic_rollback (from a shell: VIZ_NO_ROLLBACK=1)')
+  if (previous.from === 'last-good' && process.env.GITHUB_ACTIONS) log(`::warning title=What serves is not the last good release::${previous.says.join('; ')}. If this deploy fails, release ${previous.release} is put back; no_automatic_rollback keeps this one whatever its smoke test finds`)
 }
 
 /**

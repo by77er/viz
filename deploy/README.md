@@ -258,8 +258,11 @@ file is read by the shell, so the key is in no command line that a process listi
 A deploy with a key runs the checks of the data twice: before it uploads anything, against the release that serves, and after
 (`smoke.mjs before`; D120). A viz that works answers the first in seconds; one in trouble in up to a minute and a half.
 
-- **A key that this viz does not accept, or that lacks `write` or `read`, is treated as no key**, with the same warning. An expired key
-  neither stops a deploy nor puts a release back. A key that worked before the deploy and does not after it is a fault of the release.
+- **A key that this viz does not accept, or that lacks `write` or `read`, is asked again after the deploy.** If it works by then, the checks
+  are made. If not, it is treated as no key, with the same warning: an expired key puts no release back. A key that worked before the
+  deploy and does not after it is a fault of the release.
+- **A key that is refused before and after, where what served had not passed either, ends the deploy with exit 1**: either the key is at fault,
+  or both releases are, for example the same broken one deployed twice. The new release stays and is not recorded as the last good one.
 - **A check that had already failed does not put the release that served back**: that release fails it too, and this one may be its
   repair, which needs longer to take effect than the smoke test waits. This holds only where what served is what the deploy would go
   back to. Over the broken half of a stopped deploy, or a release that never passed, it goes back to the last good release as always. When nothing else fails, the new release stays, the
@@ -268,7 +271,9 @@ A deploy with a key runs the checks of the data twice: before it uploads anythin
 - **`VIZ_NO_ROLLBACK=1`, in the workflow the input `no_automatic_rollback`**, leaves the release where it is whatever its smoke test
   finds. A promotion that fails half-way still puts back what it had promoted.
 
-A release that stays this way is not recorded as the last good one. The next deploy that passes is, the same commit deployed again too.
+A release that stays this way is not recorded as the last good one. The next deploy that passes is, the same commit deployed again too. Until a
+deploy passes, the next one that fails, also one that a push to `main` starts, puts the last good release back. Merge nothing until what failed
+works, or start the workflow by hand with `no_automatic_rollback`.
 
 **After a rollback** (`--after-rollback`, which `deploy.sh` and the workflow use) it expects the releases that `rollback.json`
 says were put back, and leaves out what compares with this checkout's manifest or asks for what an older release may not have:
@@ -1566,7 +1571,8 @@ is refused for it, and the log says which ("The web app", "Rolling viz-gateway b
 | Phase 2, after a migration was applied | a mix; nothing is rolled back | fix forward |
 | The run was killed (a cancelled job, a closed laptop) in phase 2 or during the smoke test | whatever had been promoted: often a mix of two releases, or a release nobody checked | run the deploy again, of the same commit or a repaired one. It sees that the Workers do not carry one release and, should it fail, puts the last good release back whole ("What a deploy goes back to"). To go back at once: the workflow with `rollback_to`, or `release.mjs rollback --record` with that release's record |
 | Smoke test, no migration | the last good release, restored automatically | the job fails; read the smoke output |
-| Smoke test, and only checks that the release it would go back to had failed before the deploy; or `no_automatic_rollback` was set | the new release | wait or repair, then deploy the same commit again, which records it when it passes; or put the release before it back with the command in the summary ("What works before the deploy") |
+| Smoke test, and only checks that the release it would go back to had failed before the deploy; or `no_automatic_rollback` was set | the new release | wait until what failed works, then deploy the same commit again, which records it when it passes. Until a deploy passes, the next one that fails, also one that a push to `main` starts, puts the last good release back. Merge nothing until what failed works, or start the workflow by hand with `no_automatic_rollback`. Or put the release before it back with the command in the summary ("What works before the deploy") |
+| Smoke test passed on the rest, but `SMOKE_KEY` was refused before the deploy and after it, and what served had not passed either | the new release, not recorded as the last good one | find out which it is: try the key by hand (`whoami`), or make a new one. If the key was at fault, set one that works and deploy the same commit again. If the release refuses good keys, put the last good one back with the command in the summary |
 | Cloudflare could not be read after the last promotion | the new release | nothing: the record says what this run promoted, the log warns, and the smoke test decides |
 | Smoke test, with migration, or forward-only, or with no whole earlier release known | the new release | fix forward |
 

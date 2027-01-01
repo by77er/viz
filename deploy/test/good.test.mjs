@@ -111,7 +111,7 @@ test('a release that passed is recorded in the deployment\'s own bucket, and the
   const b = await run('b')
   assert.match(b.log, /if this deploy fails, it goes back to release a \(it passed its smoke test at 2026-12-24T01:00:00\.000Z\)/)
   assert.deepEqual([b.result.previous.release, b.result.previous.from, b.result.previous.rollback], ['a', 'serving', { possible: true, why: [] }])
-  assert.deepEqual(b.result.record.rollback, { possible: true, why: [], to: 'a', from: 'serving', passed: '2026-12-24T01:00:00.000Z' })
+  assert.deepEqual(b.result.record.rollback, { possible: true, why: [], to: 'a', from: 'serving', recorded: true, passed: '2026-12-24T01:00:00.000Z' })
 })
 
 test('a deploy killed half-way and run again: it says that what serves is a mix, and going back restores the whole release before it', async () => {
@@ -123,6 +123,8 @@ test('a deploy killed half-way and run again: it says that what serves is a mix,
   const said = again.log.slice(0, again.log.indexOf('phase 1: upload'))
   assert.match(said, /if this deploy fails, it goes back to release a \(it passed its smoke test at /)
   assert.match(said, new RegExp(`the Workers serving now do not all carry one release \\(${PUB}, ${INGEST}, ${CONTROL}: b; ${QUERY}, ${GATEWAY}: a\\)`))
+  assert.match(said, /a smoke test that fails undoes this release; if it is a repair that needs time, start the workflow by hand with no_automatic_rollback \(from a shell: VIZ_NO_ROLLBACK=1\)/)
+  assert.deepEqual([again.result.record.rollback.from, again.result.record.rollback.recorded], ['last-good', true])
   assert.equal(previousFile().release, 'a')
   // Its smoke test fails: deploy.sh restores previous.json.
   const back = await automatic()
@@ -167,6 +169,7 @@ test('a mix and no record of a release that passed: no automatic rollback is pos
 test('one whole release and no record yet (the first deploy with this tool): it goes back to what serves, and says that nobody recorded that it passed', async () => {
   assert.equal((await run('a')).result.exit, 0)
   const b = await run('b')
+  assert.deepEqual([b.result.record.rollback.recorded, /no_automatic_rollback/.test(b.log)], [false, false])
   assert.match(b.log, /if this deploy fails, it goes back to release a \(it serves now\)\n\s+whether release a, which serves now, passed its smoke test is not known: no deploy here has left a record/)
   assert.equal((await automatic()).result.exit, 0)
   assert.deepEqual(releases(), all('a'))
@@ -601,7 +604,7 @@ exit 0
   const all = existsSync(join(at, 'calls')) ? readFileSync(join(at, 'calls'), 'utf8').split('\n').filter(Boolean) : []
   return { status: r.status, out: r.stdout + r.stderr, earlier: all.filter((c) => c.startsWith('deploy/smoke.mjs before')), calls: all.slice(all.findIndex((c) => c.startsWith('deploy/release.mjs deploy'))) }
 }
-const CAN = { rollback: { possible: true, why: [], from: 'serving', to: 'good-1', passed: '2026-12-24T01:00:00.000Z' } }
+const CAN = { rollback: { possible: true, why: [], from: 'serving', to: 'good-1', recorded: true, passed: '2026-12-24T01:00:00.000Z' } }
 const FAIL_NEW = 'case "$*" in *"--expect-release new-1") exit 1 ;; esac; exit 0'
 
 test('deploy.sh: a release that passes is recorded as the last good one; without the smoke test it is not', () => {
@@ -659,6 +662,50 @@ test('deploy.sh: before the upload it asks what works, and says it; a check that
   const half = shell({ release: { rollback: { ...CAN.rollback, from: 'last-good' } }, before: found, smoke: 'case "$*" in *"--expect-release new-1") exit 4 ;; esac; exit 0' })
   assert.ok(half.calls.some((c) => c.startsWith('deploy/release.mjs rollback')), half.out)
   assert.match(half.out, /after rollback: release good-1 answers, and passed the checks above/)
+})
+
+/** A smoke test that passed on the rest: SMOKE_KEY was refused before the deploy and after it (smoke.mjs `writeSmokeRecord`). */
+const KEY_REFUSED = `echo '{"ok":true,"keyRefused":true,"says":"WARNING, DATA NOT CHECKED: the key in SMOKE_KEY does not work here"}' > "$PWD/deploy/generated/stage-trial/smoke.json"`
+const LAST_GOOD = { rollback: { ...CAN.rollback, from: 'last-good' } }
+
+test('deploy.sh: a key refused before and after, over something that never passed, is no pass: nothing is recorded, nothing is put back', () => {
+  const r = shell({ release: LAST_GOOD, smoke: KEY_REFUSED, env: { SMOKE_KEY: 'dummy' } })
+  assert.equal(r.status, 1, r.out)
+  assert.deepEqual(r.calls.map((c) => c.split(' ').slice(0, 2).join(' ')), ['deploy/release.mjs deploy', 'deploy/smoke.mjs --stage'], 'neither `passed` nor a rollback')
+  assert.match(r.out, /\n {2}smoke: NOT PASSED: SMOKE_KEY was refused before this deploy and after it, and what served before it had not passed either\. Either the key is at fault, or both releases are\. WARNING, DATA NOT CHECKED/)
+  assert.match(r.out, /rollback: NOT attempted, since the key may be at fault\. This release stays, and is not recorded as the last good one .*Until a deploy passes, the next one that fails, also one that a push to main starts, puts release good-1 back\. Merge nothing until the key works, or start the workflow by hand with no_automatic_rollback.*To put release good-1 .* back: /)
+  // No release can be put back over it: then it does not say how.
+  const ahead = shell({ release: { ...LAST_GOOD, migrations: [{ worker: 'viz-ingest', from: 'v1', to: 'v2' }] }, smoke: KEY_REFUSED })
+  assert.equal(ahead.status, 1, ahead.out)
+  assert.doesNotMatch(ahead.out, /To put release|puts release/)
+  const none = shell({ release: { rollback: { possible: false, why: ['its versions are gone'], from: 'last-good', to: null, recorded: true } }, smoke: KEY_REFUSED })
+  assert.deepEqual([none.status, none.calls.length], [1, 2], none.out)
+  assert.doesNotMatch(none.out, /To put release|puts release/)
+  // What served had passed: the key is the likelier fault, and the release is recorded, with the warning.
+  const served = shell({ release: CAN, smoke: KEY_REFUSED })
+  assert.equal(served.status, 0, served.out)
+  assert.match(served.out, /smoke: passed; WARNING, DATA NOT CHECKED/)
+  assert.ok(served.calls.includes('deploy/release.mjs passed --stage trial'))
+  // Without a key nothing was refused.
+  assert.equal(shell({ release: LAST_GOOD }).status, 0)
+  // Something else fails besides: that is the release's, and the last good one comes back.
+  const more = shell({ release: LAST_GOOD, smoke: `${KEY_REFUSED}; ${FAIL_NEW}` })
+  assert.ok(more.calls.some((c) => c.startsWith('deploy/release.mjs rollback')), more.out)
+})
+
+test('deploy.sh: a release that stays without passing is undone by the next deploy that fails, and the summary says so', () => {
+  const failed = (...names) => `echo '${JSON.stringify({ says: 'x', data: { checks: [...names.map((name) => ({ name, ok: false })), { name: 'metrics', ok: true }] } })}' > "$PWD/deploy/generated/stage-trial/smoke.json"`
+  const UNTIL = (what) => new RegExp(`This release stays, and is not recorded as the last good one \\(deploy/RUNNING\\.md\\)\\. Until a deploy passes, the next one that fails, also one that a push to main starts, puts release good-1 back\\. Merge nothing until ${what}, or start the workflow by hand with no_automatic_rollback \\(from a shell: VIZ_NO_ROLLBACK=1\\)\\. To put release`)
+  assert.match(shell({ release: CAN, smoke: `${failed('storage')}; exit 4` }).out, UNTIL('storage works'))
+  assert.match(shell({ release: CAN, smoke: `${failed('storage', 'rules')}; exit 4` }).out, UNTIL('storage and rules work'))
+  // The page failed, and no check of the data.
+  assert.match(shell({ release: CAN, smoke: 'exit 1', env: { VIZ_NO_ROLLBACK: '1' } }).out, UNTIL('what failed works'))
+  // No release is on record: the next deploy would go back to this one.
+  const first = shell({ release: { rollback: { ...CAN.rollback, recorded: false, passed: null } }, smoke: 'exit 4' })
+  assert.match(first.out, /This release stays, and is not recorded as the last good one \(deploy\/RUNNING\.md\)\. To put release/)
+  // After a rollback that did not help.
+  const old = shell({ release: LAST_GOOD, smoke: 'exit 4' })
+  assert.match(old.out, /fails only what had failed before this deploy \(see above\)\. So going back repaired nothing\. If release new-1 was the repair, start the workflow by hand with no_automatic_rollback \(from a shell: VIZ_NO_ROLLBACK=1\)/)
 })
 
 test('deploy.sh: asked to report and not to roll back, it reports, says how to put the release before it back, and fails', () => {

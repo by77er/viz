@@ -79,6 +79,9 @@ The workflow reads the trailers `Migration:` and `Drops:` since the oldest relea
 the deploy that was stopped counts again. From a shell, set `VIZ_ACK_MIGRATIONS` again. Should the run be refused (exit 3), it names what
 is missing: give it in the input `acknowledge_migrations`.
 
+If the run ends with `SMOKE_KEY was refused before this deploy and after it`, either the key is at fault or both releases are: nothing was put back and
+nothing recorded. Set a key that works and run the deploy again, or put the last good release back with the command in the summary.
+
 If the plan says `NO AUTOMATIC ROLLBACK`, it says why; the usual reasons are a migration, or that no release has passed here yet.
 
 **Tried** on a stage: a deploy killed after three of seven Workers were promoted, one of them broken. `/healthz` and `release.mjs status` named the mix. The same command
@@ -104,7 +107,8 @@ on a stage at 1 MB/s of log lines and 50,000 series every 15 s: log lines were r
    repair stays, and its summary says so. **Where something else may fail too, or for a second repair after a first that did not pass, start the workflow Deploy by hand with
    `no_automatic_rollback`** (from a shell `VIZ_NO_ROLLBACK=1`): the smoke test then only reports.
 5. Afterwards the backlog drains by itself. What became a dead letter meanwhile is taken up by the next hourly run.
-6. A release that stayed that way is not known as good, and a later deploy that fails would go back to an older one. Once the backlog
+6. A release that stayed that way is not known as good. Until a deploy passes, the next one that fails, also one that a push to `main` starts, puts
+   the last good release back. Merge nothing until what failed works, or start the workflow by hand with `no_automatic_rollback`. Once the backlog
    is gone, run the workflow Deploy again: it deploys what `main` holds then, and records it when it passes.
 
 **Tried** on a stage: a paused queue (`e2e/ops/stuck-flush.mjs`; writes were taken again 9 to 50 s after it went on, everything acknowledged
@@ -139,7 +143,10 @@ alarm when it stops coming (`ruler/README.md`, "dead-man's switch").
 2. If it began with a deploy, roll back.
 3. **Then wait up to a quarter of an hour.** A ruler that did nothing set no timers either, and the release before does not start them. viz-ruler
    looks every 15 minutes (at :00, :15, :30, :45) for objects that have rules and no timer and starts them again (`ensureArmed` in `ruler/src/registry.ts`).
-   Until then the smoke test says `no rule is evaluated`, also of the release that was put back.
+   Until then the smoke test says `no rule is evaluated`, also of the release that was put back. A release that repairs the ruler therefore fails
+   `rules` at first. Where the release that served had passed its own smoke test, the repair stays, without being recorded as good; elsewhere only
+   `no_automatic_rollback` keeps it. Until a deploy passes, the next one that fails, also one that a push to `main` starts, puts
+   the last good release back. Merge nothing until rules are evaluated, or start the workflow by hand with `no_automatic_rollback`. Then deploy again.
 4. If one tenant stays still for hours, that did not help, and there is no other handle.
 
 **Tried** on a stage: a ruler that evaluates nothing, and that it shows as said here. The repair there was the release before; the watchdog was
@@ -199,8 +206,9 @@ can be done today:
 | All metrics queries of one tenant answer 503 `a storage component did not answer; retry`, others work, and its dead letters come every hour | one batch in a buffer cannot be read | nothing can step over it today. Writes are still taken, until the buffer is full |
 | `retention:<tenant> cannot be read` | the tenant's retention setting is damaged. Nothing of it is expired | save the retention again under Settings |
 
-**Where the first two are seen.** The ledger tries again once a minute and writes the line each time: `npx wrangler tail viz-ingest --search "log stuck"` shows it
-within a minute or two. `--status error` does not, since the run that says it ends well. Nothing else shows it at first: `/healthz` and the smoke test pass, and every answer is right. But
+**Where the first two are seen.** The ledger tries again at least once a minute, as far as a tail showed it: `npx wrangler tail viz-ingest --search "log stuck"`
+shows the line, mostly within a minute or two. One minute without it proves nothing: a tail of 78 s on a stage had
+none. `--status error` does not show it, since the run that says it ends well. Nothing else does at first: `/healthz` and the smoke test pass, and every answer is right. But
 the shards keep all that they cannot hand over, so in the end it looks like the stuck queue above.
 
 Never delete anything else under `cell-0/` by hand, and never empty the bucket of a viz that serves.

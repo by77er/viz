@@ -39,8 +39,9 @@
 // Steps 2 to 5 all run whatever the others found, and every result is reported (m-8).
 // --after-rollback: what answers is a release this checkout did not build, so steps 3 to 5, which compare with the manifest or
 // ask for what an older release may not have, are left out; and step 1 expects the releases that rollback.json says were put back.
-// --compare-before: a key that did not work before the deploy is not used, and a check of the data that had failed then is said
-// to have. Exit 0 when everything ran and passed; 4 when only such checks failed; 1 otherwise. A key is never printed.
+// --compare-before: a key that did not work before the deploy is asked again and not used if it is still refused, and a check of
+// the data that had failed then is said to have. Exit 0 when everything ran and passed; 4 when only such checks failed; 1
+// otherwise. A key is never printed.
 // The result is also written to deploy/generated/<target>/smoke.json (no key, no body), not after a rollback.
 import { createHash } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -423,8 +424,8 @@ export const EXIT_AS_BEFORE = 4
 
 /**
  * Asked by deploy.sh before anything is uploaded: does the key work, and which checks of the data fail already. A key that does
- * not work is then treated as none, and a check that fails already is no reason to put the release that serves now back: it
- * fails it too, and may be what this one repairs. Everything has the time it has after the deploy, so that slow is not
+ * not work, then or after the deploy (`dataStep`), is treated as none, and a check that fails already is no reason to put the
+ * release that serves now back: it fails it too, and may be what this one repairs. Everything has the time it has after the deploy, so that slow is not
  * taken for broken. Returns the record it writes for `--compare-before`, or null without a key.
  */
 export async function before({ stage, url, key = process.env.SMOKE_KEY, check = checkData, tick }) {
@@ -440,7 +441,7 @@ export async function before({ stage, url, key = process.env.SMOKE_KEY, check = 
   // What serves may be from before logs or traces, whatever the next release takes.
   const checks = asked ? (await check({ base, key, mayBeOff: { logs: true, traces: true } })).checks : []
   const failed = checks.filter((c) => c.ok === false)
-  const says = known.state === 'refused' ? `${known.why}: the smoke test goes on as without a key`
+  const says = known.state === 'refused' ? `${known.why}: the smoke test asks again after the deploy, and goes on as without a key if it is still refused`
     : known.state === 'absent' ? known.why
       : failed.length ? `FAILED ALREADY: ${failed.map((c) => c.name).join(', ')}` : 'the data is written, stored and read'
   const record = { v: 1, at: new Date().toISOString(), key: known, says, checks: checks.map(({ name, ok, said }) => ({ name, ok, said })) }
@@ -460,10 +461,17 @@ function readBefore(stage) {
   }
 }
 
-/** Step 2 (lib/checks.mjs) with the key in SMOKE_KEY. Returns `checkData`'s answer; or `{ why }` when nothing was checked. */
+/**
+ * Step 2 (lib/checks.mjs) with the key in SMOKE_KEY. Returns `checkData`'s answer; or `{ why }` when nothing was checked, with
+ * `keyRefused` when that is because the key was refused before the deploy and still is. What served then may have been the reason,
+ * and not the key, so it is asked again.
+ */
 async function dataStep({ base, stage, afterRollback, key, check, earlier }) {
   if (!key) return { why: 'SMOKE_KEY is not set' }
-  if (earlier?.key?.state === 'refused') return { why: earlier.key.why }
+  if (earlier?.key?.state === 'refused') {
+    const now = await askKey({ base, key, when: `after the ${afterRollback ? 'rollback' : 'deploy'} too` })
+    if (now.state === 'refused') return { why: now.why, keyRefused: true }
+  }
   const taken = signalsTaken(stage)
   return check({ base, key, mayBeOff: { logs: afterRollback || !taken.logs, traces: afterRollback || !taken.traces } })
 }
@@ -549,7 +557,7 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
   }
   const asBefore = hostsOk && webOk && docsOk && !dataOk && data.checks.every((c) => c.ok !== false || c.already)
   if (asBefore) log('smoke: FAILED, and only in what had failed before the deploy')
-  return { ok: hostsOk && webOk && docsOk && dataOk, asBefore, health: h, hosts, web: web === 'skipped' ? web : { ...web, draws: app.draws ?? null }, docs, data, ...(data === 'skipped' ? { dataWhy: step2.why } : {}) }
+  return { ok: hostsOk && webOk && docsOk && dataOk, asBefore, health: h, hosts, web: web === 'skipped' ? web : { ...web, draws: app.draws ?? null }, docs, data, ...(data === 'skipped' ? { dataWhy: step2.why, keyRefused: step2.keyRefused === true } : {}) }
 }
 
 /** Which checks of the data were made, in words for a deploy's summary. */
@@ -572,7 +580,7 @@ export function writeSmokeRecord(stage, result, { release = null, base = null, a
   const data = result.data && result.data !== 'skipped' ? { ok: result.data.ok, samples: result.data.samples ?? null, checks: (result.data.checks ?? []).map(({ name, ok, said, ms, already }) => ({ name, ok, said, ms, ...(already ? { already } : {}) })) } : (result.data ?? null)
   const hosts = result.hosts && result.hosts !== 'skipped' ? { ok: result.hosts.ok, problems: result.hosts.problems.slice(0, 20) } : 'skipped'
   const docs = result.docs && result.docs !== 'skipped' ? { ok: result.docs.ok, checked: result.docs.checked, problems: result.docs.problems.slice(0, 20) } : 'skipped'
-  const record = { v: 1, at, target: targetName(stage), release: result.health?.body?.release ?? release, expected: release, base, ok: result.ok === true, healthy: result.health?.ok === true, hosts, web, docs, data, ...(result.dataWhy ? { dataWhy: result.dataWhy } : {}), says: dataWords(result) }
+  const record = { v: 1, at, target: targetName(stage), release: result.health?.body?.release ?? release, expected: release, base, ok: result.ok === true, healthy: result.health?.ok === true, hosts, web, docs, data, ...(result.dataWhy ? { dataWhy: result.dataWhy } : {}), ...(result.keyRefused ? { keyRefused: true } : {}), says: dataWords(result) }
   const file = join(dir, 'smoke.json')
   writeFileSync(file, JSON.stringify(record, null, 2) + '\n')
   return { file, record }

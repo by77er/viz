@@ -70,7 +70,8 @@
 # another one that was stopped; the release says so, and which release it would go back to, or that it
 # would go back to none, before it uploads anything. It does not go back to the
 # release that serves for a check of the data that this one had failed before the deploy, nor for a key
-# that does not work: both are asked first (smoke.mjs before). Exit codes:
+# that does not work: both are asked first (smoke.mjs before). A key that is refused before and after
+# the deploy, where what served had not passed either, ends with exit 1, no record and no rollback. Exit codes:
 # 0 deployed and healthy; 1 failed; 3 refused before anything was promoted: an unacknowledged
 # migration, a rollback floor (INGEST_SIGNALS before its readers, a floor Worker below its floor
 # after the switch was on, the switch set as a secret), a web app build that is missing, stale or not
@@ -270,11 +271,32 @@ BACK_FROM=$(node -e 'console.log(require(process.argv[1]).rollback?.from??"")' "
 # shellcheck disable=SC2016
 NO_BACK=$(node -e 'const r=require(process.argv[1]).rollback;console.log(r&&!r.possible?r.why.join("; "):"")' "$OUT/release.json")
 
+# How to put that back by hand, where nothing stands against it.
+PUT_BACK=""
+if [ -n "$BACK" ] && [ -z "$FORWARD_ONLY$MIGRATED" ]; then PUT_BACK=" To put release $BACK back: the workflow with rollback_to, or node deploy/release.mjs rollback ${STAGE_ARGS[*]-} --record deploy/generated/$TARGET/previous.json"; fi
+# What a release that stays without having passed has ahead of it: the next deploy that fails goes back to the last good release.
+# $1: what has to work before that is no danger. Nothing where no good release is on record.
+LAST_GOOD=$(node -e 'const r=require(process.argv[1]).rollback;console.log(r&&r.possible&&r.recorded?r.to:"")' "$OUT/release.json")
+BY_HAND="start the workflow by hand with no_automatic_rollback (from a shell: VIZ_NO_ROLLBACK=1)"
+until_it_passes() {
+  if [ -z "$LAST_GOOD" ] || [ -z "$PUT_BACK" ]; then return; fi
+  echo " Until a deploy passes, the next one that fails, also one that a push to main starts, puts release $LAST_GOOD back. Merge nothing until $1, or $BY_HAND."
+}
+
 if [ $SMOKE -eq 0 ]; then note "smoke: skipped (--skip-smoke), so the next deploy does not go back to this release"; exit 0; fi
 step "smoke test"
 rc=0
 node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --compare-before --expect-release "$VIZ_RELEASE_SHA" || rc=$?
 SAYS=$(node -e 'try{console.log(require(process.argv[1]).says)}catch{}' "$OUT/smoke.json")
+KEY_REFUSED=$(node -e 'try{console.log(require(process.argv[1]).keyRefused===true?1:0)}catch{console.log(0)}' "$OUT/smoke.json")
+# A key that what served refused, and this release refuses too. Where what served had passed, the key is at fault. Where it had not,
+# both may be the same broken release: recording it would take the place of the last one known to be good.
+if [ $rc -eq 0 ] && [ "$KEY_REFUSED" = 1 ] && [ "$BACK_FROM" = last-good ]; then
+  echo "::error::SMOKE_KEY was refused before this deploy and after it, and what served before it had not passed either: either the key is at fault, or both releases are." >&2
+  note "smoke: NOT PASSED: SMOKE_KEY was refused before this deploy and after it, and what served before it had not passed either. Either the key is at fault, or both releases are. $SAYS"
+  note "rollback: NOT attempted, since the key may be at fault. This release stays, and is not recorded as the last good one (deploy/RUNNING.md).$(until_it_passes "the key works")$PUT_BACK"
+  exit 1
+fi
 if [ $rc -eq 0 ]; then
   # Which checks of the data it made, or that nobody made any (smoke.mjs `dataWords`).
   note "smoke: passed; $SAYS"
@@ -303,17 +325,19 @@ if [ -n "$NO_BACK" ]; then
   note "rollback: NOT attempted, there is no release to go back to ($NO_BACK)"
   exit 1
 fi
-PUT_BACK="To put release $BACK back: the workflow with rollback_to, or node deploy/release.mjs rollback ${STAGE_ARGS[*]-} --record deploy/generated/$TARGET/previous.json"
+# The checks of the data that failed, as the end of "until ...".
+# shellcheck disable=SC2016
+WORKS=$(node -e 'let f=[];try{f=(require(process.argv[1]).data?.checks??[]).filter(c=>c.ok===false).map(c=>c.name)}catch{}console.log(f.length?`${f.join(", ").replace(/, ([^,]+)$/," and $1")} work${f.length===1?"s":""}`:"what failed works")' "$OUT/smoke.json")
 # What failed before the deploy failed under the release that served then. Of another one it says nothing: where a deploy that was
 # stopped left its broken half, the last good release is the repair.
 if [ $rc -eq 4 ] && [ "$BACK_FROM" = serving ]; then
   echo "::error::Smoke test failed, and only in checks that had failed before this deploy. This release stays." >&2
-  note "rollback: NOT attempted: what failed had failed before this deploy, so release $BACK would not pass either. This release stays, and is not recorded as the last good one (deploy/RUNNING.md). $PUT_BACK"
+  note "rollback: NOT attempted: what failed had failed before this deploy, so release $BACK would not pass either. This release stays, and is not recorded as the last good one (deploy/RUNNING.md).$(until_it_passes "$WORKS")$PUT_BACK"
   exit 1
 fi
 if [ "${VIZ_NO_ROLLBACK:-0}" = 1 ]; then
   echo "::error::Smoke test failed. Not rolling back, as asked (VIZ_NO_ROLLBACK=1). This release stays." >&2
-  note "rollback: NOT attempted, as asked (VIZ_NO_ROLLBACK=1). This release stays, and is not recorded as the last good one (deploy/RUNNING.md). $PUT_BACK"
+  note "rollback: NOT attempted, as asked (VIZ_NO_ROLLBACK=1). This release stays, and is not recorded as the last good one (deploy/RUNNING.md).$(until_it_passes "$WORKS")$PUT_BACK"
   exit 1
 fi
 step "automatic rollback to release $BACK"
@@ -324,7 +348,7 @@ if node deploy/release.mjs rollback ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --record
   rc=0
   node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --compare-before --after-rollback || rc=$?
   if [ $rc -eq 0 ]; then note "after rollback: release ${ANSWERS:-put back} answers, and passed the checks above"
-  elif [ $rc -eq 4 ]; then note "after rollback: release ${ANSWERS:-put back} answers, and fails only what had failed before this deploy (see above)"
+  elif [ $rc -eq 4 ]; then note "after rollback: release ${ANSWERS:-put back} answers, and fails only what had failed before this deploy (see above). So going back repaired nothing. If release $VIZ_RELEASE_SHA was the repair, $BY_HAND"
   else note "after rollback: release ${ANSWERS:-put back} is NOT healthy (see above)"; fi
 else
   note "rollback: FAILED or refused (see above); release $VIZ_RELEASE_SHA still serves, or part of it"

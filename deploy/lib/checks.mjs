@@ -236,11 +236,11 @@ const NEEDED_SCOPES = ['write', 'read']
  * the release. `{ state, why }`: `works`; `refused` (this viz does not accept the key, or it lacks a scope the checks need);
  * `absent` (no viz answers there yet); `unknown` (it answers, and not that: it is in trouble).
  */
-export async function askKey({ base, key, tick = SECOND, tries = 3 }) {
+export async function askKey({ base, key, tick = SECOND, tries = 3, when = 'before the deploy' }) {
   const ask = asker(base, key)
   for (let n = 1; ; n++) {
     const w = await ask('GET', '/api/v1/control/whoami')
-    if (w.status === 401 || w.status === 403) return { state: 'refused', why: `the key in SMOKE_KEY does not work here (whoami answered it ${w.status} before the deploy)` }
+    if (w.status === 401 || w.status === 403) return { state: 'refused', why: `the key in SMOKE_KEY does not work here (whoami answered it ${w.status} ${when})` }
     if (w.status === 200 && Array.isArray(w.json?.scopes)) {
       const lacks = NEEDED_SCOPES.filter((s) => !w.json.scopes.includes(s))
       return lacks.length ? { state: 'refused', why: `the key in SMOKE_KEY lacks the scope${lacks.length > 1 ? 's' : ''} ${lacks.join(' and ')}` } : { state: 'works', why: null }

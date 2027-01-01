@@ -346,12 +346,12 @@ const ROLES = ['publisher', 'ingest', 'control', 'query', 'ruler', 'mcp', 'gatew
 const stageManifest = { target: `stage-${STAGE}`, stage: STAGE, release: 'fake-1', order: ROLES.map((r) => `viz-${STAGE}-${r}`), workers: ROLES.map((r) => ({ name: `viz-${STAGE}-${r}`, canonical: `viz-${r}`, public: r === 'gateway' })) }
 
 /** Runs smoke() against a small viz that takes the key `KEY`, which this run is given. `{ r, log, asked }`: `asked` is what the check of the data was given. */
-async function run({ health = {}, faults = {}, github = false, ingest = null, ...opts } = {}) {
+async function run({ health = {}, faults = {}, github = false, ingest = null, keys = { [KEY]: { tenant: 'smoke', scopes: SCOPES } }, ...opts } = {}) {
   mkdirSync(stageDir, { recursive: true })
   writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify(stageManifest))
   if (ingest) writeFileSync(join(stageDir, 'viz-ingest.jsonc'), JSON.stringify(ingest))
   else rmSync(join(stageDir, 'viz-ingest.jsonc'), { force: true })
-  const viz = await fakeViz({ keys: { [KEY]: { tenant: 'smoke', scopes: SCOPES } }, faults, health })
+  const viz = await fakeViz({ keys, faults, health })
   const saved = { error: console.error, github: process.env.GITHUB_ACTIONS }
   const lines = []
   const asked = []
@@ -540,21 +540,39 @@ async function asked({ faults = {}, keys = { [KEY]: { tenant: 'smoke', scopes: S
   }
 }
 
-test('a key that does not work is found before the deploy, and the smoke test then goes on as without a key, with the warning', async () => {
+test('a key that does not work is found before the deploy, and the smoke test, where it is still refused, goes on as without a key, with the warning', async () => {
   const b = await asked({ keys: {} })
   assert.deepEqual([b.file.key.state, b.given.length], ['refused', 0], 'nothing is written with it')
-  assert.match(b.file.says, /does not work here \(whoami answered it 401 before the deploy\): the smoke test goes on as without a key$/)
+  assert.match(b.file.says, /does not work here \(whoami answered it 401 before the deploy\): the smoke test asks again after the deploy, and goes on as without a key if it is still refused$/)
   assert.ok(!JSON.stringify(b.file).includes(KEY) && !b.log.includes(KEY))
-  const r = await run({ expectRelease: 'fake-1', github: true, earlier: b.file })
+  const r = await run({ expectRelease: 'fake-1', github: true, earlier: b.file, keys: {} })
   assert.deepEqual([r.r.ok, r.r.asBefore, r.asked], [true, false, undefined])
-  assert.match(r.log, /^::warning title=Data not checked::the key in SMOKE_KEY does not work here \(whoami answered it 401 before the deploy\): nothing was written or read/m)
-  assert.match(writeSmokeRecord(STAGE, r.r).record.says, /^WARNING, DATA NOT CHECKED: the key in SMOKE_KEY does not work here/)
+  assert.match(r.log, /^::warning title=Data not checked::the key in SMOKE_KEY does not work here \(whoami answered it 401 after the deploy too\): nothing was written or read/m)
+  const { record } = writeSmokeRecord(STAGE, r.r)
+  assert.match(record.says, /^WARNING, DATA NOT CHECKED: the key in SMOKE_KEY does not work here/)
+  assert.equal(record.keyRefused, true, 'deploy.sh reads it: over something that never passed, this is no pass')
+  assert.equal('keyRefused' in writeSmokeRecord(STAGE, (await run({ expectRelease: 'fake-1', key: '' })).r).record, false, 'no key at all is not a key that is refused')
   // A key that worked before the deploy and does not after it is the release's doing.
   const worked = await asked()
   assert.deepEqual([worked.file.key.state, worked.file.says, worked.file.checks.length], ['works', 'the data is written, stored and read', 7])
   assert.deepEqual(worked.given[0].mayBeOff, { logs: true, traces: true })
   const broke = await run({ expectRelease: 'fake-1', earlier: worked.file, key: `${KEY}x` })
   assert.deepEqual([broke.r.ok, broke.r.asBefore], [false, false])
+})
+
+test('a key that was refused before the deploy is asked again after it, and the data is checked if it works by then', async () => {
+  const b = await asked({ keys: {} })
+  const well = await run({ expectRelease: 'fake-1', earlier: b.file })
+  assert.deepEqual([well.r.ok, well.r.data.checks?.length], [true, 7], well.log)
+  // What served refused every key, and the release answers no metrics query: nothing of that had failed before.
+  const broken = await run({ expectRelease: 'fake-1', earlier: b.file, faults: { query500: true } })
+  assert.deepEqual([broken.r.ok, broken.r.asBefore], [false, false], broken.log)
+  const { record } = writeSmokeRecord(STAGE, broken.r)
+  assert.match(record.says, /FAILED: [^;]*metrics/)
+  assert.equal('keyRefused' in record, false)
+  // whoami breaks: that is trouble, not a refusal.
+  const mute = await run({ expectRelease: 'fake-1', earlier: b.file, faults: { control500: true } })
+  assert.deepEqual([mute.r.ok, mute.r.data.checks.find((c) => c.name === 'control').ok], [false, false], mute.log)
 })
 
 test('a check that had failed before the deploy is told apart from one that fails since: only the first alone is no reason to go back', async () => {
