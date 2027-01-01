@@ -632,7 +632,7 @@ have expired, ten minutes after the approval (without what it sealed, once the g
 again, and that grant ends by itself too unless its code is used.
 
 **The wording a grant was approved under** (D107). What a scope is said to allow (`OAUTH_SCOPE_WORDS`) can change, and a later release
-must not make an earlier approval reach further than the person read. So the words have a version (`OAUTH_WORDS_VERSION`, 1 today). The
+must not make an earlier approval reach further than the person read. So the words have a version (`OAUTH_WORDS_VERSION`, 2 since `read` says "metrics, logs and traces"). The
 request says in which it was shown, the grant records it (`words_version`; the current one at most, and 1 for a request that says none),
 introspection tells the agent surface with every token (`wordsVersion`), and renewing a token does not change it. A new approval of the same
 application makes a grant under the words shown then (`test/words-version.test.ts`, where a later release answers).
