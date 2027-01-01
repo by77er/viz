@@ -968,11 +968,11 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 /* Panel in one row: what it measures, its unit, at the right what differs from the page, and the menu that holds the rest. */
 .vz-panel-row { display: flex; align-items: baseline; gap: var(--space-2); min-height: var(--control-sm); }
 .vz-panel-row > .vz-panel-title { min-width: 0; padding-block: calc((var(--control-sm) - var(--text-ui-lh)) / 2); overflow-wrap: anywhere; }
-.vz-panel-row:has(.vz-range-control) { align-items: center; }
+.vz-panel-row:has(.vz-range-control) { flex-wrap: wrap; align-items: center; } /* where the title and the range do not fit side by side (320 px), the range goes under the title; the title is not broken into three lines beside it */
 .vz-panel-unit { flex: none; font: var(--text-small); color: var(--ink-muted); }
 .vz-panel-acts { display: flex; flex: none; align-items: center; align-self: flex-start; gap: var(--space-2); min-height: var(--control-sm); margin-left: auto; font: var(--text-small); color: var(--ink-secondary); }
 .vz-panel-acts > .vz-status { font: var(--text-small); }
-.vz-panel-acts .vz-button[data-icon] { z-index: var(--layer-raised); } /* its hit area reaches over the empty strip above the plot, and a menu it opens is in its own layer */
+.vz-panel-acts .vz-button { z-index: var(--layer-raised); } /* its hit area reaches over the empty strip above the plot, and a menu it opens is in its own layer */
 .vz-panel-missing { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); min-height: var(--plot); padding-left: var(--axis); } /* in the plot's place, at its height: what happened, and the act that helps */
 .vz-panel-missing > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 /* While a dashboard is changed: what can be done with a panel stands in a strip above its title. What was picked up stays where it is, on
@@ -1172,6 +1172,7 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   :is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((var(--control-touch) - var(--control-sm)) / 2); } /* its whole hit area lies in its own line */
   .vz-search-list .vz-search-why:has(> .vz-kbd) { display: none; } /* a finger has no use for a key's name */
   .vz-panel-acts .vz-button[data-icon][data-size="sm"] { min-width: 0; } /* drawn as small as with a mouse; its 44 px reach into the space above the title, beside the panel and the strip over the plot, where nothing else is pressed. Not the arrows of a range that stands there: three controls side by side are each as wide as a finger */
+  .vz-panel-acts { gap: var(--space-3); } /* the menu's hit area reaches 10 px to the left of what it draws: not into the act beside it */
   .vz-panel-strip { min-height: var(--control-touch); }
   .vz-sentence { line-height: calc(var(--control-touch) + var(--space-2)); }
   .vz-details > summary { min-height: var(--control-touch); }

@@ -22,7 +22,7 @@ const col = (th) => `<div data-theme="${th}" class="vz side">${names.map((n) => 
 const extra = names.map((n) => body(n).style).join('').replace(/<\/?style>/g, '').replace(/html,body\{margin:0\}|body\{padding:[^}]*\}/g, '')
 writeFileSync(root + 'dist/reference.html', `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>viz reference</title>${preload('')}<style>${css}
 body{margin:0}.sheet{display:grid;grid-template-columns:1fr 1fr}.side{padding:var(--space-8);display:flex;flex-direction:column;gap:var(--space-8);min-width:0}
-.side section{display:flex;flex-direction:column;gap:var(--space-3)}.side h2{margin:0}.side section>div{min-width:0}.coverwrap{overflow:hidden}.edge{overflow-x:auto}.edge>div{width:100vw}
+.side section{display:flex;flex-direction:column;gap:var(--space-3)}.side h2{margin:0}.side section>div{min-width:0}.coverwrap{overflow:hidden}.edge{overflow-x:auto;padding:var(--space-1);margin:calc(-1 * var(--space-1));scroll-padding:var(--space-1)}.edge>div{width:100vw}
 @media (max-width:1199px){.sheet{grid-template-columns:1fr}}@media (max-width:639px){.side{padding:var(--space-4)}}
 ${extra}</style></head><body>${icons}<div class="sheet">${col('light')}${col('dark')}</div><script>${press}</script>${scripts}<script>${parts}</script></body></html>`)
 mkdirSync(root + 'dist/preview', { recursive: true })

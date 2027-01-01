@@ -51,7 +51,7 @@
       <tr role="row" class="vz-log-detail" id="log-line-6" hidden><td role="cell" colspan="5"><dl class="vz-kv"><dt>level</dt><dd>info</dd><dt>service</dt><dd>checkout-api</dd><dt>pod</dt><dd>checkout-api-7d9f6c5b8-q8m1z</dd><dt>node</dt><dd>eu-west-1a-07</dd><dt>trace</dt><dd><a class="vz-link" href="#">c4d2…a817</a></dd></dl><div class="vz-controls"><button class="vz-button" data-size="sm">Copy this line</button></div></td></tr>
     </tbody></table></div></div></section>
 <section class="vz-panel"><div class="vz-panel-head"><h3 class="vz-panel-title">Lines</h3><span class="vz-panel-meta"><span>09:16 to 15:16</span></span></div>
-  <div class="vz-query" aria-label="Search">{service="checkout-api", level="fatal"}</div>
+  <div class="vz-query" aria-label="Search">{service_name="checkout-api"} | severity_text="FATAL"</div>
   <div class="vz-panel-body"><div class="vz-empty"><p class="vz-empty-title">No lines matched</p><p>checkout-api wrote no line at level <span class="vz-qty">fatal</span> from 09:16 to 15:16. It wrote 1,204 at <span class="vz-qty">error</span>.</p><div class="vz-controls"><button class="vz-button" data-size="sm">Show the error lines</button></div></div></div></section>
 </div>
 <script>

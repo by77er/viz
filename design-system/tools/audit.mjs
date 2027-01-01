@@ -110,7 +110,7 @@ const tokenNames = (() => { const t = JSON.parse(readFileSync(join(root, 'projec
   for (const g of t.type.groups) for (const st of g.styles) n.push('text-' + st.name, 'text-' + st.name + '-size', 'text-' + st.name + '-lh', 'text-' + st.name + '-weight')
   return [...new Set(n)] })() // every token the system defines: none may be redefined below its theme
 const perturbed = await (async () => { const tokenCss = (await import(pathToFileURL(join(root, 'tools/css.mjs')).href)).tokenCss ?? (await import(new URL('./css.mjs', import.meta.url).href)).tokenCss // an older copy (--root) may not export it
-  return perturbedCss(tokenCss, JSON.parse(readFileSync(join(root, 'project/tokens.json'), 'utf8'))) })()
+  return [2, 3].map((by) => perturbedCss(tokenCss, JSON.parse(readFileSync(join(root, 'project/tokens.json'), 'utf8')), by)) })()
 const configs = quick
   ? [{ w: 320, coarse: true }, { w: 400, coarse: true }, { w: 720, zoom: 2 }, { w: 1500 }]
   : [...[320, 400, 560, 640, 800, 1024, 1280, 1500].map((w) => ({ w })), ...[320, 400, 768].map((w) => ({ w, coarse: true })), ...[640, 720, 750].map((w) => ({ w, zoom: 2 }))]
@@ -313,7 +313,7 @@ function guards({ fine, coarse, hitOnly }) {
       // grown by overflow-clip-margin (v8: charts are content-visibility: auto)
       const contained = /paint|strict|content/.test(st.contain) || /auto|hidden/.test(st.contentVisibility); if (st.overflowX === 'visible' && st.overflowY === 'visible' && !contained) continue
       const m = contained || st.overflowX === 'clip' ? parseFloat((st.overflowClipMargin.match(/-?[\d.]+px/) ?? ['0'])[0]) : 0
-      const c = x.getBoundingClientRect(), bl = parseFloat(st.borderLeftWidth) || 0, bt = parseFloat(st.borderTopWidth) || 0, clip = [c.left + bl - m, c.top + bt - m, c.left + bl + x.clientWidth + m, c.top + bt + x.clientHeight + m]
+      const c = x.getBoundingClientRect(), z = x.currentCSSZoom ?? 1, bl = z * (parseFloat(st.borderLeftWidth) || 0), bt = z * (parseFloat(st.borderTopWidth) || 0), clip = [c.left + bl - z * m, c.top + bt - z * m, c.left + bl + z * (x.clientWidth + m), c.top + bt + z * (x.clientHeight + m)] // a wall's charts are drawn with zoom: client sizes and styles are before it, rectangles after
       if (!contained && (r.left < clip[0] - 0.5 || r.right > clip[2] + 0.5)) continue // scrolled partly out of a strip: reached by scrolling, and its ring with it
       if (box[0] < clip[0] - 0.5 || box[1] < clip[1] - 0.5 || box[2] > clip[2] + 0.5 || box[3] > clip[3] + 0.5) return `${name(el)} focused: its ring is cut by ${name(x)} (${contained ? `paint containment, clip margin ${m}px` : `overflow ${st.overflowX} ${st.overflowY}`})` }
     return null }
@@ -383,7 +383,8 @@ function guards({ fine, coarse, hitOnly }) {
       const cx = Math.max(22, Math.min(innerWidth - 22, r.left + r.width / 2)), cy = r.top + r.height / 2
       if (owner(cx, cy) !== el) { const at = document.elementFromPoint(cx, cy); if (at?.closest('.vz-scrim') && !at.closest('.vz-scrim').contains(el)) continue // behind a (framed) scrim: inert
         if (!(at && el.contains(at))) say('hit-area', `${name(el)} is covered at its centre by ${at ? name(at) : 'nothing'} with a coarse pointer`); continue }
-      const tall = owner(cx, cy - 21) === el && owner(cx, cy + 21) === el, wide = owner(cx - 21, cy) === el && owner(cx + 21, cy) === el // 44 px, less a pixel at each end where two areas meet and hit testing snaps
+      const reach = (dx, dy) => { let n = 0; while (n < 42 && owner(cx + dx * (n + 1), cy + dy * (n + 1)) === el) n++; return n } // a short name at the start of its row has the row at its right: what counts is the whole run, not 22 px to each side
+      const tall = reach(0, -1) + reach(0, 1) >= 42, wide = reach(-1, 0) + reach(1, 0) >= 42 // 44 px, less a pixel at each end where two areas meet and hit testing snaps
       if (!tall || !wide) say('hit-area', `${name(el)}: hit area under 44 px ${!tall ? 'tall' : 'wide'} with a coarse pointer (drawn ${Math.round(r.width)} x ${Math.round(r.height)} px)`)
       // its drawn box, sampled: another control's hit area or box reaching into it takes those taps (a plot's data starts under its strip)
       const boxes = el.matches('.vz-plot') ? [{ left: r.left, right: r.right, top: r.top + (parseFloat(cs(el).getPropertyValue('--strip')) || 0), bottom: r.bottom }] : [...el.getClientRects()].filter((q) => q.width >= 6 && q.height >= 6)
@@ -401,7 +402,7 @@ function guards({ fine, coarse, hitOnly }) {
 // any font-variation-settings have no token at all. And every token, read on every element, is the value its theme defines: a token
 // redefined below the theme (v7 review, W23 and W24: rule-control and focus redefined to rule in a row of controls) is reported. Every
 // element inside .vz is read before and after, in one task, so nothing redraws in between.
-function tokenTrace({ css, names }) {
+function tokenTrace({ css, again, names }) {
   const out = [], seen = new Set(), say = (key, msg) => { if (!seen.has(key) && seen.size < 12) { seen.add(key); out.push(['token', msg]) } }
   const name = (e) => { const t = (e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 24); return `<${e.tagName.toLowerCase()}${typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\s+/).join('.') : (e.className?.baseVal ? '.' + e.className.baseVal.split(/\s+/).join('.') : '')}>${t ? ' "' + t + '"' : ''}` }
   const COLOUR = ['color', 'background-color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color', 'outline-color', 'text-decoration-color', 'column-rule-color', 'caret-color']
@@ -425,6 +426,7 @@ function tokenTrace({ css, names }) {
   // transitions held still in both readings (a transition would report the old value as the new one); their durations are still read
   const hold = document.createElement('style'); hold.textContent = '.vz, .vz *, .vz *::before, .vz *::after { transition-property: none !important; animation-play-state: paused !important; }'; document.head.appendChild(hold)
   const a = snap(), st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); const b = snap(); st.remove(); hold.remove()
+  const stuck = [] // what doubling did not move
   const zero = (x) => /^(0(px|s|ms)?|0px 0px|none|auto|normal|medium|from-font|rgba\(0, 0, 0, 0\)|transparent)$/.test(x.trim())
   const parts = (x) => x.match(/rgba?\([^)]*\)|-?[\d.]+px|-?[\d.]+m?s/g) ?? []
   els.forEach((e, i) => { for (const [p, v] of Object.entries(a[i])) { const w = b[i][p]
@@ -433,20 +435,28 @@ function tokenTrace({ css, names }) {
     if (/%/.test(v) || /(min|max|fit)-content|none/.test(v)) continue
     if (p === 'box-shadow' || /duration|delay/.test(p)) { const pa = parts(v), pb = parts(w); pa.forEach((x, j) => { if (!zero(x) && x === pb[j]) say(p + x, `${p} on ${name(e)} holds ${x}, which does not come from a token (${v.slice(0, 60)})`) }); continue }
     if (zero(v) && !/timing|weight/.test(p)) continue
-    if (v === w) say(p + v, `${p}: ${v} on ${name(e)} does not come from a token`) } })
+    if (v === w) stuck.push([e, p, v]) } })
+  // Doubled lengths can change a table's form (it folds when it is narrower than a size), and the other form's value can be twice this one's by
+  // chance. Tripled, it is not: what stands still in both readings is written out.
+  if (stuck.length) { document.head.append(hold, Object.assign(st, { textContent: again })); const now = stuck.map(([e, p]) => getComputedStyle(e).getPropertyValue(p)); st.remove(); hold.remove()
+    stuck.forEach(([e, p, v], i) => { if (now[i] === v) say(p + v, `${p}: ${v} on ${name(e)} does not come from a token`) }) }
   return out
 }
 // Charts, as the page opened them, before anything below lays out what is skipped (v9; the v8 review's B1 and V4). For every chart shown:
 //   skip     it computes content-visibility: auto (a later rule that undoes the skipping makes a change of theme restyle every chart);
 //   reserve  its reserved height (min-height, what it is while skipped or before its data arrives) is what it draws, laid out, to a pixel,
 //            whether or not it sets --legend-rows: a chart that reserves less than it draws moves the page when it loads scrolled past it.
+//            On a wall, which does not scroll, it draws no more than its cell holds.
 function charts() {
   const out = [], title = (c) => (c.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? c.id ?? '').trim().replace(/\s+/g, ' ').slice(0, 48)
   for (const c of document.querySelectorAll('.vz-chart')) { if (!c.getClientRects().length) continue
     const cs = getComputedStyle(c), cv = cs.contentVisibility, reserved = parseFloat(cs.minHeight) || 0, rows = cs.getPropertyValue('--legend-rows').trim()
     if (cv !== 'auto') out.push(['skip', `the chart "${title(c)}" computes content-visibility: ${cv}: off screen it is restyled on every change of theme (v8; the v8 review's V4)`])
+    const stands = c.getBoundingClientRect().height
     c.style.setProperty('content-visibility', 'visible', 'important'); c.style.setProperty('min-height', '0px', 'important'); const drawn = c.getBoundingClientRect().height
     c.style.removeProperty('min-height'); c.style.removeProperty('content-visibility')
+    const wall = c.closest('.vz-wall') // a wall does not scroll, and its cells share out the window's height: a chart there reserves nothing, and must not draw past its cell
+    if (wall) { const cell = c.parentElement.getBoundingClientRect().height, tall = Math.max(stands, drawn); if (tall > cell + 1) out.push(['reserve', `the chart "${title(c)}" on a wall draws ${Math.round(tall)} px in a cell of ${Math.round(cell)} px`]); continue }
     if (Math.abs(reserved - drawn) > 1) out.push(['reserve', `the chart "${title(c)}" reserves ${Math.round(reserved * 10) / 10} px and draws ${Math.round(drawn * 10) / 10} px${rows ? '' : ' (it sets no --legend-rows)'}: skipped off screen or waiting for its data it is the wrong height, and a page that loads scrolled past it moves (the v8 review's B1)`]) }
   return out
 }
@@ -472,10 +482,10 @@ function themeTo([th, colour]) { document.documentElement.dataset.theme = th
 // in the same task, before the browser could render what came into view, so every such element is laid out now, keeping the containment
 // (layout, style, paint) and the clip margin it has on screen (v8: charts are content-visibility: auto)
 function onScreen() { for (const e of document.querySelectorAll('*')) if (getComputedStyle(e).contentVisibility === 'auto') { e.style.setProperty('content-visibility', 'visible', 'important'); e.style.setProperty('contain', 'layout style paint', 'important') } }
-// moved tokens, for tokenTrace: colours inverted, px, ch and ms doubled, weights one step heavier, curves bent
-function perturbedCss(tokenCss, t) {
+// moved tokens, for tokenTrace: colours inverted, px, ch and ms doubled (or `by`), weights one step heavier, curves bent
+function perturbedCss(tokenCss, t, by = 2) {
   const inv = (x) => String(x).replace(/#([0-9a-f]{6})\b/gi, (_, h) => '#' + [0, 2, 4].map((i) => (255 - parseInt(h.slice(i, i + 2), 16)).toString(16).padStart(2, '0')).join('')).replace(/#([0-9a-f]{3})\b/gi, (_, h) => '#' + [...h].map((c) => (15 - parseInt(c, 16)).toString(16).repeat(2)).join('')).replace(/rgba?\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g, (_, r, g, b) => `rgba(${255 - r}, ${255 - g}, ${255 - b}`)
-  const dbl = (x) => String(x).replace(/(-?\d*\.?\d+)(px|ch|ms|dvh|vw|cqw|cqh|rem)\b/g, (_, n, u) => `${+n * 2}${u}`) // dvh: viewport-block, the docs' contents
+  const dbl = (x) => String(x).replace(/(-?\d*\.?\d+)(px|ch|ms|dvh|vw|cqw|cqh|rem)\b/g, (_, n, u) => `${+n * by}${u}`) // dvh: viewport-block, the docs' contents
   const bend = (x) => String(x).replace(/^linear$/, 'cubic-bezier(0.1, 0.3, 0.7, 0.9)').replace(/cubic-bezier\(([^)]*)\)/, (_, a) => `cubic-bezier(${a.split(',').map((n, i) => (i % 2 ? +n : Math.min(1, +n + 0.13)).toString()).join(', ')})`)
   const move = (x) => bend(dbl(inv(x))), u = JSON.parse(JSON.stringify(t))
   for (const k of u.color.tokens) k.value = typeof k.value === 'string' ? move(k.value) : Object.fromEntries(Object.entries(k.value).map(([th, v]) => [th, move(v)]))
@@ -565,7 +575,7 @@ for (const c of reloadOnly ? [] : configs) {
       if (fine || touch) {
         found.push(...tag(await pointerPress(page, touch ? 'touch' : 'mouse')))
         if (fine) { await page.keyboard.press('Shift'); found.push(...tag(await hoverGuards(page))) }
-        found.push(...tag(await page.evaluate(tokenTrace, { css: perturbed, names: tokenNames })))
+        found.push(...tag(await page.evaluate(tokenTrace, { css: perturbed[0], again: perturbed[1], names: tokenNames })))
       }
     }
     if (c.w === 1500 && !c.zoom && !c.coarse && /compositions|fixture/.test(p)) found.push(...(await page.evaluate(words)))
