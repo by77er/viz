@@ -348,16 +348,16 @@ test('VIZ_STAGE_VARS: per Worker, strings only, and never for production', () =>
   assert.equal(g.config.vars.MAINTENANCE, '{"deleteGraceMs":60000}')
 })
 
-test('stack/wrangler.test.jsonc differs from the config production is generated from only by the publisher binding, the test main and the signals switch', () => {
+test('stack/wrangler.test.jsonc differs from the config production is generated from only by the publisher binding, the test main and the switches of edge', () => {
   const prod = readJsonc(join(REPO_ROOT, 'stack/wrangler.jsonc'))
   const test = readJsonc(join(REPO_ROOT, 'stack/wrangler.test.jsonc'))
-  // D91: production sets INGEST_SIGNALS; the test config leaves it unset, because the stack's tests
-  // set it per test, on (stack/test/signals.ts) and off (signals.test.ts, the soak's first run).
-  const withoutSwitch = (vars) => Object.fromEntries(Object.entries(vars).filter(([k]) => k !== 'INGEST_SIGNALS'))
+  // D91, D116: production sets INGEST_SIGNALS and INGEST_LOG_VALUE_BYTES; the test config leaves them unset, because the
+  // stack's tests set them per test, on (stack/test/signals.ts) and off (signals.test.ts, the soak's first run).
+  const SWITCHES = { INGEST_SIGNALS: 'traces,logs', INGEST_LOG_VALUE_BYTES: '65535' }
+  const withoutSwitch = (vars) => Object.fromEntries(Object.entries(vars).filter(([k]) => !(k in SWITCHES)))
   const strip = (c, binding) => ({ ...c, main: null, durable_objects: { bindings: c.durable_objects.bindings.filter((b) => b.name !== binding) }, migrations: c.migrations.filter((m) => m.tag === 'v1'), vars: withoutSwitch(c.vars) })
   assert.deepEqual(strip(test, 'TEST_PUBLISHER'), strip(prod, 'PUBLISHER'))
-  assert.equal(prod.vars.INGEST_SIGNALS, 'traces,logs')
-  assert.equal(test.vars.INGEST_SIGNALS, undefined)
+  for (const [name, value] of Object.entries(SWITCHES)) assert.deepEqual([name, prod.vars[name], test.vars[name]], [name, value, undefined])
   assert.deepEqual(prod.durable_objects.bindings.find((b) => b.name === 'PUBLISHER'), { name: 'PUBLISHER', class_name: 'Publisher', script_name: 'viz-publisher' })
   assert.deepEqual(test.durable_objects.bindings.find((b) => b.name === 'TEST_PUBLISHER'), { name: 'TEST_PUBLISHER', class_name: 'TestPublisher' })
   assert.equal(test.main, 'test/worker.ts')
@@ -609,8 +609,8 @@ test('floors: what viz-query and viz-ingest are declared to read of a log record
   const { values: [written, ...read] } = evaluateExports([{ module: 'edge/src/limits.ts', name: 'METADATA_VALUE_BYTES' }, ...evidence])
   assert.equal(read.length, 2)
   for (const n of read) assert.equal(n, written.max)
-  // Production does not write them yet: this release brings the readers (contracts/COMPATIBILITY.md §3.3).
-  assert.equal(gen('viz-ingest').config.vars.INGEST_LOG_VALUE_BYTES, undefined)
+  // Production writes them up to what a row can hold (the release before this one brought the readers: contracts/COMPATIBILITY.md §3.3).
+  assert.equal(gen('viz-ingest').config.vars.INGEST_LOG_VALUE_BYTES, String(written.max))
 })
 
 test('floors: the publisher\'s floor, schema 4, is the release that first reads the span and log tables (the frozen releases in publisher/test/)', () => {
