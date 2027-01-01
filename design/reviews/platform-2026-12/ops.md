@@ -168,6 +168,7 @@ somebody who deploys meanwhile; the scripts are in `e2e/ops/`, each says at its 
   429 (ING-F5 in `ingest.md`). So somebody has to know within a minute or two, and today the sender is the first to know.
 - **Cause.** A shard holds 64 MiB for one tenant, and a line of 160 bytes takes 223 of them. A tenant has two shards.
 - **Fix.** The second point of OPS-F2 first. A larger buffer only moves the minute.
+- **Decided** (D113, point 15): the buffer stays as it is. Still open: that somebody is told within a minute or two (OPS-F2).
 
 ### OPS-F4 (major): when a deploy was killed and is run again, the automatic rollback puts the broken release back
 
@@ -400,7 +401,8 @@ Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC)
   for my 2,375, the product of three hours. They are deleted one call at a time (`deploy/resources.mjs:368`), and
   nothing says so or shows progress; spike S19 was cut off by its shell's limit this way. Delete in batches of 1,000, or
   say how far it is.
-  **Half done (D120):** it says how many are left and for about how long, and goes on when it is run again.
+  **Repaired:** 1,000 objects go with each call (`deploy/lib/r2-batch.mjs`), and one at a time, said so, if R2 refuses; not run on Cloudflare yet.
+  Since D120 it also says how many are left and for about how long, and goes on when it is run again.
 - **OPS-F17 (nit).** The list of monitors and the rules API may say that a rule was last evaluated minutes ago when it runs
   every minute: 163 s for a rule whose newest sample was 43 s old, and up to 176 s for the watchdog. After a restart the
   ruler knows only what it wrote down in the last five minutes (`contracts/rules.ts:718-727` says so; no page a user or an

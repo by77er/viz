@@ -231,7 +231,9 @@ incarnation (phase `stuck`), never replays one layout and skips the other (revie
   on the line, absent meaning 1 (`LEDGER_CHANGE_VERSION`). A reader refuses an unknown
   segment `v`, change `v`, header `kind` or change `kind` (`unsupported`), and ignores fields
   it does not know (contracts/COMPATIBILITY.md §3.2).
-- New optional fields (on the header, on a change, on a base) are additive. A change in how
+- New optional fields (on the header, on a change, on a base) are additive; `lost` on a
+  `register_stream` change (D113: how far the incarnation that a shard lost with its storage had come) is
+  one. A change in how
   a line or a key is encoded is a new `v`, written only after every reader of the log reads
   it (§3.3: the ledger's own rebuild and the publisher).
 - **Rollout of this layout.** The ledger reads both layouts and writes segments in the same

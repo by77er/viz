@@ -194,7 +194,7 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
     throw new Problem(
       422,
       'confirmation-required',
-      `This shortens retention (${shorter.map(change).join(', ')}). Data older than the new period is deleted for good, usually within minutes of the change (the tenant's next maintenance run).`,
+      `This shortens retention (${shorter.map(change).join(', ')}). Data older than the new period is gone for good, from every answer usually within minutes of the change (the tenant's next maintenance run); its files are deleted about a day later.`,
       `${leftOut.length ? `A PUT replaces the whole value, and a field left out returns to its default: to keep ${leftOut.join(' and ')}, send ${leftOut.length > 1 ? 'them' : 'it'} too (GET /settings/retention shows the stored value). ` : ''}Send "confirmShorter": true to go ahead. dryRun shows the change without making it.`,
       { shortened: shorter, ...(leftOut.length ? { leftOut } : {}) },
     )

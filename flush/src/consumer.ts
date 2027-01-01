@@ -1,4 +1,5 @@
 import { TENANT_ID } from '../../contracts/ledger'
+import { type Fault, fault, say } from '../../contracts/say'
 import type { FlushMessage } from '../../shard/src/shard'
 import { type FlushEngine, type FlushEnv, type FlushOptions, type FlushResult, Limiter, flushTenant } from './flush'
 
@@ -73,12 +74,14 @@ export interface GroupOutcome {
   tenant: string
   shard: string
   messages: number
+  /** How often its messages were delivered, this time included: the most of them. */
+  deliveries: number
   /** `done`: all acknowledged. `again`: one message retried. */
   action: 'done' | 'again'
-  /** Why it is retried: a flush failure reason, `awaiting_log`, `remaining`, or `exception: …`. */
+  /** Why it is retried: a flush failure reason, `awaiting_log`, `remaining`, or `exception: …`, which may quote the tenant's data. */
   why?: string
-  /** For `exception: …`: the error's class (`Error`, `TypeError`, …), which a log line may print where the message may not (it can quote tenant label names). */
-  errorName?: string
+  /** For `exception: …`: what a log line may say of it. */
+  fault?: Fault
   result?: FlushResult
 }
 
@@ -116,7 +119,14 @@ export async function writeDeadLetters(env: Pick<FlushEnv, 'BUCKET' | 'CELL'>, l
   const first = letters[0]!
   const key = `${deadLetterPrefix(env.CELL || 'cell-0', first.queue)}${new Date(first.at).toISOString()}-${first.id}.json`
   await env.BUCKET.put(key, JSON.stringify({ v: DEAD_LETTER_OBJECT_VERSION, letters }), { httpMetadata: { contentType: 'application/json' } })
-  for (const l of letters) console.error(`dead letter on ${l.queue}: ${l.reason}`, JSON.stringify(l.body))
+  for (const l of letters) {
+    // Of the message itself only the names it should hold, and those only if they are such names.
+    const { tenant, shard } = (typeof l.body === 'object' && l.body !== null ? l.body : {}) as { tenant?: unknown; shard?: unknown }
+    say('dead_letter', {
+      queue: l.queue, id: l.id, attempts: l.attempts, text: l.reason, key,
+      ...(typeof tenant === 'string' && TENANT_ID.test(tenant) ? { tenant, ...(typeof shard === 'string' ? { shard } : {}) } : {}),
+    })
+  }
 }
 
 export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: FlushEnv, engine: FlushEngine, opts: ConsumerOptions = {}): Promise<GroupOutcome[]> {
@@ -160,7 +170,7 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
     ...(opts.recheckAdmitted !== undefined ? { recheckAdmitted: opts.recheckAdmitted } : {}),
   }
   const runGroup = async ({ msg, messages }: { msg: FlushMessage; messages: Message<unknown>[] }): Promise<GroupOutcome> => {
-    const outcome: GroupOutcome = { tenant: msg.tenant, shard: msg.shard, messages: messages.length, action: 'done' }
+    const outcome: GroupOutcome = { tenant: msg.tenant, shard: msg.shard, messages: messages.length, deliveries: Math.max(...messages.map((m) => m.attempts)), action: 'done' }
     try {
       const result = await (opts.flush ? opts.flush(msg.tenant, msg.shard) : flushTenant(env, engine, msg.tenant, msg.shard, runOpts))
       outcome.result = result
@@ -175,7 +185,7 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
       if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1))) await conns.run(async () => onFlushed(result))
     } catch (e) {
       outcome.why = `exception: ${e instanceof Error ? e.message : String(e)}`
-      outcome.errorName = e instanceof Error ? e.name : typeof e
+      outcome.fault = fault(e)
     }
     if (outcome.why !== undefined) outcome.action = 'again'
     // One message carries the retry; the rest of the group would only repeat it.

@@ -1,4 +1,5 @@
 import { LOG_TABLES, METRIC_TABLES, type SignalTable, TABLES, TENANT_ID, TRACE_TABLES, type LoggedWatermark } from '../../contracts/ledger'
+import { type Fault, PlainError, fault, say } from '../../contracts/say'
 import { COMPACTION_INPUTS_META, DEFAULT_POLICY, decodeCompactionInputs } from '../../compact/src/compact'
 import type { Ledger } from '../../ledger/src/ledger'
 import type { Publisher } from '../../publisher/src/publisher'
@@ -83,7 +84,7 @@ export const PUBLISHER_GATE_TIMEOUT_MS = 2_000
 async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms} ms`)), ms) })])
+    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PlainError(`${what} did not answer within ${ms} ms`)), ms) })])
   } finally {
     clearTimeout(timer)
   }
@@ -242,12 +243,8 @@ export async function expireTenant(env: JanitorEnv, tenant: string, now = Date.n
     const revision = read.status === 'ok' ? (read.revision ?? null) : null
     if (revision === null || revision < opts.revisionAtLeast) return { beforeDay: null, keepDays: null, removed: [], stale: { asked: opts.revisionAtLeast, read: revision } }
   }
-  if (read.status !== 'ok') {
-    // Refuse rather than guess, and say so where an operator looks: the error log, the
-    // maintenance report and marker, and the hourly cron's log (stack/src/maintain.ts).
-    console.error(`janitor: retention:${tenant} cannot be read (${read.reason}); nothing is expired for this tenant until it is fixed`)
-    return { beforeDay: null, keepDays: null, removed: [], refused: read.reason }
-  }
+  // Refuse rather than guess. The caller says so, once: it knows whether it was so before (stack/src/maintain.ts).
+  if (read.status !== 'ok') return { beforeDay: null, keepDays: null, removed: [], refused: read.reason }
   const policy = read.policy
   const beforeDay = retentionCutoffDay(now, policy)
   // Both tables in ONE ledger change, so a samples file and its series file leave together
@@ -275,14 +272,13 @@ export async function expireTenant(env: JanitorEnv, tenant: string, now = Date.n
       removed.push(...r.removed)
     } catch (err) {
       e.error = (err instanceof Error ? err.message : String(err)).slice(0, 300)
-      console.error(`janitor: expiring ${g.tables.join(', ')} of ${tenant} failed (${e.error}); the next run tries again`)
+      say('expiry.failed', { tenant, tables: g.tables, ...fault(err) })
     }
     signals.push(e)
   }
   if (read.unreadable) {
     const kept = [...(policy.trace_days === null ? TRACE_TABLES : []), ...(policy.log_days === null ? LOG_TABLES : [])]
     const refused = `${read.unreadable.join('; ')}: ${kept.join(', ')} not expired`
-    console.error(`janitor: retention:${tenant} is partly unreadable (${refused}); the metric tables and any readable signal were expired, the rest waits until it is fixed`)
     return { beforeDay, keepDays: policy.metric_samples_days, removed, refused, signals }
   }
   return { beforeDay, keepDays: policy.metric_samples_days, removed, signals }
@@ -301,8 +297,9 @@ export interface PurgeResult {
    * file, or the publisher's grace has not passed). Absent without a publisher.
    */
   unpublished?: number
-  /** With a publisher that could not be asked (it refused, failed or did not answer): why. Nothing was deleted. */
+  /** With a publisher that could not be asked (it refused, failed or did not answer): why, and what a log line may say of it. Nothing was deleted. */
   publisher?: string
+  fault?: Fault
 }
 
 /**
@@ -330,10 +327,8 @@ export async function purgeTenant(env: JanitorEnv, tenant: string, opts: { grace
       gate = env.PUBLISHER.get(env.PUBLISHER.idFromName(cell))
       released = new Set(await within(gate.safeToDelete(tenant), timeoutMs, `the publisher of ${cell}`))
     } catch (e) {
-      const why = (e instanceof Error ? e.message : String(e)).slice(0, 300)
-      console.error(`janitor: could not ask the publisher what ${tenant} may delete (${why}); nothing is deleted this run`)
       const batch = await ledger.deletable({ minAgeMs: graceMs, limit: 1 })
-      return { deleted: [], waiting: batch.waiting + batch.tombstones.length, publisher: why }
+      return { deleted: [], waiting: batch.waiting + batch.tombstones.length, publisher: (e instanceof Error ? e.message : String(e)).slice(0, 300), fault: fault(e) }
     }
   }
 
@@ -376,9 +371,8 @@ export async function purgeTenant(env: JanitorEnv, tenant: string, opts: { grace
     ack.push(...chunk.filter((k) => !kept.has(k)))
   }
   if (ack.length > 0) {
-    await within(gate.acknowledgeDeleted(tenant, ack), timeoutMs, `the publisher of ${cellOf(env)}`).catch((e) =>
-      console.error(`janitor: the publisher was not told about ${ack.length} deleted keys of ${tenant} (${e instanceof Error ? e.message : String(e)}); the next run tells it`),
-    )
+    // Not told now, it is told by the next run.
+    await within(gate.acknowledgeDeleted(tenant, ack), timeoutMs, `the publisher of ${cellOf(env)}`).catch((e) => say('publisher.not_told', { tenant, keys: ack.length, ...fault(e) }))
   }
   return { deleted, waiting, unpublished: held }
 }
@@ -539,9 +533,8 @@ export async function sweepOrphans(env: JanitorEnv, tenant: string, opts: { grac
         const r = await within(env.SHARD.get(env.SHARD.idFromName(shard)).ensureStream(tenant), SHARD_GATE_TIMEOUT_MS, `shard ${shard}`)
         out.ensured.push({ shard, incarnation: r.incarnation, registered: r.registered })
       } catch (e) {
-        const why = (e instanceof Error ? e.message : String(e)).slice(0, 300)
-        console.error(`janitor: could not ask shard ${shard} about ${tenant}'s stream (${why}); its flush files are kept`)
-        out.ensured.push({ shard, error: why })
+        say('shard.not_asked', { tenant, shard, ...fault(e) })
+        out.ensured.push({ shard, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) })
       }
     }
   }

@@ -13,6 +13,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `configure.mjs` | Generates each Worker's production (or staged) wrangler config into `generated/` from the component's own `wrangler.jsonc`; D70's gate on viz-control's rate limits, `OAUTH_PUBLIC`, and no `placement` on viz-control and viz-mcp ("Rate limits in front of OAuth") |
 | `resources.mjs` | Creates the R2 bucket, KV namespace and queues (idempotent), and gives viz-control's Rate Limiting bindings namespace ids of their own (reads the account's bindings; creates nothing); `destroy --stage` deletes a stage and frees its ids |
 | `release.mjs` | Upload every Worker, then promote callees first; the migration gate; release records (with schema and format versions, rollback floors, and whether the release is forward-only); rollback of a record (or `--only` some of its Workers, the others judged as they serve), refused across a forward-only release, under a format version a restored Worker does not read, below a rollback floor, or across the OAuth key's creation or rotation; `plan`; `passed` (after a smoke test: this release is what a later deploy goes back to) |
+| `lib/r2-batch.mjs` | Deletes up to 1,000 R2 objects with one call of the S3 API; used by `resources.mjs destroy` |
 | `lib/good.mjs` | The last good release (D120): the record in the deployment's own R2 bucket of the versions that last passed a smoke test or were put back by a rollback, and what a deploy that fails goes back to ("What a deploy goes back to") |
 | `lib/losses.mjs`, `test/losses.test.mjs` | What a release takes away from a Worker that serves: bindings, settings, crons, queue consumers ("What a release takes away") |
 | `lib/drawn.mjs`, `test/drawn.test.mjs` | Opens the built start page in Chrome where the app is built, before anything is deployed, and refuses a build that draws nothing or whose scripts throw |
@@ -183,14 +184,14 @@ for `/healthz` through its service bindings (none of theirs is public) and answe
 
 | Field | What it says |
 |---|---|
-| `status` | `healthy` (HTTP 200), or `unhealthy` (HTTP 503): a Worker does not answer within 5 s, or lacks a binding it cannot work without. A reader takes any other word by the HTTP status |
+| `status` | `healthy` (HTTP 200), or `unhealthy` (HTTP 503): a Worker does not answer within 5 s, or lacks a binding it cannot work without, or has a setting it refuses. A reader takes any other word by the HTTP status |
 | `release` | The release of the gateway that answered |
-| `backends.<name>` | `ok`, `status`, `ms`; what the Worker says of itself: its `release`, `missing` (bindings it cannot work without), `absent` (bindings it runs without). Null where it does not say, as a release from before this did not |
+| `backends.<name>` | `ok`, `status`, `ms`; what the Worker says of itself: its `release`, `missing` (bindings it cannot work without, and settings it refuses, by name), `absent` (bindings it runs without). Null where it does not say, as a release from before this did not |
 | `notes` | One sentence for each Worker that does not answer, lacks a binding or serves another release than the gateway. Another release alone is no fault: it is so during every deploy, and after a rollback of some Workers |
 | `checkedMsAgo` | How old the answer is: an isolate keeps what it found for 5 s and asks once however many callers wait, so that a stranger who asks in a loop does not make seven requests of each |
 
 It names Workers by role, bindings by the names the source has, and a release by its commit; no bucket, queue, namespace, address or
-setting. What a Worker keeps for whoever may read its own answer (viz-control's rate limits and its OAuth key: set or absent)
+value of a setting. What a Worker keeps for whoever may read its own answer (viz-control's rate limits and its OAuth key: set or absent)
 is not passed on. **It says that the Workers answer and have what they need, not that data flows**: a queue that delivers
 nothing, or a cron that never fires, leaves it `healthy`. That is what the smoke test is for.
 
@@ -3577,7 +3578,11 @@ production").
   - **The smoke test does not look at the publisher**, nor at whether agents that registered before are still known, nor at whether a ledger can write its log: a publisher that
     publishes nothing passes, and so do another `OAUTH_CLIENT_KEY` and a stuck log (`RUNNING.md`, "Storage needs repair"). All three were seen on a stage.
   - **Two `deploy.sh` runs of one deployment at once** are kept apart by the workflow only, not between two shells.
-  - **Destroying a stage is as slow as it was**, about seven minutes for each thousand objects; it says how far it is.
+  - **Deleting a stage's objects 1,000 at a time has not run on Cloudflare.** `destroy` asks R2's S3 API for it, with the deployment's own token
+    (`lib/r2-batch.mjs`). Should R2 refuse, it says so and deletes them one at a time, about seven minutes for each thousand, and says how far it is.
+    The signature equals the one in AWS's documentation and that of botocore 1.45.11 for the same request (`test/r2-batch.test.mjs` holds the first).
+    Mutants (`scripts/mutants-release.mjs many:` and `destroy:`, on a copy): 12 of 12 and 4 of 4 killed. An object that is gone (404) counts as deleted, and an answer that
+    does not name what it left fails the call, so that its keys go one at a time. That Cloudflare answers 404 there is not checked.
 
 - **CI in a browser (D109), not done:**
   - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until

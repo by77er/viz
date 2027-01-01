@@ -139,7 +139,8 @@ export const loseStorage = async (l: Stub) => {
 
 /**
  * Everything the ledger's storage says, except what a new incarnation changes by design
- * (its number, and the log bookkeeping of `meta`): what "the same state" means.
+ * (its number, and the log bookkeeping of `meta`) and `stream.through`, which a start from R2 knows only
+ * of the units it replays: what "the same state" means.
  */
 export async function dumpState(l: Stub) {
   // Through the gate first: an object that is still starting answers only once it has.
@@ -150,7 +151,7 @@ export async function dumpState(l: Stub) {
     return {
       version: (sql.exec(`SELECT v FROM meta WHERE k = 'version'`).toArray()[0]?.v as number | undefined) ?? 0,
       files: rows(`SELECT * FROM file ORDER BY key`),
-      streams: rows(`SELECT * FROM stream ORDER BY shard`),
+      streams: rows(`SELECT shard, incarnation, watermark, logged, prev_incarnation FROM stream ORDER BY shard`),
       tombstones: rows(`SELECT * FROM tombstone ORDER BY key`),
     }
   })

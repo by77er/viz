@@ -337,9 +337,10 @@ stale. Until then the shard refuses the stream's appends at once, holding nothin
 registers in the background, one call per stream at a time and a few per shard, so one
 tenant's slow ledger never blocks another; `edge` answers the refusal 503. A stream that
 already holds acknowledged rows (made by an earlier release) keeps accepting while it is
-confirmed. The ledger records the boundary between incarnations (`previousIncarnation`),
-because rows between the old watermark and a loss are gone and that must be visible; no
-alert is raised for it yet. While a tenant's ledger cannot log, its new streams take no
+confirmed. The ledger records the boundary between incarnations in its log (`previousIncarnation`, and
+`lost`: the last sequence number admitted of the old one and the newest time in its files) and says so
+in one line of its own log output (D113), because rows between the old watermark and a loss are gone
+and that must be visible; no alert is raised for it yet. While a tenant's ledger cannot log, its new streams take no
 writes (fails closed, retryable, reported after a minute). A ledger that forgets a logged
 registration is outside the protocol (a lost or replaced log: tenant re-creation, a restore);
 the shard does not re-register then.
@@ -524,7 +525,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
   leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
-  from R2 only after the snapshot that still named them had expired.
+  from R2 only after the snapshot that still named them had expired. A snapshot expires 24 h after a
+  newer one has replaced it, also in a table that commits nothing more (D113): an expired file is gone
+  from R2 about 25 to 31 hours after queries stopped answering from it.
 - **Index fragments.** Each file's row-group offsets, key statistics and page-index
   locations are stored with its ledger row. Compaction consolidates the fragments of a
   partition into one content-addressed index object. Planning never issues one footer read
@@ -600,7 +603,8 @@ with label-based access rules. A caller cannot omit it.
    shard of the tenant's pool, from sequence 0, for a stream the plan does not name. A shard
    asked about an incarnation it has lost does not answer "nothing": it starts and registers
    a fresh one and names it, the coordinator re-plans, and the fresh stream is read from 0
-   (empty). The lost rows are a declared loss; the query finishes (D61).
+   (empty). The lost rows are a declared loss (the ledger's log records how far the lost incarnation had
+   come, §4.3); the query finishes (D61).
 2. Index objects are fetched (immutable; cached).
 3. The planner prunes files and row groups by name and time from the index fragments, and
    reads a file as its footer and the row groups needed (byte ranges). When that does not fit
@@ -1166,6 +1170,11 @@ retention, batching WAL writes, seal age, and keeping rules in the tail class.
 Proposed, not built: `design/SELF-MONITORING.md` (decision D23). viz's own metrics, Cloudflare's
 analytics for its Workers, and a freshness prober go to a `viz-internal` tenant in the same
 deployment, to understand scaling, nominal performance and cost per unit of work.
+
+As built, the data path says in Workers Logs what is wrong with it (D113; `stack/README.md`, "What it
+logs"): one JSON line when a failure that lasts starts, changes and is over, and one for each flush,
+maintenance run, merge and hourly cron. A line holds names that viz gives, counts, times and words from
+closed lists, never what a tenant sent.
 
 ## 11b. Updating in place
 

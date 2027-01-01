@@ -1,4 +1,5 @@
 import { HEALTH_PATH, answerHealth } from '../../contracts/health'
+import { fault, say } from '../../contracts/say'
 import { authenticate, clearAuthCache } from './auth'
 import { bodyKey, clearEarly, noteOutcome, refuseKnown } from './early'
 import { Collector } from './batch'
@@ -335,12 +336,12 @@ function refusal(outcome: Exclude<Outcome, { status: 'ok' }>, render: Render): R
 
 /**
  * A request that failed. An error nobody foresaw (the key-value store not answering, say) is a 503
- * and not a 500: OpenTelemetry senders drop what is answered 500 (D116). Its details stay in the
- * logs; nothing from the request is echoed.
+ * and not a 500: OpenTelemetry senders drop what is answered 500 (D116). The log says its
+ * class and where it was thrown, not its text, which may quote the request (contracts/say.ts); nothing is echoed.
  */
 function failure(e: unknown, render: Render): Response {
   if (e instanceof HttpError) return render(e.status, e.message, e.headers)
-  console.error('edge: unhandled error', e instanceof Error ? e.stack : String(e))
+  say('edge.failed', { ...fault(e) })
   return render(503, 'ingest failed; retry the whole request', { 'Retry-After': '1' })
 }
 

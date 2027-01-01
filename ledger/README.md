@@ -12,8 +12,9 @@ authority on what is visible. It implements `LedgerRpc`, `LedgerAdminRpc` and
 | `src/index.ts` | Worker entry; exports the class |
 | `scripts/mutants.mjs` | Mutation check (runs only on a copy outside the git checkout) |
 | `test/ledger.test.ts` | 39 tests: units, replay, registration, plan, replace, expire, names, the log's contents |
-| `test/segments.test.ts` | 27 tests of the segment log: crashes, exact rebuild, checkpoints, the first layout, a rollback across this release, starting an incarnation, F10/F11, the size limit, readers |
+| `test/segments.test.ts` | 29 tests of the segment log: crashes, exact rebuild, checkpoints, the first layout, a rollback across this release, starting an incarnation, F10/F11, the size limit, readers |
 | `test/checkpoint.test.ts` | 13 tests of checkpoints in parts (format 2) and the streaming rebuild: the state at the checkpoint's version whatever commits meanwhile, part boundaries, key order, a crash, lost answer or storage loss at every await of the checkpoint path, superseded checkpoints, tampered checkpoints, streaming, an untracked checkpoint, the release before reading this one's log and back, the format-2 golden |
+| `test/said.test.ts` | 9 tests of what it logs of itself (D113): a log that cannot be written or cannot go on, a start that fails, checkpoints that cannot be written (in one object and in parts), a full state, each when it starts, changes and is over and over evictions; and the incarnation a shard lost, in the change log and in one line, also after a restart from the log |
 | `test/compat.test.ts` | 9 tests of versioned storage and the log formats (`contracts/COMPATIBILITY.md` §8), including that the release before opens this storage |
 | `test/tombstone.test.ts`, `test/precedence.test.ts` | 8 and 5 tests |
 | `test/registration.test.ts` | 5 tests of registration before writes (D61): `logged` and `loggedIncarnation`, and a rollback to the release before and back on the same storage (review B-1) |
@@ -23,7 +24,11 @@ authority on what is visible. It implements `LedgerRpc`, `LedgerAdminRpc` and
 | `bench/` | In workerd: the admission counterfactual against the frozen as-built ledger (`bench/asbuilt/`, `dc2a1c3`); checkpoints and rebuilds against the frozen release before checkpoints in parts (`bench/before/`, `44649de`; `checkpoint.bench.test.ts`, results in `bench/results/checkpoint.txt`); `rss.mjs` samples the processes' memory |
 
 Bindings: Durable Object `LEDGER`, R2 bucket `BUCKET`, variable `CELL` (default `cell-0`);
-optional `LEDGER_DRAIN_DELAY_MS` (default 200) and `LEDGER_CHECKPOINT_EVERY` (default 256).
+optional `LEDGER_DRAIN_DELAY_MS` (default 200), `LEDGER_CHECKPOINT_EVERY` (default 256) and
+`LEDGER_STATE_MAX_BYTES` (default 16 MiB). A value of these three that is not a whole number above 0,
+in digits, is refused (`contracts/settings.ts`): the object does not start, and every call to it fails
+with an error that names the variable. `GET /healthz` of viz-ingest then answers 503 and names it too (`LEDGER_SETTINGS`). Production's value goes through the same check in `stack/`'s
+tests, whose configuration must equal it (`deploy/test/configure.test.mjs`).
 
 ## What is implemented
 
@@ -36,7 +41,7 @@ optional `LEDGER_DRAIN_DELAY_MS` (default 200) and `LEDGER_CHECKPOINT_EVERY` (de
   `not_contiguous` with watermark 0. **Replay rule:** a unit with `seqHi <= watermark` gets
   `ok` and changes nothing; one that straddles the watermark gets `not_contiguous`.
   **`invalid`:** a malformed stream reference, range or file, a key repeated in the unit, an
-  empty unit, more than 4,096 files, a key already live, a key outside
+  unit without files that does not say `empty` (D113 point 14) or one with files that does, more than 4,096 files, a key already live, a key outside
   `{cell}/data/{table}/tenant={tenant}/day={day}/` (review R-8), or a shard name outside
   `SHARD_NAME` (`contracts/TABLES.md`; D38). The unit is judged before the stream.
 - **`registerStream`.** Idempotent for the same incarnation; a higher one replaces it,
@@ -98,6 +103,16 @@ optional `LEDGER_DRAIN_DELAY_MS` (default 200) and `LEDGER_CHECKPOINT_EVERY` (de
   overwritten. A failed PUT backs off 1 s doubling to 60 s. A change committed while a
   segment is in flight goes in the next one. At most 16 segments per alarm. A drain that
   leaves nothing pending deletes the alarm.
+- **What was lost with a shard's storage is declared** (D113). A shard starts a new incarnation of a stream
+  only when it has lost its storage, and with it the rows it had acknowledged that had not reached files.
+  The `register_stream` change that replaces the old incarnation carries `lost`: that incarnation, the
+  last sequence number admitted of it, and the newest time in its files (`stream.through`, kept with every
+  admission; null for files admitted by a release before this one or known only from a base). The same is
+  one line in the log, `stream.lost`. Registering again, which every retry does, repeats neither.
+- **It says what is wrong with it** (D113; `stack/README.md`, "What it logs"): that it cannot start, that its
+  log or its checkpoints cannot be written, that it is full, each when it starts, when it changes and when
+  it is over. What was last said is a row of the table `trouble` (migration 4, additive), so an eviction
+  does not say it again. A write that fails once or twice and then works is not said.
 - **A stuck log says so** (review S-1). A fault (an object with other bytes at a segment's
   key, a recorded segment whose rows are gone, an outbox that does not continue the written
   log) stops the drain: `logStatus()` answers phase `stuck` with the reason, nothing more
@@ -396,6 +411,10 @@ because the rebuilt ledger lists that file again. `test/tombstone.test.ts` (7 te
 
 ## Mutation checks
 
+**What it says of itself, and what a shard lost (D113; 2027-01-01)**, `node scripts/mutants.mjs D113`, on a copy outside git whose unmutated tests passed:
+**24 of 24 killed**. One survived its first run: a rebuild that replays a unit and then the incarnation that replaced its writer gave the time of the lost one to its
+successor. `test/said.test.ts` has that case since. All tests of `ledger/` the same day: 130 passed.
+
 **Run of 2026-11-19, stage 2 of traces and logs and the drain fix**, each on a scratch copy of
 the tree (never this checkout), against `test/signals.test.ts`, **3 of 3 killed**:
 
@@ -492,8 +511,6 @@ tell.
   checkpoint (the rows it streamed into SQLite are emptied first).
 - **Faster rebuilds.** Half of a rebuild is writing the new base in two passes; a rebuild could
   instead start the new incarnation from the old one's checkpoint. Not tried.
-- **The alert** the design asks for when a stream changes incarnation (the boundary is
-  recorded as a `register_stream` change with `previousIncarnation`; nothing is raised).
 - **Paging `plan`**, and plans that reference consolidated partition indexes instead of
   carrying every index fragment (S4: 5.8 MB at 7,000 files).
 - **Registration before writes** is built (D61); see `shard/README.md`. Not built here: the
@@ -508,7 +525,8 @@ tell.
   plan names. F6(b) is closed where shards run in mode `logged`, as production's do since D111.
 - **A ledger that cannot log refuses its tenant's new streams** (D61, shards in mode
   `logged`): until the drain works again, plus its backoff (up to 60 s). `logStatus` shows
-  `registrationsPending` and `pendingSince`; nothing pages on them yet.
+  `registrationsPending` and `pendingSince`, and the ledger logs that its log cannot be written
+  (`ledger.log`); nothing pages on either yet.
 - **The state limit is set by time measured here, not on Cloudflare.** The default cap is
   16 MiB (above); 300 MiB of estimated state (about 300,000 files) is the largest measured:
   memory stayed flat, a rebuild took 20 s. On Cloudflare a rebuild of that size is modelled at 20–60 s, during which every

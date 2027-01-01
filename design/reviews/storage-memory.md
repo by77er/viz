@@ -117,7 +117,7 @@ Unmutated first: 84 tests of `engine/storage` passed in the copy.
 
 ## Not checked
 
-The TypeScript suites and types, anything on Cloudflare, files of an actual older release (PyArrow's stood in for them), the compaction Workflow, and the published Iceberg tables beyond what the unchanged schema and keys say.
+The TypeScript suites and types, anything on Cloudflare (measured since by the author: `compact/README.md`, "Memory on Cloudflare"), files of an actual older release (PyArrow's stood in for them), the compaction Workflow, and the published Iceberg tables beyond what the unchanged schema and keys say.
 
 ## A second look, at the repairs (2027-01-01)
 

@@ -1,8 +1,6 @@
 /**
- * PROPOSED contract: rules, alert state, and notifications (design §7, decision D7).
- *
- * Proposed by `ruler/`; meant to move to `contracts/rules.ts` (the import below then becomes
- * `./engine`). Two Durable Object classes implement it:
+ * Rules, alert state, and notifications (design §7, decision D7). Two Durable Object classes of
+ * `ruler/` implement it:
  *
  *   Ruler      one per tenant rule shard, named `<tenant>/<n>`. Holds rule groups, evaluates
  *              them on one alarm, owns alert state, hands alert transitions to the Notifier.

@@ -32,6 +32,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CfError, cf, cfList, currentDeployment, deleteScript, listCustomDomains, listDurableObjectNamespaces, listScripts, listVersions, versionInfo } from './lib/cf.mjs'
 import { DEPLOY_DIR, REPO_ROOT, checkStage, log, parseArgs, readJson, readJsonc, stagedName } from './lib/common.mjs'
+import { BATCH_KEYS, batchRemover } from './lib/r2-batch.mjs'
 import { queuesOf } from './configure.mjs'
 
 const RESOURCES_FILE = process.env.VIZ_RESOURCES_FILE ?? join(DEPLOY_DIR, 'resources.json')
@@ -325,15 +326,33 @@ async function listObjects(bucket) {
 /** Between two lines about how far a deletion is. */
 const SAY_EVERY_MS = 30_000
 
+/** So many objects are deleted one at a time: no credentials to ask for, and it takes seconds. */
+const FEW = 100
+
 /**
- * Deletes the objects of a bucket, one after the other: the API has no call for many. Cloudflare allows an account 1,200 calls in five
+ * Deletes the objects of a bucket, 1,000 with each call of R2's S3 API (`lib/r2-batch.mjs`). What that leaves, and everything when it
+ * is refused, goes one object a call through Cloudflare's own API. Cloudflare allows an account 1,200 of those in five
  * minutes, and a deploy that runs meanwhile needs some of them, so nothing here runs side by side. Says how many there are,
- * and every half minute how many are left and about how long they take. Stopped, it goes on where it was when it is run again.
+ * and every half minute how many are left and about how long they take. An object that is gone (404) is deleted: a call may have
+ * deleted it and its answer been lost. Stopped, it goes on where it was when it is run again.
  */
-export async function emptyBucket(bucket, keys, { remove = (key) => cf('DELETE', `/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`), now = Date.now, say = log } = {}) {
+export async function emptyBucket(bucket, all, { batch = () => batchRemover(bucket), remove = (key) => cf('DELETE', `/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`, undefined, { okStatuses: [404] }), now = Date.now, say = log } = {}) {
+  let keys = all
+  if (all.length > FEW) {
+    say(`${bucket}: ${all.length} objects to delete, ${BATCH_KEYS} at a time`)
+    const left = []
+    let at = 0
+    try {
+      const many = await batch()
+      for (; at < all.length; at += BATCH_KEYS) left.push(...(await many(all.slice(at, at + BATCH_KEYS))))
+    } catch (e) {
+      say(`${bucket}: cannot delete many at once (${e.message})`)
+    }
+    keys = [...left, ...all.slice(at)]
+  }
   const start = now()
   let said = start
-  if (keys.length > 100) say(`${bucket}: ${keys.length} objects to delete, one at a time`)
+  if (keys.length > FEW) say(`${bucket}: ${keys.length} objects to delete, one at a time`)
   for (const [i, key] of keys.entries()) {
     await remove(key)
     if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue

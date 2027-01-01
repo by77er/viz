@@ -138,7 +138,10 @@ export const POOL_NAME = /^(?=.{1,120}$)[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)*$/
 export interface FlushUnit extends StreamRef {
   seqLo: number
   seqHi: number
+  /** At least one, or none with `empty`. */
   files: FileEntry[]
+  /** Every batch of the segment was set aside (aside.ts), so there is no file. A unit without files that does not say so is `invalid`. */
+  empty?: true
 }
 
 export type AddUnitResult =
@@ -312,6 +315,15 @@ export interface LedgerChange {
   watermark?: Watermark
   /** For `add_unit`: the sequence range admitted, so a reader can check contiguity. */
   unit?: { seqLo: number; seqHi: number }
+  /**
+   * For a `register_stream` that replaces an older incarnation of the stream: what was declared lost
+   * with it. A shard starts a new incarnation only when it has lost its storage, and with it the rows
+   * it had acknowledged and that had not reached files: those after `seq`, the last sequence number
+   * admitted. `through` is the newest time in the rows that did reach files, null when that is not
+   * known; so the rows that may be gone are those sent between `through` and the change's `at`.
+   * Written once per lost incarnation. Optional, and ignored by readers that do not need it (D113).
+   */
+  lost?: { incarnation: number; seq: number; through: number | null }
   /** For `base`: every stream's watermark. */
   watermarks?: Watermark[]
   /**
@@ -363,8 +375,7 @@ export interface LedgerAdminRpc {
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────────
- * PROPOSED ADDITION (storage path, 2026-11-18): tombstones, for physical deletion.
- * Implemented in ledger/ and used by janitor/. Not yet reviewed (design/REVIEW.md).
+ * Tombstones, for physical deletion (added 2026-11-18). Implemented in ledger/, used by janitor/.
  *
  * When `replace` or `expire` removes a key, the ledger records a tombstone in the same
  * transaction: the key, its table, the ledger VERSION of the change that removed it, and

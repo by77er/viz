@@ -5,7 +5,7 @@ import type { FileEntry, Table } from '../../contracts/ledger'
 import { writeAvro } from '../src/avro'
 import { ledgerSegmentKey } from '../../contracts/ledger'
 import { CURSORS_KEY, MANIFEST_ENTRY_SCHEMA, manifestHeader, type ManifestEntryRecord } from '../src/iceberg'
-import type { CommitStep } from '../src/publisher'
+import { type CommitStep, Publisher } from '../src/publisher'
 import {
   DAY_MS,
   INC,
@@ -142,8 +142,9 @@ describe('version order and gaps', () => {
     await expectPublished(cell, [a, b])
     await expectVerified(p)
     expect(await p.pending()).toEqual([])
-    // Nothing is due for publication; the alarm stays only for the sweep after these commits.
-    expect(Object.keys((await p.schedule()).due)).toEqual(['sweep'])
+    // Nothing is due for publication; the alarm stays for what these commits leave to time: the
+    // expiry of the snapshots they replaced, and a sweep.
+    expect(Object.keys((await p.schedule()).due).sort()).toEqual(['expire:metric_samples', 'expire:metric_series', 'sweep'])
   })
 
   it('refuses a log whose changes do not fit the published state', async () => {
@@ -545,7 +546,7 @@ describe('verify', () => {
 })
 
 describe('snapshot expiry and the orphan sweep', () => {
-  it('keeps snapshots inside the window and at least two, and sweeps only what nothing references, after the grace period', async () => {
+  it('keeps a snapshot for the window after a newer one replaced it, and sweeps only what nothing references, after the grace period', async () => {
     const { cell, tenant } = fresh()
     const a = tenant('a')
     const p = publisher(cell)
@@ -558,16 +559,16 @@ describe('snapshot expiry and the orphan sweep', () => {
       snapshots.push((await p.status('metric_samples')).snapshotId!)
       await p.advanceClock(25 * 60_000)
     }
-    // Commit 5 was at t=100min: snapshots newer than t=40min are 3 (50), 4 (75), 5 (100).
+    // Commit 5 was at t=100min. Snapshot 1 was replaced at 25, 2 at 50: a reader may have found 2 still current at 49.
     const meta = await readMetadata(cell, 'metric_samples')
-    expect(meta.snapshots.map((s) => s['snapshot-id'])).toEqual(snapshots.slice(2))
-    expect(meta['snapshot-log'].map((s) => s['snapshot-id'])).toEqual(snapshots.slice(2))
+    expect(meta.snapshots.map((s) => s['snapshot-id'])).toEqual(snapshots.slice(1))
+    expect(meta['snapshot-log'].map((s) => s['snapshot-id'])).toEqual(snapshots.slice(1))
     expect(meta['metadata-log'].length).toBe(2)
     expect(meta.refs.main!['snapshot-id']).toBe(snapshots[4])
 
     // Time travel to every retained snapshot still works before and after sweeping.
     const travel = async () => {
-      for (const [i, id] of snapshots.slice(2).entries()) expect((await icebergLive(cell, 'metric_samples', id)).length).toBe(i + 3)
+      for (const [i, id] of snapshots.slice(1).entries()) expect((await icebergLive(cell, 'metric_samples', id)).length).toBe(i + 2)
     }
     await travel()
     const before = await listKeys(metaDir(cell, 'metric_samples'))
@@ -641,9 +642,9 @@ describe('snapshot expiry and the orphan sweep', () => {
     expect((await p.maintain()).expired).toEqual({ metric_samples: 0, metric_series: 0, spans: 0, trace_index: 0, logs: 0 })
     await p.advanceClock(2 * HOUR)
     const m = await p.maintain()
-    expect(m.expired).toEqual({ metric_samples: 2, metric_series: 2, spans: 0, trace_index: 0, logs: 0 }) // never fewer than two are kept; the span and log tables of a metric-only cell have no metadata
+    expect(m.expired).toEqual({ metric_samples: 3, metric_series: 3, spans: 0, trace_index: 0, logs: 0 }) // the newest stays; the span and log tables of a metric-only cell have no metadata
     const meta = await readMetadata(cell, 'metric_samples')
-    expect(meta.snapshots.length).toBe(2)
+    expect(meta.snapshots.length).toBe(1)
     expect(await metadataVersions(cell, 'metric_samples')).toEqual([1, 2, 3, 4, 5])
     expect(meta['current-snapshot-id']).toBe((await p.status('metric_samples')).snapshotId)
     expect((await p.maintain()).expired).toEqual({ metric_samples: 0, metric_series: 0, spans: 0, trace_index: 0, logs: 0 })
@@ -701,12 +702,13 @@ describe('safeToDelete', () => {
     await p.publish() // snapshot 2 drops them
     expect(await p.safeToDelete(a)).toEqual([]) // snapshot 1 still references them
 
-    await p.advanceClock(3 * HOUR)
+    await p.advanceClock(HOUR - 60_000)
     await p.maintain()
-    // Snapshot 1 is outside the window but is one of the two newest, so it is kept.
+    // Snapshot 1 was the newest until less than an hour ago, so it is kept.
     expect((await readMetadata(cell, 'metric_samples')).snapshots.length).toBe(2)
     expect(await p.safeToDelete(a)).toEqual([])
 
+    await p.advanceClock(2 * 60_000)
     await addUnit(a, pairUnit(cell, a, 3, 3))
     await mirror(a, cell)
     await p.publish() // snapshot 3: snapshot 1 expires
@@ -973,7 +975,32 @@ describe('driving', () => {
     await p.publish()
     expect((await readMetadata(cell, 'metric_samples')).location).toBe(`s3://other-bucket/${cell}/iceberg/metric_samples`)
     expect((await p.tryConfigure({ locationPrefix: 's3://moved' })).error).toMatch(/cannot change/)
-    expect((await p.tryConfigure({ minSnapshots: 1 })).error).toMatch(/at least 2/)
     expect(INC).toBe(7001)
+  })
+
+  it('refuses a setting it does not know or a value it does not take, and changes nothing then', async () => {
+    const p = publisher(fresh().cell)
+    const before = await p.configure({})
+    for (const [patch, why] of [
+      [{ retryMs: 5, retrys: 5 }, /has no field "retrys"/],
+      [{ retryMs: 5, metadataLogMax: 1.5 }, /metadataLogMax must be a whole number of at least 1, not 1.5/],
+      [{ snapshotWindowMs: Number.NaN }, /snapshotWindowMs must be a whole number of at least 0, not NaN/],
+      [{ snapshotWindowMs: '24h' }, /snapshotWindowMs must be .* not "24h"/],
+      [{ maxTenantsPerPublish: 0 }, /maxTenantsPerPublish must be a whole number of at least 1, not 0/],
+      [{ orphanGraceMs: -1 }, /orphanGraceMs must be a whole number of at least 0, not -1/],
+      [{ codec: 'zstd' }, /codec must be deflate or null/],
+      [{ locationPrefix: 's3://viz-lake/' }, /locationPrefix must be a URI without a slash at its end/],
+      [{ locationPrefix: 'viz-lake' }, /locationPrefix must be a URI/],
+    ] as const) expect((await p.tryConfigure(patch as never)).error, JSON.stringify(patch)).toMatch(why)
+    expect(await p.configure({})).toEqual(before)
+  })
+
+  it('does not start with an ICEBERG_LOCATION_PREFIX that readers could not follow', async () => {
+    const p = publisher(fresh().cell)
+    await runInDurableObject(p, (_i: Publisher, state) => {
+      const start = (prefix?: string) => new Publisher(state, { ...env, ICEBERG_LOCATION_PREFIX: prefix } as never)
+      for (const bad of ['', 'viz-lake', 's3://viz-lake/', 's3://', 's3://viz lake']) expect(() => start(bad), bad).toThrow(/ICEBERG_LOCATION_PREFIX must be a URI/)
+      for (const good of [undefined, 's3://viz-lake', 's3://viz-trial-lake/part', 'file:///data/export']) expect(() => start(good), good).not.toThrow()
+    })
   })
 })

@@ -35,8 +35,8 @@ and physical deletes wait. Nothing else.
 Bindings: Durable Object `PUBLISHER`, R2 bucket `BUCKET`, variable `ICEBERG_LOCATION_PREFIX`
 (default `s3://viz-lake`). Deployed as **viz-publisher**, before viz-ingest, which binds its
 `Publisher` class (`deploy/workers.json`). The Worker answers only `GET /healthz` (its release and
-the bindings it found and lacks, `contracts/health.ts`: 200 with both, 503 without one, 404 for
-anything else; it calls no object), which the gateway asks over a service binding for its own
+the bindings it found and lacks, `contracts/health.ts`: 200 with both, 503 without one or with a prefix it
+refuses, 404 for anything else; it calls no object), which the gateway asks over a service binding for its own
 `/healthz`; nothing else reaches the publisher over HTTP.
 
 ## What is implemented
@@ -56,6 +56,13 @@ snap-{snapshot}-{tag}.avro         manifest list of a snapshot
 cursors-{snapshot}-{tag}.json      {tenant: {ledgerIncarnation, version}} for every tenant
 ```
 
+**One row can be there twice for a while.** A sample that is sent again, or sent with another value for the same time, lies in
+two files until compaction merges them, and a reader that is not viz's sees both rows: on a stage, 22 of 63 times of a series that had just been
+rewritten were doubled in PyIceberg and DuckDB, and none 27 minutes later. Spans and log lines that are sent again do the same. A merge
+keeps the later one; before it, no column says which that is. Count and add up over distinct row keys (`tenant`, `metric_name`, `series_id`, `ts` for samples; `tenant`,
+`trace_id`, `span_id` for spans; `tenant`, `stream_id`, `ts`, `line`, `metadata` for logs). Two hours after its day few are left, but the day of a large tenant stays in several files, so a row that was sent
+again hours later can stay in two. viz's own queries drop the earlier row by themselves.
+
 **Driving it: nobody has to (design/DECISIONS.md D34).** Every maintenance run (the
 `viz-maint` consumer in `stack/`, which every flush that changed something already causes, and
 which itself makes the ledger's compactions and expiries) calls `nudge(PUBLISHER, cell,
@@ -74,11 +81,16 @@ deleted when there is none:
 |---|---|---|
 | `publish` | `notify`; a publish that left tenants pending (a hole, a refusal, a backlog larger than one publish reads): `retryMs` (1 min); one that stopped at a per-publish cap: `continueMs` (1 s); the alarm itself just before it publishes, `retryMs` ahead (a lease: "Bounded work per publish") | publishes the pending tenants, within the per-publish caps (whenever the alarm runs) |
 | `sweep` | a commit, or an attempt that failed: `orphanGraceMs` (1 h) later, unless one is due sooner; after a sweep that marked objects: their grace end | the orphan sweep of every table |
-| `expire:<table>` | every commit: the time at which every snapshot beyond the newest `max(2, minSnapshots)` is outside the window | a metadata-only commit that drops them all at once (none if a publish already did) |
+| `expire:<table>` | every commit: the time at which the newest snapshot will have been the newest for the window (`snapshotWindowMs`, 24 h) | a metadata-only commit that drops all the others at once (none if a publish already did) |
 
 Each job reads what is due from SQLite and is idempotent, so a repeated or early alarm is
 harmless. `publish(tenants?)`, `maintain()` and `sweep()` still run on demand (with no
-argument, `publish` lists every tenant with a log in the cell). Measured here
+argument, `publish` lists every tenant with a log in the cell). A job that fails is tried again and the
+others go on; nobody calls the alarm, so what went wrong is logged (D113; `stack/README.md`, "What it
+logs"): `publisher.job` when a job starts to fail, fails in another way or works again, and
+`publisher.tenant` when a tenant's log stops its publication (a gap, a corrupt or an unsupported
+segment) and when it goes on. What was last said is a row of the table `trouble`, so a failure that
+lasts a day is two lines and not one for every retry. Measured here
 (`test/triggers.test.ts`): after a tenant's last commit the alarm ran 5 times (a sweep that
 found nothing, one expiry per table, the sweep that marked what they dropped, the one that
 deleted it) and was then deleted; 48 simulated idle hours ran no alarm and wrote nothing. The
@@ -323,8 +335,8 @@ invocations, with everything it needs in SQLite (the object keeps nothing in mem
   The rows written are those a whole re-base writes, plus one `rebase_step` update per part or
   manifest and one `rebase_manifest` row per manifest.
 - **Rollback.** Migration 7 is additive (`readableFrom` 1). The release in production (`test/n1/`, main
-  at PR #8, storage version 3) is what this tree's first release upgrades (3 → 7 in one step: migrations
-  4 to 7) and what a rollback of the publisher alone lands on; it opens storage at version 7, never reads
+  at PR #8, storage version 3) is what this tree's first release upgrades (3 → 8 in one step: migrations
+  4 to 8) and what a rollback of the publisher alone lands on; it opens storage at version 8, never reads
   or writes the new tables, and re-bases and resyncs whole as it always did (`test/steps-review.test.ts`:
   the upgrade, a rollback in the middle of a staging and of a write ahead, rolled forward again). The
   development states `test/m6/` and `test/d64/` (never deployed) do the same (`test/steps.test.ts`). A half-staged re-base is ignored by them; rolled forward, this
@@ -430,9 +442,11 @@ does not reach it leaves only unreferenced objects.
 - When a commit would leave more than `maxManifests` (16) manifests, the untouched
   manifests with fewer than 5,000 live files are merged into manifests ordered by
   `(tenant, day, key)`, entries EXISTING.
-- Snapshots older than `snapshotWindowMs` (24 h) are dropped by each commit, but never
-  below `minSnapshots` (2; a lower setting is refused); when no commit comes, by the alarm's
-  `expire` deadline. `metadata-log` keeps 20 entries.
+- A snapshot is dropped once it has not been the newest for `snapshotWindowMs` (24 h): by the
+  commit that finds it so, or, when no commit comes, by the alarm's `expire` deadline, which leaves
+  the newest alone (D113). So a reader that has just found the current snapshot has a day to read it,
+  and a table that commits nothing more lets go of what only its older snapshots name. `metadata-log`
+  keeps 20 entries.
 - The snapshot summary has the standard counts and `viz.ledger-cursors`, the URI of the
   cursor object. The map is not inline.
 
@@ -481,7 +495,10 @@ Default `deflate`. No `eval`, no `new Function`, no Node API, no network.
 
 **URIs.** Iceberg metadata holds absolute URIs. The publisher writes
 `{locationPrefix}/{R2 key}`; `locationPrefix` comes from `ICEBERG_LOCATION_PREFIX` or
-`configure()` and cannot change once a table has a commit.
+`configure()` and cannot change once a table has a commit. A value that is no URI, or ends with a slash,
+is refused: by the constructor (every call then fails with an error that names the variable) and by
+`configure()`, which also refuses a setting it does not know and a number outside what the setting
+takes, and then changes nothing.
 
 ## Versioned storage and formats (`contracts/COMPATIBILITY.md`)
 
@@ -493,7 +510,8 @@ Default `deflate`. No `eval`, no `new Function`, no Node API, no network.
   `live_next`, the scratch of a re-base and of a resync, `readableFrom` 1: releases 1 and 2 never
   touch them, and each is emptied by the operation that fills it, so they hold rows only while
   it runs or after an eviction in the middle of it (this release stages into `rebase_stage`, version 7, and only empties `stage`); version 7 adds `rebase_stage`, `rebase_step`, `rebase_manifest`, `rebuild` and `rebuild_manifest`, a re-base's and a rebuild's state kept across invocations ("Re-bases and rebuilds in steps"), `readableFrom` 1: releases 1 to 6 neither read nor write them, and the release in production (`test/n1/`, version 3) and the development state before this change (`test/m6/`) are shown, on storage left in the middle of a re-base, to leave them as they are and publish (`test/steps-review.test.ts`, `test/steps.test.ts`); version 6 (review M-6) adds `rebase`, when each tenant
-  waiting for a re-base last had one started, `readableFrom` 1 (releases 1 to 5 neither read nor write it); version 5 (D67) adds `signal_due` and `signal_orphan`, the
+  waiting for a re-base last had one started, `readableFrom` 1 (releases 1 to 5 neither read nor write it); version 8 (D113) adds
+  `trouble`, what the publisher last said was wrong, `readableFrom` 1 (releases 1 to 7 neither read nor write it), and makes the expiry of every committed table due once, because those releases set no deadline for a table of two snapshots; version 5 (D67) adds `signal_due` and `signal_orphan`, the
   alarm's deadlines and orphan sightings of the span and log tables, kept apart so that the D64
   release, a rollback target, never sees them ("Why migration 5"), `readableFrom` 1; version 4 adds `unpublished`, the record of the
   tables the D64 release read and did not publish (this release, D67, neither reads nor writes it), `readableFrom` 1: releases 1 to 3 neither read nor write it, and
@@ -623,10 +641,9 @@ contract change; see "Contract issues").
   segment or an inconsistent change is retried every `retryMs` (1 min) for as long as it lasts.
 - **Managed catalog.** Only the R2-native implementation exists. The catalog interface of
   D4 has not been extracted; a REST catalog commit would be a second implementation.
-- **A release for the newest snapshot's removals in a quiet cell.** `minSnapshots` is 2, so a
-  file removed by a table's newest commit is released only after a later commit to that table
-  and the window; if the cell publishes nothing more, it is never released (its object stays;
-  the janitor looks again every 6 h). The deleter is the janitor's purge (`janitor/README.md`).
+- **Telling the janitor when a file is released.** The janitor's purge (`janitor/README.md`) is the
+  deleter, and looks again every 6 h while a file waits for the publisher only: it is gone 25 to 31
+  hours after its removal was published.
 - **Publication lag.** Cursors are available (`cursors(table)`); no lag metric or alert.
 - **Removed files across a state loss.** After the publisher loses its storage, files
   removed before the loss are not reported by `safeToDelete` (they leak; nothing is
@@ -949,10 +966,11 @@ PyIceberg wrote itself (an optional `list<struct>` column with a null row reads 
 map stays null), so it is the reader's, not these tables'. TRACES.md's logical view and viz's
 reader treat a null and an empty `events` or `links` alike.
 
-### Workerd tests (152)
+### Workerd tests (157)
 
 | Area | Tests |
 |---|---|
+| What it logs (`said.test.ts`, 4) | a publication that fails has a line when it starts and when it is over, whatever evictions and retries lie between; a tenant whose log is corrupt has one, another when the fault becomes a gap, one when it is over, and none quotes the log or names another tenant; nor does that of a checkpoint that is broken off; an expiry and a sweep that fail, each by itself (D113) |
 | The review of re-bases in steps (`steps-review.test.ts`, 11) | **production's release (`test/n1/`, storage 3)**: upgraded 3 → 7, rolled back to in the middle of a staging (it publishes new units, expires and sweeps, and leaves the kept rows byte for byte), rolled forward: equal to an uncapped twin; a new ledger incarnation re-based in steps with manifests written ahead in the metric tables, rolled back to, production sweeps them or re-bases the tenant whole, rolled forward: equal to the twin, the current snapshot at incarnation 2; **M-1** nine tenants at a budget of 20: every publish that commits a re-base in steps does no staging, writing ahead or whole re-base, and the cell ends as its twin; **M-3** a commit of `logs` cut after its metadata write, in steps and whole: after three days of units and maintenance each releases exactly what the uncut twin releases; **M-2** `locationPrefix` refused while manifests are written ahead, every committed entry under the table location; **M-5** a lost record of a manifest written ahead (the added files no longer add up: written again, equal to the twin), files removed after a re-base's checkpoint released as the twin releases them, a kept checkpoint continued (never started over) while a newer one exists; **m-5** a kept staging dropped when the tenant's log is gone; **m-2** a rebuild in steps overtaken by the development state's whole rebuild leaves no rows once rolled forward |
 | Re-bases and rebuilds in steps (`steps.test.ts`, 12) | **twins** (the D67 upgrade, a new tenant, a new ledger incarnation): a cell capped at a budget of 5 units and manifests of 3, against the same logs published once uncapped; several alarm runs, each within the budget plus one part or manifest, the big tenant committed by exactly one of them; a sweep twice past the grace while manifests are written ahead deletes none of them; every table then equal as a reader sees it, every ADDED entry carrying its manifest's added snapshot id, verified, each tenant's files the ledger's, nothing kept; **cut off at each R2 operation in turn** that stages, writes or commits, on the three starts (95, 157 and 181 cuts; on the upgrade 33 at part reads, 10 at manifests written ahead, 15 at metadata reads or writes): no metadata version lost, parts staged and tables written never going back, a table leaving the re-base only once committed, the alarm's deadline kept, then equal to the twin, with the same `removed` rows (sequence numbers included) and the same files released (review M-3); every publish that commits a re-base in steps did no bounded work (review M-1); **a new ledger incarnation** while staging and while writing ahead: no snapshot of any table names the tenant at the old incarnation, the old checkpoint never continued, then equal to a twin of the new log; **the release before (`test/m6/`) on storage left mid-way**: it opens version 7, publishes another tenant, sweeps the manifests written ahead as orphans and leaves the kept rows as they were; rolled forward, they are found missing, written again, and the cell ends as its twin; or it re-bases the tenant whole, and rolled forward this release drops what it kept, re-bases nothing and writes nothing; **a rebuild after a lost storage** at a budget of 2 and 3, a few manifests per publish, also cut at each R2 operation in turn: SQLite (`live`, manifests, cursors, snapshots, versions) equal row for row to the release before's whole rebuild, no tenant re-based, the next commit right. End to end with real files in steps: `e2e-signals-steps.test.ts` |
 | Bounded work per publish (`caps.test.ts`, 5; review M-6) | the D67 upgrade of five tenants (D64's storage installed) capped at two tenants' staged files: three alarm runs re-basing 2, 2, 1, each within the cap, each leaving the rest pending with the alarm at `continueMs`; every table then equal, as a reader sees it (every live `data_file` with its partition, counts and bounds, the snapshot totals, the cursor object, the table metadata without its history), to the same cell published by one uncapped publish, and verified; capped at one re-base per run: the tenant last in the queue has a new metric unit committed in the second run from its metric cursors (span and log cursors absent, status `deferred`), as does a tenant re-based already; an alarm run reset (`ctx.abort`, no `finally`) at the second re-base it started: nothing committed before changes, a publish deadline and the alarm remain, the next run takes the two tenants never started and the run after the two cut off, nobody re-based twice; a capped publish started over after a conflict (two writers) re-reads the re-base it admitted, admits no other, and commits it; paging at two tenants per publish: a tenant stuck on a hole goes behind those not read yet. After a lost storage, a table rebuilt from R2 per publish and no re-base at all (`signals.test.ts`, below) |
@@ -989,6 +1007,11 @@ reader treat a null and an empty `events` or `links` alike.
 to the copy, runs the suites it names with at most 2 workers, and restores the copy's file.
 The shared tree is only read (AGENTS.md). `--check` only checks that every mutant's text occurs
 exactly once in the source (until 2026-12-24 that was `DRY=1`, which the older entries below name).
+
+**Run on 2027-01-01 (D113, points 9, 12 and 13)**: M13 and the new F1 to F8 (a failure that lasts not said, or said of a tenant that is only left for later; settings
+taken as they come; a snapshot that goes too early), **9 of 9 killed**. After the review (`design/reviews/d113-storage-rest.md`) F9 to F12: a quiet table that
+release 7 left without a deadline keeps none, or has one and no alarm, or has it in the wrong table (`compat.test.ts`); a checkpoint that is broken off reported in the
+parser's words, which quote it (`said.test.ts`): **4 of 4 killed**. All tests the same day: 160 passed.
 
 **Run on 2026-11-26 after the adversarial review (`design/reviews/publisher-steps.md`): 38 mutants, 38
 killed, 0 survived** (`node tools/mutants.mjs` on a fresh copy under the session's scratch directory).

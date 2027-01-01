@@ -31,6 +31,8 @@ const T = {
   // --bail=1: a killed mutant stops at its first failing test (the crash test alone is minutes under load).
   checkpoint: `npx vitest run ${W} --bail=1 test/checkpoint.test.ts`,
   registration: `npx vitest run ${W} test/registration.test.ts`,
+  said: `npx vitest run ${W} test/said.test.ts`,
+  compat: `npx vitest run ${W} test/compat.test.ts`,
   all: `npx vitest run ${W}`,
 }
 // [name, file, from, to, tests]
@@ -41,14 +43,14 @@ const mutants = [
   ['D61: a registration still in the outbox reads as logged once a later segment is written (the outbox is not read)', F, "    for (const r of this.ctx.storage.sql.exec(`SELECT body FROM outbox WHERE instr(body, '\"kind\":\"register_stream\"') > 0`)) {", '    for (const r of [] as { body: string }[]) {', T.registration],
   // ── contracts v2 behaviour (patterns updated for the code as it now reads) ──
   ['a lower stream incarnation is registered', F, 'if (known && ref.incarnation < known.incarnation) {', 'if (false) {', T.ledger],
-  ['an empty unit is admitted', F, "if (unit.files.length === 0) return invalid('a unit must have at least one file')", '', T.ledger],
+  ['an empty unit is admitted', F, "if ((unit.files.length === 0) !== (unit.empty === true)) return invalid('a unit has at least one file, or says that it is empty')", '', T.ledger],
   ['a key that is already live is not refused with invalid', F, 'if (this.liveFile(f.key)) return invalid(`file key already live in another unit: ${f.key}`)', '', T.ledger],
   ['a malformed file throws instead of answering invalid', F, '    const bad = filesProblem(unit.files, this.keyPrefix)\n    if (bad) return invalid(bad)', '    const bad = filesProblem(unit.files, this.keyPrefix)\n    if (bad) throw new Error(bad)', T.ledger],
   ['a unit below the watermark is not a replay', F, "if (unit.seqHi <= known.watermark) return { status: 'ok', version: this.version(), watermark: known.watermark }", '', T.ledger],
   ['a unit straddling the watermark is taken as a replay', F, 'if (unit.seqHi <= known.watermark) return', 'if (unit.seqLo <= known.watermark) return', T.ledger],
   ['the base entry is not of kind base', F, ',"kind":"base","added":[', ',"kind":"replace","added":[', T.all],
   ['the base entry carries no watermarks', F, 'yield `],"removed":[],"watermarks":${JSON.stringify(streams.map((r) => ({ shard: r.shard, incarnation: r.incarnation, seq: r.watermark })))}`', 'yield \'],"removed":[],"watermarks":[]\'', T.all],
-  ['add_unit changes do not carry the unit range', F, '    if (unit) change.unit = unit\n', '', T.all],
+  ['add_unit changes do not carry the unit range', F, ', { unit: { seqLo: unit.seqLo, seqHi: unit.seqHi } })', ')', T.all],
   ['replay does not check the unit range', F, "      if (!c.unit || c.unit.seqLo !== st.watermark + 1 || c.unit.seqHi !== w.seq) throw bad('unit range is not contiguous with the watermark')\n", '', T.ledger],
   ['tenant ids are not validated', F, "if (!TENANT_ID.test(tenant)) throw new Error('ledger: tenant id must match [A-Za-z0-9_-]{1,64}')", '', T.ledger],
   ['replace admits an output whose key is already live as ok', F, '      if (this.liveFile(f.key)) return invalid(`file key already live: ${f.key}`)', "      if (this.liveFile(f.key)) return { status: 'ok', version: this.version() }", T.ledger],
@@ -112,6 +114,31 @@ const mutants = [
   ['streaming: parts that do not add up to the manifest are accepted', F, '    if (files !== m.files || tombstones !== m.tombstones) throw', '    if (false) throw', T.checkpoint],
   ['streaming: what an unreadable checkpoint loaded is kept', F, '        this.clearState()\n      }\n    }\n    const listed', '      }\n    }\n    const listed', T.checkpoint],
   ['S-9: deletable counts a recorded but unwritten segment as logged', F, "    const v = this.ctx.storage.sql.exec(`SELECT MIN(version) AS v FROM outbox`).one().v as number | null", "    const v = (this.meta('seg_last') !== null ? this.meta('seg_last')! + 1 : null) ?? (this.ctx.storage.sql.exec(`SELECT MIN(version) AS v FROM outbox`).one().v as number | null)", T.tombstone],
+  // ── what it says of itself, and what a shard lost with its storage (D113) ──
+  ['D113: the change that registers a new incarnation does not say how far the old one had come', F, '    const lost = known ? { lost: { incarnation: known.incarnation, seq: known.watermark, through: known.through } } : {}', '    const lost = {}', T.said],
+  ['D113: a lost incarnation is not said', F, "      say('stream.lost', {", "      void ('stream.lost', {", T.said],
+  ['D113: the newest time of a stream is that of its last unit', F, '`UPDATE stream SET watermark = ?, through = NULLIF(MAX(COALESCE(through, 0), ?), 0) WHERE shard = ?`', '`UPDATE stream SET watermark = ?, through = ? WHERE shard = ?`', T.said],
+  ['D113: a new incarnation inherits the newest time of the old one', F, '         prev_incarnation = excluded.prev_incarnation, through = NULL`,\n      ref.shard', '         prev_incarnation = excluded.prev_incarnation`,\n      ref.shard', T.said],
+  ['D113: the same in a replay of the log', F, 'prev_incarnation = excluded.prev_incarnation, through = NULL`,\n          w.shard', 'prev_incarnation = excluded.prev_incarnation`,\n          w.shard', T.said],
+  ['D113: a replay of the log does not know the newest time of a stream', F, 'logged = ?, through = NULLIF(MAX(COALESCE(through, 0), ?), 0) WHERE shard = ?`, w.seq, w.seq, newest(c.added), w.shard)', 'logged = ? WHERE shard = ?`, w.seq, w.seq, w.shard)', T.said],
+  ['D113: migration 4 is forward-only (the release before cannot open this storage)', F, "(trouble)',\n    readableFrom: 2,", "(trouble)',\n    readableFrom: 4,", T.compat],
+  ['D113: a single failed write of the log is said', F, 'const FAILURES_SAID = 3', 'const FAILURES_SAID = 1', T.said],
+  ['D113: a log that cannot be written is not said', F, "      else if (this.failures >= FAILURES_SAID) this.told('log', e)\n", '', T.said],
+  ['D113: a log that cannot go on is not said', F, "    this.told('log', e, { text: this.stuck })\n", '', T.said],
+  ['D113: a log that is written again is not said', F, "    this.stuck = null\n    this.told('log', null)\n", '    this.stuck = null\n', T.said],
+  ['D113: a start that fails is not said', F, "        this.told('start', e)\n", '', T.said],
+  ['D113: a start that works in the end is not said', F, "        this.told('start', null)\n", '', T.said],
+  ['D113: a restart from the log is not said', F, "        if (r.from !== 'empty') say('ledger.restarted'", "        if (false) say('ledger.restarted'", T.said],
+  ['D113: a new tenant is said to have restarted', F, "        if (r.from !== 'empty') say('ledger.restarted'", "        say('ledger.restarted'", T.said],
+  ['D113: a full state is not said', F, "      this.told('full', 'full', {", "      void ('full', {", T.said],
+  ['D113: a state at its limit is full and not full by turns', F, '    if (stateBytes + adding <= this.stateMaxBytes * 0.95) this.told(', '    this.told(', T.said],
+  ['D113: a checkpoint in one object that cannot be written is not said', F, "      this.told('checkpoint', e, { version: c.version })\n", '', T.said],
+  ['D113: a checkpoint in one object that is written again is not said', F, "    this.told('checkpoint', null)\n    await this.deleteSuperseded(inc, c.version, null)", '    await this.deleteSuperseded(inc, c.version, null)', T.said],
+  ['D113: a checkpoint in parts that cannot be written is not said', F, "    if (this.checkpointFailures >= FAILURES_SAID) this.told('checkpoint', e, { version: ck.version, part: ck.parts })\n", '', T.said],
+  ['D113: a checkpoint in parts that is written again is not said', F, "    this.checkpointFailures = 0\n    this.told('checkpoint', null)\n", '    this.checkpointFailures = 0\n', T.said],
+  ['D113: a limit that is no number is no limit', F, "numberVar('LEDGER_STATE_MAX_BYTES', env.LEDGER_STATE_MAX_BYTES, STATE_MAX_BYTES)", 'Number(env.LEDGER_STATE_MAX_BYTES ?? STATE_MAX_BYTES)', T.segments],
+  ['D113: a drain delay that is no number is taken', F, "numberVar('LEDGER_DRAIN_DELAY_MS', env.LEDGER_DRAIN_DELAY_MS, DRAIN_DELAY_MS)", 'Number(env.LEDGER_DRAIN_DELAY_MS ?? DRAIN_DELAY_MS)', T.segments],
+  ['D113: a number of segments that is no number is taken', F, "numberVar('LEDGER_CHECKPOINT_EVERY', env.LEDGER_CHECKPOINT_EVERY, CHECKPOINT_EVERY)", 'Math.max(1, Number(env.LEDGER_CHECKPOINT_EVERY ?? CHECKPOINT_EVERY))', T.segments],
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}ledger`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 

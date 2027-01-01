@@ -129,7 +129,7 @@ describe('the merges of a maintenance batch come last', () => {
     const batch = createMessageBatch(MAINT_QUEUE_NAME, [{ id: 'm', timestamp: new Date(), attempts: 1, body: { v: 1, tenant: a!.t.name, wrote: true } }])
     const BUCKET = new Proxy(w.env.BUCKET, { get: (b, p) => (p === 'list' ? async () => { throw new Error('injected: R2 list failed') } : Reflect.get(b, p)) })
     const out = await consumeMaintBatch(batch, { ...w.env, BUCKET }, engine, OPTS)
-    expect(out).toEqual([{ tenant: a!.t.name, action: 'again', why: 'injected: R2 list failed' }])
+    expect(out).toEqual([{ tenant: a!.t.name, action: 'again', why: 'injected: R2 list failed', fault: { error: 'Error', at: expect.any(String) } }])
     expect((await getQueueResult(batch, createExecutionContext())).retryMessages.map((m) => m.msgId)).toEqual(['m'])
     expect((await ledger(a!.t).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files.length).toBeLessThan(before)
     expect(await markerOf(a!.t)).toMatchObject({ due: 1, sweep: true })
