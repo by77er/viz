@@ -394,6 +394,8 @@ const mutants = [
   ['push (D116): protobuf without streams is acknowledged', 'src/logs.ts', '  if (streams === 0) noStreams()\n', ''],
   ['push (D116): a stream without values is passed over in silence', 'src/logs.ts', '      c.reject(LogReject.noValues)\n', ''],
   ['push (D116): a stream without values refuses the push', 'src/logs.ts', '      c.reject(LogReject.noValues)\n      continue', "      malformed('a stream has no values')"],
+  ['push (D116): a stream whose values are null is acknowledged', 'src/logs.ts', 'if (s.values === undefined || s.values === null) {', 'if (s.values === null) s.values = []\n    if (s.values === undefined) {'],
+  ['push (D116): the 129th metadata name is left out and nobody told', 'src/logs.ts', "value !== '' && m.size <= LOG.maxMetadata", "value !== '' && m.size < LOG.maxMetadata"],
   // what an OTLP record has beside its attributes (D116)
   ['beside (D116): the scope name is dropped', 'src/logs.ts', "    ['scope_name', scope.name],\n", ''],
   ['beside (D116): the scope version is dropped', 'src/logs.ts', "    ['scope_version', scope.version],\n", ''],

@@ -1241,7 +1241,7 @@ export function decodeLokiJson(body: Uint8Array, c: LogCollector): void {
     if (typeof sRaw !== 'object' || sRaw === null || Array.isArray(sRaw)) malformed('a stream is not an object')
     const s = sRaw as Record<string, unknown>
     // Loki's older form has `labels` and `entries` instead. Read as a stream of nothing, it would be acknowledged and lost.
-    if (s.values === undefined) {
+    if (s.values === undefined || s.values === null) {
       c.reject(LogReject.noValues)
       continue
     }
@@ -1256,7 +1256,7 @@ export function decodeLokiJson(body: Uint8Array, c: LogCollector): void {
         labels.push([k, v as string])
       }
     }
-    const values = s.values ?? []
+    const values = s.values
     if (!Array.isArray(values)) malformed('values is not an array')
     const stream = lm.over ? LogReject.labelPairs : lokiStream(c, labels)
     if (typeof stream === 'string') {

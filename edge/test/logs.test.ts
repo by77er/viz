@@ -461,6 +461,19 @@ describe('OTLP/HTTP logs and Loki push', () => {
     expect([res.status, await res.text()]).toEqual([400, 'rejected 1 of 1 entries (1 stream label name breaks [A-Za-z_][A-Za-z0-9_]* or is over 1,024 bytes); 0 written'])
   })
 
+  it('Loki push: an entry may have 128 metadata names, and one more refuses it', async () => {
+    const md = (n: number): [string, string][] => Array.from({ length: n }, (_, i) => [`n${String(i).padStart(3, '0')}`, 'v'])
+    for (const json of [false, true]) {
+      const tenant = newTenant()
+      const body = json
+        ? JSON.stringify({ streams: [{ stream: { job: 'a' }, values: [128, 129].map((n) => [String(NOW), `${n}`, Object.fromEntries(md(n))]) }] })
+        : lokiProto([{ labels: '{job="a"}', entries: [128, 129].map((n) => ({ ts: NOW, line: `${n}`, md: md(n) })) }])
+      const res = await postSignal('/loki/api/v1/push', await makeKey(tenant), body, json ? 'application/json' : 'application/x-protobuf')
+      expect([res.status, await res.text()]).toEqual([400, 'rejected 1 of 2 entries (1 more than 128 structured metadata entries); 1 written'])
+      expect((await storedLogs(DEFAULT_MAP, tenant)).map((s) => [s.line, s.metadata])).toEqual([['128', md(128)]])
+    }
+  })
+
   it('a scope whose attribute has too long a name is refused as a whole: what else is wrong in its JSON records is not looked at', async () => {
     const tenant = newTenant()
     const scope = (key: string) => ({ scope: { attributes: [{ key, value: { stringValue: 'v' } }] }, logRecords: [{ timeUnixNano: 'x' }, { timeUnixNano: String(NOW) }] })
@@ -488,8 +501,9 @@ describe('OTLP/HTTP logs and Loki push', () => {
     const older = { labels: '{job="a"}', entries: [{ ts: new Date().toISOString(), line: 'x' }] }
     expect(await push({ streams: [older] })).toEqual([400, 'rejected 1 of 1 entries (1 stream without values); 0 written', 0])
     expect(await push({ streams: [older, good, { stream: { job: 'b' } }] })).toEqual([400, 'rejected 2 of 3 entries (2 stream without values); 1 written', 1])
+    expect(await push({ streams: [{ stream: { job: 'a' }, values: null }, good] })).toEqual([400, 'rejected 1 of 2 entries (1 stream without values); 1 written', 1])
     // A stream with an empty list of entries says what it means.
-    for (const values of [[], null]) expect(await push({ streams: [{ stream: { job: 'a' }, values }] }), JSON.stringify(values)).toEqual([204, '', 0])
+    expect(await push({ streams: [{ stream: { job: 'a' }, values: [] }] })).toEqual([204, '', 0])
     expect(await push(lokiProto([{ labels: '{job="a"}', entries: [] }]), 'application/x-protobuf')).toEqual([204, '', 0])
   })
 
