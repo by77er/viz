@@ -322,7 +322,7 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
       why = unanswered
         ? `tenant ${tenant} already has keys. An earlier attempt of this run got no answer (${times(unanswered)}) and may have provisioned it; that key never reached this machine.`
         : `tenant ${tenant} already has keys: this run created nothing.`
-      why += ' If an earlier run was interrupted, its key is in the --key-file it was given, or was printed to its terminal. bootstrap never creates keys for a tenant that has some; create further keys with an admin key in Settings, Keys. If nobody holds an admin key, there is no way back in viz (deploy/README.md, "Known risks").'
+      why += ' If an earlier run was interrupted, its key is in the --key-file it was given, or was printed to its terminal. bootstrap never creates keys for a tenant that has some; create further keys with an admin key in Settings, Keys. If that file is empty or nobody holds an admin key, there is no way back in viz: use another tenant id (deploy/README.md, "Known risks").'
     } else {
       if (cutShort && (asked === 0 || refusedHere || result.status === 0)) why = `stopped by ${stop.signal} before ${tenant} had a key.`
       else {

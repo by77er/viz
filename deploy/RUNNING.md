@@ -109,7 +109,7 @@ on a stage at 1 MB/s of log lines and 50,000 series every 15 s: log lines were r
 
 **Tried** on a stage: a paused queue (`e2e/ops/stuck-flush.mjs`; writes were taken again 9 to 50 s after it went on, everything acknowledged
 was there once) and a consumer that throws for ten minutes (files were written 22 s after the repair, nothing lost). The queue was resumed through
-Cloudflare's API there; `wrangler queues resume-delivery` was read in its help, not run. What the deploy does (4 and 6) was tried in tests only.
+Cloudflare's API there. Another time with the commands of 1 and 2: the smoke test failed on `storage` while delivery was paused, and passed 27 s after it was resumed. What the deploy does (4 and 6) was tried in tests only.
 
 ## Dead letters
 
@@ -125,7 +125,7 @@ Cloudflare's API there; `wrangler queues resume-delivery` was read in its help, 
    asks for the work again. If new letters for the same tenant or shard come every hour, the cause is still there.
 4. The objects are never deleted by viz. Delete them when you have read them.
 
-**Tried** on a stage: a consumer that throws left seven such objects, and the work was done after the repair without them.
+**Tried** on a stage: a consumer that throws left seven such objects, and the work was done after the repair without them. An object was read and deleted with `wrangler` there.
 
 ## No rule is evaluated
 
@@ -199,13 +199,16 @@ can be done today:
 | All metrics queries of one tenant answer 503 `a storage component did not answer; retry`, others work, and its dead letters come every hour | one batch in a buffer cannot be read | nothing can step over it today. Writes are still taken, until the buffer is full |
 | `retention:<tenant> cannot be read` | the tenant's retention setting is damaged. Nothing of it is expired | save the retention again under Settings |
 
+**Where the first two are seen.** The ledger tries again once a minute and writes the line each time: `npx wrangler tail viz-ingest --search "log stuck"` shows it
+within a minute or two. `--status error` does not, since the run that says it ends well. Nothing else shows it at first: `/healthz` and the smoke test pass, and every answer is right. But
+the shards keep all that they cannot hand over, so in the end it looks like the stuck queue above.
+
 Never delete anything else under `cell-0/` by hand, and never empty the bucket of a viz that serves.
 
 A ledger, a publisher or a shard that lost its own storage starts again by itself: the first two from the bucket, with nothing lost; a shard without the
 rows that were not yet in files (seconds to minutes of data), which nothing reports.
 
-**Tried** in a local lab, not on Cloudflare: each row but the last, and deleting the foreign object, after which the ledger went on within
-60 s. The `wrangler` commands were read in their help, not run.
+**Tried** on a stage: the first row, with these commands. The ledger went on 56 s after the object was deleted and wrote all that had waited. In a local lab only: the other rows but the last.
 
 ## The owner key of a tenant is lost
 
@@ -213,10 +216,11 @@ If another admin key of the tenant exists, sign in with it and make a new one un
 in**: `bootstrap.mjs` refuses a tenant that has keys. Data keys go on working. Make a new tenant with another id and point the senders
 at it.
 
-After a `bootstrap.mjs` that was interrupted, look in its `--key-file` first: a key that exists is there ("One-time setup" in
-`README.md`).
+After a `bootstrap.mjs` that was interrupted, look in its `--key-file` first ("One-time setup" in `README.md`). If the file is empty, run the same
+command again with another file. Where that says that the tenant already has keys, the run was killed in the second between the key's making and its writing, and nobody
+holds it: take another tenant id. Nothing is lost, since nobody could write to that tenant yet.
 
-**Tried:** bootstrap on a tenant that has keys is refused with 409 (on a stage).
+**Tried** on a stage: bootstrap on a tenant that has keys is refused; a `bootstrap.mjs` ended with `kill -9` left an empty file and a tenant that had a key, and another tenant id was the way on.
 
 ## Your own viz
 

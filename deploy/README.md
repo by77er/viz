@@ -1679,8 +1679,8 @@ request, would delay every run and still be a guess at the same number.
 **Two runs at once take turns** (D120). A run that finds a one-time secret on the gateway says so, once, and waits until it is gone: the
 other run deletes it when it ends. A run that was killed leaves its secret; that is waited for until ten minutes after it was set, when
 its token is refused in any case, and then replaced. The message has the command that deletes it at once, for whoever knows that the other
-run is dead. Two runs that look at the same instant can still both go on; one of them then ends with the 401 or the 404 described above,
-and made nothing. A key file that was left empty is named as empty, so that one knows it holds no key.
+run is dead. Two runs that start within a few seconds of each other can still both go on, since wrangler needs some seconds to set the secret; one of them
+then ends after a minute and a half with the 401 or the 404 described above, and made nothing: run it again. (Seen on a stage with one second between them; with five they took turns.) A key file that was left empty is named as empty, so that one knows it holds no key.
 
 **A run that is stopped deletes the secret too.** Ctrl-C, SIGTERM and a closed terminal (SIGHUP) would
 end Node at once, `finally` or not, so the script listens for them for as long as the secret may be set.
@@ -3525,8 +3525,8 @@ production").
   - **Nothing checks the data between deploys.** The canary of `design/VERIFICATION.md` is not built, and no trouble of viz's own is told
     to whoever runs it (`RUNNING.md`, "What is missing here").
   - **The deploy has no key of its own.** Until `SMOKE_KEY` is set, a deploy does not check whether data flows, and ends with a warning that says so.
-  - **The smoke test does not look at the publisher**, nor at whether agents that registered before are still known: a publisher that
-    publishes nothing passes, and so does another `OAUTH_CLIENT_KEY`.
+  - **The smoke test does not look at the publisher**, nor at whether agents that registered before are still known, nor at whether a ledger can write its log: a publisher that
+    publishes nothing passes, and so do another `OAUTH_CLIENT_KEY` and a stuck log (`RUNNING.md`, "Storage needs repair"). All three were seen on a stage.
   - **Two `deploy.sh` runs of one deployment at once** are kept apart by the workflow only, not between two shells.
   - **Destroying a stage is as slow as it was**, about seven minutes for each thousand objects; it says how far it is.
 
@@ -3696,7 +3696,8 @@ production").
 - **Bootstrap's window (D83).** Between the first key's creation and its hand-over there is one
   request's answer and one write through a file already open (a failed write prints the key): a
   run killed (SIGKILL, a machine that dies; a run that Ctrl-C, SIGTERM or a closed terminal stops
-  finishes that first) in that instant loses the first key, and with it the tenant (above). With no
+  finishes that first) in that instant loses the first key, and with it the tenant (above); one of two runs killed on a stage did
+  (`spikes/s32-operations/README.md`). With no
   `--key-file`, a key that arrives after the terminal was closed is printed to nobody. Between the owner key's creation and its hand-over there is none. If the
   answer to the owner key's creation is lost, an `owner` key may exist that nobody holds; the log
   says so, and it is deleted with the first key.
