@@ -7,6 +7,7 @@
 // one test to fail, and deletes the copy at the end. The shared tree is only read: others commit
 // and snapshot it while this runs (AGENTS.md, Evidence), and the script checks at the end that
 // every file it mutated is byte-identical in the shared tree to what it was at the start.
+// A mutant whose tests do not end within MUTANT_TIMEOUT_S (600 s) is NO RESULT: stopped, and counted as not killed.
 // A mutant that survives, or whose pattern no longer matches the source, is printed and
 // makes the script exit non-zero: a stale pattern is a check that silently stopped running.
 // The scratch directory is $VIZ_SCRATCH if set, else the system temporary directory.
@@ -73,7 +74,7 @@ export const MUTANTS = [
   },
   {
     name: 'wrong group key (group labels left out of the key)',
-    edits: one('src/amconfig.ts', "return `${route.key}:{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`", 'return `${route.key}:{}`'),
+    edits: one('src/amconfig.ts', 'return `${route.key}:${labelSet(group)}`', 'return `${route.key}:{}`'),
     tests: ['test/notifier.test.ts'],
   },
   {
@@ -119,12 +120,12 @@ export const MUTANTS = [
   },
   {
     name: 'a "firing" redelivered after the "resolved" re-opens the alert (drop the ordering check in ingest)',
-    edits: one('src/notifier.ts', '        if (u.at < cur.at) continue\n', ''),
+    edits: one('src/notifier.ts', '    if (u.at < me.at) return null\n', ''),
     tests: ['test/notifier.test.ts', 'test/exactly-once.test.ts'],
   },
   {
     name: 'group_interval ignored (flush a changed group as soon as an alarm runs)',
-    edits: one("src/notifier.ts", "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (this.firingAsOf(a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (a.status === 'firing') firing.push(fp)"),
+    edits: one("src/notifier.ts", "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (firingAsOf(g.route, a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick, inhibited)) muted.add(fp)\n      else if (a.status === 'firing') firing.push(fp)"),
     tests: ['test/notifier.test.ts'],
   },
 
@@ -514,7 +515,7 @@ export const MUTANTS = [
     name: 'wiring, tenant isolation: the notifier keeps one control destination for the isolate (tenant B\'s alerts go to tenant A\'s webhook)',
     edits: [
       { file: 'src/notifier.ts', find: 'export const CONTROL_REFRESH_MS = 60_000\n', replace: 'export const CONTROL_REFRESH_MS = 60_000\nlet lastTarget: NotificationTargetResult | null = null\n' },
-      { file: 'src/notifier.ts', find: '      r = await this.controlTarget()\n', replace: '      r = lastTarget ??= await this.controlTarget()\n' },
+      { file: 'src/notifier.ts', find: '      r = await Promise.race([\n        this.controlTarget(),', replace: '      r = lastTarget ??= await Promise.race([\n        this.controlTarget(),' },
     ],
     tests: ['test/wiring.test.ts'],
   },
@@ -1305,8 +1306,8 @@ export const MUTANTS = [
   {
     name: 'destinations: a pass sends what waited when it began, whatever the settings say meanwhile',
     edits: [
-      ...one('src/notifier.ts', "  private async deliver(ids: number[]): Promise<void> {\n    for (const id of ids) {\n", "  private async deliver(ids: number[]): Promise<void> {\n    const rows = ids.map((id) => this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0])\n    const at = this.cfg\n    for (const row of rows) {\n"),
-      ...one('src/notifier.ts', "      const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]\n      const to = row ? byAddress(this.cfg?.receivers", "      const to = row ? byAddress(at?.receivers"),
+      ...one('src/notifier.ts', "    try {\n      for (const id of ids) {\n        if (this.closing) break\n", "    try {\n    const rows = ids.map((id) => this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0])\n    const at = this.cfg\n    for (const row of rows) {\n"),
+      ...one('src/notifier.ts', "        const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]\n        const to = row ? byAddress(this.cfg?.receivers", "      const to = row ? byAddress(at?.receivers"),
     ],
     tests: ['test/destinations.test.ts'],
   },
@@ -1645,12 +1646,12 @@ export const MUTANTS = [
   },
   {
     name: 'told: a notification that waits is never decided again',
-    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o) continue'),
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || (!stale && due(o.row)))) continue', 'if (o) continue'),
     tests: ['test/delivery.test.ts'],
   },
   {
     name: 'told: a notification that is due is decided again before it is tried',
-    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o && o.last.ts === tick) continue'),
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || (!stale && due(o.row)))) continue', 'if (o && o.last.ts === tick) continue'),
     tests: ['test/delivery.test.ts', 'test/exactly-once.test.ts', 'test/ack.test.ts'],
   },
   {
@@ -1670,7 +1671,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: every notification of a pass that worked counts as sent without an answer',
-    edits: one("src/notifier.ts", "throw end.reason\n    this.dropMeta('sending')\n", "throw end.reason\n"),
+    edits: one('src/notifier.ts', '      this.mark(this.marked().filter((id) => !ids.includes(id)))\n', ''),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1685,7 +1686,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: and is told it right after it is back',
-    edits: one('src/notifier.ts', 'return a.receivedAt <= tick && !this.firingAsOf(a, tick) && !knows.has(fp)', 'return a === undefined'),
+    edits: one('src/notifier.ts', 'return a.receivedAt <= tick && !firingAsOf(g.route, a, tick) && !knows.has(fp)', 'return a === undefined'),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1705,7 +1706,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: the same notification is replaced at every tick (a new key each time)',
-    edits: one('src/notifier.ts', 'if (open && same(open.last.firing, firing) && same(', "if (open && open.row.status === 'none' && same("),
+    edits: one('src/notifier.ts', 'if (open && !stale && same(open.last.firing, firing) && same(', "if (open && open.row.status === 'none' && same("),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1744,9 +1745,9 @@ export const MUTANTS = [
     tests: ['test/delivery.test.ts'],
   },
   {
-    name: 'told: nor for one that was told of it in between',
-    edits: one('src/notifier.ts', '    for (const g of undecided) for (const fp of g.members) out.add(fp)\n', ''),
-    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+    name: 'told: an alert that is over is forgotten before its end is decided',
+    edits: one('src/notifier.ts', '    this.flush(now)\n    this.fault(', '    this.forget(now)\n    this.flush(now)\n    this.fault('),
+    tests: ['test/delivery.test.ts'],
   },
   {
     name: 'told: alerts that are kept take the room of new ones',
@@ -1840,7 +1841,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: a group that has something to say after a delivery waits for its next tick',
-    edits: one('src/notifier.ts', '      if (undecided.has(g)) {\n        at = Math.min(at, now)\n        continue\n      }\n', ''),
+    edits: one('src/notifier.ts', 'undecided.has(g) && this.decide(g, tick, open, inhibited, sent).length > 0', '!undecided'),
     tests: ['test/delivery.test.ts'],
   },
   // ───────────── what one row holds ─────────────
@@ -2022,7 +2023,7 @@ export const MUTANTS = [
   },
   {
     name: "sending: one address after the other",
-    edits: one("src/notifier.ts", "Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane)", "Array.from({ length: 1 }, lane)"),
+    edits: one('src/notifier.ts', 'this.out.size + begin.size < DEFAULT', 'this.out.size + begin.size < 1 && 0 < DEFAULT'),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -2032,7 +2033,7 @@ export const MUTANTS = [
   },
   {
     name: "sending: an alert that came under a config that cannot be used never gets a group",
-    edits: one("src/notifier.ts", "if (a.status === 'firing') this.ungrouped = true", "if (a.status === 'firing') this.ungrouped = false"),
+    edits: one("src/notifier.ts", "if (!endFor(route, a)) this.ungrouped = true", "if (!endFor(route, a)) this.ungrouped = false"),
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -2111,8 +2112,8 @@ export const MUTANTS = [
     tests: ['test/delivery.test.ts'],
   },
   {
-    name: 'storage: a pass ends with the first address whose answer cannot be stored',
-    edits: one('src/notifier.ts', '    const ends = await Promise.allSettled(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n    for (const end of ends) if (end.status === \'rejected\') throw end.reason\n', '    await Promise.all(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))\n'),
+    name: 'storage: an alarm ends with the first address whose answer cannot be stored',
+    edits: one('src/notifier.ts', 'while (this.out.size > 0) await new Promise<void>((wake) => (this.wake = wake))', ''),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -2383,7 +2384,7 @@ export const MUTANTS = [
   },
   {
     name: 'SLO good counts: that a bucket was taken out is not stored',
-    edits: one('src/slo.ts', '    s.coarse.change(k, -bad, -tot)\n    blocks.fine.add(Math.floor(slot / FINE_BLOCK))\n', '    s.coarse.change(k, -bad, -tot)\n'),
+    edits: one('src/slo.ts', 'if (!others) s.coarse.set(k, NaN, NaN)\n    blocks.fine.add(Math.floor(slot / FINE_BLOCK))\n', 'if (!others) s.coarse.set(k, NaN, NaN)\n'),
     tests: ['test/slo-count.test.ts'],
   },
   {
@@ -2405,6 +2406,277 @@ export const MUTANTS = [
     name: 'SLO ticks: the read that was refused is asked for once more',
     edits: one('src/slo.ts', 'if (!less.range || less.range.startMs > asked.startMs) return less', 'return less'),
     tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'SLO good counts: a bucket of the compliance window that lost all it held counts as covered',
+    edits: one('src/slo.ts', 'if (!others) s.coarse.set(k, NaN, NaN)', 'if (!others) s.coarse.set(k, 0, 0)'),
+    tests: ['test/slo-count.test.ts'],
+  },
+  {
+    name: 'sending: while a request is out, nothing else is decided or sent',
+    edits: one('src/notifier.ts', 'await this.somethingToDo()', 'while (this.out.size > 0) await new Promise<void>((wake) => (this.wake = wake))'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: a change does not wake an alarm that waits for a request',
+    edits: one('src/notifier.ts', '    this.wake()\n    const cur', '    const cur'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: an alarm that waits for a request looks at no time of its own',
+    edits: one('src/notifier.ts', 'timer = setTimeout(wake, Math.max(0, wait))', 'timer = setTimeout(wake, 86_400_000)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: an alarm that waits comes by without a pause for what waits behind the request',
+    edits: one('src/notifier.ts', 'undecided.has(g) && this.decide(g, tick, open, inhibited, sent).length > 0', 'undecided.has(g)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: addresses where nobody answers take every place',
+    edits: one('src/notifier.ts', '(this.failing.get(url)?.away ? 1 : 0)', '0'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: an alarm goes on for as long as there is something to send',
+    edits: one('src/notifier.ts', 'if (this.now() - now >= DEFAULT_NOTIFIER_LIMITS.alarmRunMs) this.closing = true', ''),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'sending: a change while a request is out leaves an alarm for later, and the request may be lost',
+    edits: one('src/notifier.ts', 'const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)', 'const at = Math.max(this.nextAt(now, this.isDue(now)), notBefore)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'routes: a route that moves in its list begins anew',
+    edits: one('src/notifier.ts', 'if (before && cfg) this.carryGroups(before, cfg)', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: what waits stays behind when its route moves',
+    edits: one('src/notifier.ts', 'if (key !== undefined) this.exec(`UPDATE outbox SET gkey', 'if (key === undefined) this.exec(`UPDATE outbox SET gkey'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: what is left of a route that goes passes for the one that takes its place',
+    edits: one('src/notifier.ts', 'for (const key of new Set(moved.values())) if (!moved.has(key)) moved.set(key, `${key} (gone)`)', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: a receiver sees the place of a route in its list',
+    edits: one('src/notifier.ts', 'name: groupName(route, labels), receiver', 'name: key, receiver'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: a group of an earlier release gets another name when its route moves',
+    edits: one('src/notifier.ts', 'to.get(g.route.key) ?? g.body.routeKey, name: nameOf(g)', 'to.get(g.route.key) ?? g.body.routeKey, name: g.body.name ?? key'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: of two routes with the same matchers the one that stands first is taken, whatever its receiver',
+    edits: one('src/amconfig.ts', '[(a: Route, b: Route) => a.receiver === b.receiver, () => true]', '[() => true]'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'default: the watchdog goes wherever the routes lead',
+    edits: one('src/notifier.ts', 'route.watchdog || !isWatchdog(a)', 'true'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: a route that takes every name gets the watchdog too',
+    edits: one('src/amconfig.ts', ' && !matches(m, { alertname: NO_ALERT })', ''),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: a route under the one that is named for the watchdog does not get it',
+    edits: one('src/amconfig.ts', 'watchdog: (parent?.watchdog ?? false) || matchers', 'watchdog: matchers'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: "default: a rule of the tenant with the watchdog's name is taken for it",
+    edits: one('src/notifier.ts', 'every((g) => g.group === DEADMAN_GROUP)', "every(() => a.labels.alertname === 'DeadMansSwitch')"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: everything in one group',
+    edits: one('src/amconfig.ts', "route: { receiver: CONTROL_RECEIVER, group_by: ['alertname'] }", 'route: { receiver: CONTROL_RECEIVER }'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: who sets a webhook while an alert fires waits for the next hand-off',
+    edits: one('src/notifier.ts', '    if (this.asksControl(now)) at = Math.min(at, Math.max(now, this.controlAskedAt + CONTROL_REFRESH_MS))\n', ''),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: control is asked each minute for as long as an alert fires',
+    edits: one('src/notifier.ts', 'a.receivedAt + CONTROL_ASKED_MS > now', 'true'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: the one group of an earlier release is not carried over',
+    edits: one('src/notifier.ts', 'if (own === null) this.splitDefault()', ''),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: what waits for the one group of an earlier release counts as told',
+    edits: one('src/notifier.ts', 'heard.set(row.integration, {', "heard.set('', {"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'twins: an alert is over with the first rule that no longer has it',
+    edits: one('src/notifier.ts', 'const next = rest.find((o) => !o.over)', 'const next = undefined as Holder | undefined'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: an end is held to what was last heard of any rule',
+    edits: one('src/notifier.ts', '    if (u.at < me.at) return null\n', '    if (u.at < Math.max(...all.map((o) => o.at))) return null\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: an end that an earlier release decided leaves the other rules firing',
+    edits: one('src/notifier.ts', "(cur?.status === 'resolved' ? { ...o, over: true } : o)", 'o'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: the rule of an alert that an earlier ruler handed over is not known again',
+    edits: one('src/notifier.ts', '(o.generator.key === undefined || key === undefined)', 'false'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: a second rule that fires takes the place of the first',
+    edits: one('src/notifier.ts', 'const shown = me !== undefined && me === all[0]', 'const shown = true'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: only the monitor that is shown has the message in its history',
+    edits: one('src/notifier.ts', '(a.others ?? []).filter((o) => !o.over || o.at >= a.startsAt)', '(a.others ?? []).filter(() => false)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'twins: a monitor that was deleted is still named by an alert that it shared',
+    edits: one('src/notifier.ts', '...(a.others ? { others: a.others.map((o) => ({ ...o, generator: withoutMonitor(o.generator, gone) })) } : {}),', ''),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a monitor says who would hear of it, also while others do',
+    edits: one('src/notifier.ts', 'firing.length > 0 ? firing.flatMap((a) => routesOf(cfg, a)) : ', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'told: a route by a label that only the series have is not mentioned',
+    edits: one('src/amconfig.ts', 'if (known.length < child.matchers.length || mayTakeOthers(child, labels)) return true', 'if (mayTakeOthers(child, labels)) return true'),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'told: a route that ends the search is passed',
+    edits: one('src/amconfig.ts', '    if (!child.continue) return false\n', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'told: the routes of monitors that name a receiver count as a way that depends on the series',
+    edits: one('src/amconfig.ts', ' || child.matchers.some((m) => m.name === RECEIVER_LABEL && !(m.name in labels))', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'removing the notifier config leaves the addresses and their marks',
+    edits: one('src/notifier.ts', '        this.marks(null)\n', ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'a dry run removes the notifier config',
+    edits: one('src/notifier.ts', 'if (!dryRun && this.storedConfig() !== null)', 'if (this.storedConfig() !== null)'),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'a receiver that a monitor names is removed without a word',
+    edits: one('src/http.ts', '!receivers.includes(name)) gone.set', 'false) gone.set'),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'a silence of no time is taken for one that is missing, or made',
+    edits: one('src/http.ts', 'if (ms === null || ms <= 0) throw', 'if (ms === null) throw'),
+    tests: ['test/monitors.test.ts'],
+  },
+  // ───────────── parts of one group, and ends that nobody told (487–502): D112, after its third review ─────────────
+  {
+    name: 'parts: the end of one name says `resolved` for the group of an earlier release while another fires',
+    edits: one('src/notifier.ts', "this.alsoFires(g, tick, inhibited) ? { ...d, about", "false ? { ...d, about"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'parts: the plain JSON form does not say it',
+    edits: one('src/payload.ts', "    idempotencyKey,\n    status: g.fires || ", "    idempotencyKey,\n    status: "),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: "parts: Alertmanager's form does not say it",
+    edits: one('src/payload.ts', "    truncatedAlerts: all.length - shown.length,\n    status: g.fires || ", "    truncatedAlerts: all.length - shown.length,\n    status: "),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'parts: any group of the receiver keeps it open, also one of another name (the last end says `firing`)',
+    edits: one('src/notifier.ts', 'o !== g && o.body.name === name && ', 'o !== g && '),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'parts: a message that waits keeps its word of the group when the other one ends or begins again',
+    edits: one('src/notifier.ts', "(o.about.also === true) !== this.alsoFires(g, tick, inhibited)", "false"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'split: what a message that was not answered may have told is forgotten',
+    edits: one('src/notifier.ts', ', maybe: mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about) })', ' })'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'split: a message that was being sent when the release changed counts as not arrived',
+    edits: one('src/notifier.ts', 'mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about) })', 'mayHaveHeard(about) })'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'shared: the end of a rule that an earlier release did not write down is dropped (the alert fires for ever)',
+    edits: one('src/notifier.ts', 'if (!me && cur.generator.key === undefined && ', 'if (false && cur.generator.key === undefined && '),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'shared: and one that is older than what is stored ends it',
+    edits: one('src/notifier.ts', ' && u.at >= cur.at) return over', ') return over'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'shared: any end ends the alert of a rule that is known',
+    edits: one('src/notifier.ts', 'if (!me && cur.generator.key === undefined && !cur.others', 'if (!me && !cur.others'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: "twins: the end of the tenant's own `DeadMansSwitch` is told to nobody",
+    edits: one('src/notifier.ts', 'route.watchdog ? null : ownEnd(a)', 'null'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'twins: who is named for the watchdog is told that it is over',
+    edits: one('src/notifier.ts', 'route.watchdog ? null : ownEnd(a)', 'ownEnd(a)'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: "twins: the tenant's part is never forgotten (its group stays)",
+    edits: one('src/notifier.ts', "filter((a) => a.status === 'resolved' || ownEnd(a))\n    const owed", "filter((a) => a.status === 'resolved')\n    const owed"),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'default: a route that names the watchdog by a pattern does not get it',
+    edits: one('src/amconfig.ts', 'm.equal && matches(m, { alertname: DEADMAN_ALERT })', 'm.equal && m.value.includes(DEADMAN_ALERT) && matches(m, { alertname: DEADMAN_ALERT })'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'control: one that does not answer is waited for without an end',
+    edits: one('src/notifier.ts', 'timer = setTimeout(() => reject(', 'timer = setTimeout(() => void ('),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'config: a secret of one character less than the schema says is taken',
+    edits: one('src/amconfig.ts', 'cfg.secret.length < MIN_SECRET_CHARS)', 'cfg.secret.length < MIN_SECRET_CHARS - 1)'),
+    tests: ['test/http.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
@@ -2432,14 +2704,24 @@ const copy = process.argv.includes('--list') ? null : makeCopy()
 /** Where the tests run: the copy. */
 const root = copy ? join(copy, 'ruler') : source
 
+/**
+ * A command under a time limit. coreutils `timeout` signals its whole process group, workerd included, so one that hangs leaves
+ * nothing running; it exits with 124 then, or 137 when it had to use SIGKILL.
+ */
+const LIMIT_S = Number(process.env.MUTANT_TIMEOUT_S ?? 600)
+function limited(cmd, args, env = process.env) {
+  const r = spawnSync('timeout', ['-k', '10', String(LIMIT_S), cmd, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, env })
+  return { ...r, late: r.status === 124 || r.status === 137 }
+}
+
 /** `npm run independent`: killed when a Go check fails (or the capture itself fails). */
 function runIndependent() {
-  const r = spawnSync('npm', ['run', 'independent'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, GOTOOLCHAIN: 'local' } })
+  const r = limited('npm', ['run', 'independent'], { ...process.env, GOTOOLCHAIN: 'local' })
   const out = (r.stdout ?? '') + (r.stderr ?? '')
   const failed = [...new Set([...out.matchAll(/^\s*--- FAIL: (\S+)/gm)].map((m) => `tools/promcheck > ${m[1]}`))]
   const reasons = [...out.matchAll(/^\s+check_test\.go:\d+: (.*)$/gm)].map((m) => m[1]).filter((x) => !/^(read|checked|upstream|.*identical as read)/.test(x))
   const broken = r.status !== 0 && failed.length === 0 ? ['the capture or the build failed before any Go check ran'] : []
-  return { code: r.status, failed: failed.map((f, i) => (i === 0 && reasons[0] ? `${f} (${reasons[0].slice(0, 140)})` : f)), broken, out }
+  return { code: r.status, late: r.late, failed: failed.map((f, i) => (i === 0 && reasons[0] ? `${f} (${reasons[0].slice(0, 140)})` : f)), broken, out }
 }
 
 function run(tests) {
@@ -2448,7 +2730,7 @@ function run(tests) {
   try {
     // A module cache of this run's own (AGENTS.md, Shared machine): node_modules is a link to the
     // shared tree's, whose cache could otherwise serve the previous mutant's transformed code.
-    const r = spawnSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`, ...tests], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
+    const r = limited('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`, ...tests])
     // Only a failing test counts as a kill. A file that did not even load says the mutant
     // broke the build, which proves nothing about the tests: it is reported, not counted.
     let failed = []
@@ -2463,7 +2745,7 @@ function run(tests) {
       failed = []
       broken = ['no JSON report']
     }
-    return { code: r.status, failed, broken, out: (r.stdout ?? '') + (r.stderr ?? '') }
+    return { code: r.status, late: r.late, failed, broken, out: (r.stdout ?? '') + (r.stderr ?? '') }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -2524,10 +2806,10 @@ for (const [i, m] of MUTANTS.entries()) {
   } finally {
     for (const [file, text] of originals) writeFileSync(join(root, file), text)
   }
-  const dead = r.code !== 0 && r.failed.length > 0
+  const dead = r.code !== 0 && !r.late && r.failed.length > 0
   if (dead) killed++
   else bad++
-  console.log(`${i + 1}. ${dead ? 'KILLED  ' : 'SURVIVED'} ${m.name}`)
+  console.log(`${i + 1}. ${dead ? 'KILLED  ' : r.late ? 'NO RESULT' : 'SURVIVED'} ${m.name}${r.late ? ` (stopped after ${LIMIT_S} s)` : ''}`)
   for (const f of r.failed.slice(0, 3)) console.log(`      by: ${f}`)
   if (r.failed.length > 3) console.log(`      ... and ${r.failed.length - 3} more`)
   for (const b of r.broken) console.log(`      did not load: ${b}`)
@@ -2543,5 +2825,5 @@ for (const [file, text] of sharedAtStart) {
     touched++
   }
 }
-console.log(`\n${killed} killed, ${bad} survived or not applied, of ${total}; mutants applied in a scratch copy, deleted; shared tree ${touched === 0 ? 'unchanged' : `changed in ${touched} file(s)`}`)
+console.log(`\n${killed} killed, ${bad} survived, not applied or without a result, of ${total}; mutants applied in a scratch copy, deleted; shared tree ${touched === 0 ? 'unchanged' : `changed in ${touched} file(s)`}`)
 process.exit(bad === 0 && touched === 0 ? 0 : 1)

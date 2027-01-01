@@ -73,8 +73,8 @@ there is no test, and says what was run.
 | MON-54 | Be told of a misspelled field in the notifier config | broken for four of six places | MON-F20, `todo` |
 | MON-50 | Save a config that was read, without losing the signing secret or seeing it | works | test |
 | MON-51 | Change one route and leave the others alone | broken | MON-F6, `todo` |
-| MON-52 | Have two monitors with one name | broken | MON-F12, `todo` |
-| MON-53 | See on a monitor who is told | works, with a caveat | not when the route is chosen by a label of the series: MON-F16, `todo` |
+| MON-52 | Have two monitors with one name | broken | MON-F12, repaired since |
+| MON-53 | See on a monitor who is told | works, with a caveat | not when the route is chosen by a label of the series: MON-F16, repaired since |
 | MON-70 | Set a webhook and nothing else | works, with a caveat | up to five minutes late: MON-F3, `todo` |
 | MON-60 | Acknowledge an alert, take it back; see who did | works | test. "Who" is a key's id, not its name |
 | MON-61 | Silence what fires now for a while, and undo it | works | test |
@@ -181,6 +181,8 @@ c98a86f.
   to six minutes.
 - **Fix:** give the watchdog a route of its own, off unless a receiver is named for it, and group the default route by
   `alertname`. Small. Describe it. Have control tell the notifier when the setting changes.
+- **Repaired** (D112, "With nothing set but a webhook"): as proposed, except that the notifier asks for the setting, each
+  minute for an hour after an alert began.
 
 ### MON-F4, major: editing a firing monitor tells everybody that it has resolved
 
@@ -208,6 +210,8 @@ c98a86f.
   alert is still decided only when the requests that are out have ended, so it can wait for as long as one receiver may
   take, ten seconds unless it is set. On a stage on 2026-12-31, beside three messages to a receiver that takes 8 s, another's was
   14.8 s late.
+- **Repaired** (D112, point 7): the alarm goes on deciding and sending while requests are out; only what goes to the same
+  address waits.
 
 ### MON-F6, major: adding a route sends every firing alert behind it again
 
@@ -218,6 +222,7 @@ c98a86f.
 - **Cause:** a route's key ends in its place in the list (`ruler/src/amconfig.ts:194`), and a group with an unknown key
   is new.
 - **Fix:** number only routes that are otherwise the same. Small.
+- **Repaired** (D112, point 8): the groups of a route go along when its place changes, with what they have told.
 
 ### MON-F7, major: a seasonal monitor with default parameters locks its group
 
@@ -293,6 +298,8 @@ c98a86f.
   well, but Prometheus sends it each firing alert again and again, so the message is soon put right; viz hands over
   changes only.
 - **Fix:** put the monitor's id into the alert's identity. Medium. Until then warn on save. Small.
+- **Repaired** (D112, "Several rules, one alert"): in another way. They stay one alert, which is over when it is over for
+  both.
 
 ### MON-F13, major: a receiver cannot learn how to check a signature
 
@@ -303,6 +310,7 @@ c98a86f.
 - **Should:** "Both APIs are described in full, with every schema" (`docs/pages/50-dashboards-and-monitors.md`).
 - **Fix:** a section "Receive notifications" with a program that checks a signature, run by the documentation's tests; a
   schema for the config. Medium.
+- **Repaired**: both, and the message with its headers is in `/openapi.json` too (`webhooks`).
 
 ### MON-F22, major: a healthy monitor looks as if it had not been evaluated for minutes
 
@@ -343,6 +351,7 @@ c98a86f.
   `notifies: viz:default`, also while it fires (MON-53), and the app shows what the API says.
 - **Cause:** it is worked out from the monitor's own labels. **Fix:** use those of the alerts that fire, and otherwise
   say that it depends on the series. Small.
+- **Repaired**: as proposed (`notifiesDependsOnSeries`). The app shows who hears of it, and not yet that it depends.
 
 ### MON-F17, minor: `noData: alerting` with an expression advises a field that the API refuses
 
@@ -363,6 +372,8 @@ c98a86f.
   messages of its group as well, for as long as the longest `group_interval`. Alertmanager 0.29.0 lists it once: seen by
   hand, both with the same config and samples.
 - **Cause:** it is kept for the inhibition and not marked as told (`ruler/src/notifier.ts`, `forgetAt`). **Fix:** small.
+- **Repaired in #50** (D112): an end is told once to a destination that has accepted it, however long the alert is kept
+  (`ruler/test/delivery.test.ts`, "although the alert is kept for the inhibition rules").
 
 ### MON-F20, minor: a misspelled field of a receiver, an inhibition rule or `delivery` is ignored
 
@@ -419,7 +430,7 @@ c98a86f.
 | "answers when it would have been pending and firing" | the same | not when one step of the range fails |
 | `webhookSecret` "write-only" | the same | it signs every message, which neither says |
 | | "alert state follows rules whose name, expression and labels are unchanged" | so it does, and a longer `for` ends it as well: MON-F4 |
-| | | `DeadMansSwitch`, the watchdog that is added to every tenant, is on no page: MON-F3 |
+| | | `DeadMansSwitch`, the watchdog that is added to every tenant, was on no page: MON-F3 |
 
 ## Not tested
 
