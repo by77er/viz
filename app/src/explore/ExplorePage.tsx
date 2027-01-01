@@ -27,11 +27,13 @@ import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
 import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
+import { forgetDraft, keepDraft, readDraft } from './draft'
 import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
 import { beforeRecording, isRange, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
 import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
+import { useClockSet } from '../lib/deviceClock'
 import { recording } from '../lib/recording'
 
 const exploreRoute = getRouteApi('/explore')
@@ -79,6 +81,7 @@ interface RangeResult extends ResultIdentity {
  */
 const QueryRow = memo(function QueryRow({
   committed,
+  draft,
   loading,
   run,
   client,
@@ -87,6 +90,8 @@ const QueryRow = memo(function QueryRow({
   onEditorReady,
 }: {
   committed: string
+  /** What was typed over it before the page was loaded again. */
+  draft: string | null
   loading: boolean
   run: () => void
   client: ReturnType<typeof useSession>['client']
@@ -97,7 +102,7 @@ const QueryRow = memo(function QueryRow({
   countRender('QueryRow')
   // The editor is a file of its own, which a release may have replaced under a page that is open: the page goes on without it.
   const [lost, setLost] = useState<Error | null>(null)
-  const asText = <div>{committed || '\u00a0'}</div>
+  const asText = <div>{(draft ?? committed) || '\u00a0'}</div>
   return (
     <>
       <div className="vz-controls">
@@ -105,7 +110,7 @@ const QueryRow = memo(function QueryRow({
         <div className="vz-query query-well" onClick={() => editorRef.current?.focus()} data-testid="query-well">
           <Boundary fallback={() => asText} onError={setLost}>
             <Suspense fallback={asText}>
-              <PromqlEditor value={committed} onRun={run} client={client} handleRef={editorRef} rangeRef={rangeRef} onReady={onEditorReady} />
+              <PromqlEditor value={committed} draft={draft ?? undefined} onRun={run} client={client} handleRef={editorRef} rangeRef={rangeRef} onReady={onEditorReady} />
             </Suspense>
           </Boundary>
         </div>
@@ -183,7 +188,21 @@ export function ExplorePage() {
   // The editor is a lazy chunk: an error state shown before it loaded asks it again once it has
   // (where the syntax error is). One render, at load; typing renders nothing.
   const [editorReady, setEditorReady] = useState(false)
-  const onEditorReady = useCallback(() => setEditorReady(true), [])
+  // What was typed and not run when this page was loaded again. From here on the editor holds it.
+  const [draft] = useState(() => readDraft(search.q))
+  const onEditorReady = useCallback(() => {
+    forgetDraft()
+    setEditorReady(true)
+  }, [])
+  const committedRef = useRef(search.q)
+  committedRef.current = search.q
+  /** The query as it stands in the editor; before that has loaded, as it stands in its place. */
+  const typed = useCallback(() => (editorRef.current?.getValue() ?? (draft?.of === committedRef.current ? draft.text : committedRef.current)).trim(), [draft])
+  useEffect(() => {
+    const keep = () => editorRef.current && keepDraft(committedRef.current, editorRef.current.getValue())
+    window.addEventListener('pagehide', keep)
+    return () => window.removeEventListener('pagehide', keep)
+  }, [])
 
   // ---- time window: resolved when the range, the step, the width or the run counter changes.
   const [runId, setRunId] = useState(0)
@@ -288,11 +307,9 @@ export function ExplorePage() {
     return () => clearTimeout(stop)
   }, [asking, halt])
 
-  const committedRef = useRef(search.q)
-  committedRef.current = search.q
   const run = useCallback(() => {
-    // The editor is asked for its text now, at the press; before it has loaded, the committed query stands.
-    const next = (editorRef.current?.getValue() ?? committedRef.current).trim()
+    // The editor is asked for its text now, at the press.
+    const next = typed()
     // A second press while the same query runs is ignored: the button is busy. Another query takes its place (APP-F6).
     if (loadingRef.current && next === committedRef.current.trim()) return
     setHalted(null)
@@ -300,7 +317,7 @@ export function ExplorePage() {
     // has it; bumping the run counter as well would first re-send the old text.
     if (next !== committedRef.current) setSearch({ q: next })
     else setRunId((n) => n + 1)
-  }, [setSearch])
+  }, [setSearch, typed])
 
   // ---- the result on screen, and its description. `result` may be the previous query's
   // (kept while the next one waits, or after Cancel, the 60 s stop or an error): nothing below
@@ -356,7 +373,9 @@ export function ExplorePage() {
   }, [aligned, chart, prepare])
   const table = useMemo(() => (view === 'table' && aligned && chart ? prepare(aligned, chart) : null), [view, aligned, chart, prepare])
 
-  const onRange = useCallback((from: string, to: string) => setSearch({ from, to }), [setSearch])
+  // A range or a step asks anew, and it asks what stands in the editor: a typed query is not put aside for the one before it.
+  const onRange = useCallback((from: string, to: string) => setSearch({ from, to, q: typed() }), [setSearch, typed])
+  const onStep = useCallback((step: string) => setSearch({ step, q: typed() }), [setSearch, typed])
 
   /** The form last chosen here whose URL update is still on its way; the URL must not undo it. */
   const pushedView = useRef<ResultView | null>(null)
@@ -476,6 +495,7 @@ export function ExplorePage() {
     loading,
     { every: null, endedAt: query.errorUpdatedAt, error },
   )
+  useClockSet(() => setRunId((n) => n + 1))
   // A link can name a range that ends before it starts: the time fields say so, and there is nothing to ask.
   const emptyRange = q !== '' && !isRange(search.from, search.to, clockNow())
   const widest = search.to === 'now' && search.from === 'now-24h'
@@ -503,7 +523,7 @@ export function ExplorePage() {
         onGoTo={(at) => editorRef.current?.focus(at)}
         onRetry={run}
         onSignIn={() => signOut(errorKind(error) === 'scope' ? 'left' : 'refused')}
-        onAutoStep={() => setSearch({ step: 'auto' })}
+        onAutoStep={() => onStep('auto')}
       />
     ) : null
   const errorTitle = error && failure ? (isLimited(error) ? error.message : failure.title) : ''
@@ -556,12 +576,12 @@ export function ExplorePage() {
 
       <div className="vz-stack" ref={toolsRef}>
         {/* The query and the view's one blue button. */}
-        <QueryRow committed={search.q} loading={loading} run={run} client={client} editorRef={editorRef} rangeRef={lookupRange} onEditorReady={onEditorReady} />
+        <QueryRow committed={search.q} draft={draft?.of === search.q ? draft.text : null} loading={loading} run={run} client={client} editorRef={editorRef} rangeRef={lookupRange} onEditorReady={onEditorReady} />
         <RangeControls from={search.from} to={search.to} onChange={onRange} shown={shownRange} />
         <div className="vz-dashboard">
           <div className="vz-grid">
             <TimeRangeField from={search.from} to={search.to} onChange={onRange} />
-            <StepField value={search.step} auto={window_ && search.step === 'auto' ? window_.step : null} onChange={(step) => setSearch({ step })} />
+            <StepField value={search.step} auto={window_ && search.step === 'auto' ? window_.step : null} onChange={onStep} />
             <div className="vz-field" data-span="3">
               <label className="vz-label" htmlFor="unit">
                 Unit
