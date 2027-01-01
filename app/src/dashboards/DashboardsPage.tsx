@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { substitute } from '../../../dashboard/src/index.ts'
 import { PromApiError } from '../api/client'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, isLimited } from '../api/errors'
 import type { DashboardDocument, DashboardList, DashboardSummary } from '../api/types'
 import { CopyButton } from '../explore/CopyButton'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
@@ -13,12 +13,16 @@ import type { TimeSpec } from '../lib/time'
 import { momentText } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
-import { actorWords, agentOf, AgentBy, DashboardsListPage, NoPermission } from './DashboardsListPage'
+import { actorWords, agentOf, AgentBy, DashboardsListPage, listKey, NoPermission, PAGE } from './DashboardsListPage'
+import { AgainIn, useAskAgain } from '../shell/Limited'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
 import { PanelView, viewName } from './PanelView'
 import { DashboardStore } from './store'
+import { LimitedBanner, LoadSummaryText } from './LoadSummary'
 import { panelSentences, type AgentName } from './textForm'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
 
 const route = getRouteApi('/dashboards')
 
@@ -59,6 +63,9 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
     queryFn: ({ signal }) => client.dashboard(id, { signal }),
     staleTime: 30_000,
   })
+  // A recording refused this dashboard: how many it holds, for the sentence that says so (the list's own query, shared).
+  const refused = doc.isError && !doc.data && errorKind(doc.error) === 'recording'
+  const recordedList = useQuery<DashboardList, Error>({ queryKey: listKey(connectionId, '', ''), queryFn: ({ signal }) => client.dashboards({ limit: PAGE }, { signal }), enabled: refused, staleTime: 30_000 })
   const known = useMemo(() => doc.data?.dashboard ?? cachedSummary(queryClient.getQueriesData<DashboardList>({ queryKey: ['dashboards', connectionId] }), id), [doc.data, queryClient, connectionId, id])
   const read = useMemo(() => (doc.data ? readSpec(doc.data.spec) : null), [doc.data])
   const spec: Dashboard | null = read?.ok ? read.spec : null
@@ -78,7 +85,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const [runId, setRunId] = useState(0)
   const revision = doc.data?.revision ?? ''
   const window_ = useMemo<QueryWindow | null>(
-    () => (spec ? windowOf(from, to, Date.now() / 1000) : null),
+    () => (spec ? windowOf(from, to, clockNow() / 1000) : null),
     // runId re-resolves "now" for a relative range; the variables and the revision do too, so a panel's data and the range it states are one moment's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [spec, from, to, runId, variablesKey, revision],
@@ -107,7 +114,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const askFor = useCallback(
     (f: TimeSpec, t: TimeSpec, values: Record<string, string>) => {
       if (!spec) return
-      const w = windowOf(f, t, Date.now() / 1000)
+      const w = windowOf(f, t, clockNow() / 1000)
       const vk = keyOfVariables(values)
       if (w) store.load(resolveFor(spec, values, w), w, JSON.stringify([revision, f, t, vk]), loadKey(revision, f, t, vk, runId, w))
     },
@@ -134,7 +141,8 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   useCommands(
     'dashboard',
     [
-      { id: 'd-refresh', group: 'View', title: 'Refresh this dashboard', keywords: 'reload run again now', run: refresh },
+      // A recording has nothing newer to show: no Refresh, as on the monitor page.
+      ...(isFrozen() ? [] : [{ id: 'd-refresh', group: 'View' as const, title: 'Refresh this dashboard', keywords: 'reload run again now', run: refresh }]),
       { id: 'd-text', group: 'View', title: 'Switch between the panels and the text form', keywords: 'digest accessible agent', run: () => setForm((f) => (f === 'panels' ? 'text' : 'panels')) },
       { id: 'd-list', group: 'Navigation', title: 'Go to the list of dashboards', run: () => void navigate({ to: '/dashboards', search: {} }) },
     ],
@@ -147,9 +155,12 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
     if (resolved) colours.setOrder(sections.flatMap((x) => x.items).filter((p) => resolved.panels[p.panel]?.kind === 'timeseries').map((p) => viewName(resolved, p.panel)))
   }, [colours, resolved, sections])
   const wait = useWaiting(doc.isFetching && !doc.data)
-  const now = Date.now()
+  const now = clockNow()
   const loading = summary.waiting > 0
   const rangeNow = window_ ? rangeWords(window_.start, window_.end, now) : ''
+  // On a recording, a range wholly before it: said once, by the range's line and the facts line, not by each panel.
+  const held = isFrozen() ? recordingStart() : null
+  const before = held !== null && !!window_ && window_.end <= held / 1000 + 0.5
 
   // ---- the dashboard itself could not be read
   if (doc.isError && !doc.data) {
@@ -162,7 +173,13 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
             <h1 className="vz-page-title">{title ?? 'Dashboard'}</h1>
           </div>
         </header>
-        {error instanceof PromApiError && error.status === 403 ? (
+        {refused ? (
+          <RecordingRefusal error={error} what="dashboard" count={recordedList.data?.total ?? null} testId="dashboard-refused">
+            <Link to="/dashboards" search={{}} className="vz-link" data-testid="to-list">
+              See every dashboard
+            </Link>
+          </RecordingRefusal>
+        ) : error instanceof PromApiError && error.status === 403 ? (
           <NoPermission error={error} onSignIn={() => signOut('left')} />
         ) : (
           <div className="vz-empty" role="alert" data-testid="dashboard-error">
@@ -227,9 +244,11 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
               Text
             </button>
           </div>
-          <button className="vz-button" onClick={refresh} aria-busy={loading} data-testid="refresh">
-            Refresh
-          </button>
+          {isFrozen() ? null : (
+            <button className="vz-button" onClick={refresh} aria-busy={loading} data-testid="refresh">
+              Refresh
+            </button>
+          )}
         </div>
       </header>
 
@@ -270,21 +289,9 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
                 Revision <span className="vz-qty">{doc.data.number}</span>, changed <ChangedAt iso={doc.data.dashboard.lastChangedAt} now={now} /> by {actorWords(doc.data.dashboard.lastChangedBy)}.{' '}
               </>
             ) : null}
-            <span role="status" data-testid="load-summary">
-              <span className="vz-qty">{summary.total}</span> {summary.total === 1 ? 'panel' : 'panels'}
-              {summary.waiting > 0 ? (
-                <>
-                  , <span className="vz-qty">{summary.total - summary.waiting}</span> answered so far.
-                </>
-              ) : summary.failed > 0 ? (
-                <>
-                  , <span className="vz-qty">{summary.answered}</span> answered and <span className="vz-qty">{summary.failed}</span> not.
-                </>
-              ) : (
-                ', all answered.'
-              )}
-            </span>
+            <LoadSummaryText summary={summary} before={before} />
           </p>
+          {summary.limited && <LimitedBanner limited={summary.limited} />}
 
           <div className="vz-stack">
             <RangeControls from={from} to={to} onChange={onRange} shown={null} />
@@ -369,7 +376,7 @@ function ChangedAt({ iso, now }: { iso: string; now: number }) {
  */
 function DashboardText({ resolved, store, summaryKey, agent, facts }: { resolved: ResolvedDashboard; store: DashboardStore; summaryKey: string; agent: AgentName; facts: string | null }) {
   const { panels, digest } = useMemo(() => {
-    const now = Date.now()
+    const now = clockNow()
     const digests: ReturnType<typeof digestOf>[] = []
     let w: QueryWindow | null = null
     const panels = resolved.order.map((id) => {
@@ -382,7 +389,7 @@ function DashboardText({ resolved, store, summaryKey, agent, facts }: { resolved
         const all = panelSentences(s.result.resolved, id, d, s.result.window, now, agent)
         return { id, title, head: all[0]!, lines: all.slice(1) }
       }
-      return { id, title, lines: [s.waiting ? 'Waiting for its answer.' : s.halted ? 'Its request was stopped before it was answered.' : 'It has no answer for this range: its query could not run.'], head: `${title}.` }
+      return { id, title, lines: [s.waiting ? 'Waiting for its answer.' : s.halted ? 'Its request was stopped before it was answered.' : isLimited(s.error) ? 'Not answered yet: it is asked again with the others, as the line above says.' : 'It has no answer for this range: its query could not run.'], head: `${title}.` }
     })
     const wNow = w as QueryWindow | null
     return { panels, digest: () => dashboardText(resolved, digests, wNow), range: wNow }
@@ -457,6 +464,7 @@ function VariableField({ name, def, resolved, window: w, store, onChange }: { na
     staleTime: 60_000,
     queryFn: ({ signal }) => store.limiter.run((s) => client.labelValues(lookup!.label, { ...(lookup!.match ? { match: [lookup!.match] } : {}), start, end }, { signal: s }), signal),
   })
+  const againAt = useAskAgain(asked.error, () => void asked.refetch())
 
   if (def.kind === 'text')
     return (
@@ -507,7 +515,15 @@ function VariableField({ name, def, resolved, window: w, store, onChange }: { na
       </select>
       {(unread || asked.isError) && (
         <span className="vz-help" id={`${id}-help`} data-testid={`variable-${name}-help`}>
-          {unread ? 'This variable\'s values come from a query this app cannot run yet; only the value in use is offered.' : `The values could not be listed: ${asked.error?.message}`}
+          {unread ? (
+            'This variable\'s values come from a query this app cannot run yet; only the value in use is offered.'
+          ) : againAt !== null ? (
+            <>
+              The other values are asked for again <AgainIn retryAt={againAt} />.
+            </>
+          ) : (
+            `The values could not be listed: ${asked.error?.message}`
+          )}
         </span>
       )}
     </div>
