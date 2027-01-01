@@ -243,12 +243,19 @@ been built. They are `edge`'s; nothing downstream checks them.
   a metric scope only the histograms and summaries, whose series carry it. A metric data point over it,
   and those under such a resource or scope, are refused as `label set too large to fit one batch`: no
   series can hold that many labels.
-- **What cannot be read of a histogram, a summary or a metric scope** (added 2026-12-24, D108) costs the
+- **Nesting.** An attribute value or a log body nested more than **16** deep counts as over the values
+  limit, however few values it holds: its item is refused on its own, and what lies deeper is skipped and
+  not read. (Since 2027-01-01, D116, in every signal; before, it refused the whole request with 400,
+  but for histograms, summaries and metric scopes.)
+- **Bytes that are not UTF-8** in an OTLP request become U+FFFD, as the OTLP specification recommends
+  ("UTF-8 String Handling"), in every signal. (Since 2027-01-01, D116, for all of a metrics request;
+  before, one such byte in a resource, a gauge, a sum or a metric's name or unit refused the request with
+  400.) A Remote Write series with such a label is refused on its own, as before.
+- **What cannot be read of a JSON histogram, summary or metric scope** (added 2026-12-24, D108) costs the
   points it belongs to and not the request, whose gauges and sums were stored before viz read these
-  parts at all. Bytes that are not UTF-8 become U+FFFD; a value nested more than 16 deep counts as over
-  the values limit; a JSON field of the wrong type refuses the point, or the points of the metric or of
+  parts at all: a JSON field of the wrong type refuses the point, or the points of the metric or of
   the scope that it stands in, and is named (a `uint32` may be a number or a decimal string). A body that
-  is not protobuf or not JSON is 400 as before, and so is any of these faults in a gauge, a sum, a
+  is not protobuf or not JSON is 400 as before, and so is a field of the wrong type in a gauge, a sum, a
   resource, or a metric's name or unit. So is a JSON `histogram`, `summary` or `exponentialHistogram`
   that is not an object, or whose `dataPoints` is not a list: there is no point to count.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
@@ -577,8 +584,16 @@ As for metrics, by sender: the routing key is `job=<job>\u0000instance=<instance
   are, any other value as its plain JSON text. For the string values every sender uses, this
   is the key the OTLP metrics path builds, so one sender's metrics, spans and logs take the
   same slot number in their pools.
-- **Loki push**: per stream, from its `job` and `instance` labels (missing = empty), as for
-  Remote Write.
+- **Loki push**: per stream, from its `job` and `instance` labels (one of them missing = empty), as for
+  Remote Write. A stream with **neither** label is routed by itself: its key is
+  `stream=<stream_id in decimal>` (since 2027-01-01, D116; before, every such stream of a tenant had
+  the same key, so all of them went to one of its shards and the others' room was never used).
+
+Nothing downstream may rely on where a stream is. Its slot changes when the pool map does, and the
+slots of pushed streams with neither label changed with the release that began to route them by
+themselves. Neither needs a step of its own: readers ask every shard the tenant may write to, rows are
+ordered by their columns and not by arrival, and a retry stored on both sides of such a change is one
+row by its row key.
 
 `edge` groups rows by slot and splits each slot's rows into batches of at most
 `MAX_BATCH_BYTES`, in arrival order.
