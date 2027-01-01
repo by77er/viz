@@ -355,6 +355,22 @@ async function main() {
       const early = await text(page, '[data-testid=monitor-sub]')
       await page.waitForSelector('[data-testid=not-notified]')
       check('[undelivered] until the monitor\'s own answer the head claims nothing about it', /Notifies checkout-oncall/.test(early) && !/Notified/.test(early), early)
+      // On a phone what is said of the notification is a line longer than what the list knows: its room is kept, and nothing under it moves.
+      await hook('reset=1')
+      {
+        const { ctx, page } = await newPage({ viewport: { width: 400, height: 800 } })
+        await page.goto(`${APP}/monitors`)
+        await page.waitForSelector('[data-testid=monitor-row]')
+        await hook('delay=1500&route=get&count=1')
+        await page.click(`[data-testid=open-${FIRING.id}]`)
+        await page.waitForFunction(() => /Notifies/.test(document.querySelector('[data-testid=monitor-sub]')?.textContent ?? ''))
+        const top = () => page.evaluate(() => Math.round(document.querySelector('.vz-split').getBoundingClientRect().top + scrollY))
+        const before = await top()
+        await page.waitForFunction(() => /Notified/.test(document.querySelector('[data-testid=monitor-sub]')?.textContent ?? ''))
+        check('[undelivered] at 400 px nothing under the head moves when the monitor\'s own answer says who was notified', (await top()) === before, `${before} -> ${await top()}`)
+        await ctx.close()
+      }
+      await hook(`delivery=${encodeURIComponent('HTTP 405')}`)
       // An address nothing can arrive at, said by the API before anything fires.
       await hook('reset=1')
       await hook('d112=1&problem=nobody%20listens%20there')

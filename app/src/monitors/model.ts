@@ -199,6 +199,25 @@ export function telling(m: Monitor, entries: readonly TimelineEntry[] | null): T
   }
 }
 
+/** What follows "Notified somebody": when, and when they are told again. */
+function sinceNotified(m: Monitor, arrivedAt: number, nowMs: number): (string | [string])[] {
+  const at = (ms: number): [string] => [when(ms, nowMs)]
+  const repeats = m.alerts.map((a) => (a.state === 'firing' ? a.nextRepeatAt : null)).filter((x): x is number => x !== null)
+  // Silenced, not acknowledged: nobody has it (review round 4, n-o1).
+  const next: (string | [string])[] = m.acknowledged ? ['; no repeats while it is acknowledged'] : m.silencedUntil !== null ? ['; no repeats while it is silenced (until ', at(m.silencedUntil), ')'] : repeats.length ? ['; repeats at ', at(Math.min(...repeats))] : []
+  return [' at ', at(arrivedAt), ...next]
+}
+
+/**
+ * While nobody can say yet whether a notification arrived (`telling` without a history), how much longer the head's "Notifies …" will
+ * most likely be once it can: the page keeps that much room, so that nothing under the head moves when the history comes. Never shown.
+ */
+export function roomForNotified(m: Monitor, nowMs: number): StatusWords | null {
+  const t = telling(m, null)
+  const queued = m.alerts.flatMap((a) => (a.state === 'firing' && a.lastNotifiedAt !== null ? [a.lastNotifiedAt] : []))
+  return t.arrived || t.failed || t.waiting || queued.length === 0 || m.state === 'error' ? null : words('', ...sinceNotified(m, Math.max(...queued), nowMs))
+}
+
 /** The head's sentences about who has been told, each with its mark; a page draws them as `Words`, a text form as plain text. */
 export function tellingWords(m: Monitor, t: Telling, nowMs: number): StatusWords[] {
   const out = troubles(m)
@@ -210,10 +229,7 @@ export function tellingWords(m: Monitor, t: Telling, nowMs: number): StatusWords
   }
   if (t.waiting) out.push(words('', `Notifying ${t.waiting.to} since `, at(t.waiting.at), '; it has not arrived yet.'))
   if (t.arrived) {
-    const repeats = m.alerts.map((a) => (a.state === 'firing' ? a.nextRepeatAt : null)).filter((x): x is number => x !== null)
-    // Silenced, not acknowledged: nobody has it (review round 4, n-o1).
-    const next: (string | [string])[] = m.acknowledged ? ['; no repeats while it is acknowledged'] : m.silencedUntil !== null ? ['; no repeats while it is silenced (until ', at(m.silencedUntil), ')'] : repeats.length ? ['; repeats at ', at(Math.min(...repeats))] : []
-    out.push(words('', `Notified ${t.arrived.to} at `, at(t.arrived.at), ...next, '.'))
+    out.push(words('', `Notified ${t.arrived.to}`, ...sinceNotified(m, t.arrived.at, nowMs), '.'))
   }
   if (!t.arrived && !t.failed && !t.waiting && !everywhere) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${notifiesWords(m)}.`))
   return out

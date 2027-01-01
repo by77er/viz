@@ -26,7 +26,7 @@ import { listKey } from './MonitorsListPage'
 import { AppLink, placeOf } from '../shell/AppLink'
 import { LIMITED_TEXT, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type Action, type MonitorsSearch, type Undo } from './model'
+import { actionFailure, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type Action, type MonitorsSearch, type Undo } from './model'
 import { ChartFailure } from './ChartFailure'
 import { Status, Words } from './Status'
 
@@ -308,6 +308,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const changed = doc ? lastChange(doc.history.entries) : null
   // Who has been told of this firing. Before the monitor's own answer there is no history to say whether a notification arrived.
   const told = monitor ? tellingWords(monitor, telling(monitor, doc?.history.entries ?? null), now) : []
+  const room = monitor && !doc ? roomForNotified(monitor, now) : null
   const doneText = monitor?.acknowledged ? `Acknowledged by ${who(monitor.acknowledged, me)} at ${when(monitor.acknowledged.at, now)}` : null
   const undoShown = !!monitor && undoOpen(undo, monitor.id, tick)
   // Undo pressed after the API's own window: one notice says it, and the line about the window is not said again under it.
@@ -354,6 +355,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                     <Words words={t} />{' '}
                   </Fragment>
                 ))}
+                {room && (
+                  <span className="is-reserved" aria-hidden="true">
+                    <Words words={room} />
+                  </span>
+                )}
                 {/* A recording is never read again: when it was read is the notice's instant, so it is not said here. */}
                 {(doc || cachedList) && !recorded ? <Freshness at={doc ? doc.receivedAt : cachedList!.at} error={doc ? error : null} /> : null}
               </>
