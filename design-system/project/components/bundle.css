@@ -1016,7 +1016,6 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 @container (max-width: 639px) {
   .vz-view .vz-wide { display: none; } /* what a narrow view keeps in its menu instead */
   .vz-head { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
-  .vz-head:has(> .vz-head-vars) { row-gap: var(--space-3); } /* a button beside the name over the row of acts: room for a finger on each */
   .vz-head-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); }
   .vz-head-title:not(:has(+ .vz-head-vars)) { grid-column: 1 / -1; }
   .vz-head-acts { grid-area: auto / 1 / auto / -1; justify-content: flex-start; }
@@ -1044,6 +1043,10 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   /* where the control shares a phone's row with another act or with variables its words need the room: the arrows move into its panel */
   .vz-range-control[data-arrows="wide"] > .vz-button, .vz-range-control[data-arrows="wide"] > .vz-menu-anchor > .vz-button > .vz-icon:first-child { display: none; }
   .vz-range-control[data-arrows="wide"] .vz-range-moves { display: block; }
+  /* The panel is nearly as wide as the view: it opens under the row the control stands in and against the row's edge, not the control's, or it would leave the page. */
+  .vz-head > .vz-head-acts, .vz-explore-row, .vz-panel-row:has(.vz-range-control) { position: relative; }
+  .vz-range-control > .vz-menu-anchor { position: static; }
+  .vz-head .vz-range-control > .vz-menu-anchor > .vz-menu[data-align="end"] { left: 0; right: auto; }
 }
 .vz-range-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--space-2); }
 .vz-range-typed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); padding-top: var(--space-3); border-top: var(--hairline) solid var(--rule); }
@@ -1272,6 +1275,8 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   :is(.vz-head-line, .vz-help) > .vz-button { margin-block: calc((var(--control-touch) - var(--control-sm)) / 2); } /* its whole hit area lies in its own line */
   .vz-search-list .vz-search-why:has(> .vz-kbd) { display: none; } /* a finger has no use for a key's name */
   .vz-panel-acts .vz-button[data-icon][data-size="sm"] { min-width: 0; } /* drawn as small as with a mouse; its 44 px reach into the space above the title, beside the panel and the strip over the plot, where nothing else is pressed. Not the arrows of a range that stands there: three controls side by side are each as wide as a finger */
+  .vz-head { row-gap: var(--space-2); } /* a line with a button in it over or under the row of acts: room for a finger on each */
+  .vz-head:has(> .vz-head-vars) { row-gap: var(--space-3); } /* and a row of buttons, beside the name, over that row */
   .vz-panel-acts { gap: var(--space-3); } /* the menu's hit area reaches 10 px to the left of what it draws: not into the act beside it */
   .vz-panel-strip { min-height: var(--control-touch); }
   .vz-sentence { line-height: calc(var(--control-touch) + var(--space-2)); }
@@ -1279,6 +1284,6 @@ dialog.vz-search::backdrop { background: var(--scrim); }
   .vz-input, .vz-select, .vz-input[data-mono] { height: var(--control-touch); font-size: var(--text-touch); }
   .vz-filters { min-height: calc(var(--text-label-lh) + var(--space-1) + var(--control-touch)); } /* its fields are control-touch tall with a finger: the row reserves that */
   textarea.vz-input { height: auto; }
-  .vz-query { display: flex; align-items: center; min-height: var(--control-touch); font-size: var(--text-touch); } /* an editor inside it inherits the size */
+  .vz-query, .vz-query[data-wrap] { display: flex; align-items: safe center; min-height: var(--control-touch); font-size: var(--text-touch); } /* an editor inside it inherits the size; safe: the first lines of a query longer than its well stay in reach */
   .vz-query > * { flex: 1; min-width: 0; font-size: inherit; }
 }

@@ -4,7 +4,7 @@
 // dist/fixture/index.html, the composed screens of the last two versions (reviews/system-vN/compositions/, the two highest N that have them:
 // the newest is what is built next, the one before it what the application still draws), and, read only and reported apart, the flow
 // screens (flows/dist/). Configurations: a fine pointer at 320, 400, 560, 640, 800, 1024, 1280 and 1500 px; a coarse pointer with touch at
-// 320, 400 and 768 px; 200% zoom of 1280, 1440 and 1500 px windows (640, 720 and 750 CSS px at twice the scale). --quick: 320, 400 coarse,
+// 320, 400 and 768 px; 200% zoom of 1280, 1440 and 1500 px windows (640, 720 and 750 CSS px at twice the scale). --quick: 320, 400 and 768 coarse,
 // 720 at 200% and 1500. A wall screen (compositions/wall….html) is read at 1920 by 1080 and 2560 by 1440 px only. The coarse pointer is DevTools touch emulation (hasTouch) everywhere but in the reload pass, where it is made coarse
 // in Blink by a command-line switch, with no touch emulation, because touch emulation does not survive a navigation (reload-shift, below).
 // Each page in each configuration fails on:
@@ -118,7 +118,7 @@ const tokenNames = (() => { const t = JSON.parse(readFileSync(join(root, 'projec
 const perturbed = await (async () => { const tokenCss = (await import(pathToFileURL(join(root, 'tools/css.mjs')).href)).tokenCss ?? (await import(new URL('./css.mjs', import.meta.url).href)).tokenCss // an older copy (--root) may not export it
   return [2, 3].map((by) => perturbedCss(tokenCss, JSON.parse(readFileSync(join(root, 'project/tokens.json'), 'utf8')), by)) })()
 const configs = quick
-  ? [{ w: 320, coarse: true }, { w: 400, coarse: true }, { w: 720, zoom: 2 }, { w: 1500 }]
+  ? [{ w: 320, coarse: true }, { w: 400, coarse: true }, { w: 768, coarse: true }, { w: 720, zoom: 2 }, { w: 1500 }]
   : [...[320, 400, 560, 640, 800, 1024, 1280, 1500].map((w) => ({ w })), ...[320, 400, 768].map((w) => ({ w, coarse: true })), ...[640, 720, 750].map((w) => ({ w, zoom: 2 }))]
 configs.push(...(quick ? [[1920, 1080]] : [[1920, 1080], [2560, 1440]]).map(([w, h]) => ({ w, h, wall: true })))
 const label = (c) => `${c.w}${c.coarse ? ' coarse' : ''}${c.zoom ? ' at 200%' : ''}${c.wall ? ' wall' : ''}`
@@ -391,7 +391,7 @@ function guards({ fine, coarse, hitOnly }) {
       let strip = el.parentElement; while (strip && strip !== document.body && !/(auto|scroll)/.test(cs(strip).overflowX)) strip = strip.parentElement
       if (strip && strip !== document.body) { const b = strip.getBoundingClientRect(); if (r.left < b.left - 0.5 || r.right > b.right + 0.5) continue }
       const cx = Math.max(22, Math.min(innerWidth - 22, r.left + r.width / 2)), cy = r.top + r.height / 2
-      if (owner(cx, cy) !== el) { const at = document.elementFromPoint(cx, cy); if (at?.closest('.vz-scrim') && !at.closest('.vz-scrim').contains(el)) continue // behind a (framed) scrim: inert
+      if (owner(cx, cy) !== el) { const at = document.elementFromPoint(cx, cy), over = at?.closest('.vz-scrim, .vz-menu[data-open]'); if (over && !over.contains(el)) continue // behind a (framed) scrim: inert; under an open menu: reached once it is closed
         if (!(at && el.contains(at))) say('hit-area', `${name(el)} is covered at its centre by ${at ? name(at) : 'nothing'} with a coarse pointer`); continue }
       const reach = (dx, dy) => { let n = 0; while (n < 42 && owner(cx + dx * (n + 1), cy + dy * (n + 1)) === el) n++; return n } // a short name at the start of its row has the row at its right: what counts is the whole run, not 22 px to each side
       const tall = reach(0, -1) + reach(0, 1) >= 42, wide = reach(-1, 0) + reach(1, 0) >= 42 // 44 px, less a pixel at each end where two areas meet and hit testing snaps

@@ -28,7 +28,7 @@ import { MOD, useCommands } from '../shell/commands'
 import { Boundary, isMissingFile, ReloadButton } from '../shell/ErrorBoundary'
 import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
-import { Age, shorterRange, useWaiting, WAIT } from './waiting'
+import { Age, shorterRange, Updated, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
 import { forgetDraft, keepDraft, readDraft } from './draft'
 import { JsonView } from './JsonView'
@@ -649,7 +649,7 @@ export function ExplorePage() {
                   <>
                     <span>18 Nov 09:30 to 12:30</span>
                     <span>· every 15 s</span>
-                    <span>· updated just now</span>
+                    <Updated />
                   </>
                 )}
               </span>
