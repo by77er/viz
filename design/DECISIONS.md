@@ -8865,3 +8865,31 @@ For the metadata of log records: (e) A most for the bytes of metadata read in on
 
 **Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
 pay for the pieces (measured here: no difference beyond the noise).
+
+## D143. What is open stands on one page that a test holds to the findings, and a component is set up by the command that CI's list gives
+
+**Decision.** Each of the questions a newcomer, an owner or an agent has is answered in one place:
+
+- *What is this, and how do I run it?* The root `README.md`, in at most 120 lines: one machine, no Cloudflare account, and then a map of every directory. It has no
+  state and no counts.
+- *What works, and what does not?* `STATUS.md`: what runs in production, what is built and switched off, what waits for the owner, what is not built, what is known to go
+  wrong. Only what a user or whoever runs viz would notice. `e2e/test/findings.test.mjs` fails while a blocker or a major of the platform review is open and not named
+  there, and while one is named that is repaired, so the page is changed by the pull request that changes the fact.
+- *How does it work?* `design/DESIGN.md`, in the present tense. What is designed and not built is one section (§14), what the words mean another (§15), and how it came to
+  be is `design/HISTORY.md`. The published page explains viz with a picture and says nothing of its state.
+- *How do I check a change?* `node deploy/ci/component.mjs <component>`, for every component the same. What it installs and builds, and the commands it runs, come from
+  `deploy/ci/matrix.mjs`, the list the workflow runs. The READMEs name it in place of their own commands for the set-up.
+- *What was tried on Cloudflare?* `spikes/README.md`, a row for each experiment with its question and its answer.
+
+`deploy/test/component.test.mjs` holds the command to the workflow, and the two lists of directories to what is there.
+
+**Why.** The review of the repository's text (`design/reviews/platform-2026-12/prose.md`) found what is open in about 115 sections of more than 30 files, much of it done long ago;
+a first page without a command; and set-up commands that failed on a clean checkout in seven components, because only CI's list knew what else must be there. A page
+that nothing checks would be the 116th section.
+
+**Alternatives.** (a) *Make `STATUS.md` from tables in each README*, as the review proposes: the READMEs do not have those tables yet, and the page would have waited for
+thirty rewrites. (b) *Issues on GitHub*: what a file says and what an issue says part, and an agent that reads the repository sees one of them. (c) *A Makefile, or one
+workspace for all packages*: the first is a second list beside CI's; the second joins some twenty lockfiles, and with them what each Worker is built from. (d) *Correct the commands in each
+README and run them in CI*: the same list written some twenty times, and a job for each.
+
+**Would change if.** The READMEs get their tables of what is not built and what is known to go wrong: then those two parts of `STATUS.md` are made from them.
