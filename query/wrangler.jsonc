@@ -1,10 +1,9 @@
 {
   // The query Worker and its pool of Leaf Durable Objects.
   //
-  // SHARD and LEDGER are the write path's Durable Objects. In production they live in
-  // their own Workers and are bound here by `script_name`; that wiring has never been
-  // deployed (README, "Not implemented"). The tests use test/wrangler.jsonc, which puts
-  // every class in one script.
+  // SHARD and LEDGER are the write path's Durable Objects, which live in viz-ingest. A deploy
+  // writes that name over the two below (`deploy/workers.json`). The tests use
+  // test/wrangler.jsonc, which puts every class in one script.
   "name": "viz-query",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",

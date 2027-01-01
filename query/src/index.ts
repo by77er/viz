@@ -11,7 +11,7 @@
  *   GET|POST /api/v1/plan                  what a query would read and how it would run, without running it
  *   GET      /healthz                      no authentication
  *
- * Behind `QUERY_SIGNALS` (off by default; README, "Traces and logs"), Tempo's and Loki's APIs:
+ * With `QUERY_SIGNALS` (set in production; README, "Traces and logs"), Tempo's and Loki's APIs:
  *
  *   GET      /api/traces/<id>, /api/v2/traces/<id>                       trace by ID
  *   GET      /api/search                                                 TraceQL search
