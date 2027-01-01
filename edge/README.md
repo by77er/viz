@@ -1373,12 +1373,12 @@ Histograms were counted and not stored before. `main` was without the change to 
 one of Remote Write with 16,000 samples took 46.1 and 46.2, and 18.8 and 18.9.
 
 **Memory.** `bench/memory.mjs --check`, here, 2026-12-31: every case within its heap budget. 8,200 default histogram points peak at 8.9 MiB of V8 heap
-in workerd (the harness keeps all batches, where the Worker holds at most six). What a request with histograms takes on Cloudflare was not measured
-with the six-batch rule.
+in workerd (the harness keeps all batches, where the Worker holds at most six). On Cloudflare, with the six-batch rule, ten default Collector batches at
+once left the isolates of the request path at 71 MiB or less (`spikes/s31-otlp-histograms/README.md`, "The second stage").
 
 **What a request at `maxLabelBytes` costs** (Node 22, here, 2026-12-31, CPU time to the 413, three runs each): with a resource of 120 labels of two
 characters 0.71 to 0.80 s, or 0.84 to 1.13 s if they are not ASCII; with 16 labels of 8,000 bytes 0.44 to 0.48 s, or 0.58 to 0.59 s; with 17 ordinary ones
-0.56 to 0.57 s. Not measured on Cloudflare. 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
+0.56 to 0.57 s. These are times of this machine; the CPU time of a Worker is another figure. 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
 in them can be stored, and 0.35 to 0.44 s, to the limit, if each needs the name again.
 
 **What finding a series costs** (Node 22, here): a request of 100,000 ordinary series takes 0.19 to 0.20 s, 0.21 s before. One whose series
