@@ -376,6 +376,10 @@ does not belong to viz. An editor that fetches a schema by its `$id` asks a stra
 - The link written `/api/v1/control/openapi.json` leads to `/openapi.json` (`65-control.md:9`).
 - "Add viz to Cursor" stands under the heading "VS Code". The two links name production on every deployment (MCP-F18).
 
+On 2027-01-01 the last of these is open, with the pages about MCP. The others are done: code breaks inside a path and never inside a hostname; the app's pages of a
+stage have the header; the documentation's pages have the link; the link leads where it says. The address of the schema stays, because the proposal (SEP-2127) asks for
+exactly that address and serves nothing there yet. The card is valid against the schema in the proposal's own repository.
+
 ### Found here too, and reported by the reviewer of the area
 
 | The page says | What happens | Reported as |
@@ -508,11 +512,15 @@ an agent (rewrite 1). Then a map, which no page has:
 | OpenTelemetry SDKs and Collectors, Prometheus, Grafana Alloy | keeps metrics, logs and traces, 30 days unless you set another time | the app, Grafana, any Prometheus, Loki or Tempo client, an AI agent |
 | monitors: a query and a condition | checks them every minute unless you set another interval | your webhook, when one fires and when it is over |
 
+**Repaired** (D98): the page begins with what viz does, three doors and that map.
+
 ### DOC-R2. Every new user: Getting started assumes a key and shows no results
 
 Say who holds the first `admin` key. Show the expected answer after each command. Say that the metric can be seen in the
 app, and where. Say that a sample is found for five minutes after it was sent. The first sample is one line of JSON
 2,215 px wide, so the metric's name and value are out of sight even on a desktop: break it (rewrites 3 to 5).
+
+**Repaired** (D98), with the three rewrites. Whom to ask for a key is each deployment's to say: the page says "whoever runs this viz".
 
 ### DOC-R3. Everyone whose data is refused, and everyone on call: there is no page to look an error up in
 
@@ -528,6 +536,8 @@ them. A start, each line checked against the stage:
 | A metric I sent is not there | It has another name (dots become underscores, units a suffix), or is over five minutes old | List names: `/api/v1/label/__name__/values` |
 | `query timed out`, or a limit in a 422 | The query reads too much | A shorter range, a longer step, fewer series |
 | `DeadMansSwitch` is firing | Alerting works. It is a problem when it stops | Send it to a service that tells you when it goes quiet |
+
+**Repaired** (D98): `/docs/troubleshooting` has the messages in viz's own words, by what the reader was doing. Each was asked of a deployment.
 
 ### DOC-R4. Every application developer: the sender they have is missing
 
@@ -547,6 +557,8 @@ that one does: without it the same program reports a 403, which reads like a bad
 
 Put it first on the page, with the warning that the latency histograms these SDKs send are not stored yet (ING-F1).
 
+**Repaired** (D98): `/docs/from-an-application`, with Python and Node.js, both run as printed. The histograms are stored since #58.
+
 ### DOC-R5. Everyone past the first day: no page says how things relate
 
 Used before they are explained, or never explained: tenant, credential, series, stream, revision, proposal, grant,
@@ -560,11 +572,15 @@ Nor is the web app on any page. What Explore, Dashboards, Monitors and Settings 
 Help, and so is a thing every newcomer needs to know first: the app shows dashboards and monitors, and cannot make or
 change them yet. For a dashboard that takes the API or an agent, for a monitor the API.
 
+**Repaired** (D98): `/docs/concepts`, and the pages on dashboards and monitors begin with what the app does and what it does not.
+
 ### DOC-R6. People who are not here for agents: two thirds of the text is
 
 The order is first page, Getting started, MCP, tool catalog, agents, and only then Send data. Of 20,000 words, 12,800 are
 on the three agent pages. The MCP page is 11 screens on a desktop and 20 on a phone, and serves two readers: one who adds
 viz to a client and one who builds a client. The proposed order is below.
+
+Half done (D98): the pages have the proposed order and its parts, but for the three about MCP, which still come before "Send data" and are as long as they were.
 
 ### DOC-R7. Everyone who follows a word from page to page: one thing has several names
 
@@ -579,6 +595,8 @@ viz to a client and one who builds a client. The proposed order is below.
 
 Choose one for each: agent API; key (and "sign-in" for OAuth); connection for a grant; cut the deployment.
 
+Done on every page but the three about MCP and the one on queries (D98).
+
 ### DOC-R8. Everyone who reads on a desktop: lines too long, headings that do not show, nowhere to search
 
 Measured at 1440 px: a line holds 86 to 93 characters, where the design system asks for 60 to 72
@@ -591,6 +609,8 @@ asks for it. No heading offers its own link, so nobody can send a colleague to a
 On a phone the pages hold up well: nothing runs off the side, tables turn into cards. In the tables of routes each card
 is headed "GET" or "POST", and the path is small beneath; it should be the other way round.
 
+The cards are headed by the path now (D98). The length of lines, the headings, the list beside the page and the search are open: they belong to the design system's next version.
+
 ### DOC-R9. People who write a dashboard, an SLO or a backtest: the page describes and never shows
 
 No page has a dashboard. Mine was refused with four problems, each well explained, which is how I learned the format. "An
@@ -598,11 +618,15 @@ SLO, with no query of its own" is all there is about SLOs, and a backtest took m
 225 KB of `/openapi.json`. One whole example of each belongs on the page (rewrite 13). Between Dashboards and Monitors
 stands a table of 34 routes, most of them for keys, settings and sign-in, which the Reference has as well.
 
+**Repaired** (D98): three pages in place of one, with a whole dashboard, a monitor, a backtest, an SLO and a rule file. End-to-end tests run each as it is printed.
+
 ### DOC-R10. Agents: `/llms.txt` should be enough to make the first call
 
 Three lines would have saved the wrong turns: how a tool is called, with an example; what a key looks like and who
 can make one; that logs and traces are read at the Loki and Tempo paths. In the catalog, "What it does" repeats the title
 for all 16 tools, and each input schema is printed although `tools.json` has it: 44 KB of 78.
+
+Half done (D98): `/llms.txt` begins with what a key is, one command that calls a tool, and the paths of each signal. The catalog is as it was.
 
 ### DOC-R11. Skimmers: short sentences, full of symbols
 
@@ -611,6 +635,8 @@ In the one on what a query costs, 9 of 32 words are code; on Dashboards and moni
 And the sentence that most needs to be understood, that telemetry can carry instructions to an agent, has 41 words and
 names two places in the answer's format before it comes to the point (rewrite 17). Say the thing in words first; put the
 names in the example or in a table.
+
+Done where a page was rewritten (D98): in the sentences of those pages, between 1 and 7 of a hundred words are code. On the page on queries 12 are, and its rewrite is still to come, as is rewrite 17.
 
 ### DOC-R12. What to cut
 
@@ -621,6 +647,8 @@ names in the example or in a table.
   generated from the services' own route tables." True, and for viz's own developers.
 - "A tool's answer has two forms of the same result…": move it to a page for people who write clients.
 - `/healthz` "Each backend's health; no key", from a table of the site.
+
+The route tables are gone from the pages on dashboards and monitors (D98). The sentences about MCP are still there.
 
 ## Rewrites
 

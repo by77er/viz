@@ -19,7 +19,8 @@ function sections(toc) {
  * @param {{ path: string, title: string, description: string, html: string, toc: { id: string, text: string, level: number }[] }} page
  * @param {{ path: string, title: string }[]} pages  every page, in contents order
  * @param {{ css: string, js: string, font: string, origin: string }} assets
- * @param {{ notFound?: boolean }} [opts]  the docs' 404: no canonical address, no Markdown twin, no page of the contents current
+ * @param {{ notFound?: boolean, moved?: boolean }} [opts]  notFound: the docs' 404, with no canonical address, no Markdown twin and no
+ *   page of the contents current. moved: a page whose text went elsewhere, which search engines are to forget
  */
 export function pageHtml(page, pages, assets, opts = {}) {
   const contents = pages
@@ -35,7 +36,7 @@ export function pageHtml(page, pages, assets, opts = {}) {
   const twin = opts.notFound ? '' : `<a class="vz-link" href="${e(page.path)}.md">This page as Markdown</a>`
   const links = opts.notFound
     ? ''
-    : `<link rel="canonical" href="${e(assets.origin + page.path)}">
+    : `${opts.moved ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${e(assets.origin + page.path)}">`}
 <link rel="alternate" type="text/markdown" href="${e(page.path)}.md">
 `
   return `<!doctype html>
@@ -47,6 +48,7 @@ export function pageHtml(page, pages, assets, opts = {}) {
 <title>${e(title)}</title>
 <meta name="description" content="${e(page.description)}">
 ${links}<link rel="describedby" type="text/markdown" href="/llms.txt">
+<link rel="service-doc" href="/docs/mcp">
 <link rel="service-desc" type="application/json" href="/openapi.json">
 <link rel="api-catalog" href="/.well-known/api-catalog">
 <link rel="preload" href="${e(assets.font)}" as="font" type="font/woff2" crossorigin>

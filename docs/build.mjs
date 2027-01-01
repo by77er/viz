@@ -17,9 +17,14 @@ const etag = (b) => `"${sha(b).slice(0, 32)}"`
 
 /** The one-paragraph summary: the head of llms.txt and of /index.md, and (cut) the server card's description. */
 export const SUMMARY = (origin, mcp) =>
-  `viz is an observability service on Cloudflare: Prometheus-compatible metrics, OpenTelemetry traces and logs, dashboards and monitors, for one tenant per credential. MCP server: ${origin}${mcp} (Streamable HTTP, stateless; OAuth 2.1, or Authorization: Bearer with an API key). The same tools are plain JSON at ${origin}/api/v1/agent. Data goes in with Prometheus Remote Write, OTLP/HTTP and Loki push, and comes out through Prometheus-, Tempo- and Loki-compatible query APIs; the control plane and the monitors have OpenAPI at ${origin}/openapi.json.`
+  `viz keeps metrics, logs and traces, shows them in dashboards, and tells people when something is wrong. It speaks the protocols of Prometheus, Loki, Tempo and OpenTelemetry. MCP server: ${origin}${mcp} (Streamable HTTP; OAuth 2.1, or an API key).`
 
-/** Pages: docs/pages/*.md, each with front matter path, title, description, order and group (its llms.txt section). */
+/**
+ * Pages: docs/pages/*.md, each with front matter path, title, description, order and group (its part of the contents and of llms.txt).
+ * Two more may be there. `toc: 3` is a page whose "###" are the names of a list's items: the contents list them too. `moved: yes` is a
+ * page whose text went elsewhere: it is served at its old address, so that a link to one of its headings still leads on, and is in no
+ * list, and no other page may link to it.
+ */
 function readPages() {
   return readdirSync(join(HERE, 'pages'))
     .filter((f) => f.endsWith('.md'))
@@ -27,21 +32,29 @@ function readPages() {
     .map((f) => {
       const { meta, body } = frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8'))
       for (const k of ['path', 'title', 'description', 'order', 'group']) if (!meta[k]) throw new Error(`docs/pages/${f}: front matter has no ${k}`)
-      return { file: f, ...meta, order: Number(meta.order), body }
+      const may = { toc: '3', moved: 'yes' }
+      for (const [k, v] of Object.entries(may)) if (meta[k] !== undefined && meta[k] !== v) throw new Error(`docs/pages/${f}: ${k} is ${v} or absent, not ${meta[k]}`)
+      return { file: f, ...meta, ...Object.fromEntries(Object.keys(may).map((k) => [k, meta[k] !== undefined])), order: Number(meta.order), body }
     })
     .sort((a, b) => a.order - b.order)
 }
 
-/** Every path a page links to on this origin must be a page, a page's twin or a site file; every fragment, a heading there. */
-function checkLinks(pages, files) {
+/**
+ * Every path a page links to on this origin must be a page that has not moved, a page's twin, a site file or a page of the app (whose
+ * query is the app's); every fragment, a heading there.
+ */
+export function checkLinks(pages, files, documents) {
   const ids = new Map(pages.map((p) => [p.path, p.ids]))
+  const moved = new Set(pages.filter((p) => p.moved).map((p) => p.path))
   for (const p of pages) {
     for (const m of p.markdown.matchAll(/\]\(([^)\s]+)\)/g)) {
       const href = m[1]
       if (/^(https?:|mailto:)/.test(href)) continue
       const [path, frag] = href.split('#')
       const target = path === '' ? p.path : path
-      if (!files.has(target) && !ids.has(target) && !['/', '/mcp', '/api/v1/agent'].includes(target)) throw new Error(`${p.file}: a link to ${href}, which the site does not have`)
+      if (documents.includes(target.split('?')[0])) continue
+      if (!files.has(target) && !ids.has(target) && !['/mcp', '/api/v1/agent'].includes(target)) throw new Error(`${p.file}: a link to ${href}, which the site does not have`)
+      if (!p.moved && moved.has(target.replace(/\.md$/, ''))) throw new Error(`${p.file}: a link to ${href}, whose text has moved: link to where it is now`)
       if (frag !== undefined && ids.has(target) && !ids.get(target).has(frag)) throw new Error(`${p.file}: a link to ${href}, and ${target} has no heading #${frag}`)
     }
   }
@@ -81,16 +94,17 @@ export async function build() {
   const jsPath = `/docs/assets/docs.${sha(js).slice(0, 12)}.js`
   add(jsPath, 'asset', 'text/javascript; charset=utf-8', js)
 
-  // The pages, each as HTML and as its Markdown twin (the same expanded Markdown the HTML is rendered from).
-  const pages = readPages().map((p) => {
+  // The pages, each as HTML and as its Markdown twin (the same expanded Markdown the HTML is rendered from). `pages` are those in the
+  // contents and every other list; `served` has the ones that moved as well.
+  const served = readPages().map((p) => {
     const markdown = expand(p.body, f, all)
-    if (p.toc !== undefined && p.toc !== '3') throw new Error(`${p.file}: toc is 3 or absent, not ${p.toc}`)
-    const r = render(markdown, { tocDepth: p.toc === '3' ? 3 : 2 })
+    const r = render(markdown, { tocDepth: p.toc ? 3 : 2 })
     return { ...p, markdown, html: r.html, toc: r.toc, ids: r.ids }
   })
-  for (const p of pages) {
+  const pages = served.filter((p) => !p.moved)
+  for (const p of served) {
     if (!(p.path === '/docs' || p.path.startsWith('/docs/'))) throw new Error(`${p.file}: ${p.path} is outside /docs`)
-    add(p.path, 'page', 'text/html; charset=utf-8', pageHtml(p, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }))
+    add(p.path, 'page', 'text/html; charset=utf-8', pageHtml(p, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }, { moved: p.moved }))
     add(`${p.path}.md`, 'markdown', 'text/markdown; charset=utf-8', `# ${p.title}\n\n> ${p.description}\n\n${p.markdown.trim()}\n`)
   }
 
@@ -105,13 +119,14 @@ export async function build() {
   if (notFoundText.split(sub).length !== 2) throw new Error('the 404 page: its sub is not where the path goes')
   const notFound = { type: 'text/html; charset=utf-8', text: notFoundText.replace(sub, '<p class="vz-page-sub"><code><!--viz:path--></code> is not a page.</p>'), titles: Object.fromEntries(pages.map((p) => [p.path, p.title])) }
 
-  // `/` for an agent: what viz is and where everything is, as Markdown (contracts/site.json "negotiated").
-  const home = expand(readFileSync(join(HERE, 'home.md'), 'utf8'), f, all)
-  add('/index.md', 'markdown', 'text/markdown; charset=utf-8', `# viz\n\n> ${SUMMARY(origin, f.mcp.path)}\n\n${home.trim()}\n`)
+  // `/` for an agent: what viz is and where everything is, as Markdown (contracts/site.json "negotiated"). It and llms.txt begin with the
+  // same text, which is enough for a first call (docs review, R10).
+  const [firstCall, home] = ['first-call.md', 'home.md'].map((name) => expand(readFileSync(join(HERE, name), 'utf8'), f, all).trim())
+  add('/index.md', 'markdown', 'text/markdown; charset=utf-8', `# viz\n\n> ${SUMMARY(origin, f.mcp.path)}\n\n${firstCall}\n\n${home}\n`)
 
   // llms.txt (llmstxt.org): the summary, then the pages by group, each linked as Markdown.
   const groups = [...new Set(pages.map((p) => p.group))]
-  const llms = [`# viz`, '', `> ${SUMMARY(origin, f.mcp.path)}`, '', 'Every page below is also HTML at the same address without ".md". A request for any page with `Accept: text/markdown` gets the Markdown.', '']
+  const llms = [`# viz`, '', `> ${SUMMARY(origin, f.mcp.path)}`, '', firstCall.replaceAll('](/', `](${origin}/`), '', 'Every page below is also HTML at the same address without ".md". A request for any page with `Accept: text/markdown` gets the Markdown.', '']
   for (const g of groups) {
     llms.push(`## ${g}`, '')
     for (const p of pages.filter((x) => x.group === g)) llms.push(`- [${p.title}](${origin}${p.path}.md): ${p.description}`)
@@ -169,7 +184,7 @@ export async function build() {
   const catalog = {
     linkset: [
       { anchor: `${origin}/api/v1/control`, 'service-desc': [{ href: `${origin}/api/v1/control/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/control`, type: 'text/html' }] },
-      { anchor: `${origin}/api/v1/monitors`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/dashboards-and-monitors`, type: 'text/html' }] },
+      { anchor: `${origin}/api/v1/monitors`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/monitors`, type: 'text/html' }] },
       { anchor: `${origin}/api/v1/query`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/query`, type: 'text/html' }] },
       { anchor: `${origin}/api/v1/write`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/ingest`, type: 'text/html' }] },
       { anchor: `${origin}/api/v1/agent`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/mcp#rest-mirror`, type: 'text/html' }] },
@@ -186,14 +201,14 @@ export async function build() {
     return [code, `${page}#${codeId(code)}`]
   }))
 
-  checkLinks(pages, files)
+  checkLinks(served, files, serve.documents)
   const site = f.site
   const inside = (p) => site.prefixes.some((x) => p.startsWith(x) || `${p}/` === x) || site.exact.includes(p)
   for (const p of files.keys()) if (!inside(p)) throw new Error(`${p} is outside the public site's paths (contracts/site.json)`)
   for (const p of site.exact) if (!files.has(p)) throw new Error(`contracts/site.json names ${p}, which this build does not make`)
 
   return {
-    comment: 'Generated by docs/build.mjs from docs/pages, docs/home.md, the design system and the code it documents; do not edit (npm run build in docs/). Served by viz-gateway (deploy/gateway/src/site.ts; design/DECISIONS.md D98).',
+    comment: 'Generated by docs/build.mjs from docs/pages, docs/home.md, docs/first-call.md, the design system and the code it documents; do not edit (npm run build in docs/). Served by viz-gateway (deploy/gateway/src/site.ts; design/DECISIONS.md D98).',
     v: 1,
     origin,
     pages: pages.map((p) => p.path),

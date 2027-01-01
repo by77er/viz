@@ -396,6 +396,7 @@ Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC)
   rows for the 14,400 requests of the load; a batch takes 5 or 6 whatever its size (`design/DECISIONS.md:4274`). Rows are
   US$0.43 of the US$0.74 an hour, so a host that sends once in ten seconds costs about a tenth of one that sends every
   second.
+  **Repaired** (D98): "How much at once" on the page "Send data" says so, and each printed configuration collects for ten seconds.
 - **OPS-F16 (minor).** Destroying a stage takes about seven minutes for each thousand objects in its lake: 17 min 22 s
   for my 2,375, the product of three hours. They are deleted one call at a time (`deploy/resources.mjs:368`), and
   nothing says so or shows progress; spike S19 was cut off by its shell's limit this way. Delete in batches of 1,000, or

@@ -80,6 +80,8 @@ export const NEGOTIATED_CACHE = 'private, max-age=300'
 /** robots.txt on an origin that is not the canonical one (a stage): nothing there is for indexing. */
 export const ROBOTS_ELSEWHERE = 'User-agent: *\nDisallow: /\n'
 const NOINDEX = { 'X-Robots-Tag': 'noindex' }
+/** What an answer says to a crawler: on any origin but the one the site was built for, that it is not for indexing. The app's pages too. */
+export const crawlerHeaders = (origin: string | null): Record<string, string> => ((origin ?? DATA.origin) === DATA.origin ? {} : NOINDEX)
 
 /** The q-value an Accept header gives a media type: its most specific matching range wins (RFC 9110 §12.5.1); 0 when none matches. */
 function qualityOf(accept: string, type: string): number {
@@ -150,7 +152,7 @@ function matches(header: string | null, etag: string): boolean {
 /** The file at `path` as this site serves it, with every header its kind has. */
 function serve(req: Request, path: string, file: SiteFile, origin: string, negotiated: boolean): Response {
   const { body, etag } = bodyOf(path, file, origin)
-  const headers = new Headers({ 'Content-Type': file.type, 'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS[file.kind], ETag: etag, ...(origin === DATA.origin ? {} : NOINDEX) })
+  const headers = new Headers({ 'Content-Type': file.type, 'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS[file.kind], ETag: etag, ...crawlerHeaders(origin) })
   const page = file.kind === 'page'
   if (page || negotiated) headers.set('Vary', 'Accept')
   if (negotiated) headers.set('Cache-Control', NEGOTIATED_CACHE)
@@ -184,9 +186,9 @@ export function siteResponse(req: Request, path: string, origin: string | null):
   let file = DATA.files[path]
   // `/docs/mcp/` is the page /docs/mcp: one address per page, so a slash added by hand still finds it.
   if (!file && path.length > 1 && path.endsWith('/') && DATA.files[path.slice(0, -1)]?.kind === 'page') {
-    return new Response(null, { status: 308, headers: { Location: path.slice(0, -1), 'Cache-Control': 'no-store', 'x-viz-route': 'site', ...(base === DATA.origin ? {} : NOINDEX) } })
+    return new Response(null, { status: 308, headers: { Location: path.slice(0, -1), 'Cache-Control': 'no-store', 'x-viz-route': 'site', ...crawlerHeaders(base) } })
   }
-  const elsewhereHeaders = base === DATA.origin ? {} : NOINDEX
+  const elsewhereHeaders = crawlerHeaders(base)
   const row = problemRow(path)
   if (row !== undefined) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return wrongMethod(path, elsewhereHeaders)
@@ -245,7 +247,7 @@ function notFoundPage(req: Request, path: string, base: string): Response | null
   const text = (base === DATA.origin ? DATA.notFound.text : elsewhere(DATA.notFound.text, base))
     .replace('<!--viz:path-->', escapeHtml(shown))
     .replace('<!--viz:near-->', near ? `<li><a class="vz-link" href="${escapeHtml(near)}">${escapeHtml(DATA.notFound.titles[near] ?? near)}</a></li>` : '')
-  const headers = { 'Content-Type': DATA.notFound.type, 'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS.page, 'Cache-Control': 'no-store', Vary: 'Accept', ...(base === DATA.origin ? {} : NOINDEX) }
+  const headers = { 'Content-Type': DATA.notFound.type, 'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS.page, 'Cache-Control': 'no-store', Vary: 'Accept', ...crawlerHeaders(base) }
   return new Response(req.method === 'HEAD' ? null : text, { status: 404, headers })
 }
 

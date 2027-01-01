@@ -21,9 +21,9 @@ export function refusalWords(error: unknown, what: Refused, count: number | null
   const title = 'Not in this recording'
   switch (what) {
     case 'monitor':
-      return { title, text: count !== null ? `This recording has ${counted(count, 'monitor')}; this link names another.` : 'This recording holds the shop\'s monitors as they stood; this link names none of them.' }
+      return { title, text: count !== null ? `This recording has ${counted(count, 'monitor')}; this link names another.` : 'This recording has its own monitors; this link names another.' }
     case 'dashboard':
-      return { title, text: count !== null ? `This recording has ${counted(count, 'dashboard')}; this link names another.` : 'This recording holds the shop\'s dashboards; this link names none of them.' }
+      return { title, text: count !== null ? `This recording has ${counted(count, 'dashboard')}; this link names another.` : 'This recording has its own dashboards; this link names another.' }
     case 'monitors':
       return { title, text: 'This demo recorded the list of monitors as it stood, but not this view of it.' }
     case 'dashboards':

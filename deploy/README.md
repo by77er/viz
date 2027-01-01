@@ -1124,8 +1124,8 @@ checked, is `docs/README.md`.
   close), `no-store`, `Vary: Accept`. Every other client, and every other path, gets the gateway's JSON 404 as before.
 - **The origin.** The bodies name `https://viz.bitcru.sh`; a gateway whose `PUBLIC_URL` differs (a stage) replaces it in every
   text body and recomputes the ETag, so a stage's `llms.txt` names the stage's own `/mcp`. Such a gateway is not the canonical
-  site: its robots.txt is `User-agent: *` / `Disallow: /`, every site answer carries `X-Robots-Tag: noindex`, and
-  `rel="canonical"` and the twin's canonical `Link` still name `https://viz.bitcru.sh`. On `vis.bitcru.sh` the site's paths are
+  site: its robots.txt is `User-agent: *` / `Disallow: /`, every site answer and every page of the app carries
+  `X-Robots-Tag: noindex` (`crawlerHeaders`; the app's pages since 2027-01-01, mutant `site P6`), and `rel="canonical"` and the twin's canonical `Link` still name `https://viz.bitcru.sh`. On `vis.bitcru.sh` the site's paths are
   a 308 to viz, as the app's documents are (D75).
 - **The smoke test** checks them after every deploy (step 5 of `smoke.mjs`); `--no-docs` skips them after a rollback, which may
   restore a release from before D98 (the workflow's rollback and `deploy.sh`'s automatic rollback both pass it).

@@ -19,12 +19,26 @@ export const ACK_SCOPE = 'monitors:ack'
 export const READ_SCOPE = 'monitors:read'
 
 export interface Acknowledgement {
+  /** Who, as the API names a key: `key:` and its public part, or (D112) what `whoami` says of it. The names beside a `by` come with D112. */
   by: string
+  byName?: string
   at: number
+}
+/** The last try to tell a destination of a firing that did not arrive (D112). */
+export interface DeliveryFailure {
+  at: number
+  receiver: string
+  /** Which of the receiver's destinations: `slack[0]`, `webhook[1]`. */
+  integration: string
+  channel: string | null
+  reason: string
+  /** When it is tried again; null when it is not. */
+  nextAttemptAt: number | null
 }
 export interface Receiver {
   name: string
-  integrations: { kind?: string; channel?: string | null; signed?: boolean }[]
+  /** `problem`: why nothing can arrive there, or may not for long, in the API's words. */
+  integrations: { kind?: string; channel?: string | null; signed?: boolean; problem?: string | null }[]
 }
 export interface MonitorAlert {
   fingerprint: string
@@ -37,7 +51,10 @@ export interface MonitorAlert {
   noData: boolean
   acknowledged: Acknowledgement | null
   silencedUntil: number | null
+  /** When a destination took a notification of this firing, from a ruler that says `lastFailure`; from one that does not, when one was queued, whatever became of it. */
   lastNotifiedAt: number | null
+  /** Undefined: this ruler does not say (it is from before D112), and only the history knows whether a notification arrived. */
+  lastFailure?: DeliveryFailure | null
   nextRepeatAt: number | null
   handedOff: boolean
 }
@@ -54,6 +71,8 @@ export interface Monitor {
   expr: string
   query: string | null
   condition: { op: string; threshold: number; unit?: string } | null
+  /** What decides that it fires: a threshold; a detector, from the series' own past or by limits of its own; how fast an objective's error budget is used up; or a comparison that is part of the query. */
+  decides: 'threshold' | 'detector' | 'limits' | 'objective' | 'query'
   forMs: number
   intervalMs: number
   description: string
@@ -83,6 +102,7 @@ export interface TimelineEntry {
   source: 'ruler' | 'notifier'
   kind: string
   by?: string
+  byName?: string
   fingerprint?: string
   fingerprints?: string[]
   labels?: Record<string, string>
@@ -114,11 +134,9 @@ export interface MonitorDocument {
   history: { entries: TimelineEntry[]; dropped: number }
   nowMs: number
 }
-export interface AckResult {
+export interface AckResult extends Acknowledgement {
   id: string
   fingerprints: string[]
-  by: string
-  at: number
 }
 export interface SilenceResult {
   id: string
@@ -147,8 +165,15 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+const named = (v: Record<string, unknown>) => (typeof v.byName === 'string' && v.byName !== '' ? { byName: v.byName } : {})
 function readAck(v: unknown): Acknowledgement | null {
-  return isObject(v) && typeof v.by === 'string' && typeof v.at === 'number' ? { by: v.by, at: v.at } : null
+  return isObject(v) && typeof v.by === 'string' && typeof v.at === 'number' ? { by: v.by, ...named(v), at: v.at } : null
+}
+/** `undefined` for an answer without the field, which is a ruler that does not say; null for one that says nothing failed. */
+function readFailure(v: Record<string, unknown>): DeliveryFailure | null | undefined {
+  if (!('lastFailure' in v)) return undefined
+  const f = v.lastFailure
+  return isObject(f) && typeof f.at === 'number' ? { at: f.at, receiver: str(f.receiver), integration: str(f.integration), channel: typeof f.channel === 'string' ? f.channel : null, reason: str(f.reason), nextAttemptAt: num(f.nextAttemptAt) } : null
 }
 function readLabels(v: unknown): Record<string, string> {
   const out: Record<string, string> = {}
@@ -157,6 +182,7 @@ function readLabels(v: unknown): Record<string, string> {
 }
 function readAlert(v: unknown): MonitorAlert | null {
   if (!isObject(v) || typeof v.fingerprint !== 'string' || (v.state !== 'pending' && v.state !== 'firing') || typeof v.activeAt !== 'number') return null
+  const lastFailure = readFailure(v)
   return {
     fingerprint: v.fingerprint,
     labels: readLabels(v.labels),
@@ -169,6 +195,7 @@ function readAlert(v: unknown): MonitorAlert | null {
     acknowledged: readAck(v.acknowledged),
     silencedUntil: num(v.silencedUntil),
     lastNotifiedAt: num(v.lastNotifiedAt),
+    ...(lastFailure !== undefined ? { lastFailure } : {}),
     nextRepeatAt: num(v.nextRepeatAt),
     handedOff: v.handedOff === true,
   }
@@ -196,6 +223,8 @@ export function readMonitor(v: unknown): Monitor | null {
     expr: v.expr,
     query: typeof v.query === 'string' ? v.query : null,
     condition: c,
+    // Only a detector's monitor has a query and no condition (ruler/src/monitors.ts), so an answer without `anomaly` says it too.
+    decides: c ? 'threshold' : isObject(v.slo) ? 'objective' : isObject(v.anomaly) && v.anomaly.detector === 'threshold' ? 'limits' : isObject(v.anomaly) || typeof v.query === 'string' ? 'detector' : 'query',
     forMs: num(v.forMs) ?? 0,
     intervalMs: num(v.intervalMs) ?? 0,
     description: str(v.description),
@@ -204,7 +233,7 @@ export function readMonitor(v: unknown): Monitor | null {
     owner: str(v.owner),
     notify: typeof v.notify === 'string' ? v.notify : null,
     notifies: Array.isArray(v.notifies)
-      ? v.notifies.filter(isObject).map((r) => ({ name: str(r.name), integrations: Array.isArray(r.integrations) ? r.integrations.filter(isObject).map((i) => ({ kind: str(i.kind), channel: typeof i.channel === 'string' ? i.channel : null, signed: i.signed === true })) : [] }))
+      ? v.notifies.filter(isObject).map((r) => ({ name: str(r.name), integrations: Array.isArray(r.integrations) ? r.integrations.filter(isObject).map((i) => ({ kind: str(i.kind), channel: typeof i.channel === 'string' ? i.channel : null, signed: i.signed === true, problem: typeof i.problem === 'string' && i.problem ? i.problem : null })) : [] }))
       : [],
     noData: str(v.noData) || 'ok',
     noDataForMs: num(v.noDataForMs) ?? 0,
@@ -275,7 +304,7 @@ export async function setAcknowledged(client: PromClient, id: string, on: boolea
   const v = (await call(client, 'POST', `${one(id)}/${on ? 'acknowledge' : 'unacknowledge'}`, fingerprint ? { fingerprint } : {}, opts)) as Record<string, unknown>
   const list = v[on ? 'acknowledged' : 'unacknowledged']
   if (typeof v.by !== 'string' || typeof v.at !== 'number' || !Array.isArray(list)) throw bad('an acknowledgement', 200)
-  return { id: str(v.id), fingerprints: list.filter((x): x is string => typeof x === 'string'), by: v.by, at: v.at }
+  return { id: str(v.id), fingerprints: list.filter((x): x is string => typeof x === 'string'), by: v.by, ...named(v), at: v.at }
 }
 
 /** `POST …/silence` (monitors:ack): one silence per firing alert for `duration` (a Prometheus duration, "1h"). */

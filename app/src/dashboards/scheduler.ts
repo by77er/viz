@@ -13,6 +13,8 @@
  *   screen now, whatever order the answers arrive in.
  * - **A panel's failure is that panel's**: each panel's queries settle on their own, and one
  *   panel's error is delivered as that panel's outcome and nothing else's.
+ * - **A panel asked again answers once** (`Loader.reload`): what its earlier request of the same
+ *   load still answers is dropped too.
  */
 
 import { Limiter } from '../api/limiter'
@@ -35,6 +37,8 @@ export type PanelOutcome<T> = { status: 'done'; data: Record<string, T> } | { st
 export class Loader<T> {
   private generation = 0
   private controller: AbortController | null = null
+  /** The newest request of each panel: only that one's outcome is delivered. */
+  private readonly newest = new Map<string, PanelRequest<T>>()
   private readonly limiter: Limiter
   private readonly deliver: (panel: string, outcome: PanelOutcome<T>, generation: number) => void
 
@@ -73,6 +77,7 @@ export class Loader<T> {
   }
 
   private async runPanel(p: PanelRequest<T>, generation: number, load: AbortSignal): Promise<void> {
+    this.newest.set(p.panel, p)
     const signal = p.signal ? AbortSignal.any([load, p.signal]) : load
     let outcome: PanelOutcome<T>
     try {
@@ -87,7 +92,7 @@ export class Loader<T> {
       outcome = { status: 'error', error }
     }
     // Superseded or cancelled while it waited: not delivered, whatever it is.
-    if (generation !== this.generation || load.aborted) return
+    if (generation !== this.generation || load.aborted || this.newest.get(p.panel) !== p) return
     this.deliver(p.panel, outcome, generation)
   }
 }
