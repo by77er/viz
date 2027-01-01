@@ -167,8 +167,9 @@ second-review.md`). One reopen rule tripped in the conditions' second session; a
 session rule (two sessions agree, or a third and all runs pooled), and added C5: B1's unwaived rows met
 by that rule. After it the desktop's 36-series row read 92 and 99.7 ms (met, by the author's
 measurement, not yet judged by a reviewer), and the phone's chart to table at 36 and 200 series did not
-meet it (101.1 and 103.1 ms pooled over three sessions). So the waiver has not taken effect; it lapses on
-2026-12-31 unless F1 is decided. Explore, dashboards read-only and monitors were then reviewed again,
+meet it (101.1 and 103.1 ms pooled over three sessions). So the waiver never took effect, and it lapsed on
+2026-12-31; version 10 of the chart meets the budget without it (D118c,
+`design-system/reviews/chart-v10/README.md`). Explore, dashboards read-only and monitors were then reviewed again,
 together, by a reviewer who wrote none of them (round 3, `design-system/reviews/app-v9/rereview.md`):
 Explore, Help, Settings and the palette **rejected on one speed row only** ("Show 50 more", 102 / 105 ms
 against 100, the author's figures), everything a person sees there at approve level; dashboards and
