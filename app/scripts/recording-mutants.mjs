@@ -43,7 +43,7 @@ const MUTANTS = [
   ['errors: the ruler\'s client does not know a refusal', 'src/api/monitors.ts', '  throw recordingRefusal(r.body, r.status, r.retryAfterMs) ?? new PromApiError(', '  throw new PromApiError('],
   ['refusal: it carries the critical mark', 'src/shell/RecordingRefusal.tsx', '<p className="vz-empty-title">{words.title}</p>', '<p className="vz-empty-title"><span className="vz-mark" data-state="critical" />{words.title}</p>'],
   ['refusal: it shows the API\'s path and type', 'src/shell/RecordingRefusal.tsx', '<p data-testid={`${testId}-text`}>{words.text}</p>', '<p data-testid={`${testId}-text`}>{words.text} {(error as Error).message}</p>'],
-  ['refusal: an unknown dashboard guesses deletion', 'src/shell/RecordingRefusal.tsx', "'This recording holds the shop\\'s dashboards; this link names none of them.'", "'It may have been deleted, or the link may be another tenant\\'s.'"],
+  ['refusal: an unknown dashboard guesses deletion', 'src/shell/RecordingRefusal.tsx', "'This recording has its own dashboards; this link names another.'", "'It may have been deleted, or the link may be another tenant\\'s.'"],
   ['refusal: the count is left out', 'src/shell/RecordingRefusal.tsx', "count !== null ? `This recording has ${counted(count, 'monitor')}; this link names another.` :", ''],
   ['age: a recorded result says "updated just now"', 'src/explore/waiting.tsx', '  if (frozen) return <span data-testid="age">· as recorded</span>\n', ''],
   ['age: a monitor was evaluated "… ago"', 'src/monitors/Status.tsx', '  if (!frozen) return age\n', '  return age\n'],

@@ -575,6 +575,9 @@ async function main() {
       await page.keyboard.press('Enter')
       const bad = await page.evaluate(() => ({ invalid: document.querySelector('[data-testid=time-from]').getAttribute('aria-invalid'), help: document.querySelector('[data-testid=time-error]')?.textContent, from: new URLSearchParams(location.search).get('from') }))
       check('a time that cannot be read keeps the range, marks the field and says what it takes', bad.invalid === 'true' && bad.help.startsWith('From was not read. Use a time such as') && bad.from === 'now-6h', JSON.stringify(bad))
+      // A step asks the query that is typed (APP-F26): one with a result again.
+      await typeQuery(page, Q_RATE)
+      await page.keyboard.press('Escape')
       await page.fill('[data-testid=step]', '1 min')
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => new URLSearchParams(location.search).get('step') === '1m')
@@ -1054,8 +1057,10 @@ async function main() {
       {
         const hook = (on) => fetch(`${MOCK}/__mock/clock?on=${on}`)
         await hook(1)
-        const at = async (ahead) => {
+        const at = async (ahead, late = false) => {
           const { ctx, page } = await newPage()
+          // `late`: the query's own answer is the first that says the time.
+          if (late) await page.route(/\/api\/v1\/(?!query_range)/, async (r) => { const res = await r.fetch(); const { date, ...headers } = res.headers(); await r.fulfill({ response: res, headers }) })
           await ctx.addInitScript(lib.clock.shiftDate, ahead)
           const ends = []
           page.on('request', (r) => { if (/\/query_range/.test(r.url())) ends.push(Number(new URLSearchParams(r.postData()).get('end')) - Date.now() / 1000) })
@@ -1063,17 +1068,19 @@ async function main() {
           await sleep(600)
           const said = await page.evaluate(() => document.querySelector('[data-testid=clock-banner]')?.textContent.replace(/\s+/g, ' ').trim() ?? null)
           const first = ends.at(-1)
+          const asked = ends.map(Math.round)
           ends.length = 0
           await page.reload(); await ready(page)
-          const out = { said, off: Math.round(first), reload: ends.map(Math.round), kept: await page.evaluate(() => sessionStorage.getItem('viz.clock') !== null) }
+          const out = { said, asked, off: Math.round(first), reload: ends.map(Math.round), kept: await page.evaluate(() => sessionStorage.getItem('viz.clock') !== null) }
           if (ahead === 120_000) await axe(page, 'Explore on a device whose clock is wrong', check)
           await ctx.close()
           return out
         }
-        const [right, ahead, behind] = [await at(0), await at(120_000), await at(-120_000)]
+        const [right, ahead, behind, late] = [await at(0), await at(120_000), await at(-120_000), await at(120_000, true)]
         await hook(0)
         const near = (r) => Math.abs(r.off) <= 31 && r.reload.length === 1 && Math.abs(r.reload[0]) <= 31
         check('APP-F21: on a device 2 min ahead or behind a range that ends now ends at viz\'s now, after a reload from the first query on, and a banner says by how much the device is wrong', near(ahead) && near(behind) && ahead.said === 'This device\'s clock is 2 min ahead. The times on this page are by viz\'s clock instead.' && behind.said === 'This device\'s clock is 2 min behind. The times on this page are by viz\'s clock instead.', JSON.stringify({ ahead, behind }))
+        check('… and a query that was asked before any answer said the time is asked again', late.asked.length === 2 && late.asked[0] >= 89 && Math.abs(late.asked[1]) <= 31, JSON.stringify(late))
         check('… and on one that is right nothing is said or kept', right.said === null && !right.kept && near(right), JSON.stringify(right))
       }
 
@@ -1139,13 +1146,13 @@ async function main() {
       await other.waitForSelector('[data-testid=sign-in]')
       check('another tab is not signed in: the key lives in the tab it was pasted into', (await other.evaluate(() => sessionStorage.getItem('viz.key'))) === null)
       await other.close()
-      // A query typed and not run, kept over a reload whose editor has not loaded when the person signs out.
-      await page.evaluate((of) => sessionStorage.setItem('viz.draft', JSON.stringify({ of, text: 'mine' })), Q_RATE)
       await page.goto(`${KEYED}/settings`)
       await page.waitForSelector('[data-testid=sign-out]')
       const who = await text(page, '[data-testid=settings-key] dl')
       check('Settings says whose key this is by its public part, never its secret', who.includes('Tenantviz-mock') && who.includes('read key (viz_e2eReadKey0000000_…)') && who.includes('Scopesread') && !who.includes('goodSecret'), who)
       await axe(page, 'settings', check)
+      // A query typed and not run, kept over a reload whose editor has not loaded when the person signs out.
+      await page.evaluate((of) => sessionStorage.setItem('viz.draft', JSON.stringify({ of, text: 'mine' })), Q_RATE)
       await page.click('[data-testid=sign-out]')
       await page.waitForFunction(() => sessionStorage.getItem('viz.key') === null)
       check('APP-F26: signing out forgets what was typed as well', (await page.evaluate(() => sessionStorage.getItem('viz.draft'))) === null)
