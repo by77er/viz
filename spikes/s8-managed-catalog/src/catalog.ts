@@ -297,7 +297,7 @@ export class R2NativeCatalog implements IcebergCatalog {
     const version = m ? Number(m[1]) : 0
     const now = Date.now()
     // The publisher's own builder; retention is the caller's `expire`, so nothing else is dropped here.
-    const keepAll = { snapshotWindowMs: Number.MAX_SAFE_INTEGER / 2, minSnapshots: 2, metadataLogMax: 20 }
+    const keepAll = { snapshotWindowMs: Number.MAX_SAFE_INTEGER / 2, metadataLogMax: 20 }
     let next = nextMetadata(req.base.metadata, version > 0 ? req.base.metadataLocation : null, req.snapshot, now, keepAll)
     if (req.expire && req.expire.length > 0) {
       const gone = new Set(req.expire)

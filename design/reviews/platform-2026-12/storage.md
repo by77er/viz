@@ -79,6 +79,8 @@ little chance that anybody is told.
   `design/DESIGN.md` §5.2 describe this correctly; only what users read does not.
 - **Fix:** say both times in the documentation and in the 422 (an hour). Then let a waiting removal end by itself, for
   example with an empty commit once a day (small, in `publisher/`, a decision to record).
+- **Repaired** (D113, point 13): a snapshot goes a day after another took its place, in a quiet table too, so no removal waits for a
+  later commit; and the page and the 422 say both times, minutes for the answers and about a day for the files.
 
 ### STO-F2, major: retention for 5-minute and 1-hour rollups is documented and accepted, and there are no rollups
 
@@ -132,6 +134,9 @@ little chance that anybody is told.
   `design/SELF-MONITORING.md` says "Nothing here is built".
 - **Fix:** keep every log of the queue consumers and timers (a setting; check its cost first), and put stuck ledgers, dead
   letters and the age of the oldest unwritten segment where a check can read them (days).
+- **Half done** (D113, points 9 and 11): a failure that lasts is said when it starts, when it changes and when it is over, and every run of the
+  data path has one line that says what came of it. Still open: the logs of 99 invocations in 100 are not kept
+  (`head_sampling_rate`), and no check asks for any of it.
 
 ### STO-F6, minor: one unreadable batch in a buffer stops all of a tenant's metrics, and nothing can step over it
 
@@ -144,6 +149,8 @@ little chance that anybody is told.
   an error that does not ask for retries that cannot help. Minor because it takes a damaged row; I know of no way that a
   sender could cause one.
 - **Fix:** let an operator move one batch to R2 and go on, with the loss written down (a day; belongs to STO-F4).
+- **Half done** (D113, point 14): the flush names the batches it cannot read, and `setAside` (`flush/src/aside.ts`) moves one to R2 and lets the
+  stream go on, with the loss in one line. Still open: no command calls it, and the query's answer still asks for a retry.
 
 ### STO-F7, minor: the "effective" retention leaves out logs and traces
 
@@ -162,6 +169,7 @@ little chance that anybody is told.
 - **Expected:** `design/DESIGN.md:237` has every reader drop duplicates by row key. An outside reader is not told to, and
   no column says which row is the later.
 - **Fix:** say so where the tables are described (small), with STO-F3.
+- **Repaired**: `publisher/README.md`, "What is implemented", says it where it describes the tables, and how to count without the doubles.
 
 ### STO-F9, minor: when a shard loses its storage, the acknowledged rows it held disappear without a word
 
@@ -171,6 +179,8 @@ little chance that anybody is told.
 - **Expected:** `design/DESIGN.md:570` calls it "a declared loss"; nothing declares it. Minor because Cloudflare keeps an
   object's storage in several places and this should not happen.
 - **Fix:** one error line and one record per lost incarnation, with the times it covered (small).
+- **Repaired** (D113, point 11): the ledger's change that registers the new incarnation says what was lost and until which time the rows are in files,
+  and one line at error level says the same.
 
 ### STO-F10, minor: a data file missing from R2 is reported as something to retry
 

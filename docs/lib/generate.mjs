@@ -349,7 +349,7 @@ function monitorTable(list) {
   return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.map(code).join(', '), MONITOR_CODES[e.code]]))
 }
 
-/** What to do about each errorType of the query API (query/src/http.ts, STATUS). */
+/** What to do about each errorType of the query API (query/src/index.ts, STATUS). */
 const QUERY_TYPES = {
   bad_data: 'Correct what the text names: the query, a time or another parameter',
   unauthorized: 'Use another key: this one is missing, wrong, disabled or expired',

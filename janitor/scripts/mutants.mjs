@@ -30,7 +30,7 @@ const mutants = [
   ['D61: the sweep counts a committed incarnation (F15 back)', F, '  const newer = w.loggedIncarnation !== undefined ? w.loggedIncarnation > inc : w.incarnation > inc && w.seq > 0', '  const newer = w.incarnation > inc', T.registration],
   ["D61: the sweep keeps D30's rule (a logged unit of the newer incarnation; F16 back)", F, '  const newer = w.loggedIncarnation !== undefined ? w.loggedIncarnation > inc : w.incarnation > inc && w.seq > 0', '  const newer = w.incarnation > inc && w.seq > 0', T.registration],
   ['D61: the sweep skips ensureStream (F16 back)', F, '  if (env.SHARD) {', '  if (false) {', T.registration],
-  ['D61: a shard without ensureStream stops the sweep (m-6)', F, '        out.ensured.push({ shard, error: why })', '        throw e', T.registration],
+  ['D61: a shard without ensureStream stops the sweep (m-6)', F, '        out.ensured.push({ shard, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) })', '        throw e', T.registration],
   // review m-1 (design/reviews/signals-end-to-end.md): an unreadable trace_days or log_days stops that signal only
   ['m-1: an unreadable signal field refuses the whole record, metrics included (the fix undone)', F, "  return { status: 'ok', policy, source: 'record', ...(reasons.length ? { unreadable: reasons } : {}),", "  if (reasons.length) return unreadable(reasons[0]!)\n  return { status: 'ok', policy, source: 'record',", T.signals],
   ['m-1: an unreadable signal field falls back to the default (fails open)', F, '    reasons.push(`${k} is ${JSON.stringify(x)}, not a positive integer`)\n    return null', '    return DEFAULT_SIGNAL_DAYS', T.signals],

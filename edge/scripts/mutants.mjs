@@ -544,6 +544,9 @@ const mutants = [
   ["levels: a name that breaks the rule is kept", 'src/logs.ts', "  for (const [n, v] of m) {\n    if (!isName(n)) return LogReject.mdName\n", "  for (const [n, v] of m) {\n"],
   ["levels: a scope's attributes in the order they came", 'src/logs.ts', "own.sort((a, b) => cmpUtf8(a[0], b[0]))", "own"],
   ["levels: a metric without points is refused", 'src/otlp.ts', "    if (points === 0) return false\n", ""],
+  // ── what the log says of a request that failed unforeseen (D113) ──
+  ['failed (D113): the log has the whole text of the exception', 'src/index.ts', "  say('edge.failed', { ...fault(e) })\n", "  say('edge.failed', { ...fault(e), text: String(e) })\n"],
+  ['failed (D113): the log says nothing of it', 'src/index.ts', "  say('edge.failed', { ...fault(e) })\n", ''],
   // ── /openapi.json says something else than the service does (docs/test/document.mjs, D124) ──
   ['document (D124): 429 is for nobody', '../docs/lib/routes.mjs', '...(rated ? { 429: ', '...(false ? { 429: '],
   ['document (D124): the answers of OTLP are JSON only', '../docs/lib/routes.mjs', "content: { 'application/json': { schema: ref(otlp) }, [PROTOBUF]: { schema: BINARY } }", "content: { 'application/json': { schema: ref(otlp) } }"],

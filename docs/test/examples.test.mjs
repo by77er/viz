@@ -145,6 +145,21 @@ test('a command that the key of Getting started may not run says above it which 
   assert.ok(others >= 3, `only ${others}`)
 })
 
+test('where an example asks for the metric that Python names differently, the section says what Python needs', () => {
+  let asked = 0
+  for (const p of pages) {
+    for (const section of p.body.split(/^(?=#{2,4} )/m)) {
+      const blocks = [...section.matchAll(/^```(?:sh|promql) [^\n]*\n([\s\S]*?)^```$/gm)].filter(([, text]) => text.includes('http_server_request_duration_seconds'))
+      if (!blocks.length) continue
+      asked += blocks.length
+      // Without it the query finds nothing and the monitor never fires, however slow the service is.
+      assert.match(section, /Python/, `${p.file}: "${section.split('\n')[0]}"`)
+      assert.match(section, /OTEL_SEMCONV_STABILITY_OPT_IN=http|\]\(\/docs\/from-an-application#start\)/, `${p.file}: "${section.split('\n')[0]}"`)
+    }
+  }
+  assert.ok(asked >= 4, `only ${asked}`)
+})
+
 test('the line that reads the key is one line, so that what is pasted after it is not taken for the key', () => {
   const guide = pages.find((p) => p.file.startsWith('10-')).body
   const [, first] = /^```sh [^\n]*\n([\s\S]*?)^```$/m.exec(guide)

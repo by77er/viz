@@ -1,9 +1,10 @@
 import type { EncodedFile, EncodedSignalFile, Engine, SignalMergeEngine } from '../../contracts/engine'
 import { TENANT_ID, dataKeyPrefix, type FileEntry, type LedgerTable, type LiveFile, type Plan, type SignalTable, type Table } from '../../contracts/ledger'
+import { type Fault, fault } from '../../contracts/say'
 import { putFile } from '../../flush/src/flush'
 import { hex } from '../../flush/src/keys'
 import type { Ledger } from '../../ledger/src/ledger'
-import { type FailReason, type FailedMerge, FailedMerges, type MergeKind, RETRY_AFTER_MS, contentHash, earliest, nextInputs } from './failed'
+import { type FailReason, type FailedMerge, FailedMerges, type Found, type MergeKind, MissingFile, RETRY_AFTER_MS, contentHash, earliest, nextInputs } from './failed'
 import { type FooterReads, type Prices, modelledCpuMs, readPrices } from './price'
 
 /**
@@ -354,10 +355,13 @@ export type StepResult =
   /**
    * The ledger refused the swap as malformed, the merge lost rows, the step ran too long, or
    * the input names do not fit in the outputs' metadata (`too_many_inputs`). Nothing changed.
+   * `detail`, of these and of `missing` and `conflict` below, is made of names and counts of viz.
    */
-  | { status: 'error'; job: JobSummary; reason: Exclude<FailReason, 'exception' | 'conflict'>; detail: string }
-  /** `compactTenant` only: the merge threw (`compactStep` rejects with the `MergeError`). `detail` may quote the tenant's data. */
-  | { status: 'error'; job: JobSummary; reason: 'exception'; at: MergePhase; errorName: string; detail: string }
+  | { status: 'error'; job: JobSummary; reason: Exclude<FailReason, 'exception' | 'conflict' | 'missing'>; detail: string }
+  /** `compactTenant` only: the merge threw (`compactStep` rejects with the `MergeError`). `detail` may quote the tenant's data, `fault` does not. */
+  | { status: 'error'; job: JobSummary; reason: 'exception'; at: MergePhase; fault: Fault; detail: string }
+  /** The same, because an input is not in R2: `key`. */
+  | { status: 'error'; job: JobSummary; reason: 'missing'; key: string; detail: string }
   /** `compactTenant` only: the ledger refused the same swap twice in one run. */
   | { status: 'error'; job: JobSummary; reason: 'conflict'; detail: string }
   /**
@@ -394,9 +398,10 @@ export class MergeError extends Error {
   }
 }
 
-/** The kind of a merge, and its input files as `FailedMerge.files` names them. */
+/** The kind of a merge, and its input files as `FailedMerge.files` names them: all of them, or the one that `key` belongs to. */
 export const kindOf = (job: JobSummary): MergeKind => job.table ?? 'metric'
-export const filesOf = (job: JobSummary): string[] => job.inputs.filter((k) => job.table !== undefined || k.includes('/data/metric_samples/')).map(contentHash)
+export const filesOf = (job: JobSummary, key?: string): string[] =>
+  job.inputs.filter((k) => (job.table !== undefined || k.includes('/data/metric_samples/')) && (key === undefined || pairStem(k) === pairStem(key))).map(contentHash)
 
 export interface StepOptions {
   policy?: Partial<CompactPolicy>
@@ -416,8 +421,8 @@ export interface StepOptions {
    * note of a merge that may end the invocation (D113).
    */
   starting?(job: JobSummary): Promise<void>
-  /** Called with a merge of `failed` that was started by another run and never ended, once. */
-  cutOff?(merge: FailedMerge): void
+  /** Called with what turns up about a merge of `failed`: it was cut off, or is over. */
+  found?(f: Found): void
   /** The merges of this tenant that failed (D113): their files are left out, or tried again when they are due. */
   failed?: FailedMerges
   /** What is known of files' prices, kept from step to step (`compactTenant` does), or for longer (`KeptPrices`). */
@@ -449,7 +454,7 @@ async function fetchAll(bucket: R2Bucket, keys: string[]): Promise<Uint8Array[]>
     await Promise.all(
       keys.slice(i, i + 6).map(async (key, j) => {
         const o = await bucket.get(key)
-        if (!o) throw new Error(`compact: the ledger lists ${key} but it is not in R2`)
+        if (!o) throw new MissingFile(key)
         out[i + j] = new Uint8Array(await o.arrayBuffer())
       }),
     )
@@ -536,7 +541,7 @@ interface Look {
   /** False: whatever is due without the files of failed merges. True: only those files, where they are due again. */
   retry: boolean
   failed: FailedMerges
-  cutOff?: StepOptions['cutOff']
+  found?: StepOptions['found']
   prices: Prices
   reads?: FooterReads
   /** Set as the step goes: the merge it has started, and what that is doing. */
@@ -546,7 +551,7 @@ interface Look {
 
 /** `chooseJob`, leaving out the files of failed merges or, in a look for retries, over the files of one of them at a time; and the files this run does without. */
 function pick<T extends Unit>(units: T[], strays: Span[], policy: CompactPolicy, kind: MergeKind, look: Look): { job: Job<T> | null; nextDueAt: number | null } {
-  for (const f of look.failed.refresh(kind, new Set(units.map((u) => contentHash(u.key))), look.now)) look.cutOff?.(f)
+  for (const f of look.failed.refresh(kind, new Set(units.map((u) => contentHash(u.key))), look.now)) look.found?.(f)
   const may = look.failed.may(kind, look.now)
   if (may === 'none' || (look.retry && may !== 'all')) return { job: null, nextDueAt: null }
   const noted = look.failed.filesOf(kind)
@@ -647,7 +652,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
   let unpaired: string[] = []
   let tooLarge: number | undefined
   for (const retry of failed.hasRetries(now, opts.skip) ? [false, true] : [false]) {
-    const look: Look = { now, retry, failed, cutOff: opts.cutOff, prices, reads: opts.reads, at: 'read' }
+    const look: Look = { now, retry, failed, found: opts.found, prices, reads: opts.reads, at: 'read' }
     let r: StepResult
     try {
       r = await lookAndMerge(env, engine, tenant, started, look, opts)
@@ -885,7 +890,8 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
       r = await compactStep(env, engine, tenant, { ...opts, failed, prices, skip, ...(left !== undefined ? { cpuBudgetMs: left } : {}) })
     } catch (e) {
       if (!(e instanceof MergeError)) throw e
-      r = { status: 'error', job: e.job, reason: 'exception', at: e.at, errorName: e.cause instanceof Error ? e.cause.name : typeof e.cause, detail: e.message }
+      const { job, at, cause, message: detail } = e
+      r = cause instanceof MissingFile ? { status: 'error', job, reason: 'missing', key: cause.key, detail } : { status: 'error', job, reason: 'exception', at, fault: fault(cause), detail }
     }
     // A swap refused twice for the same files is not another run at work: planning again changes nothing.
     if (r.status === 'conflict') {
@@ -911,15 +917,21 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
     // Spent whatever came of it: a conflict or an error after the merge has done the work too.
     run.modelledCpuMs += r.job.modelledCpuMs
     const kind = kindOf(r.job)
+    const files = filesOf(r.job)
     let noted: FailedMerge | undefined
+    let over: Found[] = []
     if (r.status === 'error') {
       failures++
-      noted = failed.add(kind, filesOf(r.job), r.reason, now, r.job.newest)
+      // A file that is not in R2 is what failed, not those it was to be merged with.
+      const bad = r.reason === 'missing' ? filesOf(r.job, r.key) : files
+      over = failed.end(kind, files.filter((f) => !bad.includes(f)))
+      noted = failed.add(kind, bad, r.reason, now, r.job.newest)
       skip.add(kind)
     } else if (r.status === 'merged') {
       run.merged++
-      failed.succeeded(kind, filesOf(r.job), now)
-    } else failed.end(kind, filesOf(r.job))
+      over = failed.succeeded(kind, files, now)
+    } else over = failed.end(kind, files)
+    for (const f of over) opts.found?.(f)
     await opts.ended?.(r, noted)
   }
   run.more = true

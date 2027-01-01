@@ -165,6 +165,27 @@ So a sender may always retry a whole request. The fingerprint saves storage; it 
 makes retries safe. (Signals without a natural row key, such as logs, will need their own
 answer.)
 
+## A batch that cannot be read
+
+A shard's stream is flushed in order and read whole, so a stored batch that no longer decodes (a damaged
+row) stops both, for the whole tenant: readers refuse, and nothing from it on reaches files. That is
+right until a person has looked, and there is one way on (`contracts/aside.ts`, D113 point 14): the batch is
+**set aside**. Its bytes go to R2 unchanged, and in its place, under its sequence number and
+fingerprint, the shard holds the **empty batch** of its signal: no entries and no rows, which is 16 bytes for
+metrics, 64 for spans and 40 for logs, 0 after the signal byte. A
+reader needs to know nothing of it: it is a valid batch without rows. A segment in which nothing else is left
+becomes a unit without files that says `empty` (`FlushUnit`).
+
+**Cannot be read** means that the engine looked at the batch and refused it (`EngineError`). An engine that
+fails in any other way has said nothing of the batch: what was asked fails, nothing is changed, and it may be
+asked again. A batch is set aside only after the **ledger** was asked: if the committed watermark of its
+incarnation has reached its sequence number, its rows are in files, logged or about to be, and it is
+refused. If the ledger does not answer, nothing is changed either.
+
+The object is `{cell}/set-aside/tenant={tenant}/{shard}-{incarnation}-{seq}-{hash8}.vzb1`, the shard name
+with `/` as `_`, `hash8` the first 8 hex characters of the SHA-256 of its bytes. Its custom metadata, all
+strings: `v` (`1`), `shard`, `incarnation`, `seq`, `rows` (as the sender's batch said), `received` (ISO time).
+
 ## Routing
 
 The **routing key** for a series is the string `job=<job>\u0000instance=<instance>` built

@@ -116,7 +116,8 @@ describe('versioned storage: opening storage made by other code', () => {
     const after = await dumpAll(l)
     expect(after.file).toEqual(rows.file)
     expect(after.tombstone).toEqual(rows.tombstone)
-    expect(after.stream).toEqual([{ ...rows.stream[0], logged: 5 }]) // its unlogged unit is in the new base
+    // Its unlogged unit is in the new base; nobody noted the newest time in its files.
+    expect(after.stream).toEqual([{ ...rows.stream[0], logged: 5, through: null }])
     expect(after.outbox).toEqual([])
     expect(p.files.map((f) => f.key)).toEqual([rows.file[0]!.key])
     expect(p.ledgerIncarnation).toBeGreaterThan(1)
@@ -203,14 +204,14 @@ describe('versioned storage: opening storage made by other code', () => {
     expect(opened).toMatchObject({ status: 'schema_too_new', found: LATEST, compat: 2, known: 1 })
   })
 
-  it('the release before checkpoints in parts (schema version 2) opens this storage as it is: migration 3 is additive (D47)', async () => {
+  it('the release before checkpoints in parts (schema version 2) opens this storage as it is: the migrations after it are additive (D47, D113)', async () => {
     const { l } = open()
     await l.addUnit(pair(1, 2))
     const V2_ONLY: SchemaSpec = { ...LEDGER_SCHEMA, migrations: LEDGER_SCHEMA.migrations.slice(0, 2) }
     const opened = await runInDurableObject(l, (_i: Ledger, s) => openSchema(s.storage, V2_ONLY))
-    expect(opened).toMatchObject({ status: 'ok', version: 3, compat: 2, known: 2 })
+    expect(opened).toMatchObject({ status: 'ok', version: LATEST, compat: 2, known: 2 })
     // (What the release before does in its constructor; it then ignores `ckpt` and `ckpt_pre`.)
-    expect(await runInDurableObject(l, (_i: Ledger, s) => s.storage.sql.exec(`SELECT version, compat FROM viz_schema`).toArray()[0])).toEqual({ version: 3, compat: 2 })
+    expect(await runInDurableObject(l, (_i: Ledger, s) => s.storage.sql.exec(`SELECT version, compat FROM viz_schema`).toArray()[0])).toEqual({ version: LATEST, compat: 2 })
     expect(schemaRelease(V2_ONLY)).toEqual({ component: 'ledger.Ledger', latest: 2, compat: 2 })
   })
 })

@@ -1,7 +1,7 @@
 # The documentation in the order of what a reader wants to do (2027-01-01)
 
-**Status: reviewed once (`review.md`: reject, for the words in three places), all sixteen findings repaired, with the same reviewer for a second look.** Text, tables and the order of the pages. One
-thing of the design system is new: the heading that an address names is marked, as a row of a table is (DT-9). No token and no class is new.
+**Status: approved (`review-2.md`).** The first look rejected the words in three places (`review.md`); all sixteen findings of it are repaired, and the three small ones of the second too. Text, tables and the
+order of the pages. One thing of the design system is new: the heading that an address names is marked, as a row of a table is (DT-9). No token and no class is new.
 
 **Who reads it, and to do what.** Somebody who has one thing to do, often for the first time: send data from an application they wrote, make a dashboard, be
 told in Slack, find out what an error message means. And an AI agent that reads the same pages as Markdown.

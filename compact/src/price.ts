@@ -1,5 +1,5 @@
 import type { LedgerTable, LiveFile, SignalTable } from '../../contracts/ledger'
-import type { MergeKind } from './failed'
+import { type MergeKind, MissingFile } from './failed'
 import { type Held, footerBytes, held } from './footer'
 
 /**
@@ -130,7 +130,7 @@ export async function readPrices(bucket: R2Bucket, files: readonly LiveFile[], p
     const length = Math.min(n, f.bytes)
     reads++
     const o = await bucket.get(f.key, { range: { offset: f.bytes - length, length } })
-    if (!o) throw new Error(`compact: the ledger lists ${f.key} but it is not in R2`)
+    if (!o) throw new MissingFile(f.key)
     return new Uint8Array(await o.arrayBuffer())
   }
   for (let i = 0; i < files.length; i += 6) {

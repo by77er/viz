@@ -14,7 +14,7 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | `test/signals.test.ts` | 10 tests: compaction of `spans`, `trace_index` and `logs` (open hour, closed day, an engine without the merge) and D30's cases for those tables |
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
-| `test/failed.test.ts` | 37 tests: the notes of failed merges (9), merges that fail against the real `Shard`, `Ledger` and flush (12), and days of runs over a pretend lake (16) (D113) |
+| `test/failed.test.ts` | 39 tests: the notes of failed merges (9), merges that fail against the real `Shard`, `Ledger` and flush (14), and days of runs over a pretend lake (16) (D113) |
 | `test/lake.ts` | The pretend lake: a ledger, a bucket and an engine in memory, for tests of very many files or runs |
 | `test/footer.test.ts`, `test/files.ts` | 3 tests: `held` reads what hyparquet reads from the same files, every table, one row group or several; unknown fields are passed over; 3,000 broken footers end in an error or in numbers (D113) |
 | `src/price.ts` | What a merge is priced by: `PRICES` per value and MiB, `readPrices` (the footers of the files it would take), `KeptPrices` (kept from run to run), `FooterReads` (how many a run may read), and the guess they are chosen by first (`modelledCpuMs`) (D82, D113) |
@@ -116,6 +116,8 @@ large for queue invocations; nothing starts it yet.
 with a `MergeError` when the merge it had started throws: which merge, and what it was doing (`read`,
 `merge`, `write` or `swap`). `compactTenant` turns both into an `error` step and goes on:
 
+- **A file that is not in R2** (`missing`) is that file's failure alone: it is noted by itself (a metric
+  file with its pair), and what it was to be merged with goes on in the next run.
 - **The kind ends, the run does not.** The kind of table (`metric`, `spans`, `trace_index`, `logs`) is not
   looked at again in this run; the others are. The price of the failed merge is charged. A conflict on
   the same inputs for the second time in a run is an error (`conflict`), so two merges that refuse each
@@ -146,8 +148,9 @@ with a `MergeError` when the merge it had started throws: which merge, and what 
 The memory is the caller's. The maintenance run keeps it in KV (`stack/README.md`); without it, as in the
 `Compact` RPC and the Workflow, every call starts knowing nothing.
 
-An exception's message may quote a tenant's data (the engine names what it could not read), so a log
-line takes `reason`, `at` and `errorName`, never `detail`.
+An exception's message may quote a tenant's data (the engine names what it could not read), so what may be
+logged of it is in `fault` (`contracts/say.ts`). The `detail` of every other reason is made of names and
+counts and may be logged. The maintenance run's lines are listed in `stack/README.md`, "What it logs".
 
 ## Spans, trace_index and logs (2026-11-19, design/DECISIONS.md D68)
 
@@ -301,6 +304,22 @@ largest of each, in MiB; "with files" adds the inputs and the output once more, 
 Wider data takes more. What is decoded at a time is counted by its bytes as well as by its rows: names once for all the
 rows that have them, labels as they are written, the resources and scopes of spans 4 MiB at a time, a row group of logs about
 16 MiB. `engine/storage/tests/merge_memory.rs` holds these bounds with an allocator that counts.
+
+### Memory on Cloudflare
+
+Measured on a stage on 2027-01-01, the same load with the engine of before point 10 and with the one since: default batches of an
+OpenTelemetry Collector (1.6 MiB each), three rounds of six at once, then of ten, a minute apart. These are the queue
+invocations of viz-ingest, which flush and merge; the range is over the largest of each minute (`workersInvocationsAdaptive`):
+
+| | Before | Since |
+|---|---|---|
+| The isolate | 182 to 261 MiB | 50 to 89 MiB |
+| WebAssembly memory in it | 158 to 216 MiB | 32 to 49 MiB |
+| CPU of one invocation | 2.5 to 5.5 s | 1.4 to 2.3 s |
+| Invocations, all successful | 27 | 14, in six of the seven rounds |
+
+An isolate may have 128 MB. Those above it were not ended that day, and nothing promises that. Of the ten at once, three or four were answered 503 in each
+round, with both engines (the shard's buffer was full), and a Collector sends those again. Wider data was not measured there.
 
 ## R2 operations and time per merge
 
@@ -521,7 +540,7 @@ object (§3.2).
   engine's merge, S28's part 1 is to be run again.
 - **Memory of a merge beside other work.** A merge, a flush and the Worker's heap share an isolate's 128 MB. Merges of ordinary data
   leave room for both; for the widest data that ingest accepts that is not shown: of what was tried, one
-  shape takes at most 85 MiB of WebAssembly memory for a merge, all others at most 78 (measured here). Nothing of it was measured on Cloudflare.
+  shape takes at most 85 MiB of WebAssembly memory for a merge, all others at most 78 (measured here). On Cloudflare only ordinary data was measured ("Memory on Cloudflare").
 - **A file over `maxInputBytes` stays at its level.** Files of 10 to 16 MiB from before the bound, and a flush file
   of more than that, are not merged again. A merge can write such a file too: one of `logs` adds the token filter, so that its output can be
   larger than its inputs (6.6 MiB became 10.9, measured here). They are readable and correct, and `too large to merge` in the maintenance

@@ -152,10 +152,14 @@ test('docs/site.json is what docs/build.mjs builds from the sources now (run npm
 test('a heading that an address names is marked, at each level that has addresses', () => {
   const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
   const [, css] = Object.entries(site.files).find(([path]) => /^\/docs\/assets\/viz\.[0-9a-f]+\.css$/.test(path))
-  const marked = [...css.text.matchAll(/\.vz-docs-page :is\(([^)]*)\):target ?\{[^}]*(background|outline):/g)].map((m) => m[1].split(/, ?/).map((c) => c.slice(1)).sort().join(' '))
+  const marked = [...css.text.matchAll(/(?:@media ([^{]*?) ?\{ ?)?\.vz-docs-page :is\(([^)]*)\):target ?\{([^}]*)\}/g)].map((m) => ({ where: m[1] ?? '', on: m[2].split(/, ?/).map((c) => c.slice(1)).sort().join(' '), how: m[3] }))
   const { html } = render('## One {#one}\n\n### Two {#two}\n')
   const headings = [...html.matchAll(/<h[23] class="([^"]*)" id=/g)].map((m) => m[1]).sort().join(' ')
-  assert.deepEqual(marked, [headings, headings], 'by its fill, and by its outline where colors are forced')
+  assert.deepEqual(marked.map((m) => [m.where, m.on]), [['', headings], ['(forced-colors: active)', headings], ['print', headings]])
+  assert.match(marked[0].how, /background: ?var\(--rule\)/)
+  assert.match(marked[1].how, /outline: ?var\(--stroke\) solid/, 'fills and shadows are gone where colors are forced')
+  // A browser prints the shadow and leaves out the fill: half a mark.
+  assert.match(marked[2].how, /background: ?none; ?box-shadow: ?none/)
 })
 
 test('every page is the design system and nothing else: one stylesheet, one deferred script, no inline style or script', () => {

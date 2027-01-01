@@ -10,6 +10,8 @@ export const FORMATS = {
   'r2.dead-letters': 2,
   /** A flush file's object key (contracts/TABLES.md), including its content hash: a derived identifier (§3.4). */
   'key.flush-file': 1,
+  /** A batch that was set aside: its key, its bytes as they were and its metadata (contracts/aside.ts, `ASIDE_VERSION`). Read by people. */
+  'r2.set-aside': 1,
 } as const
 
 /**

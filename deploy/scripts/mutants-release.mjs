@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { DEPLOY_DIR } from '../lib/common.mjs'
 
 const GOOD = ['test/good.test.mjs']
+const EMPTYING = ['test/resources.test.mjs', 'test/r2-batch.test.mjs']
 const LOST = ['test/losses.test.mjs']
 const MUTANTS = [
   ['forward-only: a migration above what the serving release knows is not marked', 'release.mjs', '      if (sc.compat <= knows) continue', '      if (true) continue'],
@@ -142,9 +143,23 @@ const MUTANTS = [
   ['ids: the deployment\'s own bound ids are not kept (re-allocated)', 'resources.mjs', '    const bound = inUse.byScript.get(w.worker)?.[w.name]', '    const bound = undefined'],
   ['ids: destroy --stage does not free the stage\'s ids', 'resources.mjs', '  if (keys.length) recordRateLimits(keys, {})\n', ''],
   // How far the deletion of a stage's objects is (CI-14)
-  ['destroy: how many objects are left is never said', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', '    continue\n'],
-  ['destroy: every object is a line in the log', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', ''],
-  ['destroy: the time left is that of all objects', 'resources.mjs', '* left / 60_000)', '* keys.length / 60_000)'],
+  ['destroy: how many objects are left is never said', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', '    continue\n', EMPTYING],
+  ['destroy: every object is a line in the log', 'resources.mjs', '    if (now() - said < SAY_EVERY_MS || i + 1 === keys.length) continue\n', '', EMPTYING],
+  ['destroy: the time left is that of all objects', 'resources.mjs', '* left / 60_000)', '* keys.length / 60_000)', EMPTYING],
+  // Many objects with one call (OPS-F16)
+  ['many: what a call did not delete is forgotten', 'resources.mjs', 'left.push(...(await many(all.slice(at, at + BATCH_KEYS))))', 'await many(all.slice(at, at + BATCH_KEYS))', EMPTYING],
+  ['many: what is left when a call is refused is forgotten', 'resources.mjs', '    keys = [...left, ...all.slice(at)]', '    keys = left', EMPTYING],
+  ['many: a key goes into the XML as it is', 'lib/r2-batch.mjs', '<Key>${xml(k)}</Key>', '<Key>${k}</Key>', EMPTYING],
+  ['many: a key that XML cannot hold is sent all the same', 'lib/r2-batch.mjs', 'const left = keys.filter((k) => !writable(k))', 'const left = []', EMPTYING],
+  ['many: a refused key is read as it stands in the XML', 'lib/r2-batch.mjs', '  return unxml(key)\n', '  return key\n', EMPTYING],
+  ['many: a failure for a moment is final', 'lib/r2-batch.mjs', 'if (res.status < 500 && res.status !== 429) attempt = ATTEMPTS', 'attempt = ATTEMPTS', EMPTYING],
+  ['many: a refusal is asked for again and again', 'lib/r2-batch.mjs', 'if (res.status < 500 && res.status !== 429) attempt = ATTEMPTS', '', EMPTYING],
+  ['many: only a token of the account is known', 'lib/r2-batch.mjs', 'if (!(e instanceof CfError)) throw e', 'throw e', EMPTYING],
+  ['many: the secret is the token itself', 'lib/r2-batch.mjs', 'secretAccessKey: sha256(token)', 'secretAccessKey: token', EMPTYING],
+  ['many: what an answer leaves without a name is the object named nothing', 'lib/r2-batch.mjs', "  if (key === undefined) throw new NoKey('the answer names no key for what it did not delete')\n", "  if (key === undefined) return ''\n", EMPTYING],
+  ['many: an answer without a name is asked for again', 'lib/r2-batch.mjs', '        if (e instanceof NoKey) throw e\n', '', EMPTYING],
+  ['many: what an entity stands for is read as an entity again', 'lib/r2-batch.mjs', '  return unxml(key)\n', '  return unxml(unxml(key))\n', EMPTYING],
+  ['destroy: an object that is gone stops it', 'resources.mjs', '`, undefined, { okStatuses: [404] }), now = Date.now', '`), now = Date.now', EMPTYING],
   // D75: hostnames (configure.mjs, lib/domains.mjs, release.mjs, smoke.mjs)
   ['D75: vis detached (the production gateway holds only the domain)', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).slice(0, 1).map('],
   ['D75: vis listed before viz', 'configure.mjs', 'out.routes = hostsOf(plan).map(', 'out.routes = hostsOf(plan).reverse().map('],
@@ -293,7 +308,7 @@ try {
   // not a work tree: go on
 }
 
-const TESTS = ['test/release.test.mjs', 'test/release-checks.test.mjs', 'test/configure.test.mjs', 'test/review-d69.test.mjs', 'test/workflow.test.mjs', 'test/oauth-gate.test.mjs', 'test/resources.test.mjs', 'test/upgrade-production.test.mjs', 'test/domains.test.mjs', 'test/smoke.test.mjs']
+const TESTS = ['test/release.test.mjs', 'test/release-checks.test.mjs', 'test/configure.test.mjs', 'test/review-d69.test.mjs', 'test/workflow.test.mjs', 'test/oauth-gate.test.mjs', 'test/resources.test.mjs', 'test/r2-batch.test.mjs', 'test/upgrade-production.test.mjs', 'test/domains.test.mjs', 'test/smoke.test.mjs']
 // A mutant may name the test files that hold its property (a fifth element); only those run for it.
 const run = (tests = TESTS) => {
   try {

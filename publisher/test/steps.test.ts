@@ -322,7 +322,7 @@ describe('the release before this one (test/m6/) on storage this release left in
     for (const k of ahead) expect(await env.BUCKET.head(k), k).toBeNull()
     const after = await runInDurableObject(old, (_i, s) => dumpOf(s))
     expect(keptRows(after)).toEqual(keptRows(left))
-    expect(after.rows.viz_schema![0]).toMatchObject({ version: 7, compat: 1 })
+    expect(after.rows.viz_schema![0]).toMatchObject({ version: 8, compat: 1 })
 
     // Rolled forward: the manifests are found missing before the commit, written again, and committed.
     await install(capped, after)

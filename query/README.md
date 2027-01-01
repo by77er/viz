@@ -299,7 +299,8 @@ from the coordinator, in parallel with the leaves, strictly after the ledger was
 Each shard, and each missing file, may send a query back to the ledger **three times**;
 the fourth refusal fails the query with 503 `unavailable`. Files fetched by an earlier
 attempt are kept for the next. There is no path on which a refused shard contributes
-"nothing" to an answer.
+"nothing" to an answer. When a missing file fails a query, plan after plan has listed a file that is not
+in R2: that is logged with its key, once for each isolate (`file.missing`; D113, `contracts/say.ts`).
 
 #### Filtered and paged (D48, D54; since 2026-11-19)
 
