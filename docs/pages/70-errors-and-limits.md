@@ -12,7 +12,7 @@ Each API answers errors in the form its clients expect:
 
 | API | Error body |
 |---|---|
-| Control plane, agent JSON API | `application/problem+json`: `{"type": "https://viz.bitcru.sh/problems/<code>", "title", "status", "code", "detail", "fix"}`. `fix` says what to change. A tool's refusal over the agent JSON API also has `error` and `text`, as MCP gives them |
+| Control plane, agent JSON API | `application/problem+json`: `{"type": "https://viz.bitcru.sh/problems/<code>", "title", "status", "code", "detail", "fix"}`. `fix` says what to change, and the address in `type` leads to the code's row below. A tool's refusal over the agent JSON API also has `error` and `text`, as MCP gives them |
 | Monitors API | `{"error": {"code", "message"}}`. A monitor or a rule group that is not valid also has `problems`, each with what to change. `/api/v1/rules` and `/api/v1/alerts` answer as the Prometheus API does |
 | Prometheus and Loki query APIs | `{"status": "error", "errorType", "error"}` (Loki's errors are plain text) |
 | Tempo API | Plain text |
@@ -36,6 +36,8 @@ viz never acknowledges a write it then drops: a write that is not stored is answ
 
 ## Control plane codes {#control-codes}
 
+The address that an error gives as its `type` leads to its code's row, here or under [MCP and agent API codes](#mcp-codes). Which scope a request needs is in the table of [Keys and scopes](/docs/keys-and-scopes#scopes).
+
 {{block:errors-control}}
 
 ## Monitors API codes {#monitors-codes}
@@ -44,9 +46,11 @@ viz never acknowledges a write it then drops: a write that is not stored is answ
 
 ## MCP and agent API codes {#mcp-codes}
 
+The message of an error is `message` on MCP and `detail` in the agent JSON API.
+
 {{block:errors-mcp}}
 
-When the control plane refuses what a tool asked of it, the tool passes on its code, such as `stale-revision`: see [Control plane codes](#control-codes).
+When the control plane refuses what a tool asked of it, the tool passes on its code, such as `stale-revision`: see [Control plane codes](#control-codes). The tools are listed in the [tool catalog](/docs/mcp/tools).
 
 ## Query codes {#query-codes}
 

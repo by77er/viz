@@ -81,6 +81,14 @@ const MUTANTS = [
   ['D51 the page gives another time for a repeat', 'docs/pages/50-dashboards-and-monitors.md', 'a repeat comes every four hours', 'a repeat comes every six hours', { tests: ['test/examples.test.mjs'] }],
   ['D52 the page leaves out a severity that an anomaly monitor can have', 'docs/pages/50-dashboards-and-monitors.md', 'has `page`, `ticket` or `info`', 'has `page` or `ticket`', { tests: ['test/examples.test.mjs'] }],
   ['D53 the settings for `DeadMansSwitch` send every alert to its receiver', 'docs/pages/50-dashboards-and-monitors.md', '"receiver": "viz:default",\n    "group_by": ["alertname"],\n    "routes": [{\n      "receiver": "heartbeat"', '"receiver": "heartbeat",\n    "group_by": ["alertname"],\n    "routes": [{\n      "receiver": "heartbeat"', { tests: ['test/examples.test.mjs'] }],
+  // The address that an error gives as its `type`, and what to do about each code.
+  ['D70 a code of the control plane has no words on what to do', 'docs/lib/generate.mjs', "  'stale-version': 'Read the settings again", "  'stale-settings': 'Read the settings again", R],
+  ['D71 the rows of codes have no address', 'docs/lib/markdown.mjs', "plain(b.head[0]) === 'Code'", "plain(b.head[0]) === 'Error'", R],
+  ['D72 a code in two tables of a page gives two rows one id', 'docs/lib/markdown.mjs', '    if (id === undefined || ids.has(id)) return \'\'', '    if (id === undefined) return \'\'', { tests: ['test/render.test.mjs'] }],
+  ['D73 the address of every error leads to one row', 'docs/build.mjs', 'return [code, `${page}#${codeId(code)}`]', "return [code, `${page}#${codeId('not-found')}`]", R],
+  ["D74 the page leaves out the table of the agents' codes", 'docs/pages/70-errors-and-limits.md', '{{block:errors-mcp}}\n', '', R],
+  ['D76 a row names what the error says by a placeholder', 'docs/lib/generate.mjs', ".replace('{message}', message)", '', R],
+  ['D75 words are kept for a code that is gone', 'docs/lib/generate.mjs', 'if (without.length || gone.length) throw', 'if (without.length) throw', { tests: ['test/render.test.mjs'] }],
   // What Send data says of the senders' files, the paths and the limits (D116).
   ['D56 the printed prometheus.yml loses what is answered 429', 'docs/pages/30-ingest.md', '    queue_config:\n      retry_on_http_429: true\n', '', R],
   ['D57 the printed Collector file has no receivers', 'docs/pages/30-ingest.md', 'receivers:\n  otlp:\n    protocols:\n      grpc:\n      http:\n\n', '', R],
