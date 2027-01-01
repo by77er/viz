@@ -144,6 +144,7 @@ const LIST = [
   ['[keep] the reason stands in the banner and in every panel', ['unit', 'keep'], 'src/shared/Freshness.tsx', "told !== 'no' && errorKind(error) === 'network'", "told === 'no' && errorKind(error) === 'network'", 'told'],
   ['[keep] "now" moves on while nothing is read', ['unit', 'keep'], 'src/dashboards/DashboardsPage.tsx', "const heldAt = told === 'banner' &&", "const heldAt = told === 'over' &&", 'told'],
   ['[keep] a dashboard offers Refresh with a key that is refused', ['keep'], 'src/dashboards/DashboardsPage.tsx', 'isFrozen() || past ? null', 'isFrozen() ? null', 'told'],
+  ['[keep] the line of facts breaks when it counts panels, and all below it moves', ['keep'], 'src/app.css', '.vz-secondary.facts { max-width: none; }\n', '', 'told'],
   ['[keep] every panel of a first load is read out', ['unit', 'keep'], 'src/dashboards/LoadSummary.tsx', "{waiting > 0 ? 'Loading the panels.' :", "{waiting > 0 ? `${answered} of ${total} panels loaded.` :", 'told'],
   // ---- what the gateway serves
   ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings", "/connect"]'],
