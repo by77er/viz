@@ -401,7 +401,7 @@ The property test for I8 and the soak are in `stack/` (`test/compaction.property
 `test/soak.test.ts`). Mutants: `stack/scripts/mutants.mjs compaction` and `review` (run on a
 copy, never in the checkout); results in `stack/README.md`.
 
-**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **98 of 98**, 8 files; `npx tsc --noEmit`
+**D113 as it is now (2026-12-31).** `npx vitest run --maxWorkers=2`: **99 of 99**, 8 files; `npx tsc --noEmit`
 clean. The five days of a kind whose every merge fails, on the source before its review: 1,125 to 1,152 merges a
 day at a run a minute and 24 at a run an hour; now 8 to 12 on the first day and 3 or 4 on each other. Beside 32, 128, 320 or 960 files of a
 closed day that no merge can take, a good file every ten minutes for six days: 47 merges of good files on the first
