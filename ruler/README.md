@@ -1840,6 +1840,8 @@ useless, since groups now decide before anything is forgotten; the line is gone,
 one group became, 492 and 493 what a message may have told when the release changed, 494 to 496 an alert that such a release stored, 497 to 499
 a tenant's rule that shares the watchdog's alert, 500 a pattern for it, 501 a control that does not answer, 502 the
 shortest secret: **16 of 16 killed** (1 January 2027, on a copy). 450 to 486 and the 103 older ones were run again after it, with the same result.
+An edit of the second look at the repairs still survives (N2-8): in `decide`, `(!stale && due(o.row))` made `due(o.row)`, so that an end
+whose `status` is out of date is sent as it is once more. The source is right; the line has no test yet.
 
 Mutants 1–18 are the earlier ones; 19–45 are this task's (the ten asked for are 19, 23,
 24, 25, 27, 29, 30, 34, 36 and 38; the rest guard the properties around them); 46–50 break
@@ -3030,6 +3032,10 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
 - **Two routes with the same matchers that change places and whose receivers are renamed in the same save** seem to be taken
   for each other (`carried`), and then both addresses hear again what fires (D112, seen in the third review's random histories).
   Nothing is lost. Saving the two changes one after the other avoids it.
+- **In the hours after the upgrade to D112's points 7 and 8, an address that answers with a redirect can get the end of an alert many
+  times** (N2-7 of the third review). While the groups that were one before share a `groupKey`, a waiting end is decided again under
+  a new key whenever its `status` is not true any more, also one that waits for `repeat_interval` after a 3xx: 206 times in 30 hours
+  with a neighbour that came and went every 14 minutes, at most once for each `group_interval`, and for a day at most.
 - **The anomaly default (D33, 2026-11-19) rests on two public benchmarks**, and the chosen
   window's SMD score is post hoc (only the 4,000-point window was pre-registered). A default rule
   watches at most 18 series (55 once ring blocks are written) and warms at most about 9 within the

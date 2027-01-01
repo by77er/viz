@@ -153,3 +153,103 @@ N2-1 to N2-4 are gone: across the upgrade the end of One says `firing` under `{}
 pattern goes on getting its heartbeat, and the tenant's own `DeadMansSwitch` is told as over. Of 76 random histories of this release alone
 none ended with a wrong belief and none left a row. Of 48 that change between the releases three ended with a receiver that believed an
 alert still fired, as in the review; these three were not followed.
+
+# Re-check of the repairs
+
+Head `d1d869b6` (repairs in `6979b46d`, documentation in `cab3e2b4`, `main` at `61db654d` merged in). 1 January 2027, 04:38 to 05:25 UTC. Same marks:
+[run] in a copy, in workerd with a fake clock; [read] from the source only. "Old" is `main`'s `ruler/src` at `61db654d`, working on the same stored rows.
+
+## Verdict: approve
+
+N2-1 to N2-6 are repaired. From old to new, 120 random histories ended with no wrong belief; the three that the author did not follow are
+all lost by the old release. Two new minors, N2-7 and N2-8 (a line without a test), need not hold up the merge.
+
+## Findings
+
+### N2-7 (minor, only while groups of the upgrade share a name) an address that answers with a redirect gets an end again at every change of `status` [run]
+
+`putNotifierConfig` in `/openapi.json` promises that after a 3xx "it is sent there again only after `repeat_interval` (one that tells of an end after
+four hours at the latest), or when the settings change", because the message may have arrived. The new rule in `decide` replaces a waiting
+end as soon as its `status` is not true any more, also one that is `parked`, and the new one has a new key. Six, One and Two fire across the
+upgrade, One and Six end, the receiver answers 302 and Two comes and goes every 14 minutes, for 30 hours: One's end is sent 206 times under 206 keys;
+7 times under 2 keys when Two ends once. If the 302 meant "taken", the receiver hears the end 206 times and cannot tell, as the key is new.
+It is bounded: once for each `group_interval` at most, and for a day at most, when the end is given up on.
+Fix: leave a `parked` row alone until `takenUpAt`, and decide it again then.
+
+### For the record, no change asked for
+
+- A name that fires again while its end still waits is told as over first, and as firing at its group's next tick, up to one `group_interval` later.
+  A message says what was true at the tick, as before the repairs and as in Alertmanager [run].
+- After a rollback, an incident that a receiver opened for a new name (`{}:{alertname="Three"}`) is not closed under that key: old tells everything
+  under `{}:{}` [run]. Only for receivers that go by `groupKey`; nothing in the new release can help it.
+
+## 1. Are they repaired?
+
+| | Seen with my own tests [run] | My edit of the source |
+|---|---|---|
+| N2-1 | with Two firing, One's end under `{}:{}` says `firing`; the last end `resolved` | the payload ignores the other group: 2 tests of `wiring` fail. A waiting end is never decided again: 1 test of `wiring` fails |
+| N2-2 | the alert of two rules ends with B's end | repair taken out: `delivery`, "…stored under one of its rules ends with the end of the other" fails |
+| N2-3 | `alertname=~"DeadMans.*"` keeps its five minutes across the upgrade | any pattern names the watchdog: `wiring`, "…nobody who takes whatever comes" fails |
+| N2-4 | the tenant's `DeadMansSwitch` is told as over at 630 s, and nothing after it | who is named for the watchdog hears the end too: `wiring`, "a rule of the tenant with the name and labels of the watchdog…" fails |
+| N2-5 | not with a test of mine | 60 s in place of 3: `wiring`, "control does not answer…" fails |
+| N2-6 | read: empty, or 16 characters | 12 in the schema: `http`, "…documented field by field…" fails |
+
+The edits for N2-2 to N2-6, and a sixth that takes out "a message being sent counts as unanswered" (two tests fail), were in one copy and one run, to save time;
+each has a failing test of its own among the seven. The two for N2-1 ran alone.
+
+One more edit for N2-1 **survived** `delivery`, `destinations`, `wiring`, `belief` and `http` (175 of 175): in `decide`, `(!stale && due(o.row))` made `due(o.row)`. Then an end
+whose `status` is out of date and whose next try is due is sent once more as it is. If that is accepted after the other group's `resolved`, nothing is left to correct it and the incident stays open [read].
+The source is right; the line has no test (N2-8, minor).
+
+## 2. "Decided again under a new key"
+
+- **Twice to a receiver that answered?** No. The rule looks only at rows that still wait, and an accepted one is gone. In 150 random upgrades with a webhook
+  only, or with two addresses, no message repeated what the receiver already had, `status` included. After a lost answer (a timeout) an end can arrive twice
+  with another `status`, under two keys; that is needed for the last one to be true. N2-7 is the exception.
+- **Lose a "resolved"?** No. The replacement carries the same ends, and after refusals, lost answers, evictions, crashes and requests that stay out every
+  receiver believed of each alert what was true in the end. (One history had an end given up after a
+  single 400, because its group had gone with a change of the settings. That is older than the repairs and described in `ruler/README.md`, and the alert was told again when it fired.)
+- **Without end?** No. A group decides once for each tick. With a receiver that always refuses (400) or fails (500) while the status changes every
+  14 minutes, 30 hours took about 1,240 requests, 606 when it changes once: the waits of one message begin anew, those of the address do not.
+  The end is given up on after a day, as before.
+- **Two receivers, one away?** 20 histories: the one that answers waits for nothing and hears nothing twice, the other has the true state when it is back.
+
+## 3. Histories across releases
+
+The author's three are seeds 3001, 4014 and 4021; I recorded at which step nothing stored speaks any more of an alert that the receiver still believes in:
+
+| Seed | Lost at | By |
+|---|---|---|
+| 3001 | 3550 s | old: an end waits, a route moves in the settings |
+| 4021 | 3600 s, after a change at 3510 s | the same |
+| 4014 | 3230 s | old: it ends an alert of two rules with the first end (3200 s), and loses that end when a route moves |
+
+The new release causes none of them. It is the fault that this change repairs, so it can also happen today.
+
+| Direction | Histories | Ended wrong |
+|---|---|---|
+| old to new, once, with faults, two rules for each alert, settings changed | 120 | 0 |
+| new to old, one rule, settings left alone under old | 40 | 0 |
+| old, new, old, the same | 40 | 0 |
+| new to old, one rule, settings changed under old too | 40 | 8, each lost while old ran |
+
+So a rollback by itself loses nothing. After one, moving a route while an end waits can, as it does today. With two rules for an alert, old
+ends it with the first end (documented), and most histories that stop in old then show an alert that fires and is not told.
+
+## 4. The merge
+
+`61db654d` changes two files of `ruler/src`: `index.ts` and the new `bindings.ts`, both for `/healthz`. The result of the merge has no other difference to the branch there [read].
+By hand were merged the changelog, `docs/site.json` (generated) and the imports of `http.test.ts`. The difference to `main` in `shard/src/shard.ts` is a comment.
+I looked through `deploy`, `e2e`, `stack`, `app` and `contracts` for users of the default route, `groupKey` or the watchdog: the e2e suites set their own routes, and nothing expects
+the watchdog at the webhook [read]. I found nothing that the notifier's tests would miss; I did not run the suites of `deploy`, `docs` or `e2e`.
+
+## What I ran, and what not
+
+Random histories: the three sets above; 48 both ways; 150 upgrades judged by `groupKey` and `status` as well as by alert (20 plain, 20 with requests that stay out, 40 with faults,
+20 and 30 with two addresses, 20 refusing); the scripted R1 to R7 of the first review; 30-hour runs with 400, 302 and 500. Unchanged, `delivery`, `destinations`, `wiring`,
+`belief` and `http`: 175 of 175. Not run: the whole suite, the author's mutants 487 to 502, anything on Cloudflare, the app.
+
+### What became of N2-7 and N2-8
+
+Recorded, not repaired here: neither loses an alert, and the first needs a redirect, an end and a neighbour that comes and goes in the hours after the
+upgrade. Both are in `ruler/README.md`, N2-7 under "Risks", N2-8 with the mutants, and are the next change of the notifier.
