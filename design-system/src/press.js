@@ -6,7 +6,7 @@
 (() => {
   if (window.vzPress) return
   window.vzPress = true
-  const PRESSABLE = 'button, a[href], summary, [role^="menuitem"], [role="tab"], [role="option"], label.vz-check, .vz-sort, tr[data-key]'
+  const PRESSABLE = 'button, a[href], summary, [role^="menuitem"], [role="tab"], label.vz-check, .vz-sort, tr[data-key]'
   let held = []
   const release = () => { for (const el of held) el.removeAttribute('data-pressed'); held = [] }
   addEventListener('pointerdown', (e) => {

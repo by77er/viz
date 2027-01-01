@@ -48,16 +48,16 @@ async function main() {
     // ---- sign-in against control
     await page.goto(at(real, Q_RATE))
     await page.waitForSelector('[data-testid=sign-in]')
-    check('real API: without a key the page is the sign-in form (control answers 401 to whoami)', (await page.textContent('[data-testid=sign-in] h1')) === 'No API key in this tab')
+    check('real API: without a key the page is the sign-in form (control answers 401 to whoami)', (await page.textContent('[data-testid=sign-in] h1')) === 'Sign in')
     await page.fill('[data-testid=sign-in-key]', 'viz_0000000000000000_0000000000000000000000000000000000000000')
     await page.click('[data-testid=sign-in-submit]')
     await page.waitForSelector('[data-testid=sign-in-error]')
-    check('real API: a key control never made is refused at the field (HTTP 401)', (await page.textContent('[data-testid=sign-in-error]')).includes('did not accept this key (HTTP 401)'))
+    check('real API: a key control never made is refused at the field (HTTP 401)', (await page.textContent('[data-testid=sign-in-error]')).startsWith('This key was not accepted.'))
     await page.fill('[data-testid=sign-in-key]', keys.write)
     await page.click('[data-testid=sign-in-submit]')
     await page.waitForFunction(() => document.querySelector('[data-testid=sign-in-error]')?.textContent.includes('cannot read metrics'))
     const writeOnly = await page.textContent('[data-testid=sign-in-error]')
-    check('real API: a write-only key is valid, named by its tenant and scope, and refused for Explore; it is not stored', writeOnly.includes('valid for viz-app-e2e') && writeOnly.includes('the write scope') && (await page.evaluate(() => sessionStorage.getItem('viz.key'))) === null, writeOnly)
+    check('real API: a write-only key is valid, named by its tenant and scope, and refused for Explore; it is not stored', writeOnly.includes('This key works for viz-app-e2e') && writeOnly.includes('the write scope') && (await page.evaluate(() => sessionStorage.getItem('viz.key'))) === null, writeOnly)
     await page.fill('[data-testid=sign-in-key]', keys.read)
     await page.click('[data-testid=sign-in-submit]')
     await ready(page)
@@ -87,25 +87,25 @@ async function main() {
     // ---- refusals of the real API, as a person meets them
     await page.goto(at(real, Q_BAD))
     await page.waitForSelector('[data-testid=error-state]')
-    const parse = { message: await page.textContent('[data-testid=error-message]'), advice: await page.textContent('[data-testid=error-advice]'), fix: await page.textContent('[data-testid=error-fix]') }
-    check('real API: a parse error is the API\'s message, who answered, and a button to the character it names', /^1:(\d+): parse error/.test(parse.message) && parse.advice.startsWith('The API answered bad_data with HTTP 400.') && parse.fix === `Go to character ${/^1:(\d+)/.exec(parse.message)?.[1]}`, JSON.stringify(parse))
+    const parse = { title: await page.textContent('[data-testid=error-state] .vz-empty-title'), message: await page.textContent('[data-testid=failure-next]'), server: await page.textContent('[data-testid=server-words]'), fix: await page.textContent('[data-testid=error-fix]') }
+    check('real API: a parse error is the API\'s message, its status, and a button to the character it names', /parse error/i.test(parse.message) && parse.server === 'bad_data, HTTP 400' && /^Go to character \d+$/.test(parse.fix) && parse.title.endsWith(parse.fix.replace('Go to', 'at')), JSON.stringify(parse))
     await page.goto(at(real, Q_RATE, '&step=500ms'))
     await page.waitForSelector('[data-testid=error-state]')
-    const step = { message: await page.textContent('[data-testid=error-message]'), fix: await page.textContent('[data-testid=error-fix]') }
+    const step = { message: await page.textContent('[data-testid=failure-next]'), server: await page.textContent('[data-testid=server-words]'), fix: await page.textContent('[data-testid=error-fix]') }
     await page.click('[data-testid=error-fix]')
     await ready(page)
-    check('real API: a step too small for the range is refused with advice about the step, and "Use the automatic step" runs the query', /maximum resolution/.test(step.message) && step.fix === 'Use the automatic step' && new URL(page.url()).searchParams.get('step') === null, JSON.stringify(step))
+    check('real API: a step too small for the range is refused with advice about the step, and "Use the automatic step" runs the query', /^viz returns at most 11,000 points per series\. Use a larger step\.$/.test(step.message) && /maximum resolution/.test(step.server) && step.fix === 'Use the automatic step' && new URL(page.url()).searchParams.get('step') === null, JSON.stringify(step))
     await page.goto(at(real, 'no_such_metric_total'))
     await page.waitForSelector('[data-testid=empty-state]')
     check('real API: a query that matches nothing is the empty state', true)
     await page.goto(at(real, 'limitk(1, up)'))
     await page.waitForSelector('[data-testid=error-state]')
-    check('real API: PromQL viz does not run is said as such', (await page.textContent('[data-testid=error-advice]')).includes('viz does not run this part of PromQL yet'), await page.textContent('[data-testid=error-advice]'))
+    check('real API: PromQL viz does not run is said as such', (await page.textContent('[data-testid=error-state]')).startsWith('viz cannot run this query yet'), await page.textContent('[data-testid=error-state]'))
     // ---- dashboards: control's list and specs, and every panel's queries on the real query API
     await page.goto(`${real}/dashboards`)
-    await page.waitForSelector('[data-testid=no-permission]')
-    const refusedText = (await page.textContent('[data-testid=no-permission]')).replace(/\s+/g, ' ')
-    check('real API: the key that reads metrics only is told, in control\'s words, that it cannot read dashboards', refusedText.includes('This needs one of the scopes: admin, dashboards:read, dashboards:write, dashboards:apply.') && refusedText.includes('has read.'), refusedText)
+    await page.waitForSelector('[data-testid=list-error][data-kind=scope]')
+    const refusedText = (await page.textContent('[data-testid=list-error]')).replace(/\s+/g, ' ')
+    check('real API: the key that reads metrics only is told that it cannot read dashboards, which scope does, and what it has; control\'s own words follow', refusedText.startsWith('Your key cannot read dashboardsSign in with a key that has the dashboards:read scope. Your key has read.') && refusedText.includes('HTTP 403') && /one of the scopes: admin, dashboards:read, dashboards:write, dashboards:apply/i.test(refusedText), refusedText)
     const dashCtx = await lib.contextWithKey(browser, keys.dash)
     const onReal = await dashCtx.newPage()
     lib.onPageError(onReal, (e) => errors.push(e.message))
@@ -145,7 +145,7 @@ async function main() {
       check(`real API: ${id} reads the same on the real API as on the mock, panel by panel (state, figures, table, legend, text)`, r.length === n && differing.length === 0, differing.length ? `differs in ${differing.join(', ')}: real ${JSON.stringify(r.find((p) => p.id === differing[0])).slice(0, 300)} / mock ${JSON.stringify(m.find((p) => p.id === differing[0])).slice(0, 300)}` : r.map((p) => `${p.id}:${p.state}`).join(' '))
       if (id === 'pod_capacity') {
         const failedPanel = r.find((p) => p.id === 'sample')
-        check('real API: the query viz does not run fails its panel only, with the API\'s own answer; the query that matches nothing is an empty state', failedPanel.state === 'failed' && failedPanel.error.includes('The API answered unsupported with HTTP 422.') && r.filter((p) => p.state === 'answered').length === 5 && r.find((p) => p.id === 'restarts').empty, failedPanel.error)
+        check('real API: the query viz does not run fails its panel only, with the API\'s own answer; the query that matches nothing is an empty state', failedPanel.state === 'failed' && /^This panel's query does not work in viz/.test(failedPanel.error) && /unsupported, HTTP 422: limitk/.test(failedPanel.error) && r.filter((p) => p.state === 'answered').length === 5 && r.find((p) => p.id === 'restarts').empty, failedPanel.error)
       }
     }
     await onReal.goto(`${real}/dashboards?id=service_red&from=${T0}&to=${T1}`)
@@ -172,7 +172,7 @@ async function main() {
     const listed = await owner.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.trim()))
     check('real API (D83): Settings lists the tenant\'s keys from control: the owner key (this tab), app-read, app-write, app-dash; the first key is gone', listed[0] === 'owner (this tab)' && ['app-read', 'app-write', 'app-dash'].every((n) => listed.includes(n)) && !listed.includes('first admin key'), listed.join(' | '))
     const ownerRow = (await owner.locator('[data-testid=key-row]').first().textContent()).replace(/\s+/g, ' ')
-    check('real API (D83): the owner key\'s row: its five scopes in words, made by the first admin key, last data use not reported (control reports none yet), the last admin key', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(ownerRow) && /by first admin key/.test(ownerRow) && /Not reported/.test(ownerRow) && !/never/i.test(ownerRow) && /The last admin key/.test(ownerRow), ownerRow)
+    check('real API (D83): the owner key\'s row: its five scopes in words, made by the first admin key, no word on its last use (control reports none yet), the last admin key', /Read your metrics; Read dashboards and their history; Read monitors and their alerts; Acknowledge and silence monitors; Manage this tenant/.test(ownerRow) && /by first admin key/.test(ownerRow) && !/reported|never|last used/i.test(ownerRow) && /The last admin key/.test(ownerRow), ownerRow)
     // A key made and deleted through the app, against control.
     const name = `real-e2e-${Date.now().toString(36)}`
     await owner.click('[data-testid=new-key]')

@@ -8015,8 +8015,8 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
 
 - **One structured metadata value may take nearly all of its row's 64 KiB**, and not 8,192 bytes, which is a stream label's limit: a log
   record lost its line for one long stack trace (ING-F3). It takes two releases, because an engine from before refuses a whole batch that
-  holds such a value: this one reads them, and edge stores them once `INGEST_LOG_VALUE_BYTES` says so, which the release tool allows only
-  over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
+  holds such a value: the first (#69) reads them, and the second sets `INGEST_LOG_VALUE_BYTES`, so that edge stores them, which the release
+  tool allows only over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
   To raise a label's limit too would have put such values into every batch, index fragment and answer that names the stream.
 - **How many attributes an event or a link left out is one of its attributes**, `otel.dropped_attributes_count`, the name OpenTelemetry
   gives it for formats without a field of their own. A field would be a column in three formats and two releases, for a number that is
@@ -8212,69 +8212,6 @@ change is what the eye follows.
 session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
 than 400 ms, not its end.
 
-## D119. A view is a row that says what it is, a line that says what is true, and then the data (design system, version 10)
-
-**Draft of 2027-01-01.** The parts, the rules and the composed screens are in `design-system/`; no page of
-the app uses them yet, and no independent design review has seen them. It replaces the two-row top bar of
-D92 once the pages have moved. ("The review" below is `design-system/reviews/platform-2026-12/design.md`.)
-
-**Decision.** What stands round the data gives way to the data; the type, the colours, one blue button per
-view, truthful states and undo in place stay as they are.
-
-- **a. The first screen is counted**, at 1440 by 900, 720 by 900 and 400 by 800 px. At 1440 a view of results
-  gives a third or more of it to data, its answer starts in the upper half, and beside the row of its name it
-  has one row of controls (three where a query is typed). What is true of the whole view is said once, in its
-  head. `tools/first-screen.mjs` counts, `tools/audit.mjs` fails.
-- **b. What left each panel, and where it went.** Text form, table, description, step and "Open in
-  Explore": the panel's menu, which is always visible. Age: the view's head, and "8 of 11 panels updated
-  just now" with a note on the panel that is old, so one age cannot hide a panel that stopped. The limit:
-  the words at its line and the number's state line. Zoom: dragging with a mouse, `+` and `−` on the
-  keyboard, and with a finger the two buttons under a chart that is alone on its view (Explore, a monitor,
-  a panel opened alone); a tap on a dashboard's chart stays the reading of a point, so "Open alone" is in
-  the menu and not on the plot.
-- **c. A border of 3:1 only where the line is what identifies the control** (WCAG 1.4.11): fields, ticks, a
-  typed query. A button is identified by its words or its icon.
-- **d. Fifteen icons**, drawn here, 16 px, one stroke, only for acts everybody knows, each with a name and a
-  tooltip. No icon stands for a thing that has a word.
-- **e. The range is one control for every view**: the words, then an arrow each way that moves by half the
-  range. The arrows stand after the words, so pressing again never misses. Typed times keep the panel open.
-- **f. The bar is one row at every width**, with the count of what fires. Under 380 px the mark goes.
-- **g. Search finds things before it runs commands**: what needs attention, then monitors, dashboards,
-  metrics and labels, then commands.
-- **h. The first act of a view never moves.** The row is held at its right end; what happened is said in the
-  head's line, with Undo or Try again there; no press counts for half a second after a button's word changed.
-- **i. A monitor that cannot watch has a mark of its own** (not a grey dash), no graph and no Silence, stands
-  right after what fires and nobody has, and is counted in the bar when nothing fires.
-- **j. A list's columns are as wide as their words**, so a name and its value stay together; what is left of
-  the row is empty at its right end. Where a list folds, its row's menu stands on the line of the columns that
-  stay (version 6 kept it off that line, when it was a word as long as "Actions…" and not one sign).
-- **k. An agent's words carry its name once in a view's head, and always on a claim**; not on every line.
-- **l. Log lines open in place.** On a phone a line at rest is its time and its message.
-- **m. Metrics, logs and traces are three forms of one page.** The plot takes what the window leaves, 320 to
-  720 px high, its series in a table of 312 px beside it.
-- **n. A wall shows pages and never scrolls.** Its band is red only while something fires here that nobody
-  has, and it says when the wall is old; it never says that nothing fires when it does not know.
-- **o. The page before sign-in works without "stay signed in"**, which waits for the owner; the page for an
-  unknown address needs no script, names no tenant and does not repeat the address.
-- **p. Half a screen is a width of its own** (from 640 to 1200 px: a window beside another, or 200% zoom). A
-  list of six columns folds as on a phone; the name and its acts stand side by side or one under the other,
-  whole; what is open from a list takes the place of the list and of the question that found it.
-- **q. New classes where the anatomy changes**; the old parts stay until the last page has moved.
-
-**Why.** Measured by the review on the app of c98a86f: no chart on a dashboard's first screen (the first at
-y 927 of 900), Explore's chart on 15% of it, a monitor's on 10%, "Open in Explore" ten times on a page.
-Counted on the composed screens (1 January 2027, Chromium on the build machine), a dashboard, Explore and a
-monitor: data on 38%, 50% and 35% of the first screen at 1440 px, 28%, 52% and 32% at 720, 27%, 40% and 29%
-on a phone.
-
-**Alternatives.** (a) Tighter spacing in the same anatomy (the November study's first patch): the repeats
-stay, and they are most of the height. (b) A density switch: two systems to keep true, and the person has
-to know that it exists. (c) Hide the menu until the pointer is over a panel: a finger and a keyboard never
-find it. (d) Tables across the whole width: 500 px between a name and its value at 1440.
-
-**Would change if.** The independent review or people at work do not find what moved into a menu; the owner
-decides on the session; a screen reader's user needs the text form in the open.
-
 ## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
 
 **Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
@@ -8364,6 +8301,76 @@ root element in the document: it is there also when the script throws.
 **Would change if.** The deploy's own key, (c) under what a deploy checks, passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
 deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
 release has to be known to something that does not hold the deploy's token.
+
+## D122. What the app shows is read again while somebody looks at it, and says how old it is when it cannot be
+
+**Decision.** A page of the app reads what it shows again by itself. The time to the next read runs from the end of the last one, so a
+slow API is not asked faster than it answers.
+
+| What | Read again |
+|---|---|
+| The lists of monitors, dashboards and keys; one monitor with its chart | every 30 s |
+| A dashboard's panels, over a range that ends "now" | as often as its `time.refresh` says, but never more often than every 10 s; without one, as often as its step, but never more often than every 30 s; with `0s` not by itself |
+| A dashboard's document; the values of its variables | every 5 min; every hour |
+| A range that has ended; Explore's result | not by itself |
+| Anything, on a page nobody can see | not at all, and at once when it is looked at again, if it is older than 5 s |
+| What a busy API refused | after the wait it asked for |
+| What needs another key, or a query that cannot run as it is written | not by itself |
+
+What nobody asked for, nobody may notice. A panel's newer answer is drawn when the page is idle, one panel at a time, never during a
+scroll, and not in a panel somebody is reading (its crosshair, its zoom, the focus in its legend). It waits until they are done. A
+dashboard is not asked for during a scroll either: a read that is due waits for a pause, and then its requests and their answers go one at a
+time. A request that was sent waits for a pause for 20 s at most, so that its answer is never taken for none.
+
+**A read that fails takes nothing off the screen.** What is there stays and says for how long it has not been updated, and why. When the
+API cannot be reached at all, the reason is one banner at the top of every page and stands nowhere else; the app then tries the API every
+10 s and reads everything again at the first answer. The banner comes a second after the connection is lost and stays for two at least, so
+that a phone that changes its network does not move the page; that it is over is said to a screen reader without interrupting it. A
+failure that time does not repair is said where the figures are, in viz's own words, with "Try again". Only what was never read has an error
+in its place.
+
+**What is asked for without an answer takes nothing away either.** Another range, query, filter or search while the API cannot be reached
+leaves the earlier answer on screen as what it is ("Showing 07:24 to 10:24, the previous range"), and is read by itself when the connection is
+back. A refusal is different: it is an answer to what was asked, and takes the place of the earlier one.
+
+**Nothing is said past the last reading.** A monitor that cannot be read was firing at that time, for as long as it had been firing by then
+("Was firing at 10:24, since 09:47 (37 min)"). The band over its firing ends there, and a range that ends "now" is not read as now. A forecast
+("Fires at 10:30 if it holds") goes when its time has come without a reading. A monitor that was deleted, or that the key may no
+longer read, is not read again, and neither is its chart, so "What you see is from 10:24" is true of the whole page.
+
+**"Now" is viz's.** Each answer's `Date` gives bounds for the difference between the device's clock and viz's. While no difference at all
+is possible, none is assumed. Otherwise every "now" in the app, the end of each range among them, is corrected by the middle of the
+bounds, and from 30 s on a banner says how wrong the device is. Without a `Date` that the app may read, nothing changes.
+
+**Alternatives.** (a) The API tells the page what is new (a WebSocket or an event stream): a panel's answer is an evaluation over a
+range, so something would have to evaluate it on a clock for each open page, and keep a connection and an object for it. The work is
+the same and the place for it is dearer. For the state of monitors, which change seldom, it is the better way once 30 s is too long.
+(b) Longer intervals: a minute halves a cost that is small (below), and somebody who watches an incident waits longer than they believe.
+(c) One request for all panels of a dashboard: the evaluation costs the same, one slow query holds up the others, and one refusal has to
+be told apart inside an answer. The fee for a request from outside is US$0.30 of the 1.60 for a million. (d) Only the panels in view: it
+saves on long dashboards, but a panel scrolled to is then old at the moment it is looked at, and the text of the whole dashboard has
+parts of different ages. (e) Nothing by itself, as it was: a wall display kept its first drawing for ever and said "updated just now" of
+nothing. (f) Emptying a panel whose read failed, as it was: the last known figure is worth more than the message, if its age is beside it.
+(g) Reading the chart of a deleted monitor on, since its metrics are still there: the page would have parts of two ages and need a sentence for each.
+For the clock: (h) asking a time service: one more request and one more address in the page's policy for what every answer has already.
+
+**What it costs.** Counted, on the mock: a dashboard of twelve panels sends 17 requests each time it is drawn. Measured on Cloudflare on
+1 January 2027, at list prices: US$1.60 a million for a panel's question on a small tenant (1.51 to 1.94 for other queries over an hour or a day), 0.65 to 0.69 for a list. Modelled from the
+two: a wall that shows this dashboard day and night, every 30 s, sends at most 2,880 × 17 = 48,960 requests a day and 288 reads of its
+document, for US$0.07 to 0.10 a day, about US$2 to 3 a month; at the least interval of 10 s three times that. A list left open and in
+view sends 2,880 requests a day, for US$0.002. The price of a question over much more data was not measured. What would settle it: the
+same twelve questions over a tenant of 100,000 series, by the method of the measurement above.
+
+**What it costs somebody who scrolls.** Measured on a GitHub runner, a dashboard of 20 panels read every 10 s and scrolled for 24 s, at
+1440 px and at 400 px with a CPU four times slower: no frame dropped, as before. With only the drawing held back it was 14 to 26 frames on
+the slow one (`app/README.md`).
+
+**Why.** An outage is the moment when this app is looked at, and the moment when its own reads fail. A page that is quietly old, or that
+goes blank because one read failed, misleads then. A device a minute ahead asked for a minute that has no samples yet, and its rates
+were too low without a word.
+
+**Would change if** a tenant has hundreds of walls, or a question is found to cost ten times as much (then (d), and a longer default); or
+if 30 s is too long to learn that a monitor fires (then (a), for monitors alone).
 
 ## D124. /openapi.json says what every route answers, the Reference is made from it, and the services' tests hold their answers to it
 

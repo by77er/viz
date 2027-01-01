@@ -61,10 +61,10 @@ const step = (line) => ({ line, checks: 0 })
  * be set (workerd's). `clocks`: also run weekly at the times that break a test which takes today for granted.
  */
 export const JOBS = [
-  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 157)], clocks: true },
-  { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 129)], clocks: true },
-  { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 88)], clocks: true },
-  { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 135)], clocks: true },
+  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 180)], clocks: true },
+  { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 163)], clocks: true },
+  { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 150)], clocks: true },
+  { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 140)], clocks: true },
   { name: 'layers', ...APP, commands: [suite('node e2e/layers.cjs', 212)] },
   { name: 'errors, prod, spacing', ...APP, commands: [suite('node e2e/errors.cjs', 14), suite('node e2e/prod.cjs', 24), suite('node e2e/spacing.cjs', 479)], clocks: true },
   { name: 'approval page', ...APP, commands: [suite('node e2e/connect.cjs', 955)], engines: false },

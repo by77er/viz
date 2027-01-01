@@ -25,16 +25,10 @@ export function tokenCss(t) {
   const typeCss = `:root {\n${typeProps}\n}\n${typeClasses}\n`
   return { tokensCss, typeCss }
 }
-/** The mono draws `>=`, `!=`, `=~` and `->` as one sign each. What is set in it is compared, copied or typed, so every sign stands as it is
-    written: wherever a rule sets the mono, its ligatures go. `font` sets them back to the font's own, so the line stands after each, in that rule. */
-export const withoutLigatures = (css, t) => {
-  const mono = t.type.groups.flatMap((g) => g.styles.filter((s) => (s.family ?? g.family) === 'mono').map((s) => s.name))
-  return css.replace(new RegExp(`(font: var\\(--text-(?:${mono.join('|')})\\)|font-family: var\\(--font-mono\\));?`, 'g'), '$1; font-variant-ligatures: none;')
-}
 export function buildCss(root) {
   const t = JSON.parse(readFileSync(root + 'project/tokens.json', 'utf8'))
-  const { tokensCss, ...type } = tokenCss(t), typeCss = withoutLigatures(type.typeCss, t)
-  const src = withoutLigatures(readFileSync(root + 'src/components.css', 'utf8'), t)
+  const { tokensCss, typeCss } = tokenCss(t)
+  const src = readFileSync(root + 'src/components.css', 'utf8')
   // Self-hosted faces, and a fallback face with matched metrics so text does not move when the font arrives.
   const faces = t.type.fonts.map((f) => `@font-face { font-family: "${f.family}"; src: url("fonts/${basename(f.file)}") format("woff2"); font-weight: ${f.weight}; font-style: normal; font-display: swap; }`).join('\n')
   const fallback = `@font-face { font-family: "Schibsted Grotesk Fallback"; src: local("Arial"), local("Liberation Sans"), local("Helvetica"); size-adjust: 102.07%; ascent-override: 95.7%; descent-override: 25.3%; line-gap-override: 0%; }`

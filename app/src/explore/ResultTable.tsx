@@ -7,7 +7,7 @@ export interface TableRow {
   /** The series' full name, for a result of one series with no label to tell it by. */
   full: string
   labels: Record<string, string>
-  /** The latest value in the range, and when it was sampled (epoch seconds). */
+  /** The latest value in the range, as it came (NaN and ±Infinity too), and when it was sampled (epoch seconds). */
   last: number | null
   lastAt: number | null
   /** `last` in the chart's unit and words (charts/spec.ts, `figuresOf`): the legend's figure. */
