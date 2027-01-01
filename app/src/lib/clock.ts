@@ -7,6 +7,9 @@ import { recording } from './recording'
  */
 export const now = (): number => recording()?.frozenAt ?? Date.now()
 
+/** An instant the device's clock stamped (`Date.now()`: when an answer arrived, as the query cache keeps it), by the app's clock. */
+export const fromDevice = (ms: number): number => ms
+
 /** Whether the app's clock stands still: this is a recording. */
 export const isFrozen = (): boolean => recording() !== null
 

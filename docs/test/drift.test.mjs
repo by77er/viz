@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadFacts, liveMcp } from '../lib/sources.mjs'
+import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
 const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
@@ -80,16 +80,18 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.limits.tenantFields,
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
+    ...f.errors.monitors.map((e) => e.code),
     'remote_write', // Prometheus's name for it
     ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
-    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required'],
+    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval', 'group_wait'],
     // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions, now and before.
     ...['delta_to_cumulative', 'otlp_http', 'sending_queue', 'min_size', 'max_size', 'send_batch_size', 'send_batch_max_size', 'http_server_request_duration_seconds', 'http_server_duration_milliseconds'],
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
     // What an OTLP log record is found under (contracts/LOGS.md), and an OpenTelemetry attribute's second half.
-    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name'],
+    ...['severity_text', 'severity_number', 'trace_id', 'span_id', 'unknown_service', 'availability_zone', 'service_namespace', 'deployment_environment_name', 'scope_name', 'scope_version', 'event_name'],
+    'forward_to', // Alloy's
     // The metric Python's instrumentations still send, and the label with its route.
     ...['http_server_duration_milliseconds_bucket', 'http_target'],
   ])
@@ -120,11 +122,29 @@ test('every scope a page names is a scope, and every scope is explained', () => 
   for (const s of f.oauth.scopes) assert.ok(f.control.scopes.includes(s), `OAuth offers ${s}, which control does not have`)
 })
 
+test('no error of the monitors API escapes the scan of its source', () => {
+  const codes = f.errors.monitors.map((e) => e.code)
+  const src = join(HERE, '../ruler/src')
+  let seen = 0
+  for (const file of readdirSync(src).filter((n) => n.endsWith('.ts'))) {
+    const text = readFileSync(join(src, file), 'utf8')
+    for (const m of text.matchAll(/new ApiError\(([^,]*),([^,]*),/g)) {
+      assert.match(`${m[1]},${m[2]}`, /^\d{3}, '[a-z_]+'$/, `ruler/src/${file}: an error whose status or code the scan cannot read`)
+      seen++
+    }
+    for (const [, code] of text.matchAll(/\bcode(?:: | = )'([a-z_]+)'/g)) assert.ok(codes.includes(code), `ruler/src/${file}: ${code}`)
+  }
+  assert.ok(seen >= 12, `only ${seen}`)
+  // What a key that is refused gets, which no ApiError carries.
+  for (const [status, code] of [[401, 'unauthorized'], [403, 'forbidden']]) assert.deepEqual(f.errors.monitors.find((e) => e.code === code)?.statuses, [status], code)
+})
+
 test('every error code a page names is one the code raises, and every one is listed', () => {
   const codes = new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))
   const prompts = new Set(live.prompts.map((p) => p.name))
   for (const c of codes) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${c}\``), `errors-and-limits does not list ${c}`)
   for (const e of f.errors.query) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${e.errorType}\``), `no ${e.errorType}`)
+  for (const e of f.errors.monitors) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${e.code}\` | \`${e.statuses.join('`, `')}\``), `no ${e.code} of the monitors API`)
   // A kebab-case code span is an error code, or one of these words that are not.
   const words = new Set(['streamable-http', 'server-card', 'api-catalog', 'claude-readonly', 'viz-data', 'viz-key', 'service-doc', 'service-desc', 'getting-started', 'insufficient-scope', 'x-www-form-urlencoded', 'x-protobuf', 'mcp-server-card', 'linkset-json'])
   // The rules a warning in `lint` can name for a query (control/src/querycheck.ts).
@@ -151,6 +171,13 @@ test('the numbers on the pages are the code\'s: limits, lifetimes and rate limit
   for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
 })
 
+test('Send data divides a tenant\'s limits as the product\'s own configuration does', () => {
+  const spread = Number(/^ *"DEFAULT_POOL": ".*\\"spread\\":(\d+)/m.exec(readFileSync(join(ROOT, 'stack/wrangler.jsonc'), 'utf8'))[1])
+  const words = { 2: 'two parts, each with half the limit' }[spread]
+  assert.ok(words, `a tenant's data is spread over ${spread} shards: say so on Send data and on Settings, and here`)
+  assert.ok(md['/docs/ingest.md'].includes(words) && md['/docs/control.md'].includes('at most half of the active series'))
+})
+
 test('every link of the app into the documentation leads to a page, and to a part of it that is there', () => {
   const links = []
   for (const file of readdirSync(join(HERE, '../app/src'), { recursive: true }).filter((n) => n.endsWith('.tsx'))) {
@@ -172,6 +199,7 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
   for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
   const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
   for (const [p, v] of Object.entries(f.ruler.openapi.paths)) assert.deepEqual(openapi.paths[p], rename(v), p)
+  assert.deepEqual(openapi.webhooks, rename(f.ruler.openapi.webhooks), 'what viz sends')
   const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
   const gatewayPaths = [...f.gateway.controlOauthPaths, ...f.mcp.prmPaths, ...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
   for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
@@ -181,7 +209,7 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
 })
 
 test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
-  const statuses = Object.fromEntries(f.gateway.ingestPaths.filter((p) => p !== '/api/v1/push').map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
+  const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
   const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
   assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
   for (const [p, got] of Object.entries(statuses)) {

@@ -825,7 +825,7 @@ describe('notifications', { concurrency: true }, () => {
     assert.deepEqual(again, read.json.config)
   })
 
-  test('MON-52 of two monitors with one name, the one that still fires is not reported as resolved when the other recovers', { skip: needsSink, todo: 'MON-F12: monitors with the same name and labels share one alert in the notifier: "resolved" is sent, and nothing after it' }, async () => {
+  test('MON-52 of two monitors with one name, the one that still fires is not reported as resolved when the other recovers', { skip: needsSink }, async () => {
     const g = await group('twin', [])
     for (const threshold of [10, 100]) await made({ name: 'Twin', group: g.name, interval: '10s', query: `e2e_mon_ring{${R},scn="twin"}`, condition: { op: '>', threshold } })
     const f = g.feed((n) => [{ labels: { __name__: 'e2e_mon_ring', run: runId, scn: 'twin', who: 'a' }, value: n < 2.5 ? 200 : 50 }])
@@ -834,7 +834,7 @@ describe('notifications', { concurrency: true }, () => {
     assert.deepEqual(said(await got('twin')), ['firing a'])
   })
 
-  test('MON-53 a monitor names the receiver that its firing alert was sent to', { skip: needsSink, todo: "MON-F16: `notifies` is worked out from the monitor's own labels, so a route on a label of the series, as here, is left out" }, async () => {
+  test('MON-53 a monitor names the receiver that its firing alert was sent to', { skip: needsSink }, async () => {
     const g = await ring('names', ['a'], () => true)
     await g.reached(1)
     await g.stop()
@@ -900,7 +900,7 @@ describe('notifications', { concurrency: true }, () => {
 describe('notifications, one test at a time', () => {
   before(configured)
 
-  test('MON-51 a route added to the notifier config does not send the messages of the other routes again', { skip: needsSink, todo: "MON-F6: a route's place in the list is part of its groups' identity, so every firing alert of the routes after the new one is sent again, under a new Idempotency-Key" }, async () => {
+  test('MON-51 a route added to the notifier config does not send the messages of the other routes again', { skip: needsSink }, async () => {
     const g = await ring('steady', ['a', 'b', 'c'], () => true)
     await g.reached(1)
     assert.deepEqual(said(await got('steady')).sort(), ['firing a', 'firing b', 'firing c'])
@@ -910,8 +910,7 @@ describe('notifications, one test at a time', () => {
     assert.equal((await got('steady')).length, 3)
   })
 
-  test('MON-47 a receiver that takes eight seconds to answer does not hold up the messages to another', { skip: needsSink, todo: 'MON-F5: a new alert is decided only when the requests that are out have ended, so it can wait for as long as the slow receiver takes' }, async () => {
-    // By itself, because for now it holds up those of every other test too.
+  test('MON-47 a receiver that takes eight seconds to answer does not hold up the messages to another', { skip: needsSink }, async () => {
     const [slow, fast] = await Promise.all([ring('slow', ['a', 'b', 'c'], () => true), ring('fast', ['a'], (_, n) => n > 0.5)])
     await Promise.all([slow.reached(3), fast.reached(4)])
     await Promise.all([slow.stop(), fast.stop()])

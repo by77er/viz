@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ControlApiError, PromApiError } from '../api/client'
-import { answerLine, errorKind } from '../api/errors'
+import { errorKind } from '../api/errors'
 import type { Actor, DashboardList, DashboardSummary } from '../api/types'
 import { formatAge, useWaiting } from '../explore/waiting'
-import { Ago } from '../monitors/Status'
+import { ReadFailure } from '../shared/Failure'
+import { Freshness, OldDataBanner } from '../shared/Freshness'
+import { useRead } from '../shared/useRead'
+import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
 import { useSession } from '../shell/session'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import type { DashboardsSearch } from './model'
@@ -56,7 +57,7 @@ export function changedWords(iso: string, nowMs: number): { n: string; rest: str
 
 export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
   const navigate = useNavigate()
-  const { client, connectionId, signOut } = useSession()
+  const { client, connectionId } = useSession()
   const q = search.q ?? ''
   const tag = search.tag ?? ''
 
@@ -64,18 +65,9 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
     document.title = 'Dashboards · viz'
   }, [])
 
-  const list = useQuery<DashboardList, Error>({
-    queryKey: listKey(connectionId, q, tag),
-    queryFn: ({ signal }) => client.dashboards({ q, tag, limit: PAGE }, { signal }),
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-  })
+  const list = useRead<DashboardList>({ key: listKey(connectionId, q, tag), read: (opts) => client.dashboards({ q, tag, limit: PAGE }, opts), keepPrevious: true })
   // The tags to choose from are those of every dashboard, not of the ones the search left.
-  const all = useQuery<DashboardList, Error>({
-    queryKey: listKey(connectionId, '', ''),
-    queryFn: ({ signal }) => client.dashboards({ limit: PAGE }, { signal }),
-    staleTime: 30_000,
-  })
+  const all = useRead<DashboardList>({ key: listKey(connectionId, '', ''), read: (opts) => client.dashboards({ limit: PAGE }, opts) })
   const tags = useMemo(() => [...new Set((all.data?.items ?? []).flatMap((d) => d.tags))].sort(), [all.data])
 
   // ---- the search field: typed here, asked for a moment after the last keystroke.
@@ -104,23 +96,22 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
     void navigate({ to: '/dashboards', search: {}, replace: true })
   }
 
-  const waiting = list.isFetching
+  const { data, error, waiting } = list
   const wait = useWaiting(waiting)
-  const error = list.isError ? list.error : null
-  const data = error ? undefined : list.data
   const filtered = q !== '' || tag !== ''
   // Every dashboard is here: in order of name. Some are not: in the API's order (by id), and the caption says so.
   const whole = !!data && data.items.length === data.total
   const rows = useMemo(() => (data ? (data.items.length === data.total ? [...data.items].sort((a, b) => a.name.localeCompare(b.name, 'en')) : data.items) : []), [data])
   const now = clockNow()
-  const forbidden = error instanceof PromApiError && error.status === 403
-  const firstRun = !!data && data.total === 0 && !filtered && !list.isPlaceholderData
+  const forbidden = !data && error !== null && errorKind(error) === 'scope'
+  const firstRun = !!data && data.total === 0 && !filtered && !list.previous
   // A recording is never read again: when it was read is the notice's instant, so the head does not say it.
   const recorded = isFrozen()
   const subLines = recorded ? undefined : '2'
 
   return (
     <div className="vz-page" data-testid="dashboards-list">
+      {data && <OldDataBanner error={error} at={list.at} what="dashboards" />}
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title">Dashboards</h1>
@@ -131,11 +122,11 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
               {!recorded && (
                 <>
                   <br />
-                  Read <Ago ms={list.dataUpdatedAt} />.
+                  <Freshness at={list.at} error={error} />
                 </>
               )}
             </p>
-          ) : !error && !firstRun && !(data && all.data) ? (
+          ) : !error && !firstRun && !list.cancelled && !(data && all.data) ? (
             <p className="vz-page-sub" data-lines={subLines} data-waiting="" data-testid="dashboards-sub" />
           ) : null}
         </div>
@@ -176,48 +167,20 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
       )}
 
       <section className="vz-panel-body" aria-label="Dashboards" aria-busy={waiting} data-testid="dashboards-region">
-        {wait.shown && (
-          <div className="vz-progress" data-unmeasured="" data-testid="list-progress">
-            <div className="vz-progress-text">
-              <span role="status">Asking the API for the dashboards.</span>
-              <span className="vz-qty" aria-hidden="true">
-                {(wait.elapsedMs / 1000).toFixed(1)} s
-              </span>
-            </div>
-          </div>
-        )}
-        {error ? (
-          forbidden ? (
-            <NoPermission error={error} onSignIn={() => signOut('left')} />
-          ) : errorKind(error) === 'recording' ? (
+        <WaitingLine wait={wait} words="Loading dashboards." onCancel={list.cancel} focusAfter="[data-testid=try-again]" testId="list-progress" />
+        {list.cancelled && data && <StoppedLine words="This is the previous search." onAgain={list.ask} />}
+        {!data && error ? (
+          errorKind(error) === 'recording' ? (
             <RecordingRefusal error={error} what="dashboards" testId="list-refused">
               <Link to="/dashboards" search={{}} className="vz-link" data-testid="list-refused-back">
                 See every dashboard
               </Link>
             </RecordingRefusal>
           ) : (
-            <div className="vz-empty" role="alert" data-testid="list-error">
-              <p className="vz-empty-title">
-                <span className="vz-mark" data-state="critical" />
-                The dashboards could not be listed
-              </p>
-              <p data-testid="list-error-message">{error.message}</p>
-              <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : 'Ask again; if it keeps failing, note the time and report it.'}
-              </p>
-              <div className="vz-controls">
-                {errorKind(error) === 'auth' ? (
-                  <button className="vz-button" data-size="sm" onClick={() => signOut('refused')}>
-                    Sign in again
-                  </button>
-                ) : (
-                  <button className="vz-button" data-size="sm" onClick={() => void list.refetch()} aria-busy={waiting} data-testid="list-retry">
-                    Ask again
-                  </button>
-                )}
-              </div>
-            </div>
+            <ReadFailure error={error} what="dashboards" asking={waiting} onAgain={list.ask} testId="list-error" />
           )
+        ) : !data && list.cancelled ? (
+          <Stopped onAgain={list.ask} />
         ) : firstRun ? (
           <section className="vz-start" data-testid="list-first-run" aria-labelledby="no-dashboards">
             <h2 className="vz-section-title" id="no-dashboards">
@@ -268,7 +231,7 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
                   <span className="vz-qty">{rows.length}</span> of <span className="vz-qty">{data.total}</span> dashboards, the first by id. Search to narrow the list
                 </>
               )}
-              {list.isPlaceholderData ? '. Showing the previous search' : ''}.
+              {list.previous ? '. Showing the previous search' : ''}.
             </p>
             <div className="vz-table-wrap">
               <table className="vz-table" data-fold="wide" role="table">
@@ -342,34 +305,5 @@ function Row({ d, now }: { d: DashboardSummary; now: number }) {
         )}
       </td>
     </tr>
-  )
-}
-
-/** The key may not read dashboards: what the API said, what it needs, and the way to another key. */
-export function NoPermission({ error, onSignIn }: { error: Error; onSignIn: () => void }) {
-  const { session } = useSession()
-  const scopes = session.status === 'in' ? (session.identity?.scopes ?? null) : null
-  return (
-    <div className="vz-empty" role="alert" data-testid="no-permission">
-      <p className="vz-empty-title">
-        <span className="vz-mark" data-state="critical" />
-        This key cannot read dashboards
-      </p>
-      <p data-testid="no-permission-message">
-        {error.message}
-        {scopes ? (
-          <>
-            {' '}
-            The key this tab signed in with has {scopes.length ? <span className="vz-qty">{scopes.join(', ')}</span> : 'no scopes'}.
-          </>
-        ) : null}
-      </p>
-      <p>{error instanceof ControlApiError && error.fix ? 'Explore still works with this key. To see dashboards, sign in with a key that has the dashboards:read scope.' : 'Sign in with a key that has the dashboards:read scope.'}</p>
-      <div className="vz-controls">
-        <button className="vz-button" data-size="sm" onClick={onSignIn} data-testid="no-permission-sign-in">
-          Sign in with another key
-        </button>
-      </div>
-    </div>
   )
 }

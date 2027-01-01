@@ -1,16 +1,18 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolve } from '../../../dashboard/src/index.ts'
 import { SEED_DASHBOARDS } from '../../mock/dashboards'
 import { createMockApi } from '../../mock/handler'
 import { PromApiError, PromClient } from '../api/client'
 import { setRecording } from '../lib/recording'
 import { resolveFor } from './model'
-import { DashboardStore, NotSent } from './store'
+import { DashboardStore, earlierIn, isBehind, isBlocked, NotSent, STOP_AFTER_MS, type Question } from './store'
 
 const T1 = Date.UTC(2026, 10, 18, 12, 30) / 1000
 const W = { start: T1 - 3 * 3600, end: T1, step: 60 }
 const spec = (id: string) => SEED_DASHBOARDS.find((d) => d.spec.metadata.id === id)!.spec
 const KEY = 'viz_storeTestKey00000_storeTestSecret000000000000000000000000'
+/** What a load asks, by its range. */
+const Q = (range: string, over: Partial<Question> = {}): Question => ({ revision: '1', range, values: '[]', ...over })
 
 interface Seen {
   url: string
@@ -60,7 +62,7 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const h = harness()
     const store = new DashboardStore(h.client)
     const r = resolveFor(spec('services_overview'), {}, W)
-    store.load(r, W, 'a')
+    store.load(r, W, Q('a'))
     expect(store.summary()).toEqual({ total: 12, answered: 0, failed: 0, waiting: 12 })
     await settle(store)
     expect(store.summary()).toEqual({ total: 12, answered: 12, failed: 0, waiting: 0 })
@@ -74,7 +76,7 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
   it('the key goes in the Authorization header of every request and in no URL or body', async () => {
     const h = harness()
     const store = new DashboardStore(h.client)
-    store.load(resolveFor(spec('service_red'), { service: 'orders' }, W), W, 'a')
+    store.load(resolveFor(spec('service_red'), { service: 'orders' }, W), W, Q('a'))
     await settle(store)
     await h.client.dashboards({ q: 'check', tag: 'on-call', limit: 200 })
     await h.client.dashboard('service_red')
@@ -93,14 +95,14 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const h = harness()
     const store = new DashboardStore(h.client)
     const r = resolveFor(spec('pod_capacity'), {}, W)
-    store.load(r, W, 'a')
+    store.load(r, W, Q('a'))
     await settle(store)
     expect(store.summary()).toEqual({ total: 6, answered: 5, failed: 1, waiting: 0 })
     const failed = store.get('sample')
     expect(failed.error).toBeInstanceOf(PromApiError)
     expect(failed.error).toMatchObject({ status: 422, errorType: 'unsupported' })
     expect(failed.result).toBeNull()
-    for (const id of ['cpu', 'memory', 'durations', 'restarts', 'notes']) expect(store.get(id), id).toMatchObject({ error: null, waiting: false, stale: false })
+    for (const id of ['cpu', 'memory', 'durations', 'restarts', 'notes']) expect(store.get(id), id).toMatchObject({ error: null, waiting: false, stale: null })
     expect(store.get('cpu').result!.data.cpu).toHaveLength(12)
     // Matched nothing: an answer, not an error.
     expect(store.get('restarts').result!.data.restarts).toEqual([])
@@ -115,7 +117,7 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const broken = { ...base, queries: { ...base.queries, cpu: { lang: 'promql' as const, expr: 'topk($service, pod_cpu_usage_cores)' }, by_status: { lang: 'logql' as const, expr: '{app="x"}' } } }
     const r = resolve(broken, { variables: { service: 'not a number' } })
     expect(r.queries.cpu!.error).toBeDefined()
-    store.load(r, W, 'a')
+    store.load(r, W, Q('a'))
     await settle(store)
     expect(store.get('cpu').error).toBeInstanceOf(NotSent)
     expect(store.get('statuses').error).toBeInstanceOf(NotSent)
@@ -130,12 +132,12 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const r = resolveFor(spec('checkout_path'), {}, W)
     // Two panels, so that both ranges' requests fit in the six (a request that ignores its abort keeps its place until it ends).
     const two = { ...r, panels: { 'orders.rate': r.panels['orders.rate']!, 'orders.latency': r.panels['orders.latency']! }, order: ['orders.rate', 'orders.latency'] }
-    store.load(two, W, 'range A')
+    store.load(two, W, Q('A'))
     await new Promise((res) => setTimeout(res, 5))
     const first = h.gates.splice(0)
     expect(first).toHaveLength(2)
     const W2 = { start: W.start + 3600, end: W.end + 3600, step: 60 }
-    store.load(two, W2, 'range B')
+    store.load(two, W2, Q('B'))
     // The requests of range A were told to stop.
     expect(h.seen.slice(0, 2).every((s) => s.signal?.aborted)).toBe(true)
     await new Promise((res) => setTimeout(res, 5))
@@ -147,16 +149,16 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     for (const id of two.order) {
       const s = store.get(id)
       expect(s.result!.window, id).toEqual(W2)
-      expect(s).toMatchObject({ waiting: false, stale: false, error: null })
+      expect(s).toMatchObject({ waiting: false, stale: null, error: null })
     }
     expect(store.summary()).toEqual({ total: 2, answered: 2, failed: 0, waiting: 0 })
     // And the other order: range A's answers arrive first, while range B still waits. Nothing of A is drawn as B's.
     const h2 = harness({ hold: true, deaf: true })
     const store2 = new DashboardStore(h2.client)
-    store2.load(two, W, 'range A')
+    store2.load(two, W, Q('A'))
     await new Promise((res) => setTimeout(res, 5))
     const stale = h2.gates.splice(0)
-    store2.load(two, W2, 'range B')
+    store2.load(two, W2, Q('B'))
     await new Promise((res) => setTimeout(res, 5))
     stale.forEach((g) => g())
     await new Promise((res) => setTimeout(res, 20))
@@ -170,28 +172,28 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const h = harness({ hold: true })
     const store = new DashboardStore(h.client)
     const r = resolveFor(spec('checkout_path'), {}, W)
-    store.load(r, W, 'range A')
+    store.load(r, W, Q('A'))
     await new Promise((res) => setTimeout(res, 5))
     h.release()
     await settle(store)
-    store.load(r, W, 'range A')
-    expect(store.get('orders.rate')).toMatchObject({ waiting: true, stale: false })
+    store.load(r, W, Q('A'))
+    expect(store.get('orders.rate')).toMatchObject({ waiting: true, stale: null })
     const W2 = { start: W.start + 3600, end: W.end + 3600, step: 60 }
-    store.load(resolveFor(spec('checkout_path'), {}, W2), W2, 'range B')
+    store.load(resolveFor(spec('checkout_path'), {}, W2), W2, Q('B'))
     const waiting = store.get('orders.rate')
-    expect(waiting).toMatchObject({ waiting: true, stale: true })
+    expect(waiting).toMatchObject({ waiting: true, stale: 'range' })
     expect(waiting.result!.window).toEqual(W)
     await new Promise((res) => setTimeout(res, 5))
     h.release()
     await settle(store)
-    expect(store.get('orders.rate')).toMatchObject({ waiting: false, stale: false })
+    expect(store.get('orders.rate')).toMatchObject({ waiting: false, stale: null })
     expect(store.get('orders.rate').result!.window).toEqual(W2)
   })
 
   it('leaving the view aborts every request in flight, sends none of the waiting ones, and nothing is delivered afterwards', async () => {
     const h = harness({ hold: true })
     const store = new DashboardStore(h.client)
-    store.load(resolveFor(spec('services_overview'), {}, W), W, 'a')
+    store.load(resolveFor(spec('services_overview'), {}, W), W, Q('a'))
     await new Promise((res) => setTimeout(res, 5))
     expect(h.seen).toHaveLength(6)
     store.dispose()
@@ -206,7 +208,7 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
   it('Cancel ends one panel\'s wait and no other\'s; running it again answers it', async () => {
     const h = harness({ hold: true })
     const store = new DashboardStore(h.client)
-    store.load(resolveFor(spec('checkout_path'), {}, W), W, 'a')
+    store.load(resolveFor(spec('checkout_path'), {}, W), W, Q('a'))
     await new Promise((res) => setTimeout(res, 5))
     store.cancelPanel('checkout.rate')
     await new Promise((res) => setTimeout(res, 5))
@@ -237,7 +239,7 @@ describe('a 429 to a dashboard\'s panels', () => {
       return api.fetch(input, { ...init, signal: undefined })
     }
     const store = new DashboardStore(new PromClient({ token: KEY, fetch: fetchFn }))
-    store.load(resolveFor(spec('checkout_path'), {}, W), W, 'a')
+    store.load(resolveFor(spec('checkout_path'), {}, W), W, Q('a'))
     return { h, store }
   }
   const wait = (ms: number) => new Promise((res) => setTimeout(res, ms))
@@ -264,7 +266,7 @@ describe('a 429 to a dashboard\'s panels', () => {
     store.dispose()
   })
 
-  it('on a live deployment stays each panel\'s own error: nothing is asked again by itself', async () => {
+  it('on a live deployment stays each panel\'s own error, and the page is told to leave viz alone for as long as it asked', async () => {
     const { h, store } = limited()
     await settle(store)
     const sent = h.asked
@@ -272,6 +274,254 @@ describe('a 429 to a dashboard\'s panels', () => {
     await wait(1200)
     expect(h.asked).toBe(sent)
     expect(store.summary()).toEqual({ total: 4, answered: 0, failed: 4, waiting: 0 })
+    expect(store.reading()).toMatchObject({ reading: false, error: { status: 429, retryAfterMs: 1000 } })
     store.dispose()
+  })
+})
+
+/** An API that can be told to refuse, for one panel's query or all; and a store that has loaded the checkout path's four panels from it. */
+async function loaded(id = 'checkout_path') {
+  const api = createMockApi({ requireToken: 'r', dashboardsToken: KEY })
+  const h = { bodies: [] as string[], refuse: null as null | ((body: string) => Response | Error | null), hold: false, gates: [] as (() => void)[] }
+  const fetchFn: typeof fetch = async (input, init) => {
+    const body = typeof init?.body === 'string' ? init.body : ''
+    h.bodies.push(body)
+    if (h.hold)
+      await new Promise<void>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason as Error), { once: true })
+        h.gates.push(resolve)
+      })
+    const no = h.refuse?.(body)
+    if (no instanceof Error) throw no
+    return no ?? api.fetch(input, { ...init, signal: undefined })
+  }
+  const store = new DashboardStore(new PromClient({ token: KEY, fetch: fetchFn }))
+  store.load(resolveFor(spec(id), {}, W), W, Q('A'))
+  await settle(store)
+  h.bodies.length = 0
+  return { h, store, release: () => h.gates.splice(0).forEach((g) => g()) }
+}
+const refusal = (status: number, errorType: string, headers: Record<string, string> = {}) => new Response(JSON.stringify({ status: 'error', errorType, error: 'no' }), { status, headers: { 'Content-Type': 'application/json', ...headers } })
+const later = (s: number) => ({ start: W.start + s, end: W.end + s, step: W.step })
+const drawn = async (store: DashboardStore) => {
+  for (let i = 0; i < 400 && (store.reading().reading || i < 4); i++) await new Promise((r) => setTimeout(r, 2))
+  await new Promise((r) => setTimeout(r, 30))
+}
+
+describe('a dashboard reads again by itself (D122)', () => {
+  it('says nothing: no panel waits, what is drawn stays until its next answer is, and the facts line does not change', async () => {
+    const { h, store, release } = await loaded()
+    const before = store.get('orders.rate').result
+    let renders = 0
+    store.subscribe('orders.rate', () => renders++)
+    let facts = 0
+    store.subscribeSummary(() => facts++)
+    h.hold = true
+    store.again(later(60))
+    await new Promise((r) => setTimeout(r, 5))
+    expect(store.reading().reading).toBe(true)
+    expect(store.get('orders.rate')).toMatchObject({ waiting: false, stale: null, error: null })
+    expect(store.get('orders.rate').result).toBe(before)
+    expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
+    release()
+    await drawn(store)
+    expect(store.get('orders.rate').result!.window).toEqual(later(60))
+    expect(renders).toBe(1)
+    expect(facts).toBe(0)
+  })
+
+  it('a second read does not begin while one is under way, nor does one before anything was loaded', async () => {
+    const { h, store, release } = await loaded()
+    h.hold = true
+    store.again(later(60))
+    await new Promise((r) => setTimeout(r, 5))
+    const sent = h.bodies.length
+    store.again(later(120))
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.bodies).toHaveLength(sent)
+    release()
+    await drawn(store)
+    expect(store.get('orders.rate').result!.window).toEqual(later(60))
+    const fresh = new DashboardStore(new PromClient({ fetch: () => Promise.reject(new Error('never')) }))
+    fresh.again(W)
+    expect(fresh.reading()).toEqual({ reading: false, endedAt: 0, error: null })
+  })
+
+  it('a panel that could not be read again keeps its figures and their age, and says why once for the page; the next answer ends it', async () => {
+    const { h, store } = await loaded()
+    const had = store.get('checkout.rate').result!
+    h.refuse = () => refusal(503, 'unavailable', { 'Retry-After': '7' })
+    store.again(later(60))
+    await drawn(store)
+    const s = store.get('checkout.rate')
+    expect(isBehind(s)).toBe(true)
+    expect(isBlocked(s)).toBe(false)
+    expect(s.result).toBe(had)
+    expect(store.summary()).toMatchObject({ total: 4, answered: 4, failed: 0, waiting: 0, behind: [{ kind: 'busy', why: 'viz is busy', panels: 4, since: Math.min(...['orders.rate', 'orders.latency', 'checkout.rate', 'checkout.latency'].map((id) => store.get(id).result!.receivedAt)) }] })
+    expect(store.reading()).toMatchObject({ reading: false, error: { status: 503, retryAfterMs: 7000 } })
+    h.refuse = null
+    store.again(later(120))
+    await drawn(store)
+    expect(isBehind(store.get('checkout.rate'))).toBe(false)
+    expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
+    expect(store.reading().error).toBeNull()
+  })
+
+  it('the same reason said again a moment later is no change of the line that says it', async () => {
+    const { h, store } = await loaded()
+    h.refuse = () => refusal(503, 'unavailable')
+    store.again(later(60))
+    await drawn(store)
+    let facts = 0
+    store.subscribeSummary(() => facts++)
+    store.again(later(120))
+    await drawn(store)
+    expect(facts).toBe(0)
+  })
+
+  it('without the network the figures stay, and a refused key counts before a busy viz', async () => {
+    const { h, store } = await loaded()
+    h.refuse = () => new TypeError('Failed to fetch')
+    store.again(later(60))
+    await drawn(store)
+    expect(store.summary()).toMatchObject({ answered: 4, failed: 0, behind: [{ kind: 'network', panels: 4 }] })
+    expect(store.reading().error).toMatchObject({ errorType: 'network' })
+    let n = 0
+    h.refuse = () => (n++ === 0 ? refusal(503, 'unavailable') : refusal(401, 'unauthorized'))
+    store.again(later(120))
+    await drawn(store)
+    expect(store.reading().error).toMatchObject({ status: 401 })
+  })
+
+  it('a query that cannot run as it is written is not sent again, nor is a note; Refresh sends it', async () => {
+    const { h, store } = await loaded('pod_capacity')
+    expect(store.get('sample').error).toMatchObject({ errorType: 'unsupported' })
+    store.again(later(60))
+    await drawn(store)
+    expect(h.bodies.some((b) => b.includes('limitk'))).toBe(false)
+    expect(h.bodies.length).toBeGreaterThan(3)
+    h.bodies.length = 0
+    store.load(resolveFor(spec('pod_capacity'), {}, W), W, Q('A'), 'refresh')
+    await settle(store)
+    expect(h.bodies.some((b) => b.includes('limitk'))).toBe(true)
+  })
+
+  it('over a range that has ended only what had no answer is asked again', async () => {
+    const { h, store } = await loaded()
+    let n = 0
+    h.refuse = () => (n++ === 0 ? refusal(503, 'unavailable') : null)
+    store.again(later(60))
+    await drawn(store)
+    h.refuse = null
+    h.bodies.length = 0
+    store.again()
+    await drawn(store)
+    expect(h.bodies).toHaveLength(1)
+    expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
+    store.again()
+    expect(h.bodies).toHaveLength(1)
+  })
+
+  it('what arrives waits while somebody reads the panel, and no other panel waits for it', async () => {
+    const { store } = await loaded()
+    let reading = true
+    const withdraw = store.readBy('orders.rate', () => reading)
+    store.again(later(60))
+    await drawn(store)
+    expect(store.get('orders.rate').result!.window).toEqual(W)
+    expect(store.get('checkout.rate').result!.window).toEqual(later(60))
+    reading = false
+    await new Promise((r) => setTimeout(r, 700))
+    expect(store.get('orders.rate').result!.window).toEqual(later(60))
+    withdraw()
+  })
+
+  it('a change of range takes its place: what was read meanwhile is never drawn, and the panel says it shows the range before', async () => {
+    const { h, store, release } = await loaded()
+    store.readBy('orders.rate', () => true)
+    store.again(later(60))
+    await drawn(store)
+    h.hold = true
+    store.expect('range')
+    expect(store.get('orders.rate')).toMatchObject({ waiting: true, stale: 'range' })
+    store.load(resolveFor(spec('checkout_path'), {}, later(9000)), later(9000), Q('B'))
+    await new Promise((r) => setTimeout(r, 700))
+    expect(store.get('orders.rate').result!.window).toEqual(W)
+    release()
+    await settle(store)
+    expect(store.get('orders.rate')).toMatchObject({ waiting: false, stale: null })
+    expect(store.get('orders.rate').result!.window).toEqual(later(9000))
+  })
+
+  it('after leaving, nothing that was read is drawn', async () => {
+    const { store } = await loaded()
+    let reading = true
+    store.readBy('orders.rate', () => reading)
+    store.again(later(60))
+    await drawn(store)
+    store.dispose()
+    reading = false
+    await new Promise((r) => setTimeout(r, 700))
+    expect(store.get('orders.rate').result!.window).toEqual(W)
+  })
+})
+
+describe('a panel whose question changed', () => {
+  it('says which part of the question its figures are an earlier answer to', () => {
+    expect(earlierIn(Q('A'), Q('A'))).toBeNull()
+    expect(earlierIn(Q('A'), Q('B', { values: 'x', revision: '2' }))).toBe('range')
+    expect(earlierIn(Q('A'), Q('A', { values: 'x', revision: '2' }))).toBe('values')
+    expect(earlierIn(Q('A'), Q('A', { revision: '2' }))).toBe('revision')
+  })
+
+  it('has nothing to show when the new question failed: that is not old data, the panel says what failed', async () => {
+    const { h, store } = await loaded()
+    h.refuse = () => refusal(503, 'unavailable')
+    store.load(resolveFor(spec('checkout_path'), {}, later(9000)), later(9000), Q('B'))
+    await settle(store)
+    const s = store.get('orders.rate')
+    expect(isBlocked(s)).toBe(true)
+    expect(isBehind(s)).toBe(false)
+    expect(store.summary()).toEqual({ total: 4, answered: 0, failed: 4, waiting: 0 })
+    // Read again by itself, it is answered.
+    h.refuse = null
+    store.again(later(9060))
+    await drawn(store)
+    expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
+  })
+
+  it('Refresh over figures that could not be read again: they stay, and say so until they have been', async () => {
+    const { h, store, release } = await loaded()
+    h.refuse = () => refusal(500, 'internal')
+    store.again(later(60))
+    await drawn(store)
+    h.refuse = null
+    h.hold = true
+    store.load(resolveFor(spec('checkout_path'), {}, later(120)), later(120), Q('A'), 'refresh')
+    expect(store.get('orders.rate')).toMatchObject({ waiting: true, stale: null, error: { status: 500 } })
+    expect(isBehind(store.get('orders.rate'))).toBe(true)
+    await new Promise((r) => setTimeout(r, 5))
+    release()
+    await settle(store)
+    expect(store.get('orders.rate')).toMatchObject({ waiting: false, error: null })
+  })
+
+  it('a request without an answer is stopped after 60 s, and its figures say so', async () => {
+    const { h, store } = await loaded()
+    vi.useFakeTimers()
+    try {
+      h.hold = true
+      store.again(later(60))
+      await vi.advanceTimersByTimeAsync(STOP_AFTER_MS - 1)
+      expect(store.reading().reading).toBe(true)
+      await vi.advanceTimersByTimeAsync(2)
+      expect(store.reading().reading).toBe(false)
+      expect(store.get('orders.rate')).toMatchObject({ halted: 'stopped', error: null })
+      expect(isBehind(store.get('orders.rate'))).toBe(true)
+      expect(store.summary().behind).toMatchObject([{ kind: 'stopped', why: 'viz did not answer within 60 s', panels: 4 }])
+    } finally {
+      vi.useRealTimers()
+      store.dispose()
+    }
   })
 })

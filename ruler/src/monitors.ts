@@ -105,7 +105,7 @@ export function runbookLink(v: string): string {
  * Check a monitor document and turn it into the alerting rule that implements it.
  * Problems are addressed by the monitor's own field names.
  */
-export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string[] | null): { ok: true; plan: MonitorPlan } | { ok: false; errors: ValidationError[] } {
+export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string[]): { ok: true; plan: MonitorPlan } | { ok: false; errors: ValidationError[] } {
   const errors: ValidationError[] = []
   const err = (path: string, message: string, fix: string) => void errors.push({ path, message, fix })
   if (!isObject(input)) return { ok: false, errors: [{ path: '', message: 'a monitor is an object', fix: 'Send { "name": ..., "query": ..., "condition": { "op": ">", "threshold": 0.5 } }.' }] }
@@ -191,8 +191,7 @@ export function planMonitor(input: unknown, meta: MonitorMeta, receivers: string
   if (typeof noData !== 'string' || !MODES.includes(noData as NoDataMode)) err('noData', `noData must be one of ${MODES.join(', ')}`, 'Use "ok" (resolve), "alerting" (fire after noDataFor) or "keep" (keep the last state).')
   const notify = str('notify', 256)
   if (notify !== undefined) {
-    if (receivers === null) err('notify', 'no notifier config is set, so there is nobody to notify', 'Save the notifier config (receivers and routes) first, or leave "notify" out.')
-    else if (!receivers.includes(notify)) err('notify', `receiver "${notify}" is not defined`, receivers.length > 0 ? `Use one of: ${receivers.join(', ')}.` : 'Add a receiver to the notifier config.')
+    if (!receivers.includes(notify)) err('notify', `receiver "${notify}" is not defined`, `Use one of: ${receivers.join(', ')}. Others are added in the notifier config.`)
   }
   const runbookUrl = str('runbookUrl', MAX_RUNBOOK)
   const runbook = (path: string, v: unknown) => {
@@ -402,6 +401,7 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     owner: rule.monitor?.owner ?? '',
     notify: rule.labels[RECEIVER_LABEL] ?? null,
     notifies: notify?.receivers ?? [],
+    notifiesDependsOnSeries: notify?.depends ?? false,
     noData: rule.noData?.mode ?? 'ok',
     noDataForMs: rule.noData?.forMs ?? 0,
     startInvestigation: rule.monitor?.startInvestigation ?? false,

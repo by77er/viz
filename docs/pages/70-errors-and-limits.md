@@ -13,6 +13,7 @@ Each API answers errors in the form its clients expect:
 | API | Error body |
 |---|---|
 | Control plane, agent JSON API | `application/problem+json`: `{"type": "https://viz.bitcru.sh/problems/<code>", "title", "status", "code", "detail", "fix"}`. `fix` says what to change. A tool's refusal over the agent JSON API also has `error` and `text`, as MCP gives them |
+| Monitors API | `{"error": {"code", "message"}}`. A monitor or a rule group that is not valid also has `problems`, each with what to change. `/api/v1/rules` and `/api/v1/alerts` answer as the Prometheus API does |
 | Prometheus and Loki query APIs | `{"status": "error", "errorType", "error"}` (Loki's errors are plain text) |
 | Tempo API | Plain text |
 | Remote Write, Loki push | Plain text naming what was refused and how much was written |
@@ -24,7 +25,7 @@ Each API answers errors in the form its clients expect:
 
 | Status | Retry? |
 |---|---|
-| `400`, `404`, `405`, `409`, `413`, `415`, `422` | No: change the request. A 409 says what changed underneath (a stale revision, a name taken) |
+| `400`, `404`, `405`, `409`, `410`, `413`, `415`, `422` | No: change the request. A 409 says what changed underneath (a stale revision, a name taken) |
 | `401`, `403` | No: change the credential or its scopes |
 | `428` | No: send the precondition it names (a base revision) |
 | `429` | Yes, after `Retry-After`. Nothing was stored or changed |
@@ -37,9 +38,15 @@ viz never acknowledges a write it then drops: a write that is not stored is answ
 
 {{block:errors-control}}
 
+## Monitors API codes {#monitors-codes}
+
+{{block:errors-monitors}}
+
 ## MCP and agent API codes {#mcp-codes}
 
 {{block:errors-mcp}}
+
+When the control plane refuses what a tool asked of it, the tool passes on its code, such as `stale-revision`: see [Control plane codes](#control-codes).
 
 ## Query codes {#query-codes}
 

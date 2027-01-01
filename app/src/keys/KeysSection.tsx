@@ -1,10 +1,16 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useBlocker, useNavigate } from '@tanstack/react-router'
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ControlApiError, PromApiError } from '../api/client'
 import { createKey, deleteKey, fieldOf, listKeys, refusedForSure, rotateKey, setKeyDisabled, type ApiKey, type Issued, type KeyList } from '../api/keys'
 import type { Identity } from '../api/types'
-import { useWaiting, WAIT } from '../explore/waiting'
+import { useWaiting } from '../explore/waiting'
+import { now as clockNow } from '../lib/clock'
+import { READ_EVERY_MS } from '../lib/readAgain'
+import { ReadFailure } from '../shared/Failure'
+import { Freshness, OldDataBanner } from '../shared/Freshness'
+import { useRead } from '../shared/useRead'
+import { Stopped, WaitingLine } from '../shared/Waiting'
 import { useSession } from '../shell/session'
 import './keys.css'
 import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, FIRST_ROWS, rowsInWindow, isLastAdmin, isThisTab, lastAdminWords, kvRefusedWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
@@ -111,7 +117,7 @@ const lost = (e: Error) => {
   return /did not answer/.test(m) ? m : `The answer was lost: ${m.charAt(0).toLowerCase()}${m.slice(1)}`
 }
 /** The time a list was read again: what it shows is true as of then, since a write whose answer was lost may still land (review d83-keys-r2, N-5). */
-const at = () => when(Date.now(), Date.now())
+const at = () => when(clockNow(), clockNow())
 
 function KeysManager({ identity }: { identity: Identity }) {
   const { client, connectionId, keyLabel, signIn, signOut: forget } = useSession()
@@ -123,25 +129,15 @@ function KeysManager({ identity }: { identity: Identity }) {
   }
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['keys', connectionId], [connectionId])
-  const list = useQuery<KeyList>({ queryKey, queryFn: ({ signal }) => listKeys(client, { signal }), retry: false, staleTime: 0 })
-  const waiting = list.isFetching && !list.data
-  const wait = useWaiting(waiting)
-  const [stopped, setStopped] = useState<null | 'cancelled' | 'timeout'>(null)
-  const stop = (why: 'cancelled' | 'timeout') => {
-    setStopped(why)
-    void queryClient.cancelQueries({ queryKey })
-  }
-  // The waiting table: stop at 60 s, keep nothing, say so (design review M6).
-  useEffect(() => {
-    if (waiting && wait.elapsedMs >= WAIT.stopAfter) stop('timeout')
-  })
+  const list = useRead<KeyList>({ key: queryKey, read: (opts) => listKeys(client, opts), every: READ_EVERY_MS })
+  const wait = useWaiting(list.waiting)
   // The clock the words are written against: the answer's time, moved on every 30 s (ages, "expired"). Not set in an effect, which would draw the list twice.
-  const [tick, setTick] = useState(() => Date.now())
+  const [tick, setTick] = useState(() => clockNow())
   useEffect(() => {
-    const t = setInterval(() => setTick(Date.now()), 30_000)
+    const t = setInterval(() => setTick(clockNow()), 30_000)
     return () => clearInterval(t)
   }, [])
-  const now = Math.max(tick, list.dataUpdatedAt)
+  const now = Math.max(tick, list.at)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const returnTo = useRef<string>('[data-testid=new-key]')
   const [busy, setBusy] = useState<string | null>(null)
@@ -208,7 +204,7 @@ function KeysManager({ identity }: { identity: Identity }) {
   // When each id was marked in this tab: a list fetched before then cannot know the key yet.
   const markedAt = useRef(new Map<string, number>())
   const markUnsaved = (id: string, on: boolean) => {
-    if (on) markedAt.current.set(id, Date.now())
+    if (on) markedAt.current.set(id, clockNow())
     setUnsaved((cur) => {
       const next = on ? [...new Set([...cur, id])] : cur.filter((x) => x !== id)
       writeUnsaved(next)
@@ -218,12 +214,13 @@ function KeysManager({ identity }: { identity: Identity }) {
   // Forget ids of keys that no longer exist, by a list fetched after they were marked.
   useEffect(() => {
     if (!list.data) return
-    const live = unsaved.filter((id) => list.data.items.some((k) => k.id === id) || (markedAt.current.get(id) ?? 0) >= list.dataUpdatedAt)
+    const { items } = list.data
+    const live = unsaved.filter((id) => items.some((k) => k.id === id) || (markedAt.current.get(id) ?? 0) >= list.at)
     if (live.length !== unsaved.length) {
       writeUnsaved(live)
       setUnsaved(live)
     }
-  }, [list.data, list.dataUpdatedAt, unsaved])
+  }, [list.data, list.at, unsaved])
 
   const actionsOf = (id: string) => `[data-testid="key-actions-${id}"]`
   const open = (d: DialogState, from: string) => {
@@ -237,9 +234,10 @@ function KeysManager({ identity }: { identity: Identity }) {
     focusWhenDrawn(focus ?? returnTo.current)
   }
   const reread = () => void queryClient.invalidateQueries({ queryKey })
-  /** The list as control has it now, or null when it could not be read. */
+  /** The list as control has it now, or null when it could not be read. A read under way may have left before the write it is asked about. */
   const fresh = async (): Promise<KeyList | null> => {
     try {
+      await queryClient.cancelQueries({ queryKey })
       return await queryClient.fetchQuery({ queryKey, queryFn: ({ signal }) => listKeys(client, { signal }), staleTime: 0 })
     } catch {
       return null
@@ -262,14 +260,14 @@ function KeysManager({ identity }: { identity: Identity }) {
       keyId: k.id,
       tone: 'done',
       mark: disabled ? 'silenced' : 'ok',
-      text: `${lead} ${disabled ? 'Disabled' : 'Enabled'} by this tab at ${when(Date.now(), Date.now())}.${disabled ? ' Anything using it is refused (a sender may get through for up to a minute while caches expire).' : ''}`,
-      action: isLastAdmin(k, keys, Date.now(), unsaved) && !disabled ? undefined : { label: disabled ? 'Enable' : 'Disable', run: () => toggle({ ...k, disabled }, !disabled) },
+      text: `${lead} ${disabled ? 'Disabled' : 'Enabled'} by this tab at ${when(clockNow(), clockNow())}.${disabled ? ' Anything using it is refused (this can take a minute).' : ' It can take a minute until it works.'}`,
+      action: isLastAdmin(k, keys, clockNow(), unsaved) && !disabled ? undefined : { label: disabled ? 'Enable' : 'Disable', run: () => toggle({ ...k, disabled }, !disabled) },
     })
     setKeyDisabled(client, k.id, disabled)
       .then(({ kv }) => {
         reread()
         // Enabled, but its record refused (D88): it does not work, and the note says so (review d83-keys-r4, N4-1).
-        if (kv === 'refused' && !disabled) setNote({ keyId: k.id, tone: 'failed', text: kvRefusedWords('enable', k.name, null, Date.now()), action: { label: 'Disable', run: () => toggle({ ...k, disabled: false }, true) } })
+        if (kv === 'refused' && !disabled) setNote({ keyId: k.id, tone: 'failed', text: kvRefusedWords('enable', k.name, null, clockNow()), action: { label: 'Disable', run: () => toggle({ ...k, disabled: false }, true) } })
         else setNote(doneNote(''))
         focusWhenDrawn('[data-testid=key-note-action]')
       })
@@ -289,22 +287,20 @@ function KeysManager({ identity }: { identity: Identity }) {
         } else if (after) {
           setNote({ keyId: k.id, tone: 'unknown', text: `${lost(e)} The list read again at ${at()} shows “${k.name}” still ${disabled ? 'enabled' : 'disabled'}.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
         } else {
-          setNote({ keyId: k.id, tone: 'unknown', text: `${lost(e)} The list could not be read again, so whether “${k.name}” was ${verb}d is not known.`, action: { label: 'Ask again', run: () => toggle(k, disabled) } })
+          setNote({ keyId: k.id, tone: 'unknown', text: `${lost(e)} The list could not be read again, so whether “${k.name}” was ${verb}d is not known.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
         }
         focusWhenDrawn('[data-testid=key-note-action]')
       })
       .finally(() => setBusy(null))
   }
 
-  const error = list.error as Error | null
-  const forbidden = error instanceof PromApiError && error.status === 403
-  const refused = error instanceof PromApiError && error.status === 401
-  const usage = list.data?.usage ?? null
+  // Nothing tells control yet when a key was last used (control/README.md); the column comes with the first key that has a time.
+  const usesRecorded = keys.some((k) => k.lastUsedAt !== null)
   const ownAdmin = keys.find((k) => thisTab(k))
   const onlyAdminKeyInTab = !!ownAdmin && keys.length > 0 && !keys.some((k) => !k.scopes.includes('admin') && k.scopes.includes('read') && !k.disabled)
 
   return (
-    <div className="vz-sections" aria-busy={list.isFetching} data-testid="keys-region" ref={region}>
+    <div className="vz-sections" aria-busy={list.waiting} data-testid="keys-region" ref={region}>
       <div className="vz-stack">
         <p className="vz-secondary" data-testid="keys-lead">
           A key&apos;s secret is shown once, when the key is made or rotated; viz keeps only a hash of it.
@@ -315,58 +311,14 @@ function KeysManager({ identity }: { identity: Identity }) {
           </button>
         </div>
       </div>
-      {wait.shown && waiting && !error && (
-        <div className="vz-progress" data-unmeasured="" data-testid="keys-progress">
-          <div className="vz-progress-text">
-            <span role="status">Asking the API for this tenant&apos;s keys.</span>
-            <span className="vz-qty" aria-hidden="true">
-              {(wait.elapsedMs / 1000).toFixed(1)} s
-            </span>
-            {wait.elapsedMs >= WAIT.cancelAfter && (
-              <button className="vz-button" data-size="sm" data-quiet="" onClick={() => stop('cancelled')} data-testid="keys-cancel">
-                Cancel
-              </button>
-            )}
-          </div>
-        </div>
+      {!list.data && <WaitingLine wait={wait} words="Loading keys." onCancel={list.cancel} focusAfter="[data-testid=try-again]" />}
+      {list.data && (
+        <OldDataBanner error={list.error} at={list.at} what="keys" onSignIn={signOut} />
       )}
-      {stopped && !list.data && !list.isFetching && !error && (
-        <div className="vz-notice" role="status" data-testid="keys-stopped">
-          <span className="vz-mark" />
-          <p>{stopped === 'timeout' ? 'The API did not answer within 60 s, so this page stopped asking. Nothing was changed.' : 'Stopped asking for the keys. Nothing was changed.'}</p>
-          <button
-            className="vz-button"
-            data-size="sm"
-            onClick={() => {
-              setStopped(null)
-              void list.refetch()
-            }}
-            data-testid="keys-ask-again"
-          >
-            Ask again
-          </button>
-        </div>
-      )}
-      {error && !list.data ? (
-        <div className="vz-empty" role="alert" data-testid={forbidden ? 'keys-forbidden' : 'keys-error'}>
-          <p className="vz-empty-title">
-            <span className="vz-mark" data-state="critical" />
-            {forbidden ? 'This key may not manage keys' : refused ? 'The API no longer accepts this tab\'s key' : 'The keys could not be listed'}
-          </p>
-          <p data-testid="keys-error-message">{ensure(said(error))}</p>
-          <p>{forbidden ? 'The API refused the list although this tab was told the key has the admin scope; its scopes may have changed since it signed in.' : refused ? 'It may have been disabled, rotated or deleted. Sign in again.' : 'Nothing was changed. Ask again; if it keeps failing, note the time and report it.'}</p>
-          <div className="vz-controls">
-            {forbidden || refused ? (
-              <button className="vz-button" data-size="sm" onClick={() => signOut(refused ? 'refused' : 'left')}>
-                Sign in again
-              </button>
-            ) : (
-              <button className="vz-button" data-size="sm" onClick={() => void list.refetch()} aria-busy={list.isFetching} data-testid="keys-retry">
-                Ask again
-              </button>
-            )}
-          </div>
-        </div>
+      {list.cancelled ? (
+        <Stopped onAgain={list.ask} />
+      ) : list.error && !list.data ? (
+        <ReadFailure error={list.error} what="keys" asking={list.waiting} onAgain={list.ask} onSignIn={signOut} testId="keys-error" />
       ) : list.data ? (
         <div className="vz-stack">
           {listNote && (
@@ -394,9 +346,7 @@ function KeysManager({ identity }: { identity: Identity }) {
                   <span className="vz-qty">{rows.length}</span> of <span className="vz-qty">{keys.length}</span> keys in {identity.tenant}, oldest first.
                 </>
               )}{' '}
-              {usage
-                ? `Last data use is what the data path reports${usage.resolution === '1h' ? ', which it does hourly, so it can be up to an hour behind' : ''}; use of this page and the rest of the control API is not reported.`
-                : 'The API does not say where last use comes from, so none is shown.'}
+              {usesRecorded ? 'Last used is updated every hour and does not count this page.' : 'viz does not record yet when a key was last used.'} <Freshness at={list.at} error={list.error} />
             </p>
             <div className="vz-table-wrap">
               <table className="vz-table key-table" data-fold="wide" role="table" data-testid="keys-table" data-first-rows={first}>
@@ -414,9 +364,11 @@ function KeysManager({ identity }: { identity: Identity }) {
                     <th role="columnheader" className="vz-label">
                       Created
                     </th>
-                    <th role="columnheader" className="vz-label">
-                      Last data use
-                    </th>
+                    {usesRecorded && (
+                      <th role="columnheader" className="vz-label">
+                        Last used
+                      </th>
+                    )}
                     <th role="columnheader" className="vz-label" data-priority="1">
                       State
                     </th>
@@ -458,9 +410,11 @@ function KeysManager({ identity }: { identity: Identity }) {
                         <td role="cell" data-label="Created" className="cell-wrap">
                           <span className="vz-qty">{when(k.createdAt, now)}</span> <span className="vz-phrase">by {byWords(k, mine)}</span>
                         </td>
-                        <td role="cell" data-label="Last data use" data-testid="key-used">
-                          {usage ? usedWords(k, now) : 'Not reported'}
-                        </td>
+                        {usesRecorded && (
+                          <td role="cell" data-label="Last used" data-testid="key-used">
+                            {usedWords(k, now)}
+                          </td>
+                        )}
                         <td role="cell" data-label="State" data-priority="1" className="cell-wrap" data-testid="key-state">
                           {/* Enabled: the ok square. Disabled: paused by a person, two bars (neutral). Expired: the dash (Status has no mark for "ended"). */}
                           <span className="vz-status" data-state={st.state === 'enabled' ? 'ok' : st.state === 'disabled' ? 'silenced' : undefined}>
@@ -486,7 +440,7 @@ function KeysManager({ identity }: { identity: Identity }) {
                       </tr>
                       {rowNote ? (
                         <tr role="row" className="key-note-row" data-testid="key-note-row" data-key-id={k.id}>
-                          <td role="cell" colSpan={7} className="cell-wrap">
+                          <td role="cell" colSpan={usesRecorded ? 7 : 6} className="cell-wrap">
                             <RowNoteView note={rowNote} />
                           </td>
                         </tr>
@@ -533,7 +487,8 @@ function KeysManager({ identity }: { identity: Identity }) {
             setDialog({ kind: 'secret', issued, origin: 'create', own: false })
           }}
           onLost={async (name, e) => {
-            const after = (await fresh())?.items.find((x) => x.name === name)
+            const l = await fresh()
+            const after = l?.items.find((x) => x.name === name)
             if (after) {
               // Made, but its secret never reached this page: say so on its row.
               markUnsaved(after.id, true)
@@ -541,7 +496,7 @@ function KeysManager({ identity }: { identity: Identity }) {
               close(actionsOf(after.id))
               return null
             }
-            return `${lost(e)} The list read again at ${at()} has no key named “${name}”.`
+            return l ? `${lost(e)} The list read again at ${at()} has no key named “${name}”.` : `${lost(e)} The list could not be read again, so whether the key was made is not known.`
           }}
         />
       )}
@@ -575,7 +530,7 @@ function KeysManager({ identity }: { identity: Identity }) {
               setNote({
                 keyId: k.id,
                 tone: 'failed',
-                text: `Made by this tab at ${when(Date.now(), Date.now())}. ${kvRefusedWords('create', k.name, null, Date.now())}`,
+                text: `Made by this tab at ${when(clockNow(), clockNow())}. ${kvRefusedWords('create', k.name, null, clockNow())}`,
                 action: { label: 'Delete…', run: () => open({ kind: 'delete', key: k }, actionsOf(k.id)) },
               })
               close('[data-testid=key-note-action]')
@@ -596,8 +551,8 @@ function KeysManager({ identity }: { identity: Identity }) {
                 keyId: k.id,
                 tone: 'done',
                 text: refusedKv
-                  ? `Rotated by this tab at ${when(Date.now(), Date.now())}, but ${kvRefusedWords('rotate', k.name, until, Date.now()).replace(/^The/, 'the')}${dialog.own ? ' This tab keeps the old secret.' : ''}`
-                  : `Rotated by this tab at ${when(Date.now(), Date.now())}. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'}${dialog.own ? ' This tab now uses the new secret.' : ''}`,
+                  ? `Rotated by this tab at ${when(clockNow(), clockNow())}, but ${kvRefusedWords('rotate', k.name, until, clockNow()).replace(/^The/, 'the')}${dialog.own ? ' This tab keeps the old secret.' : ''}`
+                  : `Rotated by this tab at ${when(clockNow(), clockNow())}. ${until ? `The old secret works until ${when(until, clockNow())}.` : 'The old secret no longer works.'}${dialog.own ? ' This tab now uses the new secret.' : ''}`,
                 ...(refusedKv ? { tone: 'failed' as const } : {}),
               })
             }
@@ -607,7 +562,7 @@ function KeysManager({ identity }: { identity: Identity }) {
           onDiscarded={(id) => {
             markUnsaved(id, false)
             reread()
-            setListNote({ tone: 'done', text: `Deleted “${dialog.issued.key.name}” at ${when(Date.now(), Date.now())}; its secret was never used.` })
+            setListNote({ tone: 'done', text: `Deleted “${dialog.issued.key.name}” at ${when(clockNow(), clockNow())}; its secret was never used.` })
             close('[data-testid=new-key]')
           }}
           fresh={fresh}
@@ -633,7 +588,7 @@ function KeysManager({ identity }: { identity: Identity }) {
               setNote({
                 keyId: after.id,
                 tone: 'unknown',
-                text: `${lost(e)} “${after.name}” was rotated, but its new secret never reached this page. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'} Rotate it again to get a secret.`,
+                text: `${lost(e)} “${after.name}” was rotated, but its new secret never reached this page. ${until ? `The old secret works until ${when(until, clockNow())}.` : 'The old secret no longer works.'} Rotate it again to get a secret.`,
               })
               close()
               return null
@@ -657,7 +612,7 @@ function KeysManager({ identity }: { identity: Identity }) {
               return
             }
             reread()
-            setListNote({ tone: 'done', text: `Deleted “${k.name}” at ${when(Date.now(), Date.now())}.` })
+            setListNote({ tone: 'done', text: `Deleted “${k.name}” at ${when(clockNow(), clockNow())}.` })
             setDialog(null)
             focusAfterRemoval(k.id)
           }}
@@ -917,7 +872,8 @@ const lastingRefusal = (e: Error) => e instanceof PromApiError && e.errorType ==
 function KeyFacts({ k, own, now }: { k: ApiKey; own: boolean; now: number }) {
   return (
     <p className="vz-dialog-text" data-testid="key-facts">
-      It can: {canWords(k.scopes).toLowerCase()}. Last data use: {usedWords(k, now).toLowerCase()}.{own ? ' This tab is signed in with it.' : ''}
+      It can: {canWords(k.scopes).toLowerCase()}.{k.lastUsedAt !== null && ` Last used: ${usedWords(k, now)}.`}
+      {own ? ' This tab is signed in with it.' : ''}
     </p>
   )
 }
@@ -933,15 +889,25 @@ function CreateDialog({ preset, onCancel, onCreated, onLost }: { preset?: { name
   const [tried, setTried] = useState(false)
   const id = useId()
   const days = EXPIRY.find((x) => x.id === expiry)?.days ?? null
-  const [opened] = useState(() => Date.now())
+  const [opened] = useState(() => clockNow())
   const expiresAt = days === null ? null : opened + days * 86_400_000
   const nameMissing = name.trim() === ''
   const scopesMissing = scopes.length === 0
   const nameError = tried && nameMissing ? 'Name the key: the sender, tool or person that will hold it.' : problem?.field === 'name' ? problem.error.message : null
   const scopesError = tried && scopesMissing ? 'Choose at least one thing the key may do.' : problem?.field === 'scopes' ? problem.error.message : null
+  // The bar with "Create key" stays in view while the form scrolls: what it refuses for a field is said there, so the field comes into view.
+  const nameRef = useRef<HTMLInputElement>(null)
+  const scopesRef = useRef<HTMLFieldSetElement>(null)
+  const wrong = problem?.field ?? null
+  useEffect(() => {
+    if (wrong === 'name') nameRef.current?.focus()
+    if (wrong === 'scopes') scopesRef.current?.querySelector('input')?.focus()
+  }, [wrong])
   const submit = () => {
     setTried(true)
-    if (busy || nameMissing || scopesMissing) return
+    if (busy) return
+    if (nameMissing) return nameRef.current?.focus()
+    if (scopesMissing) return scopesRef.current?.querySelector('input')?.focus()
     setBusy(true)
     setProblem(null)
     const asked = name.trim()
@@ -982,6 +948,7 @@ function CreateDialog({ preset, onCancel, onCreated, onLost }: { preset?: { name
           <input
             className="vz-input"
             data-mono=""
+            ref={nameRef}
             autoFocus
             autoComplete="off"
             spellCheck={false}
@@ -1004,7 +971,7 @@ function CreateDialog({ preset, onCancel, onCreated, onLost }: { preset?: { name
             </span>
           )}
         </label>
-        <fieldset className="vz-field key-scopes" aria-describedby={scopesError ? `${id}-sh` : undefined} data-testid="create-scopes">
+        <fieldset ref={scopesRef} className="vz-field key-scopes" aria-describedby={scopesError ? `${id}-sh` : undefined} data-testid="create-scopes">
           <legend className="vz-label">What it may do</legend>
           <div className="vz-stack">
             {SCOPE_INFO.map((s) => (
@@ -1060,8 +1027,9 @@ function CreateDialog({ preset, onCancel, onCreated, onLost }: { preset?: { name
           </span>
         </div>
       </form>
-      {problem && problem.field !== 'name' && problem.field !== 'scopes' && <Refusal text={problem.text} testid="create-refused" />}
       <div className="vz-dialog-actions key-dialog-actions">
+        {/* In the bar that stays in view: under a form longer than the window, nobody would see it. */}
+        {problem && problem.field !== 'name' && problem.field !== 'scopes' && <Refusal text={problem.text} testid="create-refused" />}
         <button className="vz-button" data-quiet="" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
@@ -1165,7 +1133,7 @@ function SecretDialog({
         </h2>
         <div className="vz-notice key-kv-refused" role="alert" data-testid="secret-kv-refused">
           <span className="vz-mark" data-state="critical" />
-          <p>{kvRefusedWords(origin, k.name, null, Date.now())}</p>
+          <p>{kvRefusedWords(origin, k.name, null, clockNow())}</p>
         </div>
         {discard.error && <Refusal text={discard.error} testid="secret-discard-refused" />}
         {doneError && <Refusal text={doneError} testid="secret-done-refused" />}
@@ -1221,13 +1189,13 @@ function SecretDialog({
           // control could not publish the record (D88): say it does not work, never "wait" (review d83-keys-r4, N4-1).
           <div className="vz-notice key-kv-refused" role="alert" data-testid="secret-kv-refused">
             <span className="vz-mark" data-state="critical" />
-            <p>{kvRefusedWords(origin, k.name, overlapUntil, Date.now())}</p>
+            <p>{kvRefusedWords(origin, k.name, overlapUntil, clockNow())}</p>
           </div>
         )}
         <p className="vz-help" data-error="" data-testid="secret-warning">
           <span className="vz-mark" data-state="warn" />
           This is the only time the key is shown. viz keeps a hash of it and cannot show it again.
-          {origin === 'rotate' ? (overlapUntil !== null ? ` The old secret works until ${when(overlapUntil, Date.now())}.` : ' The old secret no longer works.') : ''}
+          {origin === 'rotate' ? (overlapUntil !== null ? ` The old secret works until ${when(overlapUntil, clockNow())}.` : ' The old secret no longer works.') : ''}
           {own && issued.kv !== 'refused' ? ' This tab is signed in with this key: after Done it uses the new secret.' : ''}
           {k.disabled ? ' The key is disabled: the new secret works once it is enabled.' : ''}
         </p>

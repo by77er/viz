@@ -71,11 +71,11 @@ export function gatewayPaths() {
   const range = [q('query', 'PromQL.', true), q('start', TIME, true), q('end', TIME, true), q('step', 'Seconds, or a duration such as 1m.', true), q('timeout', 'A duration.')]
   return {
     '/api/v1/write': { post: ingest('Prometheus Remote Write 1.0', 'Snappy-compressed protobuf WriteRequest (Remote Write 1.0). Remote Write 2.0 is refused with 415.', ['application/x-protobuf']) },
+    '/api/v1/push': { post: ingest('Prometheus Remote Write 1.0, at the path of Mimir and Cortex', 'The same endpoint as /api/v1/write, for a sender whose configuration has the path that Mimir and Cortex use.', ['application/x-protobuf']) },
     '/v1/metrics': { post: ingest('OTLP/HTTP metrics', 'ExportMetricsServiceRequest as protobuf or JSON, optionally gzip.', ['application/x-protobuf', 'application/json'], { otlp: true }) },
     '/v1/traces': { post: ingest('OTLP/HTTP traces', 'ExportTraceServiceRequest as protobuf or JSON, optionally gzip; when the deployment enables traces.', ['application/x-protobuf', 'application/json'], { otlp: true, rated: 'traces' }) },
     '/v1/logs': { post: ingest('OTLP/HTTP logs', 'ExportLogsServiceRequest as protobuf or JSON, optionally gzip; when the deployment enables logs.', ['application/x-protobuf', 'application/json'], { otlp: true, rated: 'logs' }) },
     '/loki/api/v1/push': { post: ingest('Loki push', 'Loki PushRequest as JSON or snappy-compressed protobuf; when the deployment enables logs.', ['application/json', 'application/x-protobuf'], { rated: 'logs' }) },
-    '/api/v1/push': { post: op('ingest', 'Not served', 'Routed to ingest, which answers 404: use /api/v1/write.', { responses: { 404: text('Not served.') } }) },
     '/api/v1/query': both('Instant query', 'PromQL at one time.', [q('query', 'PromQL.', true), q('time', TIME), q('timeout', 'A duration.')]),
     '/api/v1/query_range': both('Range query', 'PromQL over a range, at a step.', range),
     '/api/v1/labels': both('Label names', 'Label names, optionally of the series that match.', [q('match[]', 'Series selector.'), q('start', TIME), q('end', TIME)]),
@@ -152,6 +152,7 @@ export function combinedOpenApi(control, ruler, origin) {
     externalDocs: { description: 'viz documentation', url: `${origin}/docs` },
     tags: [{ name: 'ingest' }, { name: 'query', description: 'Prometheus-, Tempo- and Loki-compatible, read-only' }, ...(r.tags ?? []), { name: 'agent', description: 'MCP and the same tools as JSON' }, { name: 'oauth', description: 'Sign-in for MCP clients' }, { name: 'health' }],
     paths,
+    webhooks: r.webhooks,
     components: {
       ...merged,
       securitySchemes: {

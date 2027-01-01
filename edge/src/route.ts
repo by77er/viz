@@ -512,7 +512,7 @@ export async function probePlan(env: RouteEnv, map: PoolMap, tenant: string, pla
 
 /** Send the whole request once, by one pool map and in batches of at most `maxBatchBytes`. */
 async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected, build: BuildBatches, maxBatchBytes: number, limit: number, rate: number | null, stored: { any: boolean }): Promise<{ results: SlotResult[]; batches: number; plan: Plan; refused: Refused }> {
-  // Senders repeat few routing keys, so the slot is computed once per distinct key.
+  // Most senders repeat few routing keys, so the slot is computed once per distinct key. Pushed streams without `job` and `instance` have one each.
   const slotOfRoute = c.routes.map((key) => slotFor(map, tenant, key))
   const slotOfSeries = new Int32Array(c.nSeries)
   for (let i = 0; i < c.nSeries; i++) slotOfSeries[i] = slotOfRoute[c.routeOf[i]!]!

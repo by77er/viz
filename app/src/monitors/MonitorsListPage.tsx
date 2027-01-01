@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { answerLine, errorKind } from '../api/errors'
-import { listMonitors, READ_SCOPE, type Monitor, type MonitorFilter, type MonitorList } from '../api/monitors'
+import { errorKind } from '../api/errors'
+import { listMonitors, type Monitor, type MonitorFilter, type MonitorList } from '../api/monitors'
 import { warmChartWhenIdle } from '../charts/warm'
 import { useWaiting } from '../explore/waiting'
+import { now as clockNow } from '../lib/clock'
+import { ReadFailure } from '../shared/Failure'
+import { Freshness, OldDataBanner } from '../shared/Freshness'
+import { useRead } from '../shared/useRead'
+import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { filterOf, listText, receiverWords, sentence, sortMonitors, stateWords, thresholdWords, valueWords, type MonitorsSearch } from './model'
+import { filterOf, listText, receiverWords, sortMonitors, stateWords, thresholdWords, valueWords, type MonitorsSearch } from './model'
 import { Ago, Status } from './Status'
-import { now as clockNow } from '../lib/clock'
 
 /** The key of a list as the query cache holds it; a monitor's page reads its name and state from it before its own answer. */
 export const listKey = (connectionId: string, filter: MonitorFilter) => ['monitors', connectionId, filter] as const
@@ -19,17 +22,12 @@ const FILTER_WORDS: Record<MonitorFilter, string> = { attention: 'Needs attentio
 
 export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; onOpen?: (id: string) => void }) {
   const navigate = useNavigate()
-  const { client, connectionId, signOut } = useSession()
+  const { client, connectionId } = useSession()
   const filter = filterOf(search)
   const [textOpen, setTextOpen] = useState(false)
   const setFilter = (next: MonitorFilter) => void navigate({ to: '/monitors', search: next === 'attention' ? {} : { filter: next }, replace: true })
 
-  const list = useQuery<MonitorList, Error>({
-    queryKey: listKey(connectionId, filter),
-    queryFn: ({ signal }) => listMonitors(client, filter, { signal }),
-    placeholderData: keepPreviousData,
-    staleTime: 15_000,
-  })
+  const list = useRead<MonitorList>({ key: listKey(connectionId, filter), read: (opts) => listMonitors(client, filter, opts), keepPrevious: true })
   // Once the list is drawn: the chart's code is made ready for the monitor a person opens from it (charts/warm.ts, M-B1).
   const listed = !!list.data
   useEffect(() => {
@@ -46,19 +44,18 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
     'static',
   )
 
-  const waiting = list.isFetching
+  const { data, error, waiting } = list
   const wait = useWaiting(waiting)
-  const error = list.isError ? list.error : null
-  const data = error ? undefined : list.data
+  // The list says what is so at the ruler's own time; on screen it grows older until it is read again.
   const now = data?.nowMs ?? clockNow()
   const rows = useMemo(() => (data ? sortMonitors(data.monitors) : []), [data])
-  const forbidden = error !== null && errorKind(error) === 'scope'
+  const forbidden = !data && error !== null && errorKind(error) === 'scope'
   const firstRun = !!data && data.total === 0
   const firing = data?.counts.firing ?? 0
-  const stale = list.isPlaceholderData
 
   return (
     <div className="vz-page" data-testid="monitors-list">
+      {data && <OldDataBanner error={error} at={list.at} what="monitors" />}
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title">Monitors</h1>
@@ -74,11 +71,13 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
                 'none firing'
               )}
               .<br />
-              {data.lastEvaluationMs ? (
+              {data.lastEvaluationMs && !error ? (
                 <>
-                  Evaluated <Ago ms={data.lastEvaluationMs} />.
+                  Checked <Ago ms={data.lastEvaluationMs} />.
                 </>
-              ) : null}
+              ) : (
+                <Freshness at={list.at} error={error} />
+              )}
             </p>
           ) : !data && !error ? (
             <p className="vz-page-sub" data-lines="2" data-waiting="" data-testid="monitors-sub" />
@@ -104,48 +103,20 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
       )}
 
       <section className="vz-panel-body" aria-label="Monitors" aria-busy={waiting} data-testid="monitors-region">
-        {wait.shown && (
-          <div className="vz-progress" data-unmeasured="" data-testid="monitors-progress">
-            <div className="vz-progress-text">
-              <span role="status">Asking the API for the monitors.</span>
-              <span className="vz-qty" aria-hidden="true">
-                {(wait.elapsedMs / 1000).toFixed(1)} s
-              </span>
-            </div>
-          </div>
-        )}
-        {error ? (
-          forbidden ? (
-            <NoMonitorPermission error={error} onSignIn={() => signOut('left')} />
-          ) : errorKind(error) === 'recording' ? (
+        <WaitingLine wait={wait} words="Loading monitors." onCancel={list.cancel} focusAfter="[data-testid=try-again]" testId="monitors-progress" />
+        {list.cancelled && data && <StoppedLine words="This is the previous filter." onAgain={list.ask} />}
+        {!data && error ? (
+          errorKind(error) === 'recording' ? (
             <RecordingRefusal error={error} what="monitors" testId="monitors-refused">
               <Link to="/monitors" search={{}} className="vz-link" data-testid="monitors-refused-back">
                 See every monitor
               </Link>
             </RecordingRefusal>
           ) : (
-            <div className="vz-empty" role="alert" data-testid="monitors-error">
-              <p className="vz-empty-title">
-                <span className="vz-mark" data-state="critical" />
-                The monitors could not be listed
-              </p>
-              <p data-testid="monitors-error-message">{sentence(error.message)}</p>
-              <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : 'Ask again; if it keeps failing, note the time and report it.'}
-              </p>
-              <div className="vz-controls">
-                {errorKind(error) === 'auth' ? (
-                  <button className="vz-button" data-size="sm" onClick={() => signOut('refused')}>
-                    Sign in again
-                  </button>
-                ) : (
-                  <button className="vz-button" data-size="sm" onClick={() => void list.refetch()} aria-busy={waiting} data-testid="monitors-retry">
-                    Ask again
-                  </button>
-                )}
-              </div>
-            </div>
+            <ReadFailure error={error} what="monitors" asking={waiting} onAgain={list.ask} testId="monitors-error" />
           )
+        ) : !data && list.cancelled ? (
+          <Stopped onAgain={list.ask} />
         ) : firstRun ? (
           <section className="vz-start" data-testid="monitors-first-run" aria-labelledby="no-monitors">
             <h2 className="vz-section-title" id="no-monitors">
@@ -160,7 +131,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
           <div className="vz-empty" role="status" data-testid="monitors-empty">
             <p className="vz-empty-title">{filter === 'silenced' ? 'No monitor is silenced' : 'Nothing needs attention'}</p>
             <p>
-              {filter === 'silenced' ? 'No monitor has every alert silenced.' : 'No monitor is firing, pending, without data or failing to evaluate.'}
+              {filter === 'silenced' ? 'No monitor has every alert silenced.' : 'No monitor is firing, pending, without data or impossible to check.'}
             </p>
             <div className="vz-controls">
               <button className="vz-button" data-size="sm" onClick={() => setFilter('all')} data-focus-after="[data-filter=all]" data-testid="monitors-show-all">
@@ -173,14 +144,14 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
             <p className="vz-table-caption" data-testid="monitors-caption">
               {filter === 'all' ? (
                 <>
-                  Attention first
+                  <span className="vz-qty">{rows.length}</span> {rows.length === 1 ? 'monitor' : 'monitors, those that need attention first'}
                 </>
               ) : (
                 <>
                   <span className="vz-qty">{rows.length}</span> of <span className="vz-qty">{data.total}</span> monitors {filter === 'silenced' ? 'are silenced' : 'need attention'}, firing first
                 </>
               )}
-              {stale ? '. Showing the previous filter' : ''}.
+              {list.previous ? '. Showing the previous filter' : ''}.
             </p>
             <div className="vz-table-wrap">
               <table className="vz-table" data-fold="wide" role="table">
@@ -251,10 +222,10 @@ function Row({ m, now, onOpen }: { m: Monitor; now: number; onOpen?: (id: string
         <Status words={stateWords(m, now)} />
       </td>
       <td role="cell" data-label="Value" className="vz-num">
-        {m.state === 'no_data' ? 'no data' : m.state === 'error' ? 'none' : valueWords(m.value, m)}
+        {m.state === 'no_data' ? 'no data' : m.state === 'error' || m.value === null ? '–' : valueWords(m.value, m)}
       </td>
       <td role="cell" data-label="Threshold" className="vz-num">
-        {thresholdWords(m) ?? 'the query is the condition'}
+        {thresholdWords(m) ?? 'in the query'}
       </td>
       <td role="cell" data-label="Owner">
         {m.owner || 'nobody'}
@@ -263,36 +234,5 @@ function Row({ m, now, onOpen }: { m: Monitor; now: number; onOpen?: (id: string
         {receiverWords(m)}
       </td>
     </tr>
-  )
-}
-
-/** The key may not read monitors (403): the ruler's words, the scopes the key has, and the way to another key. */
-export function NoMonitorPermission({ error, onSignIn }: { error: Error; onSignIn: () => void }) {
-  const { session } = useSession()
-  const scopes = session.status === 'in' ? (session.identity?.scopes ?? null) : null
-  return (
-    <div className="vz-empty" role="alert" data-testid="monitors-no-permission">
-      <p className="vz-empty-title">
-        <span className="vz-mark" data-state="critical" />
-        This key cannot read monitors
-      </p>
-      <p data-testid="monitors-no-permission-message">
-        The API said: {error.message}.
-        {scopes ? (
-          <>
-            {' '}
-            The key this tab signed in with has {scopes.length ? <span className="vz-qty">{scopes.join(', ')}</span> : 'no scopes'}.
-          </>
-        ) : null}
-      </p>
-      <p>
-        To see monitors, sign in with a key that has the <span className="vz-qty">{READ_SCOPE}</span> scope. Explore still works with this key if it has <span className="vz-qty">read</span>.
-      </p>
-      <div className="vz-controls">
-        <button className="vz-button" data-size="sm" onClick={onSignIn} data-testid="monitors-sign-in">
-          Sign in with another key
-        </button>
-      </div>
-    </div>
   )
 }

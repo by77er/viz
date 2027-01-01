@@ -16,6 +16,7 @@ import { readDryRun } from '../../contracts/dry-run'
 import { SCHEMA_RETRY_AFTER_MS, type SchemaTooNew } from '../../contracts/schema'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
+import { CONTROL_RECEIVER, RECEIVER_LABEL } from '../contracts-proposal/rules.v2'
 import type {
   AlertingRuleV2,
   AnomalyRuleV2,
@@ -362,9 +363,10 @@ function newMonitorId(): string {
   return `mon_${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
-async function receiverNames(c: Call): Promise<string[] | null> {
+/** The receivers a monitor can name. The webhook of the tenant's settings is always one, also before it is set. */
+async function receiverNames(c: Call): Promise<string[]> {
   const cfg = ok(await c.notifier().getConfig(c.tenant))
-  return cfg.config === null ? null : cfg.receivers.map((r) => r.name)
+  return [...new Set([CONTROL_RECEIVER, ...cfg.receivers.map((r) => r.name)])]
 }
 
 /** The default group for an interval: the first `monitors/<interval>[/<n>]` with room, or the one that already holds the monitor. */
@@ -469,7 +471,7 @@ async function silence(c: Call): Promise<Response> {
   const body = (await c.fields()) as { duration?: unknown; comment?: unknown }
   const { dryRun } = c
   const ms = typeof body.duration === 'string' ? parseDuration(body.duration) : null
-  if (ms === null) throw invalid([{ path: 'duration', message: 'duration is required', fix: 'Give how long to silence the alert, e.g. "15m", "1h" or "4h".' }])
+  if (ms === null || ms <= 0) throw invalid([{ path: 'duration', message: body.duration === undefined ? 'duration is required' : 'duration must be a time with its unit, longer than zero', fix: 'Give how long to silence the alert, e.g. "15m", "1h" or "4h".' }])
   if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > 4096)) throw invalid([{ path: 'comment', message: 'comment must be a string of at most 4096 characters', fix: 'Shorten it.' }])
   const t = await targetAlerts(c, body)
   const comment = typeof body.comment === 'string' && body.comment !== '' ? body.comment : `Silenced from monitor ${t.id}`
@@ -632,18 +634,38 @@ async function getNotifier(c: Call): Promise<Response> {
   return json(200, { config: r.config, receivers: r.receivers })
 }
 
+/** Monitors that name a receiver which is not, or no longer, there: their alerts go through the routes like all others, and somebody should know. */
+async function unheard(c: Call, receivers: string[]): Promise<ValidationError[]> {
+  const gone = new Map<string, string[]>()
+  for (const { rule } of alertingRules(await c.groups())) {
+    const name = rule.labels[RECEIVER_LABEL]
+    if (name !== undefined && name !== CONTROL_RECEIVER && !receivers.includes(name)) gone.set(name, [...(gone.get(name) ?? []), rule.name])
+  }
+  return [...gone].map(([name, monitors]) => ({
+    path: 'receivers',
+    message: `there is no receiver "${name}", and ${monitors.length === 1 ? 'a monitor names' : `${monitors.length} monitors name`} it in "notify": ${monitors.slice(0, 10).join(', ')}${monitors.length > 10 ? ', …' : ''}`,
+    fix: 'Their alerts go where the routes send them. Define the receiver, or change "notify" of these monitors.',
+  }))
+}
+
+async function deleteNotifier(c: Call): Promise<Response> {
+  const { receivers } = ok(await c.notifier().clearConfig(c.tenant, c.dryRun))
+  return json(200, { dryRun: c.dryRun, receivers, warnings: await unheard(c, []) })
+}
+
 async function putNotifier(c: Call): Promise<Response> {
   const config = await c.fields()
   if (c.dryRun) {
     // The notifier's own answer: only it knows what an address in its shown form stands for.
     const r = ok(await c.notifier().checkConfig(c.tenant, config))
     if (r.status === 'invalid') throw invalid(r.errors)
-    return json(200, { dryRun: true, receivers: r.receivers.map((x) => x.name) })
+    const names = r.receivers.map((x) => x.name)
+    return json(200, { dryRun: true, receivers: names, warnings: await unheard(c, names) })
   }
   const r = ok(await c.notifier().setConfig(c.tenant, config))
   if (r.status === 'invalid') throw invalid(r.errors)
   const now = ok(await c.notifier().getConfig(c.tenant))
-  return json(200, { dryRun: false, receivers: now.receivers })
+  return json(200, { dryRun: false, receivers: now.receivers, warnings: await unheard(c, now.receivers.map((x) => x.name)) })
 }
 
 // ───────────────────────────── Prometheus-compatible, read-only ─────────────────────────────
@@ -803,6 +825,7 @@ export const ROUTES: RouteDef[] = [
   route('GET', '/api/v1/monitors/detectors', 'monitors:read', detectors),
   route('GET', '/api/v1/monitors/notifier', 'monitors:read', getNotifier),
   route('PUT', '/api/v1/monitors/notifier', 'monitors:write', putNotifier),
+  route('DELETE', '/api/v1/monitors/notifier', 'monitors:write', deleteNotifier),
   route('GET', '/api/v1/monitors/silences', 'monitors:read', listSilences),
   route('POST', '/api/v1/monitors/silences/undo', 'monitors:ack', undoSilence),
   route('DELETE', '/api/v1/monitors/silences/{silenceId}', 'monitors:ack', expireSilence),

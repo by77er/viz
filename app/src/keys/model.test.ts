@@ -119,13 +119,13 @@ describe('words', () => {
     expect(stateWords(key({ disabled: true, expiresAt: NOW - 1 }), NOW, UTC)).toEqual({ state: 'disabled', words: 'Disabled' })
     expect(stateWords(key({ expiresAt: Date.UTC(2026, 11, 3, 8, 0), expired: true }), NOW, UTC)).toEqual({ state: 'expired', words: 'Expired 3 Dec 08:00' })
   })
-  it('ages as the system writes them; no reported use is "Not reported", never "Never" (design review B1)', () => {
+  it('ages as the system writes them; a use that is not known is "Unknown", never "Never" (design review B1)', () => {
     expect(ago(NOW - 2000, NOW)).toBe('just now')
     expect(ago(NOW - 12_000, NOW)).toBe('12 s ago')
     expect(ago(NOW - 14 * 60_000, NOW)).toBe('14 min ago')
     expect(ago(NOW - 3 * 3_600_000, NOW)).toBe('3 h ago')
     expect(ago(Date.UTC(2026, 10, 17, 9, 30), NOW, UTC)).toBe('17 Nov 09:30')
-    expect(usedWords(key(), NOW)).toBe('Not reported')
+    expect(usedWords(key(), NOW)).toBe('Unknown')
     expect(usedWords(key({ lastUsedAt: NOW - 60_000 }), NOW)).toBe('1 min ago')
     expect(when(Date.UTC(2025, 10, 17, 9, 30), NOW, UTC)).toBe('17 Nov 2025 09:30')
   })
@@ -164,10 +164,16 @@ describe('the text form', () => {
     const a = key()
     const r = key({ id: 'k_r', name: 'grafana', scopes: ['read'], prefix: 'viz_R', disabled: true, createdBy: { subject: 'key:k_a', kind: 'key', name: 'owner' } })
     const t = listText([a, r], 'acme', NOW, (k) => k.id === 'k_a', (s) => s === 'key:k_a', UTC)
-    expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. Last data use is what the data path reports; use of this page and the rest of the control API is not reported.')
-    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: manage this tenant (admin), read metrics (read). Enabled. Created 1 Dec 09:00 by first admin key. Last data use: not reported. It is the last admin key")
+    expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. viz does not record yet when a key was last used.')
+    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: manage this tenant (admin), read metrics (read). Enabled. Created 1 Dec 09:00 by first admin key. It is the last admin key")
     // As the table says it (design review m7): made by this tab's key.
     expect(t).toContain("grafana (viz_R): a key. Can: read metrics (read). Disabled. Created 1 Dec 09:00 by this tab's key.")
+  })
+  it('says when each key was last used once control knows it of any (APP-F23)', () => {
+    const t = listText([key(), key({ id: 'k_r', name: 'ingest', lastUsedAt: NOW - 3 * 3_600_000 })], 'acme', NOW, () => false, () => false, UTC)
+    expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. Last used is updated every hour and does not count Settings.')
+    expect(t).toContain('Last used: Unknown.')
+    expect(t).toContain('Last used: 3 h ago.')
   })
 })
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PromApiError, PromClient } from '../api/client'
 import { createMockApi } from '../../mock/handler'
-import { keyPrefix, sessionAfter, signInResult, type WhoamiOutcome } from './session'
+import { cannotBeAKey, keyPrefix, sessionAfter, signInResult, type WhoamiOutcome } from './session'
 
 const identity = (scopes: string[]) => ({ identity: { tenant: 'acme', subject: 'key:1', kind: 'key', name: 'on-call', scopes } })
 const answered = (status: number, message = `HTTP ${status}`): WhoamiOutcome => ({ status, message })
@@ -48,8 +48,14 @@ describe('what a typed key comes to (sign-in)', () => {
     expect(signInResult(answered(401))).toMatchObject({ ok: false, where: 'field' })
     expect(signInResult(answered(403))).toMatchObject({ ok: false, where: 'field' })
     for (const status of [0, 404, 429, 500, 503]) expect(signInResult(answered(status, 'Cannot reach the API'))).toMatchObject({ ok: false, where: 'notice' })
-    const none = signInResult(answered(0, 'Cannot reach the API: Failed to fetch'))
-    expect(none.ok === false && none.message).toContain('Nothing was stored')
+    // What happened and what to do; what the browser or the server said is for whoever is asked for help.
+    expect(signInResult(answered(0, 'Cannot reach the API: Failed to fetch'))).toEqual({ ok: false, where: 'notice', status: 0, message: 'viz did not answer, so the key was not checked. Try again.', detail: 'Cannot reach the API: Failed to fetch' })
+    expect(signInResult(answered(503))).toMatchObject({ message: 'viz is busy, so the key was not checked. Try again.', detail: 'HTTP 503' })
+    expect(signInResult(answered(500))).toMatchObject({ message: 'viz failed to answer, so the key was not checked. Try again.' })
+  })
+  it('what no header can carry is not a key: a dash a text program put in, a space, a line break (APP-F10)', () => {
+    for (const typed of ['viz_AbCd–EfGh_x', 'viz_AbCd EfGh_x', 'viz_AbCd\nEfGh_x', 'viz_Ab\u200bCd_x', 'viz_é']) expect(cannotBeAKey(typed), JSON.stringify(typed)).toBe(true)
+    for (const typed of [`viz_AbCdEf0123456789_${'x'.repeat(40)}`, 's3cret', 'a.b-c~d+e/f=']) expect(cannotBeAKey(typed), typed).toBe(false)
   })
   it('no message ever repeats the key', () => {
     for (const o of [identity(['write']), answered(401), answered(0, 'x'), answered(503)]) {
@@ -77,7 +83,7 @@ describe('whoami through the client, against the mock (control\'s route)', () =>
   }
   it('asks /api/v1/control/whoami with the key in the Authorization header and nowhere else', async () => {
     const { client, f } = viaMock({ requireToken: 's3cret' }, 's3cret')
-    expect(await client.whoami()).toEqual({ tenant: 'viz-mock', subject: 'key:read key', kind: 'key', name: 'read key', scopes: ['read'], mock: true })
+    expect(await client.whoami()).toEqual({ tenant: 'viz-mock', subject: expect.stringMatching(/^key:k_mock[0-9a-f]{18}$/), kind: 'key', name: 'read key', scopes: ['read'], mock: true })
     const [url, init] = f.mock.calls[0]!
     expect(url).toBe('/api/v1/control/whoami')
     expect(init!.method).toBe('GET')

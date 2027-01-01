@@ -4090,7 +4090,7 @@ attribute names were matched with `indexOf` (quadratic: 0.5 s for 229 KiB).
   log scope, a log record, a Loki entry or label set, a metric resource, a data point. At 65,536
   the item is refused on its own (OTLP `partial_success`, Loki 400; a metric point as "label set
   too large to fit one batch"), its remainder is read only to check the wire (lengths, wire
-  types, nesting, UTF-8 for metrics), and the rest of the request is decoded as before. Events and
+  types; until D116 nesting and UTF-8 for metrics too), and the rest of the request is decoded as before. Events and
   links past the 128th are read and not built. Remote Write needs no count: its labels are read
   into a fixed scratch as byte ranges. Contract: `contracts/BATCH.md`, "Decode limits".
 - **Per request: 413, nothing appended**, when the decoded series table (metrics) or entries and
@@ -6591,6 +6591,9 @@ is in `docs/README.md`.
 | **Two exact site paths sit inside the API's roots** (`/mcp/server-card`, `/.well-known/api-catalog`): allowed only while `routeOf` routes them nowhere, which `deploy/gateway/test/site.test.ts` holds; the app may not claim any site path (`parseApp`, `deploy/lib/app.mjs`) | Put the card under `/docs/` | Clients look for the card beside the endpoint and for the catalog at its well-known path | A backend needs one of those paths |
 | **The app links to the docs from Help** (a Documentation section of plain links, served by the gateway, not the router) and its document carries the discovery links; the docs pages are a component of the design system (Docs: contents beside the page, a closed "Contents" disclosure below 640 px, code that scrolls and never wraps, Copy buttons only with script) | A link in the top bar; docs inside the single-page app | The top bar holds the four sections and, below 640 px, is two fixed rows (D92); Help is where a person looks for how-to. Docs inside the app would need script and a key to read | People cannot find the docs from the app (then: a top-bar link, through the design review) |
 | **The deploy's smoke test checks the docs** (step 5: `/docs` with its `Link` and CSP, `/docs.md`, `/` as Markdown with `Vary: Accept`, `/llms.txt` naming `/mcp`, `/openapi.json` as 3.1, and an unauthenticated `POST /mcp` answered 401 with `resource_metadata` and `scope`); rollbacks pass `--no-docs` | Not checking the deployed docs | A docs regression is a deploy problem: the gateway serves them. A rollback may restore a release from before D98 | — |
+| **The guide's key has `write` and `read` only** (2027-01-01). A command elsewhere that needs more says so in the line above it: which scopes will do, whether `admin` is one, and where to make such a key. A test takes each command's route and method and holds that line against the scopes the services ask for | Give the guide's key every scope the documentation uses; say nothing and leave it to the 403 | The key is the first one somebody makes, and it is pasted into a shell: it should be able to do no more than the guide does. The 403 comes after the failure, and three commands of one page gave it to everyone who followed the guide (DOC-F1, DOC-F2) | The guide itself needs more, or a key can be made for one command |
+| **Getting started says that there is no sign-up**, whom to ask, and links to the public demo for somebody who has no key (2027-01-01) | Leave it out, as before; name an address to write to | A newcomer otherwise stops at step 1 and does not learn why. Which address to name is the owner's to decide, and there is none yet | viz gets a sign-up, an address, or a demo that ends (D97: this one on 31 March 2027) |
+| **The monitors API's codes are read from its source, and what to do about each is written by hand**; the build stops at a code without words (2027-01-01) | Take the words from the service's messages; code and status alone, as in the older tables | Whoever looks a code up has the code and the status already. The messages are made for one request ("the group … is managed by viz") and do not stand alone in a table | The API's errors get a `fix`, as the control plane's have |
 
 Reviewed 2026-12-10 by two reviewers who had not seen the reasoning: security, merge after fixes
 (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"); design, reject on two blockers and five majors
@@ -7528,7 +7531,8 @@ notifications with the reason.
    The address has a pause of its own, so one that is gone is asked once for all that waits for it.
    Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
    answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
-   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   tried at once. Up to five addresses are sent to at the same time, and at most four where nobody is
+   there. `max_attempts` says when the
    history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
    exception: it is tried again no sooner than a repeat (above, 2).
 4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
@@ -7543,6 +7547,14 @@ notifications with the reason.
    notification that waits stays only for the same address and the same messages; any other is given up
    on, and decided again for whoever stands there now. An alert that came while the stored config could
    not be used is told when one can.
+7. **Nobody waits for another's answer.** While requests are out, groups look at their own times, what
+   is decided is sent, and pauses end. Only what goes to the same address waits. When a group looks does
+   not change: a change that comes a moment after its turn is told at the next one, a `group_interval`
+   later, as in Alertmanager.
+8. **A route is the same one wherever it stands in its list.** When another is put in front of it or taken
+   away, its groups go along, with what they have told and what waits. It is known by its matchers and by
+   the route it is under; of several with the same matchers, the one with the same receiver is meant. The
+   `groupKey` in a message does not hold the place either.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
 holds a notification from the moment it is decided says that somebody was told when nobody was, and has
@@ -7574,7 +7586,13 @@ alert, heard of or not: a "resolved" about something nobody was told is a riddle
 was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
 renamed hears everything again, and an address that takes another's place hears nothing until
 `repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
-the old entry, and a receiver that refuses that is never told.
+the old entry, and a receiver that refuses that is never told. (h) For point 7, let the alarm end and the requests go
+on by themselves: it is less code, but what keeps an object in memory then is not written down by
+Cloudflare for a request that no event waits for, and an alarm that waits can be tested. (i) An object for each
+destination: nobody shares anything, for one more object to call, store for and keep in step with the settings
+for each address. (j) For point 8, leave the place out of the stored keys: one change of all keys at a release,
+which a rollback would undo by telling everything again, and two routes with the same matchers would still
+have to be told apart. So the keys stay as they are and change with the settings.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
@@ -7587,11 +7605,84 @@ the address is switched off and its owner told by another way); receivers need e
 the state (then a log of changes to read, not more messages).
 
 **Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
-1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log, and `name` in a group: the `groupKey` that its
+destinations know. A group that an earlier release began has none and keeps the one it had, with the place. A row of an
 earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
 told, and one that was given up on is tried again if its alert still fires. After a rollback the
 earlier release reads the log as if everything in it had been told, and tries what waits until
 `max_attempts`; what it gives up on then is taken up again by this release.
+
+### With nothing set but a webhook
+
+**Decision.**
+
+1. **The watchdog's alert goes only to who is named for it.** `DeadMansSwitch`, which viz adds to every tenant
+   and which always fires, is sent through a route with a matcher on `alertname` that this name passes and an
+   arbitrary other one does not (`="DeadMansSwitch"`, `=~"DeadMans.*"`), or one under such a route. A route that takes
+   whatever comes does not get it, the root neither, nor one that finds it by another label. An alert of the tenant's own
+   rules with that name goes where the routes say. If it has the watchdog's labels too, the two are one alert, and its end
+   is told to who is not named for the watchdog, for whom nothing fires then.
+2. **The default route groups by `alertname`.** That is the route of a tenant that has no config of its own.
+   One that saves a config gets what it writes: no `group_by` is one group, as in Alertmanager.
+3. **An alert that began less than an hour ago makes the notifier ask control each minute** for the default
+   webhook, if the alert goes there, or nowhere because there is none. After that it asks when something is
+   handed to it, and the watchdog sees to that every five to six minutes. It waits three seconds for an answer, as
+   alerts and deliveries wait with it, and then goes by what it has stored.
+
+The first alert of a name so comes after `group_wait`, 30 s, and not at the next `group_interval` of a group that the
+watchdog keeps open. Changes after that keep the rule of point 7 above: a resolution that comes a moment after its
+group's turn is told at the next one, five minutes later at the default.
+
+**Why.** The watchdog proves that alerts arrive, to a service that raises the alarm when it stays away. To anybody
+else it is a message about nothing, every four hours, and the first that a new tenant gets. Somebody who sets a
+webhook because an alert fires looks at the receiver now.
+
+**Alternatives.** (a) Leave the watchdog in the default route, in a group of its own: nothing is late, and everybody
+still gets its messages. (b) Not to evaluate it unless a route names it: its heartbeat is also what makes the
+notifier ask control. (c) Group every tenant's root by `alertname` when `group_by` is not set: a config from
+Alertmanager would mean something else here. (d) Have control tell the notifier when the setting changes: at once,
+and nothing to ask. Control is deployed before the ruler, which calls it, so a binding back would need two rounds for
+each new deployment, for a minute's wait. (e) Ask each minute for as long as an alert fires: at 2026 list prices
+$0.06 to $0.75 a month for each tenant with an alert that stays (modelled; what it turns on is how long an object stays in
+memory after an alarm, which the analytics API would show over a day of a stage with one such alert).
+
+**Would change if.** A new deployment can bind both ways in one round (then d).
+
+**Storage.** An earlier release had one group for all that goes to the default destination. At the first load it
+becomes one for each `alertname`, with the same times and what has been told about its alerts, or may have been when a
+message was not answered or was out while the release changed. All of them keep the one `groupKey`, `{}:{}`, which the
+receiver knows. A receiver that keeps one incident for each `groupKey` closes it at `status: resolved`, so a message that tells of
+an end says `firing` while another of these groups has an alert that fires (`About.also`), and the last end says `resolved`. A name for each part
+would be simpler, but nothing would ever close the incident that is open under the old one. A rollback finds groups it
+does not know and tells everything that fires once more. Who got the watchdog's messages without naming it gets
+none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
+be named.
+
+### Several rules, one alert
+
+**Decision.** Alerts with the same name and labels are one alert, whichever rules they come from, and it fires while
+one of these rules does. The notifier knows for each rule what it last heard of it, so an end counts for its own
+rule only. What is shown (value, annotations, monitor) is that of the rule that fired first and still does. An
+acknowledgement and a silence belong to the alert. Every monitor that shares it has the messages that are sent from then on in its history.
+
+**Why.** Two people each make a "High error rate" over a `sum(…)`, which has no labels. The first to recover told the
+receiver that it was over, while the other still fired. Alertmanager knows an alert by its labels too. It is put right
+there because Prometheus sends every firing alert again and again, and viz hands over changes only.
+
+**Alternatives.** (a) The monitor's id in the alert's identity: two alerts whose labels are the same, which a receiver
+that goes by labels or fingerprint (most of those made for Alertmanager) takes for one, and the first end ends it there
+all the same. (b) The id as a label of its own: every label of every alert that is grouped, matched, silenced or read
+changes, and a rule file from Prometheus gives other alerts here than there. (c) Warn when the second is saved: the one
+who saves it is not the one who is told at night, and templates can make the labels equal later. (d) Have the rulers
+hand over every firing alert again and again: a request a minute for each shard, to learn nothing new.
+
+**Would change if.** People ask to be told of each of two such monitors (then b, for the monitors that ask for it).
+
+**Storage.** `others` in an alert's row, only while several rules have had it, with the annotations of ten of them at
+most. An earlier release reads none of it and ends the alert with the first end, as it always did; after it this
+release takes the others for ended too, until they fire again. That release stored one rule only, which need not be
+the one that still fires; an alert from it that names no rule's key ends with an end that matches nobody. `AlertUpdate.generator.key` is the rule's key. A ruler
+from before it sends none, and the notifier then goes by the group and the name of the rule.
 
 ### What a row holds
 
@@ -7874,6 +7965,34 @@ it, sends no spans or logs, the only signals with a rate. (d) 500 for a defect, 
 it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
 
 **Would change if.** A sender in use drops 503; or metrics get a rate, which Prometheus would then meet as a 429.
+
+**The other findings of the same review**, each with what it was chosen over:
+
+- **`/api/v1/push` is Remote Write**, as `/api/v1/write` is. It is the path Mimir and Cortex document, so it is in the files of people who
+  come from there; it answered 404, which Prometheus drops. To take it off viz's own lists instead would have left them that.
+- **What viz cannot read costs the item it is in.** Bytes that are not UTF-8 in an OTLP request are stored as U+FFFD, in metrics as in
+  traces and logs; a value nested more than 16 deep refuses its own point, span or record. A sender drops a request answered 400, all of it,
+  so one bad byte cost a whole batch, and U+FFFD is what the OTLP specification recommends. To refuse the item with bad bytes: traces and
+  logs already mend them, and the rest of the item is what somebody wants. Two values that
+  differ only in such bytes are one value then, and in a metric one series, which keeps one of two points with the same time though both are answered as stored.
+- **A Loki push is mended or refused, and not acknowledged and lost.** Names of structured metadata are made legal and joined as OTLP
+  attributes are; a push without a stream is 400, and a JSON stream without `values` is refused on its own. Loki refuses the first and
+  acknowledges the second. A stream *label* that breaks the rule is still refused: it names the stream.
+- **What a log record has beside its attributes is structured metadata**: the event name, the scope's name and version, the counts of
+  dropped attributes, which viz dropped. The names are those Loki gives them, so that queries written for Loki find them, and not
+  `otel_scope_name`, which is right for Prometheus. An attribute of the same name wins, which Loki does the other way: a sender that sets
+  `scope_name` today would see its value change. What has no room in the row, or is of the wrong type, is left out and costs no record.
+- **A pushed stream with neither `job` nor `instance`** is routed by its `stream_id`. All of a tenant's such streams went to one of its
+  shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
+  sender's streams in one batch, and each further shard that a push touches is billed again.
+
+What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
+count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
+whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in
+the review). That is the last 3 to 5% below the limit for common libraries, and more for very short records. To leave the entries out of a
+nearly full request would make what is stored depend on the order in it. Metadata is part of a row's key, so a log request answered by the release before and sent again to
+this one is stored twice if it gains such an entry. A push with several streams of the last point is a batch on each shard it touches, as a
+push with several jobs always was: with two shards, two reservations and two appends where there was one append.
 
 ## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
 
@@ -8298,7 +8417,8 @@ Two things follow for a sender. A point or a record that breaks two rules is ref
 resource with more label bytes than a batch holds is refused, also where every point replaces so many of them that the rest would fit; before, such points were stored.
 
 What a resource and a scope give to every one of their log records is made once: named, checked and measured when they are read, put in order and written when the first record that is stored needs it.
-A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can.
+A record is refused, measured and stored for what it brings itself. What is stored does not change by it; which reason is given can. A metric without points has nothing to name or
+to refuse, so nothing of it is worked out.
 
 **Why.** One character over a limit is enough to refuse a value, so the rest is work for nothing, and the memory a request takes should follow what may be stored of it and not what
 was sent. The counts of values (`edge/README.md`, "Memory per request") bound how many are built; this bounds how large each gets.

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { recording, type Recording } from '../lib/recording'
 import { useBackendInfo } from './AppShell'
+import { Boundary, StoppedPage } from './ErrorBoundary'
 import { instantText } from './RecordingBanner'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
@@ -80,7 +81,7 @@ export function SettingsPage() {
       <div className="vz-sections">
         <section className="vz-section" aria-labelledby="set-key" data-testid="settings-key">
           <h2 className="vz-section-title" id="set-key">
-            {recorded ? 'Access' : <>This tab&apos;s key</>}
+            {recorded ? 'Access' : 'Your key'}
           </h2>
           {recorded ? (
             <RecordedAccess recorded={recorded} />
@@ -92,6 +93,7 @@ export function SettingsPage() {
                 <dt>Key</dt>
                 <dd>
                   {identity.name ?? 'unnamed'}
+                  {identity.kind === 'agent' && ", an agent's key"}
                   {keyLabel ? (
                     <>
                       {' '}
@@ -99,8 +101,6 @@ export function SettingsPage() {
                     </>
                   ) : null}
                 </dd>
-                <dt>Kind</dt>
-                <dd>{identity.kind === 'agent' ? 'an agent\'s key' : 'a key'}</dd>
                 <dt>Scopes</dt>
                 <dd className="vz-num">{identity.scopes.length ? identity.scopes.join(', ') : 'none'}</dd>
                 <dt>Kept</dt>
@@ -113,14 +113,13 @@ export function SettingsPage() {
               </div>
             </>
           ) : session.status === 'in' && session.unchecked === 'no-control' ? (
-            <p className="vz-text">This API has no sign-in: it answered HTTP 404 to the question of whose key this is. Requests are sent without a key.</p>
+            <p className="vz-text">This server has no sign-in. Requests are sent without a key.</p>
           ) : session.status === 'in' && session.unchecked === 'asking' ? (
-            <p className="vz-text">Asking the API who this tab's key is.</p>
+            <p className="vz-text">Checking your key.</p>
           ) : session.status === 'in' ? (
             <>
               <p className="vz-text">
-                This tab holds a key{keyLabel ? <> (<span className="vz-qty">{keyLabel}</span>)</> : null}, but the API did not answer when asked whose it is. Queries are sent with it and say
-                if it is refused.
+                viz did not answer, so this page cannot say whose key you use{keyLabel ? <> (<span className="vz-qty">{keyLabel}</span>)</> : null}.
               </p>
               <div className="vz-controls">
                 <button className="vz-button" onClick={() => signOut('left')} data-testid="sign-out">
@@ -129,7 +128,7 @@ export function SettingsPage() {
               </div>
             </>
           ) : session.status === 'checking' ? (
-            <p className="vz-text">Asking the API who this tab's key is.</p>
+            <p className="vz-text">Checking your key.</p>
           ) : (
             <p className="vz-text">Not signed in. Explore asks for a key.</p>
           )}
@@ -164,9 +163,21 @@ export function SettingsPage() {
         </section>
         {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. A recording has no keys. */}
         {session.status === 'in' && keysNow && !recorded && (
-          <Suspense fallback={null}>
-            <KeysSection />
-          </Suspense>
+          // A file of its own: when it does not load (a release replaced it), the rest of the page stays, with Sign out.
+          <Boundary
+            fallback={(error) => (
+              <section className="vz-section" aria-labelledby="keys-title">
+                <h2 className="vz-section-title" id="keys-title">
+                  Keys
+                </h2>
+                <StoppedPage error={error} />
+              </section>
+            )}
+          >
+            <Suspense fallback={null}>
+              <KeysSection />
+            </Suspense>
+          </Boundary>
         )}
       </div>
     </div>

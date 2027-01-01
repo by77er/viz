@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import * as snappyjs from 'snappyjs'
 import { slotFor, tenantSlots } from '../../shard/src/pool'
 import fixtures from './fixtures.json'
-import { DEFAULT_MAP, PY_VECTORS, type PrwSeries, STALE_NAN, bitsOf, canon, makeKey, newTenant, postWrite, setPool, snappyCompress, tail, tailOfSlot, writeRequest } from './helpers'
+import { DEFAULT_MAP, PY_VECTORS, type PrwSeries, STALE_NAN, bitsOf, call, canon, makeKey, newTenant, postWrite, setPool, snappyCompress, tail, tailOfSlot, writeRequest } from './helpers'
 
 const sentCanon = (series: PrwSeries[]) =>
   canon(
@@ -57,6 +57,32 @@ describe('Remote Write 1.0', () => {
     const stored = await tail(DEFAULT_MAP, tenant)
     expect(stored.length).toBe(600)
     expect(canon(stored)).toEqual(canon(fixtures.prw.expect.map((e) => ({ labels: e.labels, ts: e.ts, bits: bitsOf(e.value) }))))
+  })
+
+  it('/api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does', async () => {
+    const now = Date.now()
+    const series: PrwSeries[] = Array.from({ length: 20 }, (_, i) => ({ labels: [['__name__', 'm'], ['i', String(i)], ['job', 'j']], samples: [{ ts: now, value: i }] }))
+    const later: PrwSeries[] = series.map((s) => ({ ...s, samples: [{ ts: now + 1, value: 7 }] }))
+    const old: PrwSeries = { labels: [['__name__', 'old'], ['job', 'j']], samples: [{ ts: now - 7 * 86_400_000, value: 1 }] }
+    const at = async (path: string) => {
+      const tenant = newTenant()
+      const key = await makeKey(tenant)
+      const answers = []
+      for (const res of [
+        await postWrite(key, series, { path }),
+        await postWrite(key, [...later, old], { path }), // the old sample is refused: 400, the rest is stored
+        await postWrite(key, series, { path, headers: { 'Content-Type': 'application/x-protobuf;proto=io.prometheus.write.v2.Request' } }),
+        await postWrite('viz_nobody', series, { path }),
+        await postWrite(await makeKey(tenant, { scopes: ['read'] }), series, { path }),
+        await call(path, { headers: { Authorization: `Bearer ${key}` } }),
+      ]) answers.push([res.status, Object.fromEntries(res.headers), await res.text()])
+      return { answers, stored: canon(await tail(DEFAULT_MAP, tenant)) }
+    }
+    const push = await at('/api/v1/push')
+    expect(push.answers.map(([status]) => status)).toEqual([204, 400, 415, 401, 403, 405])
+    expect(push.stored).toEqual(sentCanon([...series, ...later]))
+    expect(push).toEqual(await at('/api/v1/write'))
+    for (const path of ['/api/v1/push/', '/push', '/api/prom/push', '/prometheus/api/v1/push']) expect((await postWrite(await makeKey(newTenant()), series, { path })).status, path).toBe(404)
   })
 
   it('accepts snappyjs compression of the test writer, and Basic auth with the key as password', async () => {

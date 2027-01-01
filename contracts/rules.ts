@@ -780,7 +780,11 @@ export interface RulerConfig {
   hotWindowMs: number
   recentWindowMs: number
   lookbackMs: number
-  /** Evaluate the built-in always-firing `DeadMansSwitch` rule. */
+  /**
+   * Evaluate the built-in always-firing `DeadMansSwitch` rule. Its alert goes only to a receiver that is
+   * named for it: by a route that matches `alertname` with that name, or one under such a route. A route that
+   * takes whatever comes does not get it.
+   */
   deadman: boolean
   deadmanIntervalMs: number
 }
@@ -948,7 +952,8 @@ export interface WebhookConfig {
  * ADDED (contract version 3). The receiver that stands for the tenant's default destination,
  * set through control (`contracts/control.ts` `NotificationTarget`). The notifier adds it to
  * every config: a route may name it, and when the tenant has no notifier config of its own the
- * whole config is `route: { receiver: CONTROL_RECEIVER }` with Alertmanager's default timers.
+ * whole config is `route: { receiver: CONTROL_RECEIVER, group_by: ['alertname'] }` with Alertmanager's
+ * default timers.
  * A tenant config may not define a receiver of this name. With no destination set in control
  * it has no integration, and nothing is sent to it.
  */

@@ -171,13 +171,12 @@ export function stateWords(k: ApiKey, nowMs: number, zone: Zone = LOCAL): { stat
 }
 
 /**
- * Last use of a key on the data path, as control reports it (`lastUsedAt`, from the data path's
- * report): its age, or "Not reported". Never "Never": use of the control API (this page, a CI key
- * that only applies dashboards) is not reported at all, so no report does not mean no use (design
+ * When a key was last used on the data path, as control reports it (`lastUsedAt`): its age, or "Unknown". Never "Never": use of the
+ * control API (this page, a CI key that only applies dashboards) is not reported at all, so no report does not mean no use (design
  * review B1).
  */
 export function usedWords(k: ApiKey, nowMs: number, zone: Zone = LOCAL): string {
-  return k.lastUsedAt !== null ? ago(k.lastUsedAt, nowMs, zone) : 'Not reported'
+  return k.lastUsedAt !== null ? ago(k.lastUsedAt, nowMs, zone) : 'Unknown'
 }
 
 export const scopeWords = (s: string) => SCOPE_INFO.find((x) => x.scope === s)?.words ?? s
@@ -218,14 +217,15 @@ export const masked = (secret: string) => `viz_••••${secret.slice(-4)}`
 
 /** The list as sentences: the same facts as the table, for a screen reader or to paste. */
 export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number, thisTab: (k: ApiKey) => boolean, mine: (subject: string) => boolean, zone: Zone = LOCAL, unsaved: readonly string[] = []): string {
-  const lines = [`${keys.length} ${keys.length === 1 ? 'key' : 'keys'} in ${tenant}, oldest first. Last data use is what the data path reports; use of this page and the rest of the control API is not reported.`]
+  const usesRecorded = keys.some((k) => k.lastUsedAt !== null)
+  const lines = [`${keys.length} ${keys.length === 1 ? 'key' : 'keys'} in ${tenant}, oldest first. ${usesRecorded ? 'Last used is updated every hour and does not count Settings.' : 'viz does not record yet when a key was last used.'}`]
   for (const k of keys) {
     const st = stateWords(k, nowMs, zone).words
     const can = k.scopes.map((x) => `${scopeWords(x).toLowerCase()} (${x})`).join(', ')
     const rule = lastAdminRule(k, keys, nowMs, unsaved)
     const last = rule ? ` It is the last admin key${rule === 'standing' ? ' with no expiry' : ''}, so it cannot be disabled or deleted, and rotates only with an overlap of an hour or more.` : ''
     lines.push(
-      `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}. Last data use: ${usedWords(k, nowMs, zone).toLowerCase()}.${last}`,
+      `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}.${usesRecorded ? ` Last used: ${usedWords(k, nowMs, zone)}.` : ''}${last}`,
     )
   }
   const floor = noStandingAdminWords(keys, nowMs, unsaved, zone)

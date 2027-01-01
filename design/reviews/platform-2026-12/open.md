@@ -9,19 +9,17 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 
 | Finding | In | What is wrong |
 |---|---|---|
-| ING-F11 | [ingest](ingest.md) | What the pages leave out for somebody who sends from a program |
-| ING-F12 | [ingest](ingest.md) | Small disagreements between the pages and what viz does |
+| ING-F7 | [ingest](ingest.md) | The dropped counts of a span's events and links, and a link's flags, are not stored (logs and metrics are done) |
+| ING-F12 | [ingest](ingest.md) | A unit of `1/s` becomes `_1_per_second`, where Prometheus writes `_per_second` |
 | QRY-F5 (major) | [query](query.md) | The documentation gives no number for any query limit |
 | QRY-F10 | [query](query.md) | What Grafana shows beside the query page's instructions |
 | STO-F4 (major) | [storage](storage.md) | No tool that can be called when storage needs a person (what can be done without one is in `deploy/RUNNING.md`) |
-| STO-F11 | [storage](storage.md) | The ingest page says that a refused request stores nothing |
 | STO-F12 | [storage](storage.md) | Texts that describe storage as it is not |
 | MCP-F17 | [mcp](mcp.md) | `validate_query` says that a metric older than a day does not exist: a stage refuses samples that old |
 | MCP-F19 | [mcp](mcp.md) | What the documents leave out or have wrong |
 | MCP-F20 | [mcp](mcp.md) | `get_schema` is larger than it says |
 | MCP-F21 | [mcp](mcp.md) | Nits |
 | DOC-F19 | [docs](docs.md) | Nits |
-| MON-F13 (major) | [monitors](monitors.md) | A receiver cannot learn how to check a signature |
 | MON-F17 | [monitors](monitors.md) | `noData: alerting` with an expression advises a field that the API refuses |
 | APP-F23 | [app](app.md) | Settings says that a key's last use is reported every hour, and nothing reports it |
 | APP-F24 | [app](app.md) | Help and "Getting started" are behind the app |
@@ -44,11 +42,8 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 |---|---|---|
 | OPS-F3 (major) | [ops](ops.md) | When flushing stops, logs are refused after a minute and metrics after three |
 | OPS-F5 (major) | [ops](ops.md) | At a small company's rate, logs and traces can be looked at for seconds, not hours |
-| OPS-F12 | [ops](ops.md) | Log streams without a `job` or `instance` label all go to one shard |
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
-| ING-F6 | [ingest](ingest.md) | One service can use half of a tenant's log or trace rate, and nothing in the settings says so |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |
-| MON-F19 | [monitors](monitors.md) | With an inhibition rule, a resolved alert is reported again |
 | MON-F21 | [monitors](monitors.md) | Saving a large rule group is one request of up to two minutes |
 | MON-F22 (major), OPS-F17 | [monitors](monitors.md), [ops](ops.md) | A healthy monitor looks as if it had not been evaluated for minutes. OPS-09 in `ops.e2e.mjs` allows for it |
 | SEC-F10 | [security](security.md) | A tenant may send any number of requests: their size has limits, their number has none (CTL-F4 has the settings that nothing reads) |

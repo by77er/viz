@@ -401,7 +401,7 @@ The gateway never writes the element.
 Four things did change on every deployment, on purpose, after the design reviews of the demo
 (`design-system/reviews/public-demo-on-main/`, `review-1.md` and, for the last, `review-3.md`):
 
-1. A monitor's page says "The ruler runs the same query, which is why the monitor cannot be evaluated" only when the query
+1. A monitor's page says "This query fails, so the monitor cannot be checked" only when the query
    is refused for what it says (400, 422), and not for an answer that has nothing to do with the ruler
    (`src/monitors/ChartFailure.tsx`; APP-F20 of the platform review).
 2. A list in a note whose every item begins with a link is drawn as the system's list of links (`vz-links`): 44 px
@@ -517,24 +517,24 @@ same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.
   `spacing` 479 of 479, `layers` 212 of 212, `keys` 135 of 135. The speed was not measured again. With main at #62 merged and the
   words of Help changed, the same day: `npx tsc --noEmit` clean, `npm test` 397 of 397.
 
-**A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
+**A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts`, `src/router.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
 `scripts/recording-mutants.mjs` breaks the rules one at a time on a copy, after the unmutated suite has passed there:
 **67 of 67 are caught**. Four are ways in which a page that is no recording would change.
 
 | What is broken | Mutants | Caught by |
 |---|---|---|
-| a live page: a 429 asked again by itself; a date far away with its year; any error read as a refusal; `/` opening elsewhere | 4 | `store.test.ts`, `shell/recording.test.ts` |
+| a live page: a 429 asked again by itself; a date far away with its year; any error read as a refusal; `/` opening elsewhere | 4 | `store.test.ts`, `shell/recording.test.ts`, `router.test.ts` |
 | the clock: "now" is the browser's; nothing is a recording | 2 | `lib/recording.test.ts`, `store.test.ts` |
 | the descriptor: no examples, or half ones; a page to open that is not this app's; an instant that is not one; not read-only; metrics that begin after the instant | 6 | `lib/recording.test.ts` |
-| landing, session, who is in: Explore, empty; a key that was held is kept; nothing shown until `whoami`; may acknowledge | 4 | `shell/recording.test.ts` |
+| landing, session, who is in: Explore, empty; a key that was held is kept; nothing shown until `whoami`; may acknowledge | 4 | `router.test.ts`, `shell/recording.test.ts` |
 | the notice: without its instant, or without "Not live"; the instant broken over two lines; an alert | 4 | `shell/recording.test.ts` |
 | refusals: read as faults, in the API's words, with a critical mark, guessing why, without the count, in two forms of words | 8 | `shell/recording.test.ts` |
 | ages and facts: "updated just now", "… ago", "all answered" | 3 | `shell/recording.test.ts` |
 | time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
 | dates: another year than the reader's, or far from the instant, without the year; the recording's last hours without their day | 3 | `shell/recording.test.ts` |
 | the limit for each address: never asked again, too soon, or after the page has moved on; taken for a busy API or a failed chart; said in every panel, as a small line, with a mark, or without when; the running seconds announced | 12 | `store.test.ts`, `shell/recording.test.ts`, `ChartFailure.test.ts` |
-| a monitor: "cannot be evaluated" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
+| a monitor: "cannot be checked" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
 | a note: a list of links as prose; one link that makes a list of sentences a list of links; the words after a link not one block | 3 | `Note.test.ts` |
 | links: a page of the app in a new tab; another site's address, `//elsewhere`, something else of this origin, or what only begins like a page, in the same one | 5 | `Note.test.ts` |
 

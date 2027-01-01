@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from 'react'
+import { memo, useEffect, useId, useState } from 'react'
 import { absoluteSpec, parseDuration, resolveTimeSpec, stepWords, type TimeSpec } from '../lib/time'
 import { LOCAL, momentText, parseSpan, parseTime, readRange, spanSpec, spanWords, timeText, type Zone } from '../lib/timeInput'
 import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
@@ -61,6 +61,14 @@ export function afterRecording(to: TimeSpec, nowMs: number, frozen: boolean, zon
   return `This recording ends at ${timeText(absoluteSpec(nowMs / 1000), nowMs, zone)}. Set To at or before it, or "now".`
 }
 
+/** Whether a range has something in it: it ends after it starts. */
+export const isRange = (from: TimeSpec, to: TimeSpec, nowMs: number): boolean => resolveTimeSpec(to, nowMs / 1000) > resolveTimeSpec(from, nowMs / 1000)
+
+const EMPTY = { field: 'order', message: 'To is not after From. Set From earlier, or To later.' } as const
+const UNTOUCHED = { from: null, to: null }
+/** How often the words of a range are brought up to the time, in ms: they are to the minute. */
+const SAY_AGAIN_MS = 15_000
+
 interface RangeProps {
   from: TimeSpec
   to: TimeSpec
@@ -76,34 +84,43 @@ interface RangeProps {
 export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange, zone = LOCAL }: RangeProps) {
   const id = useId()
   const [now, setNow] = useState(() => clockNow())
-  const [text, setText] = useState(() => ({ from: timeText(from, now, zone), to: timeText(to, now, zone) }))
+  // What somebody typed and has not left yet. A field nobody touched shows the range's own time, and is never read back from its words.
+  const [typed, setTyped] = useState<{ from: string | null; to: string | null }>(UNTOUCHED)
   const [bad, setBad] = useState<{ field: 'from' | 'to' | 'order'; message: string } | null>(null)
-  const committed = useRef({ from, to })
   // The fields follow the range when it changes elsewhere (a preset, a link, Back).
   useEffect(() => {
-    const t = clockNow()
-    committed.current = { from, to }
-    setNow(t)
-    setText({ from: timeText(from, t, zone), to: timeText(to, t, zone) })
+    setNow(clockNow())
+    setTyped(UNTOUCHED)
     setBad(null)
   }, [from, to, zone])
+  // A range that ends "now" moves with the time, and so does what is said of it.
+  useEffect(() => {
+    if (isFrozen()) return
+    const tick = setInterval(() => setNow(clockNow()), SAY_AGAIN_MS)
+    return () => clearInterval(tick)
+  }, [])
 
   const commit = () => {
     const t = clockNow()
-    const a = parseTime(text.from, t, zone)
-    const b = parseTime(text.to, t, zone)
+    const a = typed.from === null ? from : parseTime(typed.from, t, zone)
+    const b = typed.to === null ? to : parseTime(typed.to, t, zone)
     const takes = 'Use a time such as "18 Nov 09:16", "09:16" for today, "now" or "now - 6 h".'
     if (a === null) return setBad({ field: 'from', message: `From was not read. ${takes}` })
     if (b === null) return setBad({ field: 'to', message: `To was not read. ${takes}` })
-    if (!(resolveTimeSpec(b, t / 1000) > resolveTimeSpec(a, t / 1000))) return setBad({ field: 'order', message: 'To is not after From. Set From earlier, or To later.' })
+    if (!isRange(a, b, t)) return setBad(EMPTY)
     const ends = afterRecording(b, t, isFrozen(), zone)
     if (ends) return setBad({ field: 'to', message: ends })
     setBad(null)
     setNow(t)
-    if (!sameSpec(a, committed.current.from) || !sameSpec(b, committed.current.to)) onChange(a, b)
-    // What was typed is replaced by the form it was read as ("9:16" becomes "26 Nov 09:16").
-    else setText({ from: timeText(a, t, zone), to: timeText(b, t, zone) })
+    if (!sameSpec(a, from) || !sameSpec(b, to)) {
+      // Said in the form it was read as ("9:16" becomes "26 Nov 09:16"), and kept until the page has the new range.
+      setTyped({ from: timeText(a, t, zone), to: timeText(b, t, zone) })
+      onChange(a, b)
+    } else setTyped(UNTOUCHED)
   }
+  // A link can name a range that ends before it starts: said here, where it is set right.
+  const wrong = bad ?? (isRange(from, to, now) ? null : EMPTY)
+  const text = { from: typed.from ?? timeText(from, now, zone), to: typed.to ?? timeText(to, now, zone) }
   const field = (which: 'from' | 'to', label: string) => (
     <label className="vz-field">
       <span className="vz-label">{label}</span>
@@ -111,9 +128,9 @@ export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange,
         className="vz-input"
         data-mono=""
         value={text[which]}
-        aria-invalid={bad && (bad.field === which || bad.field === 'order') ? true : undefined}
+        aria-invalid={wrong && (wrong.field === which || wrong.field === 'order') ? true : undefined}
         aria-describedby={`${id}-help`}
-        onChange={(e) => setText((v) => ({ ...v, [which]: e.target.value }))}
+        onChange={(e) => setTyped((v) => ({ ...v, [which]: e.target.value }))}
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit()
@@ -135,10 +152,10 @@ export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange,
         {field('from', 'From')}
         {field('to', 'To')}
       </div>
-      {bad ? (
+      {wrong ? (
         <span className="vz-help" data-error="" id={`${id}-help`} role="alert" data-testid="time-error">
           <span className="vz-mark" data-state="critical" />
-          {bad.message}
+          {wrong.message}
         </span>
       ) : (
         <span className="vz-help" id={`${id}-help`} data-testid="time-read">

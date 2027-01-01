@@ -7,7 +7,7 @@ toc: 3
 group: Connect an agent (MCP)
 ---
 
-This page is generated from the server's own `tools/list` answer, for a credential that holds every scope the MCP surface honours. The same list, with each tool's scopes, is JSON at [/docs/mcp/tools.json](/docs/mcp/tools.json), for programs and tests to compare against. A real credential sees only the tools it can call. Over HTTP the same tools are `POST /api/v1/agent/tools/{name}` with the arguments as the body ([the JSON mirror](/docs/mcp#rest-mirror)).
+This page is generated from the server's own `tools/list` answer, for a credential that holds every scope the MCP surface honours. The same list, with each tool's scopes, is JSON at [/docs/mcp/tools.json](/docs/mcp/tools.json), for programs and tests to compare against. With an API key a client sees only the tools that the key may call; signed in with OAuth it sees all of them, also those you did not allow ([Scopes](/docs/mcp#scopes)). Over HTTP the same tools are `POST /api/v1/agent/tools/{name}` with the arguments as the body ([the JSON mirror](/docs/mcp#rest-mirror)).
 
 {{block:tool-index}}
 

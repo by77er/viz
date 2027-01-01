@@ -26,7 +26,7 @@ Each value is a number of days. viz makes no rollups, so there is no setting for
 
 This only tries the change, and its answer begins with `"dryRun": true`. Leave `dryRun` out to make it.
 
-```sh title=Keep_logs_for_14_days_dry_run check=curl
+```sh title=Keep_logs_for_14_days_(dry_run) check=curl
 curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
@@ -37,11 +37,11 @@ curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
 
 {{block:tenant-limits}}
 
-The two ingest rates are refused with 429 past them, and are not limited when left out. The four trace and log query limits can only lower the deployment's own. A tenant without a limits record has {{n:settings.defaultActiveSeries}} active series. The operator may set ceilings that no tenant's value can pass.
+The two ingest rates are refused with 429 past them, and are not limited when left out. The four trace and log query limits can only lower the deployment's own. A tenant without a limits record has {{n:settings.defaultActiveSeries}} active series. The operator may set ceilings that no tenant's value can pass. One instance of a service can use at most half of the active series and of each ingest rate ([why](/docs/ingest#limits)).
 
 ### Notifications {#notifications}
 
-`webhookUrl` (`https`, to a public host: [the rule for webhooks](/docs/dashboards-and-monitors#notifications)), `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
+`webhookUrl` (`https`, to a public host: [the rule for webhooks](/docs/dashboards-and-monitors#notifications)), `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). With a secret every message is signed, and [the receiver checks it](/docs/dashboards-and-monitors#receive). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
 
 ## How much there may be {#amounts}
 

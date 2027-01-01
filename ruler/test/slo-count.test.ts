@@ -450,6 +450,36 @@ describe('a good count that arrives after the total, while the engine refuses re
     expect(decode(rt).series[0]!.coarse).toEqual(decode(whole).series[0]!.coarse)
     expect(totals()).toEqual([100, 100, 100])
   })
+
+  it('a bucket that lies further back than the usual read reaches is looked for by the next read', () => {
+    const rule = parsed(GOOD)
+    const rt = newSloRt(rule)
+    const answer = [{ metric: { viz_slo_part: 'total' }, value: 100, text: '100' }, { metric: { viz_slo_part: 'good' }, value: 100, text: '100' }]
+    evalSlo(rule, rt, answer, T0, MIN, true, [])
+    // An evaluation was skipped, and this one is answered for its own bucket alone.
+    evalSlo(rule, rt, answer, T0 + 2 * MIN, MIN, true, [])
+    expect(sloRequest(rule, rt, T0 + 3 * MIN, MIN).range).toEqual({ startMs: T0, stepMs: MIN })
+  })
+
+  it('a bucket of the compliance window that held nothing but what was taken out is missing, and is not time the budget covers', () => {
+    const rule = parsed(GOOD)
+    const answer = [{ metric: { viz_slo_part: 'total' }, value: 100, text: '100' }, { metric: { viz_slo_part: 'good' }, value: 100, text: '100' }]
+    // The compliance window has buckets of two minutes: (T0 - 1, T0 + 1] begins with the one that is taken out, or ends with it.
+    const odd = (Math.round(T0 / MIN) % 2) * MIN
+    for (const [from, left] of [[T0 + odd, 1], [T0 + odd + MIN, 1]] as const) {
+      const rt = newSloRt(rule)
+      evalSlo(rule, rt, answer, from, MIN, true, [])
+      evalSlo(rule, rt, answer, from + 3 * MIN, MIN, true, [])
+      const [s] = rt.series.values()
+      expect([...s!.coarse.tot].filter((x) => x === x)).toEqual(Array(left).fill(100))
+      expect(rt.status.budgetCoveredMs).toBeLessThanOrEqual(2 * MIN)
+    }
+    // One that holds another bucket keeps it.
+    const rt = newSloRt(rule)
+    for (const [i, earlier] of [[1, []], [2, [{ ts: T0 + odd + MIN, series: answer }]], [5, []]] as const) evalSlo(rule, rt, answer, T0 + odd + i * MIN, MIN, true, [...earlier])
+    const [s] = rt.series.values()
+    expect([...s!.coarse.tot].filter((x) => x === x)).toEqual([100, 100])
+  })
 })
 
 describe('late samples, skipped evaluations, interrupted reads', () => {
@@ -520,6 +550,9 @@ describe('late samples, skipped evaluations, interrupted reads', () => {
       const ev = evalSlo(rule, rt, one, ts, MIN, true, [])
       expect(ev.ok).toBe(true)
     }
+    // Its own bucket alone is refused: there is nothing less to ask for.
+    rt.narrow = 2
+    expect(askForLess(rule, rt, T0 + 500 * MIN, MIN, 'execution: query exceeded limit max_samples: 3 samples, the limit is 2')).toBeNull()
     // Refused at once, then after 5, 10, 20, 40, 60, 60 … answers.
     expect(refused).toEqual([1, 6, 16, 36, 76, 136, 196, 256, 316, 376])
   })

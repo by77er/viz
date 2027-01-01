@@ -1,24 +1,24 @@
-import { answerLine, isLimited, refusedForWhatItAsks } from '../api/errors'
+import { errorKind, isLimited, refusedForWhatItAsks } from '../api/errors'
+import { FailureNotice, queryFailure, serverWords } from '../shared/Failure'
 import { LimitedState } from '../shell/Limited'
 
 /**
- * Why a monitor's chart has no lines, in its place. That the monitor itself cannot be evaluated follows only when the query was
- * refused for what it says: the ruler runs the same query. A busy API, a limit or a lost connection is this page's alone.
+ * Why a monitor's chart has no lines, in its place. That the monitor itself cannot be checked follows only when the query was
+ * refused for what it asks: the monitor runs the same query. A busy API, a limit or a lost connection is this page's alone.
  * `againAt`: when a query refused for a recording's limit is asked again.
  */
-export function ChartFailure({ error, againAt }: { error: Error; againAt: number | null }) {
+export function ChartFailure({ error, againAt, asking, onAgain, onSignIn }: { error: Error; againAt: number | null; asking: boolean; onAgain: () => void; onSignIn: () => void }) {
   if (isLimited(error) && againAt !== null) return <LimitedState error={error} retryAt={againAt} />
+  const words = queryFailure(error)
   return (
-    <div className="vz-empty" role="alert" data-testid="chart-error">
-      <p className="vz-empty-title">
-        <span className="vz-mark" data-state="critical" />
-        The query could not be drawn
-      </p>
-      <p data-testid="chart-error-message">{error.message}</p>
-      <p>
-        {answerLine(error)}
-        {refusedForWhatItAsks(error) && ' The ruler runs the same query, which is why the monitor cannot be evaluated.'}
-      </p>
-    </div>
+    <FailureNotice
+      words={refusedForWhatItAsks(error) ? { ...words, next: <>{words.next} This query fails, so the monitor cannot be checked.</> } : words}
+      server={serverWords(error, errorKind(error) === 'query')}
+      kind={errorKind(error)}
+      asking={asking}
+      onAgain={onAgain}
+      onSignIn={onSignIn}
+      testId="chart-error"
+    />
   )
 }

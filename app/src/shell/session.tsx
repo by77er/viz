@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PromApiError, PromClient } from '../api/client'
 import type { Identity } from '../api/types'
+import { useConnection } from '../lib/connection'
 import { recording, type Recording } from '../lib/recording'
 
 /**
@@ -74,8 +75,11 @@ export function sessionAfter(hasKey: boolean, outcome: WhoamiOutcome): Session {
 
 export type SignInResult =
   | { ok: true }
-  /** `field`: the key itself is the problem (say so at the field); `notice`: the key could not be checked. */
-  | { ok: false; where: 'field' | 'notice'; message: string; status?: number }
+  /** `field`: the key itself is the problem (say so at the field); `notice`: the key could not be checked, and `detail` is what the server said, for whoever is asked for help. */
+  | { ok: false; where: 'field' | 'notice'; message: string; status?: number; detail?: string }
+
+/** Whether some character of what was typed is one that no key has: a curly quote or a dash from a document, a space inside. Such a text cannot even be sent as one. Pure. */
+export const cannotBeAKey = (typed: string): boolean => /[^\x21-\x7e]/.test(typed)
 
 /** What a key typed into the form comes to. Pure. */
 export function signInResult(outcome: WhoamiOutcome): SignInResult {
@@ -85,15 +89,16 @@ export function signInResult(outcome: WhoamiOutcome): SignInResult {
     return {
       ok: false,
       where: 'field',
-      message: `This key is valid for ${outcome.identity.tenant} but cannot read metrics: it has ${scopes.length ? `the ${scopes.join(', ')} scope${scopes.length === 1 ? '' : 's'}` : 'no scopes'}, and Explore needs read. Use a key with the read scope.`,
+      message: `This key works for ${outcome.identity.tenant}, but it cannot read metrics: it has ${scopes.length ? `the ${scopes.join(', ')} scope${scopes.length === 1 ? '' : 's'}` : 'no scopes'}. Use a key that has the read scope.`,
     }
   }
   const { status, message } = outcome
   if (status === 401 || status === 403) {
-    return { ok: false, where: 'field', status, message: `The API did not accept this key (HTTP ${status}). It may be mistyped, cut short, disabled or expired. Paste the whole key: viz_, the key's id, and its secret.` }
+    return { ok: false, where: 'field', status, message: 'This key was not accepted. Check that you pasted all of it: it starts with viz_ and has two parts after that, joined by an underscore. It may also be disabled or expired.' }
   }
-  if (status === 404) return { ok: false, where: 'notice', message: 'This API has no sign-in (HTTP 404 from /api/v1/control/whoami), so the key could not be checked.' }
-  return { ok: false, where: 'notice', message: status === 0 ? `The key could not be checked: ${message}. Nothing was stored.` : `The key could not be checked: the API answered HTTP ${status}. Nothing was stored.` }
+  if (status === 404) return { ok: false, where: 'notice', status, message: 'This server has no sign-in, so the key could not be checked. Check the address.', detail: `HTTP ${status}` }
+  if (status === 0) return { ok: false, where: 'notice', status, message: 'viz did not answer, so the key was not checked. Try again.', detail: message }
+  return { ok: false, where: 'notice', status, message: `viz ${status === 429 || (status > 500 && status < 505) ? 'is busy' : 'failed to answer'}, so the key was not checked. Try again.`, detail: `HTTP ${status}` }
 }
 
 /** Who a tab is on a recording: its tenant, no key, and the scopes of what a recording answers. Pure. */
@@ -105,6 +110,16 @@ export function recordingIdentity(r: Recording): Identity {
 export function keyPrefix(key: string): string {
   const m = /^(viz_[A-Za-z0-9]+)_/.exec(key)
   return m ? `${m[1]}_…` : ''
+}
+
+/**
+ * Every way the API writes who holds this tab's key, for the pages that say "you". `whoami` names a key by the id control gave it
+ * (`key:k_…`), and so do dashboards and keys; the ruler names it by its public part, which is in the key itself (`key:<16 characters>`),
+ * until it is changed to say what `whoami` says (D112). Pure.
+ */
+export function namesOfKey(identity: Identity | null, key: string): string[] {
+  const publicPart = /^viz_([A-Za-z0-9]+)_/.exec(key)?.[1]
+  return [...(identity?.subject ? [identity.subject] : []), ...(publicPart ? [`key:${publicPart}`] : [])]
 }
 
 function readKey(): string {
@@ -150,9 +165,13 @@ function forgetLegacy(): void {
 /** The API's address. Empty: the origin the page was served from, which is how viz serves it. A build can set another for development. */
 const BASE_URL = (import.meta.env?.VITE_API_BASE_URL as string | undefined) ?? ''
 
+/** How long viz has to say whose a key is. */
+const WHOAMI_FOR_MS = 15_000
+
+/** Asks whose key a client carries. Rejects only when `signal` ends it. */
 async function ask(client: PromClient, signal?: AbortSignal): Promise<WhoamiOutcome> {
   try {
-    return { identity: await client.whoami({ signal }) }
+    return { identity: await client.whoami({ signal, within: WHOAMI_FOR_MS }) }
   } catch (e) {
     if (e instanceof PromApiError) return { status: e.status, message: e.message }
     throw e
@@ -169,8 +188,10 @@ interface SessionContextValue {
   hasKey: boolean
   /** The public part of the key in use, or "" without one. */
   keyLabel: string
-  /** Checks a key with the API and, if it can read, keeps it for this tab. */
-  signIn: (key: string) => Promise<SignInResult>
+  /** Every way the API writes who holds this tab's key (`namesOfKey`); empty when nobody is signed in with one. */
+  me: readonly string[]
+  /** Checks a key with the API and, if it can read, keeps it for this tab. Rejects when `signal` ends the wait. */
+  signIn: (key: string, signal?: AbortSignal) => Promise<SignInResult>
   /** Forgets the key. `refused`: a query was answered 401 with it. */
   signOut: (reason?: 'left' | 'refused') => void
   /** Asks again who the key is (after the API did not answer). */
@@ -190,6 +211,14 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
     return readKey()
   })
   const [version, setVersion] = useState(0)
+  /** The key as of now, for an answer that arrives later: it is about the key it was asked for, and says nothing once that is another. */
+  const held = useRef(key)
+  const hold = useCallback((next: string) => {
+    held.current = next
+    writeKey(next)
+    setKey(next)
+    setVersion((v) => v + 1)
+  }, [])
   // A tab that holds a key starts signed in (a reload sends its query at once); a tab without one asks first whether the API needs one.
   const [session, setSession] = useState<Session>(() => (recorded ? { status: 'in', identity: recordingIdentity(recorded) } : readKey() !== '' ? { status: 'in', identity: readIdentity(), unchecked: 'asking' } : { status: 'checking' }))
   const client = useMemo(() => new PromClient({ baseUrl: BASE_URL, token: key }), [key])
@@ -200,58 +229,71 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
   // whether the API needs one: the development mock does not.)
   const [checkId, setCheckId] = useState(0)
   const checked = useRef(-1)
+  const unansweredAt = useRef(0)
   useEffect(() => {
     if (recorded || checked.current === checkId) return
     checked.current = checkId
-    const first = new PromClient({ baseUrl: BASE_URL, token: readKey() })
-    const hasKey = readKey() !== ''
-    void ask(first).then((outcome) => {
-      const next = sessionAfter(hasKey, outcome)
-      if (next.status === 'out' && hasKey) {
-        writeKey('')
+    const asked = held.current
+    void ask(new PromClient({ baseUrl: BASE_URL, token: asked })).then((outcome) => {
+      // Signed out, or in with another key, since it was asked (APP-F14).
+      if (held.current !== asked) return
+      const next = sessionAfter(asked !== '', outcome)
+      if (next.status === 'out' && asked !== '') {
+        hold('')
         writeIdentity(null)
-        setKey('')
-        setVersion((v) => v + 1)
         onChangeRef.current?.()
       }
       if (next.status === 'in' && next.identity) writeIdentity(next.identity)
-      // The API did not answer: what the tab was told at sign-in still stands beside the key.
-      setSession(next.status === 'in' && next.unchecked === 'no-answer' ? { ...next, identity: readIdentity() } : next)
+      if (next.status === 'in' && next.unchecked === 'no-answer') {
+        // The API did not answer: what the tab was told at sign-in still stands beside the key.
+        unansweredAt.current = Date.now()
+        setSession({ ...next, identity: readIdentity() })
+      } else setSession(next)
     })
-  }, [checkId, recorded])
+  }, [checkId, recorded, hold])
 
-  const signIn = useCallback(async (typed: string): Promise<SignInResult> => {
-    const candidate = typed.trim()
-    if (candidate === '') return { ok: false, where: 'field', message: 'Paste an API key: viz_, the key\'s id, and its secret.' }
-    const outcome = await ask(new PromClient({ baseUrl: BASE_URL, token: candidate }))
-    const result = signInResult(outcome)
-    if (result.ok && 'identity' in outcome) {
-      writeKey(candidate)
-      writeIdentity(outcome.identity)
-      setKey(candidate)
-      setVersion((v) => v + 1)
-      setSession({ status: 'in', identity: outcome.identity })
-    }
-    return result
-  }, [])
+  const signIn = useCallback(
+    async (typed: string, signal?: AbortSignal): Promise<SignInResult> => {
+      const candidate = typed.trim()
+      if (candidate === '') return { ok: false, where: 'field', message: 'Paste a key. It starts with viz_.' }
+      if (cannotBeAKey(candidate)) return { ok: false, where: 'field', message: 'This is not a whole key. Copy it again: it starts with viz_ and has letters, digits and two underscores.' }
+      const outcome = await ask(new PromClient({ baseUrl: BASE_URL, token: candidate }), signal)
+      const result = signInResult(outcome)
+      if (result.ok && 'identity' in outcome) {
+        hold(candidate)
+        writeIdentity(outcome.identity)
+        setSession({ status: 'in', identity: outcome.identity })
+      }
+      return result
+    },
+    [hold],
+  )
 
-  const signOut = useCallback((reason: 'left' | 'refused' = 'left') => {
-    writeKey('')
-    writeIdentity(null)
-    setKey('')
-    setVersion((v) => v + 1)
-    setSession({ status: 'out', reason })
-    // Whatever was fetched with the key goes with it.
-    onChangeRef.current?.()
-  }, [])
+  const signOut = useCallback(
+    (reason: 'left' | 'refused' = 'left') => {
+      hold('')
+      writeIdentity(null)
+      setSession({ status: 'out', reason })
+      // Whatever was fetched with the key goes with it.
+      onChangeRef.current?.()
+    },
+    [hold],
+  )
 
   const recheck = useCallback(() => {
-    setSession(readKey() !== '' ? { status: 'in', identity: readIdentity(), unchecked: 'asking' } : { status: 'checking' })
+    setSession(held.current !== '' ? { status: 'in', identity: readIdentity(), unchecked: 'asking' } : { status: 'checking' })
     setCheckId((n) => n + 1)
   }, [])
 
+  // There was no answer to whose key it is because there was no connection, and now there is one.
+  const { backAt } = useConnection()
+  const unanswered = session.status === 'in' && session.unchecked === 'no-answer'
+  useEffect(() => {
+    if (unanswered && backAt > unansweredAt.current) recheck()
+  }, [unanswered, backAt, recheck])
+
   const value = useMemo<SessionContextValue>(
-    () => ({ session, client, connectionId: `${BASE_URL}#${version}`, hasKey: key !== '', keyLabel: key ? keyPrefix(key) : '', signIn, signOut, recheck }),
+    () => ({ session, client, connectionId: `${BASE_URL}#${version}`, hasKey: key !== '', keyLabel: key ? keyPrefix(key) : '', me: namesOfKey(session.status === 'in' ? session.identity : null, key), signIn, signOut, recheck }),
     [session, client, version, key, signIn, signOut, recheck],
   )
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
