@@ -445,7 +445,9 @@ An event or a link whose `dropped_attributes_count` is not 0 is stored with the 
 field of their own (since 2027-01-01, D116; before, the count was lost). It never refuses a span: it
 is left out of an event or link that has an attribute of that name or 128 attributes already, and of
 all of them when the span is over 256 KiB with them. In JSON, a count of the wrong type is as if it
-were not there. It counts towards what one request may decode into, as all of a row does.
+were not there. It does count, as all of a row does, towards what one request may decode into (16 MiB,
+"Decode limits"): a request just below it is refused whole with 413 for the counts of its events and
+links. A count of 1 takes about 65 bytes more in the row than in the request.
 
 Not carried (not in `contracts/TRACES.md`'s tables): `schema_url`, the span's
 `type` (OTLP 1.12, development), link `flags` (they have no name as an attribute), `entity_refs`, the resource's `dropped_attributes_count`.
