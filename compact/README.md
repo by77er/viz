@@ -364,8 +364,8 @@ settles it is a merge run in a deployed Worker (`design/VERIFICATION.md` §4).
 ## How it was verified
 
 ```
-(cd ../engine/wasm && ./build.sh)
-npm ci && npx vitest run --maxWorkers=2    # 43 tests in workerd, 5 files (2026-12-05)
+node ../deploy/ci/component.mjs compact --setup   # what is not in git: the packages, here and in bench/; the engines, if they are not built yet
+npx vitest run --maxWorkers=2              # 43 tests in workerd, 5 files (2026-12-05)
 npx tsc --noEmit                           # clean
 ```
 

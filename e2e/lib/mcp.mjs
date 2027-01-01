@@ -65,7 +65,7 @@ let nextId = 0
 export async function rpc(key, method, params, { version = '2025-06-18', ...more } = {}) {
   const id = ++nextId
   const stateless = version === STATELESS_REVISION
-  const res = await post(key, { jsonrpc: '2.0', id, method, ...(params || stateless ? { params: { ...params, ...(stateless ? envelope : {}) } } : {}) }, {
+  const res = await post(key, { jsonrpc: '2.0', id, method, ...(params || stateless ? { params: { ...params, ...(stateless ? { _meta: { ...params?._meta, ...envelope._meta } } : {}) } } : {}) }, {
     version,
     ...more,
     headers: { ...(stateless ? { 'Mcp-Method': method, ...(params?.name ? { 'Mcp-Name': params.name } : {}) } : {}), ...more.headers },
@@ -74,9 +74,12 @@ export async function rpc(key, method, params, { version = '2025-06-18', ...more
   return { ...res, result: answer?.result, error: answer?.error }
 }
 
-/** A tool call as an agent sees it: `text` for the model, `s` the structured result, `failed`, `code` and `fix` of a refusal. */
-export async function tool(key, name, args = {}, more = {}) {
-  const res = await rpc(key, 'tools/call', { name, arguments: args }, more)
+/**
+ * A tool call: `text` for the model, `s` the structured result, `failed`, `code` and `fix` of a refusal. It asks for the
+ * structured result, as a program does; `plain` leaves that out, as the applications do that hand an answer to a model.
+ */
+export async function tool(key, name, args = {}, { plain = false, ...more } = {}) {
+  const res = await rpc(key, 'tools/call', { name, arguments: args, ...(plain ? {} : { _meta: { 'sh.bitcru.viz/structured': true } }) }, more)
   const s = res.result?.structuredContent
   return { ...res, text: res.result?.content?.map((c) => c.text ?? '').join('\n') ?? '', s, failed: Boolean(res.error) || res.result?.isError === true, code: s?.error?.code ?? res.error?.data?.code, fix: s?.error?.fix }
 }

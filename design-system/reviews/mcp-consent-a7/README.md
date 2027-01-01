@@ -11,7 +11,7 @@ in `project/README.md`, Words, "Plain-text pages" (added by this change, C10).
   Verdict: **reject** (4 majors, no blocker); every fix is wording. The reviewer's own renders
   stayed in their scratch area and are not here.
 - **Round 2:** this folder. The dispositions are below. The security review's second round
-  (copied in `design/REVIEW.md`, "Security review of MCP clients added by URL, round 2") added
+  (`design/reviews/d99-mcp-by-url-2.md`) added
   one line to the page, under the published-on URL when viz shows a copy it read earlier because
   it cannot read the address again (B2): "This is the copy viz read at HH:MM UTC. viz could not
   read the address again just now."

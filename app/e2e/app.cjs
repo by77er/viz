@@ -600,8 +600,8 @@ async function main() {
       const { ctx, page } = await newPage({ viewport: { width: 400, height: 1600 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
       await page.goto(url(Q_RATE))
       await ready(page)
-      const well = await page.evaluate(() => { const w = document.querySelector('.query-well'), c = w.querySelector('.cm-content') || w; return { h: w.getBoundingClientRect().height, size: getComputedStyle(c).fontSize, touch: getComputedStyle(document.documentElement).getPropertyValue('--text-touch').trim(), coarse: matchMedia('(pointer: coarse)').matches } })
-      check('B2: with a coarse pointer the query well is 44 px tall, and its text is as large as the system sets a field for a finger', well.coarse && well.h >= 44 && well.size === '16px' && well.size === well.touch, JSON.stringify(well))
+      const well = await page.evaluate(() => { const w = document.querySelector('.query-well'), c = w.querySelector('.cm-content') || w; return { h: w.getBoundingClientRect().height, size: getComputedStyle(c).fontSize, body: getComputedStyle(document.documentElement).getPropertyValue('--text-body-size').trim(), coarse: matchMedia('(pointer: coarse)').matches } })
+      check('B2: with a coarse pointer the query well is 44 px tall with body-size text, as the system sets a text input', well.coarse && well.h >= 44 && well.size === well.body, JSON.stringify(well))
       const small = []
       const covered = []
       let measured = 0

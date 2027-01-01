@@ -19,8 +19,8 @@ export interface Env extends RouteEnv {
   QUERY_LIMITS?: string
   /**
    * Which of Tempo's and Loki's HTTP APIs this Worker answers: `traces`, `logs`, or both,
-   * comma-separated. Unset (the default): neither, and their paths are 404, until the write
-   * side of stage 2 (shards, flush, ledger tables) lands (README, "Traces and logs").
+   * comma-separated. Unset: neither, and their paths are 404. Production names both
+   * (README, "Traces and logs").
    */
   QUERY_SIGNALS?: string
 }

@@ -28,7 +28,7 @@ import { MOD, useCommands } from '../shell/commands'
 import { Boundary, isMissingFile, ReloadButton } from '../shell/ErrorBoundary'
 import { LimitedState, useAskAgain } from '../shell/Limited'
 import { useSession } from '../shell/session'
-import { Age, shorterRange, Updated, useWaiting, WAIT } from './waiting'
+import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
 import { forgetDraft, keepDraft, readDraft } from './draft'
 import { JsonView } from './JsonView'
@@ -552,7 +552,7 @@ export function ExplorePage() {
                 ? 'Still waiting for the query.'
                 : 'Waiting for the query.'}
           </span>
-          <span className="vz-qty" data-running="" aria-hidden="true" data-testid="progress-elapsed">
+          <span className="vz-qty" aria-hidden="true" data-testid="progress-elapsed">
             {(wait.elapsedMs / 1000).toFixed(1)} s
           </span>
           {wait.elapsedMs >= WAIT.alternativeAfter && loading && alternative && (
@@ -649,7 +649,7 @@ export function ExplorePage() {
                   <>
                     <span>18 Nov 09:30 to 12:30</span>
                     <span>· every 15 s</span>
-                    <Updated />
+                    <span>· updated just now</span>
                   </>
                 )}
               </span>
@@ -665,12 +665,12 @@ export function ExplorePage() {
           {shown ? (
             // The query the data on screen answers, which is not always the one in the editor: it may have been edited since, or be waiting.
             <p className="vz-panel-desc result-query" aria-hidden="true" title={shown.q} data-testid="result-query">
-              <span className="vz-code">{shown.q}</span>
+              <span className="vz-qty">{shown.q}</span>
             </p>
           ) : (
             // Its place while no result is on screen: nothing under it moves when one lands.
             <p className="vz-panel-desc result-query is-reserved" aria-hidden="true">
-              <span className="vz-code">{'\u00a0'}</span>
+              <span className="vz-qty">{'\u00a0'}</span>
             </p>
           )}
           {shown && partial && <Warnings words={partial} />}
@@ -699,7 +699,7 @@ export function ExplorePage() {
                 <div className="vz-empty" data-testid="empty-state" role="status">
                   <p className="vz-empty-title">No series matched</p>
                   <p>
-                    Nothing matched <span className="vz-code">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
+                    Nothing matched <span className="vz-qty">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
                     <span className="vz-qty">{momentText(result.window.end, now)}</span>
                     {/* A range wholly before a recording is empty because of where it is, not because of the query. */}
                     {`. ${outside ?? 'Check the metric name and the label matchers, or widen the time range.'}`}

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { type Harness, type Key, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
+import { type Harness, type Key, NOW_MS, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import { dataRegions } from '../src/untrusted'
 
 /**
@@ -23,7 +23,7 @@ beforeAll(async () => {
 })
 
 /** The rank of a panel's badge: breaching first, then anomalous, then the rest. */
-const rank = (badge: string): number => ({ CRIT: 0, WARN: 1, INFO: 2, OUTLIER: 3 } as Record<string, number>)[badge] ?? 4
+const rank = (badge: string): number => ({ CRIT: 0, WARN: 1, INFO: 2, 'FAR FROM THE OTHERS': 3 } as Record<string, number>)[badge] ?? 4
 
 describe('read_dashboard on the examples', () => {
   for (const name of NAMES) {
@@ -51,11 +51,31 @@ describe('read_dashboard on the examples', () => {
     })
   }
 
-  it('service_red: the error ratio is CRIT, TraceQL is not available, unsupported PromQL says so', async () => {
+  it('a panel that breaches is marked so, whatever else of it gave no numbers', async () => {
+    const x = harness({ prom: { signalErrors: { boom: [422, 'query exceeded limit max_spans: at least 90000 spans in range, the limit is 30000'] } } })
+    telemetry(x, t.tenant)
+    for (const [id, more, badge] of [['half_lines', { lang: 'logql', expr: '{service_name="checkout"}' }, 'CRIT, NOT NUMBERS'], ['half_failed', { lang: 'traceql', expr: '{ name = "boom" } | rate()' }, 'CRIT, QUERY FAILED']] as const) {
+      const spec = example('service_red', id)
+      spec.queries.more = more
+      spec.panels.error_ratio.queries.push('more')
+      await createDashboard(t.admin, spec)
+      const r = await rest(x, agent.key, 'read_dashboard', { id, panels: ['error_ratio'] })
+      expect(r.status, r.text).toBe(200)
+      expect(r.structured.data.panels[0]).toMatchObject({ id: 'error_ratio', badge })
+      expect(r.text).toContain(`## [${badge}] Error ratio`)
+      expect(r.structured.counts.crit).toBe(1)
+    }
+  })
+
+  it('service_red: the error ratio is CRIT, and the TraceQL panel is evaluated beside the PromQL ones', async () => {
+    const at = NOW_MS - 10 * 60_000
+    h.prom.signals.set(t.tenant, { lines: [], spans: [2500, 3000].map((ms, i) => ({ traceId: String(i + 1).padStart(32, 'a'), spanId: String(i + 1).padStart(16, 'b'), service: 'checkout', name: 'POST /checkout', start: at + i, ms })) })
     const r = await rest(h, agent.key, 'read_dashboard', { id: 'service_red', max_tokens: 8000 })
+    h.prom.signals.delete(t.tenant)
     const byId = Object.fromEntries((r.structured.data.panels as any[]).map((p) => [p.id, p]))
     expect(byId.error_ratio.badge).toBe('CRIT')
-    expect(byId.slow_spans.badge).toBe('NOT AVAILABLE')
+    expect(byId.slow_spans.badge).toBe('') // evaluated; it has no threshold to be in a state of
+    expect(byId.slow_spans.series.map((x: any) => [x.labels, x.last])).toEqual([[{ name: 'POST /checkout' }, 2]])
     expect(byId.error_ratio.link).toMatch(/^https:\/\/viz\.bitcru\.sh\/explore\?q=/)
     expect(r.structured.complete).toBe(true)
   })
@@ -78,7 +98,8 @@ describe('read_dashboard on the examples', () => {
   })
 
   it('the deadline marks what was not evaluated and the result as partial', async () => {
-    const slow = harness({ prom: { delayMs: { viz_shard_flush: 3000 } }, deps: { limits: { deadlineMs: 300 } } })
+    // The dashboard has a panel of log lines, so it has the time a call may take that reads them.
+    const slow = harness({ prom: { delayMs: { viz_shard_flush: 3000 } }, deps: { limits: { deadlineMs: 10, signalDeadlineMs: 300 } } })
     telemetry(slow, t.tenant)
     const t0 = Date.now()
     const r = await rest(slow, agent.key, 'read_dashboard', { id: 'viz_ingest_pipeline', max_tokens: 8000 })
@@ -89,6 +110,18 @@ describe('read_dashboard on the examples', () => {
     expect(r.structured.counts.notEvaluated).toBeGreaterThan(0)
     const flush = (r.structured.data.panels as any[]).find((p) => p.id === 'flush_time')
     expect(flush.badge).toBe('NOT EVALUATED')
+    // In the text too, which is all that a model reads: not read is not the same as no data.
+    expect(r.text).toMatch(/^## \[NOT EVALUATED\] Flush duration — flush_time [^\n]*\n(?:[^\n#]+\n)*?not evaluated: /m)
+    expect(r.text).not.toMatch(/\[NO DATA\] Flush duration/)
+  })
+
+  it('a dashboard of metrics alone does not get the longer time of traces and logs', async () => {
+    const slow = harness({ prom: { delayMs: 3000 }, deps: { limits: { deadlineMs: 300 } } })
+    telemetry(slow, t.tenant)
+    const t0 = Date.now()
+    const r = await rest(slow, agent.key, 'read_dashboard', { id: 'k8s_node_overview', max_tokens: 8000 })
+    expect(Date.now() - t0).toBeLessThan(2000)
+    expect(r.structured.counts.notEvaluated).toBe(r.structured.panelsTotal)
   })
 
   it('never more than the parallel limit in flight, and identical queries run once', async () => {

@@ -20,7 +20,7 @@ const SHORTCUTS: [string[], string][] = [
 ]
 
 const Key = ({ k }: { k: string }) => <span className="vz-kbd">{k}</span>
-const Scope = ({ s }: { s: string }) => <span className="vz-code">{s}</span>
+const Scope = ({ s }: { s: string }) => <span className="vz-num">{s}</span>
 
 /** On a recording, before anything else: what this is, what it can answer, and that nothing in it can be changed. */
 function ThisDemo({ recorded }: { recorded: Recording }) {

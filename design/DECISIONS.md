@@ -7344,6 +7344,158 @@ protecting (then the image by digest); a runner of known speed exists (the budge
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
 
+## D110. Agents read traces and logs through the tools they already have, plus one that reads a trace; a tool that always refuses is not listed
+
+**Decision.** The agent surface (`mcp/`) follows an investigation: alert, metric, the traces behind
+it, one trace, its logs, and back.
+
+1. **Tools.** `query`, `validate_query` and `search_telemetry` take traces and logs through the
+   arguments they already had (`lang`: `promql`, `traceql`, `logql`; `signal`: `metrics`, `traces`,
+   `logs`). One tool is new: `get_trace`. `annotate`, which could only refuse, is no longer listed.
+   A call to it from an old list says why and where to put a note over the JSON API; over MCP it is
+   the protocol's own error for a tool that does not exist. The list stays at sixteen tools.
+2. **What each returns.** `query` answers by what the expression returns. Numbers (PromQL, TraceQL
+   metrics, LogQL metric queries): the same digest, table and series as before. Traces (a TraceQL
+   search): one row a trace, with its id, start, duration, root, spans and errors by service.
+   Log lines (a LogQL log query): exact counts by level and over time, then the lines grouped into
+   patterns, errors first, each with one line as it was sent and with the filter that finds the
+   others (twenty lines or fewer are listed as they are); `format: "lines"` lists every line. A
+   pattern stands at the worst level one of its lines has, with the count of each. A number is read as
+   a level where it says one: in `severity_number` as OpenTelemetry has it, elsewhere 10 to 60 as pino
+   writes them; any other number is shown and not interpreted.
+   `get_trace` has three views: `summary` (errors with their messages, the critical path, then the
+   tree with like spans grouped), `spans` (every span) and `logs` (what was logged in the trace);
+   `span_id` shows one span whole. The logs of a trace are the lines that carry its id as a label and
+   those that only print it, in one list. `search_telemetry` gives the mean and the longest duration of
+   an operation, which are exact, and no percentile: TraceQL's are estimates. `read_dashboard` runs trace and log panels that return numbers;
+   one that lists traces or lines is marked `NOT NUMBERS`, with the `query` call that shows it. A
+   panel's mark says first what its numbers say, then what is missing (`CRIT, QUERY FAILED`).
+3. **How it is kept small.** Every answer fits `max_tokens` and pages without loss, as before. The
+   summary of a trace shows at most 60 spans one by one (the roots, where errors start, the critical
+   path, the longest; three of many alike, none that took under half a percent of the time) and
+   counts the others in groups under their parents, so a trace of 5,000 spans is the same size as
+   one of 200. Log lines page by time, not by an offset into a list, so a page does not depend on
+   how many lines came before it and lines that arrive late do not shift it.
+4. **How an answer leads to the next call.** A last line outside the data block names the next call
+   with its arguments. It holds only what cannot carry a sentence: hexadecimal ids, times, numbers
+   and this server's own words. Trace ids are always 32 digits, the same in a trace row, a log line
+   and `get_trace`; a log line says its span too. A pattern is printed as the filter `|>` takes it. An empty answer says which services have data in the range, and near spellings.
+5. **Cost.** Before: `validate_query` gives the query service's own plan for all three languages
+   (`/api/v1/plan` takes `lang`): what the query returns, files, bytes and rows, and the refusal it
+   would get. Of the names in a query it says what is certain (this range has no data for one, the
+   braces match no stream), and never what the query would find. Its verdict on the expression is the
+   engine's too; this server's own PromQL parser only
+   finds the place of an error and what to suggest. After: an answer about traces or logs ends with
+   the bytes and rows that were read, and `usage` in the structured copy counts them for every call.
+   A query over a limit is refused whole, and the refusal names a shorter range that should fit.
+   Names are different: to list the services of a busy tenant, `search_telemetry` reads a shorter,
+   more recent range than it was asked for, and says which.
+6. **Text that came from logs and spans is data.** It appears only inside `viz-data` blocks and
+   under `data`. Every value is cleaned first and quoted after that, so that quoting never hides
+   from the cleaning what it has to see, and text without an end of its own (a message, a log line)
+   is the last thing of its row. What stands outside is derived, never quoted: a level is one of
+   seven words (an unknown one is counted as `other`), a language or a kind is this server's word
+   for it.
+7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
+   `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
+   worked before gives the same answer, with some sentences and warnings worded anew; only a
+   table without a `step` asks with another one (point 11). `resultType` gains `traces` and `logs`. A program that reads
+   `structuredContent` over MCP now has to ask for it (point 10); the JSON agent API is unchanged.
+8. **Scopes are unchanged**: `read`. For an API key that is no news: the same key already reads both
+   signals from the Tempo and Loki APIs. For an application signed in with OAuth it is, because neither
+   of those APIs takes its token. So the words a person approves now say "read your metrics, logs and
+   traces" (`OAUTH_WORDS_VERSION` 2, D107 point 9), and an application approved under the first wording
+   reads metrics only. TraceQL and LogQL in `query` and `validate_query`, `get_trace`,
+   `search_telemetry` for traces or logs, and the panels of a dashboard that read them answer
+   `approval-needed`: the person connects the application again and approves it. This is decided at the
+   one place where the tools reach the query service, so a tool added later is held to it as well.
+9. **The tool list changes only with a deployment**, so the server no longer declares `listChanged`,
+   and says instead how long a list may be kept (`ttlMs`, five minutes, `private`). A
+   `subscriptions/listen` request is acknowledged with an empty set and ended at once with its
+   result: there is nothing to wait for, and an open request costs as long as it is open.
+10. **Over MCP an answer is viz's text alone.** `structuredContent` comes only to a call whose
+   `_meta` holds `"sh.bitcru.viz/structured": true`; the JSON agent API always returns the
+   structured copy beside the text. No tool declares an `outputSchema`, so no client may count on
+   one. The text has to be enough by itself: every id, cursor and revision that a next call takes is
+   in it whole (a test compares it with the structured copy).
+11. **An answer says what its numbers stand for, and repeats nothing.** An agent was given an alert
+   and these tools and nothing else (`spikes/s26-mcp-signals`). It found the cause; what it read
+   wrongly, or had to ask twice, decided these. A table without a `step` asks with the step of its
+   buckets, so that a row holds all of a count; with a finer step, a window shorter than the step, or
+   an end that no bucket reaches, it says what is missing. A refusal says how many calls of the
+   suggested range cover the whole. A filter is blamed for an empty answer only when lines were read
+   for it. One instant has one value a series. A series unlike its peers is "far from the other
+   series": the comparison is within one answer and is no finding. What is only counted is named, up
+   to three kinds; the children of a span are grouped as the summary groups spans, failed ones first;
+   a trace that says what the one above it says is an id, a start and a duration, and how long the spans
+   that matched took where that differs. Points stand at
+   their time of day. `increase()`, the status `unset` and the library that recorded a span are
+   explained in the answers that have them. The structured copy keeps its fields. Adding the points
+   of a bucket up instead would be wrong for everything but a count, and this server does not know
+   which query is one.
+   **What was not read is said, whether or not something read shows that it is there.** A trace asked for
+   with `at` is read two hours to each side, so every view says in its first line that no other part was looked
+   for; a search proposes no `at` for a trace longer than that. An empty answer names the time it
+   looked at when that is not the range (an instant, an `offset`, windows shorter than the step) and says of the
+   range only what was looked up. TraceQL's points stand at multiples of the step and the range is not
+   widened to them, so the answer says how much of its step the first and the last one hold: a wider range would
+   count what nobody asked about. Log lines too large for one answer are asked for once more, a quarter as
+   many, and the answer says so: a refusal would name a shorter range, and the lines of that range can be as large.
+
+Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
+have been written by a stranger is what the marking is for, and it was already true of a label.
+
+**Why.** The agent has to guess least when one tool takes every query and says what kind of answer
+it gave. The guidance on tools for agents asks for few tools that do not overlap, answers with the
+signal first, limits that say how to go on, and errors that say what to do (Anthropic, "Writing
+effective tools for agents"; Microsoft's guide for MCP servers suggests at most about fifteen tools;
+`research/08` §5.4). Two languages are not a reason for two more tools; a trace is, because no query
+returns its shape: 5,000 spans are 1.5 to 2.4 MB of OTLP JSON (290 to 474 bytes a span in this
+repository's test data), and what matters is which span failed and where the time went. MCP
+2026-07-28 asks a server that declares `listChanged` to send the notification, and allows `ttlMs`
+without it (server/tools; server/utilities/caching).
+
+One form of answer over MCP, because clients differ in which of two they hand to their model: some
+give it both, some only the structured one (Claude Code and Codex, seen on 2026-12-24;
+`design/reviews/platform-2026-12/mcp.md`, MCP-F1). With the text alone every model gets the same
+thing: what the result means, how complete it is and what to call next, within `max_tokens`. As
+JSON the same page is 1.2 to 3.7 times as long (measured there on four tools).
+
+**Alternatives.** (a) `search_traces` and `search_logs` with arguments for service, status, duration
+and text: their names are clearer and need no query language. But the second question (group, parse,
+rate, compare) needs the language anyway, so the agent would choose between two tools for one
+question, and learn a third dialect. The same help is given where the language fails: a syntax error
+shows the place, the expected form and an example, and PromQL that is really LogQL or TraceQL is
+recognised. (b) A tool per language: renames what clients use. (c) No `get_trace`, trace JSON
+through `query`: it does not fit a context window, and cutting it at a size loses the failing span.
+(d) `get_trace` cut at a size with no way to the rest, as some vendors document: a cut answer reads
+as a whole one. (e) Narrow a refused range silently and answer in part: viz never answers in part
+without saying so, and an agent acts on a suggested range in one call. (f) Patterns computed by
+viz-query: the right place once log queries run over several workers; until then the lines are here
+anyway. (g) An annotation store: a new object with its own API, audit and view in the app; a note
+that no person sees is not worth a tool. (h) Separate scopes for traces and logs: worth having if a
+person should be able to give an agent metrics but not logs; it would have to be a scope of the
+Tempo and Loki APIs too, or it protects nothing. (i) `openWorldHint: true` on the tools that return
+log text: clients may then ask before each read, and the text of labels and dashboards has always
+had the same origin. (j) Both forms, with viz's sentences repeated inside the structured one: a
+client that hands on both then pays twice, and JSON escapes the lines that make the text easy to
+read. (k) The structured form as the main one, with an `outputSchema`: the longer form of the two,
+for every client. (l) Text alone only for the clients known to need it, by the name they give: a list
+to keep up, and wrong for the next client.
+
+**Cost of it.** A person who wants an application that was approved before this release to read traces
+and logs has to approve it once more. One call of `query` may make two log queries (the lines, then counts
+over time when the lines were cut by `limit`), and one more when nothing matched. Traces and logs
+wait up to 25 s, not 8 s: searches at volume took 5 to 10 s (S17). A program over MCP that wants
+values has one more thing to know.
+
+**Would change if.** Transcripts show agents failing at TraceQL or LogQL more often than the errors
+help them (then (a)); agents that load tools by searching their names do not find logs under
+`query`; the owner wants logs to be a permission of their own (then (h)); viz-query splits log and
+trace queries over workers (then the limits, and (f)); the web app gets a trace or a log view (then
+every answer links to it, as metric answers do); an annotation store exists; the MCP specification
+says which of the two forms a model is given (then the structured copy can come back by itself).
+
 ## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
 
 **Decision.** Three parts, one release.
@@ -8342,74 +8494,6 @@ change is what the eye follows.
 session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
 than 400 ms, not its end.
 
-## D119. A view is a row that says what it is, a line that says what is true, and then the data (design system, version 10)
-
-**Draft of 2027-01-01.** The parts, the rules and the composed screens are in `design-system/`; no page of
-the app uses them yet, and no independent design review has seen them. It replaces the two-row top bar of
-D92 once the pages have moved. ("The review" below is `design-system/reviews/platform-2026-12/design.md`.)
-
-**Decision.** What stands round the data gives way to the data; the type, the colours, one blue button per
-view, truthful states and undo in place stay as they are.
-
-- **a. The first screen is counted**, at 1440 by 900, 720 by 900 and 400 by 800 px. At 1440 a view of results
-  gives a third or more of it to data, its answer starts in the upper half, and beside the row of its name it
-  has one row of controls (three where a query is typed). What is true of the whole view is said once, in its
-  head. `tools/first-screen.mjs` counts, `tools/audit.mjs` fails.
-- **b. What left each panel, and where it went.** Text form, table, description, step and "Open in
-  Explore": the panel's menu, which is always visible. Age: the view's head, and "8 of 11 panels updated
-  just now" with a note on the panel that is old, so one age cannot hide a panel that stopped. The limit:
-  the words at its line and the number's state line. Zoom: dragging with a mouse, `+` and `−` on the
-  keyboard, and with a finger the two buttons under a chart that is alone on its view (Explore, a monitor,
-  a panel opened alone); a tap on a dashboard's chart stays the reading of a point, so "Open alone" is in
-  the menu and not on the plot.
-- **c. A border of 3:1 only where the line is what identifies the control** (WCAG 1.4.11): fields, ticks, a
-  typed query. A button is identified by its words or its icon. One exception: on the page where an application
-  asks for access, the answer that refuses keeps that line beside the blue button, so no is found as fast as yes.
-- **d. Fifteen icons**, drawn here, 16 px, one stroke, only for acts everybody knows, each with a name and a
-  tooltip. No icon stands for a thing that has a word.
-- **e. The range is one control for every view**: the words, then an arrow each way that moves by half the
-  range. The arrows stand after the words, so pressing again never misses. Typed times keep the panel open.
-- **f. The bar is one row at every width**, with the count of what fires. Under 380 px the mark goes.
-- **g. Search finds things before it runs commands**: what needs attention, then monitors, dashboards,
-  metrics and labels, then commands.
-- **h. The first act of a view never moves.** The row is held at its right end; what happened is said in the
-  head's line, with Undo or Try again there; no press counts for half a second after a button's word changed.
-- **i. A monitor that cannot watch has a mark of its own** (not a grey dash), no graph and no Silence, stands
-  right after what fires and nobody has, and is counted in the bar when nothing fires.
-- **j. A list's columns are as wide as their words**, so a name and its value stay together; what is left of
-  the row is empty at its right end. Where a list folds, its row's menu stands on the line of the columns that
-  stay (version 6 kept it off that line, when it was a word as long as "Actions…" and not one sign).
-- **k. An agent's words carry its name once in a view's head, and always on a claim**; not on every line.
-- **l. Log lines open in place.** On a phone a line at rest is its time and its message.
-- **m. Metrics, logs and traces are three forms of one page.** The plot takes what the window leaves, 320 to
-  720 px high, its series in a table of 312 px beside it.
-- **n. A wall shows pages and never scrolls.** Its band is red only while something fires here that nobody
-  has, and it says when the wall is old; it never says that nothing fires when it does not know.
-- **o. The page before sign-in works without "stay signed in"**, which waits for the owner; the page for an
-  unknown address needs no script, names no tenant and does not repeat the address.
-- **p. Half a screen is a width of its own** (from 640 to 1200 px: a window beside another, or 200% zoom). A
-  list of six columns folds as on a phone; the name and its acts stand side by side or one under the other,
-  whole; what is open from a list takes the place of the list and of the question that found it.
-- **q. New classes where the anatomy changes**; the old parts stay until the last page has moved.
-- **r. A number in a sentence is set like the sentence.** "912 ms, above 500 ms since 13:02" changed its face six
-  times. The code face is for what stands under each other, for axes and readouts, and for what somebody typed or
-  a machine is called. A figure that changes while it is read (seconds left, "3 of 12 panels loaded") has digits
-  of one width and stays together with its words: without that the count jumped from line to line on a phone.
-
-**Why.** Measured by the review on the app of c98a86f: no chart on a dashboard's first screen (the first at
-y 927 of 900), Explore's chart on 15% of it, a monitor's on 10%, "Open in Explore" ten times on a page.
-Counted on the composed screens (1 January 2027, Chromium on the build machine), a dashboard, Explore and a
-monitor: data on 38%, 50% and 35% of the first screen at 1440 px, 28%, 52% and 32% at 720, 27%, 40% and 29%
-on a phone.
-
-**Alternatives.** (a) Tighter spacing in the same anatomy (the November study's first patch): the repeats
-stay, and they are most of the height. (b) A density switch: two systems to keep true, and the person has
-to know that it exists. (c) Hide the menu until the pointer is over a panel: a finger and a keyboard never
-find it. (d) Tables across the whole width: 500 px between a name and its value at 1440.
-
-**Would change if.** The independent review or people at work do not find what moved into a menu; the owner
-decides on the session; a screen reader's user needs the text form in the open.
-
 ## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
 
 **Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
@@ -8781,3 +8865,85 @@ For the metadata of log records: (e) A most for the bytes of metadata read in on
 
 **Would change if.** A real sender has resources with more than 1 MiB of labels that its points replace (then the size is counted after the points are applied), or decoding ordinary bodies turns out to
 pay for the pieces (measured here: no difference beyond the noise).
+
+## D142. A matcher answers from the config, its expression and the text alone, and means what it means in Prometheus
+
+**Decision.** The regular expressions of the notifier's matchers (routes, inhibition rules, silences) are read and matched by `contracts/regex.ts`, a
+small module of viz's own. It takes Go's syntax, which Prometheus and Alertmanager write matchers in, refuses what Go refuses, and answers one
+question: does the whole of a text match. Where the two differ, viz follows Prometheus: `.` takes a newline too, which it does not in Alertmanager.
+viz-mcp asks the module whether a selector's expression takes the empty text.
+
+**No answer depends on what was matched before, on other alerts, or on what is kept in memory.** So an alert takes the same routes at every tick and
+after every load, for as long as its labels and the config stay, and nothing about that has to be stored.
+
+- **Tables, made when a config is read.** An expression that only names texts is a set of texts. Any other becomes the whole table of the sets of
+  states a text can lead to (Thompson's construction), and then a character costs one look, whichever it is. The tables of a config have a bound in
+  bytes and in the work of making them, and who comes first in the config has the first claim. An expression whose table is too large, such as
+  `.*-[a-z0-9-]{8,16}`, is not refused: it is matched with its states, and counts as many times as it has states.
+- **An allowance for each alert, known before anything is matched.** Asking about a label costs the bytes of its value, times the expressions on that
+  label. An alert may cost 50,000 for the routes and inhibition rules together, and as much again for the silences. When it is more, the labels are
+  asked about from the cheapest on until that is used up, and no expression is asked about the others. So one long value costs only the matchers on
+  that label.
+- **A route that was not asked is not taken**, as if its expression did not match; plain matchers decide, and in the end the root. But an alert that
+  would then come to no address at all also takes the first route, in the order of the config, that was left out for this, whose other matchers hold
+  and which sends somewhere. That is one route for an alert at the most, so groups and messages do not multiply.
+- **An inhibition rule or a silence that was not asked does nothing**, and an alert of which nobody knows whether it is a source counts as neither.
+  Silences are asked in the order they were made in, without those that have ended. So one that mutes an alert goes on doing so, whatever is made later.
+- **viz says so**: the note beside a saved config whose expressions leave little room for a label, the preview of a monitor and the monitor itself
+  (`notifiesNotAsked`) when a route was left out for it, and the `problem` of a silence.
+- **A stored expression that cannot be read** (an earlier release took look-around, for example) does not take the config with it. Nobody knows
+  whether its matcher holds, so its route is taken too, the search goes on after it, and the route above it is taken as well unless another below it
+  holds for certain. Such a route, and every route below it, has one group for all alerts, whatever `group_by` says: it takes alerts that may not be
+  its own. `GET /api/v1/monitors/notifier` names it in `problems`, and the config is refused when it is saved again. A silence or an inhibition rule
+  with one does nothing by it.
+- **What may be saved is narrower than what is read.** The release before this one has to load what this one stores, and mean the same by it
+  (`contracts/COMPATIBILITY.md` §3.3). So a new config or silence may not yet hold `(?i)` and the other flags, which that release cannot load, nor
+  `\pL`, `[[:digit:]]`, `\Q…\E`, `\A`, `\z`, `\a` and `\x{…}`, which it reads as something else. The answer says what to write instead. The next release
+  of viz-ruler takes them (`STORES_GO_SYNTAX`), with a floor under rollbacks in `deploy/workers.json`.
+
+The bounds and the times are in `ruler/README.md`.
+
+**Why.** A config written for Alertmanager should mean the same here. JavaScript reads `[[:alpha:]]`, `\pL`, `\A` and `\Q…\E` as other things,
+refuses `(?i)`, and takes look-around and backreferences, which Go refuses. And the values of labels come from whoever sends data, so what they cost
+has to have a bound that does not change what other alerts are told.
+
+**Alternatives.** (a) Answers kept as they are found, a bound on the work of one tick, and an expression that uses up its share set aside: a missing
+answer then is a state that has to be stored, and when every such route is taken it multiplies alerts by routes. (b) Counting the looks while matching,
+without tables: an ordinary `.*(a|b|c).*` costs ten times as much, and whether there is an answer depends on the text. (c) Refusing an expression
+whose table is too large: people write such expressions, and a stored one would lose its answer. (d) Taking every route that was not asked: one long
+value then tells every receiver. (e) Taking none, whatever follows: with `receiver: "null"` at the root, which is common, nobody is told. (f) What a tick
+has no time for waits for the next one: a member that is missing from a group reads as one that is over. (g) JavaScript's own expressions, translated or
+checked first: the dialect stays another one, with a list of exceptions to keep. (h) The Rust crate (`engine/goregex`) as WebAssembly in viz-ruler and
+viz-mcp: one dialect with TraceQL and LogQL, but a module of some hundred kilobytes to load in two Workers for a yes or no, and it does not read
+`\p{…}`. (i) A package for RE2 in JavaScript: another dependency in two Workers, much larger than what is needed here. (j) A stored expression that
+cannot be read makes the whole config unusable: everybody is silent because of one matcher.
+
+**Would change if.** A tenant meets one of the bounds with a config that is in use, or the engine's module is loaded in viz-ruler anyway.
+
+## D143. What is open stands on one page that a test holds to the findings, and a component is set up by the command that CI's list gives
+
+**Decision.** Each of the questions a newcomer, an owner or an agent has is answered in one place:
+
+- *What is this, and how do I run it?* The root `README.md`, in at most 120 lines: one machine, no Cloudflare account, and then a map of every directory. It has no
+  state and no counts.
+- *What works, and what does not?* `STATUS.md`: what runs in production, what is built and switched off, what waits for the owner, what is not built, what is known to go
+  wrong. Only what a user or whoever runs viz would notice. `e2e/test/findings.test.mjs` fails while a blocker or a major of the platform review is open and not named
+  there, and while one is named that is repaired, so the page is changed by the pull request that changes the fact.
+- *How does it work?* `design/DESIGN.md`, in the present tense. What is designed and not built is one section (§14), what the words mean another (§15), and how it came to
+  be is `design/HISTORY.md`. The published page explains viz with a picture and says nothing of its state.
+- *How do I check a change?* `node deploy/ci/component.mjs <component>`, for every component the same. What it installs and builds, and the commands it runs, come from
+  `deploy/ci/matrix.mjs`, the list the workflow runs. The READMEs name it in place of their own commands for the set-up.
+- *What was tried on Cloudflare?* `spikes/README.md`, a row for each experiment with its question and its answer.
+
+`deploy/test/component.test.mjs` holds the command to the workflow, and the two lists of directories to what is there.
+
+**Why.** The review of the repository's text (`design/reviews/platform-2026-12/prose.md`) found what is open in about 115 sections of more than 30 files, much of it done long ago;
+a first page without a command; and set-up commands that failed on a clean checkout in seven components, because only CI's list knew what else must be there. A page
+that nothing checks would be the 116th section.
+
+**Alternatives.** (a) *Make `STATUS.md` from tables in each README*, as the review proposes: the READMEs do not have those tables yet, and the page would have waited for
+thirty rewrites. (b) *Issues on GitHub*: what a file says and what an issue says part, and an agent that reads the repository sees one of them. (c) *A Makefile, or one
+workspace for all packages*: the first is a second list beside CI's; the second joins some twenty lockfiles, and with them what each Worker is built from. (d) *Correct the commands in each
+README and run them in CI*: the same list written some twenty times, and a job for each.
+
+**Would change if.** The READMEs get their tables of what is not built and what is known to go wrong: then those two parts of `STATUS.md` are made from them.

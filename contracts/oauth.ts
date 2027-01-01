@@ -79,7 +79,7 @@ export type OAuthScope = (typeof OAUTH_SCOPES)[number]
  * approval, and `agentsMayApply` below says what it is now.
  */
 export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
-  read: 'read your metrics',
+  read: 'read your metrics, logs and traces',
   'dashboards:read': 'read dashboards and their history',
   'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
   'dashboards:apply': 'change dashboards by itself, without asking',
@@ -92,12 +92,13 @@ export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
  * under, through all its renewals, and the agent surface is told it with every token (`IntrospectionResult.wordsVersion`) and serves
  * no more than those words said. Approving the application again makes a grant under the current version.
  *
- * With one version there is nothing to hold back, and `mcp/` does not read it yet. Whoever raises it changes `mcp/` in the same release: a
- * test there fails until they do (`mcp/test/oauth.test.ts`).
+ * Whoever raises it changes `mcp/` in the same release (`metricsOnly` in `mcp/src/clients.ts`): a test there fails until they do
+ * (`mcp/test/oauth.test.ts`).
  *
  *   1  (2026-11) `read` is metrics.
+ *   2  (2027-01) `read` is metrics, logs and traces (D110). A grant under 1 reads metrics, and nothing of the other two.
  */
-export const OAUTH_WORDS_VERSION = 1
+export const OAUTH_WORDS_VERSION = 2
 
 /**
  * What a scope includes: whoever holds it can do these too, whether they are named or not (`control/src/routes.ts` and

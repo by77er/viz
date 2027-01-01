@@ -1,48 +1,49 @@
-import { type PanelDigest, type SeriesDigest, UNITS, digestPanel, formatNumber } from '../../../dashboard/src/index.ts'
-import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG, formatDuration, isoOf } from '../args'
-import type { PromData } from '../clients'
-import { budgetOf, type Item } from '../page'
-import { PromQLSyntaxError, parsePromQL } from '../promql'
-import type { Session } from '../session'
-import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, cleanLabels, MAX, quoted } from '../untrusted'
-import { cursorOf, errorKind, exploreLink, pinRange, rangeOf, rangeText } from './common'
-import { EXPR_ARG, LANG_ARG, caretText, notAvailable } from './validate'
+import { UNITS } from '../../../dashboard/src/index.ts'
+import type { TempoInstantMetricsResponse, TempoMetricsResponse } from '../../../contracts/engine'
+import { CURSOR_ARG, MAX_TOKENS_ARG, TABLE_BUCKETS, TIME_ARG, autoStep, tableStep } from '../args'
+import type { PromData, Result } from '../clients'
+import { type CursorState, budgetOf } from '../page'
+import { type Node, parsePromQL, walk } from '../promql'
+import { type Session, addCost } from '../session'
+import { LANG_NAME, type Lang, type SignalLang, bare, costText, logWindows, looksLikeTraceMetrics, selectsNoMetric } from '../signals'
+import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
+import { matrixOf } from '../traces'
+import { clean, MAX } from '../untrusted'
+import { type TimeRange, cursorOf, exploreLink, pinRange, rangeOf, spanText } from './common'
+import { MAX_SEARCH_TRACES, SEARCH_SPANS, SEARCH_TRACES, foundTraces } from './found'
+import { DIGEST_LINES, MAX_LINES, fewerText, linesDigest, linesList } from './lines'
+import { checkNames, emptyReason, lookedAt, namesData, namesText, stepNs, windowNs } from './names'
+import { SERIES_CHUNK, edgesText, numbersResult } from './numbers'
+import { ask, promError, signalError } from './upstream'
+import { EXPR_ARG, LANG_ARG } from './validate'
 
-export const FORMATS = ['digest', 'table', 'series'] as const
-/** Buckets per series in the table format. */
-export const TABLE_BUCKETS = 24
-/** Points per item in the series format. */
-export const SERIES_CHUNK = 60
+export { SERIES_CHUNK, TABLE_BUCKETS }
+export const FORMATS = ['digest', 'table', 'series', 'lines'] as const
 
-const trendText = (s: SeriesDigest): string => {
-  const t = s.trend
-  if (!t) return '-'
-  if (t.relChange === null) return t.direction
-  const pct = t.relChange * 100
-  return `${t.direction} ${pct >= 0 ? '+' : ''}${Math.abs(pct) >= 100 ? pct.toFixed(0) : Number(pct.toPrecision(2))}%`
-}
-
-const notes = (s: SeriesDigest): string => {
-  const f: string[] = []
-  if (s.outlier) f.push(`outlier z=${formatNumber(s.z)}`)
-  if (s.gaps.count) f.push(`${s.gaps.count} gap(s)`)
-  if (s.stale !== undefined) f.push(`stale ${formatNumber(s.stale)}s`)
-  if (s.nonFinite) f.push(`${s.nonFinite} non-finite`)
-  return f.join('; ')
-}
-
-function seriesName(labels: Record<string, string>): string {
-  const name = cell(labels.__name__ ?? '', MAX.name)
-  const rest = Object.entries(labels).filter(([k]) => k !== '__name__').sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${cell(k, MAX.name)}=${quoted(v)}`)
-  return `${name}{${rest.join(',')}}`
+interface Query {
+  tool: string
+  s: Session
+  args: Record<string, unknown>
+  c: CursorState | null
+  expr: string
+  r: TimeRange
+  instant: boolean
+  format: (typeof FORMATS)[number]
+  topK: number
+  unit?: string
+  limit?: number
+  maxTokens: number
 }
 
 export const query: ToolDef = {
   name: 'query',
   title: 'Run a query',
   description:
-    'Run PromQL over a range (default the last hour, about 120 steps) or at one instant. Returns a digest by default: per series the last value, min, max, mean, trend (direction and % change over the range), outliers among the series, gaps and staleness, most important series first (largest values, outliers), with the total series count and whether the answer is complete. format "table" gives each series downsampled to 24 buckets as TSV; format "series" gives every point, paged. Every answer includes a link to the same query in the app\'s Explore view. At most 2,000 series are digested; above that the largest by last value are, and the rest are counted. Only PromQL is available yet.',
+    'Run PromQL over metrics, TraceQL over traces or LogQL over logs (say which with lang), over a range (default the last hour) or at one instant. The answer depends on what the query returns. ' +
+    'Numbers (PromQL, TraceQL with a function such as rate(), LogQL with one such as count_over_time()): a digest, per series the last value, min, max, mean, trend, gaps, staleness and whether it is far from the other series, most important first; format "table" gives about 24 buckets per series, "series" every point. A value is read at each step: max_over_time() and min_over_time() see what lies between. ' +
+    'Traces (a TraceQL search such as { status = error }): one row each, most recent first, with id, start, duration, root, and spans and errors by service; read one with get_trace. ' +
+    'Log lines (a LogQL query such as {service_name="checkout"} |= "error"): how many by level over time, then the lines grouped into patterns with an example of each; format "lines" lists every line, newest first. ' +
+    'Limits: 2,000 series digested (the largest; the rest are counted), 200 traces, patterns from the newest 1,000 lines; all are said in the answer. A trace or log query over the limits of the store is refused whole, with a shorter range that should fit. Metric answers link to the same query in the app.',
   scopes: ['read'],
   defaultTokens: 1500,
   readOnly: true,
@@ -58,10 +59,11 @@ export const query: ToolDef = {
       lang: LANG_ARG,
       from: TIME_ARG('Start', 'now-1h'),
       to: TIME_ARG('End (the evaluation time for an instant query)', 'now'),
-      step: { type: ['string', 'number'], maxLength: 32, description: 'Resolution, e.g. "1m" or 60; default chosen from the range (about 120 points).' },
-      instant: { type: 'boolean', default: false, description: 'Evaluate once at "to" instead of over the range.' },
-      format: { type: 'string', enum: [...FORMATS], default: 'digest', description: 'digest (default, statistics per series), table (24 buckets per series, TSV) or series (every point, paged).' },
-      top_k: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: 'Series shown in full in the digest; the rest are summarised in one line.' },
+      step: { type: ['string', 'number'], maxLength: 32, description: 'Resolution of numbers, e.g. "1m" or 60; default chosen from the range (about 120 points, for a table one a bucket).' },
+      instant: { type: 'boolean', default: false, description: 'Numbers: evaluate once at "to" instead of over the range. TraceQL: one value over the whole range.' },
+      format: { type: 'string', enum: [...FORMATS], default: 'digest', description: 'Numbers: digest (default, statistics per series), table (about 24 buckets per series, TSV) or series (every point, paged). Log lines: digest (counts and patterns) or lines (every line, paged). Traces have one format.' },
+      top_k: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: 'Series or log patterns shown in full in the digest; the rest are summarised in one line.' },
+      limit: { type: 'integer', minimum: 1, maximum: MAX_LINES, description: `Traces: how many to return (default ${SEARCH_TRACES}, at most ${MAX_SEARCH_TRACES}). Log lines: how many of the newest to read for the patterns (default ${DIGEST_LINES.toLocaleString('en-US')}), or with format "lines" how many to list in all pages. Not for numbers.` },
       unit: { type: 'string', enum: [...UNITS], description: 'Unit of the values, for the digest and the Explore link.' },
       max_tokens: MAX_TOKENS_ARG(1500),
       cursor: CURSOR_ARG,
@@ -69,136 +71,178 @@ export const query: ToolDef = {
   },
   async run(s, args) {
     const c = cursorOf(this.name, args)
-    if ((args.lang ?? 'promql') !== 'promql') throw notAvailable(args.lang)
-    const expr = String(args.expr)
-    const r = rangeOf(s, args, c)
-    const instant = args.instant === true
-    const format = (args.format as (typeof FORMATS)[number] | undefined) ?? 'digest'
-    const topK = (args.top_k as number | undefined) ?? 10
-    const unit = args.unit as string | undefined
-    const timeout = Math.max(0.05, Math.min(s.limits.queryTimeoutMs, s.deadline - performance.now()) / 1000)
-    s.usage.queries++
-    s.usage.upstreamCalls++
-    // The query service gets the timeout; this call also stops waiting at its own deadline.
-    const signal = AbortSignal.timeout(Math.max(1, Math.round(s.deadline - performance.now())))
-    const res = instant ? await s.query.instant(expr, r.end, { timeout, signal }) : await s.query.range(expr, r.start, r.end, r.step, { timeout, signal })
-    if (!res.ok) {
-      let detail = `error (${clean(res.errorType, { max: 40 })}): ${clean(res.error, { max: MAX.error })}\n`
-      if (res.errorType === 'bad_data') {
-        try {
-          parsePromQL(expr)
-        } catch (e) {
-          if (e instanceof PromQLSyntaxError) detail += `at ${e.position.line}:${e.position.column}:\n${caretText(expr, e)}`
-        }
-      }
-      const fix =
-        res.errorType === 'bad_data' ? 'Fix the expression (validate_query shows positions and near names) and run it again.'
-        : res.errorType === 'timeout' ? 'Shorten the range, raise the step, or aggregate; nothing partial is returned for a timed-out query.'
-        : res.status === 401 || res.status === 403 ? 'Use a key with the read scope.'
-        : 'Retry; narrow the query if it keeps failing.'
-      throw new ToolError('query-failed', `The query service did not answer the query (${errorKind(res.errorType)}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
-    }
-    const data: PromData = res.data
-    const link = exploreLink(s.appUrl, expr, r, unit)
-    const warnings = res.warnings.map((w) => clean(w, { max: MAX.error }))
-    const pinned = pinRange(r)
-    const base = {
+    const q: Query = {
       tool: this.name,
       s,
       args,
+      c,
+      expr: String(args.expr),
+      r: rangeOf(s, args, c, undefined, args.format === 'table' ? tableStep : autoStep),
+      instant: args.instant === true,
+      format: (args.format as Query['format'] | undefined) ?? 'digest',
+      topK: (args.top_k as number | undefined) ?? 10,
+      unit: args.unit as string | undefined,
+      limit: args.limit as number | undefined,
       maxTokens: budgetOf(args.max_tokens, this.defaultTokens),
-      offset: c?.o ?? 0,
-      pinned,
     }
-
-    if (data.resultType === 'scalar' || data.resultType === 'string') {
-      const v = data.result[1]
-      return pagedResult({
-        ...base,
-        header: `query: ${data.resultType} result at ${isoOf(data.result[0])}; complete.\n`,
-        items: [{ key: 'value', text: `value: ${data.resultType === 'string' ? cell(v) : formatNumber(Number(v))}\n`, data: { value: data.resultType === 'string' ? clean(v) : Number(v) } }],
-        prelude: `link: ${link}\n`,
-        meta: { resultType: data.resultType, complete: true, range: { start: r.start, end: r.end, step: r.step }, format },
-        data: { link, warnings },
-      })
-    }
-
-    // Vector or matrix.
-    const all = data.result as { metric: Record<string, string>; values?: [number, string][]; value?: [number, string] }[]
-    const total = all.length
-    s.usage.series += total
-    for (const x of all) s.usage.points += x.values ? x.values.length : 1
-    let kept = all
-    if (total > s.limits.maxSeries) {
-      // Largest last values first: never silently truncate, say what was left out.
-      const lastOf = (x: (typeof all)[number]) => Math.abs(Number(x.values ? x.values[x.values.length - 1]?.[1] : x.value?.[1]) || 0)
-      kept = [...all].sort((a, b) => lastOf(b) - lastOf(a)).slice(0, s.limits.maxSeries)
-    }
-    const complete = kept.length === total && warnings.length === 0
-    const completeness = kept.length < total
-      ? `partial: ${kept.length} of ${total} series digested (largest last values); aggregate with sum by (...) or topk() for a complete answer`
-      : warnings.length ? `complete, with ${warnings.length} warning(s) from the query service` : 'complete'
-    const shaped = data.resultType === 'matrix' ? { resultType: 'matrix' as const, result: kept.map((x) => ({ metric: x.metric, values: x.values! })) } : { resultType: 'vector' as const, result: kept.map((x) => ({ metric: x.metric, value: x.value! })) }
-
-    const prelude = `link: ${link}\n` + (warnings.length ? `warnings: ${warnings.join(' ; ')}\n` : '')
-    const meta = { resultType: data.resultType, seriesTotal: total, seriesDigested: kept.length, complete, completeness, format, instant, range: { start: r.start, end: r.end, step: r.step } }
-
-    if (format === 'digest') {
-      const panel = { kind: 'timeseries' as const, title: 'query', description: '', unit: (unit ?? 'none') as 'none', queries: ['q'] }
-      const d: PanelDigest = digestPanel(panel, shaped, { topK: kept.length, step: instant ? undefined : r.step, start: instant ? undefined : r.start, end: instant ? undefined : r.end })
-      const rows = d.series.slice(0, topK)
-      const rest = d.series.slice(topK)
-      const items: Item[] = rows.map((x, i) => ({
-        key: `s${i}`,
-        text: `${cell(seriesName(x.labels))} | ${formatNumber(x.last)} | ${formatNumber(x.min)} | ${formatNumber(x.max)} | ${formatNumber(x.mean)} | ${trendText(x)} | ${notes(x)}\n`,
-        data: { labels: cleanLabels(x.labels), last: x.last, min: x.min, max: x.max, mean: x.mean, points: x.points, trend: x.trend, outlier: x.outlier, z: x.z, gaps: x.gaps, ...(x.stale !== undefined ? { stale: x.stale } : {}) },
-      }))
-      if (rest.length) {
-        const lasts = rest.map((x) => x.last).filter((v): v is number => v !== null)
-        items.push({
-          key: 'rest',
-          text: `(${rest.length} more series: last values from ${formatNumber(Math.min(...lasts))} to ${formatNumber(Math.max(...lasts))}${rest.some((x) => x.outlier) ? `, ${rest.filter((x) => x.outlier).length} outlier(s)` : ''}; raise top_k or aggregate to see them)\n`,
-          data: { more: rest.length, lastMin: lasts.length ? Math.min(...lasts) : null, lastMax: lasts.length ? Math.max(...lasts) : null },
-        })
-      }
-      const header =
-        `query: ${instant ? `instant at ${isoOf(r.end)}` : `range ${rangeText(r)}`}; ${total} series${total ? `, ${d.outliers} outlier(s)` : ''}; ${completeness}.\n` +
-        (total === 0 ? 'No data: the query matched no series in this range. validate_query checks the names against this tenant.\n' : 'Columns: series | last | min | max | mean | trend | notes\n')
-      return pagedResult({ ...base, header, items, prelude, meta, data: { link, warnings } })
-    }
-
-    if (format === 'table') {
-      const buckets = instant ? 1 : Math.min(TABLE_BUCKETS, Math.max(1, Math.floor((r.end - r.start) / r.step) + 1))
-      const width = (r.end - r.start) / buckets
-      const edges = Array.from({ length: buckets }, (_, i) => r.start + width * (i + 1))
-      const items: Item[] = shaped.result.map((x, i) => {
-        const vals = new Array<number | null>(buckets).fill(null)
-        if ('values' in x) {
-          for (const [t, v] of x.values) {
-            const b = Math.min(buckets - 1, Math.max(0, Math.floor((t - r.start) / width)))
-            vals[b] = Number(v) // last sample in the bucket
-          }
-        } else vals[0] = Number(x.value[1])
-        return { key: `s${i}`, text: `${cell(seriesName(x.metric))}\t${vals.map((v) => formatNumber(v)).join('\t')}\n`, data: { labels: cleanLabels(x.metric), values: vals } }
-      })
-      const header = `query: table, ${total} series × ${buckets} bucket(s) of ${formatDuration(Math.round(width))} (last sample in each); ${completeness}.\nColumns: series then bucket end times ${edges.map((e) => isoOf(Math.round(e))).join(' ')}\n`
-      return pagedResult({ ...base, header, items, prelude, meta, data: { link, warnings, bucketEnds: edges.map((e) => Math.round(e)) } })
-    }
-
-    // series: every point, paged in chunks.
-    const items: Item[] = []
-    shaped.result.forEach((x, i) => {
-      const pts: [number, string][] = 'values' in x ? x.values : [x.value]
-      for (let j = 0; j < Math.max(1, pts.length); j += SERIES_CHUNK) {
-        const chunk = pts.slice(j, j + SERIES_CHUNK)
-        items.push({
-          key: `s${i}:${j}`,
-          text: `${cell(seriesName(x.metric))} [${j}..${j + chunk.length - 1}]: ${chunk.map(([t, v]) => `${t}=${v}`).join(' ')}\n`,
-          data: { series: i, labels: cleanLabels(x.metric), from: j, points: chunk.map(([t, v]) => [t, Number(v)]) },
-        })
-      }
-    })
-    const header = `query: raw points, ${total} series, ${items.length} chunk(s) of up to ${SERIES_CHUNK} points (Unix seconds=value); ${completeness}.\n`
-    return pagedResult({ ...base, header, items, prelude, meta, data: { link, warnings } })
+    const lang = (args.lang as Lang | undefined) ?? 'promql'
+    return lang === 'traceql' ? traceQuery(q) : lang === 'logql' ? logQuery(q) : promQuery(q)
   },
+}
+
+/** Said when an argument does not apply to what the query returned; it is then left out, not an error. */
+const notFor = (q: Query, what: 'numbers' | 'traces' | 'log lines'): string => {
+  const out: string[] = []
+  if (what !== 'log lines' && q.format === 'lines') out.push('format "lines" is for log lines')
+  if (what !== 'numbers' && (q.format === 'table' || q.format === 'series')) out.push(`format "${q.format}" is for numbers`)
+  if (what !== 'numbers' && q.instant) out.push('"instant" is for numbers')
+  return out.length ? `Note: ${out.join(', and ')}; this query returns ${what}.\n` : ''
+}
+
+/** What a PromQL expression says of its numbers: whether `increase()` makes them, and the windows they look back over, in seconds. */
+function aboutPromQL(expr: string): { increase: boolean; windows: number[] } {
+  let ast: Node
+  try {
+    ast = parsePromQL(expr).ast
+  } catch {
+    return { increase: false, windows: [] }
+  }
+  let increase = false
+  const windows: number[] = []
+  const inner = new Set<Node>()
+  walk(ast, (n, parent) => {
+    if (n.type === 'call' && n.fn === 'increase') increase = true
+    if (n.type === 'subquery') inner.add(n.expr)
+    else if (parent && inner.has(parent)) inner.add(n)
+    // A subquery's own range is the window: what is inside of it is read at its steps.
+    if ((n.type === 'selector' || n.type === 'subquery') && n.range !== undefined && !inner.has(n)) windows.push(n.range)
+  })
+  return { increase, windows }
+}
+
+const numbersFormat = (q: Query) => (q.format === 'lines' ? 'digest' : q.format)
+
+// ---- PromQL ----
+
+async function promQuery(q: Query): Promise<ToolResult> {
+  const { s, expr, r, instant } = q
+  const timeout = Math.max(0.05, Math.min(s.limits.queryTimeoutMs, s.deadline - performance.now()) / 1000)
+  s.usage.queries++
+  s.usage.upstreamCalls++
+  // The query service gets the timeout; this call also stops waiting at its own deadline.
+  const signal = AbortSignal.timeout(Math.max(1, Math.round(s.deadline - performance.now())))
+  const res: Result<PromData> = instant ? await s.query.instant(expr, r.end, { timeout, signal }) : await s.query.range(expr, r.start, r.end, r.step, { timeout, signal })
+  if (!res.ok) throw promError(res, expr)
+  addCost(s.usage, res.headers)
+  const note = notFor(q, 'numbers')
+  const { increase, windows } = aboutPromQL(expr)
+  return numbersResult(
+    {
+      ...q,
+      format: numbersFormat(q),
+      link: exploreLink(s.appUrl, expr, r, q.unit),
+      warnings: res.warnings.map((w) => clean(w, { max: MAX.error })),
+      ...(note ? { note } : {}),
+      ...(increase ? { about: 'increase() is an estimate from samples and need not be a whole number.\n' } : {}),
+      windows,
+      // A log selector is valid PromQL that matches nothing.
+      ...(selectsNoMetric(expr) ? { none: 'It names no metric: for log lines call again with "lang": "logql"; for metrics, validate_query checks the names against this tenant.' } : {}),
+    },
+    res.data,
+  )
+}
+
+// ---- nothing matched ----
+
+/** The answer to a TraceQL or LogQL query that matched nothing: why, as far as names tell, and which services have data. */
+async function nothing(q: Query, lang: SignalLang, resultType: 'traces' | 'logs', note: string): Promise<ToolResult> {
+  const { rows } = q.s.usage
+  const names = await checkNames(q.s, lang, q.expr, q.r)
+  return pagedResult({
+    tool: q.tool,
+    s: q.s,
+    args: q.args,
+    maxTokens: q.maxTokens,
+    header: `${note}query: ${LANG_NAME[lang]} over ${spanText(q.r)}: no ${resultType === 'traces' ? 'trace' : 'line'} matched. ${emptyReason(names, lang, q.expr, rows, q.r)}\n`,
+    items: [],
+    offset: 0,
+    pinned: pinRange(q.r),
+    prelude: namesText(names),
+    footer: () => costText(q.s.usage),
+    meta: { resultType, format: 'digest', ...(resultType === 'traces' ? { found: 0 } : { matched: 0 }), complete: true, range: { start: q.r.start, end: q.r.end, step: q.r.step } },
+    data: { names: namesData(names), warnings: [] },
+  })
+}
+
+/** Numbers of a TraceQL or LogQL query, in the same formats as PromQL's. */
+async function numbers(q: Query, lang: SignalLang, data: PromData, about: string, when?: string): Promise<ToolResult> {
+  const empty = (data.resultType === 'matrix' || data.resultType === 'vector') && data.result.length === 0
+  const { rows } = q.s.usage
+  const names = empty ? await checkNames(q.s, lang, q.expr, q.r) : null
+  return numbersResult(
+    { ...q, format: numbersFormat(q), instant: q.instant, lang: LANG_NAME[lang], warnings: [], note: notFor(q, 'numbers'), about, windows: lang === 'logql' ? logWindows(q.expr).filter((x) => x !== null) : [], ...(when ? { when } : {}), footer: () => costText(q.s.usage), ...(names ? { none: emptyReason(names, lang, q.expr, rows, q.r, lang === 'logql' ? lookedAt(q.expr, q.r, q.instant) : ''), noneText: namesText(names) } : {}) },
+    data,
+  )
+}
+
+// ---- TraceQL ----
+
+async function traceQuery(q: Query): Promise<ToolResult> {
+  const { s, expr, r } = q
+  const limit = q.limit ?? SEARCH_TRACES
+  if (limit > MAX_SEARCH_TRACES) throw new ToolError('invalid-arguments', `"limit" is at most ${MAX_SEARCH_TRACES} for traces.`, 'Ask for fewer, narrow the range or the conditions, or count them with | count_over_time().')
+  const search = () => ask(s, (o) => s.query.searchTraces(expr, r, limit, SEARCH_SPANS, o), { query: true })
+  const metrics = () => ask(s, (o) => s.query.traceMetrics(expr, r, q.instant ? null : r.step, o), { query: true })
+  // Tempo's API has an endpoint for each kind of query. The text decides which is asked first; the
+  // query service's plan has the last word when that one does not take the query.
+  let asNumbers = looksLikeTraceMetrics(expr)
+  let res = asNumbers ? await metrics() : await search()
+  if (!res.ok && (res.errorType === 'bad_data' || res.errorType === 'unsupported')) {
+    const plan = await ask(s, (o) => s.query.signalPlan('traceql', expr, r, r.step, o))
+    if (plan.ok && (plan.data.returns === 'numbers') !== asNumbers) {
+      asNumbers = !asNumbers
+      res = asNumbers ? await metrics() : await search()
+    }
+  }
+  if (!res.ok) throw signalError(res, { lang: 'traceql', expr, r })
+  if ('traces' in res.data) {
+    if (res.data.traces.length === 0) return nothing(q, 'traceql', 'traces', notFor(q, 'traces'))
+    return foundTraces({ ...q, limit, note: notFor(q, 'traces') }, res.data)
+  }
+  const m = matrixOf(res.data as TempoMetricsResponse | TempoInstantMetricsResponse, r.end)
+  const unset = m.result.some((x) => x.metric.status === 'unset') ? 'unset: the span did not say that it failed.\n' : ''
+  if (!q.instant) return numbers(q, 'traceql', m, `Each point is over the step that ends at it.\n${edgesText(r)}${unset}`)
+  const v: PromData = { resultType: 'vector', result: m.result.filter((x) => x.values.length > 0).map((x) => ({ metric: x.metric, value: x.values[x.values.length - 1]! })) }
+  return numbers(q, 'traceql', v, unset, `one value over ${spanText(r)}`)
+}
+
+// ---- LogQL ----
+
+async function logQuery(q: Query): Promise<ToolResult> {
+  const { s, expr, r } = q
+  const spec = { ...q, note: notFor(q, 'log lines') }
+  const about = 'A step without a matching line has no point: a gap is none, not missing data.\n'
+  if (q.format === 'lines') {
+    const lines = await linesList(spec)
+    if (lines === null) return nothing(q, 'logql', 'logs', '')
+    return 'structured' in lines ? lines : numbers(q, 'logql', lines, about)
+  }
+  let limit = q.limit ?? DIGEST_LINES
+  const range = () => ask(s, (o) => s.query.logs(expr, windowNs(r), { limit, direction: 'backward', step: stepNs(r) }, o), { query: true })
+  let res = q.instant ? await ask(s, (o) => s.query.logsAt(expr, windowNs(r).end, o), { query: true }) : await range()
+  if (q.instant && !res.ok && res.errorType === 'bad_data') {
+    // Loki's API evaluates only numbers at an instant; lines are read over the range instead.
+    const plan = await ask(s, (o) => s.query.signalPlan('logql', expr, r, r.step, o))
+    if (plan.ok && plan.data.returns === 'lines') res = await range()
+  }
+  if (!res.ok && res.errorType === 'too_large' && limit > 1 && /^\s*\{/.test(bare(expr))) {
+    limit = Math.ceil(limit / 4)
+    spec.note += fewerText(limit)
+    res = await range()
+  }
+  if (!res.ok) throw signalError(res, { lang: 'logql', expr, r })
+  const data = res.data
+  if (data.resultType !== 'streams') return numbers(q, 'logql', data, q.instant ? '' : about)
+  if (data.result.length === 0) return nothing(q, 'logql', 'logs', spec.note)
+  return linesDigest(spec, data)
 }

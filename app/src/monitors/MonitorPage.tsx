@@ -28,7 +28,7 @@ import { listKey } from './MonitorsListPage'
 import { AppLink, placeOf } from '../shell/AppLink'
 import { LIMITED_TEXT, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { actionFailure, alertState, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, withoutEnded, type Action, type MonitorsSearch, type Undo } from './model'
+import { actionFailure, alertState, DEFAULT_RANGE, historyLines, isDone, lastChange, lastSilencer, lasted, leftOutWords, mayAct, messageRow, monitorText, monitorUnit, passedWord, ReadGuard, receiverWords, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, withoutEnded, type Action, type MonitorsSearch, type Undo } from './model'
 import { ChartFailure } from './ChartFailure'
 import { InLine, Status, Words } from './Status'
 
@@ -320,6 +320,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const changed = doc ? lastChange(doc.history.entries) : null
   // Who has been told of this firing. Before the monitor's own answer there is no history to say whether a notification arrived.
   const told = monitor ? tellingWords(monitor, telling(monitor, doc?.history.entries ?? null), now, gone, seenAt) : []
+  const leftOut = monitor ? leftOutWords(monitor, gone) : null
   const room = monitor && !doc ? roomForNotified(monitor, now) : null
   const doneText = monitor?.acknowledged ? `Acknowledged by ${who(monitor.acknowledged, me)} at ${when(monitor.acknowledged.at, now)}` : null
   const undoShown = !!monitor && undoOpen(undo, monitor.id, tick)
@@ -352,6 +353,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
               </>
             ) : null}
           </p>
+          {leftOut && (
+            <p className="vz-page-sub">
+              <InLine words={leftOut} testId="left-out" />
+            </p>
+          )}
           <p className="vz-page-sub" data-lines="2" data-waiting={monitor ? undefined : ''} data-testid="monitor-sub">
             {monitor ? (
               <>
@@ -460,7 +466,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             )}
             {allowed === false && firing.length > 0 && (
               <p className="vz-help" id="act-why" data-testid="act-why">
-                To acknowledge or silence, sign in with a key that has the <span className="vz-code">{ACK_SCOPE}</span> scope.
+                To acknowledge or silence, sign in with a key that has the <span className="vz-qty">{ACK_SCOPE}</span> scope.
               </p>
             )}
             {undo && undoShown && (

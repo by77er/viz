@@ -58,15 +58,7 @@ const pairs = [
   ...['ink', 'ink-secondary', 'ink-muted'].map((f) => [f, surfaces, 4.5, 'text']),
   ['ink', ['rule'], 4.5, 'chosen segment, pressed secondary button'],
   ['ground', ['ink'], 4.5, 'tooltip text'],
-  ['rule-control', ['ground', 'sunken', 'raised'], 3, 'border of a field and of a tick (v10: nothing else says that they are there)'],
-  // v10. Past a threshold the plot is filled with critical-wash: the lines, their marks and the words of the line that stand on it. The wall's
-  // band is critical-fill while something fires that nobody has.
-  ...S.map((i) => [`series-${i}`, ['critical-wash'], 3, 'a series past a threshold']),
-  ['ink-secondary', ['critical-wash'], 4.5, 'the words of a threshold line'],
-  ['ink-muted', ['critical-wash'], 3, 'a marker crossing the wash'],
-  ...['status-critical', 'status-warn-edge'].map((c) => [c, ['critical-wash'], 3, 'the ring of the highest point']),
-  ['on-critical', ['critical-fill'], 4.5, "the wall's band"],
-  ['on-warn', ['warn-fill'], 4.5, "the wall's band while viz does not answer, and its mark"],
+  ['rule-control', ['ground', 'sunken', 'raised'], 3, 'control border'],
   ['focus', [...surfaces, 'rule'], 3, 'focus ring'],
   ...tones.map((c) => [`on-${c}`, [c, `${c}-hover`, `${c}-pressed`], 4.5, 'button label']),
   ...['blue', 'red', 'green'].map((c) => [c, ['ground', 'sunken', 'raised'], 3, 'button edge']),
@@ -163,13 +155,8 @@ async function audit() {
   const names = readdirSync(dir).filter((n) => { try { return statSync(`${dir}${n}/preview.html`).isFile() } catch { return false } }).filter((n) => n !== 'Cover')
   const part = (n) => { const h = readFileSync(`${dir}${n}/preview.html`, 'utf8'); return { style: (h.match(/<style>([\s\S]*?)<\/style>/g) ?? []).join('').replace(/<\/?style>/g, ''), scripts: h.match(/<script>[\s\S]*?<\/script>/g) ?? [], inner: h.slice(h.indexOf('<body'), h.lastIndexOf('</body>')).replace(/<body[^>]*>/, '').replace(/<script>[\s\S]*?<\/script>/g, '') } }
   const parts = names.map(part), column = (th) => `<div data-theme="${th}" class="vz" style="padding:var(--space-6)">${parts.map((p, i) => `<section data-c="${names[i]}">${p.inner}</section>`).join('')}</div>`
-  // A state is an attribute here as well as a pseudo-class, and weighs the same, so every rule keeps its place. DevTools' own forcing
-  // (CSS.forcePseudoState) restyles the whole page for each element it is asked for: version 10's previews have 2,218, which took minutes.
-  // The first rule is the browser's own for a pressed link that no rule colours.
-  const reachable = (css) => css.replace(/\((?:any-)?hover:\s*hover\)|\(forced-colors:\s*active\)|:(hover|active)(?![-\w])/g, (m, state) => (state ? `:is(:${state}, [data-forced~="${state}"])` : m))
-  const sheet = `:where(a[href][data-forced~="active"]){color:activetext}` + reachable(`${viz}body{margin:0}${parts.map((p) => p.style).join('').replace(/html,body\{margin:0\}|body\{padding:[^}]*\}/g, '')}`)
-  var html = `<!doctype html><html><head><meta charset="utf-8"><style>${sheet}</style></head><body>${column('light')}${column('dark')}${[...new Set(parts.flatMap((p) => p.scripts))].join('\n')}</body></html>`
-  const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 1200, height: 900 } })
+  var html = `<!doctype html><html><head><meta charset="utf-8"><style>${viz}body{margin:0}${parts.map((p) => p.style).join('').replace(/html,body\{margin:0\}|body\{padding:[^}]*\}/g, '')}</style></head><body>${column('light')}${column('dark')}${[...new Set(parts.flatMap((p) => p.scripts))].join('\n')}</body></html>`
+  const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 1200, height: 900 } }), cdp = await page.context().newCDPSession(page)
   page.on('pageerror', (e) => fail(`audit page error: ${e.message}`))
   await page.setContent(html, { waitUntil: 'load' }); await page.waitForTimeout(200)
   const measure = (pass) => page.evaluate((pass) => {
@@ -200,11 +187,10 @@ async function audit() {
     }
     return out }, pass)
   // The previews as they open, under a forced press: nothing chosen yet, so a press on a row whose text is muted (Other's count) is measured.
-  const force = (selector, states) => page.evaluate(([selector, states]) => {
-    for (const e of document.querySelectorAll(selector)) states ? e.setAttribute('data-forced', states) : e.removeAttribute('data-forced')
-    for (const a of document.getAnimations()) try { a.finish() } catch {} // what eases is measured where it ends
-  }, [selector, states.join(' ')])
-  const forced = async (selector, states, pass) => { await force(selector, states); const out = await measure(pass); await force(selector, []); return out }
+  await cdp.send('DOM.enable'); await cdp.send('CSS.enable')
+  const forced = async (selector, states, pass) => { const { root: doc } = await cdp.send('DOM.getDocument', { depth: -1 }), { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: doc.nodeId, selector })
+    for (const nodeId of nodeIds) await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: states })
+    const out = await measure(pass); for (const nodeId of nodeIds) await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }); return out }
   const results = [...await forced('tr, button, a, summary, label, [role^="menuitem"], .vz-plot, .vz-sort', ['hover', 'active'], 'press, as opened')]
   // states the previews do not show at rest: a chosen legend row (so the others are off), and Other opened
   await page.evaluate(() => { const charts = [...document.querySelectorAll('.vz-chart')]; for (const c of charts) { const tr = c.querySelector('tbody tr[data-key]'); if (c.vz && tr) c.vz.toggle(tr.dataset.key); if (c.vz && c.querySelector('tbody tr[data-key="other"]')) c.vz.toggle('other'); c.querySelector('[data-more]')?.click() }

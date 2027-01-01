@@ -134,7 +134,7 @@ export const ResultTable = memo(function ResultTable({ rows, unit, columns, comm
       </div>
       {shared.length > 0 && columns.length > 0 && (
         <p className="vz-secondary" data-size="sm" data-testid="table-common">
-          All series: <span className="vz-code">{shared.map((k) => `${k}=${JSON.stringify(common[k])}`).join(', ')}</span>
+          All series: <span className="vz-qty">{shared.map((k) => `${k}=${JSON.stringify(common[k])}`).join(', ')}</span>
         </p>
       )}
       {sorted.length > limit && (

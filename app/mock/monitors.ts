@@ -25,7 +25,7 @@
  * `delivery=waiting` leaves them without an answer yet, `delivery=ok` has them delivered again,
  * `d112=1` answers as the ruler does once decision D112 is released (`lastNotifiedAt` is when one arrived,
  * `lastFailure`, and who did something as `whoami` names it with the key's name beside it), `problem=<words>` with it says
- * that of every receiver's address, `reset=1` starts again.
+ * that of every receiver's address, `long=<label>` says that no expression was asked about that label (D142), `reset=1` starts again.
  */
 import { AGENT, DANA, LEE, SAM, type Caller } from './people'
 import { queryInstant } from './promql'
@@ -231,6 +231,8 @@ export function createMonitors(opts: MonitorsOptions) {
   let d112 = false
   /** What is wrong with the address of every receiver, as that ruler says it (the `problem` hook). */
   let problem: string | null = null
+  /** A label whose value is too long for the expressions on it, as a ruler with D142 says it (the `long` hook). */
+  let long: string | null = null
   const failures = new Map<string, { status: number; left: number }>()
   const delays = new Map<string, { ms: number; left: number }>()
 
@@ -625,6 +627,7 @@ export function createMonitors(opts: MonitorsOptions) {
       owner: f.owner,
       notify: f.notify,
       notifies: receivers,
+      ...(long ? { notifiesNotAsked: [{ label: long, characters: 1204, expressions: 120 }] } : {}),
       noData: f.noData,
       noDataForMs: f.noDataForMs,
       startInvestigation: false,
@@ -884,6 +887,7 @@ export function createMonitors(opts: MonitorsOptions) {
       delivery = 'ok'
       d112 = false
       problem = null
+      long = null
       failures.clear()
       delays.clear()
       build()
@@ -893,6 +897,7 @@ export function createMonitors(opts: MonitorsOptions) {
     if (q.has('delivery')) delivery = q.get('delivery') || 'ok'
     if (q.has('d112')) d112 = q.get('d112') === '1'
     if (q.has('problem')) problem = q.get('problem') || null
+    if (q.has('long')) long = q.get('long') || null
     if (q.has('fail')) failures.set(q.get('fail')!, { status: Number(q.get('status') ?? '503'), left: Number(q.get('count') ?? '1') })
     if (q.has('delay')) delays.set(q.get('route') ?? '*', { ms: Number(q.get('delay')) || 0, left: q.has('count') ? Number(q.get('count')) : Infinity })
     return json(200, { nowMs: now(), offsetMs: offset, empty, delivery, d112, failures: Object.fromEntries(failures), delays: Object.fromEntries(delays) })

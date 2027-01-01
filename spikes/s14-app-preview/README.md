@@ -65,4 +65,4 @@ npx wrangler deploy
 npx wrangler delete --name viz-preview-app
 ```
 
-Delete it when the gateway serves the app, or when the owner has looked; record that here.
+**Deleted.** It is not on the account's list of Workers of 1 January 2027 any more; the gateway serves the app since D74.

@@ -53,26 +53,26 @@ passed 3 of 3, with me approving.
 | MCP-21 | Give an agent a key that limits which tools it gets | works | test |
 | MCP-22 | Be told which scope a key is missing | broken | over MCP, "Tool … not found": MCP-F12, `todo`; right on the JSON API |
 | MCP-23 | See which tools write | works | test; Codex asks its user before `apply_dashboard_change`, because viz marks it so |
-| MCP-24 | Get something done with every tool that is offered | broken | `annotate` always refuses: MCP-F15, `todo` |
-| MCP-25 | Follow the server's instructions | broken | they mention proposing a monitor: MCP-F7, `todo` |
+| MCP-24 | Get something done with every tool that is offered | works | test, since D110 (MCP-F15) |
+| MCP-25 | Follow the server's instructions | works | test, since D110 (MCP-F7) |
 | MCP-26 | Go from "checkout is slow" to a cause | works, with a caveat | by hand: to the cause, not to the reason; see "Three jobs" |
 | MCP-27 | Have an agent make a dashboard, and accept it | works, with a caveat | by hand: the person needs `curl`; see "Three jobs" |
 | MCP-28 | Ask to be told when it happens again | not implemented | by hand: MCP-F7 |
-| MCP-29 | Have the model read what viz says, whatever the client | broken | in Claude Code and Codex it sees only the structured copy: MCP-F1, `todo` |
+| MCP-29 | Have the model read what viz says, whatever the client | works | test, since D110 (MCP-F1) |
 | MCP-30 | Find a service and all its metrics | works | test |
 | MCP-31 | Search with vague words | works, with a caveat | finding nothing is a dead end: MCP-F10, `todo` |
 | MCP-32 | Learn a metric's type, labels and how to query it | works | test |
 | MCP-33 | Get the numbers the Prometheus API gives | works | test |
 | MCP-34 | Read a long result in pages within `max_tokens` | works | test |
 | MCP-35 | Trust the trend | broken | "flat +100%": MCP-F9, `todo` |
-| MCP-36 | Have a query checked before it runs | works, with a caveat | MCP-F4 and F17 are the gaps |
-| MCP-37 | Learn why a quantile is empty | broken | MCP-F4, `todo` |
+| MCP-36 | Have a query checked before it runs | works, with a caveat | MCP-F17 is the gap |
+| MCP-37 | Learn why a quantile is empty | works | test, since D110 (MCP-F4) |
 | MCP-38 | Keep text from telemetry inside its fence | works | test: text that tries to close the fence |
 | MCP-39 | Learn from an error what to send instead | works | test |
-| MCP-40 | Query logs and traces | not implemented | and the refusal misleads: MCP-F2, `todo` |
+| MCP-40 | Query logs and traces | works | test, since D110 (MCP-F2) |
 | MCP-41 | See what is breached on a dashboard, with its true value | works | test |
 | MCP-42 | Trust an outlier | broken | MCP-F5, `todo` |
-| MCP-43 | See that a TraceQL panel was not run | works, with a caveat | noted, but also badged as having no data: MCP-F2, `todo` |
+| MCP-43 | See that a TraceQL panel was not run | works | test, since D110 (MCP-F2) |
 | MCP-44 | Preview, propose, accept in part, and see who did what | works | test |
 | MCP-45 | Keep agents from applying changes themselves | works | test |
 | MCP-46 | Learn why a dashboard is not valid | works | test |
@@ -177,6 +177,8 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
   declares an `outputSchema`, so no client counts on it: small. Tried with a relay that drops it: both applications then
   give their model the text. This suite reads the structured copy (`tool` in `e2e/lib/mcp.mjs`) and would have to ask
   for it.
+- **Repaired** (D110): an answer over MCP is the text alone. `structuredContent` comes with `_meta: {"sh.bitcru.viz/structured": true}`, for programs;
+  the JSON API has both, as before.
 
 ### MCP-F2 (major): the tools say that logs and traces do not exist here; the same key reads both over HTTP
 
@@ -193,6 +195,8 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
   Written before the engines existed; `mcp/README.md`, "Not implemented", lists it.
 - **Fix:** true words, the HTTP route and a badge of its own for such panels: small. LogQL and TraceQL through `query`
   and `search_telemetry`: large, and the most valuable thing on this list.
+- **Repaired** (D110): `query`, `validate_query` and `search_telemetry` read both, `get_trace` is new, and `read_dashboard` has words of its own for a
+  panel in TraceQL or LogQL that it did not run. A token from a sign-in of before this release asks for an approval first, because its page said "metrics".
 
 ### MCP-F3 (major): viz says that it announces changes to its lists, and a client that subscribes hears nothing
 
@@ -232,6 +236,7 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
   (`mcp/test/tools.test.ts:128`) has only the `by (…)` form.
 - **Fix:** small: warn whenever the aggregation drops `le`; say "the query returned no series" and name the usual
   reasons.
+- **Repaired** (D110): `validate_query` warns of every aggregation that takes `le` away, and `query` says that the query returned no series, with the usual reasons.
 
 ### MCP-F5 (major): healthy panels are reported as outliers, and come before the others
 
@@ -263,6 +268,8 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
   `monitors:write` is never granted to an OAuth client (D44, on purpose).
 - **Fix:** correct the sentence, and have `backtest_monitor` name `POST /api/v1/monitors` for the person: small.
   Monitors as proposals, like dashboards: medium to large, and it needs a decision.
+- **Repaired** (D110) as to the sentence: the instructions say that no tool creates a monitor and that its definition goes to a person. Monitors as
+  proposals are not built (MCP-28).
 
 ### MCP-F8 (minor): one address viz does not accept refuses the whole registration
 
@@ -345,6 +352,8 @@ once, from 00:25, and gave its margin of error. Then there is nothing to call (M
 Test MCP-24. "Annotations are not available yet: there is no annotation store, and nothing was written." Known (D105). A
 model spends a call to find out, and about 250 tokens of every conversation go to describing it. **Fix:** small: do not
 list it until there is a store.
+
+**Repaired** (D110): it is not listed, and will be when there is a store.
 
 ### MCP-F16 (minor): a monitor that watches nothing reads as healthy
 

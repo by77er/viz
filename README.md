@@ -1,71 +1,111 @@
 # viz
 
-A serverless, Cloudflare-native observability platform: metrics, logs, and traces
-stored as Apache Iceberg tables (Parquet on R2), queried with PromQL and TraceQL,
-and consumed through composable, agent-first dashboards.
+Metrics, logs and traces on Cloudflare, for many tenants. Workers and Durable Objects take the data in, R2 keeps it as Parquet
+files and Apache Iceberg tables, and PromQL, LogQL and TraceQL read it over the HTTP APIs of Prometheus, Loki and Tempo. People
+use the web app or Grafana, AI agents use MCP. There is no server to run.
 
-## Goals
+| You want to | Go to |
+|---|---|
+| Look at one | The public demo: [demo.viz.bitcru.sh](https://demo.viz.bitcru.sh) |
+| Send data, ask questions, set up alerts | The documentation: [viz.bitcru.sh/docs](https://viz.bitcru.sh/docs). For an agent: [viz.bitcru.sh/llms.txt](https://viz.bitcru.sh/llms.txt) |
+| Know what works and what does not | [STATUS.md](STATUS.md) |
+| Run one in a Cloudflare account of your own | [deploy/RUNNING.md](deploy/RUNNING.md#your-own-viz), "Your own viz" |
+| Try it on your machine, or change it | Read on |
 
-- **Storage** — Iceberg over Parquet over R2, plus pluggable external adapters.
-- **Query** — PromQL and TraceQL as the baseline query languages.
-- **Dashboards** — composable, agent-first (produced and consumed by agents and humans).
-- **Ingest** — authenticated push or pull.
-- **Tenancy** — multi-tenant, with configurable retention.
-- **Monitors** — alerting, anomaly detection, and agentic monitors.
-- **Shape** — massively scalable, easy to reason about, low minimum cost.
+## How it works
 
-## Repository layout
+```
+ senders ──► gateway ──► edge ──► shard ──► flush ──► files on R2 ──► publisher ──► Iceberg tables
+                                    │ the newest rows     │ the rest; the ledger says which files count
+                                    └──────────┬──────────┘
+ people, Grafana, agents ──► gateway ──► query ┘
+                                    ├──► ruler      the monitors: asks their queries every minute, and tells people
+                                    ├──► control    tenants, keys, dashboards, settings
+                                    └──► mcp        all of this for AI agents
+```
 
-Start with `AGENTS.md` (how work is done here), then `design/DESIGN.md` (the architecture)
-and `design/DECISIONS.md` (each decision, its alternatives and what would change it).
+1. A **shard** stores a request before viz answers that it was accepted.
+2. **flush** writes what the shards hold to R2 as Parquet files, and **compact** merges small files into larger ones.
+3. Each tenant has one **ledger**, which knows the tenant's files. A query takes the list of files from there and the newest rows
+   from the shards, so data can be queried a second or two after it was sent.
+4. The **publisher** makes Iceberg tables of the same files, for other programs.
 
-| Path | Contents |
-| --- | --- |
-| `contracts/` | The interfaces between components: batch format, tables, ledger, engine, rules, compatibility across releases |
-| `design/` | `DESIGN.md`, `DECISIONS.md`, `VERIFICATION.md`, `UPGRADES.md`, `SELF-MONITORING.md` (proposal), `REVIEW.md` and the raw reviews |
-| `research/` | Research notes that inform the design; each claim tagged verified, secondary or training knowledge |
-| **Write path** | |
-| `edge/` | Ingest Worker: authenticates a sender, decodes Prometheus Remote Write and OTLP, routes to shards |
-| `shard/` | Pooled shard Durable Object: the write-ahead log, sealing and the tail of recent data |
-| `flush/` | Turns sealed segments into tenant-pure Parquet files on R2 |
-| `ledger/` | Per-tenant ledger Durable Object: the authority on which files are visible |
-| `compact/` | Merges a tenant's small files into fewer, larger ones |
-| `janitor/` | Retention, expiry and physical deletion |
-| `stack/` | The write path deployed as one script, with its queues, cron and soak test |
-| `e2e/` | End-to-end tests of a deployed viz, through its public URL |
-| **Read path and engines** | |
-| `query/` | Prometheus HTTP API Worker, with query leaves as Durable Objects; Tempo and Loki HTTP APIs behind `QUERY_SIGNALS`, on in production from #21 (D91) |
-| `engine/` | Rust engine crates compiled to WebAssembly: storage, PromQL, query, TraceQL, LogQL (the last two clean-room; they read the span and log files storage writes, and the query Worker serves them behind `QUERY_SIGNALS`, on in production from #21, D91) |
-| `publisher/` | Publishes the ledgers as Iceberg tables that external engines can read |
-| **Control, monitors and agents** | |
-| `control/` | Tenant control plane: keys, dashboards, settings |
-| `ruler/` | Rule evaluation, notification and the monitors API |
-| `anomaly/` | Anomaly detectors for monitors |
-| `dashboard/` | The `viz.dashboard/v1` model, read by the renderer, agents and screen readers |
-| `mcp/` | MCP server and JSON agent API over query, ruler and control |
-| **Interface** | |
-| `app/` | The web app, served at `viz.bitcru.sh` by the gateway (D74) |
-| `design-system/` | Tokens, rules, method, review rubric, components and tooling for the interface |
-| **Evidence and operations** | |
-| `spec/` | Protocol models of the write and read path, checked against the invariants |
-| `bench/` | Rust/WASM versus JavaScript engine benchmark, with results |
-| `spikes/` | Experiments deployed to Cloudflare, each with its result and cleanup state |
-| `demo/` | A synthetic shop that sends metrics, traces and logs, and the public demo at `demo.viz.bitcru.sh`: a read-only recording of it, served by one Worker (D97) |
-| `deploy/` | How a push to `main` becomes a deployment at `viz.bitcru.sh` (`vis.bitcru.sh` kept for data senders during a transition, D75), and how to roll back; `deploy/RUNNING.md`: running viz, what to do when something is wrong, and how to put up one of your own |
+Shards, ledgers, the publisher, the ruler and the tenants' settings are Durable Objects with storage of their own; all the rest keeps
+nothing. [design/DESIGN.md](design/DESIGN.md) says why it is built like this, and [design/DECISIONS.md](design/DECISIONS.md) what was
+decided, what else was considered, and what would change the decision.
 
-To run a viz in a Cloudflare account of your own, begin with `deploy/RUNNING.md`, "Your own viz".
+## Run it on your machine
 
-Each component has a README with what is implemented, what is not, how it was verified
-and its known risks.
+This needs Node 22, and Rust with the target `wasm32-unknown-unknown`. It needs no Cloudflare account.
 
-The web app is at `https://viz.bitcru.sh/`: Explore, Help and Settings, signed in with an API key.
-Dashboards (read-only) and monitors (acknowledge and silence) are listed too, since their fifth
-design re-review (pull request #15; D78; `app/README.md`, "Released in this version"). Changes to the
-app and to its design system merge after a design review approves them (`AGENTS.md`, "Design
-changes"); its first release merged on the owner's decision instead, with its open speed rows
-recorded as known issues.
+```sh
+# The engines, compiled to WebAssembly, and the packages.
+(cd engine/wasm && ./build.sh) && (cd engine/wasm-query && ./build.sh)
+npm --prefix query install && npm --prefix app install && npm --prefix app run build
+
+# viz on http://127.0.0.1:8851, with a tenant, its keys, four dashboards and six hours of data.
+node app/real/stack.mjs start && node app/real/stack.mjs seed --until-now
+
+# A key to sign in with, and the app on http://127.0.0.1:8820.
+node -p 'require("./app/real/.wrangler/keys.json").admin'
+(cd app && VIZ_API_TARGET=http://127.0.0.1:8851 npx vite preview)
+
+node app/real/stack.mjs stop
+```
+
+That is what takes in, stores and answers, and the settings. The monitors, MCP and the Iceberg tables are not part of it: their tests
+run them, and a deployment has everything.
+
+## Change something
+
+- [AGENTS.md](AGENTS.md) has the rules, for people and for agents.
+- What one component expects of another stands in [contracts/](contracts/README.md) and is changed there first.
+- The component's own README says what it does, what it does not do yet, how that was verified, and what is known to go wrong.
+- This does for one component what CI does: what its tests need, the type check, the tests. Without a name it lists the components.
+
+```sh
+node deploy/ci/component.mjs shard
+```
+
+A push to `main` deploys to production ([deploy/README.md](deploy/README.md)). Changes come as pull requests, and what a person sees is
+reviewed as design before it is merged.
+
+## Where things are
+
+| Place | What it holds |
+|---|---|
+| **Taking data in** | |
+| `edge/` | Reads what senders send (OTLP, Prometheus Remote Write, Loki push), checks the key and the limits, and chooses the shard |
+| `shard/` | The log of what was accepted, and the newest rows |
+| `flush/` | From the shards' rows to Parquet files |
+| `ledger/` | Which files a tenant has |
+| `compact/` | Merges small files |
+| `janitor/` | Retention: takes away what is too old, and deletes it |
+| `stack/` | These six as one Worker, with its queues and its hourly run |
+| **Reading it** | |
+| `query/` | The APIs of Prometheus, Loki and Tempo |
+| `engine/` | The engines in Rust: Parquet, PromQL, LogQL, TraceQL |
+| `publisher/` | The Iceberg tables |
+| **Everything around it** | |
+| `control/` | Tenants, keys, dashboards, settings, and sign-in for agents' applications |
+| `ruler/` | Monitors, alerts, and who is told |
+| `anomaly/` | The detectors that a monitor can use |
+| `dashboard/` | What a dashboard is: its schema, and its text form |
+| `mcp/` | The tools for AI agents |
+| `app/` | The web app |
+| `design-system/` | How it looks and behaves, and the tools that check it |
+| `docs/` | The public documentation, made from text and from the code |
+| `demo/` | The public demo: a recording of a made-up shop |
+| **Working on it** | |
+| `contracts/` | What the components expect of each other |
+| `design/` | The design, the decisions, the reviews |
+| `deploy/` | From `main` to production, going back, running viz, and what CI runs |
+| `e2e/` | Tests of a deployed viz, through its public address |
+| `spec/` | Models of writing and reading, checked for lost or doubled data |
+| `bench/` | The engines beside the same work in JavaScript |
+| `spikes/` | Experiments on Cloudflare, and what they measured |
+| `research/` | What was read before the design was made |
 
 ## Licence
 
-Apache-2.0 (`LICENSE`, `NOTICE`). Third-party material in the repository keeps its own licence;
-`THIRD_PARTY.md` lists each piece and how its obligations are met.
+Apache-2.0 (`LICENSE`, `NOTICE`). What comes from others keeps its own licence: [THIRD_PARTY.md](THIRD_PARTY.md) lists it.

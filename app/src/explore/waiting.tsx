@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { momentText } from '../lib/timeInput'
 import { isFrozen, now as clockNow } from '../lib/clock'
 
@@ -67,17 +67,6 @@ export function formatAge(seconds: number, atEpochSec: number, nowMs = clockNow(
 /** A result younger than this many seconds was updated "just now". */
 export const AGE_NOW_BELOW = 5
 
-/** The room of an age in its first minute (the system's data-room): its words grow and shrink in it, and nothing moves. */
-const AGE_ROOM = '· updated 59 s ago'
-/** An age's words in that room. Also what stands there, unseen, before there is an answer. */
-export function Updated({ children = 'just now', ...rest }: { children?: ReactNode; 'data-testid'?: string }) {
-  return (
-    <span data-room={AGE_ROOM} {...rest}>
-      <span>· updated {children}</span>
-    </span>
-  )
-}
-
 /**
  * The last part of the panel head's meta: how old the data on screen is, kept current once a
  * second. It is the age of the result that is drawn, handed in from that result, never from
@@ -96,10 +85,10 @@ export function Age({ at }: { at: number }) {
   if (frozen) return <span data-testid="age">· as recorded</span>
   const age = formatAge((now - at) / 1000, at / 1000, now)
   return (
-    <Updated data-testid="age">
-      {age.n === '' ? age.rest : <span className="vz-qty">{age.n}</span>}
+    <span data-testid="age">
+      · updated {age.n === '' ? age.rest : <span className="vz-qty">{age.n}</span>}
       {age.n === '' ? '' : age.rest}
-    </Updated>
+    </span>
   )
 }
 

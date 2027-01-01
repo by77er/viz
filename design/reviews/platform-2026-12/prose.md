@@ -93,6 +93,9 @@ configuration:
 *Fix:* two tables in every README, "Not built" and "Known problems", each row saying who notices; and one page,
 `STATUS.md`, that a script fills from them.
 
+*Half done* (D143, January 2027): `STATUS.md` is there, written by hand, and `e2e/test/findings.test.mjs` holds it to the blockers and majors of this
+review that are open. The READMEs do not have the two tables yet.
+
 ### 4. Major. Requests to other components are kept where the other component will not look
 
 About 40 sections, more than 20,000 words, tell somebody else what to change, often with the code to paste
@@ -124,6 +127,9 @@ built" stands in 14 places, and not where it matters most: the inventory in §3.
 and Arrow IPC. None of these is in the code. §6.4 opens with 70 lines on how it came to be, and §13 keeps risks that are
 closed. *Fix:* begin at line 65; use the present tense only for what exists; put the rest in one section, "Designed, not
 built". The status moves to `STATUS.md` and the story to `evidence/design/`.
+
+**Repaired** (D143, January 2027): the document begins with what viz is, §14 holds what is designed and not built, the words are explained in §15, and the
+story is in `design/HISTORY.md`.
 
 ### 7. Major. A newcomer cannot run or change anything from the root README, and the written setup fails
 
@@ -177,6 +183,9 @@ Read `AGENTS.md` (the rules) and the README of the component: each has "Run and 
 built". `design/DESIGN.md` is the architecture; `design/DECISIONS.md` says why.
 ````
 
+**Repaired** (D143, January 2027): the root README runs viz on one machine, with no Cloudflare account, and each of its commands was followed in a fresh clone. What a component's
+tests need is installed and built by one command, `node deploy/ci/component.mjs <component> --setup`, which takes it from CI's own list; the seven READMEs name it.
+
 ### 8. Major. Some evidence cannot be repeated by anybody
 
 Measurements and mutant runs are credited to scripts that exist only in somebody's scratch area: `mem-signals.mjs`,
@@ -194,15 +203,15 @@ in `stack/scripts/mutants.mjs`).
 | **Counts are wrong as soon as they are written.** 10 of the 18 test counts beside a run command differ from CI on this commit (`control/` says 222, CI runs 409; `edge/` 62 and 172); `query/README.md` holds 35 different "N tests" | run blocks, "Verification" | write no count that a tool prints |
 | **Words that point to something the reader does not have.** In the root, `design/`, `contracts/` and component files: about 2,500 review finding ids ("the third review's N3-2"), 1,090 dates, 430 commit hashes and run numbers. "R2" is Cloudflare's store, round 2 of a review ("R2-M1") and a variant of the protocol model | everywhere; densest in `design/REVIEW.md` and `contracts/README.md` (35 per 1,000 words, decisions included) | give the reason in words; cite a decision by number and name |
 | **Sentences that need a second reading**, because they carry their own history. Examples below | everywhere | say what is true, then stop |
-| A contract that calls itself "PROPOSED" and says it is "meant to move to `contracts/rules.ts`", in `contracts/rules.ts`; "PROPOSED ADDITION" over tombstones, long in use | `contracts/rules.ts:2`, `contracts/ledger.ts:366` | correct both headers (the code review proposes to merge the later version of the first) |
+| A contract that calls itself "PROPOSED" and says it is "meant to move to `contracts/rules.ts`", in `contracts/rules.ts`; "PROPOSED ADDITION" over tombstones, long in use | `contracts/rules.ts:2`, `contracts/ledger.ts:366` | correct both headers (the code review proposes to merge the later version of the first). **Done** |
 | 24 of the 701 references to a quoted section match nothing, 144 more name a bold phrase that is no heading | e.g. `docs/lib/hooks.mjs` to "How the sources are read" | the check below |
 | Lists numbered 1, 2, 15, 16, 10, 11, 3 … and 1–10, 12, 11, 9, 10 | contract issues of `publisher/` and `query/` | rows in tables, no numbers |
-| `design/REVIEW.md` holds four whole reviews of December among its summaries | from line 187 | move them to `design/reviews/`; keep an index |
-| The published design page says "#1 to #25" are merged (it is #34) and "14 tools" (16), and opens with "Read this first", 800 words of pull requests and run numbers | `design/artifact/viz-design.html:94`, `:105`, `:197` | an illustrated introduction without a status |
-| "First release with the web app? … Delete this paragraph once production serves the app", with four boxes to tick. It does | `.github/pull_request_template.md` | delete |
-| **Not written anywhere**: what the words mean (tail, lake, watermark, slot, cell, incarnation), and what to look at when production misbehaves without a deploy (only "When a deploy fails" exists) | – | a glossary in `DESIGN.md`, linked from `contracts/README.md`, where the data-path review asks for one too (its ten words, "segment" and "logged" among them): one list, not two; a section in `deploy/RUNBOOK.md` |
-| No index of the 21 spikes; S5 and S9 each name two things | `spikes/`, `design/VERIFICATION.md:77` | `spikes/README.md`: number, question, answer, date, still deployed? |
-| Comments that describe an earlier state: "that wiring has never been deployed", "side of stage 2 … lands", "returns 10" (it is 12), a route list without three of the routes | `query/wrangler.jsonc:5`, `query/src/config.ts:23`, `engine/wasm-query/src/lib.rs:87`, `query/src/index.ts:1` | correct with the README |
+| `design/REVIEW.md` holds four whole reviews of December among its summaries | from line 187 | move them to `design/reviews/`; keep an index. **Done** |
+| The published design page says "#1 to #25" are merged (it is #34) and "14 tools" (16), and opens with "Read this first", 800 words of pull requests and run numbers | `design/artifact/viz-design.html:94`, `:105`, `:197` | an illustrated introduction without a status. **Done** |
+| "First release with the web app? … Delete this paragraph once production serves the app", with four boxes to tick. It does | `.github/pull_request_template.md` | delete. **Done** |
+| **Not written anywhere**: what the words mean (tail, lake, watermark, slot, cell, incarnation), and what to look at when production misbehaves without a deploy (only "When a deploy fails" exists) | – | a glossary in `DESIGN.md`, linked from `contracts/README.md`, where the data-path review asks for one too (its ten words, "segment" and "logged" among them): one list, not two; a section in `deploy/RUNBOOK.md`. **Done**: `DESIGN.md` §15, and `deploy/RUNNING.md` |
+| No index of the 21 spikes; S5 and S9 each name two things | `spikes/`, `design/VERIFICATION.md:77` | `spikes/README.md`: number, question, answer, date, still deployed? **Done**, and a test wants a row for each |
+| Comments that describe an earlier state: "that wiring has never been deployed", "side of stage 2 … lands", "returns 10" (it is 12), a route list without three of the routes | `query/wrangler.jsonc:5`, `query/src/config.ts:23`, `engine/wasm-query/src/lib.rs:87`, `query/src/index.ts:1` | correct with the README. **Done** |
 | "Grafana's Prometheus data source, can read from it": no run of that data source is recorded; Tempo's and Loki's were run (S17) | `docs/pages/10-getting-started.md:37` | run it once, or say less |
 
 Three sentences, before and after:

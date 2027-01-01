@@ -28,7 +28,7 @@ export const JsonView = memo(function JsonView({ data, elapsedMs }: { data: Pars
   return (
     <div data-testid="result-json">
       <p className="vz-table-caption">
-        What <span className="vz-code">/api/v1/query_range</span> answered: <span className="vz-qty">{(text.length / 1024).toFixed(1)} KiB</span>
+        What <span className="vz-qty">/api/v1/query_range</span> answered: <span className="vz-qty">{(text.length / 1024).toFixed(1)} KiB</span>
         {elapsedMs !== undefined && (
           <>
             {' '}

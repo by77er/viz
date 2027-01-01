@@ -1,7 +1,8 @@
 /**
- * A PromQL parser for `validate_query`: syntax with positions, value types, the selectors
+ * A PromQL parser for `validate_query`: the place of a syntax error, value types, the selectors
  * a query reads (so the cost can be estimated from series counts without running it) and
- * the functions it calls. It does not evaluate anything; the query service does that.
+ * the functions it calls. It evaluates nothing and decides nothing: whether an expression is valid
+ * is for the query service to say, whose parser runs it, and the two can differ.
  *
  * Covers Prometheus 3 syntax: number, string and duration literals; instant and range
  * selectors with `= != =~ !~` (quoted label names and a quoted metric name inside the
@@ -11,6 +12,9 @@
  * types. Error messages follow Prometheus' wording where one exists, and every error has an
  * offset, a line and a column (both 1-based, as Prometheus prints them).
  */
+import { matchesEmpty, RegexError } from '../../contracts/regex'
+
+import { quoted } from './untrusted'
 
 export type ValueType = 'scalar' | 'vector' | 'matrix' | 'string'
 
@@ -97,9 +101,9 @@ export const FUNCTIONS: Record<string, Signature> = {
   count_over_time: { args: [M], returns: V }, days_in_month: { args: [V], optionalFrom: 0, returns: V }, day_of_month: { args: [V], optionalFrom: 0, returns: V },
   day_of_week: { args: [V], optionalFrom: 0, returns: V }, day_of_year: { args: [V], optionalFrom: 0, returns: V }, deg: { args: [V], returns: V },
   delta: { args: [M], returns: V }, deriv: { args: [M], returns: V }, double_exponential_smoothing: { args: [M, S, S], returns: V },
-  exp: { args: [V], returns: V }, floor: { args: [V], returns: V }, histogram_avg: { args: [V], returns: V }, histogram_count: { args: [V], returns: V },
+  exp: { args: [V], returns: V }, first_over_time: { args: [M], returns: V }, floor: { args: [V], returns: V }, histogram_avg: { args: [V], returns: V }, histogram_count: { args: [V], returns: V },
   histogram_fraction: { args: [S, S, V], returns: V }, histogram_quantile: { args: [S, V], returns: V }, histogram_stddev: { args: [V], returns: V },
-  histogram_stdvar: { args: [V], returns: V }, histogram_sum: { args: [V], returns: V }, holt_winters: { args: [M, S, S], returns: V },
+  histogram_stdvar: { args: [V], returns: V }, histogram_sum: { args: [V], returns: V },
   hour: { args: [V], optionalFrom: 0, returns: V }, idelta: { args: [M], returns: V }, increase: { args: [M], returns: V },
   info: { args: [V, V], optionalFrom: 1, returns: V }, irate: { args: [M], returns: V },
   label_join: { args: [V, STR, STR, STR], variadic: true, optionalFrom: 3, returns: V }, label_replace: { args: [V, STR, STR, STR, STR], returns: V },
@@ -113,8 +117,12 @@ export const FUNCTIONS: Record<string, Signature> = {
   sort_by_label_desc: { args: [V, STR], variadic: true, optionalFrom: 1, returns: V }, sort_desc: { args: [V], returns: V },
   sqrt: { args: [V], returns: V }, stddev_over_time: { args: [M], returns: V }, stdvar_over_time: { args: [M], returns: V },
   sum_over_time: { args: [M], returns: V }, tan: { args: [V], returns: V }, tanh: { args: [V], returns: V }, time: { args: [], returns: S },
-  timestamp: { args: [V], returns: V }, vector: { args: [S], returns: V }, year: { args: [V], optionalFrom: 0, returns: V },
+  timestamp: { args: [V], returns: V }, ts_of_first_over_time: { args: [M], returns: V }, ts_of_last_over_time: { args: [M], returns: V },
+  ts_of_max_over_time: { args: [M], returns: V }, ts_of_min_over_time: { args: [M], returns: V }, vector: { args: [S], returns: V }, year: { args: [V], optionalFrom: 0, returns: V },
 }
+
+/** Functions Prometheus 3 renamed, by their old name. */
+export const RENAMED: Record<string, string> = { holt_winters: 'double_exponential_smoothing' }
 
 export const AGGREGATIONS = new Set(['sum', 'min', 'max', 'avg', 'group', 'stddev', 'stdvar', 'count', 'count_values', 'bottomk', 'topk', 'quantile', 'limitk', 'limit_ratio'])
 const PARAM_AGG: Record<string, ValueType> = { count_values: STR, bottomk: S, topk: S, quantile: S, limitk: S, limit_ratio: S }
@@ -195,7 +203,7 @@ function lex(src: string): Tok[] {
           } else if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(j + 2, j + 6))) {
             value += String.fromCharCode(parseInt(src.slice(j + 2, j + 6), 16))
             j += 6
-          } else fail(j, `unknown escape sequence ${JSON.stringify('\\' + n)}`, 2)
+          } else fail(j, `unknown escape sequence ${quoted('\\' + n)}`, 2)
         } else {
           if (src[j] === '\n' && c !== '`') fail(i, 'unterminated quoted string', j - i)
           value += src[j]
@@ -217,7 +225,7 @@ function lex(src: string): Tok[] {
     m = NUM_RE.exec(rest)
     if (m) {
       const after = rest.slice(m[0].length)
-      if (/^[a-zA-Z_]/.test(after) && !/^[eE]/.test(after)) fail(i, `bad number or duration syntax: ${JSON.stringify(rest.slice(0, m[0].length + 1))}`, m[0].length + 1)
+      if (/^[a-zA-Z_]/.test(after) && !/^[eE]/.test(after)) fail(i, `bad number or duration syntax: ${quoted(rest.slice(0, m[0].length + 1))}`, m[0].length + 1)
       toks.push({ type: 'num', text: m[0], num: Number(m[0].replace(/_/g, '')), pos: i, end: i + m[0].length })
       i += m[0].length
       continue
@@ -231,7 +239,7 @@ function lex(src: string): Tok[] {
       continue
     }
     const op = OPS.find((o) => rest.startsWith(o))
-    if (!op) fail(i, `unexpected character: ${JSON.stringify(c)}`)
+    if (!op) fail(i, `unexpected character: ${quoted(c)}`)
     toks.push({ type: 'op', text: op!, pos: i, end: i + op!.length })
     i += op!.length
   }
@@ -277,11 +285,11 @@ class Parser {
   }
   private describe(t: Tok): string {
     if (t.type === 'eof') return 'end of input'
-    if (t.type === 'id') return `identifier ${JSON.stringify(t.text)}`
-    if (t.type === 'str') return `string ${t.text}`
-    if (t.type === 'num') return `number ${JSON.stringify(t.text)}`
-    if (t.type === 'dur') return `duration ${JSON.stringify(t.text)}`
-    return JSON.stringify(t.text)
+    if (t.type === 'id') return `identifier ${quoted(t.text)}`
+    if (t.type === 'str') return `string ${quoted(t.str ?? '')}`
+    if (t.type === 'num') return `number ${quoted(t.text)}`
+    if (t.type === 'dur') return `duration ${quoted(t.text)}`
+    return quoted(t.text)
   }
   fail(t: Tok | number, msg: string, len?: number, unknown?: PromQLSyntaxError['unknown']): never {
     const pos = typeof t === 'number' ? t : t.pos
@@ -508,8 +516,7 @@ class Parser {
 
   private call(t: Tok): Node {
     const name = t.text
-    const sig = FUNCTIONS[name]
-    if (!sig) this.fail(t, `unknown function with name ${JSON.stringify(name)}`, t.end - t.pos, { kind: 'function', name })
+    if (!Object.hasOwn(FUNCTIONS, name)) this.fail(t, `unknown function with name ${quoted(name)}`, t.end - t.pos, { kind: 'function', name })
     this.expect('(', 'function call')
     const args: Node[] = []
     while (!this.isOp(')')) {
@@ -540,7 +547,7 @@ class Parser {
           const v = this.next()
           if (v.type !== 'str') this.fail(v, `unexpected ${this.describe(v)} in label matching, expected string`)
           if (label === '__name__' && op.text === '=') {
-            if (metric !== undefined && metric !== v.str) this.fail(l, `metric name must not be set twice: ${JSON.stringify(metric)} or ${JSON.stringify(v.str)}`)
+            if (metric !== undefined && metric !== v.str) this.fail(l, `metric name must not be set twice: ${quoted(metric)} or ${quoted(v.str)}`)
             metric = v.str
           } else matchers.push({ name: label, op: op.text as Matcher['op'], value: v.str! })
         }
@@ -557,15 +564,15 @@ class Parser {
 }
 
 /**
- * Whether a label regex matches the empty string. Prometheus uses RE2 and JavaScript does
- * not, so a pattern JavaScript cannot compile (e.g. RE2's `(?i)`) is treated as not
- * matching empty; the query service is the authority on regex syntax.
+ * Whether a label regex matches the empty string. One that contracts/regex.ts refuses is treated as
+ * not matching it; the query service is the authority on regex syntax.
  */
 export function regexMatchesEmpty(pattern: string): boolean {
   try {
-    return new RegExp(`^(?:${pattern.replace(/^\(\?[imsU]+\)/, '')})$`, 'u').test('')
-  } catch {
-    return false
+    return matchesEmpty(pattern)
+  } catch (e) {
+    if (e instanceof RegexError) return false
+    throw e
   }
 }
 
@@ -612,12 +619,12 @@ function check(src: string, n: Node): void {
       const min = sig.optionalFrom ?? sig.args.length
       const max = sig.variadic ? Infinity : sig.args.length
       if (n.args.length < min || n.args.length > max) {
-        fail(n, `expected ${min === max ? min : max === Infinity ? `at least ${min}` : `${min} to ${max}`} argument(s) in call to ${JSON.stringify(n.fn)}, got ${n.args.length}`)
+        fail(n, `expected ${min === max ? min : max === Infinity ? `at least ${min}` : `${min} to ${max}`} argument(s) in call to ${quoted(n.fn)}, got ${n.args.length}`)
       }
       n.args.forEach((a, i) => {
         check(src, a)
         const t = sig.args[Math.min(i, sig.args.length - 1)]!
-        want(a, [t], `call to function ${JSON.stringify(n.fn)}`)
+        want(a, [t], `call to function ${quoted(n.fn)}`)
       })
       return
     }
@@ -669,6 +676,27 @@ export function parsePromQL(src: string): ParsedQuery {
   const ast = new Parser(src).parse()
   check(src, ast)
   return { ast, type: typeOf(ast) }
+}
+
+/** Aggregations whose result keeps the labels of its input. */
+const PICKS = new Set(['topk', 'bottomk', 'limitk', 'limit_ratio'])
+
+/**
+ * Whether an aggregation in `n` takes the label `le` from classic histogram buckets (`…_bucket`) on
+ * their way to the function around it. False when that cannot be told: another function can put the
+ * label back, and what is not named `…_bucket` can be a native histogram, which has no such label.
+ */
+export function dropsBuckets(n: Node): boolean {
+  if (!selectorsOf(n).some((x) => x.node.name?.endsWith('_bucket'))) return false
+  for (let at = n; ; ) {
+    if (at.type === 'paren' || at.type === 'unary' || at.type === 'subquery') at = at.expr
+    else if (at.type === 'agg') {
+      if (!PICKS.has(at.op) && (at.without ? at.grouping?.includes('le') : !at.grouping?.includes('le'))) return true
+      at = at.expr
+    } else if (at.type === 'call' && at.args.length === 1) at = at.args[0]!
+    else if (at.type === 'binary' && at.rhs.type === 'number') at = at.lhs
+    else return false
+  }
 }
 
 export function walk(n: Node, visit: (n: Node, parent: Node | null) => void, parent: Node | null = null): void {

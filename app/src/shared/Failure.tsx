@@ -32,7 +32,7 @@ export interface FailureWords {
 
 const signInWith = (scope: string) => (
   <>
-    Sign in with a key that has the <span className="vz-code">{scope}</span> scope.
+    Sign in with a key that has the <span className="vz-qty">{scope}</span> scope.
   </>
 )
 const KEY_GONE: FailureWords = { title: 'Your key no longer works', next: 'It was disabled, rotated or deleted, or it has expired. Sign in with another key.', act: 'sign-in' }
@@ -148,7 +148,7 @@ export function FailureNotice({ words, server, kind, scopes, asking, onAgain, on
           {scopes && (
             <>
               {' '}
-              Your key has {scopes.length ? <span className="vz-code">{scopes.join(', ')}</span> : 'no scopes'}.
+              Your key has {scopes.length ? <span className="vz-qty">{scopes.join(', ')}</span> : 'no scopes'}.
             </>
           )}
         </p>

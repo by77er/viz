@@ -478,8 +478,7 @@ review's fixes: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh
 ## How it was verified
 
 ```
-(cd ../engine/wasm && ./build.sh)
-npm install
+node ../deploy/ci/component.mjs stack --setup   # what is not in git: the packages, here and in bench/; the engines, if they are not built yet
 npx vitest run --maxWorkers=2    # 50 tests (and 1 skipped) in workerd, 11 files (soaks: 400 steps, flag off and on)
 npx vitest run -c vitest.gateway.config.ts   # 4 tests through the gateway (npm test runs both)
 npm run soak                     # the soaks with 3,000 steps (SOAK_SIGNALS=off or on for one)

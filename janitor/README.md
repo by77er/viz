@@ -293,8 +293,8 @@ without `trace_index`): killed by the same three. "The orphan sweep lists metric
 killed by "lists every table of the tenant…".
 
 ```
-(cd ../engine/wasm && ./build.sh)
-npm ci && npx vitest run --maxWorkers=2    # 25 tests in workerd, 4 files
+node ../deploy/ci/component.mjs janitor --setup   # what is not in git: the packages; the engines, if they are not built yet
+npx vitest run --maxWorkers=2              # 25 tests in workerd, 4 files
 npx tsc --noEmit                           # clean
 npm run mutants:registration               # D61's mutants, on a copy (the script refuses the checkout)
 ```

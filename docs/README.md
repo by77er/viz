@@ -167,7 +167,7 @@ All of it on 2027-01-01, measured here unless it says otherwise.
 
 | What | Command | Result |
 |---|---|---|
-| The pages, the generator and the examples | `cd docs && npm test` (needs `python3`, for the two receivers of a webhook that the page prints) | 59 of 59 pass |
+| The pages, the generator and the examples | `node deploy/ci/component.mjs docs --setup`, once; `cd docs && npm test` (needs `python3`, for the two receivers of a webhook that the page prints) | 59 of 59 pass |
 | `site.json` is what the sources build | `cd docs && npm run check` | current |
 | The gateway serves it as said | `cd deploy && npx vitest run` | 444 of 444 pass |
 | The deploy's check of the site, and that every mutant applies | `cd deploy && node --test 'test/*.test.mjs'` | 505 of 505 pass |

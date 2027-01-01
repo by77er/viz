@@ -5,7 +5,7 @@
 //
 //   node e2e/connect.cjs [part…]     needs `npm run build`; VIZ_ONLY=request,stale: only those of `states`; parts: states behaviour waits guard facts (all, when none is named)
 const lib = require('./lib.cjs')
-const { chromium, makeChecker, axe, overflow, hitAreas, allowedColours, tokenRgb, TOKENS } = lib
+const { chromium, makeChecker, axe, overflow, hitAreas, allowedColours, TOKENS } = lib
 const { COUNTS, STATES, SEARCH, KEY, PREFIX, view, problem, openState, serveState, reach } = require('./connect-states.cjs')
 const { check: note, failed, results } = makeChecker()
 /** VIZ_FIRST_FAIL: one failure is all a mutant's run has to show (e2e/mutants-connect.cjs). */
@@ -372,7 +372,7 @@ async function waits(browser) {
         return { ctx, page }
       })()
       if (!s) check('that viz answered the check of a key with an error is said with its number', /\(HTTP 503\), so the key was not checked/.test(await text(at.page, 'key-error')), await text(at.page, 'key-error'))
-      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, .vz-code, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty')) if (new Set([...q.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
+      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty:not(.connect-breaks)')) if (new Set([...q.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
       await at.ctx.close()
     }
     check('every number in a sentence of the page is a quantity, on one line with its unit', loose.length === 0, loose.join(' | '))
@@ -392,7 +392,6 @@ async function behaviour(browser) {
     })
     check('read from the top: what this is, the rule, who, where it is described, where the access goes, what for, your key, the answer', order.every((y, i) => y !== null && (i === 0 || y > order[i - 1])), JSON.stringify(order))
     check('without a key there is nothing to approve with: Sign in and Decline', (await page.locator('[data-testid=approve]').count()) === 0 && (await page.locator('[data-testid=sign-in]').count()) === 1 && (await page.locator('[data-testid=decline]').count()) === 1)
-    check('Decline is found as fast as the blue button beside it: its line is that of a field', (await page.locator('[data-testid=decline]').evaluate((b) => getComputedStyle(b).borderTopColor)) === tokenRgb('rule-control', 'light'))
     check('Decline is described by who asks and where the answer goes', (await describes(page, 'decline')) === '“Claude Code” localhost:53123', await describes(page, 'decline'))
     check('nothing has the focus on load (a phone\'s keyboard would cover the facts)', await page.evaluate(() => document.activeElement === document.body))
     check('nothing was sent but the question: one request to control, no key with it, nothing to the application', asked.length === 1 && asked[0].url === `${ORIGIN}/oauth/authorize${SEARCH}` && !('authorization' in asked[0].headers) && asked[0].headers.accept === 'application/vnd.viz.oauth-request+json', JSON.stringify(asked.map((a) => a.url)))

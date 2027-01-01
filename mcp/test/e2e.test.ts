@@ -3,7 +3,8 @@ import { controlCall, createDashboard, example, harness, makeKey, mcpClient, new
 
 /**
  * A scripted agent task end to end, as an agent would do it over MCP: every step takes
- * what it needs from the previous step's result, nothing is hard-coded except the goal.
+ * what it needs from the text of the previous step's result, which is all that a model gets;
+ * nothing is hard-coded except the goal.
  *
  * Goal: "add a checkout 5xx-per-second panel to the service dashboard".
  * search → describe → validate → query → preview_dashboard_change (catches a wrong metric,
@@ -23,57 +24,60 @@ describe('scripted agent task', () => {
     const client = await mcpClient(h, agentKey)
     const call = async (name: string, args: Record<string, unknown>) => {
       const r = (await client.callTool({ name, arguments: args })) as any
-      return { text: r.content[0].text as string, s: r.structuredContent, isError: r.isError === true }
+      expect(r.structuredContent).toBeUndefined()
+      return { text: r.content[0].text as string, isError: r.isError === true }
+    }
+    /** What an agent reads out of an answer: the first match's group. */
+    const read = (r: { text: string }, what: RegExp): string => {
+      const m = what.exec(r.text)
+      expect(m, `${what} in\n${r.text}`).not.toBeNull()
+      return m![1]!
     }
 
     // 1. Discover: which metric counts checkout's requests?
     const search = await call('search_telemetry', { q: 'checkout requests' })
     expect(search.isError).toBe(false)
-    const entity = search.s.data.entities.find((e: any) => e.label === 'service' && e.value === 'checkout')
-    const metric = entity.metrics.find((m: string) => m.endsWith('_requests_total') && m.startsWith('http_server'))
+    const metric = read(search, /^service=checkout is on \d+ metric\(s\):.*?\b(http_server\w*_requests_total)\b/m)
     expect(metric).toBe('http_server_requests_total')
 
     // 2. Describe it: is it a counter, and what are the status values?
     const desc = await call('describe_metric', { name: metric })
-    expect(desc.s.type).toBe('counter')
-    const statuses = desc.s.data.items.find((i: any) => i.label === 'status').top.map((v: any) => v.value)
-    expect(statuses).toContain('500')
+    expect(desc.text).toMatch(/; type counter\b/)
+    expect(read(desc, /^label status: \d+ value\(s\); top: (.*)$/m)).toContain('"500"')
 
     // 3. Draft the expression — with a typo in the metric name, as agents do — and validate it.
     const typo = metric.replace('requests', 'request')
     const draft = `sum(rate(${typo}{env="prod",service="checkout",status=~"5.."}[5m]))`
     const v1 = await call('validate_query', { expr: draft })
-    expect(v1.s.valid).toBe(true) // syntactically fine...
-    expect(v1.s.data.items.find((i: any) => i.code === 'unknown-metric').suggestions[0]).toBe(metric) // ...but the name is wrong
+    expect(v1.text).toMatch(/^validate_query: valid PromQL/) // syntactically fine...
+    const meant = read(v1, /^warning unknown-metric: .* Did you mean: ([^,?]+)/m)
+    expect(meant).toBe(metric) // ...but the name is wrong
 
     // 4. Query the corrected expression to see real numbers.
-    const fixed = draft.replace(typo, v1.s.data.items.find((i: any) => i.code === 'unknown-metric').suggestions[0])
+    const fixed = draft.replace(typo, meant)
     const q = await call('query', { expr: fixed, from: 'now-1h' })
-    expect(q.s.seriesTotal).toBe(1)
-    expect(q.s.data.items[0].last).toBeGreaterThan(1)
+    expect(q.text).toMatch(/\b1 series\b/)
+    expect(Number(read(q, /^\{\} \| ([\d.]+) \|/m))).toBeGreaterThan(1)
 
     // 5. Read the dashboard first (reuse before create), then dry-run the panel — with the
     //    typo, as an agent that skipped step 3 would. The dry run catches it.
     const spec = await call('get_dashboard', { id: 'service_red', view: 'spec' })
-    const base = spec.s.revision
+    const base = read(spec, /revision \d+ \(([0-9a-f]{32})\).* Send this revision as base_revision/)
     const ops = (expr: string) => [
       { op: 'add', path: '/queries/checkout_5xx_rate', value: { lang: 'promql', expr: expr.replace('[5m]', '[$__rate]') } },
       { op: 'add', path: '/panels/checkout_5xx_rate', value: { kind: 'stat', title: 'Checkout 5xx per second', description: 'Server errors per second for checkout in prod. Above 1 per second, page.', unit: 'errors/s', queries: ['checkout_5xx_rate'], thresholds: [{ above: 1, level: 'crit' }] } },
       { op: 'add', path: '/layout/rows/0/items/-', value: 'checkout_5xx_rate' },
     ]
     const dry1 = await call('preview_dashboard_change', { id: 'service_red', base_revision: base, ops: ops(draft) })
-    expect(dry1.s.mode).toBe('dry_run')
-    const codes = dry1.s.data.items.filter((i: any) => i.code).map((i: any) => i.code)
-    expect(codes).toEqual(expect.arrayContaining(['unknown-metric', 'no-data']))
-    const suggestion = dry1.s.data.items.find((i: any) => i.code === 'unknown-metric').suggestions[0]
+    expect(dry1.text).toMatch(/^Outcome: nothing was written/m)
+    expect(dry1.text).toMatch(/^warning no-data: /m)
+    const suggestion = read(dry1, /^warning unknown-metric: .* Did you mean: ([^,?]+)/m)
     expect(suggestion).toBe(metric)
 
     // 6. Fix with the suggestion and dry-run again: clean, with a preview that has data.
     const dry2 = await call('preview_dashboard_change', { id: 'service_red', base_revision: base, ops: ops(draft.replace(typo, suggestion)) })
-    expect(dry2.s.counts.warnings).toBe(0)
-    const preview = dry2.s.data.items.find((i: any) => i.preview).preview
-    expect(preview.noData).toBe(false)
-    expect(preview.state).toBe('crit') // checkout is in an incident in the fake data
+    expect(dry2.text).toMatch(/^preview_dashboard_change: valid; 0 error\(s\), 0 warning\(s\)/)
+    expect(dry2.text).toMatch(/^preview checkout_5xx_rate: \[CRIT\] stat/m) // checkout is in an incident in the fake data
 
     // 7. Propose: the panel, and a second change the reviewer may not want.
     const prop = await call('propose_dashboard_change', {
@@ -86,8 +90,7 @@ describe('scripted agent task', () => {
       ],
     })
     expect(prop.isError).toBe(false)
-    const proposal = prop.s.proposal.id
-    expect(proposal).toMatch(/^p_/)
+    const proposal = read(prop, /^Outcome: proposal (p_\w+) created/m)
 
     // 7b. The agent cannot apply its own proposal through this surface: apply_dashboard_change needs
     // dashboards:apply, so it is not even listed to this key, and calling it anyway is an error.
@@ -104,14 +107,16 @@ describe('scripted agent task', () => {
 
     // 9. The agent sees the result: the panel is there, the title is not changed.
     const after = await call('get_dashboard', { id: 'service_red' })
-    expect(after.s.number).toBe(2)
+    expect(after.text).toMatch(/^get_dashboard: view outline; revision 2 \([0-9a-f]{32}\), current/)
     expect(after.text).toMatch(/panel checkout_5xx_rate \| stat \| Checkout 5xx per second \| unit errors\/s/)
     expect(after.text).toMatch(/title: Service RED overview/)
     const revs = await call('list_revisions', { id: 'service_red' })
-    expect(revs.s.data.items[0]).toMatchObject({ number: 2, kind: 'apply', by: { kind: 'key', name: 'Dana' }, proposedBy: { kind: 'agent', name: 'dashboard agent' } })
+    expect(revs.text).toMatch(new RegExp(`^#2 [0-9a-f]{32} \\| .*Dana.* \\| apply \\| proposal ${proposal} by .*dashboard agent`, 'm'))
+    // The revision before the change, in full, as a change made against it would name it.
+    expect(revs.text).toMatch(new RegExp(`^#1 ${base} `, 'm'))
     // And reads it with data: the new panel breaches, so it comes first among the crit panels.
-    const read = await call('read_dashboard', { id: 'service_red', panels: ['checkout_5xx_rate', 'throughput'] })
-    expect(read.s.data.panels[0]).toMatchObject({ id: 'checkout_5xx_rate', badge: 'CRIT' })
+    const board = await call('read_dashboard', { id: 'service_red', panels: ['checkout_5xx_rate', 'throughput'] })
+    expect(read(board, /^## (\[CRIT\] .*)$/m)).toContain('checkout_5xx_rate')
     await client.close()
   })
 })

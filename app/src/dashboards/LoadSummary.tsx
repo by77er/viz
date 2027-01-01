@@ -40,14 +40,7 @@ export function LoadSummaryText({ summary, before }: { summary: LoadSummary; bef
   return (
     <>
       <span aria-hidden="true" data-testid="load-summary" data-state={waiting > 0 ? 'loading' : 'loaded'}>
-        {waiting > 0 ? (
-          // One phrase with figures of one width: the count runs, and its words stay on the line they are on.
-          <span className="vz-phrase">
-            <span className="vz-qty" data-running="">{answered}</span> of <span className="vz-qty">{total}</span> panels loaded.
-          </span>
-        ) : (
-          outcome
-        )}
+        {waiting > 0 ? <>{some(answered)} loaded.</> : outcome}
       </span>
       <span role="status" className="vz-sr" data-testid="load-said">
         {waiting > 0 ? 'Loading the panels.' : before || failed > 0 || old > 0 ? outcome : total > 0 && answered === total ? 'The panels have loaded.' : ''}

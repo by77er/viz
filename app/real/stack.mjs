@@ -5,7 +5,8 @@
 //
 //   node real/stack.mjs start  [--port 8851]   start wrangler dev in the background, provision, make keys
 //   node real/stack.mjs seed                   real/seed.ts: Remote Write the mock's data and 200 synthetic series,
-//                                              and create the mock's dashboards (mock/dashboards.ts) in the control plane
+//                                              and create the mock's dashboards (mock/dashboards.ts) in the control plane;
+//                                              --until-now: the six hours before now, to look around in, not the tests' day
 //   node real/stack.mjs status                 is it up; which keys exist (names only)
 //   node real/stack.mjs stop                   stop wrangler dev
 //
@@ -142,13 +143,13 @@ async function main() {
   if (cmd === 'start') await start()
   else if (cmd === 'stop') stop()
   else if (cmd === 'seed') {
-    const r = spawnSync(process.execPath, ['--import', 'tsx', path.join(HERE, 'seed.ts'), '--base', BASE, '--keys', KEYS], { cwd: APP, stdio: 'inherit' })
+    const r = spawnSync(process.execPath, ['--import', 'tsx', path.join(HERE, 'seed.ts'), '--base', BASE, '--keys', KEYS, ...(process.argv.includes('--until-now') ? ['--until-now'] : [])], { cwd: APP, stdio: 'inherit' })
     process.exit(r.status ?? 1)
   } else if (cmd === 'status') {
     const keys = fs.existsSync(KEYS) ? Object.keys(JSON.parse(fs.readFileSync(KEYS, 'utf8'))).filter((k) => k !== 'tenant') : []
     console.log(`stack: pid ${running() || 'none'}, ${BASE}/healthz -> ${await up()}, keys: ${keys.join(', ') || 'none'}`)
   } else {
-    console.error('usage: node real/stack.mjs start|seed|status|stop [--port 8851]')
+    console.error('usage: node real/stack.mjs start|seed [--until-now]|status|stop [--port 8851]')
     process.exit(2)
   }
 }

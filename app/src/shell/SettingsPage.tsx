@@ -97,7 +97,7 @@ export function SettingsPage() {
                   {keyLabel ? (
                     <>
                       {' '}
-                      (<span className="vz-code">{keyLabel}</span>)
+                      (<span className="vz-qty">{keyLabel}</span>)
                     </>
                   ) : null}
                 </dd>
@@ -119,7 +119,7 @@ export function SettingsPage() {
           ) : session.status === 'in' ? (
             <>
               <p className="vz-text">
-                viz did not answer, so this page cannot say whose key you use{keyLabel ? <> (<span className="vz-code">{keyLabel}</span>)</> : null}.
+                viz did not answer, so this page cannot say whose key you use{keyLabel ? <> (<span className="vz-qty">{keyLabel}</span>)</> : null}.
               </p>
               <div className="vz-controls">
                 <button className="vz-button" onClick={() => signOut('left')} data-testid="sign-out">

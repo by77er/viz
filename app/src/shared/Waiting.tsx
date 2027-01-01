@@ -10,7 +10,7 @@ export function WaitingLine({ wait, words, onCancel, focusAfter, testId }: { wai
     <div className="vz-progress" data-unmeasured="" data-testid={testId}>
       <div className="vz-progress-text">
         <span role="status">{words}</span>
-        <span className="vz-qty" data-running="" aria-hidden="true">
+        <span className="vz-qty" aria-hidden="true">
           {(wait.elapsedMs / 1000).toFixed(1)} s
         </span>
         {onCancel && wait.elapsedMs >= WAIT.cancelAfter && (

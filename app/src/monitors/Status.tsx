@@ -32,8 +32,7 @@ export function InLine({ words, testId }: { words: StatusWords; testId?: string 
   )
 }
 
-/** The words of a status as one run of text with its times in `vz-qty` and a channel's name whole (it has a hyphen to break at), for a state line or a
-    sentence (the mark is drawn by the caller). */
+/** The words of a status as one run of text with its times in `vz-qty`, for a state line or a sentence (the mark is drawn by the caller). */
 export function Words({ words }: { words: StatusWords }) {
   return (
     <>
@@ -42,8 +41,10 @@ export function Words({ words }: { words: StatusWords }) {
           <time key={i} className="vz-qty">
             {p.text}
           </time>
+        ) : p.strong ? (
+          <strong key={i}>{p.text}</strong>
         ) : (
-          <span key={i}>{p.text.split(/(#[\w-]+)/).map((t, k) => (k % 2 ? <span key={k} className="vz-whole">{t}</span> : t))}</span>
+          <span key={i}>{p.text}</span>
         ),
       )}
     </>
