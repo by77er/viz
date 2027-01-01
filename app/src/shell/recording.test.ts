@@ -158,7 +158,7 @@ describe('a recording', () => {
     expect(refusalWords(notRecorded, 'monitor', 5).text).toBe('This recording has five monitors; this link names another.')
     expect(refusalWords(notRecorded, 'dashboard', 3).text).toBe('This recording has three dashboards; this link names another.')
     // One form of words for both, with the count and without it.
-    for (const n of [5, null]) expect(refusalWords(notRecorded, 'monitor', n).text.replace(' as they stood', '').replaceAll('monitor', 'dashboard')).toBe(refusalWords(notRecorded, 'dashboard', n).text)
+    for (const n of [5, null]) expect(refusalWords(notRecorded, 'monitor', n).text.replaceAll('monitor', 'dashboard')).toBe(refusalWords(notRecorded, 'dashboard', n).text)
     expect(refusalWords(notRecorded, 'dashboard', null).text).not.toMatch(/deleted|another tenant/)
     // Nothing of what the recording is about: another one has other content.
     for (const what of ['monitor', 'dashboard', 'monitors', 'dashboards', 'panel'] as const) expect(refusalWords(notRecorded, what, null).text).not.toMatch(/shop/)

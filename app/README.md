@@ -440,7 +440,7 @@ Four things did change on every deployment, on purpose, after the design reviews
 - **The limit for each address** (`src/shell/Limited.tsx`, `src/dashboards/store.ts`, `LoadSummary.tsx`): a query it
   refuses is not a failure. The page says what the limit is and in how many seconds it asks again, and asks by itself: a
   dashboard once for all its panels (as text too) and for a variable's values, a monitor's page for its chart, Explore for its
-  result. On any other deployment a 429 is an error with a Retry, as before.
+  result. On any other deployment a 429 is a failed read: what was on screen stays, and it is read again after the wait it names.
   A screen reader is told once, with about how long the wait is; the running seconds are for the eye. The waiting state stands at the
   chart's height, so nothing moves when the chart comes, and the text form says that it waits.
 
@@ -754,9 +754,8 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
   - what it can do, in words ("Read your metrics; Send data"): those of `contracts/oauth.ts` where an application can have the scope too;
   - the public part `viz_<keyId>`;
   - created when and by whom;
-  - **last data use**: an age where the data path reports one (control's `usage`), otherwise "Not
-    reported", never "Never". The caption says once that use of this page and the control API is
-    not reported;
+  - **last data use**: a column only once control reports it for some key (control's `usage`): an age, or "Unknown",
+    never "Never". Until then the caption says once that last use is not recorded;
   - state, as a `vz-status`: Enabled, Enabled until …, "The old secret works until …", Disabled,
     Expired …, "The last admin key", and ". Its secret was not confirmed saved" (below);
   - "Actions…".
@@ -879,8 +878,8 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 - Renaming a key, or changing its scopes or expiry (control has no route for it: a new key is made).
 - Usage: control reports `lastUsedAt` and `samples24h` only once the data path calls
-  `Tenant.recordUsage`, which nothing calls yet, and says so with `usage: null` (D139). On a real tenant the column says "Not reported" for
-  every key, and the caption that none is shown; the mock with many keys reports some, so the images show both.
+  `Tenant.recordUsage`, which nothing calls yet, and says so with `usage: null` (D139). On a real tenant there is no
+  such column, and the caption says why; the mock with many keys reports some.
 - A separate admin-only sign-in, so that the owner key need never sit in a tab (review d83-keys m-9):
   only the daily-key offer exists.
 - A status mark for "ended". Expired reuses the unknown dash, and Disabled the silenced bars; the reuse
@@ -2534,7 +2533,7 @@ real phone.
 - **Permission is judged from `whoami`'s scopes for the actions** (the dashboards decision was
   the API's 403 for reads). A key whose scopes changed since sign-in is told by the API's 403,
   in its words, on the first press.
-- The page re-reads the monitor every 30 s while open (one request; not measured for cost).
+- The page reads the monitor and its chart again every 30 s while somebody can see it (two requests, D122).
 - **The shell grew by 2.2 kB to 177.9 kB of 200 kB** (the client's `json`, the route, the nav
   and Help); the views are a chunk of 12.9 kB compressed, loaded on the first visit to `/monitors`.
 - The mock's alert states are fixed at start (above); the mock's history and receivers are
@@ -2683,11 +2682,10 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
 - **`heatmap` and `text` panels are not drawn** (a heatmap's buckets are a table; a text note's
   Markdown is rendered as text since the third review; its headings, paragraphs, lists, strong
   words, code and links only).
-- **TraceQL and LogQL queries are not run** (the panel says so); the spec's `time.refresh` is
-  ignored: nothing refreshes by itself.
+- **TraceQL and LogQL queries are not run** (the panel says so).
 - **The waiting table's 10 s row** (a cheaper alternative) is not offered on a dashboard, and
-  **a busy answer (503, 429) is not retried** for a panel as Explore retries it: it is that
-  panel's error with "Run this panel again".
+  **a busy answer (503, 429) is not retried within seconds** for a panel as Explore retries it: the
+  panel is read again with the next read of the dashboard, and offers "Try again" until then.
 - A chart's zoom stays inside its panel: there is no "apply this range to the dashboard", and
   no shared crosshair between panels.
 - Not run against a deployed viz, Safari or Firefox, real touch hardware, a screen reader by
@@ -3082,8 +3080,8 @@ Entered in `design/DECISIONS.md` as part of D80.
   answers PromQL it does not run); a function that does not exist is 400 `bad_data`. The
   editor's linter knows full PromQL, so it will accept queries the mock rejects.
 - Its HTTP surface is the real API's, checked request by request by `e2e/contract.cjs`
-  ("Mock and real API"): methods and statuses per endpoint, error types and wording (no
-  position in parse errors), `WWW-Authenticate`, the `X-Viz-*` cost headers (most are 0:
+  ("Mock and real API"): methods and statuses per endpoint, error types and wording (with
+  the line and column of a query that does not parse), `WWW-Authenticate`, the `X-Viz-*` cost headers (most are 0:
   the mock reads no files), CORS, gzip with `Vary: Origin, Accept-Encoding`, sorted label sets, label endpoints bounded by `start`
   and `end`, the query-size and nesting limits, times and steps in whole milliseconds, and,
   with `--require-token` / `--readless-token`, the 401 and 403 answers. Values agree with
@@ -3358,7 +3356,7 @@ on this tree:
 
 | # | Asked | State |
 |---|---|---|
-| 1 | A chunk that fails to load is "viz was updated", with a reload offered once | **Not done.** The app has one lazy chunk, the editor. If it cannot be loaded the query stays readable as plain text in the well and nothing says why or offers a reload; no `vite:preloadError` listener, no guard against a reload loop |
+| 1 | A chunk that fails to load is "viz was updated", with a reload offered once | **Done where the app loads code.** The editor's file: the query stays readable, Run query works, and the page says what happened with a button that loads it again. A page's file: the page's place says so, with the same button. Nothing reloads by itself, so there is no loop to guard against |
 | 2 | Notice a new build by the document's `ETag` before a chunk is missing | **Not done** |
 | 3 | The entry script can be the 404: the first script reloads once | **Not done.** `theme-*.js` only applies the theme |
 | 4 | Tolerate the API of the release before (a new route is optional for one release) | **Partly, by construction.** The only route newer than the query API that the app calls is control's `whoami`: a 404 from it is "this API has no sign-in" (a tab with a key carries on unchecked; a tab without one is told the key could not be checked), and `/status/buildinfo` is optional. Nothing states it as a rule for routes to come |
@@ -3400,14 +3398,13 @@ serves the build is D74 (with D75 for the hostnames).
   "Not implemented (monitors)"). The design system's flow screens for
   monitors, investigations, proposed changes and keys (`../design-system/flows/`) are not built.
 - **Parts of deployment.** The gateway serves the build (D74; see "How deploy/ serves the app"). The
-  eight things `deploy/README.md` asks of the app (a failed chunk load as "viz was updated", noticing a
-  new build, versioned storage, a browser for CI and the rest) are not done; their state is listed
+  eight things `deploy/README.md` asks of the app are done in part; their state is listed
   under "How deploy/ serves the app".
 - **Speed is not measured on the final build** except at the desktop layout for 36 and 200
   series in one tuning run; the phone layout of the final build is unmeasured ("Speed").
 - **Sign-in by a person.** There is only the API key; control has no user identity yet. Keys are
   managed in Settings with an admin key ("Keys in Settings", and what it leaves out there).
-- No auto-refresh, query history, multiple queries per view, exemplars, thresholds, markers
+- Explore's result is not read again by itself. No query history, multiple queries per view, exemplars, thresholds, markers
   or annotations (the chart can draw the last three; nothing feeds them).
 - The table is derived from the range result (the last sample of each series), not from an
   instant query. Scalar and string instant results have no rendering; `/api/v1/query` is in

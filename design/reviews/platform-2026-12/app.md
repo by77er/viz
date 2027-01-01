@@ -190,6 +190,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   `:305`). The history entry that says so (`deliveredAt: null`, `failed`) is in the same answer.
 - **Fix, small, in the page.** Take the latest `notified` entry: "Could not notify rv-oncall at 00:35: HTTP 405".
   Better, in the ruler: `lastNotifiedAt` only for what arrived, and a `lastFailure` beside it.
+- **Repaired** (D122), by the delivery in the same answer: "Could not notify rv-oncall at 00:35: HTTP 405", with the warning mark and when it is tried next. One without an answer yet is said to be on its way.
 
 ### APP-F2 (major): when the network goes, the pages fall silent, and a dashboard loses its figures
 
@@ -208,6 +209,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Fix.** `networkMode: 'always'` for all queries, one line, turns silence into the errors the pages already draw. Start
   the probe from any network error, in the API client: small. Draw a stale panel with a line about the failure, as
   Explore does: medium.
+- **Repaired** (D122): one banner at the top of every page, what was on screen stays and says for how long it was not updated, and everything is read again at the first answer.
 
 ### APP-F3 (major): a monitor's chart stands still while the page says "Read just now"
 
@@ -219,6 +221,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** The chart's window is computed once per range (`MonitorPage.tsx:740`, `setAsked` only on `[from, to]`).
 - **Fix, small.** Move the window with each Refresh, and with the 30 s clock while the range ends "now"; keep the drawn
   chart meanwhile (it already does so for a new range).
+- **Repaired** (D122): the chart is read again with the monitor, every 30 s and by Refresh. A chart somebody reads is not drawn anew under them.
 
 ### APP-F4 (major): nobody is ever "you", and nobody has a name
 
@@ -232,6 +235,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   uses one form for both, so `monitors.cjs` passes.
 - **Fix.** Small: compare with the public part of the tab's own key, which the app has. Whole: one subject for a caller in
   `contracts/`, and its name beside it in the ruler's answer.
+- **Repaired**: the tab knows its key by both names, and the others are shown by the name in the ruler's answer (D112), or by the public part as Settings shows it.
 
 ### APP-F5 (major): a monitor that can no longer be read keeps its last state, without a word
 
@@ -243,6 +247,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** The page draws an error only while it has never read the monitor (`if (error && !doc)`,
   `MonitorPage.tsx:236`).
 - **Fix, small.** One notice above the state line: gone, refused (with "Sign in again"), or not answered since 02:04.
+- **Repaired** (D122): one notice at the top of the page says that the monitor was deleted, or that the key no longer works or may not read it, and from when the rest is. What cannot be done is not offered.
 
 ### APP-F6 (minor): Run with a changed query while another is running does nothing
 
@@ -252,6 +257,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   only the small line above the chart says which query it answers.
 - **Cause.** `if (loadingRef.current) return` (`ExplorePage.tsx:276`) is meant for a second press on the same query.
 - **Fix, small.** Return only if the query, range and step are those that are running.
+- **Repaired** as proposed.
 
 ### APP-F7 (minor): after a release, one missing file stops the whole page
 
@@ -265,6 +271,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** There is one error boundary, around the page (`app/src/shell/AppShell.tsx:146`). The files of the views
   themselves are handled: a missing `MonitorsPage` reloads the tab once, by itself.
 - **Fix, small.** A boundary around the editor and one around the keys, with the words `app/README.md` promises.
+- **Repaired**: a boundary around the editor, with the words that were promised, and one around the page inside the shell, so that the navigation stays.
 
 ### APP-F8 (minor): a link whose range ends before it starts shows an empty page
 
@@ -273,6 +280,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Happens.** Explore shows no result, no message, and Run does nothing. A dashboard reads "0 panels, all answered."
 - **Cause.** `enabled: q !== '' && window_ !== null` (`app/src/explore/ExplorePage.tsx:215`).
 - **Fix, small.** Show the form's own sentence when the address gives no window.
+- **Repaired** as proposed, in Explore and on a dashboard.
 
 ### APP-F9 (minor): a key pasted with a curly quote or a dash hangs the sign-in form
 
@@ -281,6 +289,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** The browser refuses such a header with an exception that is not a `PromApiError`, thrown where the client
   builds the request's headers (`app/src/api/client.ts:377`), and `signIn` does not expect one (`session.tsx:212`).
 - **Fix, small.** Check the shape of the key before asking: `viz_`, 16 characters, `_`, 40 characters.
+- **Repaired**: a character that no key has is refused before anything is sent. The length is not checked, so that it can change.
 
 ### APP-F10 (minor): an action pressed right after another one is dropped
 
@@ -290,6 +299,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   slower the connection, the longer this lasts.
 - **Cause.** The action counts as running until the monitor has been read again (`MonitorPage.tsx:167`, `:228`).
 - **Fix, small.** Clear `busy` when the write has answered, before the read.
+- **Repaired** as proposed.
 
 ### APP-F11 (minor): a monitor's own unit is dropped, and large thresholds read "1.00e+3"
 
@@ -299,6 +309,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** Only units the chart knows are printed, and three significant digits are kept (`app/src/monitors/model.ts:265`).
 - **Fix, small.** Print an unknown unit after the number; write numbers up to a million in full.
 - **Repaired in #59** (D118), as proposed: "> 1,000 messages".
+- **Repaired**: the unit as the monitor names it, and numbers up to a million in full.
 
 ### APP-F12 (minor): infinite values and NaN are empty cells
 
@@ -316,6 +327,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   among the variable's values; ignored". `app/README.md` lists several values as not implemented; the page does not.
 - **Cause.** `aria-pressed={value === v}` against a list (`app/src/dashboards/DashboardsPage.tsx:488`).
 - **Fix.** Small: press each chosen value. Whole: let the person choose several.
+- **Repaired**, the small way: each chosen value is pressed, in the segments and in the select. Choosing several is not built.
 
 ### APP-F14 (minor): signing out can be undone by an answer that was still on its way
 
@@ -324,6 +336,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   storage. The key itself is gone and no request can be made; what is left is a page that looks signed in.
 - **Cause.** The first check's answer sets the session whatever happened since (`app/src/shell/session.tsx:192`).
 - **Fix, small.** Drop the answer if the key has changed meanwhile.
+- **Repaired** as proposed.
 
 ### APP-F15 (minor): a sign-in without an answer waits for ever, without a word
 
@@ -331,12 +344,14 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Should.** Words after 400 ms, Cancel after 2 s, an end at 60 s: the design system's table for everything that waits.
 - **Happens.** A busy button, for more than 65 s. The first check of a tab counts the seconds, and has no end either.
 - **Cause.** `whoami` has no time limit (`session.tsx:145`). **Fix, small.** One, of 15 s, and the sentence for "no answer".
+- **Repaired**: words after 400 ms, Cancel after 2 s with the key still in the field, and an end at 15 s that says why.
 
 ### APP-F16 (minor): the dashboards list says "Read 1 Jan 1970 00:00."
 
 - **Reproduce.** Type into the search with a connection that takes a second.
 - **Cause.** The age is that of data shown as a stand-in, 0 (`DashboardsListPage.tsx:126`).
 - **Fix, one line.** Use the age of the whole list, `all.dataUpdatedAt`.
+- **Repaired**: the age is that of the rows on screen, and the caption says that they are the search before.
 
 ### APP-F17 (minor): the page of an anomaly, SLO or expression monitor scrolls sideways
 
@@ -347,6 +362,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** The threshold is a sentence, and it stands in `.vz-qty`, which does not wrap (`MonitorPage.tsx:560`,
   `design-system/src/components.css:30`). `spacing.cjs` and the audit have no such monitor.
 - **Fix, one line.** `vz-qty` only around a number with a unit.
+- **Repaired**: a rule that is a sentence wraps. `monitors.cjs` has one monitor of each kind at 320 px.
 
 ### APP-F18 (minor): the text to copy for an agent leaves out the panels that failed
 
@@ -354,6 +370,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Happens.** "17 panels: 2 crit, 1 warn, …", and not a word about the other three. The page's own text form names them.
 - **Cause.** Only panels with an answer are given to `dashboardText` (`DashboardsPage.tsx:388`).
 - **Fix, small.** A line for each: its name, "could not run", and the API's words.
+- **Repaired** as proposed.
 
 ### APP-F19 (minor): a chart does not say which of the dashboard's instructions it leaves out
 
@@ -362,6 +379,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   as something else. The copied text calls a panel "[CRIT]" that looks calm on the page. The schema and the API accept
   all of them, `app/README.md` lists them as not implemented, Help does not.
 - **Fix.** Small: one line in the panel's head. Whole: draw thresholds first; the monitor's chart already can.
+- **Repaired**, the small way: a line in the panel's head names what is not drawn yet. Drawing it is still to be done.
 
 ### APP-F20 (minor): "which is why the monitor cannot be evaluated", when it can
 
@@ -381,6 +399,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   instant query is empty. With a clock behind, everything is as old as the clock is wrong, "updated just now".
 - **Cause.** The end of every range is the device's `Date.now()`. A monitor's page does correct for it (`skewMs`).
 - **Fix, small.** Take the difference from the `Date` header of the API's answers and use it for "now"; say so from 30 s on.
+- **Repaired** (D122) as proposed, for every "now" in the app, from the first query after a reload on.
 
 ### APP-F22 (minor): in a folded table, a tap on "Actions…" opens the row instead
 
@@ -392,6 +411,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** `b324e5c6` gave the first cell `--layer-sticky` (2) and left the row's controls at `--layer-raised` (1); before, both
   were 1. The folded cell is `position: static`, but as a flex item it keeps its `z-index`.
 - **Fix, one line.** `z-index: auto` for the key cell of a folded row (tried in the page: the button gets the tap again).
+- **Repaired** in the design system as proposed, for both kinds of folded table.
 
 ### APP-F23 (minor): Settings says that a key's last use is reported every hour, and nothing reports it
 
@@ -401,7 +421,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Cause.** Nothing calls `Tenant.recordUsage` (CTL-F10), but the answer says `usage: {resolution: "1h"}`, and the page
   turns that into the sentence (`app/src/keys/KeysSection.tsx:397`).
 - **Fix, small.** Until it is reported: "viz does not record yet when a key was last used", and no column.
-- **Now** (D139): control's `usage` is null until something reports, and the page then says "The API does not say where last use comes from, so none is shown". The column is still there.
+- **Repaired** as proposed. The column comes when control reports a last use.
 
 ### APP-F24 (minor): Help and "Getting started" are behind the app
 
@@ -410,6 +430,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - "Space or Enter shows or hides one" series: the first press shows only that one; later presses add and remove.
 - "Getting started" says "Settings, then API keys"; the section is called "Keys".
 - **Fix, one line each.**
+- **Repaired**: Help says what the app does now.
 
 ### APP-F25 (minor): seven browser suites do not pass on `main`, and nothing runs them
 
@@ -430,6 +451,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - Two samples 15 s apart have the same time in the chart's readout: it has no seconds.
 - 1e308 is written out in more than 300 digits in the text form.
 - `/dashboard`, `/explore/` and other near misses answer JSON; `/docs/nope` answers a page.
+- **Repaired** in part: Enable says that it can take a minute; a typed query survives a reload in its tab, and a range or a step asks what is typed. The chart's readout has seconds and its text form short numbers since #59. The near misses of an address still answer JSON.
 
 Found here too, and reported by the code review (`code-services-and-app.md`), confirmed on the stage: its 1 (the
 sentences under anomaly and SLO charts; "Above" for a monitor that fires below its threshold), 3 (a step equal to the automatic one)
