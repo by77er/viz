@@ -11,6 +11,7 @@ import { type Batch, Collector, MAX_COMPARED, buildBatches } from '../src/batch'
 import { clearCaches } from '../src/index'
 import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { decodeOtlpJson, decodeOtlpProto } from '../src/otlp'
+import { Seen } from '../src/seen'
 import { type BuildBatches, appendAll } from '../src/route'
 import { decodeVZB1, made, makeKey, newTenant, otlpProto, postOtlp, postWrite, setPool, tail } from './helpers'
 import { type ResourceM, postSignal, signalPool, storedBatches, tracesProto } from './otelhelpers'
@@ -27,10 +28,12 @@ const n = (i: number): J => ({ attributes: [str('n', String(i))] })
 /** A label of `bytes` bytes, in as many attributes as that takes. */
 const wide = (bytes: number): J[] => Array.from({ length: Math.ceil(bytes / 8000) }, (_, i) => str(`w${i}`, 'x'.repeat(8000)))
 
-function decode(resourceMetrics: J[], limits: Partial<Limits> = {}, json = false): Collector {
+/** `seenFrom`: 0 to look for every point among those before it. */
+function decode(resourceMetrics: J[], limits: Partial<Limits> = {}, json = false, seenFrom?: number): Collector {
   const req = { resourceMetrics }
   const body = json ? new TextEncoder().encode(JSON.stringify(req)) : otlpProto(req)
   const c = new Collector({ ...DEFAULT_LIMITS, ...limits }, now, body.length)
+  if (seenFrom !== undefined) c.seenFrom = seenFrom
   ;(json ? decodeOtlpJson : decodeOtlpProto)(body, c)
   return c
 }
@@ -109,7 +112,7 @@ describe('a request has at most six batches in memory', () => {
 })
 
 describe('the batches of a request take at most maxAppendBytes', () => {
-  it('has its documented default', () => expect([DEFAULT_LIMITS.maxAppendBytes, DEFAULT_LIMITS.maxLabelBytes]).toEqual([48 << 20, 128 << 20]))
+  it('has its documented default', () => expect([DEFAULT_LIMITS.maxAppendBytes, DEFAULT_LIMITS.maxLabelBytes]).toEqual([48 << 20, 32 << 20]))
 
   it('metrics: exactly as many are taken, one byte less is a 413', () => {
     const metrics = [resource([gauge(Array.from({ length: 30 }, (_, i) => n(i)))], wide(100_000))]
@@ -163,7 +166,7 @@ describe('the batches of a request take at most maxAppendBytes', () => {
 describe('the labels of a request are read up to maxLabelBytes', () => {
   const labels = wide(80_000)
   /** What one point under `labels` reads, and `count` of them one after another: the name of their metric is written once for all. */
-  const NAME = '__name__g'.length
+  const NAME = '__name__.g.'.length // with a mark behind each
   const once = decode([resource([gauge([n(0)])], labels)]).labelBytes
   const reads = (count: number): number => count * (once - NAME) + NAME
 
@@ -178,8 +181,8 @@ describe('the labels of a request are read up to maxLabelBytes', () => {
   it('once for points that follow one another in a series, and for each that does not', () => {
     const one = decode([resource([gauge(Array.from({ length: 100 }, () => n(0)))], labels)])
     expect([one.labelBytes, one.nRows, one.nSeries]).toEqual([once, 100, 1])
-    const turns = decode([resource([gauge(Array.from({ length: 100 }, (_, i) => n(i % 2)))], labels)])
-    expect([turns.labelBytes, turns.nRows, turns.nSeries]).toEqual([reads(100), 100, 2])
+    const turns = decode([resource([gauge(Array.from({ length: 50 }, (_, i) => n(i % 2)))], labels)])
+    expect([turns.labelBytes, turns.nRows, turns.nSeries]).toEqual([reads(50), 50, 2])
     // Another metric is another series, and attributes that differ anywhere are.
     const other = decode([resource([gauge([n(0)]), gauge([n(0)], 'i'), gauge([{ attributes: [str('n', '0'), str('m', '0')] }, { attributes: [str('n', '0'), str('m', '1')] }, { attributes: [str('n', '0')] }])])])
     expect([other.nSeries, other.nRows]).toEqual([4, 5])
@@ -231,6 +234,143 @@ describe('the labels of a request are read up to maxLabelBytes', () => {
       if (points > 0 && points < 4) partly++
     }
     expect(partly).toBeGreaterThan(5)
+  })
+})
+
+describe('the series of a point is found again by its own attributes', () => {
+  const labels = wide(80_000)
+  const other = [str('w0', 'y'), ...wide(80_000).slice(1)]
+  const turns = (count: number): J[] => Array.from({ length: count }, (_, i) => n(i % 5))
+  const bounds = (b: number[], sum = 1): J => ({ bucketCounts: Array(b.length + 1).fill('1'), explicitBounds: b, ...(sum ? { sum } : {}) })
+  /** Everything a decoder hands on. */
+  const all = (c: Collector) => [c.nRows, [...c.rowSeries.subarray(0, c.nRows)], [...c.rowPart.subarray(0, c.nRows)], [...c.rowTs.subarray(0, c.nRows)], [...c.rowVal.subarray(0, 8 * c.nRows)], Array.from({ length: c.nSeries }, (_, i) => new TextDecoder('latin1').decode(c.entry(i))), c.rejectionSummary(4096), c.noteSummary(4096)]
+  /** Decoded with and without a look, from protobuf and JSON: the same, and how many times `size` bytes of labels were read with it. */
+  const reads = (metrics: J[], size = 80_000): number => {
+    const found = [false, true].map((json) => {
+      const c = decode(metrics, {}, json, 0)
+      expect(all(c)).toEqual(all(decode(metrics, {}, json, Infinity)))
+      return Math.round(c.labelBytes / size)
+    })
+    expect(found[1]).toBe(found[0])
+    return found[0]!
+  }
+
+  it('a resource is read once for each series, in every export that has it', () => {
+    expect(reads([resource([gauge(turns(100))], labels)])).toBe(5)
+    expect(reads(Array.from({ length: 4 }, () => resource([gauge(turns(20)), gauge(turns(20), 'i')], labels)))).toBe(10)
+    // A histogram's first point is read once more, for its size: 1 + 2 buckets, a sum and a count.
+    expect(reads(Array.from({ length: 4 }, () => resource([histogram(turns(20).map((p) => ({ ...p, ...bounds([1]) })))], labels)))).toBe(5 * 5)
+  })
+
+  it('the buckets of a histogram read only what stands behind `le`, and all of it where the request had them', () => {
+    // So much that what the buckets have of their own is nothing beside it, and that 20 of them are in one batch.
+    const [before, behind] = [[str('a0', 'x'.repeat(8000)), str('a1', 'x'.repeat(8000))], [str('w0', 'x'.repeat(8000)), str('w1', 'x'.repeat(8000))]]
+    const times = (m: J, labels: J[], more: J[] = []) => reads([resource([m, ...more], labels)], 16_000)
+    const h = (b: number[], sum = 1): J => histogram([{ ...n(0), ...bounds(b, sum) }])
+    const many = Array.from({ length: 20 }, (_, i) => i + 1)
+    // For its size, then the first bucket, the sum and the count; labels behind `le` once more for each bucket.
+    expect(times(h(many), before)).toBe(4)
+    expect(times(h(many), behind)).toBe(4 + 20)
+    expect(times(h(many), [...before, ...behind])).toBe(8 + 20)
+    expect(times({ name: 's', summary: { dataPoints: [{ timeUnixNano: at(now), ...n(0), count: '1', sum: 1, quantileValues: many.map((q) => ({ quantile: q / 20, value: 1 })) }] } }, before)).toBe(4)
+    // The same series again in a point that is not the same: nothing new, but each was compared.
+    expect(times(h(many), before, [h(many, 0)])).toBe(4 + 2 + 21)
+    // Its labels are not ASCII, and its routing key stands before `le`.
+    expect(times(h(many), [...before, str('a', 'é'), str('service.instance.id', 'i-1'), str('zone', 'ü')])).toBe(4)
+    const c = decode([resource([h(many)], [str('service.instance.id', 'i-1')])])
+    expect([c.routes, c.nSeries]).toEqual([['job=svc\0instance=i-1'], 23])
+  })
+
+  it('also why it has none', () => {
+    const bad = { attributes: [str('n', 'a\0b')] }
+    expect(reads([resource([gauge([bad, n(1), bad, n(1), bad])], labels)])).toBe(2)
+  })
+
+  it('not under another resource, scope, metric or type, nor with other attributes, bounds or rows', () => {
+    const point = { attributes: [str('ab', 'c')] }
+    const scoped = (scope: J, m: J): J => ({ resource: { attributes: [str('service.name', 'svc'), ...labels] }, scopeMetrics: [{ scope, metrics: [m] }] })
+    const sum = (p: J): J => ({ name: 'g', sum: { aggregationTemporality: 2, isMonotonic: true, dataPoints: [{ timeUnixNano: at(now), asDouble: 1, ...p }] } })
+    const h = (p: J): J => histogram([{ ...point, ...p }])
+    const cases: [string, number, J[]][] = [
+      ['the same', 1, [resource([gauge([point])], labels), resource([gauge([point])], labels)]],
+      ['resource', 2, [resource([gauge([point])], labels), resource([gauge([point])], other)]],
+      ['metric', 2, [resource([gauge([point]), gauge([point], 'i')], labels)]],
+      ['type', 2, [resource([gauge([point]), sum(point)], labels)]],
+      ['where a name ends', 2, [resource([gauge([point, { attributes: [str('a', 'bc')] }])], labels)]],
+      ['where a value ends', 2, [resource([gauge([{ attributes: [str('a', 'b'), str('c', 'd')] }, { attributes: [str('a', 'bc'), str('d', '')] }])], labels)]],
+      ['which label of the resource it replaces', 2, [resource([gauge([{ attributes: [str('w1', 'v')] }, { attributes: [str('w2', 'v')] }])], labels)]],
+      ['the scope of a gauge, which is no label', 1, [scoped({ name: 'a' }, gauge([point])), scoped({ name: 'b' }, gauge([point]))]],
+      ['the same histogram', 5, [resource([h(bounds([1]))], labels), resource([h(bounds([1]))], labels)]],
+      ['scope', 10, [scoped({ name: 'a' }, h(bounds([1]))), scoped({ name: 'b' }, h(bounds([1])))]],
+      ['which label the scope replaces', 10, [scoped({ attributes: [str('k', 'v')] }, h(bounds([1]))), scoped({ attributes: [str('l', 'v')] }, h(bounds([1])))]],
+      ['bounds', 11, [resource([h(bounds([1]))], labels), resource([h(bounds([1, 2]))], labels)]],
+      ['a sum', 9, [resource([h(bounds([1]))], labels), resource([h(bounds([1], 0))], labels)]],
+    ]
+    expect(cases.map(([name, , metrics]) => [name, reads(metrics)])).toEqual(cases.map(([name, times]) => [name, times]))
+  })
+
+  it('once the request has read 4 MiB, and not before: most requests have each series once', () => {
+    const c = decode([resource([gauge(turns(400))], labels)])
+    expect(c.seenFrom).toBe(4 << 20)
+    // So many until then, and each of the five once more.
+    expect(Math.floor(c.labelBytes / 80_000)).toBe(Math.ceil(c.seenFrom / 80_100) + 5)
+    expect([c.nRows, c.nSeries]).toEqual([400, 5])
+  })
+
+  it('a point that is found still needs room for all its rows', () => {
+    const metrics = [resource([histogram(Array.from({ length: 6 }, () => ({ ...n(0), ...bounds([1]) })))], labels)]
+    for (const limits of [{ maxSamples: 15 }, { maxSeries: 7 }, { maxDecodedBytes: 500_000 }]) {
+      const [found, read] = [0, Infinity].map((from) => decode(metrics, limits, false, from))
+      expect(all(found!)).toEqual(all(read!))
+      expect(found!.rejectedTotal).toBeGreaterThan(0)
+      expect(found!.nRows).toBeGreaterThan(0)
+    }
+  })
+
+  it('parts are told apart by all their bytes and by what they stand under', () => {
+    const enc = new TextEncoder()
+    const seen = new Seen()
+    const find = (parent: number, s: string): number => seen.find(parent, enc.encode(`..${s}`), 2, 2 + s.length)
+    const a = find(0, 'a')
+    expect(seen.get(a)).toBe(0)
+    seen.set(a, -7)
+    expect([find(0, 'a'), seen.get(find(0, 'a')), seen.get(find(0, 'ab')), seen.get(find(find(0, 'b'), 'a'))]).toEqual([a, -7, 0, 0])
+    // Two with one hash: the later is kept, the earlier is a new one again.
+    const [x, y] = ['part-10248', 'part-20729']
+    const first = find(0, x)
+    seen.set(first, 1)
+    const second = find(0, y)
+    expect([second !== first, seen.get(second)]).toEqual([true, 0])
+    seen.set(second, 2)
+    expect([seen.get(find(0, y)), seen.get(find(0, x))]).toEqual([2, 0])
+    // The same bytes, with one hash under two others.
+    seen.set(find(32, 'part 332075'), 4)
+    expect([seen.get(find(32, 'part 332075')), seen.get(find(34, 'part 332075'))]).toEqual([4, 0])
+    // And where one is the start of the other.
+    seen.set(find(0, 'p93xDR;'), 3)
+    expect([seen.get(find(0, 'p93xDR;')), seen.get(find(0, 'p93'))]).toEqual([3, 0])
+    // As many as the arrays have to grow for.
+    const many = new Seen()
+    const nodes = Array.from({ length: 5000 }, (_, i) => many.find(0, enc.encode(`part ${i}`), 0, `part ${i}`.length))
+    nodes.forEach((node, i) => many.set(node, i + 1))
+    expect(nodes.every((node, i) => many.find(0, enc.encode(`part ${i}`), 0, `part ${i}`.length) === node && many.get(node) === i + 1)).toBe(true)
+  })
+
+  it('there is room for 4 MiB of them, and what does not fit, or what is under it, is not found', () => {
+    const seen = new Seen()
+    const part = (i: number): Uint8Array => new Uint8Array(100_000).fill(i + 1)
+    const nodes = Array.from({ length: 60 }, (_, i) => seen.find(0, part(i), 0, 100_000))
+    const held = nodes.filter((node) => node > 0).length
+    expect(held).toBe(Math.floor((4 << 20) / 100_064))
+    expect(nodes.indexOf(-1)).toBe(held)
+    seen.set(-1, 5)
+    expect([seen.get(-1), seen.find(-1, part(0), 0, 10), seen.find(0, part(3), 0, 100_000)]).toEqual([0, -1, nodes[3]])
+    // Small ones count for more than their bytes.
+    const small = new Seen()
+    let n = 0
+    while (small.find(0, new TextEncoder().encode(String(n)), 0, String(n).length) > 0) n++
+    expect(n).toBeLessThan((4 << 20) / 64)
+    expect(n).toBeGreaterThan(50_000)
   })
 })
 

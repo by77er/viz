@@ -4,6 +4,7 @@ import { HttpError, badRequest, tooLarge } from './errors'
 import { CONTRACT } from './limits'
 import { BUILT, FREE, Meter, SKIM, checkJsonTokens } from './meter'
 import { PbReader, checkUtf8, utf8String } from './pb'
+import { Seen } from './seen'
 import { base64, cut, jsonText, pieceEnd } from './text'
 
 /**
@@ -41,8 +42,9 @@ import { base64, cut, jsonText, pieceEnd } from './text'
  * point's labels up to one more than a series may have, a resource's and a scope's up to the size of a batch.
  *
  * Time: a point's labels are its own and all of its resource's. They are read only for a point that has
- * a value and a time to store it at, not twice in a row for the same series, and up to `maxLabelBytes` of
- * them a request.
+ * a value and a time to store it at, and not twice in a row for the same series. In a request with many of them
+ * the series of a point is found again by its own attributes (src/seen.ts), so that a resource's are read for
+ * each series and not for each point. At most `maxLabelBytes` are read in a request.
  */
 
 /** An attribute as it was sent: `attrText` is its value as a label. */
@@ -169,6 +171,10 @@ function hashes(strings: readonly string[], [a, b]: Hashes = [0x811c9dc5, 0x9747
   return [a, b]
 }
 
+/** Behind a name or a value, and behind a point's own labels where the rows it has follow: bytes that UTF-8 never has. */
+const END = 0xff
+const ROWS = 0xfe
+
 /** A metric as one of its types: its name as it is stored, its number (`metricOf`), and whether its points are several series. */
 interface Named {
   name: string
@@ -182,6 +188,8 @@ interface Named {
  * The first part is written once per resource, the second once per scope, the third when a point
  * needs it and another one stands there. Only histograms and summaries have the second; they have three names, and after the
  * attributes one more label, `le` or `quantile`, written again for each series.
+ * Every name and value has an END behind it, so that two parts with the same bytes are the same labels:
+ * by them the series of a point is found again (`Seen`).
  */
 export class OtlpMapper {
   private buf = new Uint8Array(1 << 14)
@@ -230,6 +238,16 @@ export class OtlpMapper {
   private partLabel: 'le' | 'quantile' = 'le'
   private readonly partNames = new Int32Array(6)
   private partSeries = new Int32Array(64)
+  /** The parts of `buf` that the request had before, each under the one before it: a resource, scope and metric, and the points' own. */
+  private readonly seen = new Seen()
+  /** The nodes there of the labels that stand in `buf`: 0 if they were not looked for. */
+  private resourceNode = 0
+  private sharedNode = 0
+  private metricNode = 0
+  /** Of the histograms and summaries in `seen`, one after another: the bytes their series' entries take, then the series. */
+  private readonly partsSeen: number[] = []
+  /** What the entries of the last one's series take. */
+  private partBytes = 0
   /** The histogram or summary point being decoded. */
   readonly distribution: Distribution
 
@@ -239,7 +257,7 @@ export class OtlpMapper {
 
   /** Append a string's UTF-8 bytes at `p`; ASCII is written directly. */
   private write(s: string): void {
-    const need = this.p + 3 * s.length
+    const need = this.p + 3 * s.length + 1 // and a mark behind it
     if (need > this.buf.length) {
       const grown = new Uint8Array(need * 2)
       grown.set(this.buf.subarray(0, this.p))
@@ -267,9 +285,12 @@ export class OtlpMapper {
     const o = 4 * slot
     this.offs[o] = this.p
     this.write(cut(name, CONTRACT.maxLabelNameBytes))
-    this.offs[o + 1] = this.offs[o + 2] = this.p
+    this.offs[o + 1] = this.p
+    this.buf[this.p++] = END
+    this.offs[o + 2] = this.p
     this.write(cut(value, CONTRACT.maxLabelValueBytes))
     this.offs[o + 3] = this.p
+    this.buf[this.p++] = END
   }
 
   /**
@@ -317,6 +338,7 @@ export class OtlpMapper {
     }
     this.nResource = this.nShared = n
     this.resourceEnd = this.sharedEnd = this.p
+    this.resourceNode = 0
   }
 
   /** Start the metrics of a scope. `refusal`: why none of their points can be stored, or 0. */
@@ -351,7 +373,7 @@ export class OtlpMapper {
       for (const [name, v] of [...m].sort(byName)) {
         if (v === '') continue
         const slot = this.sharedSlot.get(name)
-        if (slot !== undefined) this.replace(slot, v, this.scopeReplaced)
+        if (slot !== undefined) this.replace(slot, name, v, this.scopeReplaced)
         else {
           this.sharedSlot.set(name, n)
           this.scopeNames.push(name)
@@ -361,15 +383,19 @@ export class OtlpMapper {
     }
     this.nShared = n
     this.sharedEnd = this.p
+    this.sharedNode = 0
   }
 
-  /** Give the label in `slot` another value; `restore` gives it its own back. */
-  private replace(slot: number, value: string, replaced: number[]): void {
+  /** Give the label in `slot`, which is called `name`, another value; `restore` gives it its own back. */
+  private replace(slot: number, name: string, value: string, replaced: number[]): void {
     const o = 4 * slot
     replaced.push(o, this.offs[o + 2]!, this.offs[o + 3]!)
+    this.write(name)
+    this.buf[this.p++] = END
     this.offs[o + 2] = this.p
     this.write(cut(value, CONTRACT.maxLabelValueBytes))
     this.offs[o + 3] = this.p
+    this.buf[this.p++] = END
   }
 
   /** Undo every `replace` in the list. (None is of the same label: values of one name are joined before.) */
@@ -422,11 +448,35 @@ export class OtlpMapper {
         this.partNames[2 * i] = this.p
         this.write(cut(is.name, CONTRACT.maxLabelValueBytes) + suffix)
         this.partNames[2 * i + 1] = this.p
+        this.buf[this.p++] = END
       })
     } else this.label(this.nShared, '__name__', is.name)
     this.metricEnd = this.p
     this.c.labelBytes += this.metricEnd - this.sharedEnd
     this.laid = is
+    this.metricNode = 0
+  }
+
+  /**
+   * Whether points are looked for in `seen`: only once the request has read more label bytes than most requests
+   * do. Those have each series once, and to look for it would only cost them time.
+   */
+  private get looks(): boolean {
+    return this.c.labelBytes >= this.c.seenFrom
+  }
+
+  /** The node in `seen` of the point whose labels are laid out, or -1. */
+  private pointNode(): number {
+    if (!this.looks) return -1
+    const { seen, buf } = this
+    if (this.metricNode === 0) {
+      if (this.sharedNode === 0) {
+        if (this.resourceNode === 0) this.resourceNode = seen.find(0, buf, 0, this.resourceEnd)
+        this.sharedNode = seen.find(this.resourceNode, buf, this.resourceEnd, this.sharedEnd)
+      }
+      this.metricNode = seen.find(this.sharedNode, buf, this.sharedEnd, this.metricEnd)
+    }
+    return seen.find(this.metricNode, buf, this.metricEnd, this.p)
   }
 
   rejectPoints(reason: Refusal, n: number): void {
@@ -459,7 +509,10 @@ export class OtlpMapper {
     if (last !== null && last.length === attrs.length && last.every(([k, v], i) => k === attrs[i]![0] && sameValue(v, attrs[i]![1]))) return this.lastSeries
     if (this.spent) throw tooLarge(`request has more than ${c.limits.maxLabelBytes} bytes of labels, those of a resource counted for each of its points; send smaller requests`)
     const n = this.layout(attrs) // before the two are looked at: it may put larger ones in their place
-    this.lastSeries = c.addSeries(this.buf, this.offs, n)
+    const node = this.pointNode()
+    const known = this.seen.get(node)
+    this.lastSeries = known > 0 ? known - 1 : known < 0 ? known : c.addSeries(this.buf, this.offs, n)
+    if (known === 0) this.seen.set(node, this.lastSeries < 0 ? this.lastSeries : this.lastSeries + 1)
     this.restore(this.replaced)
     this.last = attrs
     return this.lastSeries
@@ -497,7 +550,7 @@ export class OtlpMapper {
     let reason = d.resolve(this.partLabel === 'le')
     if (reason === 0 && this.spent) reason = Reject.RequestFull
     if (reason === 0) {
-      reason = this.addParts(this.layout(attrs.sort(byKey)))
+      reason = this.partsOf(this.layout(attrs.sort(byKey)))
       this.restore(this.replaced)
     }
     for (let i = 0; i < d.rows && reason === 0; i++) if (this.ofAnotherMetric(this.partSeries[i]!)) reason = REFUSED.twice
@@ -507,6 +560,35 @@ export class OtlpMapper {
   }
 
   /** The series of a histogram's or summary's rows, into `partSeries`. `n`: the labels laid out. Returns 0, or why the point is refused. */
+  private partsOf(n: number): number {
+    const { rows, labelled, texts, summed } = this.distribution
+    // Which rows a point has is one more part of what it is found again by. It stands in `buf` only for that.
+    const end = this.p
+    if (this.looks) {
+      this.write(summed ? 's' : '')
+      this.buf[this.p++] = ROWS
+      for (let i = 0; i < labelled; i++) {
+        this.write(texts[i]!)
+        this.buf[this.p++] = END
+      }
+    }
+    const node = this.pointNode()
+    this.p = end
+    const at = this.seen.get(node)
+    if (this.partSeries.length < rows) this.partSeries = new Int32Array(2 * rows)
+    if (at > 0) {
+      for (let i = 0; i < rows; i++) this.partSeries[i] = this.partsSeen[at + i]!
+      return this.c.room(rows, this.partsSeen[at - 1]!)
+    }
+    const refused = this.addParts(n)
+    if (refused === 0 && node > 0) {
+      this.seen.set(node, this.partsSeen.push(this.partBytes))
+      for (let i = 0; i < rows; i++) this.partsSeen.push(this.partSeries[i]!)
+    }
+    return refused
+  }
+
+  /** The same for a point that the request did not have before. */
   private addParts(n: number): number {
     const { rows, labelled, texts } = this.distribution
     const c = this.c
@@ -539,15 +621,15 @@ export class OtlpMapper {
     const first = c.measure(this.buf, offs, n + 1)
     let refused = first < 0 ? -first : 0
     if (refused === 0) {
-      let bytes = 0
-      for (let i = 0; i < rows; i++) bytes += first - varying(0) + varying(i)
-      refused = c.room(rows, bytes)
+      this.partBytes = 0
+      for (let i = 0; i < rows; i++) this.partBytes += first - varying(0) + varying(i)
+      refused = c.room(rows, this.partBytes)
     }
 
-    if (this.partSeries.length < rows) this.partSeries = new Int32Array(2 * rows)
     for (let i = 0; i < rows && refused === 0; i++) {
       row(i)
-      const series = this.spent ? -Reject.RequestFull : c.addSeries(this.buf, offs, n + 1)
+      // The buckets, or quantiles, behind the first differ from it only in that label.
+      const series = this.spent ? -Reject.RequestFull : c.addSeries(this.buf, offs, n + 1, i > 0 && i < labelled)
       if (series < 0) refused = -series
       else this.partSeries[i] = series
     }
@@ -591,7 +673,7 @@ export class OtlpMapper {
         // A point attribute replaces the label of the same name that the resource or the scope
         // has, for this point only: its value goes into that label's slot, and its own slot
         // stays empty, which the collector drops.
-        this.replace(shared, v, this.replaced)
+        this.replace(shared, names[k]!, v, this.replaced)
         this.label(first + k, '', '')
       } else this.label(first + k, names[k]!, v)
     }

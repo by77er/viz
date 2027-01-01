@@ -111,7 +111,7 @@ stored, and the text says so.
 | `maxDecompressedBytes` | 8 MiB (was 32 MiB; D71) | 413; checked before snappy allocates and while gzip inflates |
 | `maxDecodedBytes` | 16 MiB (D71) | 413, nothing appended: the series table (metrics, Remote Write included), or the entries and rows (spans, logs), counted as they are built. Not for OTLP histograms and summaries: one that does not fit after the gauges and sums is refused on its own (D108) |
 | `maxAppendBytes` | 48 MiB (D108) | 413, nothing appended: all batches of the request together (every signal) |
-| `maxLabelBytes` | 128 MiB (D108) | OTLP metrics: the label bytes read to find the series of the points, those of a resource again for each of its points. For a gauge or sum 413, nothing appended; a histogram or summary is refused on its own |
+| `maxLabelBytes` | 32 MiB (D108) | OTLP metrics: the label bytes read to find the series of the points, those of a resource again for each of its series. For a gauge or sum 413, nothing appended; a histogram or summary is refused on its own |
 | series compared in vain (constant, `MAX_COMPARED`) | 131,072 entries or bytes of them (D108) | 413, nothing appended (metrics, Remote Write included). "Memory per request" |
 | `maxJsonTokens` | 1,048,576 (D71) | 413 before parsing: structural characters (`{ [ , :`) of a JSON body outside strings |
 | values per item (constant, `DECODE.maxValues`) | 65,536 key-value entries and array elements, as received | that data point is rejected ("label set too large to fit one batch"); a resource with one of its scopes over it rejects all points of that scope. Counted before anything is built ("Memory per request") |
@@ -474,7 +474,10 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   is read, if that is more than 2 MiB. A series is found again by 30 bits of its hash mixed with two numbers chosen for the
   request, and then by comparing its entry; what is compared in vain is counted (`MAX_COMPARED`).
 - **Labels are read only for a point that is stored** (OTLP metrics): its value and its time are looked at first, a gauge or sum
-  point with the attributes of the one before it has that one's series, and `maxLabelBytes` bounds the rest. The name of a
+  point with the attributes of the one before it has that one's series, and `maxLabelBytes` bounds the rest. After 4 MiB of
+  labels the series of a point is looked for by the point's own attributes, under its resource, scope and metric
+  (`src/seen.ts`; for a histogram also by its bounds): every byte is compared, and what is found has its labels read no more. What is
+  remembered for that takes at most 4 MiB, and about as much again while it grows. The buckets of a histogram after the first read only the labels from `le` on. The name of a
   metric is made once for each of its types, however many data messages it has, and put before the labels of a point
   only if another one stands there; it counts each time.
 - **Names and values up to their limits** (`src/text.ts`). A label name, a label value, a metadata name
@@ -1376,10 +1379,8 @@ one of Remote Write with 16,000 samples took 46.1 and 46.2, and 18.8 and 18.9.
 in workerd (the harness keeps all batches, where the Worker holds at most six). On Cloudflare, with the six-batch rule, ten default Collector batches at
 once left the isolates of the request path at 71 MiB or less (`spikes/s31-otlp-histograms/README.md`, "The second stage").
 
-**What a request at `maxLabelBytes` costs** (Node 22, here, 2026-12-31, CPU time to the 413, three runs each): with a resource of 120 labels of two
-characters 0.71 to 0.80 s, or 0.84 to 1.13 s if they are not ASCII; with 16 labels of 8,000 bytes 0.44 to 0.48 s, or 0.58 to 0.59 s; with 17 ordinary ones
-0.56 to 0.57 s. These are times of this machine; the CPU time of a Worker is another figure. 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
-in them can be stored, and 0.35 to 0.44 s, to the limit, if each needs the name again.
+**What a name costs** (Node 22, here, 2026-12-31). 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
+in them can be stored, and 0.20 s, to the limit (2027-01-01), if each needs the name again.
 
 **What finding a series costs** (Node 22, here): a request of 100,000 ordinary series takes 0.19 to 0.20 s, 0.21 s before. One whose series
 all share a hash is a 413 after 0.02 to 0.03 s.
@@ -1504,6 +1505,68 @@ The others were not run again since the run of 2026-12-24, on GitHub runners, in
 survived there: "2xx on shard error" and "a shard status edge does not know counts as stored" each remove one of two checks, and "JSON tokens
 counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"` catches it.
 `node scripts/mutants.mjs --check`: all 325 patterns apply.
+
+### The series of a point is found again by its own attributes (D108, 2027-01-01)
+
+`src/seen.ts` and `test/request-cost.test.ts`; the model in `test/histograms-model.test.ts` takes its JSON and its unpacked
+protobuf requests with the look from the first point on (`Collector.seenFrom = 0`) and its packed ones without.
+
+**Decode time of ordinary bodies** (here, 2027-01-01, `main` (83190574) and this branch by turns, milliseconds; the lower quartile of 40 in Node 22, the
+median of 20 requests in workerd):
+
+| Body | Node, before and now | workerd, before and now |
+|---|---|---|
+| OTLP metrics, protobuf, 8,200 points | 28.4, 31.1 | 32.1, 36.2 |
+| OTLP metrics, JSON | 35.2, 38.6 | |
+| OTLP histograms, protobuf, 1,000 points | 28.0, 16.9 | 26.4, 21.0 |
+| OTLP histograms, JSON, 1,000 points | 31.1, 19.9 | |
+| OTLP histograms, protobuf, 8,200 points | 107.6, 85.1 | 97.0, 81.6 |
+| OTLP histograms, JSON, 8,200 points | 137.2, 111.2 | |
+
+So histograms take a fifth to two fifths less time, and gauges and sums about a tenth more.
+
+**Label bytes read**, MiB, before and now, with the resource of a Java service in Kubernetes (18 attributes, measured here): 8,192 gauge points in 8 exports of
+1,024 series 6.7, 4.8; 30,000 in 5 exports 24.6, 8.9; 8,192 histograms of their own series 25.6, 14.8; 512 histograms in 16 exports 139.5, 12.0; with 30 attributes more,
+8,192 histograms of their own series 44.2, 29.6. The last is the most that a request of this kind was seen to read.
+
+**Nothing else changed.** `bench/differential.mjs origin/main --seeds 1,2`, and again with `--seen`: 10,476 requests each, all identical, the reasons of refusals too.
+Prometheus 3.17.0 stored the same for 1,000 random requests, looked for from the first point on.
+
+**Mutants** (here, on a copy outside the checkout, no module cache): 61 of 61 killed: the 29 below, K1 to K26
+of D108, four of its others and the two of the series hash whose code moved. Two more survived and are gone with what they were about: a check before a write that does nothing, and a
+place that was noted again for each bucket though the first stays right.
+
+| | Mutant | Caught by |
+|---|---|---|
+| F1 | the bytes of a part not compared | parts are told apart by all their bytes and by what they stand under |
+| F2 | what a part stands under not compared | parts are told apart by all their bytes and by what they stand under |
+| F3 | the length of a part not compared | parts are told apart by all their bytes and by what they stand under |
+| F4 | no limit on what is remembered | there is room for 4 MiB of them, and what does not fit, or what is under it, is not found |
+| F5 | a part under one that has no room taken for one under the root | there is room for 4 MiB of them, and what does not fit, or what is under it, is not found |
+| F6 | a node counts for nothing | there is room for 4 MiB of them, and what does not fit, or what is under it, is not found |
+| F7 | the bytes lost when their array grows | a resource is read once for each series, in every export that has it |
+| F8 | the nodes lost when their array grows | parts are told apart by all their bytes and by what they stand under |
+| F9 | no mark between a name and its value | once for points that follow one another in a series, and for each that does not |
+| F10 | a label in the place of another without its name | not under another resource, scope, metric or type, nor with other attributes, bounds or rows |
+| F11 | a histogram without its bounds | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| F12 | a histogram without whether it has a sum | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| F13 | the resource before | not under another resource, scope, metric or type, nor with other attributes, bounds or rows |
+| F14 | the scope before | not under another resource, scope, metric or type, nor with other attributes, bounds or rows |
+| F15 | the metric before | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| F16 | a point that is refused read each time | also why it has none |
+| F17 | points looked for from the first | once for points that follow one another in a series, and for each that does not |
+| F18 | points never looked for | a resource is read once for each series, in every export that has it |
+| F19 | a histogram that is found takes no room | a point that is found still needs room for all its rows |
+| F20 | the size of a histogram that is found forgotten | a point that is found still needs room for all its rows |
+| F21 | the series of a histogram that is found one off | a resource is read once for each series, in every export that has it |
+| L1 | the start of a like series not hashed | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L2 | a like series without its place | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| L3 | a like series that the request had not counted whole | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
+| L4 | the labels behind the value of a like series not counted | a resource is read once for each series, in every export that has it |
+| L5 | the start of a like series a byte too long | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L6 | a like series as long as the one before | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L7 | the sum taken for a like series | are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points |
+| L8 | no series like the one before | the buckets of a histogram read only what stands behind `le`, and all of it where the request had them |
 
 ### Names and values up to their limits (2026-12-31)
 
@@ -1786,14 +1849,8 @@ typed, and every request's resource is hashed over its canonical JSON.
   with no upper bound. What does not fit is refused and named in the answer, which the Collector logs and
   the SDKs do not show. The next export carries the totals again, but a sender whose order does not
   change loses the same histograms every time. `docs/pages/30-ingest.md` asks for batches of 500.
-  One that repeats the same histograms, as a sender does that catches up, meets `maxLabelBytes` first, while its size, series
-  and batches are far below their limits, because the labels are read for each of a histogram's series and for every
-  export again. Measured in the review with 14 bounds and 4 attributes: of 512 histograms in 16 exports (8,192 points, 3.2 MiB)
-  with the 17 attributes of the Java agent's resource 1,958 points are refused, at 8.4 of 16 MiB of series and 10.4 of 48 MiB of
-  batches; with 17 Kubernetes and cloud attributes more, 311 of 4,096 (256 histograms, 16 exports) and 4,407 of 8,192
-  (32 exports). With a resource of 5 attributes nothing is refused (61 MiB read), and 48,000 gauge points with the largest
-  resource read 83 MiB. The labels are not read once for all the series of a histogram, because a series' hash runs over them in
-  the order of their names, with `__name__` and `le` among them.
+  One that repeats the same histograms, as a sender does that catches up, is stored whole as long as its series fit: 512 histograms
+  in 16 exports (8,192 points, 3.6 MiB, a resource of 18 attributes) read 12 MiB of labels for 7.4 MiB of series (measured here).
 - **One string that is not UTF-8 in a gauge, a sum, a resource, or a metric's name or unit costs the whole
   metrics request** (400, nothing stored), where traces and logs replace the bytes, as metrics do in what D108 added
   (histograms, summaries and scopes).
