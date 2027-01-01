@@ -145,7 +145,7 @@ async function main() {
       check(`real API: ${id} reads the same on the real API as on the mock, panel by panel (state, figures, table, legend, text)`, r.length === n && differing.length === 0, differing.length ? `differs in ${differing.join(', ')}: real ${JSON.stringify(r.find((p) => p.id === differing[0])).slice(0, 300)} / mock ${JSON.stringify(m.find((p) => p.id === differing[0])).slice(0, 300)}` : r.map((p) => `${p.id}:${p.state}`).join(' '))
       if (id === 'pod_capacity') {
         const failedPanel = r.find((p) => p.id === 'sample')
-        check('real API: the query viz does not run fails its panel only, with the API\'s own answer; the query that matches nothing is an empty state', failedPanel.state === 'failed' && failedPanel.error.includes('The API answered unsupported with HTTP 422.') && r.filter((p) => p.state === 'answered').length === 5 && r.find((p) => p.id === 'restarts').empty, failedPanel.error)
+        check('real API: the query viz does not run fails its panel only, with the API\'s own answer; the query that matches nothing is an empty state', failedPanel.state === 'failed' && /^This panel's query does not work in viz/.test(failedPanel.error) && /unsupported, HTTP 422: limitk/.test(failedPanel.error) && r.filter((p) => p.state === 'answered').length === 5 && r.find((p) => p.id === 'restarts').empty, failedPanel.error)
       }
     }
     await onReal.goto(`${real}/dashboards?id=service_red&from=${T0}&to=${T1}`)
@@ -172,7 +172,7 @@ async function main() {
     const listed = await owner.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.trim()))
     check('real API (D83): Settings lists the tenant\'s keys from control: the owner key (this tab), app-read, app-write, app-dash; the first key is gone', listed[0] === 'owner (this tab)' && ['app-read', 'app-write', 'app-dash'].every((n) => listed.includes(n)) && !listed.includes('first admin key'), listed.join(' | '))
     const ownerRow = (await owner.locator('[data-testid=key-row]').first().textContent()).replace(/\s+/g, ' ')
-    check('real API (D83): the owner key\'s row: its five scopes in words, made by the first admin key, last data use not reported (control reports none yet), the last admin key', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(ownerRow) && /by first admin key/.test(ownerRow) && /Not reported/.test(ownerRow) && !/never/i.test(ownerRow) && /The last admin key/.test(ownerRow), ownerRow)
+    check('real API (D83): the owner key\'s row: its five scopes in words, made by the first admin key, no word on its last use (control reports none yet), the last admin key', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(ownerRow) && /by first admin key/.test(ownerRow) && !/reported|never|last used/i.test(ownerRow) && /The last admin key/.test(ownerRow), ownerRow)
     // A key made and deleted through the app, against control.
     const name = `real-e2e-${Date.now().toString(36)}`
     await owner.click('[data-testid=new-key]')

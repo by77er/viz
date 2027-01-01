@@ -115,10 +115,11 @@ async function main() {
       check('the command palette\'s "Go to Monitors" opens the list at /monitors', new URL(page.url()).pathname === '/monitors', page.url())
       const firing = await monitor('Checkout 5xx ratio'), silenced = await monitor('Catalog p99 latency')
       const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row]')].map((tr) => ({ state: tr.dataset.state, cells: [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()), mark: tr.querySelector('.vz-status')?.dataset.state ?? '' })))
-      check('the list opens on "Needs attention" (the API\'s filter=attention): firing first, the one someone has after the one nobody has, then no data, cannot be checked, pending', rows.map((r) => r.state).join(',') === 'firing,firing,no_data,error,pending' && rows[0].cells[0] === 'Checkout 5xx ratio' && rows[1].cells[0] === 'Catalog p99 latency' && w.sent.some((r) => /\/api\/v1\/monitors\?filter=attention$/.test(r.url)), JSON.stringify(rows.map((r) => [r.cells[0], r.state])))
-      check('each row has its state with "firing since", its value, its threshold as written, its owner and who it notifies', says(`Firing since ${at(firing.firingSince)}`, rows[0].cells[1]) && rows[0].cells[3] === '> 2% for 5 min' && /^\d+(\.\d)?%$/.test(rows[0].cells[2]) && rows[0].cells[4] === 'checkout' && rows[0].cells[5] === 'checkout-oncall (Slack #checkout-oncall)' && says(`Silenced until ${at(silenced.silencedUntil)}, firing since ${at(silenced.firingSince)}`, rows[1].cells[1]) && rows[2].cells[2] === 'no data', JSON.stringify(rows.slice(0, 3).map((r) => r.cells)))
-      const payments = rows.find((r) => r.cells[0] === 'Payments errors')
-      check('[o3] a monitor that cannot be checked has the warning mark and the reason, not the critical mark of a firing one', payments && payments.mark === 'warn' && /^Cannot be checked: .*unknown function/.test(payments.cells[1]), JSON.stringify(payments))
+      const row = (name) => rows.find((r) => r.cells[0] === name) ?? { cells: [], state: '', mark: '' }
+      check('the list opens on "Needs attention" (the API\'s filter=attention): what fires and nobody has, then no data and what cannot be checked, then what fires and someone has, then pending', rows.map((r) => `${r.cells[0]}:${r.state}`).join(',') === 'Checkout 5xx ratio:firing,Ingest batches stalled:no_data,Payments errors:error,Catalog p99 latency:firing,Checkout p95 latency:pending' && w.sent.some((r) => /\/api\/v1\/monitors\?filter=attention$/.test(r.url)), JSON.stringify(rows.map((r) => [r.cells[0], r.state])))
+      check('each row has its state with "firing since", its value, its threshold as written, its owner and who it notifies', says(`Firing since ${at(firing.firingSince)}`, rows[0].cells[1]) && rows[0].cells[3] === '> 2% for 5 min' && /^\d+(\.\d)?%$/.test(rows[0].cells[2]) && rows[0].cells[4] === 'checkout' && rows[0].cells[5] === 'checkout-oncall (Slack #checkout-oncall)' && says(`Silenced until ${at(silenced.silencedUntil)}, firing since ${at(silenced.firingSince)}`, row('Catalog p99 latency').cells[1]) && row('Ingest batches stalled').cells[2] === 'no data', JSON.stringify(rows.map((r) => r.cells)))
+      const payments = row('Payments errors')
+      check('[o3] a monitor that cannot be checked has the warning mark and the reason, not the critical mark of a firing one', payments.mark === 'warn' && /^Cannot be checked: .*unknown function/.test(payments.cells[1]), JSON.stringify(payments))
       // [colour] the state is a shape and a word: every status has words, and the five states drawn are five different marks.
       const marks = await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row] .vz-status')].map((s) => { const b = getComputedStyle(s, '::before'); return { state: s.dataset.state ?? '', words: s.innerText.trim(), shape: [b.width, b.height, b.borderTopWidth, b.borderRadius, b.transform, b.clipPath, b.backgroundImage, b.borderLeftWidth].join('|') } }))
       check('[colour] every state in the list is a mark and words in ink, never colour alone: each has its word, and the marks differ in shape where the states differ', marks.every((m) => m.words.length > 5) && new Set(marks.map((m) => m.shape)).size === new Set(marks.map((m) => m.state)).size && (await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row] .vz-status')].every((s) => getComputedStyle(s).color === getComputedStyle(document.body).color))), JSON.stringify(marks.map((m) => [m.state, m.words.slice(0, 20)])))
@@ -134,7 +135,7 @@ async function main() {
       await page.click('[data-filter=all]')
       await page.waitForFunction(() => document.querySelectorAll('[data-testid=monitor-row]').length === 11)
       const all = await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row]')].map((tr) => tr.dataset.state))
-      check('"All" lists every monitor, attention first and the quiet last', all.join(',') === 'firing,firing,no_data,error,pending,ok,ok,ok,ok,ok,ok', all.join(','))
+      check('"All" lists every monitor, attention first and the quiet last', all.join(',') === 'firing,no_data,error,firing,pending,ok,ok,ok,ok,ok,ok', all.join(','))
       await page.reload()
       await page.waitForFunction(() => document.querySelectorAll('[data-testid=monitor-row]').length === 11)
       check('a reload keeps the filter', new URL(page.url()).searchParams.get('filter') === 'all')
@@ -239,9 +240,9 @@ async function main() {
       // The incident is up to 3 h 8 min ago and the chart shows 3 h: a marker is drawn when its instant is in the window asked for. A firing
       // that has only begun has no room for its words (the chart cuts them to "Firing").
       const span = new URLSearchParams(w.sent.find((r) => /query_range$/.test(r.url)).body)
-      const drawn = [['Pending', now.activeAt], ['Fired', now.firingSince]].filter(([, t]) => t >= Number(span.get('start')) * 1000 && t <= Number(span.get('end')) * 1000)
+      const drawn = [['Above', now.activeAt], ['Fired', now.firingSince]].filter(([, t]) => t >= Number(span.get('start')) * 1000 && t <= Number(span.get('end')) * 1000)
       const firingWords = Date.now() - now.firingSince > 60 * 60_000 ? `Firing since ${at(now.firingSince)}` : `Firing( since ${at(now.firingSince)})?`
-      check('the query is drawn with the system\'s chart, the threshold as a labelled line, the two markers (pending, fired: the chart drops the later word where they collide; one from before the chart\'s range is not drawn) and the firing span', chart.lines >= 1 && chart.threshold && chart.markers === drawn.length && chart.words.includes('> 2% threshold') && (drawn.length === 0 || new RegExp(`${drawn[0][0]} ${at(drawn[0][1])}`).test(chart.words)) && new RegExp(firingWords).test(chart.words), JSON.stringify({ ...chart, drawn }))
+      check('the query is drawn with the system\'s chart, the threshold as a labelled line, the two markers (above the threshold, fired: the chart drops the later word where they collide; one from before the chart\'s range is not drawn) and the firing span', chart.lines >= 1 && chart.threshold && chart.markers === drawn.length && chart.words.includes('> 2% threshold') && (drawn.length === 0 || new RegExp(`${drawn[0][0]} ${at(drawn[0][1])}`).test(chart.words)) && new RegExp(firingWords).test(chart.words), JSON.stringify({ ...chart, drawn }))
       const units = await page.evaluate(() => ({ ticks: [...document.querySelectorAll('[data-testid=monitor-chart] svg.vz-plot text')].map((t) => t.textContent), head: document.querySelector('[data-testid=monitor-chart] thead')?.textContent ?? '', last: document.querySelector('[data-testid=monitor-chart] tbody td[data-c=last]')?.textContent ?? '' }))
       check('[unit] the monitor\'s chart is in the query\'s unit, as the list, the threshold and the history are (M-M2): its axis and legend in %', units.ticks.some((t) => /%$/.test(t)) && /%/.test(units.head + units.last), JSON.stringify(units))
       const well = await page.evaluate(() => { const q = document.querySelector('[data-testid=monitor-query]'); return { sw: q.scrollWidth, cw: q.clientWidth, text: q.textContent } })
@@ -706,12 +707,12 @@ async function main() {
         await page.clock.fastForward(31_000)
         const said = await page.waitForSelector('[data-testid=offline-banner]', { timeout: 5000 }).then((e) => e.textContent(), () => null)
         await page.waitForSelector('[data-testid=not-updated]', { timeout: 3000 }).catch(() => {})
-        const now = await page.evaluate((sel) => ({ rows: document.querySelectorAll(sel).length, alerts: [...document.querySelectorAll('[role=alert]')].map((a) => a.dataset.testid), old: document.querySelector('[data-testid=not-updated]')?.textContent ?? null, top: document.querySelector('[data-testid=offline-banner]')?.getBoundingClientRect().top ?? null, chart: document.querySelector('[data-testid=monitor-chart]')?.dataset.state ?? null }), sel)
-        check(`[offline] ${what} without a network: said once, in a banner at the top; what was on screen stays, with the warning mark and how old it is`, said !== null && now.rows === rows && now.alerts.join() === 'offline-banner' && /^Not updated for \d+ s$/.test(now.old ?? '') && now.top < 100 && now.chart !== 'failed', JSON.stringify({ said, rows, ...now }))
+        const now = await page.evaluate((sel) => ({ rows: document.querySelectorAll(sel).length, alerts: [...document.querySelectorAll('[role=alert]')].map((a) => a.dataset.testid), old: document.querySelector('[data-testid=not-updated]')?.textContent ?? null, place: ['[data-testid=mock-banner]', '[data-testid=offline-banner]', 'h1'].map((s) => document.querySelector(s)?.getBoundingClientRect()).map((b) => (b ? [Math.round(b.top), Math.round(b.bottom)] : null)), chart: document.querySelector('[data-testid=monitor-chart]')?.dataset.state ?? null }), sel)
+        const [mock, offline, title] = now.place
+        check(`[offline] ${what} without a network: said once, in a banner at the top (under the mock's, over the title); what was on screen stays, with the warning mark and how old it is`, said !== null && now.rows === rows && now.alerts.join() === 'offline-banner' && /^Not updated for \d+ s$/.test(now.old ?? '') && !!offline && offline[0] >= mock[1] && offline[1] <= title[0] && now.chart !== 'failed', JSON.stringify({ said, rows, ...now }))
         if (path === '/monitors') await axe(page, 'monitors without a network', check)
         const n = w.sent.length
-        await ctx.setOffline(false)
-        await page.clock.fastForward(10_000)
+        await ctx.setOffline(false) // the browser says so, and the page tries at once
         const back = await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).then(() => true, () => false)
         await page.waitForSelector('[data-testid=not-updated]', { state: 'detached', timeout: 5000 }).catch(() => {})
         check(`[offline] … and when it is back the banner goes and ${what} is read again without a press`, back && !(await page.$('[data-testid=not-updated]')) && w.sent.slice(n).some((r) => /\/api\/v1\/monitors/.test(r.url)), String(back))
@@ -737,6 +738,7 @@ async function main() {
         await page.route(`**/api/v1/monitors/${FIRING.id}`, (r) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ error: { code, message: 'no' } }) }))
         await page.click('[data-testid=refresh]')
         const banner = await page.waitForSelector('[data-testid=old-data]', { timeout: 5000 }).catch(() => null)
+        await settled(page) // "Refresh" has the chart read again too, and it may wait a moment longer than the monitor does
         const now = await page.evaluate(() => ({ behind: document.querySelector('[data-testid=old-data]')?.dataset.behind, title: document.querySelector('[data-testid=monitor-title]')?.textContent.trim(), lines: document.querySelectorAll('[data-testid=history-line]').length, acts: !!document.querySelector('[data-testid=acknowledge], [data-testid=silence]'), chart: document.querySelector('[data-testid=monitor-chart]')?.dataset.state, sub: document.querySelector('[data-testid=monitor-sub]')?.textContent ?? '' }))
         check(`[gone] a monitor that can no longer be read because ${why}: the page says so at its top with the way on, keeps what it had and from when, and offers nothing that cannot be done`, banner !== null && words.test(await text(page, '[data-testid=old-data]')) && now.behind === behind && now.title === 'Checkout 5xx ratio' && now.lines === lines && !now.acts && now.chart === 'drawn' && !/just now/.test(now.sub), JSON.stringify({ said: await text(page, '[data-testid=old-data]'), ...now }))
         if (status === 404) await axe(page, 'a monitor that no longer exists', check)
@@ -803,7 +805,9 @@ async function main() {
       await page.waitForSelector('[data-testid=monitor-row]')
       const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches)
       // The whole list in the viewport: with dates in its rows (just after midnight) it is taller, and the window's edge would cut a control in two.
-      await page.setViewportSize({ width: 400, height: await page.evaluate(() => document.documentElement.scrollHeight) })
+      // Some room under it: a line that wraps meanwhile ("Checked 1 min ago.") moves the last control down.
+      const whole = async () => page.setViewportSize({ width: 400, height: (await page.evaluate(() => document.documentElement.scrollHeight)) + 60 })
+      await whole()
       await sleep(300)
       const listAreas = await hitAreas(page)
       const ov = await overflow(page)
@@ -812,7 +816,7 @@ async function main() {
       await page.tap(`[data-testid=open-${FIRING.id}]`)
       await settled(page)
       // The whole page in the viewport, so that every control is measured where it is, none cut by the viewport's edge (as e2e/dashboards.cjs does).
-      await page.setViewportSize({ width: 400, height: await page.evaluate(() => document.documentElement.scrollHeight) })
+      await whole()
       await sleep(300)
       const areas = await hitAreas(page)
       check('[touch] the monitor at 400 px, the whole page: every control takes a 44 px tap, none covered', areas.small.length === 0 && areas.covered.length === 0 && areas.count > 20, JSON.stringify(areas))

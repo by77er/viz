@@ -359,6 +359,53 @@ describe('review of D98 (design/REVIEW.md): what the site must not do', () => {
   })
 })
 
+describe('the address an error gives as its type (contracts/site.json problems)', () => {
+  const { prefix, page } = CONTRACT.problems
+  it('leads, for every code, to the row that explains it on the page; also on HEAD', async () => {
+    const codes = Object.entries(SITE.problems as Record<string, string>)
+    expect(codes.length).toBeGreaterThan(60)
+    for (const [code, row] of codes) {
+      const res = await call(`${prefix}${code}`)
+      expect(res.status, code).toBe(302)
+      expect(res.headers.get('location'), code).toBe(row)
+      const [path, id] = row.split('#')
+      expect(path, code).toBe(page)
+      // the row is there, and it is the row of this code
+      expect(files[path!]!.text, code).toContain(`<tr id="${id}"><td data-key><code>${code}</code></td>`)
+    }
+    const head = await call(`${prefix}not-found`, { method: 'HEAD' })
+    expect(head.status).toBe(302)
+    expect(head.headers.get('location')).toBe(`${page}#code-not-found`)
+  })
+
+  it('is kept for minutes, not for good: the explanation may move; another method is 405', async () => {
+    const res = await call(`${prefix}not-found`)
+    expect(res.headers.get('cache-control')).toBe('public, max-age=300')
+    expect(res.headers.get('x-viz-route')).toBe('site')
+    expect(await res.text()).toBe('')
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const no = await call(`${prefix}not-found`, { method })
+      expect(no.status, method).toBe(405)
+      expect(no.headers.get('allow'), method).toBe('GET, HEAD')
+    }
+  })
+
+  it('a code that is no code of viz is a 404: for a program the JSON one, for a browser a page that offers the errors page', async () => {
+    for (const code of ['no-such-code', '', 'not-found/', 'NOT-FOUND', 'toString', '__proto__', 'not-found.md', '..%2Fdocs']) {
+      const res = await call(`${prefix}${code}`)
+      expect(res.status, code).toBe(404)
+      expect(res.headers.get('content-type'), code).toMatch(/^application\/json/)
+      await res.body?.cancel()
+    }
+    const html = await call(`${prefix}no-such-code`, { headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } })
+    expect(html.status).toBe(404)
+    expect(html.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    const text = await html.text()
+    expect(text).toContain(`<code>${prefix}no-such-code</code> is not a page.`)
+    expect(text).toContain(`<li><a class="vz-link" href="${page}">`)
+  })
+})
+
 describe('the docs\' 404 (contracts/site.json htmlNotFound; design review R6)', () => {
   const BROWSER = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
   it('a browser that asks for no page gets a page of the docs: what is wrong, the nearest page, the contents; never cached', async () => {

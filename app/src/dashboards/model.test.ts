@@ -100,6 +100,13 @@ describe('time', () => {
     expect(rangeWords(T0, T1, now, utc)).toBe('18 Nov 09:30 to 12:30')
     expect(rangeWords(T0 - 86400, T1, now, utc)).toBe('17 Nov 09:30 to 18 Nov 12:30')
   })
+  it('a range of an hour or more is read to the minute, a shorter one to the second', () => {
+    const utc = fixedZone(0)
+    const now = Date.UTC(2026, 10, 27)
+    expect(rangeWords(T0 + 30, T1 + 30, now, utc)).toBe('18 Nov 09:30 to 12:30')
+    expect(rangeWords(T1 - 3600 + 59, T1 + 59, now, utc)).toBe('18 Nov 11:30 to 12:30')
+    expect(rangeWords(T1 - 900 + 30, T1 + 30, now, utc)).toBe('18 Nov 12:15:30 to 12:30:30')
+  })
 })
 
 describe('resolution is the model\'s', () => {

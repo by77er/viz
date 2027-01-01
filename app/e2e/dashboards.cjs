@@ -651,16 +651,17 @@ async function main() {
       await page.goto(own)
       await settled(page, 12)
       await page.evaluate(() => {
-        window.__seen = { waiting: 0, shift: 0 }
+        window.__seen = { waiting: 0, shift: 0, what: [] }
+        const named = (n) => { const e = n?.nodeType === 1 ? n : n?.parentElement; return e ? `${e.closest('[data-panel]')?.dataset.panel ?? 'page'} ${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''} "${e.textContent.slice(0, 30)}"` : 'gone' }
         new MutationObserver(() => { if (document.querySelector('[data-testid=panel][data-state=waiting], [data-testid=panel-progress], [data-testid=refresh][aria-busy=true]')) window.__seen.waiting++ }).observe(document, { subtree: true, childList: true, attributes: true })
-        new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__seen.shift += e.value }).observe({ type: 'layout-shift' })
+        new PerformanceObserver((l) => { for (const e of l.getEntries()) { window.__seen.shift += e.value; window.__seen.what.push(...e.sources.map((s) => `${named(s.node)} ${[s.previousRect, s.currentRect].map((r) => [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 10) / 10)).join(' -> ')}`)) } }).observe({ type: 'layout-shift' })
       })
       const [n1, e1] = [sent(), ends().at(-1)]
       await page.clock.fastForward(31_000)
       const read = await until(() => sent() >= n1 + 14)
       await until(() => page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-meta]')].every((m) => /just now| [0-5] s ago/.test(m.textContent))))
       const after = { sent: sent() - n1, moved: ends().at(-1) - e1, ...(await page.evaluate(() => window.__seen)), metas: await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-testid=panel-meta]')].map((m) => m.textContent.replace(/\s+/g, ' ')))]) }
-      check('[again] a dashboard whose range ends now is read again after 30 s: every query once, over a later window; no panel says it waits, and nothing moves', read && after.sent === 14 && after.moved >= 30 && after.waiting === 0 && after.shift === 0, JSON.stringify(after))
+      check('[again] a dashboard whose range ends now is read again after 30 s: every query once, over a later window; no panel says it waits, and nothing moves but the unit after a figure with other digits', read && after.sent === 14 && after.moved >= 30 && after.waiting === 0 && after.what.every((w) => /\bvz-stat-unit\b/.test(w)), JSON.stringify(after))
 
       // Somebody reads one panel: it is not drawn anew under them, the others are.
       const cpuEnd = () => page.evaluate(() => document.querySelector('[data-panel=rate_by_service] [data-testid=panel-meta]').textContent.replace(/\s+/g, ' ').trim())
@@ -698,7 +699,7 @@ async function main() {
         return route.continue()
       })
       await page.clock.fastForward(31_000)
-      await page.waitForSelector('[data-panel=requests][data-state=behind]', { timeout: 20000 }).catch(() => {})
+      for (const id of ['requests', 'cpu']) await page.waitForSelector(`[data-panel=${id}][data-state=behind]`, { timeout: 20000 }).catch(() => {}) // each when its own query has failed
       const behind = await page.evaluate(() => ({ marks: [...document.querySelectorAll('[data-testid=not-updated]')].map((m) => `${m.closest('[data-panel]')?.dataset.panel}: ${m.textContent.replace(/\s+/g, ' ')}`), failed: document.querySelectorAll('[data-testid=panel][data-state=failed]').length, value: document.querySelector('[data-panel=requests] [data-testid=stat-value]')?.textContent ?? null, said: document.querySelector('[data-testid=load-summary]').textContent.replace(/\s+/g, ' ').trim() }))
       check('[again] two panels that cannot be read again keep their figures and say for how long they are not updated; why is said once, above them', behind.marks.length === 2 && behind.marks.every((m) => /^(requests|cpu): Not updated for \d+ s$/.test(m)) && behind.failed === 0 && behind.value === value && behind.said === '2 of 12 panels are not updated: viz is busy.', JSON.stringify(behind))
       await axe(page, 'dashboard, two panels not updated', check)
@@ -746,19 +747,19 @@ async function main() {
       const cut = { ...(await figures()), marks: await page.locator('[data-testid=not-updated]').count(), banner: await text(page, '[data-testid=offline-banner]'), alerts: await page.evaluate(() => [...document.querySelectorAll('[role=alert]')].map((a) => a.dataset.testid).join()), said: await text(page, '[data-testid=load-summary]') }
       check('[offline] Refresh without a network: every figure and line stays, each panel says for how long it is not updated, and why is said once, in a banner at the top', JSON.stringify([cut.stats, cut.lines, cut.rows]) === JSON.stringify([before.stats, before.lines, before.rows]) && cut.marks === 12 && cut.alerts === 'offline-banner' && cut.said === '', JSON.stringify(cut))
       await axe(page, 'dashboard without a network', check)
-      await ctx.setOffline(false)
-      await page.clock.fastForward(10_000)
+      await ctx.setOffline(false) // the browser says so, and the page tries at once
       await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).catch(() => {})
       await page.waitForFunction(() => !document.querySelector('[data-testid=not-updated]'), null, { timeout: 8000 }).catch(() => {})
       check('[offline] … and when it is back, the banner goes and the panels are read again without a press', !(await page.$('[data-testid=offline-banner]')) && !(await page.$('[data-testid=not-updated]')))
-      // Opened without a network: nothing to keep, so the page says that viz did not answer, and comes by itself when it does.
-      await page.route('**/api/**', (r) => r.abort('internetdisconnected'))
+      // The network goes between the sign-in and the list: nothing to keep, so the page says that viz did not answer, and comes by itself when it does.
+      // (Without any answer the sign-in form says so itself: e2e/keys.cjs.)
+      await page.route('**/api/**', (r) => (/\/whoami$/.test(new URL(r.request().url()).pathname) ? r.continue() : r.abort('internetdisconnected')))
       await page.goto(`${APP}/dashboards`)
       await page.waitForSelector('[data-testid=list-error]', { timeout: 8000 }).catch(() => {})
       const none = await text(page, '[data-testid=list-error]')
       await page.unroute('**/api/**')
       await page.clock.fastForward(10_000)
-      check('[offline] a list opened without a network says that viz did not answer, and comes by itself once it does', /^viz did not answer\s?Check your connection\. This page tries again by itself\./.test(none ?? '') && (await page.waitForSelector('[data-testid=dashboard-row]', { timeout: 8000 }).then(() => true, () => false)), String(none))
+      check('[offline] a list whose first read finds no network says that viz did not answer, and comes by itself once it does', /^viz did not answer\s?Check your connection\. This page tries again by itself\./.test(none ?? '') && (await page.waitForSelector('[data-testid=dashboard-row]', { timeout: 8000 }).then(() => true, () => false)), String(none))
       check('no script error', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }

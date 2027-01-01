@@ -111,6 +111,15 @@ const LIST = [
   m('an empty page box stands while the API is asked who the key is (the banner then moves it)', ['shift'], 'src/shell/AppShell.tsx', 'if (!wait.shown) return null', 'if (!wait.shown) return <div className="vz-page" />'),
   m('the address is written with the router\'s default: the page goes to the top after a change of form', ['shift'], 'src/explore/ExplorePage.tsx', 'replace, resetScroll: false }),', 'replace }),'),
   m('the table prepared for an earlier result is shown for a later one', ['flow'], 'src/explore/ExplorePage.tsx', 'if (have && have.aligned === a && have.chart === c) return have.table', 'if (have) return have.table'),
+  // ---- the platform review's findings (ONLY=platform:)
+  m('platform: APP-F6: Run with a changed query while another runs is dropped', ['found'], 'src/explore/ExplorePage.tsx', 'if (loadingRef.current && next === committedRef.current.trim()) return', 'if (loadingRef.current) return'),
+  m('platform: APP-F7: an editor whose file does not load is not said', ['found'], 'src/explore/ExplorePage.tsx', '<Boundary fallback={() => asText} onError={setLost}>', '<Boundary fallback={() => asText}>'),
+  m('platform: APP-F8: a range that ends before it starts is an empty page', ['found'], 'src/explore/ExplorePage.tsx', 'const emptyRange = q !== \'\' && ', 'const emptyRange = false && '),
+  m('platform: APP-F9: a key with a character no key has is sent', ['unit', 'signin'], 'src/shell/session.tsx', '/[^\\x21-\\x7e]/.test(typed)', '/^$/.test(typed)'),
+  m('platform: APP-F12: the table reads NaN as the value before it', ['unit', 'found'], 'src/lib/series.ts', '  if (s.nan !== undefined) return { last: NaN, lastAt: s.nan }\n', ''),
+  m('platform: APP-F14: an answer about the old key signs the tab in again', ['signin'], 'src/shell/session.tsx', 'if (held.current !== asked) return', 'if (held.current === null) return'),
+  m('platform: APP-F15: a sign-in waits for an answer for ever', ['signin'], 'src/shell/session.tsx', 'const WHOAMI_FOR_MS = 15_000', 'const WHOAMI_FOR_MS = 15_000_000'),
+  m('platform: code defect 3, an exact answer is called old because its step was written another way', ['unit', 'found'], 'src/lib/describe.ts', ' || sameWindow(result.window, window)', ''),
   // ---- what the gateway serves
   m('serve.json: /settings is not a document (a reload there would be a 404)', U, 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"]', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/connect"]'),
   m('serve.json: the policy allows inline scripts', U, 'serve.json', "script-src 'self';", "script-src 'self' 'unsafe-inline';"),

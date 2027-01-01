@@ -158,6 +158,25 @@ test('every error code a page names is one the code raises, and every one is lis
   assert.deepEqual([...bad], [], 'kebab-case names on the pages that are not error codes')
 })
 
+test('the address that an error gives as its type leads to the row of its code, for every code that the services raise', () => {
+  const { prefix, page } = f.site.problems
+  // what the services write into `type` is the address that the contract gives
+  for (const file of ['control/src/errors.ts', 'mcp/src/index.ts', 'mcp/src/rest.ts']) {
+    const types = [...readFileSync(join(ROOT, file), 'utf8').matchAll(/\btype: (`[^`]*`|'[^']*')/g)].map((m) => m[1]).filter((t) => t.includes('http'))
+    assert.ok(types.length >= 1, `${file} writes no type`)
+    for (const t of types) assert.match(t, new RegExp(`^\`${site.origin}${prefix}\\$\\{[a-z.]+\\}\`$`), `${file}: ${t}`)
+  }
+  const codes = [...new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))].sort()
+  assert.deepEqual(Object.keys(site.problems), codes)
+  for (const code of codes) {
+    assert.equal(site.problems[code], `${page}#code-${code}`)
+    const row = site.files[page].text.split(`<tr id="code-${code}">`)
+    assert.equal(row.length, 2, `${page} has one row with the id code-${code}`)
+    assert.match(row[1].split('</tr>')[0], new RegExp(`^<td data-key><code>${code}</code></td>.*<td data-label="What to do">[A-Z].{15,}</td>$`), code)
+    assert.doesNotMatch(row[1].split('</tr>')[0], /\{message\}/, `${code}: what the error says is named as it is called there`)
+  }
+})
+
 test('the numbers on the pages are the code\'s: limits, lifetimes and rate limits come from tables generated from it', () => {
   const mcpPage = md['/docs/mcp.md']
   for (const r of f.oauth.rateLimits) assert.ok(mcpPage.includes(`| ${r.limit.toLocaleString('en-US')} | ${r.period} s |`), r.name)

@@ -117,6 +117,20 @@ const LIST = [
   // ---- [reload]
   ['[reload] a failed panel does not keep the place of its text form (what is under it moves up when the failure comes)', ['reload'], 'src/dashboards/PanelView.tsx', '{drawn && (blocked || !result) && (', '{drawn && !blocked && !result && ('],
   ['[reload] a figure waits one line tall, whatever its words take', ['reload'], 'src/dashboards/PanelView.tsx', '{reducerWords(panel.options?.reduce)} of {range}.', '{reducerWords(panel.options?.reduce)}'],
+  // ---- D122, read again by itself, and the findings of the platform review (SET=d122)
+  ['[again] the dashboard is not read again by itself', ['again'], 'src/dashboards/DashboardsPage.tsx', '{ every: turn.endedAt ? every : null,', '{ every: null,', 'd122'],
+  ['[again] `time.refresh` is accepted and ignored', ['unit', 'again'], 'src/dashboards/model.ts', '  return asked === null ? Math.max(READ_EVERY_MS, stepSec * 1000) : Math.max(REFRESH_FLOOR_MS, asked * 1000)', '  return Math.max(READ_EVERY_MS, stepSec * 1000)', 'd122'],
+  ['[again] a range that has ended is read again', ['unit', 'again'], 'src/dashboards/model.ts', '  if (!to.startsWith(\'now\')) return null\n  const asked', '  const asked', 'd122'],
+  ['[again] a panel somebody is reading is drawn anew under them', ['unit', 'again'], 'src/dashboards/later.ts', '      if (job.busy()) continue\n', '', 'd122'],
+  ['[again] what the page read by itself is drawn during a scroll', ['unit'], 'src/dashboards/later.ts', 'const still = AFTER_SCROLL_MS - sinceScroll()', 'const still = 0 * sinceScroll()', 'd122'],
+  ['[again] a hidden page reads', ['unit', 'again'], 'src/lib/readAgain.ts', 'if (visibleSince === null || connection.lost) return null', 'if (visibleSince === null) visibleSince = 0\n  if (connection.lost) return null', 'd122'],
+  ['[again] a query viz refuses as it is written is asked again for ever', ['unit'], 'src/dashboards/store.ts', 'const isFinal = (error: unknown): boolean => ', 'const isFinal = (error: unknown): boolean => error === undefined && ', 'd122'],
+  ['[offline] a read that fails takes the figures off the screen', ['unit', 'offline'], 'src/dashboards/store.ts', 'next = { ...this.newest(id), waiting: false,', 'next = { ...IDLE, waiting: false,', 'd122'],
+  ['[offline] figures that could not be read again do not say so', ['again', 'offline'], 'src/dashboards/PanelView.tsx', '{behind ? (\n                <NotUpdated', '{behind && !result ? (\n                <NotUpdated', 'd122'],
+  ['[found] APP-F13: of several values of a variable one is shown as chosen', ['found'], 'src/dashboards/DashboardsPage.tsx', 'const chosen = bound?.all ? [ALL] : (bound?.values ?? [])', 'const chosen = bound?.all ? [ALL] : (bound?.values ?? []).slice(0, 1)', 'd122'],
+  ['[found] APP-F16: while a search is answered the list is from 1970', ['found'], 'src/shared/useRead.ts', 'at: fromDevice(own ? q.dataUpdatedAt : shown)', 'at: fromDevice(q.dataUpdatedAt)', 'd122'],
+  ['[found] APP-F18: the text for an agent leaves out the panels that failed', ['found'], 'src/dashboards/DashboardsPage.tsx', 'return dashboardText(resolved, digests, w, without)', 'return dashboardText(resolved, digests, w)', 'd122'],
+  ['[found] APP-F19: a panel does not say what it leaves out', ['unit', 'found'], 'src/dashboards/textForm.ts', 'return parts.length ? `Not drawn yet: ${parts.join(\', \')}.` : null', 'return null', 'd122'],
   // ---- what the gateway serves
   ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings", "/connect"]'],
 ]
@@ -125,7 +139,7 @@ if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, LIST.map(([name,
 const only = process.env.ONLY
 const part = process.env.PART
 // PART=unit: only the mutants a unit test is asked to catch.
-// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's.
+// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's; SET=d122 reading again by itself.
 const set = process.env.SET
 const list = (only ? LIST.filter(([name]) => name.includes(only)) : LIST).filter(([, checks]) => part !== 'unit' || checks.includes('unit')).filter((m) => !set || m[5] === set)
 // No colours, which vitest adds on a CI machine: the failed tests' names are read from its lines.

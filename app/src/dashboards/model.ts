@@ -275,9 +275,13 @@ export function exploreSearch(expr: string, from: TimeSpec, to: TimeSpec): { q: 
   return { q: expr, from, to }
 }
 
-/** A window as the time fields read a range, without its length and zone: "18 Nov 09:30 to 12:30", or both days when it spans two. */
+/**
+ * A window as the time fields read a range, without its length and zone: "18 Nov 09:30 to 12:30", or both days when it spans two. One of
+ * an hour or more is read to the minute: a range that follows the clock ends on another second each time it is read.
+ */
 export function rangeWords(startSec: number, endSec: number, nowMs: number, zone: Zone = LOCAL): string {
-  return readRange(absoluteSpec(startSec), absoluteSpec(endSec), nowMs, zone).text.split(', ').slice(0, -2).join(', ')
+  const at = (sec: number) => absoluteSpec(endSec - startSec >= 3600 ? Math.floor(sec / 60) * 60 : sec)
+  return readRange(at(startSec), at(endSec), nowMs, zone).text.split(', ').slice(0, -2).join(', ')
 }
 
 /** What a panel calls one of its queries where a person reads it: a table column's title, a fixed legend ("p95"), else the query's id. */
