@@ -7392,7 +7392,8 @@ it, one trace, its logs, and back.
    for it.
 7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
    `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
-   worked before gives the same answer, with some sentences and warnings worded anew. `resultType` gains `traces` and `logs`. A program that reads
+   worked before gives the same answer, with some sentences and warnings worded anew; only a
+   table without a `step` asks with another one (point 11). `resultType` gains `traces` and `logs`. A program that reads
    `structuredContent` over MCP now has to ask for it (point 10); the JSON agent API is unchanged.
 8. **Scopes are unchanged**: `read`. For an API key that is no news: the same key already reads both
    signals from the Tempo and Loki APIs. For an application signed in with OAuth it is, because neither
@@ -7411,6 +7412,20 @@ it, one trace, its logs, and back.
    structured copy beside the text. No tool declares an `outputSchema`, so no client may count on
    one. The text has to be enough by itself: every id, cursor and revision that a next call takes is
    in it whole (a test compares it with the structured copy).
+11. **An answer says what its numbers stand for, and repeats nothing.** An agent was given an alert
+   and these tools and nothing else (`spikes/s26-mcp-signals`). It found the cause; what it read
+   wrongly, or had to ask twice, decided these. A table without a `step` asks with the step of its
+   buckets, so that a row holds all of a count; with a finer step, a window shorter than the step, or
+   an end that no bucket reaches, it says what is missing. A refusal says how many calls of the
+   suggested range cover the whole. A filter is blamed for an empty answer only when lines were read
+   for it. One instant has one value a series. A series unlike its peers is "far from the other
+   series": the comparison is within one answer and is no finding. What is only counted is named, up
+   to three kinds; the children of a span are grouped as the summary groups spans, failed ones first;
+   a trace that says what the one above it says is an id, a start and a duration. Points stand at
+   their time of day. `increase()`, the status `unset` and the library that recorded a span are
+   explained in the answers that have them. The structured copy keeps its fields. Adding the points
+   of a bucket up instead would be wrong for everything but a count, and this server does not know
+   which query is one.
 
 Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
 have been written by a stranger is what the marking is for, and it was already true of a label.

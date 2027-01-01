@@ -12,6 +12,7 @@ The HTTP APIs are under `/api/v1/` and keep their meaning within `v1`: fields an
 
 ## Recent changes {#recent}
 
+- **January 2027.** An agent's table of numbers (`query` with `"format": "table"`) asks, without a `step`, for one point a bucket: a row of counts holds all of them, where it held the last point of each bucket. The points of `series` are shown by time of day, and the badge `OUTLIER` of a dashboard's panel is now `FAR FROM THE OTHERS`. The JSON answers have the same fields.
 - **January 2027.** Agents read traces and logs: `query`, `validate_query` and `search_telemetry` take TraceQL and LogQL, and the new tool `get_trace` reads one trace. **An application that was connected before has to be approved again for it**, because the page it was approved on said "metrics"; until then it reads metrics as before, and the answer says what to do ([Connected before](/docs/mcp#connected-before)). API keys with the scope `read` need nothing. `/api/v1/plan` says what a TraceQL or LogQL query would read. The tool `annotate`, which could only refuse, is gone.
 - **January 2027.** An MCP tool answers with text alone. A program that reads `structuredContent` asks for it with `"_meta": {"sh.bitcru.viz/structured": true}`, or calls the JSON mirror, whose answers are unchanged.
 - **January 2027.** `validate_query` gives the query engine's own verdict on a PromQL expression, and warns of every aggregation that takes the buckets from `histogram_quantile`.
