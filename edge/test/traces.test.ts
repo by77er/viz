@@ -237,15 +237,21 @@ describe('OTLP/HTTP traces', () => {
 
   it('puts a span together once that is over 256 KiB by more than such counts', () => {
     const g = new Gen(rng(5))
-    const events = (len: number) => Array.from({ length: 128 }, () => ({ t: NOW, name: 'e', attrs: [['a', { s: 'x'.repeat(len) }]] as Attrs, dropped: 1 }))
+    const events = (n: number, attrs: Attrs) => Array.from({ length: n }, () => ({ t: NOW, name: 'e', attrs, dropped: 1 }))
+    const text = (len: number): Attrs => [['a', { s: 'x'.repeat(len) }]]
+    const letters: Attrs = Array.from({ length: 30 }, (_, i) => [`k${i}`, { s: 'é'.repeat(5000) }])
+    // Every list that fits is written once.
     const written = vi.spyOn(Buf.prototype, 'strU32')
-    // Each event takes 55 bytes more than its text, and 66 or so with its count: the first span fits without the counts, the second does not.
-    for (const [len, rows, most] of [[1950, 1, 2 * 128], [2000, 0, 128]] as const) {
+    for (const [what, sent, rows, lists] of [
+      ['fits without its counts', events(128, text(1950)), 1, 2 * 128],
+      // Refused at the event that is past the limit by itself, each taking 2,355 bytes.
+      ['does not fit without them', events(128, text(2300)), 0, 111],
+      ['does not fit in bytes, though it does in characters', events(1, letters), 0, 1],
+    ] as const) {
       const c = new SpanCollector(DEFAULT_LIMITS, Number(NOW / 1_000_000n))
       written.mockClear()
-      decodeTracesProto(tracesProto([{ attrs: [], scopes: [{ spans: [span(g, { name: 's', end: NOW, attrs: [], events: events(len), links: [] })] }] }]), c)
-      expect([c.nRows, c.rejectedTotal]).toEqual([rows, 1 - rows])
-      expect(written.mock.calls.length).toBeLessThanOrEqual(most)
+      decodeTracesProto(tracesProto([{ attrs: [], scopes: [{ spans: [span(g, { name: 's', end: NOW, attrs: [], events: [...sent], links: [] })] }] }]), c)
+      expect([c.nRows, c.rejectedTotal, written.mock.calls.length], what).toEqual([rows, 1 - rows, lists])
     }
     written.mockRestore()
   })

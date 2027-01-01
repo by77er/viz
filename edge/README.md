@@ -1096,8 +1096,10 @@ What the tests hold, each of which fails on the sources before the change:
 - *A long value* (`test/logs.test.ts`): refused past 8,192 bytes while nothing is set, stored whole up to 65,535 when `INGEST_LOG_VALUE_BYTES`
   says so (OTLP and Loki, protobuf and JSON), with the limits beside it unchanged; a setting out of range refuses the logs and nothing else.
 - *What an event or a link left out* (`test/traces.test.ts`) is stored as its attribute `otel.dropped_attributes_count`, unless it has one of that
-  name or 128 already, and a span that is over 256 KiB only with these counts is stored without them.
-- *The unit `1/s`* (`test/otlp.test.ts`) is `_per_second`, as a unit in braces over `s` is.
+  name or 128 already, and a span that is over 256 KiB only with these counts, of events or of links, is stored without them. So they refuse no
+  span; but they count towards the 16 MiB that a request may decode into, and a request just below that is refused whole with 413.
+- *A unit that begins with `1/`* (`test/otlp.test.ts`) is written without the 1, as a unit in braces over `s` is: `1/s` is `_per_second`, `1/min`
+  `_per_minute`, `1/{request}` nothing; `11/s` keeps its number.
 - *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values`, or with `null`, refused alone, exactly 128 names stored and 129 refused, and streams with neither
   `job` nor `instance` spread over the tenant's shards.
 
@@ -1107,20 +1109,20 @@ reason for a name. Then every request for logs and traces over OTLP is the same 
 with another reason, because the name is no longer one), and 489 damaged metrics requests: 103 that were refused whole are taken, and 386 are refused with another word of what is malformed.
 
 Against the release with that (6da3586e, 10,254 requests of seed 1): 46 are different, all of them traces that have such counts on an event or a link. With the
-counts and the unit `1/s` taken back in a copy, none is, for seeds 1 and 2 (10,476 requests).
+counts and the rule for units that begin with `1/` taken back in a copy, none is, for seeds 1 and 2 (10,476 requests).
 
 **Decode time**, ordinary bodies of 8,200 items, lower quartile of 30 runs taken by turns with `main` (measured here, load 1 to 3): OTLP logs 25.6 ms and 26.8 ms on `main`, as JSON
 48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
 8,200 entries. Long values, the counts of events and links and the scope's checked list, which came after, change nothing of it:
 in four processes of each, by turns, spans 41.9 to 48.0 ms (41.4 to 47.9 before them) and OTLP logs 26.5 to 28.4 (25.8 to 29.7).
 
-`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, with long values and the counts of events and links: 330 of 330; `tsc` clean. Real senders with the files of "Send data" as printed
+`npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, with long values and the counts of events and links: 333 of 333; `tsc` clean. Real senders with the files of "Send data" as printed
 (Prometheus, the Collector, Alloy, Promtail; `e2e/suites/ingest-senders.e2e.mjs`) against a whole viz on this machine: 5 of 5.
 
 **Other readers.** `scripts/otel-corpus.mjs` now sends scopes, event names, counts of dropped attributes and metadata names to be mended. Seeds 1 and 2, scale 2 (3,949 spans, 11,576 log entries):
 flushed and read back by `engine/storage/readback`, and by PyArrow 27.0.0 and DuckDB 2.0.1 (549,225 checks), without a difference from what the generator expects.
 
-**Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): every mutant of this change is killed, 53 of 53 of `beside`, `value`, `dropped` and `unit`
+**Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): every mutant of this change is killed, 63 of 63 of `beside`, `value`, `dropped` and `unit`
 in the last run, and so are the six of "A refusal keeps the data". Of the 20 named `levels:`, which the change touches, 19: "a metric without points is
 refused" lives, as below. Two older mutants lived
 at first, because the tests that caught them had shown something that is no longer refused: "a value past the limit not read" (they now have a value cut short) and
@@ -1173,6 +1175,8 @@ at first, because the tests that caught them had shown something that is no long
 | beside: the bytes of an entry that was added are forgotten | never costs a record: what does not fit in the row's limits is left out |
 | beside: a value that the record replaces counts twice | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
 | beside: a scope's name is added to a record that has one of its own | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources, with values of up to 65,535 bytes |
+| beside: a scope's count is added to a record that has one of its own | never costs a record: what does not fit in the row's limits is left out |
+| beside: a short value that is not ASCII counts as its characters | never costs a record: what does not fit in the row's limits is left out |
 | beside: an event name with a NUL byte or too long is stored | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
 | beside: what was added is not put in order | is what the three lists make together, and what stands beside them as far as there is room, for 400 random resources |
 | beside: a scope name with a NUL byte or too long is stored | never costs a record: what does not fit in the row's limits is left out |
@@ -1192,6 +1196,8 @@ at first, because the tests that caught them had shown something that is no long
 | value: a level over 64 KiB is written out of order | a level with more than a record may have is not written out for what is left of it |
 | value: a level over 64 KiB is written without the levels above it | a level with more than a record may have is not written out for what is left of it |
 | value: a level over 64 KiB is written out for every scope | a level with more than a record may have is not written out for what is left of it |
+| value: a level over 64 KiB is put together for every record | a level with more than a record may have is written out once many records replace values of it |
+| value: values that meet are cut when the first is as long as the limit | values that meet at one name are over the limit together, though the first alone is as long as a value may be |
 | value: the event name keeps the limit of 8,192 bytes | holds at every level, for values that are joined, and for what stands beside the attributes |
 | value: the scope name keeps the limit of 8,192 bytes | holds at every level, for values that are joined, and for what stands beside the attributes |
 | dropped: the count of an event is lost (protobuf) | stores every span exactly, in protobuf, JSON and gzip, in the traces pool only |
@@ -1203,8 +1209,14 @@ at first, because the tests that caught them had shown something that is no long
 | dropped: the count refuses a span whose event has 128 attributes | stores how many attributes an event or a link left out as one of its attributes, and refuses no span for it |
 | dropped: off by one, no count beside 127 attributes | stores how many attributes an event or a link left out as one of its attributes, and refuses no span for it |
 | dropped: the counts refuse a span that is over 256 KiB only with them | stores how many attributes an event or a link left out as one of its attributes, and refuses no span for it |
+| dropped: the counts of links refuse a span that is over 256 KiB only with them | stores how many attributes an event or a link left out as one of its attributes, and refuses no span for it |
+| dropped: entries are counted in place of names | stores how many attributes an event or a link left out as one of its attributes, and refuses no span for it |
+| dropped: a span that is too large without its counts is put together again | puts a span together once that is over 256 KiB by more than such counts |
+| dropped: a span that is too large without its counts is put together to its end | puts a span together once that is over 256 KiB by more than such counts |
 | dropped: a JSON count of the wrong type refuses the request | a JSON count of the wrong type on an event or a link is as if it were not there |
 | unit: 1/s is written _1_per_second | maps gauges and cumulative sums identically from protobuf, JSON and gzip, and answers in kind |
+| unit: a 1 is taken away in front of anything | maps gauges and cumulative sums identically from protobuf, JSON and gzip, and answers in kind |
+| unit: a 1 before a blank stays | maps gauges and cumulative sums identically from protobuf, JSON and gzip, and answers in kind |
 | route: Loki streams with neither job nor instance all go to one shard | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
 | route: a stream with an instance and no job is routed by itself | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
 | route: a stream without a sender is routed by its place in the push | routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant's shards |
