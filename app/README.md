@@ -761,15 +761,17 @@ All of this ran on GitHub's runners on 1 January 2027 against the mock, or the l
 
 | Suite | Result |
 |---|---|
-| Unit tests, `tsc`, tokens | 493 of 493; no type error; 781 of 781, no literal value |
-| `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 127, 154, 140 and 182, all pass |
+| Unit tests, `tsc`, tokens | 507 of 507; no type error; 781 of 781, no literal value |
+| `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 153, 168, 140 and 184, all pass |
 | `e2e/layers.cjs`; `errors.cjs`, `prod.cjs` and `spacing.cjs` | 212; 14, 32 and 479, all pass |
 | `e2e/connect.cjs` and `connect-flow.cjs` (the consent page) | 955 and 52, all pass |
 | The design system's checks and its quick audit | 895 and 180, all pass |
 | `e2e/contract.cjs` and `real.cjs`, on the local stack | 174 and 31, all pass |
 | `docs`; `deploy` with its gateway, and `e2e`'s `findings.test.mjs` (both here) | 51; 505 and 439, and 1, all pass |
 
-Firefox and WebKit were not run for this change; the run of every Monday has them.
+Firefox and WebKit were not run for this change; the run of every Monday has them. Not run again after the repairs of the design review: the consent
+page, the design system's checks, `docs`, the gateway and `findings.test.mjs`. After the browser suites and the budgets below only one rule of CSS, comments and mutants
+changed, and the suites ran again with that rule; the budgets did not.
 
 **The checks fail without the change.** The four suites were run over the `src/` of `main` (92ef60f9): 104 checks fail there (monitors 44,
 dashboards 28, app 19, keys 13). Thirteen parts of the suites ended early there, at something that `main` does not have, so the checks after that
@@ -778,17 +780,25 @@ read that is due while somebody scrolls, and of the head that keeps its place at
 `main` too: APP-F12 (repaired there before this change), axe's, and those that hold the change back (a range that has ended is not read again;
 on a device whose clock is right nothing is said).
 
+After the design review the parts of its repairs were run over the app as the reviewer had it (80ba5e79): 40 checks fail there. Three of those
+added then pass there too, and hold what was right: names of 60 characters in the list, at 320 and 400 px, and Explore's query that runs by itself
+when the connection is back.
+
 **Mutants**, each on a copy, run once after the last change to what it breaks:
 
 | List | Mutants | First run | Now |
 |---|---|---|---|
-| `mutants-monitors.cjs` | 26 | 24 killed | 26 killed |
-| `mutants-dashboards.cjs` (`SET=d122`) and one of its `reload` mutants | 18 | 16 killed | 18 killed |
+| `mutants-monitors.cjs` | 36 | 33 killed | 36 killed |
+| `mutants-dashboards.cjs` (`SET=d122`, `SET=told`) and one of its `reload` mutants | 28 | 26 killed | 28 killed |
 | `mutants-keys.cjs` | 7 | 7 killed | 7 killed |
 | `mutants.cjs`: the findings, and older ones whose text changed | 25 | 22 killed | 25 killed |
 | `scripts/recording-mutants.mjs`: the five of a recording's refusal, whose words changed | 5 | 5 killed | 5 killed |
 
+After the design review the 20 new ones ran, and 19 older ones whose text or words had changed: 39, all killed now.
+
 What survived its first run, and why:
+- **"chart-of-a-deleted"**: the check moved the page's clock while the chart's answer was on its way, which ended it as one without an answer. It waits for it now.
+- **"failed-write-shown"**, killed at first; rewritten after the review because its text had changed, it no longer reached the screen. It does now.
 - **"you-unknown"** and **"below-as-above"**: none of the checks it was given to asked. `src/monitors/model.test.ts` and the section `key` do.
 - **"a query viz refuses as it is written is asked again for ever"**: the mutant changed nothing that could be seen; it was written anew.
 - **"a failed panel does not keep the place of its text form"**: it was checked in a section that has no failed panel.
@@ -797,27 +807,29 @@ What survived its first run, and why:
   takes the time out of the other answers now.
 - **"a typed query outlives the sign-out"** (APP-F26): leaving Explore removed it before the sign-out did. The check puts one there.
 
-**The budgets** (4x CPU, Fast 4G; 75th percentiles in ms, `main` → now; 15 to 20 runs each on a GitHub runner, not the reference machine, so the
+**The budgets** (4x CPU, Fast 4G; 75th percentiles in ms, `main` → now, after the repairs; 15 to 20 runs each on a GitHub runner, not the reference machine, so the
 difference is what counts):
 
 | | 1440 px | 400 px, touch |
 |---|---|---|
-| Dashboard: press on its name to its page (limit 100) | 54 → 54 | 68 → 69 |
-| Press on another range to the panels that wait (100) | 43 → 49 | 52 → 62 |
-| Monitor: press on its name to its page (100) | 40 → 40 | 56 → 56 |
-| Its chart, after the answer (100) | 39 → 41 | 37 → 37 |
-| Acknowledge, to the pressed frame (50) | 20 → 19 | 36 → 35 |
+| Dashboard: press on its name to its page (limit 100) | 65 → 67 | 79 → 82 |
+| Press on another range to the panels that wait (100) | 51 → 60 | 62 → 69 |
+| Its slowest panel on or off screen, after its answer | 62 → 69 | 74 → 75 |
+| Monitor: press on its name to its page (100) | 48 → 48 | 64 → 64 |
+| Its chart, after the answer (100) | 39 → 41 | 37 → 39 |
+| Acknowledge, to the pressed frame (50) | 24 → 23 | 39 → 39 |
 | Layout shift on a monitor's page (0.05) | 0.006 → 0.005 | 0 → 0.006 |
-| Explore: Run query, to the pressed frame (50) | 9 → 9 | 12 → 12 |
-| Chart to table (100) | 29 → 29 | 43 → 42 |
-| Longest interaction in Explore (200) | 32 → 48 | 48 → 48 |
+| Explore: Run query, to the pressed frame (50) | 9 → 10 | 13 → 19 |
+| The same press, to the button that says it is busy | 24 → 46 | 36 → 63 |
+| Chart to table (100) | 29 → 30 | 41 → 42 |
+| Longest interaction in Explore (200) | 48 → 48 | 48 → 56 |
 
-The slowest panel's first paint after another range is over its 100 ms at 1440 px with and without this change (137 → 134). The first measurement
+Explore's Run query says 22 to 27 ms later that it is busy: the one cost of this change that is more than a frame. An earlier measurement
 found a shift of 0.129 on a monitor's page at 400 px, in every run: the list does not know whether a notification arrived, so the head said
 less until the monitor's own answer, and was a line shorter. It keeps that room now.
 
 **While somebody scrolls** (`node e2e/measure-reading.cjs --compare <main's app>`): a dashboard of 20 panels that is read again every 10 s, scrolled for
-24 s, 5 runs each in turns, medians, on a GitHub runner and not the reference machine. The browser reported no task over 50 ms in any run.
+24 s, 5 runs each in turns, medians, on a GitHub runner and not the reference machine. The browser reported no task over 50 ms, but for one of 96 ms in one run at 1440 px, with stops.
 
 | Frames dropped (range) | `main`, which reads nothing again | First version | As it is |
 |---|---|---|---|

@@ -30,4 +30,4 @@ be able to tell whether what they see is so now, and if it is not, how old it is
 
 `compare/<name>-<theme>-<width>.png`: before (`main` at 92ef60f9) at the left, after at the right, both themes, 1440 and 400 px wide, on
 the mock with the same data and steps, at one image pixel per CSS pixel. On the phone the two pictures of a dashboard's panels are
-scrolled to the first panel. They come from `app/e2e/told-shots.cjs`.
+scrolled to the first panel. They are stored with 256 colors, chosen so that the small marks keep theirs. They come from `app/e2e/told-shots.cjs`.
