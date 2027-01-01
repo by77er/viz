@@ -26,14 +26,14 @@ add('dashboard-quiet', 'Checkout overview, nothing fires', () => ({ charts: true
 add('dashboard-trouble', 'Checkout overview, some panels not answered', () => ({ charts: true, body: dashboard({ age: '8 of 11 panels updated just now',
   board: board([D.requests(), D.errors(), D.slowest(), D.budget({ says: `Gone in ${q('1 d 2 h')}, read ${q('5 min')} ago`, facts: 'Read at 15:11. Three attempts since then were not answered.' }),
     D.latency({ chart: 'latency-old', note: ['warn', `Not updated for ${q('5 min')}`], facts: `Read at 15:11. Three attempts since then were not answered in ${q('10 s')}. viz tries again every ${q('30 s')}.` }),
-    D.errorsBy({ note: ['critical', 'No answer'], body: missing(`The query was stopped after ${q('10 s')}. A shorter range, or one route instead of all, answers sooner.`, button('Try again', 'data-size="sm"') + button('Open in Explore', 'data-size="sm" data-quiet')) }), D.requestsBy(), D.deps()].join('')) }) }))
+    D.errorsBy({ note: ['critical', 'No answer'], facts: `viz said: ${code('timeout: the query ran for more than 10 s')}`, body: missing(`The query was stopped after ${q('10 s')}. A shorter range, or one route instead of all, answers sooner.`, button('Try again', 'data-size="sm"') + button('Open in Explore', 'data-size="sm" data-quiet')) }), D.requestsBy(), D.deps()].join('')) }) }))
 
 // ---- Explore ----
-add('explore', 'Explore metrics', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99), answer: `3 series. Highest: POST /v2/orders, ${q('926 ms')} at 14:46.`, below: exploreResult() }) }))
+add('explore', 'Explore metrics', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99), answer: `3 series. Highest: POST /v2/orders, ${q('926 ms')} at 14:46.`, facts: `61 points for each series, read in ${q('0.4 s')}.`, below: exploreResult() }) }))
 // a mistake is said under the field, at the word it is about, and what was probably meant is one press; the last result stays and says which query it answers
 add('explore-error', 'Explore, a query with a mistake', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99.replace('quantile</span>', 'quantil</span>').replace('class="vz-query-word">histogram_quantil', 'class="vz-query-error">histogram_quantil'), 'aria-invalid="true" aria-describedby="query-says"'),
   says: `<p class="vz-help" id="query-says" data-error role="alert">${mark('critical')}There is no function ${code('histogram_quantil')}.&ensp;${button('Use histogram_quantile', 'data-size="sm"')}</p>`,
-  answer: `<b>The previous query's result.</b> 3 series, read at 15:14.`, below: exploreResult() }) }))
+  facts: `viz said: ${code('1:1: unknown function "histogram_quantil"')}`, answer: `<b>The previous query's result.</b> 3 series, read at 15:14.`, below: exploreResult() }) }))
 const exploreLogs = (open) => () => ({ charts: true, body: explore({ mode: 'Logs', order: ['Newest first', 'Oldest first'], query: field(`{${nm('service')}="checkout-api"} | level = error`), answer: `138,582 lines, ${q('1,300 a minute')} now. They rose at 13:05.`, forms: ['Lines', 'Text', 'JSON'], adds: false, below: `${chart('logs', { plot: 'small', legend: 'none', view: 'logs' })}
   <div class="vz-stack"><div class="vz-log-tail"><p class="vz-table-caption">Paused while you read.</p>${button('Show 214 newer lines', 'data-size="sm"')}</div>${logs(open)}<div class="vz-controls">${button('Show the next 50 lines')}</div></div>` }) })
 add('explore-logs', 'Explore logs', exploreLogs(-1))

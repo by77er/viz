@@ -25,7 +25,8 @@ other. **Where a screen and this page differ, this page is right.**
 | `vz-head` | The name (`h1`, `title`), at its right the acts in one row; under both one line in `ui` | the row is `control-md` tall, `space-1`, the line 20 px |
 | The answer | The first plot, figure or row stands under the head with nothing between | from 133 px at 1440 px |
 
-In the source and for a reader the order is name, variables, state, line, acts: a name is heard before the buttons.
+In the source and for a reader the order is name, variables, state, line, acts: a name is heard before the buttons. Where the name and its acts do not fit side by side
+(half a screen, a window at 200% zoom), the acts are one row between the name and the line; neither breaks for the other.
 
 ### The line under the name
 
@@ -74,7 +75,7 @@ Widths are those of the view (container queries), except the bar's, which are th
 
 | Below | Leaves |
 |---|---|
-| 1200 px | The table beside Explore's chart goes under it; three columns on a monitor become two; an open trace takes the list's place; the hint "Ctrl K" in the search field; the example beside the sign-in |
+| 1200 px | The lists of monitors and of dashboards fold, and their field takes what its row has left; the table beside Explore's chart goes under it; three columns on a monitor become two; an open trace takes the place of the list and of the question above it; the hint "Ctrl K" in the search field; the example beside the sign-in |
 | 640 px | From the bar the word "viz", the search field's words, the tenant's name; from a head the age (unless it is old), Read again, full screen, a list's field; from a range control that shares its row the clock and the arrows; the forms of a result (Chart, Table, Text, JSON) and Step go into `⋯`; the name is `heading`; panels are one column, numbers two; lists and log lines fold |
 | 380 px, the bar | The mark; the three sections are `small` |
 
@@ -94,7 +95,8 @@ An age that is old never leaves: "Not updated for 5 min" stands on a phone too, 
 | The thing is gone | the head with its name if it is known, the line, two links | "Dana deleted this dashboard on 18 Nov at 15:20." |
 | The page itself failed | the bar stays; head and line in the view | "This page stopped working. Nothing in your viz has changed." *Load it again* |
 
-What viz itself answered is one press away in the same place ("What viz said"), in its own words and in `vz-code`.
+What viz itself answered is the first line of the `⋯` beside what failed (the panel's, Explore's): "viz said:" and its own words in `vz-code`. Where nothing failed Explore's `⋯`
+begins with what the answer took: "61 points for each series, read in 0.4 s."
 
 ## 2. A dashboard
 
@@ -212,14 +214,14 @@ Screens: `monitor` (firing), `monitor-acknowledged`, `monitor-failed` (viz did n
 
 ## 5. The two lists
 
-Screens: `monitors`, `dashboards`. The head, then the table: `data-fit`, `data-fold`, rows of `row`, a sorted head that can be pressed.
+Screens: `monitors`, `dashboards`. The head, then the table: `data-fit`, `data-fold="wide"` (six columns do not fit half a screen), rows of `row`, a sorted head that can be pressed.
 
 | | Monitors | Dashboards |
 |---|---|---|
 | In the head's row | All, Need attention, Silenced · field "Name, owner or who is told" · age · `⋯` | Tag · field "Name, purpose or owner" · age · `⋯` |
 | Line | "34 monitors. 2 firing, 1 not watching, 1 about to fire, 1 silenced, 29 quiet." | "24 dashboards, the last changed first." |
 | Columns | Monitor, State, Now, Threshold, Tells, Owner | Dashboard, What it answers, Owner, Tag, Changed, Panels |
-| Kept beside the name on a phone | Now | Changed (the date) |
+| Kept beside the name where the list folds | Now | Changed (the date) |
 | Order | firing that nobody has, not watching, firing that somebody has, about to fire, silenced, quiet; then by name | the last changed first |
 
 - The field and the filter are in the address. While they narrow the list the line counts: "3 of 34 monitors match “lag”."

@@ -8214,17 +8214,17 @@ than 400 ms, not its end.
 
 ## D119. A view is a row that says what it is, a line that says what is true, and then the data (design system, version 10)
 
-**Draft of 2026-12-24.** The parts, the rules and the composed screens are in `design-system/`; no page of
+**Draft of 2027-01-01.** The parts, the rules and the composed screens are in `design-system/`; no page of
 the app uses them yet, and no independent design review has seen them. It replaces the two-row top bar of
 D92 once the pages have moved. ("The review" below is `design-system/reviews/platform-2026-12/design.md`.)
 
 **Decision.** What stands round the data gives way to the data; the type, the colours, one blue button per
 view, truthful states and undo in place stay as they are.
 
-- **a. The first screen is counted.** A view of results gives a third or more of 1440 by 900 px to data,
-  its answer starts in the upper half, and beside the row of its name it has one row of controls (three
-  where a query is typed). What is true of the whole view is said once, in its head. `tools/first-screen.mjs`
-  counts, `tools/audit.mjs` fails.
+- **a. The first screen is counted**, at 1440 by 900, 720 by 900 and 400 by 800 px. At 1440 a view of results
+  gives a third or more of it to data, its answer starts in the upper half, and beside the row of its name it
+  has one row of controls (three where a query is typed). What is true of the whole view is said once, in its
+  head. `tools/first-screen.mjs` counts, `tools/audit.mjs` fails.
 - **b. What left each panel, and where it went.** Text form, table, description, step and "Open in
   Explore": the panel's menu, which is always visible. Age: the view's head, and "8 of 11 panels updated
   just now" with a note on the panel that is old, so one age cannot hide a panel that stopped. The limit:
@@ -8246,7 +8246,8 @@ view, truthful states and undo in place stay as they are.
 - **i. A monitor that cannot watch has a mark of its own** (not a grey dash), no graph and no Silence, stands
   right after what fires and nobody has, and is counted in the bar when nothing fires.
 - **j. A list's columns are as wide as their words**, so a name and its value stay together; what is left of
-  the row is empty at its right end.
+  the row is empty at its right end. Where a list folds, its row's menu stands on the line of the columns that
+  stay (version 6 kept it off that line, when it was a word as long as "Actions…" and not one sign).
 - **k. An agent's words carry its name once in a view's head, and always on a claim**; not on every line.
 - **l. Log lines open in place.** On a phone a line at rest is its time and its message.
 - **m. Metrics, logs and traces are three forms of one page.** The plot takes what the window leaves, 320 to
@@ -8255,12 +8256,16 @@ view, truthful states and undo in place stay as they are.
   has, and it says when the wall is old; it never says that nothing fires when it does not know.
 - **o. The page before sign-in works without "stay signed in"**, which waits for the owner; the page for an
   unknown address needs no script, names no tenant and does not repeat the address.
-- **p. New classes where the anatomy changes**; the old parts stay until the last page has moved.
+- **p. Half a screen is a width of its own** (from 640 to 1200 px: a window beside another, or 200% zoom). A
+  list of six columns folds as on a phone; the name and its acts stand side by side or one under the other,
+  whole; what is open from a list takes the place of the list and of the question that found it.
+- **q. New classes where the anatomy changes**; the old parts stay until the last page has moved.
 
 **Why.** Measured by the review on the app of c98a86f: no chart on a dashboard's first screen (the first at
 y 927 of 900), Explore's chart on 15% of it, a monitor's on 10%, "Open in Explore" ten times on a page.
-Counted on the composed screens (state 419b453b, Chromium on GitHub's runner, today's chart): data on 38%,
-50% and 35% of the first screen.
+Counted on the composed screens (1 January 2027, Chromium on the build machine), a dashboard, Explore and a
+monitor: data on 38%, 50% and 35% of the first screen at 1440 px, 28%, 52% and 32% at 720, 27%, 40% and 29%
+on a phone.
 
 **Alternatives.** (a) Tighter spacing in the same anatomy (the November study's first patch): the repeats
 stay, and they are most of the height. (b) A density switch: two systems to keep true, and the person has
