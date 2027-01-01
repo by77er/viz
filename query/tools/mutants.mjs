@@ -1030,8 +1030,8 @@ const MUTANTS = [
     name: 'D124: the document lists a parameter that a path does not read',
     tests: ['test/routes.test.ts'],
     file: '../docs/lib/routes.mjs',
-    find: `[need('query'), p('time', { gives: 'now' }), p('start',`,
-    replace: `[need('query'), p('limit'), p('time', { gives: 'now' }), p('start',`,
+    find: `description: 'The language of the query.' }), p('time', { gives: 'now' }), p('start',`,
+    replace: `description: 'The language of the query.' }), p('limit'), p('time', { gives: 'now' }), p('start',`,
   },
   {
     name: 'D124: the document leaves out a field of an answer',
