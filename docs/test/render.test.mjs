@@ -82,7 +82,10 @@ test('a substitution that names nothing, and a generated block that is not descr
   assert.ok(!entry.includes('Example arguments') && entry.includes('fold=Show_the_input_schema'), `${firstTool} has its schema and no example`)
 })
 
-test('the value of a label and of a metadata entry share a row while they have one limit, and stand in two when the deployment stores longer ones', () => {
+test('the value of a label and of a metadata entry share a row while they have one limit, and stand in two when the deployment stores longer ones', async () => {
+  const f = await loadFacts()
+  const live = await liveMcp()
+  const examples = JSON.parse(readFileSync(join(HERE, 'examples', 'tools.json'), 'utf8')).tools
   const rows = (maxMetadataValue) => blocks({ ...f, limits: { ...f.limits, log: { ...f.limits.log, maxMetadataValue } } }, live, examples)['log-limits']().split('\n').filter((l) => l.includes('The value of a'))
   assert.deepEqual(rows(8192).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label, or of a metadata entry | 8 KiB |'])
   assert.deepEqual(rows(65_535).map((l) => l.replace(/\s+/g, ' ')), ['| The value of a label | 8 KiB |', '| The value of a metadata entry | 65,535 bytes |'])
