@@ -583,7 +583,10 @@ export interface DescribeItem {
 
 export interface DescribeResult {
   ref: string
+  /** Who hears of its firing alerts. While none fires: who would, going by the monitor's own labels. */
   receivers: ReceiverSummary[]
+  /** Nothing fires, and a label that only the series have can send an alert to somebody else. */
+  depends?: boolean
   alerts: AlertNotifyState[]
 }
 
@@ -636,6 +639,8 @@ export interface NotifierRpcV2 extends NotifierRpc {
   getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[] } | Refused>
   /** ADDED. What `setConfig` would answer, with the receivers there would be. Changes nothing. */
   checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
+  /** ADDED. Forget the tenant's config: everything goes to `CONTROL_RECEIVER`'s destination again. Answers with the receivers there are then. */
+  clearConfig(tenant: string, dryRun?: boolean): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | Refused>
   dropLogs(tenant: string, monitorIds: string[]): Promise<{ status: 'ok' } | Refused>
 }
 
@@ -860,7 +865,10 @@ export interface MonitorView {
   runbookUrl: string
   owner: string
   notify: string | null
+  /** `DescribeResult.receivers`. */
   notifies: ReceiverSummary[]
+  /** `DescribeResult.depends`. */
+  notifiesDependsOnSeries: boolean
   noData: NoDataMode
   noDataForMs: number
   startInvestigation: boolean
