@@ -6,6 +6,11 @@ import { badRequest } from './errors'
  * buffer; callers check nested message ends with `done(end)`.
  */
 export class PbReader {
+  /**
+   * What a string that is not UTF-8, or an attribute value nested too deep, costs: the item that holds
+   * it if this is set, else the whole request.
+   */
+  lenient = false
   pos: number
   readonly end: number
   /** Halves of the last value read by `varint64` / `fixed64`. */

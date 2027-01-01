@@ -88,7 +88,8 @@ describe('acknowledgement', () => {
       idFromName: (name: string) => name,
       get: (name: string) => ({
         append: (req: AppendRequest) => {
-          calls.push({ name, req })
+          // A copy, as a shard gets: the edge gives a batch's memory back once it is answered.
+          calls.push({ name, req: { ...req, payload: req.payload.slice() } })
           return respond(req, name)
         },
       }),
