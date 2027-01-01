@@ -289,6 +289,8 @@ that fail the request's `required` clauses (section 6), and it may return extra 
 outside the range or streams with no rows; the engine re-filters both. The engine's
 property tests check that pruning on and off gives byte-identical results.
 
+A query's text is at most `max_query_bytes` long, as a PromQL one is (`engine.ts`, `LogReadPlan`).
+
 ## 8. Not defined here, or still proposed
 
 - The use of the token filter by a query (*proposed*). Flush, compaction (with the token

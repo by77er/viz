@@ -253,12 +253,12 @@ fn rank(top: bool, list: &mut Vec<Candidate>, k: i64) {
     list.truncate(k.max(0) as usize);
 }
 
-/// The group of a series, as the evaluator computes it.
+/// The group of a series, as the evaluator computes it. `grouping` is sorted ([`AggregateInput`]).
 pub fn group_labels(labels: &[(String, String)], grouping: &[String], without: bool) -> LabelSet {
     if without {
-        labels.iter().filter(|(k, _)| k != NAME_LABEL && !grouping.iter().any(|g| g == k)).cloned().collect()
+        labels.iter().filter(|(k, _)| k != NAME_LABEL && grouping.binary_search(k).is_err()).cloned().collect()
     } else {
-        labels.iter().filter(|(k, _)| grouping.iter().any(|g| g == k)).cloned().collect()
+        labels.iter().filter(|(k, _)| grouping.binary_search(k).is_ok()).cloned().collect()
     }
 }
 

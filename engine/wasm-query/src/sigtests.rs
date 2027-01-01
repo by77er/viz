@@ -289,6 +289,51 @@ fn a_metric_query_whose_series_do_not_fit_the_budget_is_refused_by_it() {
     assert!(run(logs::do_lq_query, w(BIG)).is_ok());
 }
 
+/// A chart of lines by a label makes a series a group, not one a line: 25,000 JSON lines, each with a
+/// request id of its own, under a limit of 10 series.
+#[test]
+fn a_chart_of_parsed_lines_makes_a_series_a_group() {
+    let lines: Vec<String> = (0..25_000).map(|i| format!(r#"{{"level":"{}","request":"{i:08}"}}"#, ["info", "warn", "error"][i % 3])).collect();
+    let b = log_batch(&lines);
+    let ask = |q: &str| {
+        let w = W::default().u64(30_000).u64(40 << 20).u64(10).u64(11_000).u32(100).u8(0).u8(1).i64(T0 + MIN).i64(T0 + MIN).i64(1).item(q.as_bytes()).files(&[]).files(std::slice::from_ref(&b));
+        run(logs::do_lq_query, w).map(|r| serde_json::from_slice::<serde_json::Value>(&r[8..]).unwrap()["result"].as_array().unwrap().iter().map(|s| format!("{} {}", s["metric"], s["value"][1])).collect::<Vec<_>>())
+    };
+    let by_level = Ok(vec![r#"{"level":"error"} "8333""#.to_string(), r#"{"level":"info"} "8334""#.to_string(), r#"{"level":"warn"} "8333""#.to_string()]);
+    assert_eq!(ask(r#"sum by (level) (count_over_time({job="a"} | json [5m]))"#), by_level);
+    // An average weighs the series, so it needs them all: the refusal names the way out, and that works.
+    let q = r#"avg by (level) (count_over_time({job="a"} | json [5m]))"#;
+    let e = ask(q).unwrap_err();
+    assert!(e.contains("maximum of series (10)") && e.contains("Put sum by (<labels>) directly around the range"), "{e}");
+    let e = ask(r#"sum by (request) (count_over_time({job="a"} | json [5m]))"#).unwrap_err();
+    assert!(e.contains("maximum of series (10)") && e.ends_with("Group by labels with fewer values."), "{e}");
+    assert_eq!(ask(&q.replace("| json", "| json | keep level")), by_level);
+}
+
+/// A LogQL or TraceQL text has the limit of a PromQL one, in the plan and in the query.
+#[test]
+fn a_query_text_has_the_limit_of_a_promql_one() {
+    let max = viz_query::Limits::default().max_query_bytes as usize;
+    let of = |q: &str, n: usize| format!("{q}{}", " ".repeat(n - q.len()));
+    for over in [0, 1] {
+        let (lq, tq, m) = (of("{job=\"a\"}", max + over), of("{}", max + over), of("{} | rate()", max + over));
+        let plan = |f: fn(Req<'_>) -> Result<Vec<u8>, Fail>, kind: u8, q: &str| run(f, W::default().u8(kind).i64(T0).i64(T0 + MIN).i64(MIN).item(q.as_bytes()));
+        let budget = || W::default().u64(1000).u64(BIG).i64(i64::MIN).i64(i64::MAX).u32(0);
+        for (what, r) in [
+            ("log plan", plan(logs::do_lq_plan, 0, &lq)),
+            ("log query", log_query(&[], &lq, 1000, BIG, 10)),
+            ("trace plan", plan(traces::do_tq_plan, 0, &tq)),
+            ("trace search", search(&[], &[], &tq, (i64::MIN, i64::MAX), BIG).map(String::into_bytes)),
+            ("trace metrics", run(traces::do_tq_metrics, budget().u64(10).u64(1000).u8(1).i64(T0).i64(T0 + MIN).i64(MIN).item(m.as_bytes()).files(&[]).files(&[]))),
+        ] {
+            match (over, r) {
+                (0, r) => assert!(r.is_ok(), "{what}: {r:?}"),
+                (_, r) => assert!(r.as_ref().is_err_and(|e| e.contains("max_query_bytes")), "{what}: {r:?}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn the_budget_holds_exactly_its_limit() {
     let mut m = crate::sigfiles::Mem::new(1000);
