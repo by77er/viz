@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "front page", "install": "", "wasm": false, "run": "rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown > \"$OUT/rustup.txt\" 2>&1 && rustup default 1.97.0 >> \"$OUT/rustup.txt\" 2>&1 || exit 9; node deploy/ci/front-page.mjs", "minutes": 30, "artifact": "front-page"}, {"name": "component deploy", "install": "", "wasm": false, "run": "rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown > \"$OUT/rustup.txt\" 2>&1 && rustup default 1.97.0 >> \"$OUT/rustup.txt\" 2>&1 || exit 9; git fetch -q --depth 1 origin 43b6c0c9c5accb11954a2c824d61711e304c289b && git checkout -q FETCH_HEAD -- .github/workflows || exit 8; node deploy/ci/component.mjs deploy > \"$OUT/out.txt\" 2>&1; rc=$?; tail -n 25 \"$OUT/out.txt\"; exit $rc", "minutes": 40, "artifact": "component-deploy"}]
+        include: [{"name": "component deploy", "install": "", "wasm": false, "run": "rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown > \"$OUT/rustup.txt\" 2>&1 && rustup default 1.97.0 >> \"$OUT/rustup.txt\" 2>&1 || exit 9; git fetch -q --depth 1 origin 43b6c0c9c5accb11954a2c824d61711e304c289b && git checkout -q FETCH_HEAD -- .github/workflows && rm .github/workflows/job.yml || exit 8; node deploy/ci/component.mjs deploy > \"$OUT/out.txt\" 2>&1; rc=$?; tail -n 25 \"$OUT/out.txt\"; exit $rc", "minutes": 40, "artifact": "component-deploy"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
