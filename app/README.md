@@ -401,7 +401,7 @@ The gateway never writes the element.
 Four things did change on every deployment, on purpose, after the design reviews of the demo
 (`design-system/reviews/public-demo-on-main/`, `review-1.md` and, for the last, `review-3.md`):
 
-1. A monitor's page says "This query fails, so the monitor cannot be checked" only when the query
+1. A monitor's page says "The ruler runs the same query, which is why the monitor cannot be evaluated" only when the query
    is refused for what it says (400, 422), and not for an answer that has nothing to do with the ruler
    (`src/monitors/ChartFailure.tsx`; APP-F20 of the platform review).
 2. A list in a note whose every item begins with a link is drawn as the system's list of links (`vz-links`): 44 px
@@ -440,7 +440,7 @@ Four things did change on every deployment, on purpose, after the design reviews
 - **The limit for each address** (`src/shell/Limited.tsx`, `src/dashboards/store.ts`, `LoadSummary.tsx`): a query it
   refuses is not a failure. The page says what the limit is and in how many seconds it asks again, and asks by itself: a
   dashboard once for all its panels (as text too) and for a variable's values, a monitor's page for its chart, Explore for its
-  result. On any other deployment a 429 is a failed read: what was on screen stays, and it is read again after the wait it names.
+  result. On any other deployment a 429 is an error with a Retry, as before.
   A screen reader is told once, with about how long the wait is; the running seconds are for the eye. The waiting state stands at the
   chart's height, so nothing moves when the chart comes, and the text form says that it waits.
 
@@ -534,7 +534,7 @@ the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a br
 | time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
 | dates: another year than the reader's, or far from the instant, without the year; the recording's last hours without their day | 3 | `shell/recording.test.ts` |
 | the limit for each address: never asked again, too soon, or after the page has moved on; taken for a busy API or a failed chart; said in every panel, as a small line, with a mark, or without when; the running seconds announced | 12 | `store.test.ts`, `shell/recording.test.ts`, `ChartFailure.test.ts` |
-| a monitor: "cannot be checked" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
+| a monitor: "cannot be evaluated" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
 | a note: a list of links as prose; one link that makes a list of sentences a list of links; the words after a link not one block | 3 | `Note.test.ts` |
 | links: a page of the app in a new tab; another site's address, `//elsewhere`, something else of this origin, or what only begins like a page, in the same one | 5 | `Note.test.ts` |
 
@@ -722,121 +722,6 @@ Its mutants, the other end-to-end suites and the unit tests are listed with thei
 **Known risks.** `spacing.cjs` checks the pages and states it visits, not a page added later. The
 Monitors filter's accessible name changed from "Which monitors" to "Show" (its visible label).
 
-## Reading again, and saying how old things are (D122)
-
-Who it is for: somebody on call, and a screen on a wall. What is read how often, and what it costs, is in `design/DECISIONS.md` D122.
-
-### What exists (reading again)
-
-- **When something is read again** is decided in one place, `src/lib/readAgain.ts` (`untilRead`, a pure function; `useReadAgain` calls it). A page
-  that shows one thing uses `src/shared/useRead.ts`, which also says how old the thing is and whether somebody waits for it. A dashboard's
-  panels are read by `DashboardStore.again` (`src/dashboards/store.ts`), which keeps each panel's last answer.
-- **Not while somebody scrolls.** `src/dashboards/later.ts` draws the panels' newer answers one at a time, when the page is idle, not within
-  150 ms of a scroll and not in a panel somebody reads (`Later`). The reading waits in the same way (`Rest`): a read that is due begins in a
-  pause, and its requests and answers have their turns. One that was sent waits 20 s at most. A monitor's chart is held back the same way (`src/shared/held.ts`).
-- **Whether viz can be reached** is known once for the page (`src/lib/connection.ts`; every request reports to it). The banner is the shell's.
-  What is told of a loss lags behind it (`told`): nothing in the first second, the banner for two at least, then that it is over.
-  `src/shared/earlier.ts` knows whether the page has anything from before, which the banner speaks of.
-- **How old it is, and why it could not be read**: `src/shared/Freshness.tsx` ("Not updated for 2 min: viz is busy"; `saidAbove`, whether the
-  banner gives the reason; `StaysBecause`, for what time does not repair; the notice over a page whose subject is
-  gone or whose key no longer works) and `src/shared/Failure.tsx` (what failed, in a reader's words, then the API's).
-- **An answer to an earlier question** stays while there is none to the present one: `isKept` in `src/dashboards/store.ts`, `previous` of
-  `useRead`, `kept` in `src/explore/ExplorePage.tsx`. A refusal takes its place; no answer does not.
-- **Nothing past the last reading**: `stateWords(…, seenAt)` and `withoutEnded` in `src/monitors/model.ts`; the chart's `readAt` in
-  `src/monitors/MonitorPage.tsx`; `heldAt` of the time fields.
-- **The clock.** `src/lib/deviceClock.ts` learns how far the device is from viz, and `now()` of `src/lib/clock.ts` includes it. Nothing else in
-  `src/` may ask `Date.now()` for a time that is shown or sent. The mock sends a `Date` only after `/__mock/clock?on=1`, because the suites move a
-  page's clock and not the mock's.
-- **A query typed and not run** is kept for a reload of its tab (`src/explore/draft.ts`), written when the page goes and not with each key.
-
-### Not implemented (reading again)
-
-- Explore's result is not read again by itself.
-- A dashboard's panels are all read, also those nobody has scrolled to (D122, alternative (d)).
-- Several values of a dashboard's variable are shown as chosen, and cannot be chosen.
-
-### Verification (reading again)
-
-All of this ran on GitHub's runners on 1 January 2027 against the mock, or the local stack where it says so, unless it says "here".
-
-| Suite | Result |
-|---|---|
-| Unit tests, `tsc`, tokens | 493 of 493; no type error; 781 of 781, no literal value |
-| `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 127, 154, 140 and 182, all pass |
-| `e2e/layers.cjs`; `errors.cjs`, `prod.cjs` and `spacing.cjs` | 212; 14, 32 and 479, all pass |
-| `e2e/connect.cjs` and `connect-flow.cjs` (the consent page) | 955 and 52, all pass |
-| The design system's checks and its quick audit | 895 and 180, all pass |
-| `e2e/contract.cjs` and `real.cjs`, on the local stack | 174 and 31, all pass |
-| `docs`; `deploy` with its gateway, and `e2e`'s `findings.test.mjs` (both here) | 51; 505 and 439, and 1, all pass |
-
-Firefox and WebKit were not run for this change; the run of every Monday has them.
-
-**The checks fail without the change.** The four suites were run over the `src/` of `main` (92ef60f9): 104 checks fail there (monitors 44,
-dashboards 28, app 19, keys 13). Thirteen parts of the suites ended early there, at something that `main` does not have, so the checks after that
-point were not seen to fail; those of APP-F9, APP-F14 and APP-F15 are among them, and have a mutant each. The checks of a
-read that is due while somebody scrolls, and of the head that keeps its place at 400 px, were written later and were not run there. Of the new checks these pass on
-`main` too: APP-F12 (repaired there before this change), axe's, and those that hold the change back (a range that has ended is not read again;
-on a device whose clock is right nothing is said).
-
-**Mutants**, each on a copy, run once after the last change to what it breaks:
-
-| List | Mutants | First run | Now |
-|---|---|---|---|
-| `mutants-monitors.cjs` | 26 | 24 killed | 26 killed |
-| `mutants-dashboards.cjs` (`SET=d122`) and one of its `reload` mutants | 18 | 16 killed | 18 killed |
-| `mutants-keys.cjs` | 7 | 7 killed | 7 killed |
-| `mutants.cjs`: the findings, and older ones whose text changed | 25 | 22 killed | 25 killed |
-| `scripts/recording-mutants.mjs`: the five of a recording's refusal, whose words changed | 5 | 5 killed | 5 killed |
-
-What survived its first run, and why:
-- **"you-unknown"** and **"below-as-above"**: none of the checks it was given to asked. `src/monitors/model.test.ts` and the section `key` do.
-- **"a query viz refuses as it is written is asked again for ever"**: the mutant changed nothing that could be seen; it was written anew.
-- **"a failed panel does not keep the place of its text form"**: it was checked in a section that has no failed panel.
-- **"a second press while the query runs sends it again"**: its section stopped before it got there, at a check that depended on a race.
-- **"what was asked before the clock was set is not asked again"** (APP-F21): the page had always learnt the time before its first query. The check
-  takes the time out of the other answers now.
-- **"a typed query outlives the sign-out"** (APP-F26): leaving Explore removed it before the sign-out did. The check puts one there.
-
-**The budgets** (4x CPU, Fast 4G; 75th percentiles in ms, `main` → now; 15 to 20 runs each on a GitHub runner, not the reference machine, so the
-difference is what counts):
-
-| | 1440 px | 400 px, touch |
-|---|---|---|
-| Dashboard: press on its name to its page (limit 100) | 54 → 54 | 68 → 69 |
-| Press on another range to the panels that wait (100) | 43 → 49 | 52 → 62 |
-| Monitor: press on its name to its page (100) | 40 → 40 | 56 → 56 |
-| Its chart, after the answer (100) | 39 → 41 | 37 → 37 |
-| Acknowledge, to the pressed frame (50) | 20 → 19 | 36 → 35 |
-| Layout shift on a monitor's page (0.05) | 0.006 → 0.005 | 0 → 0.006 |
-| Explore: Run query, to the pressed frame (50) | 9 → 9 | 12 → 12 |
-| Chart to table (100) | 29 → 29 | 43 → 42 |
-| Longest interaction in Explore (200) | 32 → 48 | 48 → 48 |
-
-The slowest panel's first paint after another range is over its 100 ms at 1440 px with and without this change (137 → 134). The first measurement
-found a shift of 0.129 on a monitor's page at 400 px, in every run: the list does not know whether a notification arrived, so the head said
-less until the monitor's own answer, and was a line shorter. It keeps that room now.
-
-**While somebody scrolls** (`node e2e/measure-reading.cjs --compare <main's app>`): a dashboard of 20 panels that is read again every 10 s, scrolled for
-24 s, 5 runs each in turns, medians, on a GitHub runner and not the reference machine. The browser reported no task over 50 ms in any run.
-
-| Frames dropped (range) | `main`, which reads nothing again | First version | As it is |
-|---|---|---|---|
-| 1440 px, without a stop | 0 | 0 | 0 |
-| 1440 px, stops of 400 ms every 1.5 s | 0 | 0 | 0 |
-| 400 px, CPU four times slower, without a stop | 0 | 26 (22 to 33), a frame of 100 ms | 0 |
-| The same, with stops | 0 | 14 (13 to 20), a frame of 83 ms | 0 |
-
-The first version held back only the drawing. Its requests and answers, 66 in 24 s, fell between the frames. Now they wait for a pause: without a
-stop nothing was read in the 24 s, and with stops 44 queries were. One thing was tried and did not help: a limit of 20 s for the
-start of a read as well. It spent frames on answers that could not be drawn before the scroll ended.
-
-### Known risks (reading again)
-
-- A dashboard that scrolls itself without ever pausing is not read again while it does; its ages say so. A pause of 150 ms is enough.
-- The price of a wall is modelled from the price of one question on a small tenant (D122).
-- An answer from a cache in front of viz that hides its age (no `Age` header) would set the app's clock wrong. Nothing in front of viz keeps the
-  answers it learns from: they are POSTs or `no-store`.
-
 ## Keys in Settings
 
 Settings manages the tenant's API keys for a key with the `admin` scope, on control's key routes
@@ -866,11 +751,12 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 - **The list**, in control's order (oldest first, every page followed). Each row shows:
   - the name ("(this tab)" for the key the tab is signed in with, found by its public part; "(an
     agent)" for an agent's key);
-  - what it can do, in words ("Read your metrics; Send data"): those of `contracts/oauth.ts` where an application can have the scope too;
+  - what it can do, in words ("Read metrics, Send data");
   - the public part `viz_<keyId>`;
   - created when and by whom;
-  - **last data use**: a column only once control reports it for some key (control's `usage`): an age, or "Unknown",
-    never "Never". Until then the caption says once that last use is not recorded;
+  - **last data use**: an age where the data path reports one (control's `usage`), otherwise "Not
+    reported", never "Never". The caption says once that use of this page and the control API is
+    not reported;
   - state, as a `vz-status`: Enabled, Enabled until …, "The old secret works until …", Disabled,
     Expired …, "The last admin key", and ". Its secret was not confirmed saved" (below);
   - "Actions…".
@@ -993,8 +879,8 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 - Renaming a key, or changing its scopes or expiry (control has no route for it: a new key is made).
 - Usage: control reports `lastUsedAt` and `samples24h` only once the data path calls
-  `Tenant.recordUsage`, which nothing calls yet, and says so with `usage: null` (D139). On a real tenant there is no
-  such column, and the caption says why; the mock with many keys reports some.
+  `Tenant.recordUsage`, which nothing calls yet, and says so with `usage: null` (D139). On a real tenant the column says "Not reported" for
+  every key, and the caption that none is shown; the mock with many keys reports some, so the images show both.
 - A separate admin-only sign-in, so that the owner key need never sit in a tab (review d83-keys m-9):
   only the daily-key offer exists.
 - A status mark for "ended". Expired reuses the unknown dash, and Disabled the silenced bars; the reuse
@@ -1197,7 +1083,7 @@ Round 2 (2026-12-05): **27 of 27 killed**, each on the current code. Before the 
 | `brief-admin-counts` | An admin key ending within the hour does not count (D84) | **killed** by unit:src/keys/model.test.ts: unit src/keys/model.test.ts |
 | `last-admin-end-now` | No "end it now" for the last admin key or this tab's key (D84) | **killed** by unit:src/keys/model.test.ts, e2e:rotate,own: [last admin] rotating the last admin key: no "end it now", and the dialog says why |
 | `default-end-now` | A rotation defaults to a day of overlap (D84) | **killed** by unit:src/keys/model.test.ts, e2e:rotate: [rotate] Rotate opens on "For 24 h", never on "end it now" (design review M3) |
-| `used-never` | Last data use never says "Never" | **killed** by unit:src/keys/model.test.ts, e2e:list: [used] once it is recorded: an age where there is one, "Unknown" where not, never "Never" (design review B1) |
+| `used-never` | Last data use never says "Never" | **killed** by unit:src/keys/model.test.ts, e2e:list: [used] last data use: an age where reported, "Not reported" where not, never "Never" (design review B1) |
 | `focus-lost-after-toggle` | Focus moves to the outcome of Disable or Enable | **killed** by e2e:keyboard: [focus] Disable by keyboard: focus on the row's "Enable", in the note that says what is now true |
 | `focus-lost-after-delete` | Focus moves to a neighbouring row after a delete | **killed** by e2e:delete,keyboard: [focus] the row is gone, the page says so, and focus is on the row before it (it was the last) (design review B2) |
 
@@ -2648,7 +2534,7 @@ real phone.
 - **Permission is judged from `whoami`'s scopes for the actions** (the dashboards decision was
   the API's 403 for reads). A key whose scopes changed since sign-in is told by the API's 403,
   in its words, on the first press.
-- The page reads the monitor and its chart again every 30 s while somebody can see it (two requests, D122).
+- The page re-reads the monitor every 30 s while open (one request; not measured for cost).
 - **The shell grew by 2.2 kB to 177.9 kB of 200 kB** (the client's `json`, the route, the nav
   and Help); the views are a chunk of 12.9 kB compressed, loaded on the first visit to `/monitors`.
 - The mock's alert states are fixed at start (above); the mock's history and receivers are
@@ -2797,10 +2683,11 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
 - **`heatmap` and `text` panels are not drawn** (a heatmap's buckets are a table; a text note's
   Markdown is rendered as text since the third review; its headings, paragraphs, lists, strong
   words, code and links only).
-- **TraceQL and LogQL queries are not run** (the panel says so).
+- **TraceQL and LogQL queries are not run** (the panel says so); the spec's `time.refresh` is
+  ignored: nothing refreshes by itself.
 - **The waiting table's 10 s row** (a cheaper alternative) is not offered on a dashboard, and
-  **a busy answer (503, 429) is not retried within seconds** for a panel as Explore retries it: the
-  panel is read again with the next read of the dashboard, and offers "Try again" until then.
+  **a busy answer (503, 429) is not retried** for a panel as Explore retries it: it is that
+  panel's error with "Run this panel again".
 - A chart's zoom stays inside its panel: there is no "apply this range to the dashboard", and
   no shared crosshair between panels.
 - Not run against a deployed viz, Safari or Firefox, real touch hardware, a screen reader by
@@ -3195,8 +3082,8 @@ Entered in `design/DECISIONS.md` as part of D80.
   answers PromQL it does not run); a function that does not exist is 400 `bad_data`. The
   editor's linter knows full PromQL, so it will accept queries the mock rejects.
 - Its HTTP surface is the real API's, checked request by request by `e2e/contract.cjs`
-  ("Mock and real API"): methods and statuses per endpoint, error types and wording (with
-  the line and column of a query that does not parse), `WWW-Authenticate`, the `X-Viz-*` cost headers (most are 0:
+  ("Mock and real API"): methods and statuses per endpoint, error types and wording (no
+  position in parse errors), `WWW-Authenticate`, the `X-Viz-*` cost headers (most are 0:
   the mock reads no files), CORS, gzip with `Vary: Origin, Accept-Encoding`, sorted label sets, label endpoints bounded by `start`
   and `end`, the query-size and nesting limits, times and steps in whole milliseconds, and,
   with `--require-token` / `--readless-token`, the 401 and 403 answers. Values agree with
@@ -3471,7 +3358,7 @@ on this tree:
 
 | # | Asked | State |
 |---|---|---|
-| 1 | A chunk that fails to load is "viz was updated", with a reload offered once | **Done where the app loads code.** The editor's file: the query stays readable, Run query works, and the page says what happened with a button that loads it again. A page's file: the page's place says so, with the same button. Nothing reloads by itself, so there is no loop to guard against |
+| 1 | A chunk that fails to load is "viz was updated", with a reload offered once | **Not done.** The app has one lazy chunk, the editor. If it cannot be loaded the query stays readable as plain text in the well and nothing says why or offers a reload; no `vite:preloadError` listener, no guard against a reload loop |
 | 2 | Notice a new build by the document's `ETag` before a chunk is missing | **Not done** |
 | 3 | The entry script can be the 404: the first script reloads once | **Not done.** `theme-*.js` only applies the theme |
 | 4 | Tolerate the API of the release before (a new route is optional for one release) | **Partly, by construction.** The only route newer than the query API that the app calls is control's `whoami`: a 404 from it is "this API has no sign-in" (a tab with a key carries on unchecked; a tab without one is told the key could not be checked), and `/status/buildinfo` is optional. Nothing states it as a rule for routes to come |
@@ -3513,13 +3400,14 @@ serves the build is D74 (with D75 for the hostnames).
   "Not implemented (monitors)"). The design system's flow screens for
   monitors, investigations, proposed changes and keys (`../design-system/flows/`) are not built.
 - **Parts of deployment.** The gateway serves the build (D74; see "How deploy/ serves the app"). The
-  eight things `deploy/README.md` asks of the app are done in part; their state is listed
+  eight things `deploy/README.md` asks of the app (a failed chunk load as "viz was updated", noticing a
+  new build, versioned storage, a browser for CI and the rest) are not done; their state is listed
   under "How deploy/ serves the app".
 - **Speed is not measured on the final build** except at the desktop layout for 36 and 200
   series in one tuning run; the phone layout of the final build is unmeasured ("Speed").
 - **Sign-in by a person.** There is only the API key; control has no user identity yet. Keys are
   managed in Settings with an admin key ("Keys in Settings", and what it leaves out there).
-- Explore's result is not read again by itself. No query history, multiple queries per view, exemplars, thresholds, markers
+- No auto-refresh, query history, multiple queries per view, exemplars, thresholds, markers
   or annotations (the chart can draw the last three; nothing feeds them).
 - The table is derived from the range result (the last sample of each series), not from an
   instant query. Scalar and string instant results have no rendering; `/api/v1/query` is in

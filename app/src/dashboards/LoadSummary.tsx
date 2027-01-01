@@ -1,51 +1,29 @@
-import type { ReactNode } from 'react'
-import { useConnection, type Told } from '../lib/connection'
 import { AgainIn } from '../shell/Limited'
-import type { Limited, LoadSummary, Reason } from './store'
-
-/** The reasons said here: a refused key is said above the panels, and a connection that is lost above the page. */
-const saidHere = (behind: readonly Reason[], told: Told) => behind.filter((r) => r.kind !== 'auth' && r.kind !== 'scope' && !(told !== 'no' && r.kind === 'network'))
+import type { Limited, LoadSummary } from './store'
 
 /**
- * What there is to say of the panels together, after who changed the dashboard; nothing when all of them show what the page asks.
- * While somebody waits, how many have loaded; then how many did not, and how many show older figures because they could not be read
- * again, and why: each of those says it too, which may be far down the page. Who cannot see the page is told that the panels are being
- * read and what came of it, and not each one that has loaded. When the whole range is before a recording's metrics (`before`),
- * every panel is empty for a reason the page knows: this line says so, and the panels say only that nothing matched. The range's own
- * line says where the recording starts.
+ * How many panels answered, in the dashboard's facts line. When the whole range is before a recording's metrics (`before`), every
+ * panel is empty for a reason the page knows: the line says so instead of "all answered", and the panels say only that nothing
+ * matched. The range's own line says where the recording starts.
  */
 export function LoadSummaryText({ summary, before }: { summary: LoadSummary; before: boolean }) {
-  const { told } = useConnection()
-  const { total, answered, failed, waiting } = summary
-  const reasons = saidHere(summary.behind ?? [], told)
-  const old = reasons.reduce((n, r) => n + r.panels, 0)
-  const some = (n: number) => (
-    <>
-      <span className="vz-qty">{n}</span> of <span className="vz-qty">{total}</span> panels
-    </>
-  )
-  const outcome: ReactNode = before ? (
-    'The range is before the recording.'
-  ) : (
-    <>
-      {failed > 0 && <>{some(failed)} did not load. </>}
-      {old > 0 && (
-        <span className="in-line">
-          <span className="vz-mark" data-state="warn" />
-          {some(old)} {old === 1 ? 'is' : 'are'} not updated: {reasons.map((r) => r.why).join('; ')}.
-        </span>
-      )}
-    </>
-  )
   return (
-    <>
-      <span aria-hidden="true" data-testid="load-summary" data-state={waiting > 0 ? 'loading' : 'loaded'}>
-        {waiting > 0 ? <>{some(answered)} loaded.</> : outcome}
-      </span>
-      <span role="status" className="vz-sr" data-testid="load-said">
-        {waiting > 0 ? 'Loading the panels.' : before || failed > 0 || old > 0 ? outcome : total > 0 && answered === total ? 'The panels have loaded.' : ''}
-      </span>
-    </>
+    <span role="status" data-testid="load-summary">
+      <span className="vz-qty">{summary.total}</span> {summary.total === 1 ? 'panel' : 'panels'}
+      {summary.waiting > 0 ? (
+        <>
+          , <span className="vz-qty">{summary.total - summary.waiting}</span> answered so far.
+        </>
+      ) : before ? (
+        '; the range is before the recording.'
+      ) : summary.failed > 0 ? (
+        <>
+          , <span className="vz-qty">{summary.answered}</span> answered and <span className="vz-qty">{summary.failed}</span> not.
+        </>
+      ) : (
+        ', all answered.'
+      )}
+    </span>
   )
 }
 

@@ -3,7 +3,7 @@ path: /docs/query
 title: Query
 description: The Prometheus HTTP API, Tempo's and Loki's query APIs, what each supports, what a query cost, and what is not supported.
 order: 40
-group: HTTP APIs
+group: Look at data
 ---
 
 Every query path takes an API key with the `read` scope, as `Authorization: Bearer <key>` or as the password of Basic auth, and a `timeout`, which can only shorten the time a query may take. A POST has its parameters in an `application/x-www-form-urlencoded` body. Grafana's Prometheus, Tempo and Loki data sources work with the URL `https://viz.bitcru.sh` (the Loki data source adds `/loki` itself) and the key as a bearer token or Basic password.
@@ -93,7 +93,7 @@ sum by (__error__) (count_over_time({service_name="checkout"} | json | __error__
 
 ## Not supported {#unsupported}
 
-- Prometheus: native histograms, exemplars (`/api/v1/query_exemplars`), metric metadata, remote read, deleting series, `/api/v1/targets`, and query statistics (`stats`). Alerting and recording rules are [monitors](/docs/dashboards-and-monitors#monitors); `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' shape.
+- Prometheus: native histograms, exemplars (`/api/v1/query_exemplars`), metric metadata, remote read, deleting series, `/api/v1/targets`, and query statistics (`stats`). Alerting and recording rules are [monitors](/docs/monitors); `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' shape.
 - PromQL: the functions `info`, `limitk`, `limit_ratio`, `histogram_avg`, `histogram_count`, `histogram_sum`, `histogram_stddev`, `histogram_stdvar`, `histogram_fraction`, `histogram_quantiles`, `start()`, `end()`, `step()` and `range()`, and the modifiers `anchored` and `smoothed`. A query with one of them is refused with its name.
 - LogQL: `approx_topk`, refused in the same way.
 - TraceQL: `compare()`, `parent` and the `nestedSet…` numbers, except `nestedSetParent < 0`, refused in the same way.

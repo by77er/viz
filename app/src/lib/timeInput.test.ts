@@ -108,8 +108,6 @@ describe('what a range was read as', () => {
   it('says the day once, the length, and the zone once', () => {
     expect(readRange(at(2026, 11, 18, 9, 30), at(2026, 11, 18, 12, 30), NOW, UTC).text).toBe('18 Nov 09:30 to 12:30, 3 h, UTC')
     expect(readRange('now-1h', 'now', NOW, UTC).text).toBe('26 Nov 18:14 to 19:14 (now), 1 h, UTC')
-    // While nothing is read, "now" is when the page last read, and is not called now.
-    expect(readRange('now-1h', 'now', NOW, UTC, true).text).toBe('26 Nov 18:14 to 19:14, 1 h, UTC')
     expect(readRange(at(2026, 11, 17, 22, 0), at(2026, 11, 18, 2, 0), NOW, UTC).text).toBe('17 Nov 22:00 to 18 Nov 02:00, 4 h, UTC')
     expect(readRange('now-1h', 'now', NOW, BERLIN).text).toBe('26 Nov 19:14 to 20:14 (now), 1 h, UTC+1')
     expect(readRange('now-1h', 'now', NOW, NEW_YORK).text).toBe('26 Nov 13:14 to 14:14 (now), 1 h, UTC−5')

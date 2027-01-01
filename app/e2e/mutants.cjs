@@ -51,13 +51,13 @@ const U = ['unit']
 const LIST = [
   // ---- who gets in (shell/session.tsx)
   m('session: a 401 for a tab with no key is reported as a refused key', U, 'src/shell/session.tsx', "return { status: 'out', reason: hasKey ? 'refused' : 'none' }", "return { status: 'out', reason: 'refused' }"),
-  m('session: when the API does not answer, a tab without a key is let in', U, 'src/shell/session.tsx', "return hasKey ? { status: 'in', identity: null, unchecked: 'no-answer' } : { status: 'out', reason: 'no-answer', ...(status === 0 ? {} : { detail: message }) }", "return { status: 'in', identity: null, unchecked: 'no-answer' }"),
+  m('session: when the API does not answer, a tab without a key is let in', U, 'src/shell/session.tsx', "return hasKey ? { status: 'in', identity: null, unchecked: 'no-answer' } : { status: 'out', reason: 'no-answer', detail: message }", "return { status: 'in', identity: null, unchecked: 'no-answer' }"),
   m('session: an API without a control plane (404) shows the sign-in form', U, 'src/shell/session.tsx', "if (status === 404) return { status: 'in', identity: null, unchecked: 'no-control' }", ''),
   m('sign-in: a key without the read scope is accepted', U, 'src/shell/session.tsx', 'if (outcome.identity.scopes.includes(READ_SCOPE)) return { ok: true }', 'if (outcome.identity.scopes.length >= 0) return { ok: true }'),
   m('sign-in: the admin scope counts as read', U, 'src/shell/session.tsx', 'if (outcome.identity.scopes.includes(READ_SCOPE)) return { ok: true }', "if (outcome.identity.scopes.includes(READ_SCOPE) || outcome.identity.scopes.includes('admin')) return { ok: true }"),
   m('sign-in: a refused key is reported as "could not be checked"', U, 'src/shell/session.tsx', "if (status === 401 || status === 403) {\n    return { ok: false, where: 'field',", "if (status === 401 || status === 403) {\n    return { ok: false, where: 'notice',"),
   m('sign-in: the key\'s whole text is shown as its label', U, 'src/shell/session.tsx', "return m ? `${m[1]}_…` : ''", 'return key'),
-  m('whoami: the key is sent in the address', U, 'src/api/client.ts', "this.send('/api/v1/control/whoami', { method: 'GET', cache: 'no-store' }, opts)", "this.send('/api/v1/control/whoami?key=' + this.token, { method: 'GET', cache: 'no-store' }, opts)"),
+  m('whoami: the key is sent in the address', U, 'src/api/client.ts', "const res = await this.send('/api/v1/control/whoami', { method: 'GET' }, opts)", "const res = await this.send('/api/v1/control/whoami?key=' + this.token, { method: 'GET' }, opts)"),
   m('whoami: any 200 is trusted as an identity', U, 'src/api/client.ts', "if (!v || typeof v.tenant !== 'string' || !Array.isArray(v.scopes)) throw new PromApiError('parse', 'The answer is not an identity', res.status)", "if (!v) throw new PromApiError('parse', 'The answer is not an identity', res.status)\n    v.tenant ??= ''\n    v.scopes ??= ['read']"),
   m('mock whoami: a key without the read scope is not told who it is', U, 'mock/handler.ts', "        [opts.readlessToken, 'write-only key', ['write']],\n", ''),
   // ---- sign-in on the page
@@ -65,8 +65,8 @@ const LIST = [
   ['sign-in: the key field has a name and the form is a GET', ['signin'], [['src/shell/SignIn.tsx', 'method="post"', 'method="get"'], ['src/shell/SignIn.tsx', 'data-mono=""\n              type={show', 'data-mono=""\n              name="key"\n              type={show']]],
   m('sign-in: the token an earlier version left in localStorage stays', ['signin'], 'src/shell/session.tsx', 'localStorage.removeItem(LEGACY_STORE)', 'void LEGACY_STORE'),
   m('sign-in: Explore is shown without a key', ['signin'], 'src/shell/AppShell.tsx', "if (session.status === 'out') return <SignIn reason={session.reason} detail={session.detail} />", "if (session.status === 'out') return <>{children}</>"),
-  m('sign-in: a refused key stays in the tab', ['signin'], 'src/shell/session.tsx', "      if (next.status === 'out' && asked !== '') {\n        hold('')", "      if (next.status === 'out' && asked !== '') {\n        void hold"),
-  m('sign-in: Sign out leaves the key in the tab', ['signin'], 'src/shell/session.tsx', "    (reason: 'left' | 'refused' = 'left') => {\n      hold('')", "    (reason: 'left' | 'refused' = 'left') => {\n      void hold"),
+  m('sign-in: a refused key stays in the tab', ['signin'], 'src/shell/session.tsx', "      if (next.status === 'out' && hasKey) {\n        writeKey('')", "      if (next.status === 'out' && hasKey) {\n        void writeKey"),
+  m('sign-in: Sign out leaves the key in the tab', ['signin'], 'src/shell/session.tsx', "  const signOut = useCallback((reason: 'left' | 'refused' = 'left') => {\n    writeKey('')", "  const signOut = useCallback((reason: 'left' | 'refused' = 'left') => {\n    void writeKey"),
   // ---- times as typed and read (lib/timeInput.ts)
   m('time: "now - 6 h" loses its unit (hours read as minutes)', U, 'src/lib/timeInput.ts', 'h: 3600, d: 86400', 'h: 60, d: 86400'),
   m('time: a day without a year is always this year', U, 'src/lib/timeInput.ts', 'if (dm[3] === undefined && msOf({ y, mo, d, ...c }, zone) > nowMs + 86_400_000 && realDay(y - 1, mo, d)) y -= 1', ''),
@@ -100,35 +100,17 @@ const LIST = [
   // ---- waiting, touch, keyboard
   m('the waiting line is shown after 100 ms', ['waiting'], 'src/explore/waiting.tsx', 'showAfter: 400,', 'showAfter: 100,'),
   m('the waiting line stays for a frame over the answer', ['waiting'], 'src/explore/waiting.tsx', '  if (!active && shown) setShown(false)\n  return { shown: active && shown, elapsedMs }', '  useEffect(() => { if (!active && shown) { const t = setTimeout(() => setShown(false), 50); return () => clearTimeout(t) } }, [active, shown])\n  return { shown, elapsedMs }'),
-  m('a second press while the query runs sends it again', ['waiting'], 'src/explore/ExplorePage.tsx', 'if (loadingRef.current && next === committedRef.current.trim()) return', 'if (false) return'),
+  m('a second press while the query runs sends it again', ['waiting'], 'src/explore/ExplorePage.tsx', 'if (loadingRef.current) return', 'if (false) return'),
   m('Cancel does not abort the request', ['waiting'], 'src/explore/ExplorePage.tsx', 'void queryClient.cancelQueries({ queryKey: keyRef.current })', 'void 0'),
   m('B2: the editor keeps its own type size in the touch-height well', ['touch'], 'src/editor/PromqlEditor.tsx', "'.cm-content': { padding: '0', caretColor: 'var(--ink)', font: 'inherit' },", "'.cm-content': { padding: '0', caretColor: 'var(--ink)', font: 'var(--text-code)' },"),
   m('a literal colour in the app\'s CSS', ['colour'], 'src/app.css', '.palette-none { padding: var(--space-2); color: var(--ink-secondary); }', '.palette-none { padding: var(--space-2); color: var(--ink-secondary); }\n.vz-page-title { color: #333333; }'),
   m('a second blue button in Explore (Show earlier)', ['colour'], 'src/explore/TimeRangeField.tsx', '<button className="vz-button" data-size="sm" onClick={() => shift(-1)}', '<button className="vz-button" data-size="sm" data-tone="blue" onClick={() => shift(-1)}'),
   m('no focus ring on the query editor', ['keyboard'], 'src/app.css', '.query-well:focus-within { outline: var(--stroke) solid var(--focus); outline-offset: var(--stroke); }', ''),
   m('the palette\'s field has no visible label', ['keyboard'], 'src/shell/CommandPalette.tsx', '<span className="vz-label">Command</span>', '<span className="vz-label vz-sr">Command</span>'),
-  m('a page in which something throws is left empty', ['flow'], 'src/shell/ErrorBoundary.tsx', 'return this.state.error ? this.props.fallback(this.state.error) : this.props.children', 'return this.state.error ? null : this.props.children'),
+  m('a page in which something throws is left empty', ['flow'], 'src/shell/ErrorBoundary.tsx', 'if (!error) return this.props.children\n    return (', 'if (!error) return this.props.children\n    if (error) return null\n    return ('),
   m('an empty page box stands while the API is asked who the key is (the banner then moves it)', ['shift'], 'src/shell/AppShell.tsx', 'if (!wait.shown) return null', 'if (!wait.shown) return <div className="vz-page" />'),
   m('the address is written with the router\'s default: the page goes to the top after a change of form', ['shift'], 'src/explore/ExplorePage.tsx', 'replace, resetScroll: false }),', 'replace }),'),
   m('the table prepared for an earlier result is shown for a later one', ['flow'], 'src/explore/ExplorePage.tsx', 'if (have && have.aligned === a && have.chart === c) return have.table', 'if (have) return have.table'),
-  // ---- the platform review's findings (ONLY=platform:)
-  m('platform: APP-F6: Run with a changed query while another runs is dropped', ['found'], 'src/explore/ExplorePage.tsx', 'if (loadingRef.current && next === committedRef.current.trim()) return', 'if (loadingRef.current) return'),
-  m('platform: APP-F7: an editor whose file does not load is not said', ['found'], 'src/explore/ExplorePage.tsx', '<Boundary fallback={() => asText} onError={setLost}>', '<Boundary fallback={() => asText}>'),
-  m('platform: APP-F8: a range that ends before it starts is an empty page', ['found'], 'src/explore/ExplorePage.tsx', 'const emptyRange = q !== \'\' && ', 'const emptyRange = false && '),
-  m('platform: APP-F9: a key with a character no key has is sent', ['unit', 'signin'], 'src/shell/session.tsx', '/[^\\x21-\\x7e]/.test(typed)', '/^$/.test(typed)'),
-  m('platform: APP-F12: the table reads NaN as the value before it', ['unit', 'found'], 'src/lib/series.ts', '  if (s.nan !== undefined) return { last: NaN, lastAt: s.nan }\n', ''),
-  m('platform: APP-F14: an answer about the old key signs the tab in again', ['signin'], 'src/shell/session.tsx', 'if (held.current !== asked) return', 'if (held.current === null) return'),
-  m('platform: APP-F15: a sign-in waits for an answer for ever', ['signin'], 'src/shell/session.tsx', 'const WHOAMI_FOR_MS = 15_000', 'const WHOAMI_FOR_MS = 15_000_000'),
-  m('platform: code defect 3, an exact answer is called old because its step was written another way', ['unit', 'found'], 'src/lib/describe.ts', ' || sameWindow(result.window, window)', ''),
-  m('platform: APP-F21: a range that ends now ends at the device\'s now, however wrong that is', ['unit', 'found'], 'src/lib/clock.ts', 'recording()?.frozenAt ?? Date.now() + deviceSkew()', 'recording()?.frozenAt ?? Date.now()'),
-  m('platform: APP-F21: a reload asks by the device\'s clock again', ['unit', 'found'], 'src/lib/deviceClock.ts', 'let known = read()', 'let known: Bounds | null = null'),
-  m('platform: APP-F21: what was asked before the clock was set is not asked again', ['found'], 'src/lib/deviceClock.ts', '    latest.current()\n', ''),
-  m('platform: APP-F21: a device that may be right is corrected', ['unit'], 'src/lib/deviceClock.ts', 'b === null || (b.low <= 0 && b.high >= 0)', 'b === null'),
-  m('platform: APP-F21: nobody is told that the device is wrong', ['found'], 'src/shell/ClockBanner.tsx', 'if (off < SAY_FROM_MS) return null', 'return null'),
-  m('platform: APP-F26: a range preset asks the query before the one that is typed', ['found'], 'src/explore/ExplorePage.tsx', 'setSearch({ from, to, q: typed() })', 'setSearch({ from, to })'),
-  m('platform: APP-F26: a step asks the query before the one that is typed', ['found'], 'src/explore/ExplorePage.tsx', 'setSearch({ step, q: typed() })', 'setSearch({ step })'),
-  m('platform: APP-F26: a typed query is lost with a reload', ['found'], 'src/explore/ExplorePage.tsx', "window.addEventListener('pagehide', keep)", "window.addEventListener('no-such-event', keep)"),
-  m('platform: APP-F26: a typed query outlives the sign-out', ['signin'], 'src/shell/session.tsx', "    if (next === '') forgetDraft()\n", ''),
   // ---- what the gateway serves
   m('serve.json: /settings is not a document (a reload there would be a 404)', U, 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings", "/connect"]', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/connect"]'),
   m('serve.json: the policy allows inline scripts', U, 'serve.json', "script-src 'self';", "script-src 'self' 'unsafe-inline';"),
@@ -157,12 +139,12 @@ const REVIEW2 = [
   m('m2: the empty Step field shows "30 s"', R2, 'src/explore/TimeRangeField.tsx', '        data-mono=""\n        value={text}\n', '        data-mono=""\n        value={text}\n        placeholder="30 s"\n'),
   m('m3: the palette\'s list is a tab stop', R2, 'src/shell/CommandPalette.tsx', 'className="palette-list" tabIndex={-1}>', 'className="palette-list">'),
   m('m10: the sign-in checkbox is labelled with a statement', R2, 'src/shell/SignIn.tsx', '            Show the key\n', '            The key is shown as typed\n'),
-  m('m12: a query that finds the API unreachable raises no banner', R2, 'src/api/client.ts', "      CONNECTION.failed()\n      throw new PromApiError('network', `Cannot reach", "      throw new PromApiError('network', `Cannot reach"),
-  m('m12: nothing asks the query again when the API answers', R2, 'src/lib/readAgain.ts', "if (kind === 'network' && connection.backAt > last.endedAt) return 0", "if (kind === 'network' && connection.backAt > last.endedAt) return null"),
+  m('m12: a query that finds the API unreachable raises no banner', R2, 'src/explore/ExplorePage.tsx', 'if (unreachable) void askBackend()', ''),
+  m('m12: nothing asks the query again when the API answers', R2, 'src/explore/ExplorePage.tsx', 'if (unreachableRef.current && !loadingRef.current) {', 'if (unreachableRef.current && loadingRef.current) {'),
   // The amended hit-area check of e2e/dashboards.cjs passes over the legend's "Min" head (the design system's, 43 px wide at 1500 px):
   // it must still fail on any other control under 44 px there.
   m('B2, dashboards: a panel\'s links stand in a plain list, under 44 px with a finger (the check that passes over "Min" must still fail)', ['dash:narrow'], 'src/dashboards/PanelView.tsx', '<ul className="vz-links" data-testid="panel-links">', '<ul data-testid="panel-links">'),
-  m('m12: a query that fails alone is asked again for ever', R2, 'src/explore/ExplorePage.tsx', '{ every: null, endedAt: query.errorUpdatedAt, error }', '{ every: 1000, endedAt: query.errorUpdatedAt, error }'),
+  m('m12: a query that fails alone is asked again for ever', R2, 'src/explore/ExplorePage.tsx', "if (backendDown) wasDown.current = true\n    else if (backendUp && wasDown.current) {", "if (backendDown) wasDown.current = true\n    else if (backendUp) {"),
 ]
 if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, [...LIST, ...REVIEW2].map(([name, , edits]) => ({ name, edits })))
 const SET = process.env.SET === 'review2' ? { list: REVIEW2, file: 'mutants-review2', title: 'Mutants of the fixes for the second design review (SET=review2 e2e/mutants.cjs)' } : { list: LIST, file: 'mutants-v9', title: 'Mutants of the move to design system v9 (e2e/mutants.cjs)' }

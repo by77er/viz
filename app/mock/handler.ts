@@ -15,7 +15,6 @@ import { dashboardsApi, DASHBOARDS_PATH } from './dashboards'
 import { createKeys, KEYS_MOCK_PATH, KEYS_PATH, OWNER_SCOPES, type SeedKey } from './keys'
 import { createMonitors, MONITORS_MOCK_PATH, MONITORS_PATH, RULES_PATH } from './monitors'
 import { durationSeconds, matchLabels, parseSelector, PromQLError, queryInstant, queryRange, type Matcher } from './promql'
-import type { Caller } from './people'
 import type { Labels, SeriesSource, Storage } from './storage'
 
 export const MOCK_VERSION = 'viz-mock-0.1.0'
@@ -78,9 +77,6 @@ const ROUTES: Record<string, string[]> = {
 /** control's identity route, which the app's sign-in asks. */
 export const WHOAMI_PATH = '/api/v1/control/whoami'
 export const MOCK_TENANT = 'viz-mock'
-type KeyedCaller = Caller & { scopes: string[] }
-/** Who asks a mock that needs no key. Nothing was sent, so there is no public part to name it by: the ruler's half has only the id too. */
-const KEYLESS: KeyedCaller = { id: 'k_mockdev', keyId: 'k_mockdev', name: 'mock key', scopes: ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'] }
 const LABEL_VALUES = /^\/api\/v1\/label\/([^/]+)\/values$/
 
 const ok = (data: unknown, headers?: Record<string, string>): MockResponse => ({ status: 200, body: { status: 'success', data }, headers })
@@ -262,8 +258,10 @@ export function createMockApi(opts: MockOptions = {}) {
    * Without `requireToken` the mock needs no key and answers for a key of its own, which may
    * read metrics and dashboards.
    */
-  function keyOf(headers: Record<string, string | undefined>): KeyedCaller | null {
-    return opts.requireToken ? keyStore.caller(bearer(headers)) : KEYLESS
+  function keyOf(headers: Record<string, string | undefined>): { name: string; scopes: string[] } | null {
+    if (!opts.requireToken) return { name: 'mock key', scopes: ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'] }
+    const key = keyStore.resolve(bearer(headers))
+    return key ? { name: key.name, scopes: [...key.scopes] } : null
   }
   const unauthenticated = (): MockResponse => ({
     status: 401,
@@ -300,7 +298,7 @@ export function createMockApi(opts: MockOptions = {}) {
     if (method !== 'GET') return problem(405, 'method-not-allowed', 'Method not allowed', `${method} is not supported here.`, 'Use one of: GET.', { Allow: 'GET' })
     const key = keyOf(headers)
     if (!key) return unauthenticated()
-    return { status: 200, body: { tenant: MOCK_TENANT, subject: `key:${key.id}`, kind: 'key', name: key.name, scopes: key.scopes, mayApply: false, mock: true } }
+    return { status: 200, body: { tenant: MOCK_TENANT, subject: `key:${key.name}`, kind: 'key', name: key.name, scopes: key.scopes, mayApply: false, mock: true } }
   }
 
   // The ruler's monitors API (mock/monitors.ts): its own route table, key check and error body.
@@ -311,15 +309,17 @@ export function createMockApi(opts: MockOptions = {}) {
     const path = u.pathname
     if (path === WHOAMI_PATH) return whoami(method, headers)
     if (path === MONITORS_PATH || path.startsWith(`${MONITORS_PATH}/`)) {
-      return monitors.handle(method, u, body, keyOf(headers), !!headers.authorization)
+      const key = keyOf(headers)
+      return monitors.handle(method, u, body, key ? { id: key.name, scopes: key.scopes } : null, !!headers.authorization)
     }
     if (path === RULES_PATH) {
-      return monitors.rules(method, u, keyOf(headers), !!headers.authorization)
+      const key = keyOf(headers)
+      return monitors.rules(method, u, key ? { id: key.name, scopes: key.scopes } : null, !!headers.authorization)
     }
     if (path === MONITORS_MOCK_PATH) return monitors.control(u)
     // control's key routes (mock/keys.ts), which need admin.
     if (path === KEYS_PATH || path.startsWith(`${KEYS_PATH}/`)) {
-      const caller = opts.requireToken ? keyStore.resolve(bearer(headers)) : { ...KEYLESS, kind: 'key' as const }
+      const caller = opts.requireToken ? keyStore.resolve(bearer(headers)) : { id: 'k_mockdev', name: 'mock key', kind: 'key' as const, scopes: ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'] }
       return keyStore.handle(method, u, body, headers['content-type'] ?? '', caller as Parameters<typeof keyStore.handle>[4])
     }
     if (path === KEYS_MOCK_PATH) return keyStore.control(u)

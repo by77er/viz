@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { resolve } from '../../../dashboard/src/index.ts'
 import { SEED_DASHBOARDS } from '../../mock/dashboards'
 import { digestOf, type PanelDigest, type ResolvedPanel } from './model'
-import { formatFor, leftOutWords, seriesFormat, tableOf, thresholdWords } from './textForm'
+import { formatFor, seriesFormat, tableOf, thresholdWords } from './textForm'
 
 const resolved = resolve(SEED_DASHBOARDS.find((d) => d.spec.metadata.id === 'services_overview')!.spec)
 const table = resolved.panels.routes as ResolvedPanel & { kind: 'table' }
@@ -34,20 +34,5 @@ describe('the figures of a panel', () => {
     const { stat } = Object.fromEntries(Object.values(resolved.panels).map((p) => [p.kind, p])) as { stat: ResolvedPanel & { kind: 'stat' } }
     expect(thresholdWords({ ...stat, unit: 'ratio', thresholds: [{ below: 0.9995, level: 'crit' }] })).toBe('below 99.95% (critical)')
     expect(thresholdWords({ ...stat, unit: 's', thresholds: [{ above: 1, level: 'warn' }, { above: 2.5, level: 'crit' }] })).toBe('above 1 s (warning) and above 2.5 s (critical)')
-  })
-})
-
-describe('what a panel asks for and viz does not draw yet is said (APP-F19)', () => {
-  const panel = (over: object) => ({ kind: 'timeseries', title: 'x', queries: ['a'], ...over }) as unknown as ResolvedPanel
-  it('names each instruction left out, and nothing when there is none', () => {
-    expect(leftOutWords(panel({}))).toBeNull()
-    // What it asks for is what is drawn: lines from zero up.
-    expect(leftOutWords(panel({ options: { style: 'line', stack: false, yScale: 'linear', yMin: 0 } }))).toBeNull()
-    expect(leftOutWords(panel({ options: { style: 'area', stack: true } }))).toBe('Not drawn yet: stacked areas.')
-    expect(leftOutWords(panel({ options: { style: 'bars' } }))).toBe('Not drawn yet: bars.')
-    expect(leftOutWords(panel({ options: { yScale: 'log', yMax: 1 } }))).toBe('Not drawn yet: a log scale, a fixed axis.')
-    expect(leftOutWords(panel({ unit: 'ratio', thresholds: [{ level: 'crit', above: 0.05 }] }))).toBe('Not drawn yet: thresholds above 5% (critical).')
-    // A stat shows its state in words: nothing is left out.
-    expect(leftOutWords(panel({ kind: 'stat', unit: 'ratio', thresholds: [{ level: 'crit', above: 0.05 }] }))).toBeNull()
   })
 })

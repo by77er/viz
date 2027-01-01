@@ -1,20 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
-import type { Plugin, ProxyOptions } from 'vite'
+import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // The dev and preview servers proxy /api to the mock backend (or whatever VIZ_API_TARGET
 // points at), so the app's "same origin" API address works as it does behind the gateway.
 // /oauth too, which the approval page (/connect) asks about its request; the mock has none.
 const apiTarget = process.env.VIZ_API_TARGET ?? 'http://127.0.0.1:8821'
-const to: ProxyOptions = {
-  target: apiTarget,
-  changeOrigin: true,
-  // The API's own `Date` or none: the app sets its clock by it (src/lib/deviceClock.ts), and this server's would be another clock's.
-  configure: (p) => void p.on('proxyRes', (_from, _req, res) => void (res.sendDate = false)),
-}
-const proxy = { '/api': to, '/oauth': to }
+const proxy = { '/api': { target: apiTarget, changeOrigin: true }, '/oauth': { target: apiTarget, changeOrigin: true } }
 
 // The design system's generated bundle (tokens, components, fonts, the chart and the press
 // script). main.tsx imports viz.css from here and charts/systemChart.ts the two scripts; Vite

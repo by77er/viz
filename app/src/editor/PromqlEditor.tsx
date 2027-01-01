@@ -224,8 +224,6 @@ interface Props {
    * replaces the document when it changes from outside (navigation, an example link).
    */
   value: string
-  /** What was typed over `value` before the page was loaded again: the text the editor starts with. */
-  draft?: string
   /** Ctrl/Cmd+Enter. */
   onRun: () => void
   client: PromClient
@@ -242,7 +240,7 @@ interface Props {
  * nothing in React (design review B3). The extensions are built once per editor, and the
  * autocomplete source once per connection.
  */
-export default memo(function PromqlEditor({ value, draft, onRun, client, handleRef, rangeRef, onReady }: Props) {
+export default memo(function PromqlEditor({ value, onRun, client, handleRef, rangeRef, onReady }: Props) {
   countRender('PromqlEditor')
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -257,7 +255,7 @@ export default memo(function PromqlEditor({ value, draft, onRun, client, handleR
     const view = new EditorView({
       parent: hostRef.current!,
       state: EditorState.create({
-        doc: draft ?? value,
+        doc: value,
         extensions: [
           history(),
           closeBrackets(),
@@ -315,10 +313,7 @@ export default memo(function PromqlEditor({ value, draft, onRun, client, handleR
   }, [])
 
   // External value changes (URL navigation, example queries).
-  const given = useRef(value)
   useEffect(() => {
-    if (given.current === value) return
-    given.current = value
     const view = viewRef.current
     if (view && view.state.doc.toString() !== value) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })

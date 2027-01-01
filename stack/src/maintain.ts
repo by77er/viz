@@ -560,6 +560,7 @@ export function summary(r: Partial<MaintReport>): string {
     (p?.unpublished !== undefined ? ` (for publication ${p.unpublished})` : '') +
     (p?.publisher !== undefined ? `, publisher not asked: ${p.publisher}` : '') +
     `, orphans deleted ${r.orphans?.deleted.length ?? 0}, nudged ${r.nudged === null || r.nudged === undefined ? 'n/a' : r.nudged}` +
+    (r.compaction?.tooLarge ? `, too large to merge ${r.compaction.tooLarge}` : '') +
     `, next ${typeof r.nextDueAt === 'number' ? new Date(r.nextDueAt).toISOString() : 'none'}${r.more ? ', more' : ''}` +
     (r.staleRetention ? `, expired nothing: retention revision ${r.staleRetention.read ?? 'none'} read, ${r.staleRetention.asked} asked for` : '')
   )

@@ -12,6 +12,7 @@ import type { LiveFile } from '../../contracts/ledger'
 import { encodeLogBatch } from '../../engine/wasm/test/signal'
 import { DAY_MS, T0, dataKeys, flushSettled, ledgerStub, sha256Hex, shardStub } from '../../flush/test/helpers'
 import { CPU_MS_PER_KROW, CPU_MS_PER_MIB, DEFAULT_POLICY, STEP_CPU_MS, type Unit, chooseJob, compactStep, compactTenant, engine, modelledCpuMs, readPrices } from '../src/index'
+import { pretendLake } from './lake'
 
 const MiB = 1 << 20
 const HOUR = 3_600_000
@@ -27,8 +28,8 @@ describe('the CPU model (D82)', () => {
     expect(modelledCpuMs('logs', 0)).toBe(STEP_CPU_MS)
     expect(modelledCpuMs('logs', 10 * MiB)).toBe(STEP_CPU_MS + 10 * CPU_MS_PER_MIB.logs)
     expect(modelledCpuMs('metric', 16 * MiB)).toBe(STEP_CPU_MS + 16 * CPU_MS_PER_MIB.metric)
-    // A step at the byte budget of a span or log table is over the step's CPU cap: the cap binds.
-    expect(modelledCpuMs('spans', DEFAULT_POLICY.maxInputBytes)).toBeGreaterThan(DEFAULT_POLICY.maxStepCpuMs)
+    // Ordinary spans (S18: 14,200 rows a MiB) at the byte budget are over the step's CPU cap: the cap binds.
+    expect(modelledCpuMs('spans', DEFAULT_POLICY.maxInputBytes, DEFAULT_POLICY.maxInputBytes / MiB * 14_200)).toBeGreaterThan(DEFAULT_POLICY.maxStepCpuMs)
     expect(modelledCpuMs('metric', DEFAULT_POLICY.maxInputBytes)).toBeLessThanOrEqual(DEFAULT_POLICY.maxStepCpuMs)
   })
 
@@ -60,13 +61,30 @@ describe('the CPU model (D82)', () => {
     const spans = chooseJob(units, closed, DEFAULT_POLICY, [], 'spans').job!
     expect(spans.inputs).toHaveLength(3)
     expect(modelledCpuMs('spans', spans.inputs.reduce((a, u) => a + u.bytes, 0))).toBeLessThanOrEqual(DEFAULT_POLICY.maxStepCpuMs)
-    // The same files priced as logs or metrics: the byte budget binds first (5 x 3 MiB <= 16 MiB).
-    expect(chooseJob(units, closed, DEFAULT_POLICY, [], 'logs').job!.inputs).toHaveLength(5)
-    expect(chooseJob(units, closed, DEFAULT_POLICY, [], 'metric').job!.inputs).toHaveLength(5)
+    // The same files priced as logs or metrics: the byte budget binds first (3 x 3 MiB <= 10 MiB).
+    expect(chooseJob(units, closed, DEFAULT_POLICY, [], 'logs').job!.inputs).toHaveLength(3)
+    expect(chooseJob(units, closed, DEFAULT_POLICY, [], 'metric').job!.inputs).toHaveLength(3)
     // A file that alone is over the cap is left as it is (as one over the byte budget is).
     const big = [unit(0, 12 * MiB), unit(1, 12 * MiB)]
     expect(chooseJob(big, closed, DEFAULT_POLICY, [], 'spans').job).toBeNull()
     expect(chooseJob(big, closed, { ...DEFAULT_POLICY, maxStepCpuMs: 60_000, maxInputBytes: 32 * MiB }, [], 'spans').job!.inputs).toHaveLength(2)
+  })
+})
+
+describe('files too large for a merge (D113)', () => {
+  it('are counted by the run that leaves them, of every table, and the others are merged', async () => {
+    const lake = pretendLake()
+    const most = DEFAULT_POLICY.maxInputBytes
+    const held = { rows: 10, values: 100, rawBytes: 1000 }
+    for (const bytes of [1000, most + 1, 1000, most]) lake.add('logs', '2026-11-18', 1, held, bytes)
+    lake.add('trace_index', '2026-11-18', 0, held, most + 1)
+    // At the top level it is where it belongs.
+    lake.add('logs', '2026-11-18', 2, held, most + 1)
+    const now = Date.parse('2026-11-20T00:00:00Z')
+    const run = await compactTenant(lake.env, lake.engine, 'pretend', { now })
+    expect([run.merged > 0, run.tooLarge, run.more]).toEqual([true, 2, false])
+    expect(lake.live('logs').map((f) => f.level).sort()).toEqual([1, 2, 2, 2])
+    expect((await compactTenant(lake.env, lake.engine, 'pretend', { now, policy: { maxInputBytes: most + 1 } })).tooLarge).toBeUndefined()
   })
 })
 
