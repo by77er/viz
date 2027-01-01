@@ -129,7 +129,7 @@ curl() {
 `
 const run = (script, { dir, stdin = '' }) =>
   new Promise((resolve, reject) => {
-    const child = spawn('bash', script, { cwd: dir, env: { ...process.env, VIZ_DOCS_DIR: dir }, stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000 })
+    const child = spawn('bash', script, { env: { ...process.env, VIZ_DOCS_DIR: dir }, stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000 })
     const out = { stdout: '', stderr: '' }
     for (const s of ['stdout', 'stderr']) child[s].setEncoding('utf8').on('data', (d) => (out[s] += d))
     child.on('error', reject)

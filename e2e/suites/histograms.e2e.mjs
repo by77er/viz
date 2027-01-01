@@ -77,7 +77,7 @@ describe('OTLP histograms and summaries', { concurrency: true }, () => {
     near(await one(`sum(rate(${h}_bucket{run="${runId}",job="latency",le="0.1"}[1m])) / sum(rate(${h}_count${m}[1m]))`), 0.92, 'the share within 0.1 s')
     assert.equal(await one(`sum(${h}_bucket{run="${runId}",job="latency",le="1.0"})`), 1_300, 'le="1.0" is how a whole number is written')
 
-    const documented = /```promql[^\n]*\n(histogram_quantile[\s\S]*?)```/.exec(ok(await http('GET', '/docs/from-an-application.md'), 200).text)?.[1].trim().replaceAll('checkout', 'latency')
+    const documented = /```promql[^\n]*\n(histogram_quantile[\s\S]*?)```/.exec(ok(await http('GET', '/docs/ingest.md'), 200).text)?.[1].trim()
     assert.ok(documented, 'the page has a latency query')
     const { result } = await prom.query(key, documented, { time: String(end / 1000) })
     near(Number(result.find((r) => r.metric.http_route === route)?.value[1]), 0.19, `${documented}, this route`)

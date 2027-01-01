@@ -116,16 +116,20 @@ const OAUTH_RATE_LIMITS = {
   OAUTH_RL_BEARER: 'Calls with one OAuth access token',
   OAUTH_RL_BEARER_TENANT: 'Calls with the OAuth access tokens of one tenant',
 }
-const NO_MORE = 'The most that this viz allows'
-/** What each limit is about, and what holds where it is left out. Those that viz stores and does not use have no row: the page names them. */
 const TENANT_LIMITS = {
-  active_series: ['Series at one time. Past it viz refuses new ones, and those that exist go on', (f) => fmt(f.settings.defaultActiveSeries)],
-  trace_ingest_bytes_per_second: ['Bytes of traces that arrive in a second. Past it a request is refused with 429, and the sender tries again', () => 'No limit'],
-  log_ingest_bytes_per_second: ['Bytes of logs that arrive in a second, in the same way', () => 'No limit'],
-  trace_query_max_spans: ['Spans that one query reads', () => NO_MORE],
-  trace_query_max_bytes: ['Bytes of traces that one query reads', () => NO_MORE],
-  log_query_max_rows: ['Log lines that one query reads', () => NO_MORE],
-  log_query_max_bytes: ['Bytes of logs that one query reads', () => NO_MORE],
+  active_series: 'Active series. Read by ingest: past it, new series are refused (Remote Write 400, OTLP partial_success) and the series the tenant has keep being written',
+  samples_per_second: 'Samples a second',
+  query_max_series: 'Series one query may touch',
+  query_max_samples: 'Samples one query may read',
+  query_timeout_seconds: 'Time one query may run',
+  query_max_range_days: 'Range one query may cover',
+  query_concurrency: 'Queries at once',
+  trace_ingest_bytes_per_second: 'Trace bytes a second. Read by ingest; absent means not limited',
+  log_ingest_bytes_per_second: 'Log bytes a second. Read by ingest; absent means not limited',
+  trace_query_max_spans: 'Spans one trace query may read (lowers the deployment\'s limit)',
+  trace_query_max_bytes: 'Bytes one trace query may read (lowers the deployment\'s limit)',
+  log_query_max_rows: 'Rows one log query may read (lowers the deployment\'s limit)',
+  log_query_max_bytes: 'Bytes one log query may read (lowers the deployment\'s limit)',
 }
 const sized = (n) => (n % (1024 * 1024) === 0 ? `${fmt(n / 1024 / 1024)} MiB` : `${fmt(n / 1024)} KiB`)
 /** What there may be, and what happens past it. Each line names the caps it states. */
@@ -143,9 +147,9 @@ const CAPS = [
   ['Keys, with those of OAuth grants', ['maxKeys'], (c) => fmt(c.maxKeys), 'One more is refused'],
 ]
 const RETENTION = {
-  metric_samples_days: 'Metrics, every sample as it was sent',
-  log_days: 'Logs',
-  trace_days: 'Traces',
+  metric_samples_days: 'Raw metric samples',
+  log_days: 'Log records',
+  trace_days: 'Spans',
 }
 
 function described(name, values, words) {
@@ -256,7 +260,7 @@ const PROBLEM_CODES = {
   'dashboard-deleted': 'Restore the dashboard. To create one (409), you can also choose another id',
   'dashboard-exists': 'Choose another id, or change the dashboard that has this one',
   'grant-key': "Revoke the application's grant, or disable the key: it belongs to an application",
-  'internal': 'Send it once more. If it fails again, tell whoever runs this viz, with the time and the address',
+  'internal': 'Send it once more. If it fails again, report the time of the request',
   'invalid': 'Change what `detail` names, as `fix` says',
   'invalid-arguments': "Correct each argument that the message names, by the tool's input schema",
   'invalid-dashboard': 'Correct each entry of `errors`: it has the place, and often a suggestion. A dry run checks without writing',
@@ -264,22 +268,22 @@ const PROBLEM_CODES = {
   'invalid-token': 'Refresh the access token, or connect the application again',
   'key-expired': 'Make a new key and delete this one',
   'last-admin-key': 'First make another key with the scope `admin` and without an end, or do as `fix` says: nobody could manage the tenant without one',
-  'limit-ceilings-unusable': 'Tell whoever runs this viz: its setting `LIMIT_CEILINGS` cannot be read',
+  'limit-ceilings-unusable': "Tell the operator: the deployment's `LIMIT_CEILINGS` cannot be read",
   'method-not-allowed': 'Use a method that the header `Allow` or {message} names',
   'missing-scope': 'Use a key with the scopes that {message} says are needed',
   'name-taken': 'Choose another name, or delete the key that has this one',
   'needs-rebase': 'Edit the proposal so that its changes fit the revision that the dashboard has now, or decline it',
   'no-change': 'Nothing to do: the dashboard is as you want it already',
   'no-scopes': 'Use a key that has at least one of the scopes that `fix` lists',
-  'not-available-yet': 'Do what `fix` says: this viz does not have it',
+  'not-available-yet': 'Do what `fix` says: this deployment does not have it',
   'not-deleted': 'Nothing to restore: the dashboard is not deleted',
   'not-found': 'Check the path, and take the id from a list: an id of another tenant is never found',
   'not-json': 'Send the header `Content-Type: application/json`',
   'not-yours': 'Make a proposal of your own, or ask somebody who has the scope `dashboards:apply`',
   'nothing-to-apply': 'Decline the proposal: the dashboard has its changes already',
   'nothing-to-grant': 'Approve with a key that has the scopes that the application asks for',
-  'oauth-unavailable': 'Use an API key, or ask whoever runs this viz to set up OAuth',
-  'origin-not-allowed': 'Call from a server, or ask whoever runs this viz to add the origin of the page',
+  'oauth-unavailable': 'Use an API key, or ask the operator to set up OAuth',
+  'origin-not-allowed': 'Call from a server, or ask the operator to add the origin of the page',
   'over-budget': 'Shorten the range, lengthen the step or narrow the expression',
   'pool-change-unsupported': 'Raise `spread` only, and send `pool` and `slots` as they are',
   'proposal-closed': 'Make a new proposal on the revision that the dashboard has now',
@@ -287,7 +291,7 @@ const PROBLEM_CODES = {
   'query-failed': 'Correct the query, or try again if the service did not answer: the message gives the reason',
   'rate-limited': 'Send it again after `Retry-After`',
   'registration-expired': 'Connect again from the application',
-  'ruler-failed': 'Try again in a moment. If it fails again, tell whoever runs this viz, with the time',
+  'ruler-failed': 'Try again in a moment. If it fails again, report the time of the call',
   'ruler-refused': 'Use a key that is enabled and has the scope `monitors:read`',
   'ruler-timeout': 'Shorten the range, lengthen the step or narrow the query',
   'ruler-unavailable': 'Try again in a moment. Nothing was run',
@@ -298,7 +302,7 @@ const PROBLEM_CODES = {
   'stale-revision': 'Read the dashboard again, and make your change on that: it has changed since',
   'stale-version': 'Read the settings again, and send their `version`: they have changed since',
   'tenant-not-accepted': 'Leave the tenant out: it is always the one of your key',
-  'tenant-storage-full': 'Delete a dashboard that is no longer needed, or ask whoever runs this viz for more room',
+  'tenant-storage-full': 'Delete a dashboard that is no longer needed, or ask the operator for more room',
   'too-large': 'Shorten the range or narrow the query: the answer is larger than a tool may read',
   'too-many-approvals': 'Approve it again after `Retry-After`',
   'too-many-clients': 'Revoke the grants of an application that is no longer used',
@@ -329,9 +333,9 @@ const MONITOR_CODES = {
   bad_request: 'Change what the message names',
   evaluation_failed: "The backtest's query failed: the message says why",
   forbidden: 'Use a key with the scope that the message names',
-  internal: 'Send it once more. If it fails again, tell whoever runs this viz, with the time and the address',
+  internal: 'Send it once more. If it fails again, report the time of the call',
   invalid: 'Nothing was saved. Change what `problems` names: each says how',
-  method_not_allowed: 'The path has other methods: see [its routes](/docs/reference#monitors)',
+  method_not_allowed: 'The path has other methods: see [its routes](/docs/dashboards-and-monitors#monitor-routes)',
   not_a_monitor: 'The rule was saved as part of a group. Change the group, at `/api/v1/monitors/groups/{name}`',
   not_found: 'Check the id, the name or the path',
   over_budget: 'Shorten the range of the backtest, lengthen its step, or narrow the expression',
@@ -452,10 +456,9 @@ export function blocks(f, live, examples) {
       return table(['What is counted', 'Requests', 'Per'], f.oauth.rateLimits.map((r) => [OAUTH_RATE_LIMITS[r.name], fmt(r.limit), `${r.period} s`]))
     },
     'tenant-limits': () => {
-      const { limitRanges, limitsNotApplied } = f.settings
-      if (f.limits.tenantFields.join() !== Object.keys(limitRanges).join()) throw new Error('contracts/limits.mjs LIMIT_FIELDS and control/src/ops-settings.ts LIMIT_KEYS differ')
-      described('tenant limits', Object.fromEntries(Object.entries(limitRanges).filter(([k]) => !limitsNotApplied.includes(k))), TENANT_LIMITS)
-      return table(['Field', 'Allowed values', 'What it limits', 'If left out'], Object.entries(TENANT_LIMITS).map(([k, [what, absent]]) => [code(k), limitRanges[k].map(fmt).join(' to '), what, absent(f)]))
+      described('tenant limits', f.settings.limitRanges, TENANT_LIMITS)
+      if (f.limits.tenantFields.join() !== Object.keys(f.settings.limitRanges).join()) throw new Error('contracts/limits.mjs LIMIT_FIELDS and control/src/ops-settings.ts LIMIT_KEYS differ')
+      return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, f.settings.limitsNotApplied.includes(k) ? `${w}. **Stored, and not applied yet**` : w]))
     },
     'tenant-caps': () => {
       const c = f.settings.caps
@@ -464,7 +467,7 @@ export function blocks(f, live, examples) {
     },
     'retention': () => {
       described('retention', f.settings.retentionWhenAbsent, RETENTION)
-      return table(['Field', 'What is kept that long', 'If left out'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
+      return table(['Field', 'What it keeps', 'When unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
     },
     'errors-control': () => errorTable(f.errors.control, '`detail`'),
     'errors-mcp': () => errorTable(f.errors.mcp, 'the message'),
@@ -497,7 +500,7 @@ function codes(path, v) {
   return c.length === 1 ? c[0] : `${c.slice(0, -1).join(', ')} and ${c.at(-1)}`
 }
 
-/** A page's Markdown with every {{…}} filled in, but for a template of Prometheus, such as `{{ $value }}`, which a page shows as it is. */
+/** A page's Markdown with every {{…}} filled in. */
 export function expand(md, f, all) {
   return md
     .replace(/^\{\{block:([a-z-]+)\}\}$/gm, (_, name) => {
@@ -508,7 +511,7 @@ export function expand(md, f, all) {
       const v = factAt(f, path)
       return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : kind === 'codes' ? codes(path, v) : String(v)
     })
-    .replace(/\{\{(?! \$)[^}]*\}\}/g, (m) => {
+    .replace(/\{\{[^}]*\}\}/g, (m) => {
       throw new Error(`unknown substitution ${m}`)
     })
 }

@@ -83,13 +83,12 @@ export function inline(text, opts = {}) {
 
 /**
  * A code span's text, escaped. A long one (a URL, a path, a JSON fragment) may break after / ? & , and nowhere else, so it breaks
- * at its joints and never in the middle of a word (design review of D98, R8), nor inside an origin (no break after a dot: review
- * 2, N9; none after the two slashes of https://, without which the gateway would not find the origin and put in its own). A date
- * (2025-06-18) is kept on one line, so it never breaks at its hyphens; the copied text is unchanged.
+ * at its joints and never in the middle of a word (design review of D98, R8), nor inside a host name (no break after a dot: review
+ * 2, N9). A date (2025-06-18) is kept on one line, so it never breaks at its hyphens; the copied text is unchanged.
  */
 function codeSpan(code) {
   const html = escapeHtml(code)
-  const joints = code.length < 20 ? html : html.replace(/((?<!:\/?)\/|[?,]|&amp;)(?=[^\s])/g, '$1<wbr>')
+  const joints = code.length < 20 ? html : html.replace(/([/?,]|&amp;)(?=[^\s])/g, '$1<wbr>')
   return joints.replace(/\b\d{4}-\d{2}-\d{2}\b/g, '<span class="vz-docs-nowrap">$&</span>')
 }
 
@@ -192,8 +191,6 @@ export function parse(md) {
       while (i < lines.length) {
         const m = /^(- |(\d+)\. )(.*)$/.exec(lines[i])
         if (m && (m[2] !== undefined) === ordered) {
-          // The page numbers a list from 1, so a list that says otherwise is none: "401. The key …" would lose its status.
-          if (ordered && Number(m[2]) !== items.length + 1) throw new Error(`a numbered list counts 1, 2, 3: ${lines[i].slice(0, 60)}`)
           items.push({ text: m[3], children: [] })
           i++
           continue

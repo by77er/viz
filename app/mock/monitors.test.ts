@@ -52,6 +52,8 @@ export function validateSchema(schema: Schema, v: unknown, path = '$'): string[]
 }
 
 const ON_CALL = 'viz_oncallKey000000000_secretSecret'
+/** How the ruler names that key: by its public part (ruler/src/http.ts). */
+const ON_CALL_BY = 'key:oncallKey000000000'
 const READER = 'viz_monReadKey00000000_secretSecret'
 const READ_ONLY = 'viz_readKey00000000000_secretSecret'
 const OPTS = { requireToken: READ_ONLY, monitorsToken: READER, oncallToken: ON_CALL }
@@ -82,14 +84,14 @@ describe('the mock\'s monitors API, against ruler/openapi.json', () => {
     const m = mock()
     const all = m.call('GET', '/api/v1/monitors?filter=all')
     expect(all.status).toBe(200)
-    expect(all.body.monitors.map((x: { state: string }) => x.state).sort()).toEqual(['error', 'firing', 'firing', 'no_data', 'ok', 'ok', 'pending'])
-    expect(all.body.total).toBe(7)
-    expect(all.body.counts).toMatchObject({ firing: 2, pending: 1, no_data: 1, error: 1, ok: 2 })
+    expect(all.body.monitors.map((x: { state: string }) => x.state).sort()).toEqual(['error', 'firing', 'firing', 'no_data', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'pending'])
+    expect(all.body.total).toBe(11)
+    expect(all.body.counts).toMatchObject({ firing: 2, pending: 1, no_data: 1, error: 1, ok: 6 })
     const attention = m.call('GET', '/api/v1/monitors?filter=attention')
     expect(attention.body.monitors.map((x: { state: string }) => x.state).sort()).toEqual(['error', 'firing', 'firing', 'no_data', 'pending'])
     const silenced = m.call('GET', '/api/v1/monitors?filter=silenced')
     expect(silenced.body.monitors.map((x: { name: string }) => x.name)).toEqual(['Catalog p99 latency'])
-    expect(m.call('GET', '/api/v1/monitors').body.monitors).toHaveLength(7)
+    expect(m.call('GET', '/api/v1/monitors').body.monitors).toHaveLength(11)
     for (const mon of all.body.monitors) {
       const one = m.call('GET', `/api/v1/monitors/${mon.id}`)
       expect(one.body.monitor).toEqual(mon)
@@ -98,6 +100,22 @@ describe('the mock\'s monitors API, against ruler/openapi.json', () => {
       expect([...ats].sort((a, b) => a - b)).toEqual(ats)
     }
     m.call('GET', '/api/v1/monitors/silences')
+  })
+
+  it('has a monitor for each way the ruler has of deciding that one fires, with what the ruler says of each (ruler/src/monitors.ts monitorView)', () => {
+    const list = mock().call('GET', '/api/v1/monitors?filter=all').body.monitors as Record<string, any>[]
+    const one = (name: string) => list.find((x) => x.name === name)!
+    // A detector: its query is there to be drawn, and there is no condition; what it compares with is a sentence.
+    expect(one('Unusual traffic')).toMatchObject({ condition: null, query: one('Unusual traffic').expr, thresholdText: 'robust_z: 2 × the 0.99 quantile deviation from the trailing median', anomaly: { detector: 'robust_z' }, slo: null })
+    // An objective: neither; the expression is its share of failures over one interval.
+    expect(one('Orders availability')).toMatchObject({ condition: null, query: null, thresholdText: 'SLO 99.9% over 30d: page at 14.4×/6×, ticket at 3×/1×', anomaly: null, slo: { objective: 0.999 } })
+    expect(one('Orders availability').expr).toContain('[1m]')
+    expect(one('Orders availability').expr).not.toContain('$window')
+    // Imported from a rule file: the comparison is in the expression, and nothing else says what it is.
+    expect(one('Failures anywhere')).toMatchObject({ condition: null, query: null, thresholdText: null, anomaly: null, slo: null })
+    expect(one('Failures anywhere').expr).toMatch(/> 40$/)
+    expect(one('Orders traffic is low')).toMatchObject({ condition: { op: '<', threshold: 5, unit: '/s' }, state: 'ok' })
+    for (const name of ['Unusual traffic', 'Orders availability', 'Orders traffic is low']) expect(one(name).cost, name).toBeDefined()
   })
 
   it('refuses as the ruler does: an unknown filter, an unknown monitor, a route it does not have, a method it does not take', () => {
@@ -131,19 +149,19 @@ describe('the mock\'s monitors API, against ruler/openapi.json', () => {
     const m = mock()
     const firing = m.call('GET', '/api/v1/monitors?filter=attention').body.monitors.find((x: { name: string }) => x.name === 'Checkout 5xx ratio')
     const r = m.call('POST', `/api/v1/monitors/${firing.id}/acknowledge`)
-    expect(r.body).toMatchObject({ dryRun: false, id: firing.id, acknowledged: [firing.alerts[0].fingerprint], by: 'key:on-call key' })
+    expect(r.body).toMatchObject({ dryRun: false, id: firing.id, acknowledged: [firing.alerts[0].fingerprint], by: ON_CALL_BY })
     const at = r.body.at
     m.advance(5000)
     const second = m.call('POST', `/api/v1/monitors/${firing.id}/acknowledge`, {}, ON_CALL)
     expect(second.body.at).toBe(at + 5000)
     const doc = m.call('GET', `/api/v1/monitors/${firing.id}`).body
-    expect(doc.monitor.acknowledged).toEqual({ by: 'key:on-call key', at })
+    expect(doc.monitor.acknowledged).toEqual({ by: ON_CALL_BY, at })
     expect(doc.monitor.state).toBe('firing') // hides nothing
     expect(doc.history.entries.filter((e: { kind: string }) => e.kind === 'acknowledged')).toHaveLength(1)
     m.call('POST', `/api/v1/monitors/${firing.id}/unacknowledge`, {})
     const back = m.call('GET', `/api/v1/monitors/${firing.id}`).body
     expect(back.monitor.acknowledged).toBeNull()
-    expect(back.history.entries.at(-1)).toMatchObject({ kind: 'unacknowledged', by: 'key:on-call key', source: 'notifier' })
+    expect(back.history.entries.at(-1)).toMatchObject({ kind: 'unacknowledged', by: ON_CALL_BY, source: 'notifier' })
     // One alert by fingerprint; one that is not firing is 404.
     expect(m.call('POST', `/api/v1/monitors/${firing.id}/acknowledge`, { fingerprint: firing.alerts[0].fingerprint }).status).toBe(200)
     expect(m.call('POST', `/api/v1/monitors/${firing.id}/acknowledge`, { fingerprint: '0000000000000000' }).status).toBe(404)
@@ -157,7 +175,7 @@ describe('the mock\'s monitors API, against ruler/openapi.json', () => {
     const r = m.call('POST', `/api/v1/monitors/${firing.id}/silence`, { duration: '1h' })
     const now = Date.UTC(2026, 10, 28, 9, 30)
     expect(r.body).toMatchObject({ dryRun: false, id: firing.id, silenced: [firing.alerts[0].fingerprint], undoUntil: now + 60_000 })
-    expect(r.body.silences[0]).toMatchObject({ endsAt: now + 3_600_000, state: 'active', createdBy: 'key:on-call key' })
+    expect(r.body.silences[0]).toMatchObject({ endsAt: now + 3_600_000, state: 'active', createdBy: ON_CALL_BY })
     expect(r.body.silences[0].matchers.map((x: { name: string }) => x.name)).toEqual(Object.keys(firing.alerts[0].labels).sort())
     expect(m.call('GET', `/api/v1/monitors/${firing.id}`).body.monitor.silencedUntil).toBe(now + 3_600_000)
     expect(m.call('POST', '/api/v1/monitors/silences/undo', { undoToken: 'nope' }).status).toBe(404)
@@ -177,6 +195,50 @@ describe('the mock\'s monitors API, against ruler/openapi.json', () => {
     expect(m.call('GET', `/api/v1/monitors/${firing.id}`).body.monitor.silencedUntil).not.toBeNull()
     const kinds = m.call('GET', `/api/v1/monitors/${firing.id}`).body.history.entries.map((e: { kind: string }) => e.kind)
     expect(kinds.slice(-3)).toEqual(['silenced', 'silence_undone', 'silenced'])
+  })
+
+  it('names a key as each part of the API does: whoami by control\'s id of it, the ruler by its public part; with D112 both by the id, and its name beside it', () => {
+    const m = mock()
+    const who = m.api.handle('GET', '/api/v1/control/whoami', '', { authorization: `Bearer ${ON_CALL}` }).body as { subject: string; name: string }
+    expect(who.subject).toMatch(/^key:k_mock[0-9a-f]{18}$/)
+    expect(who.name).toBe('on-call key')
+    const id = m.call('GET', '/api/v1/monitors?filter=all').body.monitors.find((x: { name: string }) => x.name === 'Checkout 5xx ratio').id
+    expect(m.call('POST', `/api/v1/monitors/${id}/acknowledge`).body.by).toBe(ON_CALL_BY)
+    expect(who.subject).not.toBe(ON_CALL_BY)
+    const byOf = (kind: string) => m.call('GET', `/api/v1/monitors/${id}`).body.history.entries.findLast((e: { kind: string }) => e.kind === kind)
+    expect([byOf('acknowledged').by, byOf('created').by, 'byName' in byOf('created')]).toEqual([ON_CALL_BY, 'key:mockDana00000001', false])
+    m.api.handle('GET', '/__mock/monitors?d112=1')
+    expect(byOf('acknowledged')).toMatchObject({ by: who.subject, byName: 'on-call key' })
+    expect(byOf('created')).toMatchObject({ by: 'key:k_mockDana00000000000001', byName: 'Dana' })
+    // A mock that needs no key has sent no public part: both name its one caller by the id.
+    const keyless = createMockApi({})
+    const kid = (keyless.handle('GET', '/api/v1/monitors?filter=all').body as { monitors: { id: string; name: string }[] }).monitors.find((x) => x.name === 'Checkout 5xx ratio')!.id
+    expect((keyless.handle('POST', `/api/v1/monitors/${kid}/acknowledge`, '{}').body as { by: string }).by).toBe((keyless.handle('GET', '/api/v1/control/whoami').body as { subject: string }).subject)
+  })
+
+  it('a notification that does not arrive: its history entry has the reason and no delivery, and lastNotifiedAt is when it was queued; with D112 that is null and lastFailure says it', () => {
+    const m = mock()
+    const id = m.call('GET', '/api/v1/monitors?filter=all').body.monitors.find((x: { name: string }) => x.name === 'Checkout 5xx ratio').id
+    const read = () => m.call('GET', `/api/v1/monitors/${id}`).body
+    const latest = (d: ReturnType<typeof read>) => d.history.entries.findLast((e: { kind: string }) => e.kind === 'notified')
+    const before = read()
+    expect(latest(before)).toMatchObject({ receiver: 'checkout-oncall', integration: 'slack[0]', status: 'firing', failed: null })
+    expect(latest(before).deliveredAt).toBeGreaterThan(latest(before).at)
+    m.api.handle('GET', `/__mock/monitors?delivery=${encodeURIComponent('HTTP 405')}`)
+    const failed = read()
+    expect(latest(failed)).toMatchObject({ deliveredAt: null, failed: 'HTTP 405' })
+    expect(failed.monitor.alerts[0].lastNotifiedAt).toBe(latest(failed).at) // as today's ruler does: set when it queues
+    expect('lastFailure' in failed.monitor.alerts[0]).toBe(false)
+    // Only what fires now: the notifications of the incident before it arrived, and still say so.
+    expect(failed.history.entries.filter((e: { kind: string; failed: unknown }) => e.kind === 'notified' && e.failed !== null)).toHaveLength(1)
+    m.api.handle('GET', '/__mock/monitors?delivery=waiting')
+    expect(latest(read())).toMatchObject({ deliveredAt: null, failed: null })
+    m.api.handle('GET', `/__mock/monitors?d112=1&delivery=${encodeURIComponent('HTTP 405')}`)
+    const now = read().monitor
+    expect(now.alerts[0]).toMatchObject({ lastNotifiedAt: null, nextRepeatAt: null, lastFailure: { receiver: 'checkout-oncall', integration: 'slack[0]', channel: '#checkout-oncall', reason: 'HTTP 405' } })
+    expect([now.lastNotifiedAt, now.lastFailure]).toEqual([null, now.alerts[0].lastFailure])
+    m.api.handle('GET', '/__mock/monitors?reset=1')
+    expect(latest(read()).failed).toBeNull()
   })
 
   it('dryRun changes nothing (the app never sends it; the mock answers it as the ruler does)', () => {

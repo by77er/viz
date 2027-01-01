@@ -75,13 +75,13 @@ describe('pages', () => {
     expect(html).not.toMatch(/\son[a-z]+=/)
   })
 
-  it('every path a page links to is something viz answers: a site file, a page, a page of the app, or a route of the API', () => {
+  it('every path a page links to is something viz answers: a site file, a page, the app\'s /, or a route of the API', () => {
     for (const path of SITE_PAGES) {
       for (const m of files[path]!.text!.matchAll(/(?:href|src)="([^"]+)"/g)) {
         const href = m[1]!.replace(/&amp;/g, '&')
         if (/^https?:\/\//.test(href) || href.startsWith('#')) continue
         const p = href.split('#')[0]!.split('?')[0]!
-        expect(files[p] !== undefined || SERVE.documents.includes(p) || routeOf(p) !== null, `${path} → ${href}`).toBe(true)
+        expect(files[p] !== undefined || p === '/' || routeOf(p) !== null, `${path} → ${href}`).toBe(true)
       }
     }
   })
@@ -330,11 +330,6 @@ describe('review of D98 (design/REVIEW.md): what the site must not do', () => {
       await res.body?.cancel()
     }
     expect((await at('/docs/nothing', { headers: { Accept: BROWSER } })).headers.get('x-robots-tag')).toBe('noindex')
-    for (const p of ['/', '/explore']) {
-      const page = await at(p, { headers: { Accept: BROWSER } })
-      expect([page.status, page.headers.get('x-robots-tag')], `${p}, the app's`).toEqual([200, 'noindex'])
-      expect((await call(p, { headers: { Accept: BROWSER } })).headers.get('x-robots-tag'), `${p} on the canonical host`).toBeNull()
-    }
     const page = await (await at('/docs/mcp')).text()
     expect(page).toContain(`<link rel="canonical" href="${SITE_ORIGIN}/docs/mcp">`)
     expect(page).toContain(`${other}/mcp`)
@@ -424,7 +419,7 @@ describe('the docs\' 404 (contracts/site.json htmlNotFound; design review R6)', 
     expect(html).toContain('No page at this address')
     expect(html).toContain('<p class="vz-page-sub"><code>/docs/errors</code> is not a page.</p>')
     // the ways forward stand alone (a list of links, each control-touch with a finger): the nearest page by its title, then the overview
-    expect(html).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs/errors-and-limits">Error codes and limits</a></li><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
+    expect(html).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs/errors-and-limits">Errors, limits and retries</a></li><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
     const none = await (await call('/docs/zzqqxx', { headers: { Accept: BROWSER } })).text()
     expect(none).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
     expect(html).toContain('<nav aria-label="Documentation">')

@@ -3,21 +3,25 @@
  * this tab's, which is the last admin key (control refuses to disable or delete it), a key's
  * state, and the text form of the list. Pure: tested in model.test.ts.
  */
+import { OAUTH_SCOPE_WORDS, type OAuthScope } from '../../../contracts/oauth'
 import type { ApiKey } from '../api/keys'
 import type { Identity } from '../api/types'
 import { LOCAL, type Zone } from '../lib/timeInput'
 
 export const ADMIN = 'admin'
 
+/** A scope an application can be given too: in the words its approval page uses, so that one permission has one name. */
+const approved = (s: OAuthScope) => OAUTH_SCOPE_WORDS[s].replace(/^./, (c) => c.toUpperCase())
+
 /** Every scope a key can be created with (control/src/routes.ts SCOPES), in the order a person reads them, with what it lets a key do. */
 export const SCOPE_INFO: readonly { scope: string; words: string; detail: string }[] = [
-  { scope: 'read', words: 'Read metrics', detail: 'Explore, Grafana and other tools that query viz.' },
-  { scope: 'dashboards:read', words: 'Read dashboards', detail: 'List and open dashboards.' },
-  { scope: 'monitors:read', words: 'Read monitors', detail: 'List monitors and their history.' },
+  { scope: 'read', words: approved('read'), detail: 'Explore, Grafana and other tools that query viz.' },
+  { scope: 'dashboards:read', words: approved('dashboards:read'), detail: 'List and open dashboards.' },
+  { scope: 'monitors:read', words: approved('monitors:read'), detail: 'List monitors and their history.' },
   { scope: 'monitors:ack', words: 'Acknowledge and silence monitors', detail: 'What an on-call person does.' },
   { scope: 'write', words: 'Send data', detail: 'Prometheus remote write and OpenTelemetry senders.' },
-  { scope: 'dashboards:write', words: 'Propose dashboard changes', detail: 'For someone who may change dashboards to review.' },
-  { scope: 'dashboards:apply', words: 'Change dashboards', detail: 'Create and edit dashboards, and apply proposed changes.' },
+  { scope: 'dashboards:write', words: approved('dashboards:write'), detail: 'For someone who may change dashboards to review.' },
+  { scope: 'dashboards:apply', words: approved('dashboards:apply'), detail: 'Create and edit dashboards, and apply proposed changes.' },
   { scope: 'monitors:write', words: 'Create and change monitors', detail: 'Their queries, thresholds and receivers.' },
   { scope: ADMIN, words: 'Manage this tenant', detail: 'Keys, settings and the audit log, and every dashboard action. It does not read metrics by itself.' },
 ]
@@ -171,13 +175,12 @@ export function stateWords(k: ApiKey, nowMs: number, zone: Zone = LOCAL): { stat
 }
 
 /**
- * Last use of a key on the data path, as control reports it (`lastUsedAt`, from the data path's
- * report): its age, or "Not reported". Never "Never": use of the control API (this page, a CI key
- * that only applies dashboards) is not reported at all, so no report does not mean no use (design
+ * When a key was last used on the data path, as control reports it (`lastUsedAt`): its age, or "Unknown". Never "Never": use of the
+ * control API (this page, a CI key that only applies dashboards) is not reported at all, so no report does not mean no use (design
  * review B1).
  */
 export function usedWords(k: ApiKey, nowMs: number, zone: Zone = LOCAL): string {
-  return k.lastUsedAt !== null ? ago(k.lastUsedAt, nowMs, zone) : 'Not reported'
+  return k.lastUsedAt !== null ? ago(k.lastUsedAt, nowMs, zone) : 'Unknown'
 }
 
 export const scopeWords = (s: string) => SCOPE_INFO.find((x) => x.scope === s)?.words ?? s
@@ -186,7 +189,8 @@ export function canWords(scopes: readonly string[]): string {
   const known = SCOPE_INFO.filter((x) => scopes.includes(x.scope)).map((x) => x.words)
   const other = scopes.filter((s) => !SCOPE_INFO.some((x) => x.scope === s))
   const all = [...known, ...other]
-  return all.length ? all.join(', ') : 'Nothing'
+  // The words have commas of their own.
+  return all.length ? all.join('; ') : 'Nothing'
 }
 
 /** The expiry choices of a new key, and the overlap choices of a rotation, in seconds. */
@@ -218,14 +222,15 @@ export const masked = (secret: string) => `viz_••••${secret.slice(-4)}`
 
 /** The list as sentences: the same facts as the table, for a screen reader or to paste. */
 export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number, thisTab: (k: ApiKey) => boolean, mine: (subject: string) => boolean, zone: Zone = LOCAL, unsaved: readonly string[] = []): string {
-  const lines = [`${keys.length} ${keys.length === 1 ? 'key' : 'keys'} in ${tenant}, oldest first. Last data use is what the data path reports; use of this page and the rest of the control API is not reported.`]
+  const usesRecorded = keys.some((k) => k.lastUsedAt !== null)
+  const lines = [`${keys.length} ${keys.length === 1 ? 'key' : 'keys'} in ${tenant}, oldest first. ${usesRecorded ? 'Last used is updated every hour and does not count Settings.' : 'viz does not record yet when a key was last used.'}`]
   for (const k of keys) {
     const st = stateWords(k, nowMs, zone).words
     const can = k.scopes.map((x) => `${scopeWords(x).toLowerCase()} (${x})`).join(', ')
     const rule = lastAdminRule(k, keys, nowMs, unsaved)
     const last = rule ? ` It is the last admin key${rule === 'standing' ? ' with no expiry' : ''}, so it cannot be disabled or deleted, and rotates only with an overlap of an hour or more.` : ''
     lines.push(
-      `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}. Last data use: ${usedWords(k, nowMs, zone).toLowerCase()}.${last}`,
+      `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}.${usesRecorded ? ` Last used: ${usedWords(k, nowMs, zone)}.` : ''}${last}`,
     )
   }
   const floor = noStandingAdminWords(keys, nowMs, unsaved, zone)

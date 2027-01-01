@@ -2291,7 +2291,7 @@ What that review, by somebody who had written neither the change nor the first r
 | two storage errors at one address, and the answer of another can be lost | before an answer is recorded, memory is loaded again if it was lost. A test holds that for a failed try (389), not for a success or for the start of a request |
 | after a change of `group_by`, an old "resolved" can arrive after the new "firing" | withdrawn when the alert fires again; 395, 396 |
 | an end between two ticks is told to nobody when `group_by` changes then | the group tells it before it goes, also when only its route changes; 392–394 |
-| texts that were not true, and nothing on the users' page about alerts that differ only in what is cut off | corrected; `docs/pages/54-notifications.md` |
+| texts that were not true, and nothing on the users' page about alerts that differ only in what is cut off | corrected; `docs/pages/50-dashboards-and-monitors.md` |
 | four promises that no test held | 390, 391, 397, 398 |
 
 The same reader looked at the repairs once more (`design/reviews/d112-notifications-2.md`): approve with changes, all minor.

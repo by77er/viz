@@ -15,9 +15,12 @@ const SHORTCUTS: [string[], string][] = [
   [['←', '→'], 'On the chart: move the crosshair one value (with Shift, ten)'],
   [['Home', 'End'], 'On the chart: go to the start or the end of the range'],
   [['+', '−'], 'On the chart: zoom in and out'],
-  [['↑', '↓'], 'In the legend: move between series; Space or Enter shows or hides one'],
+  [['↑', '↓'], 'In the legend: move between series. Space or Enter shows one alone, then adds or removes others'],
   [['Esc'], 'Close the command palette; on the chart, remove the crosshair'],
 ]
+
+const Key = ({ k }: { k: string }) => <span className="vz-kbd">{k}</span>
+const Scope = ({ s }: { s: string }) => <span className="vz-num">{s}</span>
 
 /** On a recording, before anything else: what this is, what it can answer, and that nothing in it can be changed. */
 function ThisDemo({ recorded }: { recorded: Recording }) {
@@ -84,31 +87,34 @@ export function HelpPage() {
           <h2 className="vz-section-title" id="help-explore">
             Explore
           </h2>
-          <p className="vz-text">
-            {"Explore runs a PromQL range query against this tenant's metrics. The query, the time range, the step, the unit and the form of the result are in the " +
-              `address, so the address bar is always a link you can share.${recorded ? '' : ' The API key never is.'}`}
-          </p>
-          <p className="vz-text">
-            A result has four forms: the chart, a table of the latest value of each series, the chart's facts as sentences, and the API's answer as JSON. The eight
-            largest series are drawn in colour; the rest are one grey band, Other, which the legend opens. A series keeps its colour while it stays on screen.
-            Missing samples are drawn as gaps.
-          </p>
-          <p className="vz-text">
-            Drag across the chart, or use Zoom in, to look closer at what was fetched. To fetch that range itself, at a finer step, press Query the chart's range.
-            Times are typed as "18 Nov 09:16", "09:16" for today, "now" or "now - 6 h", and read in this device's time zone, which the time range states.
-          </p>
+          <ul className="vz-text">
+            <li>
+              Type a PromQL query and press Run query, or <Key k={MOD} /> <Key k="Enter" />. Choosing a range or a step runs it too.
+            </li>
+            <li>{`Share what you see: copy the address. It holds the query, the range, the step, the unit and the form of the result${recorded ? '' : ', never your key'}.`}</li>
+            <li>{'Write a time as "18 Nov 09:16", "09:16" for today, "now" or "now - 6 h". It is read in this device\'s time zone.'}</li>
+            <li>Look closer: drag across the chart, or press Zoom in. Query the chart's range asks for that range in finer steps.</li>
+            <li>The eight largest series have a color. The rest are the gray band Other; open it in the legend.</li>
+            <li>A gap in a line means that no samples arrived.</li>
+            {!recorded && <li>A result stays as it is until you run the query again. Its age stands above it.</li>}
+          </ul>
         </section>
         {isReleased('dashboards') && (
           <section className="vz-section" aria-labelledby="help-dashboards">
             <h2 className="vz-section-title" id="help-dashboards">
               Dashboards
             </h2>
-            <p className="vz-text">
-              {"Dashboards lists this tenant's dashboards and shows one at a time, read-only: its panels over a time range, with its variables as controls. The range " +
-                "and the variables' values are in the address. Each panel has a text form and a link that opens its query in Explore. A panel of a kind this app does " +
-                'not draw yet (a heatmap) is shown as its text form, and says so. ' +
-                (recorded ? 'Dashboards cannot be edited here.' : 'Dashboards cannot be edited here yet, and the key needs the dashboards:read scope.')}
-            </p>
+            <ul className="vz-text">
+              <li>Share what you see: the address holds the range and the values you chose.</li>
+              <li>Open in Explore shows a panel's query. Text form describes the panel in sentences.</li>
+              {!recorded && <li>While the range ends now, the figures are read again by themselves, every 30 s or as often as the dashboard says.</li>}
+              <li>{recorded ? 'Heatmaps are shown as tables. Dashboards cannot be edited here.' : 'Heatmaps are shown as tables for now. Dashboards cannot be edited here yet.'}</li>
+              {!recorded && (
+                <li>
+                  You need a key with the <Scope s="dashboards:read" /> scope.
+                </li>
+              )}
+            </ul>
           </section>
         )}
         {isReleased('monitors') && (
@@ -116,16 +122,21 @@ export function HelpPage() {
             <h2 className="vz-section-title" id="help-monitors">
               Monitors
             </h2>
-            <p className="vz-text">
-              {"Monitors lists this tenant's monitors, the ones that need attention first, each with its state as a mark and words. One monitor shows its message, " +
-                'runbook and threshold as written, its query drawn with the threshold over a range around now, its alerts, and its history of state changes, ' +
-                'notifications and what people did. ' +
-                (recorded
-                  ? 'Here they can only be read: nothing can be acknowledged, silenced, created or edited.'
-                  : 'On call you can acknowledge its firing alerts (repeat notifications stop until they resolve; nothing is hidden) and silence them for 15 min, 1 h ' +
-                    'or 4 h; a silence can be undone for 60 s. Both need a key with the monitors:ack scope, and reading needs monitors:read. Monitors cannot be ' +
-                    'created or edited here yet.')}
-            </p>
+            <ul className="vz-text">
+              <li>The ones that need attention come first.</li>
+              {recorded ? (
+                <li>Here they can only be read: nothing can be acknowledged, silenced, created or edited.</li>
+              ) : (
+                <>
+                  <li>Acknowledge says that you have it. Repeat notifications stop until the alert resolves.</li>
+                  <li>Silence stops notifications for 15 min, 1 h or 4 h. You can undo it for 60 s.</li>
+                  <li>The list and an open monitor are read again by themselves, every 30 s.</li>
+                  <li>
+                    You need <Scope s="monitors:read" /> to look, and <Scope s="monitors:ack" /> to acknowledge or silence. Monitors cannot be made here yet.
+                  </li>
+                </>
+              )}
+            </ul>
           </section>
         )}
         <section className="vz-section" aria-labelledby="help-keys">
@@ -178,13 +189,14 @@ export function HelpPage() {
         {!recorded && (
           <section className="vz-section" aria-labelledby="help-key">
             <h2 className="vz-section-title" id="help-key">
-              API keys
+              Your key
             </h2>
-            <p className="vz-text">
-              Signing in takes one of the tenant's API keys with the read scope. A key is made by someone who holds an admin key of the tenant, through the control
-              API (<a className="vz-link" href="/docs/keys-and-scopes">Keys and scopes</a>). The key is kept in the tab it was pasted into and nowhere else; Settings
-              shows whose it is and signs out.
-            </p>
+            <ul className="vz-text">
+              <li>
+                Paste a key that has the <Scope s="read" /> scope. Somebody with an admin key makes keys in Settings (<a className="vz-link" href="/docs/keys-and-scopes">Keys and scopes</a>).
+              </li>
+              <li>The key stays in this tab. Settings shows whose it is and signs you out.</li>
+            </ul>
           </section>
         )}
       </div>
