@@ -128,8 +128,8 @@ query is at the 300 ms median, and a trace by id is inside one second without th
   `stack/test/gateway/gateway.e2e.test.ts:139`.
 - **Fix:** the contract first, then `value` in place of `samples` for an instant answer, and the two tests. Nothing
   else in viz reads the instant form. Small.
-- **Repaired** on 2026-12-24 (`40fb36c6`, `b79b144f`), checked against Tempo 3.1.2 for every metrics function; not yet
-  looked at in Grafana on a stage.
+- **Repaired** on 2026-12-24 (`40fb36c6`, `b79b144f`), checked against Tempo 3.1.2 for every metrics function, and looked
+  at in Grafana 13.4.1 on a stage on 2027-01-01: three stat panels show their figures (`spikes/s35-notify-stage/`).
 
 ### QRY-F2 (major): log and trace queries are refused at the volume of one modest service
 

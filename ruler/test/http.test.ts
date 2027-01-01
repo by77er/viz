@@ -6,8 +6,13 @@ import { env } from 'cloudflare:workers'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import spec from '../openapi.json'
+import { IDEMPOTENCY_HEADER } from '../contracts-proposal/rules'
+import { SIGNATURE_HEADER } from '../contracts-proposal/rules.v2'
+import { MIN_SECRET_CHARS, compileConfig } from '../src/amconfig'
+import { jsonPayload, webhookPayload } from '../src/payload'
 import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
 import worker from '../src/index'
+import { parseDuration } from '../src/util'
 import { ALL_SCOPES, apiKey, call } from './api'
 import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
@@ -441,6 +446,55 @@ describe('routes and documentation agree (openapi.json)', () => {
     expect((await call(key.auth, 'GET', '/api/v2/monitors')).json.error.message).toBe('no such route')
   })
 
+  it('the notifier config is documented field by field: what is listed is taken, and nothing else is used', async () => {
+    const schemas = spec.components.schemas as unknown as Record<string, { properties: Record<string, { default?: unknown }> }>
+    const fields = (name: string) => Object.keys(schemas[name]!.properties)
+    const url = 'https://hooks.example.com/x'
+    const all: Record<string, Record<string, unknown>> = {
+      NotifierConfig: { route: {}, receivers: [], inhibit_rules: [], external_url: 'https://x.example.com', delivery: {} },
+      NotifierRoute: { receiver: 'a', group_by: ['x'], match: { a: 'b' }, match_re: { a: 'b' }, matchers: ['a="b"'], continue: true, group_wait: '1s', group_interval: '1m', repeat_interval: '1h', routes: [] },
+      NotifierReceiver: { name: 'a', webhook_configs: [], slack_configs: [] },
+      WebhookConfig: { url, send_resolved: true, max_alerts: 1, format: 'json', secret: 'x'.repeat(16), has_secret: true },
+      SlackConfig: { api_url: url, channel: '#a', send_resolved: true },
+      InhibitRule: { source_match: { a: 'b' }, source_match_re: { a: 'b' }, source_matchers: ['a="b"'], target_match: { a: 'c' }, target_match_re: { a: 'c' }, target_matchers: ['a="c"'], equal: ['x'] },
+      NotifierDelivery: { max_attempts: 3, base_backoff: '1s', max_backoff: '5m', timeout: '5s' },
+    }
+    for (const [name, value] of Object.entries(all)) expect(fields(name).sort(), name).toEqual(Object.keys(value).sort())
+    const build = (extra: string | null = null, where: Record<string, unknown> = {}) => {
+      const a = Object.fromEntries(Object.entries(all).map(([k, v]) => [k, { ...v, ...(k === extra ? where : {}) }]))
+      return { ...a.NotifierConfig, route: { receiver: 'a', routes: [a.NotifierRoute] }, receivers: [{ ...a.NotifierReceiver, webhook_configs: [a.WebhookConfig], slack_configs: [a.SlackConfig] }], inhibit_rules: [a.InhibitRule], delivery: a.NotifierDelivery }
+    }
+    const key = await apiKey(newTenant('ncfg'))
+    const put = async (body: unknown) => call(key.auth, 'PUT', '/api/v1/monitors/notifier?dryRun=true', body)
+    const taken = await put(build())
+    expect(taken.status, taken.text).toBe(200)
+    for (const name of Object.keys(all)) expect((await put(build(name, { more: 1 }))).status, name).toBe(422)
+    const { anyOf, maxLength } = schemas.WebhookConfig!.properties.secret as unknown as { anyOf: [{ minLength: number }, { const: string }]; maxLength: number }
+    expect([anyOf[0].minLength, anyOf[1].const, maxLength]).toEqual([MIN_SECRET_CHARS, '', 512])
+    for (const [length, status] of [[0, 200], [1, 422], [anyOf[0].minLength - 1, 422], [maxLength, 200], [maxLength + 1, 422]] as const) expect((await put(build('WebhookConfig', { secret: 'x'.repeat(length), has_secret: undefined }))).status, `${length}`).toBe(status)
+    // The defaults are the ones that apply.
+    const compiled = compileConfig({ route: { receiver: 'a' }, receivers: [{ name: 'a', webhook_configs: [{ url }], slack_configs: [{ api_url: url }] }] })
+    const { root, delivery, receivers } = (compiled as Extract<typeof compiled, { ok: true }>).config
+    const said = (name: string, field: string) => schemas[name]!.properties[field]!.default
+    const ms = (name: string, field: string) => parseDuration(said(name, field) as string)
+    expect([ms('NotifierRoute', 'group_wait'), ms('NotifierRoute', 'group_interval'), ms('NotifierRoute', 'repeat_interval')]).toEqual([root.groupWaitMs, root.groupIntervalMs, root.repeatIntervalMs])
+    expect([said('NotifierDelivery', 'max_attempts'), ms('NotifierDelivery', 'base_backoff'), ms('NotifierDelivery', 'max_backoff'), ms('NotifierDelivery', 'timeout')]).toEqual([delivery.maxAttempts, delivery.baseBackoffMs, delivery.maxBackoffMs, delivery.timeoutMs])
+    const [hook, slack] = receivers.get('a')!
+    expect([said('WebhookConfig', 'send_resolved'), said('WebhookConfig', 'max_alerts'), said('WebhookConfig', 'format'), said('SlackConfig', 'send_resolved')]).toEqual([hook!.sendResolved, hook!.maxAlerts, hook!.format, slack!.sendResolved])
+  })
+
+  it('a message is documented field by field, in both formats', () => {
+    const schemas = spec.components.schemas as unknown as Record<string, { required: string[]; properties: { alerts: { items: { required: string[] } } } & Record<string, unknown> }>
+    const alert = { fingerprint: 'f', labels: { alertname: 'A' }, annotations: {}, status: 'firing' as const, startsAt: 0, endsAt: null, value: 1 }
+    const group = { groupKey: 'g', receiver: 'r', groupLabels: {}, externalUrl: '' }
+    for (const [name, body] of [['AlertmanagerNotification', webhookPayload(group, [alert])], ['JsonNotification', jsonPayload(group, [alert], 'k')]] as const) {
+      const s = schemas[name]!
+      for (const [documented, sent] of [[Object.keys(s.properties), body], [s.required, body], [s.properties.alerts.items.required, body.alerts[0]!]] as const) expect([...documented].sort(), name).toEqual(Object.keys(sent).sort())
+    }
+    const { parameters } = spec.webhooks.notification.post
+    expect(parameters.map((p) => p.name)).toEqual([IDEMPOTENCY_HEADER, SIGNATURE_HEADER])
+  })
+
   it('the documented Prometheus schemas list the fields the handlers return', async () => {
     const schemas = spec.components.schemas as unknown as Record<string, { required: string[]; properties: Record<string, unknown> }>
     expect(schemas.PromRuleGroup!.required.sort()).toEqual(['evaluationTime', 'file', 'interval', 'lastEvaluation', 'limit', 'name', 'rules'])
@@ -493,6 +547,7 @@ describe('dryRun on every write', () => {
       'POST /api/v1/monitors/rulefile': { groups: [{ name: 'dry-imported', rules: [{ alert: 'Imported', expr: 'up == 0' }] }] },
       'PUT /api/v1/monitors/notifier': { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/elsewhere' }] }] },
       'POST /api/v1/monitors/silences/undo': { undoToken: a.undoToken },
+      'DELETE /api/v1/monitors/notifier': undefined,
       'DELETE /api/v1/monitors/silences/{silenceId}': undefined,
       'PUT /api/v1/monitors/{id}': { name: 'dry-renamed', query: 'dry_metric', condition: { op: '<', threshold: 5 }, interval: '5m' },
       'DELETE /api/v1/monitors/{id}': undefined,

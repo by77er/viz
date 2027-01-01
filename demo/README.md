@@ -259,7 +259,8 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | `frozen.mjs verify` on `wrangler dev` | here | 98 of 98 |
 | `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1125 of 1125 |
 | Upload size, `wrangler deploy --dry-run`, on 24 December | here | 9.0 MiB, 4.4 MiB compressed |
-| `verify` and the tour on `https://demo.viz.bitcru.sh` | @@LIVEWHERE@@ | @@LIVE@@ |
+| `verify` and the tour on `https://demo.viz.bitcru.sh` | a GitHub runner, 1 January, after the demo was put back at 05:09 UTC | 98 of 98, and 1125 of 1125. In a first run the tour had four failures, all of its own: it measured the query field by its line of text alone; it called a shift of two millionths one; and Cloudflare ("Speed Brain", a setting of the zone) answers 503 when Chromium fetches the page behind a pressed link ahead, which the app does not need and nobody sees |
+| The page it opens with, ten loads each, `https://demo.viz.bitcru.sh` | the same runner | wide screen: the first panel after 285 ms (worst 404). Phone with a quarter of the CPU and Fast 4G: 1.47 s (worst 1.50). Layout shift 0.0009 |
 
 ## Known risks
 

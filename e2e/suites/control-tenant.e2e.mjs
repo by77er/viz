@@ -152,7 +152,7 @@ test('CTL-105 alerts go to the webhook of the notifications setting: in its form
   let from = Date.now()
   let high = true
   const f = feed(w, (now) => Array.from({ length: Math.floor((now - from) / (15 * S)) + 1 }, (_, i) => ({ labels: { __name__: 'e2e_ctl_notify', run: runId, since: String(from), i: String(i) }, value: high ? 100 : 1 })))
-  // viz's own DeadMansSwitch, which always fires, goes to the same address in messages of its own.
+  // Alerts of other tests may go to the same address, in messages of their own.
   const ofOurs = async (tag) => (await sink.received(`${runId}-${tag}`)).flatMap((message) => message.json.alerts.filter((a) => (a.name ?? a.labels.alertname) === alertname).map((alert) => ({ message, alert })))
   const told = async (tag, status) => (await eventually(`the ${status} alert to arrive at ${tag}`, async () => (await ofOurs(tag)).find((x) => x.alert.status === status), { within: 150 * S, every: 2 * S })).value
   const quiet = async () => { high = false; await eventually('the alerts to end', async () => (await api.alerts()).filter((a) => a.labels.alertname === alertname).length === 0, { within: 60 * S }) }
