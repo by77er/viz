@@ -7795,6 +7795,18 @@ it is retried for the Collector's 5 minutes or the SDK's 10 seconds instead, whi
   shards, so the other's buffer and share of the rate were never used. To spread every stream by its hash: `job` and `instance` keep one
   sender's streams in one batch, and each further shard that a push touches is billed again.
 
+- **One structured metadata value may take nearly all of its row's 64 KiB**, and not 8,192 bytes, which is a stream label's limit: a log
+  record lost its line for one long stack trace (ING-F3). It takes two releases, because an engine from before refuses a whole batch that
+  holds such a value: this one reads them, and edge stores them once `INGEST_LOG_VALUE_BYTES` says so, which the release tool allows only
+  over readers that take them. To cut the value at 8,192 bytes would have needed one release and lost what somebody looks for at its end.
+  To raise a label's limit too would have put such values into every batch, index fragment and answer that names the stream.
+- **How many attributes an event or a link left out is one of its attributes**, `otel.dropped_attributes_count`, the name OpenTelemetry
+  gives it for formats without a field of their own. A field would be a column in three formats and two releases, for a number that is
+  nearly always 0. It refuses no span. A link's `flags` have no such name and are still not stored.
+- **The unit `1/s` is written `_per_second`**, as Prometheus 3.17.0 does, and not `_1_per_second`. A metric with such a unit gets another
+  name with the release. Two other units differ from Prometheus and are left: `/min` is `_per_minute` here and `_per_min` there, and `/By`
+  is `_per_bytes` here and `_per_By` there; to change them would rename series for a name that reads worse.
+
 What it costs: the row of an OTLP log record grows by its scope's name and version, 40 to 80 bytes for common libraries (modelled), which
 count towards the rate, the storage and the 16 MiB that one request may decode into. So a request that was just below those is refused
 whole now, with 413: 8,192 records with 1,900 bytes each of line and resource, under a scope with a name of 43 characters (measured here, in

@@ -27,6 +27,7 @@ import {
   resourceRoute,
   text,
   utf8,
+  droppedCount,
 } from './otel'
 import { BUILT, DECODE, Meter, checkJsonTokens } from './meter'
 import { PbReader } from './pb'
@@ -976,10 +977,6 @@ function jsonTime(v: unknown, what: string): [number, number] {
 
 // What stands beside the attributes costs no record (contracts/LOGS.md §1): of the wrong type, it is as if it were not there.
 const besideText = (v: unknown): string => (typeof v === 'string' ? v : '')
-function besideCount(v: unknown): number {
-  const n = typeof v === 'string' && /^\d{1,10}$/.test(v) ? Number(v) : v
-  return typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 0xffffffff ? n : 0
-}
 
 export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
   checkJsonTokens(body, c.limits.maxJsonTokens)
@@ -995,7 +992,7 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
       const sm = c.scopeMeter.reset()
       const own = object(sl.scope, 'scope')
       const sattrs = jsonAttrs(own.attributes, sm)
-      const scope: Beside = { name: besideText(own.name), version: besideText(own.version), dropped: besideCount(own.droppedAttributesCount) }
+      const scope: Beside = { name: besideText(own.name), version: besideText(own.version), dropped: droppedCount(own.droppedAttributesCount) }
       const records = list(sl.logRecords, 'logRecords')
       if (records.length === 0) continue
       res ??= otlpResource(c, attrs)
@@ -1018,7 +1015,7 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
         rec.traceId = jsonId(x.traceId, 'traceId')
         rec.spanId = jsonId(x.spanId, 'spanId')
         rec.eventName = besideText(x.eventName)
-        rec.dropped = besideCount(x.droppedAttributesCount)
+        rec.dropped = droppedCount(x.droppedAttributesCount)
         rec.over = rm.over
         addOtlp(c, res.stream as number, under, rec)
       }

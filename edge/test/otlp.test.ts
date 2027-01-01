@@ -65,7 +65,7 @@ function request(now: number) {
       },
       {
         resource: { attributes: [str('service.name', 'other')] },
-        scopeMetrics: [{ metrics: [{ name: 'http.server.requests', unit: '{request}/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.5 }] } }] }],
+        scopeMetrics: [{ metrics: [{ name: 'http.server.requests', unit: '{request}/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.5 }] } }, { name: 'restarts', unit: '1/s', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 0.25 }] } }, { name: 'share', unit: '1/{call}', gauge: { dataPoints: [{ timeUnixNano: nanos(now), asDouble: 4 }] } }] }],
       },
     ],
   }
@@ -83,6 +83,8 @@ function expected(now: number) {
     { labels: { ...res, __name__: 'memory_usage_bytes' }, ts: now - 5, bits: bitsOf(2048) },
     { labels: { ...res, __name__: 'gone' }, ts: now, bits: STALE_NAN },
     { labels: { job: 'other', __name__: 'http_server_requests_per_second' }, ts: now, bits: bitsOf(0.5) },
+    { labels: { job: 'other', __name__: 'restarts_per_second' }, ts: now, bits: bitsOf(0.25) },
+    { labels: { job: 'other', __name__: 'share' }, ts: now, bits: bitsOf(4) },
   ])
 }
 

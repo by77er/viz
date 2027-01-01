@@ -4,23 +4,24 @@ import type { Limits } from './limits'
 import { BUILT, Meter, SKIM, checkJsonTokens } from './meter'
 import {
   type AnyV,
-  Buf,
-  OVER_MAX,
-  checkedList,
-  encodeAttrs,
-  writeAttrs,
-  type KV,
   bad,
+  Buf,
   canonList,
+  checkedList,
+  droppedCount,
+  encodeAttrs,
   jsonAny,
   jsonAttrs,
   jsonId,
   jsonInt,
   jsonU32,
+  type KV,
+  LIMITS,
   list,
   nsHalves,
   nsToMs,
   object,
+  OVER_MAX,
   parseJson,
   pbAnyValue,
   pbBytes,
@@ -31,6 +32,7 @@ import {
   text,
   utf8,
   utf8Lossy,
+  writeAttrs,
 } from './otel'
 import { PbReader } from './pb'
 
@@ -76,6 +78,16 @@ export const SpanReject = {
   entryValues: 'resource and scope with more than 65,536 attribute values (entries and array elements, as received), or with one nested more than 16 deep',
 } as const
 
+/** The name that OpenTelemetry gives the count in formats without a field for it. */
+const DROPPED = 'otel.dropped_attributes_count'
+
+/** The attributes of an event or a link, with how many it left out, if it may have one more (contracts/BATCH.md). */
+function withDropped({ attrs, dropped }: { attrs: KV[]; dropped: number }): KV[] {
+  if (dropped === 0) return attrs
+  const keys = new Set(attrs.map(([k]) => k))
+  return keys.has(DROPPED) || keys.size >= LIMITS.maxAttrs ? attrs : [...attrs, [DROPPED, { k: 'i', v: BigInt(dropped) }]]
+}
+
 const zero = (b: Uint8Array): boolean => b.every((x) => x === 0)
 const ZERO8 = new Uint8Array(8)
 const EMPTY: Uint8Array = new Uint8Array(0)
@@ -103,8 +115,8 @@ export interface SpanIn {
   endHi: number
   attrs: KV[]
   dropped: [number, number, number]
-  events: { lo: number; hi: number; name: string; attrs: KV[] }[]
-  links: { traceId: Uint8Array; spanId: Uint8Array; traceState: string; attrs: KV[] }[]
+  events: { lo: number; hi: number; name: string; attrs: KV[]; dropped: number }[]
+  links: { traceId: Uint8Array; spanId: Uint8Array; traceState: string; attrs: KV[]; dropped: number }[]
   statusMessage: string
   statusCode: number
   /** Events and links as received; only the first 128 of each are built. */
@@ -274,7 +286,15 @@ export class SpanCollector {
 
   /** Validate one span of entry `entry` (or refuse it) and add it. */
   add(entry: number, s: SpanIn): void {
-    const no = (reason: string): void => this.reject(reason)
+    let why = this.row(entry, s, true)
+    // What its events and links left out refuses no span.
+    if (why === SpanReject.tooLarge && (s.events.some((e) => e.dropped > 0) || s.links.some((l) => l.dropped > 0))) why = this.row(entry, s, false)
+    if (why !== null) this.reject(why)
+  }
+
+  /** Adds the row of a span and returns null, or adds nothing and returns why. `counts`: with what its events and links left out. */
+  private row(entry: number, s: SpanIn, counts: boolean): string | null {
+    const no = (reason: string): string => reason
     if (s.traceId.length !== 16 || zero(s.traceId)) return no(SpanReject.traceId)
     if (s.spanId.length !== 8 || zero(s.spanId)) return no(SpanReject.spanId)
     if (s.parent.length !== 0 && s.parent.length !== 8) return no(SpanReject.parent)
@@ -300,9 +320,9 @@ export class SpanCollector {
     if (s.name.length > SPAN.maxString || s.traceState.length > SPAN.maxString || s.statusMessage.length > SPAN.maxString) return no(SpanReject.field)
     const h = this.heap
     const at = h.n
-    const undo = (reason: string): void => {
+    const undo = (reason: string): string => {
       h.n = at
-      no(reason)
+      return reason
     }
     h.u32(entry)
     h.bytes(s.traceId)
@@ -331,7 +351,8 @@ export class SpanCollector {
       if (e.hi >= 0x80000000) return undo(SpanReject.eventTime)
       h.i64(e.lo, e.hi)
       if (e.name.length > SPAN.maxString || h.strU16(e.name) > SPAN.maxString) return undo(SpanReject.field)
-      const j = e.attrs.length === 0 ? '[]' : checkedList(e.attrs, maxVar)
+      const attrs = counts ? withDropped(e) : e.attrs
+      const j = attrs.length === 0 ? '[]' : checkedList(attrs, maxVar)
       if (j.startsWith('!')) return undo(`event ${j.slice(1)}`)
       if (j.length > maxVar - (h.n - d0)) return undo(SpanReject.tooLarge)
       h.strU32(j)
@@ -343,7 +364,8 @@ export class SpanCollector {
       h.bytes(l.traceId)
       h.bytes(l.spanId)
       if (l.traceState.length > SPAN.maxString || h.strU16(l.traceState) > SPAN.maxString) return undo(SpanReject.field)
-      const j = l.attrs.length === 0 ? '[]' : checkedList(l.attrs, maxVar)
+      const attrs = counts ? withDropped(l) : l.attrs
+      const j = attrs.length === 0 ? '[]' : checkedList(attrs, maxVar)
       if (j.startsWith('!')) return undo(`link ${j.slice(1)}`)
       if (j.length > maxVar - (h.n - d0)) return undo(SpanReject.tooLarge)
       h.strU32(j)
@@ -367,6 +389,7 @@ export class SpanCollector {
     this.rowEntry[this.nRows] = entry
     this.nRows++
     this.received++
+    return null
   }
 
   /** Finish: the entry of each row, for routing. */
@@ -677,6 +700,7 @@ function event(r: PbReader, m: Meter, keep: boolean): SpanIn['events'][number] |
   let lo = 0
   let hi = 0
   let name = ''
+  let dropped = 0
   const attrs: KV[] | null = keep ? [] : null
   while (r.pos < end) {
     const t = r.uint32()
@@ -691,12 +715,13 @@ function event(r: PbReader, m: Meter, keep: boolean): SpanIn['events'][number] |
     } else if (t === 0x1a) {
       const kv = pbKeyValue(r, m)
       if (kv) attrs!.push(kv)
-    } else r.skip(t & 7)
+    } else if (t === 0x20) dropped = r.uint32() >>> 0
+    else r.skip(t & 7)
   }
   r.done(end)
   if (!keep) return null
   BUILT.n++
-  return { lo, hi, name, attrs: attrs! }
+  return { lo, hi, name, attrs: attrs!, dropped }
 }
 
 /** A link, or null when it is not kept (only read, to check the wire). */
@@ -705,6 +730,7 @@ function link(r: PbReader, m: Meter, keep: boolean): SpanIn['links'][number] | n
   let traceId = EMPTY
   let spanId = EMPTY
   let traceState = ''
+  let dropped = 0
   const attrs: KV[] | null = keep ? [] : null
   while (r.pos < end) {
     const t = r.uint32()
@@ -717,12 +743,13 @@ function link(r: PbReader, m: Meter, keep: boolean): SpanIn['links'][number] | n
     } else if (t === 0x22) {
       const kv = pbKeyValue(r, m)
       if (kv) attrs!.push(kv)
-    } else r.skip(t & 7)
+    } else if (t === 0x28) dropped = r.uint32() >>> 0
+    else r.skip(t & 7)
   }
   r.done(end)
   if (!keep) return null
   BUILT.n++
-  return { traceId, spanId, traceState, attrs: attrs! }
+  return { traceId, spanId, traceState, attrs: attrs!, dropped }
 }
 
 // ─────────────────────────────── JSON ───────────────────────────────
@@ -802,7 +829,7 @@ function jsonSpan(x: Record<string, unknown>, m: Meter, s: SpanIn): void {
     const [lo, hi] = jsonTime(e.timeUnixNano, 'timeUnixNano')
     const name = text(e.name, 'event name')
     const attrs = jsonAttrs(e.attributes, keep ? m : SKIM)
-    if (keep) s.events.push({ lo, hi, name, attrs })
+    if (keep) s.events.push({ lo, hi, name, attrs, dropped: droppedCount(e.droppedAttributesCount) })
   }
   for (const raw of list(x.links, 'links')) {
     const keep = ++s.nLinks <= SPAN.maxLinks && !m.over
@@ -811,7 +838,7 @@ function jsonSpan(x: Record<string, unknown>, m: Meter, s: SpanIn): void {
     const spanId = jsonId(l.spanId, 'link spanId')
     const traceState = text(l.traceState, 'link traceState')
     const attrs = jsonAttrs(l.attributes, keep ? m : SKIM)
-    if (keep) s.links.push({ traceId, spanId, traceState, attrs })
+    if (keep) s.links.push({ traceId, spanId, traceState, attrs, dropped: droppedCount(l.droppedAttributesCount) })
   }
   s.statusMessage = text(status.message, 'status message')
   s.statusCode = jsonEnum(status.code, CODES, 'status code')

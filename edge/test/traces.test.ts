@@ -28,6 +28,9 @@ const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padSt
 const NOW = BigInt(Date.now()) * 1_000_000n
 const MIN = 60_000_000_000n
 
+/** The attributes of an event or a link as they are stored: with how many it left out. */
+const counted = ({ attrs = [], dropped }: { attrs?: Attrs; dropped?: number }): string => canonL(dropped ? [...attrs, ['otel.dropped_attributes_count', { i: BigInt(dropped) }]] : attrs)
+
 /** What the shard must hold for one input span (contracts/BATCH.md, signal 2). */
 function expected(r: ResourceM, sc: ScopeM, s: SpanM): StoredSpan {
   const clamped = s.end < s.start
@@ -51,8 +54,8 @@ function expected(r: ResourceM, sc: ScopeM, s: SpanM): StoredSpan {
     traceState: s.traceState ?? '',
     statusMessage: s.statusMessage ?? '',
     attrs: typed(attrs),
-    events: (s.events ?? []).map((e) => ({ t: e.t, name: e.name, attrs: e.attrs?.length ? canonL(e.attrs) : '[]' })),
-    links: (s.links ?? []).map((l) => ({ traceId: hex(l.traceId), spanId: hex(l.spanId), traceState: l.traceState ?? '', attrs: l.attrs?.length ? canonL(l.attrs) : '[]' })),
+    events: (s.events ?? []).map((e) => ({ t: e.t, name: e.name, attrs: counted(e) })),
+    links: (s.links ?? []).map((l) => ({ traceId: hex(l.traceId), spanId: hex(l.spanId), traceState: l.traceState ?? '', attrs: counted(l) })),
   }
 }
 
@@ -90,8 +93,8 @@ function span(g: Gen, o: Partial<SpanM> = {}): SpanM {
     end: 0n,
     attrs: g.attrs(),
     dropped: [g.int(3), g.int(2), g.int(2)],
-    events: Array.from({ length: g.int(3) }, () => ({ t: NOW + BigInt(g.int(1000)), name: g.text(5), attrs: g.chance(0.5) ? g.attrs(3) : undefined })),
-    links: Array.from({ length: g.int(2) }, () => ({ traceId: g.id(16), spanId: g.id(8), traceState: g.chance(0.5) ? 'k=v' : undefined, attrs: g.chance(0.5) ? g.attrs(2) : undefined })),
+    events: Array.from({ length: g.int(3) }, () => ({ t: NOW + BigInt(g.int(1000)), name: g.text(5), attrs: g.chance(0.5) ? g.attrs(3) : undefined, dropped: g.int(3) })),
+    links: Array.from({ length: g.int(2) }, () => ({ traceId: g.id(16), spanId: g.id(8), traceState: g.chance(0.5) ? 'k=v' : undefined, attrs: g.chance(0.5) ? g.attrs(2) : undefined, dropped: g.int(3) })),
     statusMessage: g.chance(0.3) ? g.text(8) : undefined,
     statusCode: g.int(3),
     ...o,
@@ -192,6 +195,45 @@ describe('OTLP/HTTP traces', () => {
       const stored = sorted(await storedSpans(DEFAULT_MAP, json ? t : tenant))
       expect(stored).toEqual(sorted([...ok, clamped].map((s) => expected(rs[0]!, rs[0]!.scopes[0]!, s))))
       expect(stored.find((s) => s.spanId === hex(clamped.spanId))!.attrs).toContainEqual(['viz.clamped_end', 'b', 'true'])
+    }
+  })
+
+  it('stores how many attributes an event or a link left out as one of its attributes, and refuses no span for it', async () => {
+    const g = new Gen(rng(4))
+    const many = (n: number): Attrs => Array.from({ length: n }, (_, i) => [`k${i}`, { b: true }])
+    const link = (more: object) => ({ traceId: g.id(16), spanId: g.id(8), ...more })
+    const one = (name: string, more: Partial<SpanM>): SpanM => span(g, { name, end: NOW, attrs: [], events: [], links: [], ...more })
+    const count = (n: number): string => canonL([['otel.dropped_attributes_count', { i: BigInt(n) }]])
+    const own: Attrs = [['otel.dropped_attributes_count', { s: 'mine' }]]
+    // 255 KiB of attributes: the span fits, and does not with a count of some 80 bytes on each of 128 events.
+    const big: Attrs = Array.from({ length: 4 }, (_, i) => [`big${i}`, { s: 'x'.repeat(i < 3 ? 65_536 : 62_500) }])
+    const rs: ResourceM[] = [{ attrs: [], scopes: [{ spans: [
+      one('both', { events: [{ t: NOW, name: 'e', dropped: 2 }, { t: NOW, name: 'f' }], links: [link({ dropped: 4_294_967_295 })] }),
+      one('own', { events: [{ t: NOW, name: 'e', attrs: own, dropped: 2 }], links: [link({ attrs: own, dropped: 2 })] }),
+      one('full', { events: [{ t: NOW, name: 'e', attrs: many(128), dropped: 2 }, { t: NOW, name: 'e', attrs: many(127), dropped: 2 }], links: [link({ attrs: many(128), dropped: 2 })] }),
+      one('large', { attrs: big, events: Array.from({ length: 128 }, () => ({ t: NOW, name: 'e', dropped: 2 })), links: [link({ dropped: 2 })] }),
+      one('too large', { attrs: [...big, ['more', { s: 'x'.repeat(4096) }]], events: [{ t: NOW, name: 'e', dropped: 2 }] }),
+    ] }] }]
+    for (const json of [false, true]) {
+      const tenant = newTenant()
+      const res = await postSignal('/v1/traces', await makeKey(tenant), json ? tracesJson(rs) : tracesProto(rs), json ? 'application/json' : 'application/x-protobuf')
+      expect([res.status, await res.text()]).toEqual([200, expect.stringContaining('1 span over 256 KiB')])
+      const stored = new Map((await storedSpans(DEFAULT_MAP, tenant)).map((s) => [s.name, [...s.events, ...s.links].map((x) => x.attrs)]))
+      expect([...stored.keys()].sort()).toEqual(['both', 'full', 'large', 'own'])
+      expect(stored.get('both')).toEqual([count(2), '[]', count(4_294_967_295)])
+      expect(stored.get('own')).toEqual([canonL(own), canonL(own)])
+      expect(stored.get('full')).toEqual([canonL(many(128)), canonL([...many(127), ['otel.dropped_attributes_count', { i: 2n }]]), canonL(many(128))])
+      expect(new Set(stored.get('large'))).toEqual(new Set(['[]']))
+    }
+  })
+
+  it('a JSON count of the wrong type on an event or a link is as if it were not there', async () => {
+    const id = (n: number): string => n.toString(16).padStart(2, '0')
+    for (const [i, wrong] of [{}, ['x'], true, null, '1e3', -1, 2 ** 32, 1.5].entries()) {
+      const tenant = newTenant()
+      const s = { traceId: id(i + 1).repeat(16), spanId: id(i + 1).repeat(8), name: 's', startTimeUnixNano: String(NOW), endTimeUnixNano: String(NOW), events: [{ timeUnixNano: String(NOW), droppedAttributesCount: wrong }], links: [{ traceId: '0a'.repeat(16), spanId: '0b'.repeat(8), droppedAttributesCount: wrong }] }
+      const res = await postSignal('/v1/traces', await makeKey(tenant), JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [s] }] }] }), 'application/json')
+      expect([res.status, (await storedSpans(DEFAULT_MAP, tenant)).flatMap((x) => [...x.events, ...x.links].map((y) => y.attrs))], JSON.stringify(wrong)).toEqual([200, ['[]', '[]']])
     }
   })
 
