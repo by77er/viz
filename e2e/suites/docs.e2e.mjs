@@ -286,8 +286,8 @@ const listedRoutes = async () => {
   const some = (cell) => (cell === 'any' ? scopes : codes(cell))
   return [
     ...['control', 'monitors'].flatMap((id) => table(md, id).map(([method, path, need]) => ({ method, path: codes(path)[0], scopes: some(need) }))),
-    ...table(md, 'ingest').map(([path, , need]) => ({ method: 'POST', path: codes(path)[0], scopes: some(need) })),
-    ...table(md, 'query').map(([path, , need]) => ({ method: 'GET', path: codes(path)[0], scopes: some(need) })),
+    ...table(md, 'ingest').map((row) => ({ method: 'POST', path: codes(row[0])[0], scopes: some(row.at(-1)) })),
+    ...table(md, 'query').map((row) => ({ method: 'GET', path: codes(row[0])[0], scopes: some(row.at(-1)) })),
   ]
 }
 /** Asks for a listed route with ids nothing has, as a dry run where it would write. */
