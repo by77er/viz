@@ -246,8 +246,8 @@ const MUTANTS = [
     tests: ['test/fence.test.ts'],
     file: 'src/coordinator.ts',
     // The closure of one-place `gather` (the cardinality report has its own).
-    find: "    if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)\n  }\n  // What every shard is asked to keep",
-    replace: '    if (n > MAX_REFUSALS) giveUp = true\n  }\n  let giveUp = false\n  // What every shard is asked to keep',
+    find: '  const { refused, known } = refusals(c)\n  // What every shard is asked to keep',
+    replace: '  let giveUp = false\n  const { refused: counted, known } = refusals(c)\n  const refused = (who: string, why: string) => { try { counted(who, why) } catch { giveUp = true } }\n  // What every shard is asked to keep',
     alsoFind: '      if (again || tails.again) continue\n      if (tails.over) {',
     alsoReplace: '      if ((again || tails.again) && !giveUp) continue\n      if (!tails.again && tails.over) {',
     alsoFind2: '      const tailBatches = tailBatchesOf(tails.reads)\n      c.cost.filesRead = wanted.length\n',

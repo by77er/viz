@@ -192,20 +192,20 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
             </h2>
             <p>A dashboard is a set of panels over this tenant's metrics, with the question it answers written on it. Once one exists it is listed here with its owner and its last change.</p>
             <p>
-              This app reads dashboards and cannot make one yet. Create one through the control API (<span className="vz-qty">POST /api/v1/control/dashboards</span>, with a key that has the{' '}
-              <span className="vz-qty">dashboards:apply</span> scope), or have an agent propose one.
+              This app reads dashboards and cannot make one yet. Create one through the control API (<span className="vz-code">POST /api/v1/control/dashboards</span>, with a key that has the{' '}
+              <span className="vz-code">dashboards:apply</span> scope), or have an agent propose one.
             </p>
           </section>
         ) : data && data.total === 0 ? (
           <div className="vz-empty" role="status" data-testid="list-empty">
             <p className="vz-empty-title">No dashboard matched</p>
             <p>
-              Nothing has {listedQ !== '' ? <span className="vz-qty">{listedQ}</span> : null}
+              Nothing has {listedQ !== '' ? <span className="vz-code">{listedQ}</span> : null}
               {listedQ !== '' ? ' in its name, id, intent, owner or tags' : ''}
               {listedQ !== '' && listedTag !== '' ? ' and ' : ''}
               {listedTag !== '' ? (
                 <>
-                  the tag <span className="vz-qty">{listedTag}</span>
+                  the tag <span className="vz-code">{listedTag}</span>
                 </>
               ) : null}
               .

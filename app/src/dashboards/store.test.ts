@@ -513,12 +513,26 @@ describe('a panel whose question changed', () => {
     expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0 })
   })
 
+  it('the time of its figures is that of the newest, whichever panel was answered last', async () => {
+    // Each look at the clock is a second later, so that no two panels have the same time.
+    let t = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (t += 1000))
+    try {
+      const { store } = await loaded()
+      const read = Object.keys(resolveFor(spec('checkout_path'), {}, W).panels).map((id) => store.get(id).result!.receivedAt)
+      expect(new Set(read).size).toBe(4)
+      expect(store.latest()).toBe(Math.max(...read))
+      store.dispose()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('without a connection, or with a key that is refused, another range takes nothing away: the figures stay as the earlier answer they are', async () => {
     for (const [kind, how] of [['network', () => { throw new TypeError('Failed to fetch') }], ['auth', () => refusal(401, 'unauthorized')], ['scope', () => refusal(403, 'forbidden')]] as const) {
       const { h, store } = await loaded()
       const before = store.get('orders.rate').result!
       const readAt = store.latest()
-      expect(readAt, kind).toBe(Math.max(...['orders.rate', 'orders.errors'].map((id) => store.get(id).result?.receivedAt ?? 0), before.receivedAt))
       h.refuse = how as never
       store.load(resolveFor(spec('checkout_path'), {}, later(9000)), later(9000), Q('B'))
       await settle(store)

@@ -2,7 +2,7 @@
 path: /docs/mcp/tools
 title: MCP tool catalog
 description: Every tool the MCP server offers, as its tools/list gives it: title, description, scopes, annotations, arguments, input schema and an example.
-order: 21
+order: 57
 toc: 3
 group: Connect an agent (MCP)
 ---

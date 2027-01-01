@@ -49,7 +49,7 @@ export default function KeysSection() {
             {keyLabel ? (
               <>
                 {' '}
-                (<span className="vz-qty">{keyLabel}</span>)
+                (<span className="vz-code">{keyLabel}</span>)
               </>
             ) : null}
             , which can {identity.scopes.length ? identity.scopes.map(scopeWords).join('; ').toLowerCase() : 'do nothing'}. Listing, making, rotating and deleting keys needs a key with the admin scope
@@ -986,7 +986,7 @@ function CreateDialog({ preset, onCancel, onCreated, onLost }: { preset?: { name
                 />
                 <span>
                   {s.words} <span className="vz-help">
-                    <span className="vz-num">{s.scope}</span>. {s.detail}
+                    <span className="vz-code">{s.scope}</span>. {s.detail}
                   </span>
                 </span>
               </label>
@@ -1397,7 +1397,7 @@ function DeleteDialog({ k, own, now, onCancel, onDeleted, onLost, onRefused }: {
       >
         <label className="vz-field">
           <span className="vz-label">
-            Type the key&apos;s name, <span className="vz-qty">{k.name}</span>, to confirm
+            Type the key&apos;s name, <span className="vz-code">{k.name}</span>, to confirm
           </span>
           <input className="vz-input" data-mono="" autoFocus autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} data-testid="delete-confirm" />
         </label>

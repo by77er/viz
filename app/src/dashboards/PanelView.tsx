@@ -125,7 +125,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
     <div className="vz-progress" data-unmeasured="" data-testid="panel-progress">
       <div className="vz-progress-text">
         <span role="status">{current.kind !== 'text' && current.queries.length > 1 ? `Waiting for ${current.queries.length} queries.` : 'Waiting for the query.'}</span>
-        <span className="vz-qty" aria-hidden="true">
+        <span className="vz-qty" data-running="" aria-hidden="true">
           {(wait.elapsedMs / 1000).toFixed(1)} s
         </span>
         {wait.elapsedMs >= WAIT.cancelAfter && state.waiting && (

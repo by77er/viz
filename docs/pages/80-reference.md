@@ -3,7 +3,7 @@ path: /docs/reference
 title: Reference
 description: Every route viz answers, by API, with the scope a key needs for it; and the OpenAPI document that describes each in full.
 order: 80
-group: HTTP APIs
+group: Reference
 ---
 
 [/openapi.json](/openapi.json) describes every route below in OpenAPI 3.1: its parameters, what it takes, and what it answers, errors included. A client can be generated from it. The tables here are made from that document.

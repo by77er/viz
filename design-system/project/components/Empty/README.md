@@ -1,4 +1,4 @@
-What a region shows when it has no result: nothing matched, or something failed. `vz-empty`: a title that says which, a sentence that says what was asked and what to change, and at most one small button that makes that change.
+What a region shows when it has no result: nothing matched, or something failed. `vz-empty`: a title that says which, a sentence that says what was asked and what to change, and one small button that makes that change. **There is always something to press**: the nearest thing that exists ("Use checkout-api"), a longer range ("Show the last 24 h"), all of a list again ("Show all 34"), another key.
 
 - Empty is not an error. It has no mark. Say what was looked for and offer the nearest thing that exists.
 - An error starts with the critical mark, gives the system's message in plain words with the exact position or value, and offers the fix.

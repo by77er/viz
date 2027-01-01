@@ -220,7 +220,7 @@ export const SCHEMAS = {
       status: said({ type: ['integer', 'null'] }, 'What it answered; null without an answer.'),
       ms: { type: 'number' },
       release: { type: ['string', 'null'] },
-      missing: said({ type: ['array', 'null'], items: S }, 'Bindings it cannot work without.'),
+      missing: said({ type: ['array', 'null'], items: S }, 'Bindings it cannot work without, and settings it refuses, by name.'),
       absent: said({ type: ['array', 'null'], items: S }, 'Bindings it does less without.'),
       error: S,
     },

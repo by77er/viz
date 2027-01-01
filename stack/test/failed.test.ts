@@ -158,7 +158,7 @@ describe('a merge that failed is said', () => {
     const failing = (name: string) => ({ ...engine, mergeFiles: () => { throw Object.assign(new Error('{job="api"} in cell-0/data/x.parquet'), { name }) } }) as unknown as typeof engine
     const lines = await said(() => maintainTenant(sim.env, failing('RangeError'), t.name, { ...OPTS, now }))
     const note = decodeFailed((await stored())!)!.all[0]!
-    expect(lines.map((l) => JSON.parse(l))).toEqual([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'exception', phase: 'merge', error: 'RangeError', files: note.files.length, times: 1, inARow: 1 }])
+    expect(lines.map((l) => JSON.parse(l))).toMatchObject([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'exception', phase: 'merge', error: 'RangeError', files: note.files.length, times: 1, inARow: 1, again: new Date(now + RETRY_AFTER_MS[0]!).toISOString() }])
     // While its files wait there is nothing to say; when it fails again, how often it has. A name that is no name is not printed.
     expect(await said(() => maintainTenant(sim.env, failing('RangeError'), t.name, { ...OPTS, now: now + MIN }))).toEqual([])
     const again = await said(() => maintainTenant(sim.env, failing('api {job}'), t.name, { ...OPTS, now: now + RETRY_AFTER_MS[0]! }))
@@ -171,11 +171,11 @@ describe('a merge that failed is said', () => {
     const now = Date.now()
     const loses = { ...engine, mergeFiles: (...a: Parameters<typeof engine.mergeFiles>) => ({ ...engine.mergeFiles(...a), rows: 0 }) } as unknown as typeof engine
     const [line, ...more] = (await said(() => maintainTenant(sim.env, loses, t.name, { ...OPTS, now }))).map((l) => JSON.parse(l))
-    expect([line, more]).toEqual([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'row_count', files: expect.any(Number), times: 1, inARow: 1 }, []])
+    expect([line, more]).toMatchObject([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'row_count', files: expect.any(Number), times: 1, inARow: 1 }, []])
     const { failed } = JSON.parse((await stored())!) as { failed: object[] }
     await env.CONFIG.put(failedMergesKey(t.name), JSON.stringify({ v: 1, failed: [{ ...failed[0], reason: 'started' }], rows: [{ kind: 'metric', failures: 1, at: now }] }))
     const later = () => said(() => maintainTenant(sim.env, engine, t.name, { ...OPTS, now: now + GONE_AFTER_MS }))
-    expect((await later()).map((l) => JSON.parse(l))).toEqual([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'cut_off', files: line.files, times: 1, inARow: expect.any(Number) }])
+    expect((await later()).map((l) => JSON.parse(l))).toMatchObject([{ event: 'merge.failed', tenant: t.name, kind: 'metric', reason: 'cut_off', files: line.files, times: 1, inARow: expect.any(Number) }])
     expect(await later()).toEqual([])
   })
 })

@@ -1,4 +1,5 @@
 import type { SignalTable } from '../../contracts/ledger'
+import { PlainError } from '../../contracts/say'
 
 /**
  * What is remembered of merges that failed (design/DECISIONS.md D113).
@@ -22,12 +23,21 @@ export type MergeKind = 'metric' | SignalTable
 /** Why a merge failed. A closed list: it is safe to log, where an exception's text is not. */
 export const FAIL_REASONS = [
   'invalid', 'row_count', 'too_slow', 'too_many_inputs', 'exception', 'conflict',
+  /** A file the ledger lists is not in R2 (`MissingFile`): noted of that file alone. */
+  'missing',
   /** Noted before the merge began, so that it counts as failed if the invocation ends under it. */
   'started',
   /** The invocation did end under it: it was started and never came to anything (`refresh`). */
   'cut_off',
 ] as const
 export type FailReason = (typeof FAIL_REASONS)[number]
+
+/** A file the ledger lists is not in R2. */
+export class MissingFile extends PlainError {
+  constructor(readonly key: string) {
+    super(`the ledger lists ${key} but it is not in R2`)
+  }
+}
 
 export interface FailedMerge {
   kind: MergeKind
@@ -40,6 +50,14 @@ export interface FailedMerge {
   at: number
   reason: FailReason
 }
+
+/**
+ * What turns up about merges that failed: the invocation one was started in ended under it, or it is
+ * over: none of its files is left that is known to fail (they were merged, or are no longer live).
+ */
+export type Found =
+  | { what: 'cut_off'; merge: FailedMerge }
+  | { what: 'over'; merge: Pick<FailedMerge, 'kind' | 'files' | 'times'> }
 
 /** How long the files of a merge rest after its first, second, third failure; after that, a day each time. */
 export const RETRY_AFTER_MS: readonly number[] = [10 * 60_000, 3_600_000, 6 * 3_600_000, 24 * 3_600_000]
@@ -180,41 +198,53 @@ export class FailedMerges {
   }
 
   /**
-   * Forget the files of `kind` that are no longer live: merged by another run, or expired. Returns the
-   * merges of the others that were started and never ended, each of them once: the invocation that
-   * started them is gone.
+   * Forget the files of `kind` that are no longer live: merged by another run, or expired. Of the
+   * others, a merge that was started and never ended is found out here, once: the invocation that
+   * started it is gone.
    */
-  refresh(kind: MergeKind, live: ReadonlySet<string>, now: number): FailedMerge[] {
-    for (const f of this.list) if (f.kind === kind) f.files = f.files.filter((x) => live.has(x))
-    const a = this.apart.get(kind)
-    if (a) a.files = a.files.filter((x) => live.has(x))
+  refresh(kind: MergeKind, live: ReadonlySet<string>, now: number): Found[] {
+    const { over } = this.drop(kind, (x) => !live.has(x))
     this.tidy()
     const cutOff = this.list.filter((f) => f.kind === kind && f.reason === 'started' && f.at + GONE_AFTER_MS <= now)
     for (const f of cutOff) f.reason = 'cut_off'
-    return cutOff
+    return [...over, ...cutOff.map((merge) => ({ what: 'cut_off' as const, merge }))]
+  }
+
+  /** Files of `kind` leave whatever is noted here: the notes they left, and what is over with them (`Found`). */
+  private drop(kind: MergeKind, leaves: (file: string) => boolean): { left: FailedMerge[]; aside: boolean; over: Found[] } {
+    const over: Found[] = []
+    const a = this.apart.get(kind)
+    const gone = a?.files.filter(leaves) ?? []
+    if (a && gone.length > 0) {
+      a.files = a.files.filter((x) => !leaves(x))
+      over.push({ what: 'over', merge: { kind, files: gone, times: RETRY_AFTER_MS.length } }) // at least: it is not counted any more
+    }
+    const left = this.list.filter((f) => f.kind === kind && f.files.some(leaves))
+    for (const f of left) {
+      const rest = f.files.filter((x) => !leaves(x))
+      // One that was only noted to have started has not failed.
+      const times = f.reason === 'started' ? (this.before.get(f)?.times ?? f.times - 1) : f.times
+      if (rest.length === 0 && times > 0) over.push({ what: 'over', merge: { kind, files: f.files, times } })
+      f.files = rest
+    }
+    return { left, aside: gone.length > 0, over }
   }
 
   /** The files of `kind` leave whatever is noted here; returns how often a merge of them had failed, the most of them, and whether one was set aside. */
-  private leave(kind: MergeKind, files: readonly string[]): { times: number; aside: boolean } {
+  private leave(kind: MergeKind, files: readonly string[]): { times: number; aside: boolean; over: Found[] } {
     const mine = new Set(files)
-    let times = 0
-    const a = this.apart.get(kind)
-    let aside = a?.files.some((x) => mine.has(x)) ?? false
-    if (a && aside) {
-      a.files = a.files.filter((x) => !mine.has(x))
-      times = RETRY_AFTER_MS.length // at least: it is not counted any more
-    }
-    for (const f of this.list) {
-      if (f.kind !== kind || !f.files.some((x) => mine.has(x))) continue
+    const dropped = this.drop(kind, (x) => mine.has(x))
+    let times = dropped.aside ? RETRY_AFTER_MS.length : 0
+    let aside = dropped.aside
+    for (const f of dropped.left) {
       // One that was only noted to have started has not failed: what is said of it now is its end.
       const before = f.reason === 'started' ? this.before.get(f) : undefined
       if (before?.row) this.rows.set(kind, before.row)
       else if (before) this.rows.delete(kind)
       times = Math.max(times, before ? before.times : f.times)
       aside ||= before?.aside ?? false
-      f.files = f.files.filter((x) => !mine.has(x))
     }
-    return { times, aside }
+    return { times, aside, over: dropped.over }
   }
 
   /** `files` are set aside, behind the others. */
@@ -224,18 +254,26 @@ export class FailedMerges {
   }
 
   /** A merge of `files` came to an end that says nothing about them: another run changed what is live. */
-  end(kind: MergeKind, files: readonly string[]): void {
-    this.leave(kind, files)
+  end(kind: MergeKind, files: readonly string[]): Found[] {
+    const { over } = this.leave(kind, files)
     this.tidy()
+    return over
   }
 
   /** A merge of `files` succeeded: nothing is known against them, and its kind can be merged. */
-  succeeded(kind: MergeKind, files: readonly string[], now: number): void {
-    const { aside } = this.leave(kind, files)
+  succeeded(kind: MergeKind, files: readonly string[], now: number): Found[] {
+    const { aside, over } = this.leave(kind, files)
     const others = this.apart.get(kind)
     if (aside && others) others.due = now
     this.rows.delete(kind)
     this.tidy()
+    return over
+  }
+
+  /** When the files of a merge that `add` noted may be tried again, at the earliest. */
+  againAt(f: FailedMerge): number {
+    const at = this.list.includes(f) ? retryAt(f) : (this.apart.get(f.kind)?.due ?? retryAt(f))
+    return Math.max(at, this.resumesAt(f.kind) ?? 0)
   }
 
   /**

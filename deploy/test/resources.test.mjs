@@ -185,16 +185,18 @@ test('m2-1 (RV2-4) against the fake account: a script that is not viz\'s, with a
   assert.deepEqual(ids(r), own.map((x) => x.namespace_id))
 })
 
-test('emptying a bucket says how many objects there are, and every half minute how many are left and how long that takes; one after the other (CI-14)', async () => {
+test('emptying a bucket says how many objects there are, and every half minute how many are left and how long that takes; one after the other when many at once is refused (CI-14)', async () => {
   let t = 0
   let running = 0
   const gone = []
   const said = []
-  const deps = { now: () => t, say: (l) => said.push(l), remove: async (key) => { assert.equal(++running, 1, 'one at a time'); await null; t += 500; gone.push(key); running-- } }
+  const deps = { batch: async () => { throw new Error('refused') }, now: () => t, say: (l) => said.push(l), remove: async (key) => { assert.equal(++running, 1, 'one at a time'); await null; t += 500; gone.push(key); running-- } }
   const keys = Array.from({ length: 200 }, (_, i) => `k${i}`)
   await emptyBucket('viz-x-lake', keys, deps)
   assert.deepEqual(gone, keys)
   assert.deepEqual(said, [
+    'viz-x-lake: 200 objects to delete, 1000 at a time',
+    'viz-x-lake: cannot delete many at once (refused)',
     'viz-x-lake: 200 objects to delete, one at a time',
     'viz-x-lake: 140 of 200 objects left, about 2 min. If this is stopped, run the same command again: it goes on from here.',
     'viz-x-lake: 80 of 200 objects left, about 1 min. If this is stopped, run the same command again: it goes on from here.',

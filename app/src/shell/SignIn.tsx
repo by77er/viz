@@ -9,7 +9,7 @@ const WORDS: Record<SignedOutReason, { title: string; text: ReactNode }> = {
     title: 'Sign in',
     text: (
       <>
-        Paste an API key that has the <span className="vz-qty">read</span> scope. An admin of your tenant can make one in Settings.
+        Paste an API key that has the <span className="vz-code">read</span> scope. An admin of your tenant can make one in Settings.
       </>
     ),
   },

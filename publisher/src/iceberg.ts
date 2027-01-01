@@ -1062,32 +1062,30 @@ export function emptyMetadata(table: LedgerTable, location: string, cell: string
 }
 
 export interface Retention {
-  /** Snapshots younger than this are kept. */
+  /** A snapshot is kept this long after a newer one has taken its place. */
   snapshotWindowMs: number
-  /** At least this many of the newest snapshots are kept, whatever their age. */
-  minSnapshots: number
   /** Previous metadata files listed in `metadata-log`; older ones become orphans. */
   metadataLogMax: number
 }
 
-/** The snapshots that survive: inside the window, or among the newest `minSnapshots`. */
+const byAge = (snapshots: Snapshot[]): Snapshot[] => [...snapshots].sort((a, b) => a['sequence-number'] - b['sequence-number'])
+
+/**
+ * The snapshots that survive: the newest, and each that a newer one replaced less than the window ago.
+ * So a reader that has just resolved the current snapshot has the window's time to read it, whatever is
+ * committed meanwhile, and what only older ones reference is let go in a table that commits nothing more.
+ */
 export function retained(snapshots: Snapshot[], now: number, r: Retention): Snapshot[] {
-  const byAge = [...snapshots].sort((a, b) => a['sequence-number'] - b['sequence-number'])
-  const keepFrom = Math.max(0, byAge.length - Math.max(2, r.minSnapshots))
-  return byAge.filter((s, i) => i >= keepFrom || s['timestamp-ms'] > now - r.snapshotWindowMs)
+  return byAge(snapshots).filter((_, i, all) => i === all.length - 1 || all[i + 1]!['timestamp-ms'] > now - r.snapshotWindowMs)
 }
 
 /**
- * When `retained` would keep only the newest `max(2, minSnapshots)` snapshots of this
- * metadata: the newest of the others has then left the window, and so have all older ones
- * (snapshot timestamps grow with sequence numbers). Null if there is nothing to drop. One
+ * When `retained` would keep only the newest snapshot of this metadata: it has then been the newest for
+ * the window (snapshot timestamps grow with sequence numbers). Null if there is nothing to drop. One
  * expiry at this time drops everything that can go, in one commit.
  */
 export function expiryDeadline(meta: TableMetadata, r: Retention): number | null {
-  const byAge = [...meta.snapshots].sort((a, b) => a['sequence-number'] - b['sequence-number'])
-  const keepFrom = byAge.length - Math.max(2, r.minSnapshots)
-  if (keepFrom <= 0) return null
-  return byAge[keepFrom - 1]!['timestamp-ms'] + r.snapshotWindowMs
+  return meta.snapshots.length < 2 ? null : byAge(meta.snapshots).at(-1)!['timestamp-ms'] + r.snapshotWindowMs
 }
 
 /**

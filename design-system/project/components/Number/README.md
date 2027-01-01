@@ -1,6 +1,6 @@
 Numbers, units, durations and ages. Two elements: `vz-num` for a cell or a value standing alone, `vz-qty` for a number with its unit inside a sentence.
 
-**`vz-qty`** sets its content in the mono, at `qty-scale` of the sentence's size and never below `data` size (13px beside `ui`, 14px in `body`, 18.6px in a heading or the page state line), on the sentence's own line (its line-height is 1, because the mono's taller metrics otherwise open the line by 2px), never breaks, and tightens its space by `space-1`, so "12 s ago" and "222 ms" read as one word with no gap: 3.8px before the unit, against 7.8px for `vz-num` inline. It holds one quantity: digits, an optional sign or separator, and its unit. Write an ordinary space between value and unit; the element makes it a thin, non-breaking one. (Five candidates were rendered and measured: `vz-num` inline leaves a 7.8px gap and makes the line 1 to 2px taller; the sans with tabular figures stretches the full stop, comma and colon in "2.41", "1,284" and "13:07"; mono digits with a sans unit mix two faces in one quantity and grow the line; mono with a typed U+202F works but depends on every author typing that character; mono with a tightened ordinary space is the one used. See `reviews/system-v4/alternatives/inline-number.png`.) Use `<time class="vz-qty" datetime="…">` for clock times and ages, in a sentence, a heading and the page state line alike, so one event's time looks the same everywhere it is written.
+**`vz-qty`** keeps a quantity whole: the sentence's own face, size and weight, never broken between the number and its unit. It holds one quantity: digits, an optional sign or separator, and its unit, with an ordinary space between them. Only a number with its unit takes it, and clock times; not a word, a name or a query. (Until v10 it was set in the mono at 93% of the sentence, so a line such as "912 ms, above 500 ms since 13:02" changed its face three times. The mono is for what is compared in columns, for axes, code and readouts. A figure that updates in a sentence is at the sentence's end or left-aligned, so its width moves nothing.) A figure that changes while it is read (seconds that pass or are left, a count of what has arrived) also takes `data-running`: its digits are of one width, so it does not shake and nothing after it moves. Keep its words with it in one `vz-phrase`, or a longer figure sends the last of them to the next line. Use `<time class="vz-qty" datetime="…">` for clock times and ages, in a sentence, a heading and the page state line alike, so one event's time looks the same everywhere it is written.
 
 **Units.**
 
@@ -16,7 +16,7 @@ Numbers, units, durations and ages. Two elements: `vz-num` for a cell or a value
 
 **Mixed units.** A column whose cells have different units (a "Now" column holding "912 ms", "4 min 10 s", "1.3%") cannot align on the decimal. It is left-aligned mono, each cell carrying its own unit. Right alignment is for columns of one unit only.
 
-**Age of data** ("updated … ago", "evaluated … ago"):
+**Age of data** ("Updated … ago", "Checked … ago"). In the head of a view that keeps itself current "just now" is anything under a minute, so the head does not count aloud:
 
 | Age | Written | Changes |
 |---|---|---|

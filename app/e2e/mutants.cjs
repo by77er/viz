@@ -91,7 +91,7 @@ const LIST = [
   m('B1: the head does not say "Showing the previous query"', ['unit', 'b1'], 'src/lib/describe.ts', "staleText: stale === 'query' ? 'Showing the previous query'", "staleText: stale === 'query' ? null"),
   m('B1: after an error nothing of the result that was drawn is kept', ['b1'], 'src/explore/ExplorePage.tsx', '(query.data ?? (query.isError ? lastResult.current : undefined))', '(query.data ?? undefined)'),
   m('B1: the chart is not told of the error (the plot stays as if current)', ['b1'], 'src/explore/ExplorePage.tsx', "error={view === 'chart' ? chartError : null}", 'error={null}'),
-  m('nothing reserved for the query line: the chart moves when a result lands', ['shift'], 'src/explore/ExplorePage.tsx', '<p className="vz-panel-desc result-query is-reserved" aria-hidden="true">\n              <span className="vz-qty">{\'\\u00a0\'}</span>\n            </p>', '<></>'),
+  m('nothing reserved for the query line: the chart moves when a result lands', ['shift'], 'src/explore/ExplorePage.tsx', '<p className="vz-panel-desc result-query is-reserved" aria-hidden="true">\n              <span className="vz-code">{\'\\u00a0\'}</span>\n            </p>', '<></>'),
   m('the chart\'s height is not remembered for the next load', ['shift'], 'src/charts/Chart.tsx', "sessionStorage.setItem(RESERVE + view, JSON.stringify({ rows, notes }))", 'void rows'),
   m('"Query the chart\'s range" is always offered', ['zoom'], 'src/explore/TimeRangeField.tsx', "className={shown ? 'vz-button' : 'vz-button is-reserved'}", "className=\"vz-button\""),
   m('a zoom on the chart is not noticed', ['zoom'], 'src/charts/Chart.tsx', 'onRange: (r) => onRange.current?.(r && { fromMs: r.from, toMs: r.to }),', ''),
@@ -124,6 +124,9 @@ const LIST = [
   m('platform: APP-F21: a reload asks by the device\'s clock again', ['unit', 'found'], 'src/lib/deviceClock.ts', 'let known = read()', 'let known: Bounds | null = null'),
   m('platform: APP-F21: what was asked before the clock was set is not asked again', ['found'], 'src/lib/deviceClock.ts', '    latest.current()\n', ''),
   m('platform: APP-F21: a device that may be right is corrected', ['unit'], 'src/lib/deviceClock.ts', 'b === null || (b.low <= 0 && b.high >= 0)', 'b === null'),
+  m('platform: APP-F21: a chart takes the device\'s day for today', ['unit'], 'src/lib/clock.ts', 'export const readerNow = (): number => Date.now() + deviceSkew()', 'export const readerNow = (): number => Date.now()'),
+  m('platform: the time of a dashboard\'s figures is that of its first panel', ['unit'], 'src/dashboards/store.ts', 'return Math.max(0, ...[...this.states.values()].map((s) => s.result?.receivedAt ?? 0))', 'return [...this.states.values()][0]?.result?.receivedAt ?? 0'),
+  m('platform: a request with a time limit forgets what else its caller asked for', ['unit'], 'src/api/client.ts', 'work({ ...opts, signal })', 'work({ signal })'),
   m('platform: APP-F21: nobody is told that the device is wrong', ['found'], 'src/shell/ClockBanner.tsx', 'if (off < SAY_FROM_MS) return null', 'return null'),
   m('platform: APP-F26: a range preset asks the query before the one that is typed', ['found'], 'src/explore/ExplorePage.tsx', 'setSearch({ from, to, q: typed() })', 'setSearch({ from, to })'),
   m('platform: APP-F26: a step asks the query before the one that is typed', ['found'], 'src/explore/ExplorePage.tsx', 'setSearch({ step, q: typed() })', 'setSearch({ step })'),
@@ -150,7 +153,7 @@ const REVIEW2 = [
   m('m4: the palette\'s "Copy a link" copies without a word, and swallows a refusal', R2, 'src/explore/ExplorePage.tsx', 'copyLinkRef.current?.focus()\n          copyLinkRef.current?.click()', 'void navigator.clipboard?.writeText(window.location.href).catch(() => {})'),
   m('m4: the palette\'s field has the placeholder "last 24 h" again', R2, 'src/shell/CommandPalette.tsx', '          className="vz-input"', '          placeholder="last 24 h"\n          className="vz-input"'),
   m('M1: Help does not say where the palette\'s commands are', R2, 'src/shell/HelpPage.tsx', 'The command palette lists the commands of the page it is opened on.', 'The command palette lists commands.'),
-  m('M2: the head, the chart\'s name and the text form leave out the day', R2, 'src/charts/Chart.tsx', 'now: () => Date.now(),', ''),
+  m('M2: the head, the chart\'s name and the text form leave out the day', R2, 'src/charts/Chart.tsx', 'now: readerNow,', ''),
   m('M2: the text form and the chart\'s name say nothing of a warning', R2, 'src/explore/ExplorePage.tsx', 'query: result.request.q, partial })', 'query: result.request.q })'),
   m('M2: a warning stays in the name and the text form of the next, whole answer', R2, 'src/explore/ExplorePage.tsx', 'const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])', 'const partialSeen = useRef<string | null>(null)\n  partialSeen.current = (result ? warningWords(result.warnings) : null) ?? partialSeen.current\n  const partial = partialSeen.current'),
   m('m1: the head of an empty result leaves its range to a chart that is not there', R2, 'src/explore/ExplorePage.tsx', '{hasData ? <span data-range="" /> :', '{hasData || isEmpty ? <span data-range="" /> :'),
@@ -162,6 +165,7 @@ const REVIEW2 = [
   // The amended hit-area check of e2e/dashboards.cjs passes over the legend's "Min" head (the design system's, 43 px wide at 1500 px):
   // it must still fail on any other control under 44 px there.
   m('B2, dashboards: a panel\'s links stand in a plain list, under 44 px with a finger (the check that passes over "Min" must still fail)', ['dash:narrow'], 'src/dashboards/PanelView.tsx', '<ul className="vz-links" data-testid="panel-links">', '<ul data-testid="panel-links">'),
+  m('v10: the count of loaded panels breaks over two lines as it runs on a phone', ['dash:keep'], 'src/dashboards/LoadSummary.tsx', '<span className="vz-phrase">', '<span>'),
   m('m12: a query that fails alone is asked again for ever', R2, 'src/explore/ExplorePage.tsx', '{ every: null, endedAt: query.errorUpdatedAt, error }', '{ every: 1000, endedAt: query.errorUpdatedAt, error }'),
 ]
 if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, [...LIST, ...REVIEW2].map(([name, , edits]) => ({ name, edits })))

@@ -1,9 +1,10 @@
 // The examples in the docs are checked, not run (docs/README.md, "How the examples are checked"): every curl command's URL is a
-// path viz answers, every JSON body parses, and each body is put through the code that would receive it: OTLP and Loki JSON
-// through edge's own decoders (nothing refused), a tool call's arguments through mcp's checkArgs against the tool's live input
-// schema, a monitor through the schema backtest_monitor holds it to, and every PromQL through mcp's parser. The two webhook receivers are
-// the exception: they are run, and sent what the ruler's own code signs. Nothing is sent to a
-// running viz: what these catch is a wrong path, a malformed body or an argument the schema refuses, not a wrong answer.
+// path viz answers, every JSON body is one that /openapi.json describes, and each is put through the code that would receive it: OTLP
+// and Loki JSON through edge's own decoders (nothing refused), a tool call's arguments through mcp's checkArgs against the tool's live
+// input schema, a monitor through the schema backtest_monitor holds it to, a dashboard and the changes to it through dashboard/'s own
+// checks and patches, and every PromQL through mcp's parser. The two webhook receivers are the exception: they are run, and sent what
+// the ruler's own code signs. Nothing is sent to a running viz: what these catch is a wrong path, a malformed body or an argument the
+// schema refuses, not a wrong answer.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -15,7 +16,10 @@ import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 import { frontMatter, parse } from '../lib/markdown.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
-const pages = readdirSync(join(HERE, 'pages')).filter((f) => f.endsWith('.md')).map((f) => ({ file: f, ...frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8')) }))
+const pages = [
+  ...readdirSync(join(HERE, 'pages')).filter((f) => f.endsWith('.md')).map((f) => ({ file: f, ...frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8')) })),
+  ...['first-call.md', 'home.md'].map((file) => ({ file, body: readFileSync(join(HERE, file), 'utf8') })), // /index.md and the top of /llms.txt
+]
 const facts = await loadFacts()
 const live = await liveMcp()
 const { checkArgs } = await import(join(ROOT, 'mcp/src/args.ts'))
@@ -28,10 +32,10 @@ const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
 const examples = JSON.parse(readFileSync(join(HERE, 'examples', 'tools.json'), 'utf8')).tools
 const NOW = Math.floor(Date.now() / 1000)
 
-/** Shell as the examples write it, made literal: the date substitutions, line continuations and the key variables. */
-const literal = (cmd) => cmd.replace(/\\\n\s*/g, ' ').replace(/'"\$\(date \+%s\)"'/g, String(NOW)).replace(/\$\(\( \$\(date \+%s\) - \d+ \)\)/g, String(NOW - 3600)).replace(/\$\(date \+%s\)/g, String(NOW))
+/** Shell as the examples write it, made literal: the times, also between the quotes of a body, and line continuations. */
+const literal = (cmd) => cmd.replace(/\\\n\s*/g, ' ').replace(/('"|)\$\(\( \$\(date \+%s\) - (\d+) \)\)("'|)/g, (_, a, ago) => String(NOW - Number(ago))).replace(/('"|)\$\(date \+%s\)("'|)/g, String(NOW))
 
-/** One curl command: its method, URL and body (the text after -d), from the command line as written. */
+/** One curl command: its method, URL and body (the text after -d, or the name of the file it sends), from the command line as written. */
 export function parseCurl(cmd) {
   const text = literal(cmd)
   const url = /curl\s[^\n]*?((?:https:\/\/viz\.bitcru\.sh)[^\s'"]*|"https:\/\/viz\.bitcru\.sh[^"]*")/.exec(text)
@@ -40,8 +44,9 @@ export function parseCurl(cmd) {
   const x = /-X\s+([A-Z]+)/.exec(text)
   const d = /\s-d\s+'((?:[^']|'"[^"]*"')*)'/.exec(text)
   const form = [...text.matchAll(/--data-urlencode\s+(?:'([^']*)'|"([^"]*)")/g)].map((m) => m[1] ?? m[2])
-  const method = x ? x[1] : d || form.length ? 'POST' : 'GET'
-  return { method, path: u.pathname, search: u.searchParams, body: d ? d[1] : null, form }
+  const file = /\s--data-binary\s+@(\S+)/.exec(text)?.[1] ?? null
+  const method = x ? x[1] : /\s-G\b/.test(text) ? 'GET' : d || form.length || file ? 'POST' : 'GET'
+  return { method, path: u.pathname, search: u.searchParams, body: d ? d[1] : null, form, file }
 }
 
 const curls = pages.flatMap((p) => parse(p.body).filter((b) => b.type === 'code' && b.attrs.check === 'curl').map((b) => ({ file: p.file, text: b.text })))
@@ -69,7 +74,44 @@ test('every curl example calls a path viz answers, with a body that parses', () 
   }
 })
 
-/** The scopes of which a request needs one: the route's own, as the service that answers it has them. */
+const { operationOf, schemaErrors, undescribed } = await import(join(ROOT, 'e2e/lib/contract.mjs'))
+
+test('every printed body is one that /openapi.json describes', () => {
+  const document = JSON.parse(site.files['/openapi.json'].text)
+  let held = 0
+  for (const c of curls) {
+    for (const r of c.text.split(/\n(?=curl )/).map(parseCurl)) {
+      const schema = operationOf(document, r.method, r.path)?.op.requestBody?.content['application/json']?.schema
+      if (r.body === null || !schema || r.path === '/mcp') continue // the one to /mcp asks for its 401, whatever the body
+      const body = JSON.parse(r.body)
+      assert.deepEqual([...schemaErrors(document, schema, body), ...undescribed(document, schema, body)], [], `${c.file}: ${r.method} ${r.path}`)
+      held++
+    }
+  }
+  assert.ok(held >= 10, `only ${held}`)
+})
+
+test('the dashboard on the page is whole, and each change starts from the revision that the one before it left', async () => {
+  const { applyPatch, lint, revisionOf, validate } = await import(join(ROOT, 'dashboard/src/index.ts'))
+  const page = pages.find((p) => p.file === '50-dashboards.md')
+  const [made, ...changes] = curls.filter((c) => c.file === page.file).map((c) => parseCurl(c.text)).filter((r) => r.body).map((r) => ({ ...r, body: JSON.parse(r.body) }))
+  assert.deepEqual([made.method, made.path], ['POST', '/api/v1/control/dashboards'])
+  let { spec } = made.body
+  assert.deepEqual([validate(spec).errors, lint(spec)], [[], []])
+  assert.ok(page.body.includes(`](/dashboards?id=${spec.metadata.id})`), 'the page links to it in the app')
+  assert.ok(changes.length >= 2, `only ${changes.length} changes`)
+  for (const { method, path, body } of changes) {
+    assert.deepEqual([method, path], ['PATCH', `/api/v1/control/dashboards/${spec.metadata.id}`])
+    // A revision is a hash of the content, so the printed one is right for everybody who did what stands above it.
+    assert.equal(body.baseRevision, revisionOf(spec), body.message)
+    const changed = applyPatch(spec, body.ops, { baseRevision: body.baseRevision })
+    assert.ok(changed.ok, JSON.stringify(changed))
+    assert.deepEqual(lint(changed.spec), [])
+    spec = changed.spec
+  }
+})
+
+/** The scopes of which a request needs one: the route's own, as the service that answers it has them. Null where any key will do. */
 function scopesOf({ method, path }) {
   const like = (template) => new RegExp(`^${template.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(path)
   const control = facts.control.routes.find((r) => r.method === method && like(r.path))
@@ -92,7 +134,7 @@ test('a command that the key of Getting started may not run says above it which 
     for (const [block, cmd] of p.body.matchAll(/^```sh [^\n]*check=curl\n([\s\S]*?)^```$/gm)) {
       if (!cmd.includes('$VIZ_KEY')) continue
       const need = scopesOf(parseCurl(cmd))
-      if (need.some((s) => held.includes(s))) continue
+      if (need === null || need.some((s) => held.includes(s))) continue
       others++
       const above = p.body.slice(0, p.body.indexOf(block)).split(/^#{2,4} /m).pop()
       assert.ok(need.some((s) => s !== 'admin' && above.includes(`\`${s}\``)), `${p.file}: nothing above "${block.split('\n')[0]}" names one of ${need.join(', ')}`)
@@ -101,6 +143,21 @@ test('a command that the key of Getting started may not run says above it which 
     }
   }
   assert.ok(others >= 3, `only ${others}`)
+})
+
+test('where an example asks for the metric that Python names differently, the section says what Python needs', () => {
+  let asked = 0
+  for (const p of pages) {
+    for (const section of p.body.split(/^(?=#{2,4} )/m)) {
+      const blocks = [...section.matchAll(/^```(?:sh|promql) [^\n]*\n([\s\S]*?)^```$/gm)].filter(([, text]) => text.includes('http_server_request_duration_seconds'))
+      if (!blocks.length) continue
+      asked += blocks.length
+      // Without it the query finds nothing and the monitor never fires, however slow the service is.
+      assert.match(section, /Python/, `${p.file}: "${section.split('\n')[0]}"`)
+      assert.match(section, /OTEL_SEMCONV_STABILITY_OPT_IN=http|\]\(\/docs\/from-an-application#start\)/, `${p.file}: "${section.split('\n')[0]}"`)
+    }
+  }
+  assert.ok(asked >= 4, `only ${asked}`)
 })
 
 test('the line that reads the key is one line, so that what is pasted after it is not taken for the key', () => {
@@ -126,7 +183,7 @@ test('the settings on the page send the watchdog to its receiver, and the other 
   assert.deepEqual([to('DeadMansSwitch'), to('A')], [[['heartbeat', true]], [['viz:default', false]]])
 })
 
-const alerting = pages.find((p) => p.file === '50-dashboards-and-monitors.md').body
+const alerting = pages.find((p) => p.file === '54-notifications.md').body
 
 test('the times on the page are those of a tenant that has set only its webhook', () => {
   const { root } = effectiveConfig(null, { url: 'https://hooks.example.com/x', sendResolved: true, secret: null, format: 'json' })
@@ -166,19 +223,25 @@ test('bodies go through the code that would receive them', () => {
       assert.ok(tool, `${c.file}: no tool ${name}`)
       assert.deepEqual(checkArgs(tool.inputSchema, JSON.parse(r.body)), [], `${c.file}: ${name}`)
       checked++
-    } else if (r.path === '/api/v1/monitors') {
+    } else if (r.path === '/api/v1/monitors' || r.path === '/api/v1/monitors/backtest') {
       const schema = live.tools.find((t) => t.name === 'backtest_monitor').inputSchema.properties.monitor
-      assert.deepEqual(checkArgs(schema, JSON.parse(r.body)), [], `${c.file}: the monitor`)
-      parsePromQL(JSON.parse(r.body).query)
+      const sent = JSON.parse(r.body)
+      const monitor = r.path.endsWith('/backtest') ? sent.monitor : sent
+      assert.deepEqual(checkArgs(schema, monitor), [], `${c.file}: the monitor`)
+      const { bad, total } = monitor.slo?.sli ?? {}
+      for (const q of monitor.slo ? [bad, total] : [monitor.query]) parsePromQL(q.replaceAll('$window', '5m'))
       checked++
     } else if (r.path === '/api/v1/monitors/notifier') {
       const { root } = notifierConfig(JSON.parse(r.body))
-      // As the page says: those that page to the second receiver, the rest to the webhook.
-      assert.deepEqual(['page', 'ticket'].map((severity) => matchRoutes(root, { alertname: 'A', severity }).map((x) => x.receiver)), [['on-call'], ['viz:default']])
+      // As the page says: every alert to Slack; in the other example those that page to the second receiver, and the rest to the webhook.
+      const to = ['page', 'ticket'].map((severity) => matchRoutes(root, { alertname: 'A', severity }).map((x) => x.receiver))
+      assert.deepEqual(to, r.body.includes('slack_configs') ? [['slack'], ['slack']] : [['on-call'], ['viz:default']])
       checked++
     } else if (r.path === '/api/v1/control/settings/retention') {
       const body = JSON.parse(r.body)
       for (const k of Object.keys(body.value)) assert.ok(facts.settings.retentionKeys.includes(k), `${c.file}: retention has no ${k}`)
+      // viz asks before it deletes what it kept longer. A command to copy must not have the answer in it, nor make the change.
+      assert.deepEqual([body.confirmShorter, body.dryRun], [undefined, true], c.file)
       checked++
     } else if (r.path === '/api/v1/control/keys' && r.method === 'POST') {
       const body = JSON.parse(r.body)

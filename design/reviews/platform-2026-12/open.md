@@ -18,25 +18,22 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | MCP-F19 | [mcp](mcp.md) | What the documents leave out or have wrong |
 | MCP-F20 | [mcp](mcp.md) | `get_schema` is larger than it says |
 | MCP-F21 | [mcp](mcp.md) | Nits |
-| DOC-F19 | [docs](docs.md) | Nits |
+| DOC-F19 | [docs](docs.md) | The link for Cursor stands under "VS Code" |
 | MON-F17 | [monitors](monitors.md) | `noData: alerting` with an expression advises a field that the API refuses |
 | OPS-F2 (major) | [ops](ops.md) | Nothing tells an operator that something is wrong (what to do is in `deploy/RUNNING.md`) |
-| OPS-F15 | [ops](ops.md) | The cost goes by requests, and no page tells the person who sets up a sender |
 
 ## Only a deployment, or the Cloudflare account, shows it
 
 | Finding | In | What is wrong |
 |---|---|---|
 | OPS-F1 (major) | [ops](ops.md) | Production has no `SMOKE_KEY`: until it is set, a release that stores nothing, or answers nothing for logs and traces, passes with a warning |
-| OPS-F16 | [ops](ops.md) | Destroying a stage takes about seven minutes for each thousand objects |
-| STO-F1 (major) | [storage](storage.md) | Files of days past a shortened retention stay in R2 for a day or more |
-| STO-F5 (major) | [storage](storage.md) | Nobody is told that storage needs repair |
+| STO-F5 (major) | [storage](storage.md) | Nobody is told that storage needs repair (the log says it, and keeps 1 invocation in 100) |
 
 ## Only much load, a long wait or luck shows it
 
 | Finding | In | What is wrong |
 |---|---|---|
-| OPS-F3 (major) | [ops](ops.md) | When flushing stops, logs are refused after a minute and metrics after three |
+| OPS-F3 (major) | [ops](ops.md) | When flushing stops, logs are refused after a minute and metrics after three; the buffer stays (D113, point 15), and nobody is told (OPS-F2) |
 | OPS-F5 (major) | [ops](ops.md) | At a small company's rate, logs and traces can be looked at for seconds, not hours |
 | OPS-F14 | [ops](ops.md) | A query over more than 20,000 series is refused in the first seconds of a tenant's data, and answered from then on |
 | MON-F18 | [monitors](monitors.md) | A tenant can have sixteen anomaly monitors at their defaults |
@@ -48,9 +45,7 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 
 | Finding | In | What is wrong |
 |---|---|---|
-| STO-F6 | [storage](storage.md) | One unreadable batch in a buffer stops all of a tenant's metrics |
-| STO-F8 | [storage](storage.md) | A rewritten sample can appear twice in the published tables until its files are merged |
-| STO-F9 | [storage](storage.md) | When a shard loses its storage, the acknowledged rows it held disappear without a word |
+| STO-F6 | [storage](storage.md) | One unreadable batch in a buffer stops all of a tenant's metrics, and no command sets it aside (`flush/src/aside.ts` can) |
 | STO-F10 | [storage](storage.md) | A data file missing from R2 is reported as something to retry |
 | MCP-F11 | [mcp](mcp.md) | In Codex, and in clients on SDK v1, the documented sign-in never leads to a write scope |
 | MCP-F14 | [mcp](mcp.md) | Two refreshes at the same moment sign the user out |

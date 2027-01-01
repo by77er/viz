@@ -28,7 +28,7 @@ describe('the links of a note', () => {
     const on = html('- [Monitors](/monitors): who was told.\n- [Runbook](https://runbooks.example/a): what to do.')
     expect(on).toMatch(/<ul class="vz-links"><li><a class="vz-link" href="\/monitors">Monitors<\/a><span><span>: who was told\.<\/span><\/span><\/li><li><a class="vz-link" href="https:\/\/runbooks\.example\/a"/)
     // The words are one block, whatever is in them, and none is there without them.
-    expect(html('- [Runbook](/help): **first** look, then `rate`\n- [Help](/help)')).toMatch(/<\/a><span><span>: <\/span><b>first<\/b><span> look, then <\/span><code class="vz-qty">rate<\/code><\/span><\/li><li><a class="vz-link" href="\/help">Help<\/a><\/li>/)
+    expect(html('- [Runbook](/help): **first** look, then `rate`\n- [Help](/help)')).toMatch(/<\/a><span><span>: <\/span><b>first<\/b><span> look, then <\/span><code class="vz-code">rate<\/code><\/span><\/li><li><a class="vz-link" href="\/help">Help<\/a><\/li>/)
     // One item that is a sentence makes it prose, whatever the others are; so does an order.
     expect(html('- [Monitors](/monitors): who was told.\n- Look at [the runbook](/dashboards?id=r).')).toContain('<ul class="vz-text">')
     expect(html('1. [Monitors](/monitors)\n2. [Explore](/explore)')).toContain('<ol class="vz-text">')

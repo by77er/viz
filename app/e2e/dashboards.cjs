@@ -871,6 +871,26 @@ async function main() {
         check('[keep] a first load is read out as its start and its end, not panel by panel', said.join(' | ') === 'Loading the panels. | The panels have loaded.', said.join(' | '))
         await ctx.close()
       }
+      // The count of loaded panels runs while it is read: it stays on its line, whichever digits it has.
+      {
+        const { ctx, page } = await newPage(phone)
+        await page.addInitScript(() => {
+          const ran = (window.__ran = { counts: [], tops: [], moved: [] })
+          const inFacts = (n) => (n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[data-testid=dashboard-facts]')
+          new PerformanceObserver((l) => { for (const e of l.getEntries()) for (const s of e.sources) if (inFacts(s.node) && Math.abs(s.previousRect.y - s.currentRect.y) > 1) ran.moved.push(`${[s.previousRect, s.currentRect].map((r) => [r.x, r.y, r.width, r.height].map(Math.round)).join(' -> ')}`) }).observe({ type: 'layout-shift', buffered: true })
+          new MutationObserver(() => {
+            const e = document.querySelector('[data-testid=load-summary][data-state=loading]')
+            if (!e || ran.counts.at(-1) === e.textContent) return
+            ran.counts.push(e.textContent)
+            ran.tops.push([...new Set([...e.getClientRects(), ...[...e.querySelectorAll('*')].flatMap((x) => [...x.getClientRects()])].map((r) => Math.round(r.top + scrollY)))].join('+'))
+          }).observe(document, { childList: true, subtree: true, characterData: true })
+        })
+        await mockDelay(250)
+        try { await page.goto(dash('services_overview')); await settled(page, 12); await sleep(300) } finally { await mockDelay(0) }
+        const ran = await page.evaluate(() => window.__ran)
+        check('[keep] on a phone the count of loaded panels stays together on one line while it runs, and nothing in the line of facts moves up or down', ran.counts.length >= 4 && new Set(ran.tops).size === 1 && !ran.tops[0].includes('+') && ran.moved.length === 0, JSON.stringify({ counts: ran.counts.map((c) => c.replace(/\s+/g, ' ')), tops: [...new Set(ran.tops)], moved: ran.moved.slice(0, 4) }))
+        await ctx.close()
+      }
     }
 
     // ------------------------------------------------ requests: six in flight, cancelled, never superseded

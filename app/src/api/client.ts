@@ -443,7 +443,7 @@ export class PromClient {
     const timer = setTimeout(() => late.abort(new DOMException('The time is up', 'TimeoutError')), opts.within)
     const signal = opts.signal ? AbortSignal.any([opts.signal, late.signal]) : late.signal
     try {
-      return await REQUESTS.run(() => work({ signal }), signal)
+      return await REQUESTS.run(() => work({ ...opts, signal }), signal)
     } catch (err) {
       if (!late.signal.aborted || opts.signal?.aborted || err instanceof PromApiError) throw err
       CONNECTION.failed()

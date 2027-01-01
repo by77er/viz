@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
+import { PlainError, sayTurn } from '../../contracts/say'
 import { openSchema, refusalOf, type SchemaState, SchemaTooNewError } from '../../contracts/schema'
+import { type Fields, options, wholeNumber } from '../../contracts/settings'
 import { TENANT_ID, type FileEntry, type LedgerTable, type SignalTable } from '../../contracts/ledger'
 import { readAvro, writeAvro, type AvroCodec } from './avro'
 import {
@@ -69,7 +71,7 @@ import {
  *                   before it publishes (a lease: an invocation cut off keeps its deadline)
  *   sweep           metadata objects may be unreferenced: a commit or a failed attempt happened
  *                   (`orphanGraceMs` later), or the last sweep marked objects (their grace end)
- *   expire:<table>  every snapshot beyond the newest `minSnapshots` will be outside the window
+ *   expire:<table>  the newest snapshot will have been the newest for `snapshotWindowMs`: the others go
  */
 type Job = 'publish' | 'sweep' | `expire:${LedgerTable}`
 
@@ -91,16 +93,15 @@ type Job = 'publish' | 'sweep' | `expire:${LedgerTable}`
 
 export interface PublisherEnv {
   BUCKET: R2Bucket
-  /** URI of the bucket root as readers see it, e.g. `s3://viz-lake`. No trailing slash. */
+  /** URI of the bucket root as readers see it, e.g. `s3://viz-lake`. No trailing slash (with one, or no URI, the publisher does not start). */
   ICEBERG_LOCATION_PREFIX?: string
 }
 
 export interface PublisherConfig {
   /** Prefix of every absolute URI written into metadata: `{locationPrefix}/{r2 key}`. */
   locationPrefix: string
-  /** Snapshots are kept this long (and never fewer than `minSnapshots`, at least 2). */
+  /** A snapshot is kept this long after a newer one has taken its place. */
   snapshotWindowMs: number
-  minSnapshots: number
   /** Merge small manifests when a commit would leave more than this many. */
   maxManifests: number
   /** Entries per manifest written by an append or a merge. */
@@ -143,7 +144,6 @@ export interface PublisherConfig {
 
 const DEFAULTS: Omit<PublisherConfig, 'locationPrefix'> = {
   snapshotWindowMs: 24 * 3_600_000,
-  minSnapshots: 2,
   maxManifests: 16,
   manifestTargetEntries: 10_000,
   orphanGraceMs: 3_600_000,
@@ -159,6 +159,38 @@ const DEFAULTS: Omit<PublisherConfig, 'locationPrefix'> = {
   maxRebaseFilesPerPublish: 100_000,
   maxTenantsPerPublish: 1_000,
   continueMs: 1_000,
+}
+
+/** The root every URI in the metadata starts with: readers would look for the objects somewhere else if it were wrong. */
+function location(name: string, v: unknown): string {
+  if (typeof v !== 'string' || !/^[a-z][a-z0-9+.-]*:\/\/\S*[^\s/]$/.test(v)) throw new Error(`publisher: ${name} must be a URI without a slash at its end, such as s3://viz-lake`)
+  return v
+}
+/** Throws if the deployment's settings are not ones a publisher can work with. */
+export function checkSettings(env: Pick<PublisherEnv, 'ICEBERG_LOCATION_PREFIX'>): void {
+  if (env.ICEBERG_LOCATION_PREFIX !== undefined) location('ICEBERG_LOCATION_PREFIX', env.ICEBERG_LOCATION_PREFIX)
+}
+const least = (min: number) => (name: string, v: unknown) => wholeNumber(name, v, min)
+/** What `configure` takes. */
+const CONFIG_FIELDS: Fields<PublisherConfig> = {
+  locationPrefix: location,
+  snapshotWindowMs: least(0),
+  maxManifests: least(1),
+  manifestTargetEntries: least(1),
+  orphanGraceMs: least(0),
+  deleteGraceMs: least(0),
+  metadataLogMax: least(1),
+  retryMs: least(1),
+  publishIntervalMs: least(0),
+  codec: (name, v) => {
+    if (v !== 'deflate' && v !== 'null') throw new Error(`${name} must be deflate or null`)
+    return v
+  },
+  maxChangesPerTenant: least(1),
+  maxRebasesPerPublish: least(1),
+  maxRebaseFilesPerPublish: least(1),
+  maxTenantsPerPublish: least(1),
+  continueMs: least(0),
 }
 
 export interface R2Ops {
@@ -231,6 +263,7 @@ export type TenantStatus = LogStatus | 'invalid' | 'inconsistent'
 export interface TenantReport {
   tenant: string
   status: TenantStatus
+  /** Why, in names and numbers viz gives (keys, versions, counts): it is logged. */
   detail?: string
   /** Version named by a `gap`. */
   gapAt?: number
@@ -357,7 +390,7 @@ interface TablePlan {
 }
 
 /** A conditional write lost, or SQLite was found behind R2. The caller starts over. */
-class Conflict extends Error {}
+class Conflict extends PlainError {}
 
 /**
  * The bounded work of one publish (review M-6; README, "Re-bases and rebuilds in steps"). Kept across
@@ -458,7 +491,7 @@ export class BaseRefused extends Error {
  * (contracts/COMPATIBILITY.md §5). Nothing is committed, swept or overwritten; the tenants
  * stay pending and the alarm retries until a release that understands it runs.
  */
-export class MetadataTooNew extends Error {
+export class MetadataTooNew extends PlainError {
   override name = 'MetadataTooNew'
 }
 
@@ -523,10 +556,13 @@ export class Publisher extends DurableObject<PublisherEnv> {
     if (!name) throw new Error('publisher: the object must be addressed by name (the cell id)')
     this.cell = this.cellOf(name)
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(this.cell)) throw new Error('publisher: cell id must match [A-Za-z0-9_-]{1,64}')
+    checkSettings(env)
     // Versioned storage (contracts/COMPATIBILITY.md §2): migrate, or refuse storage a newer
     // release wrote. Local SQLite only, so holding other events off for it is allowed.
     void ctx.blockConcurrencyWhile(async () => {
       this.schemaState = openSchema(ctx.storage, PUBLISHER_SCHEMA)
+      // Migration 8 makes tables due, and a quiet publisher has no alarm that would find it out.
+      if (this.schemaState.status === 'ok' && this.schemaState.migrated.includes(8) && this.sql.exec(`SELECT 1 FROM tbl WHERE version > 0 LIMIT 1`).toArray().length > 0) await ctx.storage.setAlarm(Date.now())
     })
   }
 
@@ -581,7 +617,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
   private config(): PublisherConfig {
     const stored: Record<string, unknown> = {}
     for (const r of this.sql.exec(`SELECT k, v FROM config`).toArray()) stored[r.k as string] = JSON.parse(r.v as string)
-    return { ...DEFAULTS, locationPrefix: this.env.ICEBERG_LOCATION_PREFIX || 's3://viz-lake', ...stored } as PublisherConfig
+    return { ...DEFAULTS, locationPrefix: this.env.ICEBERG_LOCATION_PREFIX ?? 's3://viz-lake', ...stored } as PublisherConfig
   }
 
   private state(table: LedgerTable): TableState {
@@ -633,13 +669,14 @@ export class Publisher extends DurableObject<PublisherEnv> {
   // ───────────────────────────── public surface ─────────────────────────────
 
   /**
-   * Change settings. `locationPrefix` is written into every metadata file as part of
-   * absolute URIs, so it can only be set before the first commit.
+   * Change settings; one it does not have, or a value it does not take, changes nothing and throws.
+   * `locationPrefix` is written into every metadata file as part of absolute URIs, so it can only be
+   * set before the first commit.
    */
   async configure(patch: Partial<PublisherConfig>): Promise<PublisherConfig> {
     this.guard()
+    options('publisher', patch, CONFIG_FIELDS)
     if (patch.locationPrefix !== undefined) {
-      if (patch.locationPrefix.endsWith('/')) throw new Error('publisher: locationPrefix must not end with a slash')
       const current = this.config().locationPrefix
       const committed = TABLE_NAMES.some((t) => this.state(t).version > 0)
       if (committed && patch.locationPrefix !== current) throw new Error('publisher: locationPrefix cannot change once a table has been committed')
@@ -647,12 +684,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
       const ahead = (this.sql.exec(`SELECT COUNT(*) AS n FROM rebase_manifest`).one().n as number) > 0
       if (ahead && patch.locationPrefix !== current) throw new Error('publisher: locationPrefix cannot change while a re-base has manifests written ahead of its commit')
     }
-    if (patch.minSnapshots !== undefined && patch.minSnapshots < 2) throw new Error('publisher: minSnapshots must be at least 2')
-    if (patch.codec !== undefined && patch.codec !== 'deflate' && patch.codec !== 'null') throw new Error('publisher: codec must be deflate or null')
-    for (const [k, v] of Object.entries(patch)) {
-      if (!(k in DEFAULTS) && k !== 'locationPrefix') throw new Error(`publisher: unknown setting ${k}`)
-      this.sql.exec(`INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v`, k, JSON.stringify(v))
-    }
+    for (const [k, v] of Object.entries(patch)) this.sql.exec(`INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v`, k, JSON.stringify(v))
     return this.config()
   }
 
@@ -663,7 +695,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
    */
   async publish(tenants?: string[]): Promise<PublishResult> {
     this.guard()
-    return this.serial(() => this.publishNow(tenants))
+    return this.serial(() => this.told('publish', () => this.publishNow(tenants)))
   }
 
   /**
@@ -708,7 +740,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
       // platform (the CPU limit, review M-6) runs no code after it, and still comes back.
       this.setDue('publish', this.now() + this.config().retryMs)
       await this.rearm()
-      await this.publish(tenants).catch(() => undefined)
+      await this.publish(tenants).catch(() => undefined) // It has been said (`told`), here and below.
     } else this.clearDue('publish')
     const now = this.now()
     const isDue = (job: Job) => {
@@ -719,6 +751,26 @@ export class Publisher extends DurableObject<PublisherEnv> {
     if (expiring.length > 0) await this.runMaintenance(expiring, false).catch(() => undefined)
     if (isDue('sweep')) await this.runMaintenance([], true).catch(() => undefined)
     await this.rearm()
+  }
+
+  /** Do a job, and say once when it starts to fail, fails otherwise, or works again, not at every try (`sayTurn`). */
+  private async told<T>(job: Job, work: () => Promise<T>): Promise<T> {
+    const tell = (wrong: unknown) => sayTurn(this.sql, 'publisher.job', job, wrong, { cell: this.cell, job })
+    try {
+      const done = await work()
+      tell(null)
+      return done
+    } catch (e) {
+      tell(e)
+      throw e
+    }
+  }
+
+  /** The same of a tenant whose log stops its publication. One left for a later publish is as it was. */
+  private toldOf({ tenant, status, gapAt, detail }: TenantReport): void {
+    if (status === 'deferred' || status === 'invalid') return
+    const wrong = status === 'ok' || status === 'more' || status === 'no_log' ? null : `${status} ${gapAt ?? detail}`
+    sayTurn(this.sql, 'publisher.tenant', `tenant:${tenant}`, wrong, { cell: this.cell, tenant, status, gapAt, text: detail })
   }
 
   // ───────────────────────────── deadlines ─────────────────────────────
@@ -780,7 +832,9 @@ export class Publisher extends DurableObject<PublisherEnv> {
       }
       if (sweep) {
         try {
-          for (const table of TABLE_NAMES) await this.sweepTable(store, cfg, table)
+          await this.told('sweep', async () => {
+            for (const table of TABLE_NAMES) await this.sweepTable(store, cfg, table)
+          })
         } catch (e) {
           this.setDue('sweep', this.now() + cfg.orphanGraceMs)
           throw e
@@ -797,14 +851,16 @@ export class Publisher extends DurableObject<PublisherEnv> {
     else this.setDue('sweep', oldest + cfg.orphanGraceMs)
   }
 
-  private async expireWithRetries(store: CountingBucket, cfg: PublisherConfig, table: LedgerTable): Promise<number> {
-    for (let tries = 0; ; tries++) {
-      try {
-        return await this.expire(store, cfg, table)
-      } catch (e) {
-        if (!(e instanceof Conflict) || tries >= 2) throw e
+  private expireWithRetries(store: CountingBucket, cfg: PublisherConfig, table: LedgerTable): Promise<number> {
+    return this.told(`expire:${table}`, async () => {
+      for (let tries = 0; ; tries++) {
+        try {
+          return await this.expire(store, cfg, table)
+        } catch (e) {
+          if (!(e instanceof Conflict) || tries >= 2) throw e
+        }
       }
-    }
+    })
   }
 
   /** Tenants with unpublished work that the alarm will retry. */
@@ -894,6 +950,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
           }
         })
         await this.afterPublish(cfg, deferred)
+        for (const t of tenants) this.toldOf(t)
         return { tenants, tables, conflicts, ops: store.ops, ms: this.now() - t0 }
       } catch (e) {
         // A retry re-reads the re-bases this publish admitted, and admits no other.
@@ -1740,7 +1797,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
   // ───────────────────────────── commit ─────────────────────────────
 
   private retention(cfg: PublisherConfig): Retention {
-    return { snapshotWindowMs: cfg.snapshotWindowMs, minSnapshots: cfg.minSnapshots, metadataLogMax: cfg.metadataLogMax }
+    return { snapshotWindowMs: cfg.snapshotWindowMs, metadataLogMax: cfg.metadataLogMax }
   }
 
   /**
@@ -1830,7 +1887,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
     // The published files that read-from-cursor changes remove: as many as the changes read.
     const removedRows = plan.removes.map(({ tenant, key }) => {
       const r = sql.exec(`SELECT tenant, key, day, rows, bytes, manifest FROM live WHERE tbl = ? AND tenant = ? AND key = ?`, table, tenant, key).toArray()[0]
-      if (!r) throw new Error(`publisher: ${key} is to be removed but is not published`)
+      if (!r) throw new PlainError(`publisher: ${key} is to be removed but is not published`)
       return { tenant, key, day: r.day as string, rows: r.rows as number, bytes: r.bytes as number, manifest: r.manifest as string }
     })
     const addFiles = plan.adds.length + staged.reduce((n, x) => n + x.adds.files, 0)
@@ -2227,14 +2284,14 @@ export class Publisher extends DurableObject<PublisherEnv> {
 
   private async readManifestList(store: Store, cfg: PublisherConfig, uri: string, table: LedgerTable): Promise<ManifestInfo[]> {
     const o = await store.get(this.keyOf(cfg, uri))
-    if (!o) throw new Error(`publisher: manifest list ${uri} is not in R2`)
+    if (!o) throw new PlainError(`publisher: manifest list ${uri} is not in R2`)
     const { records } = await readAvro<ManifestListRecord>(new Uint8Array(await o.arrayBuffer()))
     return records.map((r) => manifestInfoFromRecord(r, this.keyOf(cfg, r.manifest_path), table))
   }
 
   private async readManifest(store: Store, path: string): Promise<ManifestEntryRecord<AnyPartition>[]> {
     const o = await store.get(path)
-    if (!o) throw new Error(`publisher: manifest ${path} is not in R2`)
+    if (!o) throw new PlainError(`publisher: manifest ${path} is not in R2`)
     return (await readAvro<ManifestEntryRecord<AnyPartition>>(new Uint8Array(await o.arrayBuffer()))).records
   }
 
@@ -2259,7 +2316,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
       return
     }
     const o = await store.get(this.metaKey(table, version))
-    if (!o) throw new Error(`publisher: ${this.metaKey(table, version)} vanished`)
+    if (!o) throw new PlainError(`publisher: ${this.metaKey(table, version)} vanished`)
     const meta = await o.json<TableMetadata>()
     // Never rebuild this code's view from a table a newer publisher evolved: the next commit would overwrite it.
     checkMetadata(meta, this.metaKey(table, version))
@@ -2275,7 +2332,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
         // 500 per transaction: no manifest's records are ever all in memory.
         await inBatches(manifests, 2, async (m) => {
           const o = await store.get(m.path)
-          if (!o) throw new Error(`publisher: manifest ${m.path} is not in R2`)
+          if (!o) throw new PlainError(`publisher: manifest ${m.path} is not in R2`)
           let batch: LiveFile[] = []
           const flush = () => {
             const run = batch
@@ -2297,7 +2354,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
           flush()
         })
         const c = await store.get(this.keyOf(cfg, current.summary[CURSORS_KEY] as string))
-        if (!c) throw new Error(`publisher: cursor object of snapshot ${current['snapshot-id']} is not in R2`)
+        if (!c) throw new PlainError(`publisher: cursor object of snapshot ${current['snapshot-id']} is not in R2`)
         const body = await c.json<{ v?: number; cursors: Record<string, Cursor> }>()
         if ((body.v ?? 1) > CURSORS_FORMAT_VERSION) throw new MetadataTooNew(`metadata_too_new: cursors object of snapshot ${current['snapshot-id']} is version ${body.v}`)
         cursors = body.cursors
@@ -2369,7 +2426,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
       return true
     }
     const o = await store.get(this.metaKey(table, version))
-    if (!o) throw new Error(`publisher: ${this.metaKey(table, version)} vanished`)
+    if (!o) throw new PlainError(`publisher: ${this.metaKey(table, version)} vanished`)
     const meta = await o.json<TableMetadata>()
     // Never rebuild this code's view from a table a newer publisher evolved: the next commit would overwrite it.
     checkMetadata(meta, this.metaKey(table, version))
@@ -2390,7 +2447,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
       const m = JSON.parse(r.info as string) as ManifestInfo
       sql.exec(`DELETE FROM live WHERE tbl = ? AND manifest = ?`, table, m.path)
       const body = await store.get(m.path)
-      if (!body) throw new Error(`publisher: manifest ${m.path} is not in R2`)
+      if (!body) throw new PlainError(`publisher: manifest ${m.path} is not in R2`)
       let batch: LiveFile[] = []
       let n = 0
       const flush = () => {
@@ -2419,7 +2476,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
     let cursors: Record<string, Cursor> = {}
     if (current) {
       const c = await store.get(this.keyOf(cfg, current.summary[CURSORS_KEY] as string))
-      if (!c) throw new Error(`publisher: cursor object of snapshot ${current['snapshot-id']} is not in R2`)
+      if (!c) throw new PlainError(`publisher: cursor object of snapshot ${current['snapshot-id']} is not in R2`)
       const b = await c.json<{ v?: number; cursors: Record<string, Cursor> }>()
       if ((b.v ?? 1) > CURSORS_FORMAT_VERSION) throw new MetadataTooNew(`metadata_too_new: cursors object of snapshot ${current['snapshot-id']} is version ${b.v}`)
       cursors = b.cursors

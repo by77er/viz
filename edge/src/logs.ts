@@ -1058,10 +1058,15 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
 /** What `parseLabelSet` returns for a label set with more than its `max` pairs. */
 export const TOO_MANY_PAIRS = 'too many pairs'
 
+/** A byte written as an escape: `\xNN`, or `\NNN` in octal (at most `\377`). */
+const BYTE_ESCAPE = /\\(?:x([0-9a-fA-F]{2})|([0-3][0-7]{2}))/y
+const utf8Exact = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 /**
  * A Prometheus label set as Loki's protobuf push carries it: `{name="value", ...}`, values
- * in Go's double-quoted string syntax. Returns the pairs, or null if it does not parse, or
- * `TOO_MANY_PAIRS` as soon as it has read more than `max` of them.
+ * in Go's double-quoted string syntax (https://go.dev/ref/spec#String_literals), where `\u` and
+ * `\U` name a character, `\x` and octal a byte. Returns the pairs, or null if it does not parse or
+ * such bytes are not UTF-8, or `TOO_MANY_PAIRS` as soon as it has read more than `max` of them.
  */
 export function parseLabelSet(s: string, max = Number.POSITIVE_INFINITY): [string, string][] | null | typeof TOO_MANY_PAIRS {
   let i = 0
@@ -1106,21 +1111,31 @@ export function parseLabelSet(s: string, max = Number.POSITIVE_INFINITY): [strin
       const e = s[i++]
       const simple: Record<string, string> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', '"': '"', "'": "'" }
       if (e !== undefined && simple[e] !== undefined) add(simple[e])
-      else if (e === 'x' || e === 'u' || e === 'U') {
-        const n = e === 'x' ? 2 : e === 'u' ? 4 : 8
+      else if (e === 'u' || e === 'U') {
+        const n = e === 'u' ? 4 : 8
         const h = s.slice(i, i + n)
         if (h.length !== n || !/^[0-9a-fA-F]+$/.test(h)) return null
         i += n
         const cp = parseInt(h, 16)
-        if (e === 'x') add(String.fromCharCode(cp))
-        else if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null
-        else add(String.fromCodePoint(cp))
-      } else if (e !== undefined && e >= '0' && e <= '7') {
-        const o = s.slice(i - 1, i + 2)
-        if (!/^[0-7]{3}$/.test(o)) return null
-        i += 2
-        add(String.fromCharCode(parseInt(o, 8)))
-      } else return null
+        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null
+        add(String.fromCodePoint(cp))
+      } else {
+        // Whatever stands around them is whole characters, so the bytes of one run spell theirs alone.
+        const run: number[] = []
+        let n = 0
+        BYTE_ESCAPE.lastIndex = i - 2
+        for (let m = BYTE_ESCAPE.exec(s); m; m = BYTE_ESCAPE.exec(s)) {
+          if (n++ < LOG.maxValueBytes) run.push(m[1] !== undefined ? parseInt(m[1], 16) : parseInt(m[2]!, 8))
+          i = BYTE_ESCAPE.lastIndex
+        }
+        if (n === 0) return null
+        try {
+          // More bytes than a value may have are not looked at: it is refused for its length.
+          add(n > LOG.maxValueBytes ? ' '.repeat(LOG.maxValueBytes + 1) : utf8Exact.decode(Uint8Array.from(run)))
+        } catch {
+          return null
+        }
+      }
     }
     if (out.length >= max) return TOO_MANY_PAIRS
     BUILT.n++

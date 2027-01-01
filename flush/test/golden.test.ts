@@ -6,9 +6,10 @@
  */
 import { createExecutionContext, createMessageBatch, getQueueResult } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
+import type { Shard } from '../../shard/src/shard'
 import { describe, expect, it } from 'vitest'
 import { FORMATS } from '../src/formats'
-import { type DeadLetter, consumeDeadLetters, consumeFlushBatch, dataFileKey, engine, listDeadLetters, sweepPending } from '../src/index'
+import { type DeadLetter, consumeDeadLetters, consumeFlushBatch, dataFileKey, engine, listDeadLetters, setAside, sweepPending } from '../src/index'
 import { expectGolden, goldenDir, goldenFile } from './golden'
 
 type Format = keyof typeof FORMATS
@@ -73,6 +74,17 @@ describe('golden formats: every format this component writes has a golden file f
   it('key.flush-file: the key of fixed parts, content hash included', () => {
     const key = dataFileKey({ cell: 'cell-0', table: 'metric_samples', tenant: 'golden-tenant', day: '2026-11-18', level: 0, shard: 'pool/3', incarnation: 1763467200000123, seqLo: 7, seqHi: 9, sha256Hex: '0123456789abcdef'.repeat(4) })
     expectGolden(file('key.flush-file'), { format: 'key.flush-file', version: FORMATS['key.flush-file'], key })
+  })
+
+  it('r2.set-aside: the object that keeps a batch no release can read', async () => {
+    const payload = Uint8Array.from({ length: 20 }, (_, i) => i)
+    const puts: unknown[] = []
+    const shard = { heldBatch: async () => ({ status: 'ok', rows: 7, at: 1_700_000_000_000, payload }), setAside: async () => ({ status: 'ok' }) }
+    const SHARD = { idFromName: (n: string) => n, get: () => shard } as unknown as DurableObjectNamespace<Shard>
+    const BUCKET = { put: async (key: string, body: Uint8Array, o: R2PutOptions) => void puts.push({ key, body: [...body], customMetadata: o.customMetadata }) } as unknown as R2Bucket
+    expect(await setAside({ ...env, CELL: 'cell-0', SHARD, BUCKET }, engine, 'golden-tenant', 'pool/3', 1763467200000123, 9)).toMatchObject({ status: 'ok' })
+    expect(puts).toHaveLength(1)
+    expectGolden(file('r2.set-aside'), { format: 'r2.set-aside', version: FORMATS['r2.set-aside'], ...(puts[0] as object) })
   })
 
   it('reader: a flush message of an unknown version is retried, never flushed or dead-lettered', async () => {

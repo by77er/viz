@@ -91,11 +91,59 @@ describe('versioned storage', () => {
     const after = await runInDurableObject(p, (_i, s) => ({ row: schemaRow(s), dump: withoutVersion(ownDump(dumpOf(s))) }))
     // Every migration after 1 is additive (readableFrom 1): `compat` stays 1.
     expect(after.row).toMatchObject({ version: LATEST, compat: 1 })
-    // Version 2 added the `due` table, version 3 `stage` and `live_next`, version 4 `unpublished`, version 5 `signal_due` and `signal_orphan`, version 6 `rebase`, version 7 the re-bases and rebuilds in steps, all empty; every row of the adopted tables is as it was.
-    const added = ['due', 'stage', 'live_next', 'unpublished', 'signal_due', 'signal_orphan', 'rebase', 'rebase_stage', 'rebase_step', 'rebase_manifest', 'rebuild', 'rebuild_manifest']
-    for (const t of added) expect(after.dump.rows[t], t).toEqual([])
+    // Version 2 added the `due` table, version 3 `stage` and `live_next`, version 4 `unpublished`, version 5 `signal_due` and `signal_orphan`, version 6 `rebase`, version 7 the re-bases and rebuilds in steps, version 8 `trouble`, all empty but for the expiry of the two committed tables, due at once; every row of the adopted tables is as it was.
+    const added = ['due', 'stage', 'live_next', 'unpublished', 'signal_due', 'signal_orphan', 'rebase', 'rebase_stage', 'rebase_step', 'rebase_manifest', 'rebuild', 'rebuild_manifest', 'trouble']
+    for (const t of added) expect(after.dump.rows[t], t).toEqual(t === 'due' ? TABLES.map((table) => ({ job: `expire:${table}`, at: 0 })) : [])
     const adopted = Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t)))
     expect(canon(adopted)).toEqual(canon(V0.rows))
+  })
+
+  it('what release 7 left in a quiet cell, two snapshots and no deadline or alarm: the old snapshot goes, and the alarm ends', async () => {
+    const { cell, tenant } = fresh()
+    const t = tenant('quiet')
+    const p = publisher(cell)
+    for (const k of [1, 2]) {
+      await addUnit(t, pairUnit(cell, t, k, k, T0 + k))
+      await mirror(t, cell)
+      await p.publish([t])
+    }
+    for (const table of TABLES) expect((await readMetadata(cell, table)).snapshots).toHaveLength(2)
+    const expiries = async () => Object.entries((await p.schedule()).due).filter(([job, at]) => job.startsWith('expire:') && at !== undefined).map(([job]) => job).sort()
+    await runInDurableObject(p, async (_i, s) => {
+      s.storage.sql.exec(`DELETE FROM due`)
+      s.storage.sql.exec(`DROP TABLE trouble`)
+      s.storage.sql.exec(`UPDATE viz_schema SET version = 7`)
+      await s.storage.deleteAlarm()
+    })
+    await evictDurableObject(p)
+    expect(await expiries()).toEqual(TABLES.map((x) => `expire:${x}`).sort())
+    // Too early: nothing goes, and the deadline is the right one. The migration does not run again.
+    expect(await runDurableObjectAlarm(p)).toBe(true)
+    for (const table of TABLES) expect((await readMetadata(cell, table)).snapshots).toHaveLength(2)
+    await evictDurableObject(p)
+    const s = await p.schedule()
+    expect(s.due['expire:metric_samples']).toBeGreaterThan(s.now)
+    for (let i = 0; i < 8 && (await p.schedule()).alarm !== null; i++) {
+      await p.advanceClock(2 * DAY_MS)
+      await runDurableObjectAlarm(p)
+    }
+    for (const table of TABLES) expect((await readMetadata(cell, table)).snapshots).toHaveLength(1)
+    expect(await p.schedule()).toMatchObject({ alarm: null })
+    expect(await expiries()).toEqual([])
+  })
+
+  it('migration 8 makes the expiry of each committed table due, in the table its deadline is kept in, and of no other', async () => {
+    const p = publisher(fresh().cell)
+    await p.pending()
+    const due = await runInDurableObject(p, (_i, s) => {
+      replaceWith(s, { schema: [], rows: {} })
+      openSchema(s.storage, { ...PUBLISHER_SCHEMA, migrations: PUBLISHER_SCHEMA.migrations.slice(0, 7) })
+      for (const [name, version] of [['metric_samples', 3], ['metric_series', 0], ['spans', 1], ['logs', 2]] as const) s.storage.sql.exec(`INSERT INTO tbl (name, version, seq, uuid) VALUES (?, ?, 1, 'u')`, name, version)
+      s.storage.sql.exec(`INSERT INTO signal_due (job, at) VALUES ('expire:logs', 9e12)`)
+      openSchema(s.storage, PUBLISHER_SCHEMA)
+      return ['due', 'signal_due'].map((t) => s.storage.sql.exec(`SELECT job, at FROM ${t} ORDER BY job`).toArray())
+    })
+    expect(due).toEqual([[{ job: 'expire:metric_samples', at: 0 }], [{ job: 'expire:logs', at: 0 }, { job: 'expire:spans', at: 0 }]])
   })
 
   it('storage at golden version 1 is migrated to the latest, keeps publishing, survives eviction and is not migrated twice', async () => {
@@ -199,8 +247,8 @@ describe('Iceberg metadata written by a newer publisher', () => {
     await env.BUCKET.put(`${metaDir(cell, table)}version-hint.text`, String(n + 1))
     const before = await listKeys(`${cell}/iceberg/`)
     // Its own view of the table is not rebuilt from metadata it does not understand either
-    // (only the pending tenants and their retry deadline may change).
-    const cache = (d: Dump) => ({ ...d, rows: Object.fromEntries(Object.entries(d.rows).filter(([k]) => k !== 'pending' && k !== 'due')) })
+    // (only the pending tenants, their retry deadline and what was said of it may change).
+    const cache = (d: Dump) => ({ ...d, rows: Object.fromEntries(Object.entries(d.rows).filter(([k]) => !['pending', 'due', 'trouble'].includes(k))) })
     const cacheBefore = await runInDurableObject(p, (_i, s) => cache(dumpOf(s)))
 
     await addUnit(t, pairUnit(cell, t, 10, 12, T0 + DAY_MS))

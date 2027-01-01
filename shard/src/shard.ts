@@ -1,6 +1,8 @@
 import { DurableObject } from 'cloudflare:workers'
+import { emptyBatch } from '../../contracts/aside'
 import { SHARD_NAME, TENANT_ID } from '../../contracts/ledger'
 import type { Ledger } from '../../ledger/src/ledger'
+import { type Fault, PlainError, fault, iso, say } from '../../contracts/say'
 import { type SchemaSpec, type SchemaTooNew, SchemaTooNewError, columnsOf, openSchema, refusalOf } from '../../contracts/schema'
 import { SeriesWindow, UnreadableSketch } from './sketch'
 import {
@@ -438,10 +440,10 @@ export interface AppendRequest {
   reservation?: string
   /**
    * This shard's share of the tenant's ingest byte rate for the shard's signal (added 2026-12-05,
-   * D85; contracts/BATCH.md "Ingest byte rate"): payload bytes a second, averaged over the shard's
-   * rate window. A positive safe integer; absent: not limited. A batch that would take the bytes the
-   * tenant stored here in the window past `bytesPerSecond` x the window is refused, `backpressure`
-   * with scope `rate`, nothing stored. A release before D85 ignores the field.
+   * D85; contracts/BATCH.md "Ingest byte rate"): payload bytes a second. A positive safe integer;
+   * absent: not limited. What the tenant stores here raises a level that drains at this rate, and a
+   * batch is refused, `backpressure` with scope `rate`, nothing stored, while that level is at or above
+   * the shard's rate window; below it a batch of any size is taken. A release before D85 ignores the field.
    */
   bytesPerSecond?: number
 }
@@ -501,7 +503,7 @@ export type AppendResult =
    * only in registration mode `logged`, which a deployment turns on only once every edge that
    * may run maps it (shard/README.md, "Rollout").
    * `rate` (added 2026-12-05, D85): the tenant is over the ingest byte rate the request named
-   * (`bytesPerSecond`); `retryAfterMs` is when enough of the window's bytes have aged out. The
+   * (`bytesPerSecond`); `retryAfterMs` is when its level will have drained below the window. The
    * only refusal edge answers 429: the tenant has used up a limit of its own (D116; the others are
    * 503). A caller before D85 never sends `bytesPerSecond`, so never receives it (and would treat it
    * as `tenant`).
@@ -533,6 +535,13 @@ export interface TailBatch {
   rows: number
   payload: Uint8Array
 }
+
+/** `Shard.heldBatch`: `rows` as the batch was sent with, `at` when it was acknowledged. */
+export type HeldBatch =
+  | { status: 'ok'; rows: number; at: number; payload: Uint8Array<ArrayBuffer> }
+  | { status: 'incarnation_mismatch'; incarnation: number }
+  /** There is no such batch, or its rows are in files. */
+  | { status: 'not_held' }
 
 export type TailResult =
   /**
@@ -703,7 +712,8 @@ interface Registration {
   /** The first of the errors in a row up to now; null after an answer. */
   failingSince: number | null
   inFlight: Promise<boolean> | null
-  lastError: string | null
+  /** What the last call ended with, if the ledger did not answer. */
+  fault: Fault | null
   reported: boolean
 }
 
@@ -714,7 +724,7 @@ const FAILING = 2
 type Turn = typeof ANSWERED | typeof NEW | typeof FAILING
 
 /** No answer in time, as opposed to one that says no. */
-class Silence extends Error {}
+class Silence extends PlainError {}
 
 /** `p`, or a rejection (`Silence`) after `ms`; the timer never outlives the call. */
 async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -772,7 +782,7 @@ export class Shard extends DurableObject<ShardEnv> {
   private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0, refusedRate: 0 }
   /** Grants of `reserve` by token (D77; memory only, a hint about room, never a source of truth). */
   private grants = new Map<string, Grant>()
-  /** Per tenant, the bytes it stored in the rate window (D85): a cache of `batch` rows, cleared by `load`. */
+  /** Per tenant, its ingest level (D85): a cache of `batch` rows, cleared by `load`. */
   private rates = new Map<string, RateLevel>()
   private grantedBytes = 0
   /** Sum of the live grants' `load`; each live grant also counts as one append in flight (`grants.size`). */
@@ -828,7 +838,7 @@ export class Shard extends DurableObject<ShardEnv> {
     this.streams.clear()
     this.totalBytes = 0
     this.fingerprintsFrom.clear()
-    // Rebuilt from the batch rows when next asked (`rateWindow`).
+    // Rebuilt from the batch rows when next asked (`rateLevel`).
     this.rates.clear()
     for (const r of sql.exec(`SELECT * FROM stream`).toArray()) {
       const tenant = r.tenant as string
@@ -894,7 +904,7 @@ export class Shard extends DurableObject<ShardEnv> {
         // an empty window, which would loosen its limit (COMPATIBILITY.md §3.2).
         if (!(e instanceof UnreadableSketch)) throw e
         this.unreadableWindows.add(tenant)
-        console.error(`shard: series window of ${tenant} is unreadable: ${e.message}`)
+        say('shard.window', { shard: this.ctx.id.name, tenant, ...fault(e) })
       }
     }
   }
@@ -1716,6 +1726,52 @@ export class Shard extends DurableObject<ShardEnv> {
     return this.batches(tenant, seqLo, seg.seq_hi as number)
   }
 
+  /** One batch whose rows are not known to be in files, whether its segment is sealed or not: what `setAside` is about. */
+  async heldBatch(tenant: string, incarnation: number, seq: number): Promise<HeldBatch> {
+    if (this.refusal) this.refused()
+    const s = this.streams.get(tenant)
+    if (!s || s.incarnation !== incarnation) return { status: 'incarnation_mismatch', incarnation: s?.incarnation ?? 0 }
+    const r = this.ctx.storage.sql.exec(`SELECT rows, at, payload FROM batch WHERE tenant = ? AND seq = ? AND seq > ? AND payload IS NOT NULL`, tenant, seq, s.recordedThrough).toArray()[0]
+    return r ? { status: 'ok', rows: r.rows as number, at: r.at as number, payload: new Uint8Array(r.payload as ArrayBuffer) } : { status: 'not_held' }
+  }
+
+  /**
+   * Put an empty batch in the place of one that cannot be read (contracts/aside.ts; flush/src/aside.ts calls it).
+   * The caller has judged the batch and written its bytes to `kept.key` in R2: `kept.sha256` must be of the
+   * bytes held here, or nothing is done (`changed`). Its number, and its fingerprint, stay. What is lost is said here,
+   * once: the change and the line are one synchronous step.
+   */
+  async setAside(tenant: string, incarnation: number, seq: number, kept: { sha256: string; key: string }): Promise<{ status: 'ok' } | { status: 'changed' } | Exclude<HeldBatch, { status: 'ok' }>> {
+    const held = await this.heldBatch(tenant, incarnation, seq)
+    if (held.status !== 'ok') return held
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', held.payload))].map((x) => x.toString(16).padStart(2, '0')).join('')
+    if (digest !== kept.sha256) return { status: 'changed' }
+    // The digest was awaited: the stream may have been flushed or replaced meanwhile.
+    const s = this.streams.get(tenant)
+    if (!s || s.incarnation !== incarnation) return { status: 'incarnation_mismatch', incarnation: s?.incarnation ?? 0 }
+    if (seq <= s.recordedThrough) return { status: 'not_held' }
+    const signal = /\/traces\/\d+$/.test(this.ctx.id.name ?? '') ? 2 : /\/logs\/\d+$/.test(this.ctx.id.name ?? '') ? 3 : 1
+    const empty = emptyBatch(signal)
+    const sql = this.ctx.storage.sql
+    const done = this.ctx.storage.transactionSync(() => {
+      const r = sql.exec(`SELECT bytes, rows, min_ts, max_ts FROM batch WHERE tenant = ? AND seq = ? AND payload = ?`, tenant, seq, held.payload).toArray()[0]
+      if (!r) return null
+      const freed = (r.bytes as number) - empty.byteLength
+      sql.exec(`UPDATE batch SET payload = ?, bytes = ?, rows = 0, min_ts = NULL, max_ts = NULL WHERE tenant = ? AND seq = ?`, empty, empty.byteLength, tenant, seq)
+      sql.exec(`UPDATE segment SET bytes = bytes - ?, rows = rows - ? WHERE tenant = ? AND seq_lo <= ? AND seq_hi >= ?`, freed, r.rows, tenant, seq, seq)
+      return { freed, from: r.min_ts as number | null, to: r.max_ts as number | null }
+    })
+    if (!done) return { status: 'not_held' }
+    s.bufferedBytes -= done.freed
+    this.totalBytes -= done.freed
+    if (seq > s.sealedThrough) s.unsealedBytes -= done.freed
+    say('batch.set_aside', {
+      shard: this.ctx.id.name, tenant, incarnation, seq, rows: held.rows, bytes: held.payload.byteLength, received: iso(held.at),
+      ...(done.from !== null && done.to !== null ? { from: iso(done.from), to: iso(done.to) } : {}), key: kept.key,
+    })
+    return { status: 'ok' }
+  }
+
   private batches(tenant: string, lo: number, hi: number): TailBatch[] {
     return this.ctx.storage.sql
       .exec(`SELECT seq, rows, payload FROM batch WHERE tenant = ? AND seq BETWEEN ? AND ? AND payload IS NOT NULL ORDER BY seq`, tenant, lo, hi)
@@ -1934,7 +1990,7 @@ export class Shard extends DurableObject<ShardEnv> {
   // ───────────────────────────── registration (D61) ─────────────────────────────
 
   private newRegistration(incarnation: number, now: number): Registration {
-    return { incarnation, since: now, attempts: 0, asked: null, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
+    return { incarnation, since: now, attempts: 0, asked: null, at: now, failingSince: null, inFlight: null, fault: null, reported: false }
   }
 
   /** The registration schedule of this stream's incarnation. */
@@ -1998,10 +2054,10 @@ export class Shard extends DurableObject<ShardEnv> {
         const answer = await within(ledger.registerStream({ shard: name, incarnation: r.incarnation }), patience, `the ledger of ${tenant}`)
         // A ledger of a release before D61 sends no `logged`: not logged (contracts/ledger.ts).
         logged = answer.logged === true
-        r.lastError = logged ? null : 'registered, not yet logged'
+        r.fault = null
       } catch (e) {
         failed = true
-        r.lastError = (e instanceof Error ? e.message : String(e)).slice(0, 300)
+        r.fault = fault(e)
         // Only a ledger that said no may have a higher incarnation; one that said nothing is not asked a second thing.
         if (!(e instanceof Silence)) await this.lowerThanLedger(tenant, r, ledger)
       }
@@ -2031,7 +2087,10 @@ export class Shard extends DurableObject<ShardEnv> {
       this.ctx.storage.sql.exec(`UPDATE stream SET registered = ? WHERE tenant = ? AND incarnation = ?`, incarnation, tenant, incarnation)
       s.registered = true
     }
-    if (this.regs.get(tenant)?.incarnation === incarnation) this.regs.delete(tenant)
+    const r = this.regs.get(tenant)
+    if (r?.incarnation !== incarnation) return
+    this.regs.delete(tenant)
+    if (r.reported) say('shard.registration', { state: 'over', since: iso(r.since), shard: this.ctx.id.name, tenant, incarnation, calls: r.attempts })
   }
 
   /**
@@ -2048,10 +2107,9 @@ export class Shard extends DurableObject<ShardEnv> {
     if (!r.reported && now - r.since >= this.cfg.registerAlertMs && this.regs.get(tenant) === r) {
       r.reported = true
       const s = this.streams.get(tenant)
-      console.error(
-        `shard ${this.ctx.id.name ?? ''}: the registration of ${tenant}'s stream ${r.incarnation} has not been logged by its ledger after ${Math.round((now - r.since) / 1000)} s ` +
-          `(${r.attempts} calls; last: ${r.lastError ?? 'none'}); ${s && s.nextSeq > 1 ? 'it keeps accepting (it holds rows from before D61)' : 'its writes are refused until it is'}`,
-      )
+      // Its writes are refused until it is logged, unless it holds rows from before D61: then it keeps accepting.
+      const refusing = !(s && s.nextSeq > 1)
+      say('shard.registration', { state: 'starts', since: iso(r.since), shard: this.ctx.id.name, tenant, incarnation: r.incarnation, calls: r.attempts, refusing, ...r.fault })
     }
   }
 
@@ -2078,7 +2136,8 @@ export class Shard extends DurableObject<ShardEnv> {
     if (this.streams.get(tenant) !== s || s.registered || s.incarnation !== r.incarnation || s.nextSeq !== 1 || this.group.some((p) => p.req.tenant === tenant)) return
     const fresh = theirs + 1
     this.ctx.storage.sql.exec(`UPDATE stream SET incarnation = ?, registered = 0 WHERE tenant = ? AND incarnation = ?`, fresh, tenant, s.incarnation)
-    console.error(`shard ${name}: ${tenant}'s new stream ${s.incarnation} is below the ledger's ${theirs} (a clock that stepped back across a storage loss: spec S5); it holds nothing acknowledged, so it starts again as ${fresh}`)
+    // A clock that stepped back across a storage loss (spec S5); nothing acknowledged is lost by it.
+    say('shard.stream_restarted', { shard: name, tenant, incarnation: s.incarnation, ledger: theirs, next: fresh })
     s.incarnation = fresh
     this.regs.set(tenant, this.newRegistration(fresh, Date.now()))
   }

@@ -92,6 +92,52 @@ const mutants = [
     'const recheck = opts.recheckAdmitted ?? false', 'const recheck = opts.recheckAdmitted ?? true'],
   ['M-3: the watermark read walks every metric_series file', F,
     "minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })", 'minTs: 1, maxTs: 0 })'],
+  // A batch that cannot be read (D113, point 14): test/aside.test.ts.
+  ["aside: the flush does not say which batch it is", F,
+    "if (unreadable.length === 0) throw e", "if (unreadable.length >= 0) throw e"],
+  ["aside: a batch that can be read is set aside", 'src/aside.ts',
+    "  if (readable(engine, payload)) return { status: 'readable' }\n", ""],
+  ["aside: a batch of a newer format is set aside", 'src/aside.ts',
+    "return { status: 'newer_format' }", "void 0"],
+  ["aside: the shard gives up the bytes before R2 has them", 'src/aside.ts',
+    "  await env.BUCKET.put(key, payload,", "  await shard.setAside(tenant, incarnation, seq, { sha256, key })\n  await env.BUCKET.put(key, payload,"],
+  ["aside: the shard does not compare what R2 was given", '../shard/src/shard.ts',
+    "    if (digest !== kept.sha256) return { status: 'changed' }\n", ""],
+  ["aside: the loss is not said", '../shard/src/shard.ts',
+    "    say('batch.set_aside', {", "    void ({"],
+  ["aside: the bytes freed are not counted", '../shard/src/shard.ts',
+    "    if (seq > s.sealedThrough) s.unsealedBytes -= done.freed\n", ""],
+  ["aside: a batch whose rows are in files is set aside", '../shard/src/shard.ts',
+    "seq = ? AND seq > ? AND payload IS NOT NULL`, tenant, seq, s.recordedThrough)", "seq = ? AND payload IS NOT NULL`, tenant, seq)"],
+  ["aside: the empty batch is always one of metrics", '../shard/src/shard.ts',
+    "const empty = emptyBatch(signal)", "const empty = emptyBatch(signal > 0 ? 1 : 1)"],
+  ["aside: a segment with nothing left does not say so", F,
+    "{ empty: true as const } : {}", "{} : {}"],
+  ["aside: the ledger takes any unit without files", '../ledger/src/ledger.ts',
+    "if ((unit.files.length === 0) !== (unit.empty === true))", "if (unit.files.length > 0 && unit.empty === true)"],
+  ["aside: whatever an engine throws means that the batch cannot be read", 'src/aside.ts',
+    "    if (!(e instanceof EngineError)) throw e\n", ""],
+  ["aside: an engine that fails is taken to have read the batch", 'src/aside.ts',
+    "    if (!(e instanceof EngineError)) throw e\n", "    if (!(e instanceof EngineError)) return true\n"],
+  ["aside: a batch of a signal without an encoder cannot be read", 'src/aside.ts',
+    "  if (!encoder) return true\n", "  if (!encoder) return false\n"],
+  ["aside: what the ledger has and has not logged is set aside", 'src/aside.ts',
+    "  if (committed && committed.incarnation === incarnation && seq <= committed.seq) return { status: 'not_held' }\n", ""],
+  ["aside: a batch after the ledger's watermark is refused too", 'src/aside.ts', "&& seq <= committed.seq", ""],
+  ["aside: a ledger that does not answer is taken to have nothing", 'src/aside.ts',
+    "env.LEDGER.idFromName(tenant)), shardName })", "env.LEDGER.idFromName(tenant)), shardName }).catch(() => null)"],
+  ["aside: a ledger that is at a later incarnation is no reason to refuse", 'src/aside.ts',
+    "committed.incarnation > incarnation", "false"],
+  ["aside: the shard does not look at the incarnation again after the digest", '../shard/src/shard.ts',
+    "    const s = this.streams.get(tenant)\n    if (!s || s.incarnation !== incarnation) return { status: 'incarnation_mismatch', incarnation: s?.incarnation ?? 0 }\n    if (seq <= s.recordedThrough)", "    const s = this.streams.get(tenant)!\n    if (seq <= s.recordedThrough)"],
+  ["aside: the shard does not look again whether the batch is in files", '../shard/src/shard.ts',
+    "    if (seq <= s.recordedThrough) return { status: 'not_held' }\n    const signal", "    const signal"],
+  ["aside: the payload replaced need not be the one in R2", '../shard/src/shard.ts',
+    "WHERE tenant = ? AND seq = ? AND payload = ?`, tenant, seq, held.payload)", "WHERE tenant = ? AND seq = ?`, tenant, seq)"],
+  ["aside: a sealed segment keeps the bytes and rows of what was set aside", '../shard/src/shard.ts',
+    "      sql.exec(`UPDATE segment SET bytes = bytes - ?, rows = rows - ? WHERE tenant = ? AND seq_lo <= ? AND seq_hi >= ?`, freed, r.rows, tenant, seq, seq)\n", ""],
+  ["aside: a unit without files always says that it is empty", F,
+    "batches.every((b) => isEmptyBatch(b.payload))", "true"],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}flush`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })))
 
@@ -106,7 +152,7 @@ const failure = () => {
   const cache = mkdtempSync(`${tmpdir()}/flush-mutant-cache-`)
   try {
     // At most two test workers (AGENTS.md, shared machine).
-    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts test/aside.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
     return null
   } catch (e) {
     return String(e.stdout) + String(e.stderr)
@@ -122,7 +168,7 @@ if (chosen.length === 0) {
 }
 const out = failure()
 if (out !== null) {
-  console.error(`the unmutated tests fail (${stack ? 'stack, test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  console.error(`the unmutated tests fail (${stack ? 'stack, test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts test/aside.test.ts'}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
   process.exit(2)
 }
 let survived = 0

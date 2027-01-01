@@ -119,18 +119,20 @@ describe('without a caller', () => {
     const due = (await p.schedule()).due
     expect(Object.keys(due).sort()).toEqual(['expire:metric_samples', 'expire:metric_series', 'sweep'])
 
-    // What time alone still has to do: a sweep after the last commit, the expiry of the
-    // snapshots beyond the newest two once they leave the window, and the sweep of what that
-    // expiry stopped referencing (marked, then deleted a grace period later). Then nothing.
+    // What time alone still has to do: a sweep after the last commit, the expiry of every
+    // snapshot but the newest once that has been the newest for the window, and the sweep of what
+    // that expiry stopped referencing (marked, then deleted a grace period later). Then nothing.
     const runs = await settle(p)
     // The sweep after the last commit (nothing unreferenced yet); the expiry of each table (the
-    // series table's snapshots are older: the compaction did not commit to it); the sweep that
+    // series table's newest is older: the compaction did not commit to it); the sweep that
     // marks what the expiries dropped; the sweep that deletes it a grace period later.
     expect(runs).toBe(5)
     for (const table of TABLES) {
-      expect((await readMetadata(cell, table)).snapshots).toHaveLength(2)
+      expect((await readMetadata(cell, table)).snapshots).toHaveLength(1)
       expect((await listKeys(metaDir(cell, table))).sort(), `${table}: what remains is exactly what is referenced`).toEqual(await referenced(cell, table))
     }
+    // So the files that the compaction replaced may be deleted, though nothing has been published since.
+    expect(await p.safeToDelete(t)).toEqual([units[1]!.files[0]!.key, units[3]!.files[0]!.key].sort())
     await expectVerified(p)
 
     // Idle: the hourly cron reads KV only and enqueues nothing for idle tenants (stack/), so no

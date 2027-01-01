@@ -5,7 +5,8 @@
  */
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
+import { listen } from '../../contracts/test/listen'
 import { hooks } from '../src/coordinator'
 import type { Shard } from '../../shard/src/shard'
 import { QUERIES, type Tenant, type World, api, cost, discardAll, expected, flushAll, ingest, ledgerOf, run, sealAll, shardOf, workload, world, write } from './world'
@@ -180,12 +181,17 @@ describe('files', () => {
     const bytes = await (await env.BUCKET.get(victim))!.arrayBuffer()
     await env.BUCKET.delete(victim)
     const q = QUERIES.find((x) => x.id === 'sel-name-re')! // not read before in this world: nothing of it is cached
+    const { lines, stop } = listen()
+    onTestFinished(stop)
     const res = await run(w.a.key, q)
     expect(res.status).toBe(503)
     const body = await res.json<{ errorType: string; error: string; data?: unknown }>()
     expect(body.errorType).toBe('unavailable')
     expect(body.data).toBeUndefined()
     expect(cost(res, 'Plan-Attempts')).toBe(4)
+    // Said once, however many queries meet it.
+    expect((await run(w.a.key, q)).status).toBe(503)
+    expect(lines.filter((l) => l.event === 'file.missing')).toEqual([{ event: 'file.missing', level: 'error', tenant: w.a.name, key: victim }])
     // Put it back: the same query answers exactly.
     await env.BUCKET.put(victim, bytes)
     expect(await (await run(w.a.key, q)).json()).toEqual(expected.a[q.id])
