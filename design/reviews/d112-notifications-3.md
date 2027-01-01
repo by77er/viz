@@ -147,3 +147,9 @@ All six findings are repaired in `6979b46d`, the words of the documentation in `
 | `maybe` in `splitDefault` | Needed: an alert that the unanswered message told of, and that ended before the release changed, would end without a word. The test for it showed a second case: a message that was being sent at that moment. It counts as unanswered now | `6979b46d` |
 | Two routes swapped and their receivers renamed in one save | Not changed. Stated under the risks in `ruler/README.md` | `6979b46d` |
 | One message for each `alertname` | The changelog and the page say what that means for an incident with 50 names | `cab3e2b4` |
+
+The reviewer's own tests were run again on the repaired source, with `main`'s notifier (61db654d) as the release before (measured here, 1 January 2027).
+N2-1 to N2-4 are gone: across the upgrade the end of One says `firing` under `{}:{}` while Two fires, the alert of two rules ends, the
+pattern goes on getting its heartbeat, and the tenant's own `DeadMansSwitch` is told as over. Of 76 random histories of this release alone
+none ended with a wrong belief and none left a row. Of 48 that change between the releases three ended with a receiver that believed an
+alert still fired, as in the review; these three were not followed.
