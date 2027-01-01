@@ -74,6 +74,7 @@ test('a substitution that names nothing, and a generated block that is not descr
   assert.ok(writes.length >= 2)
   assert.equal(expand('{{codes:mcp.writeTools}}', f, all), `${writes.slice(0, -1).join(', ')} and ${writes.at(-1)}`)
   assert.throws(() => expand('{{codes:mcp.limits}}', f, all), /needs a list/)
+  assert.throws(() => expand('{{v:mcp.writeTools}}', f, all), /needs one value/, 'a list written as one value has no spaces')
   // A limit added to the code with no words for it, or words for a limit the code dropped, stops the build.
   const added = { ...f, mcp: { ...f.mcp, limits: { ...f.mcp.limits, aNewLimit: 1 } } }
   assert.throws(() => blocks(added, live, examples)['mcp-limits'](), /aNewLimit/)

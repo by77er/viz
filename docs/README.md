@@ -175,7 +175,7 @@ All of it on 2027-01-01, measured here unless it says otherwise.
 | `/openapi.json`, by what viz did not write | `redocly lint`; `openapi-typescript` with `tsc --strict`; a client from `openapi-python-client`, 24 calls to a stage | valid, with nine warnings; compiles; each answer read into its class. That generator leaves out the two Remote Write operations and the protobuf bodies |
 
 The nine warnings: four paths that a parameter could stand for, three operations without an error, two nullable types that it wants written otherwise. How the pages look was
-reviewed by people who did not write them: `public-docs/`, `docs-first-steps/`, `notifications-docs/`, `send-data/`, `log-charts-page/` and `error-addresses/` under `design-system/reviews/`.
+reviewed by people who did not write them: `public-docs/`, `docs-first-steps/`, `docs-by-task/`, `notifications-docs/`, `send-data/`, `log-charts-page/` and `error-addresses/` under `design-system/reviews/`.
 
 ## Mutants
 
@@ -188,7 +188,7 @@ fails when the text that a mutant changes is no longer there.
 | Mutants | What they break |
 |---|---|
 | D1 to D15, D28 | A route, tool, scope, limit or code that no page has, or that a page has and the code does not; an example that the service would refuse; a page that is not built again |
-| D16 to D27, D29 to D31, D37, D123, D124 | How text is drawn: folded code, numbers in tables, where a long name may break, emphasis, numbered lists, the 404 page, the Copy buttons |
+| D16 to D27, D29 to D31, D37, D123, D124, D128 | How text is drawn: folded code, numbers and lists in sentences and tables, where a long name may break, emphasis, numbered lists, the 404 page, the Copy buttons |
 | D32 to D36, D40, D41, D51 to D53, D119, D122 | Notifications and SLOs: the two receivers, the printed message, the settings, the times and severities, the route for `DeadMansSwitch` |
 | D38, D39, D110 to D115, D121 | Links: from the app, to a page that has moved, from each of its old headings, to a dashboard that the page did not make |
 | D42 to D50, D54, D55 | An example without a title, the scope named above a command, the guide's key, a code of the monitors' API without words or in no list |

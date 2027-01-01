@@ -10,7 +10,7 @@ Settings belong to the tenant. Reading or changing them needs a key with `admin`
 
 ## Change a setting {#settings}
 
-The settings come in sections: {{v:settings.sections}}. Each is read and replaced as a whole:
+The settings come in sections: {{codes:settings.sections}}. Each is read and replaced as a whole:
 
 1. Read the section with `GET /api/v1/control/settings/{section}`.
 2. Change `value` in the answer.

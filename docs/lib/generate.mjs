@@ -490,6 +490,12 @@ export function factAt(f, path) {
   return v
 }
 
+/** One value in a sentence, as it is. A list would be printed with its commas and no spaces, and a record as [object Object]. */
+function value(path, v) {
+  if (v !== null && typeof v === 'object') throw new Error(`{{v:${path}}} needs one value; {{codes:…}} writes a list of names`)
+  return String(v)
+}
+
 /** A list of names in a sentence, each as code: `a`, `a` and `b`, `a`, `b` and `c`. */
 function codes(path, v) {
   if (!Array.isArray(v) || !v.length) throw new Error(`{{codes:${path}}} needs a list that is not empty`)
@@ -506,7 +512,7 @@ export function expand(md, f, all) {
     })
     .replace(/\{\{(n|v|bytes|duration|seconds|codes):([A-Za-z0-9_.]+)\}\}/g, (_, kind, path) => {
       const v = factAt(f, path)
-      return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : kind === 'codes' ? codes(path, v) : String(v)
+      return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : kind === 'codes' ? codes(path, v) : value(path, v)
     })
     .replace(/\{\{(?! \$)[^}]*\}\}/g, (m) => {
       throw new Error(`unknown substitution ${m}`)

@@ -138,6 +138,7 @@ const MUTANTS = [
   ['D125 Troubleshooting quotes a message that viz does not write', 'docs/pages/68-troubleshooting.md', '### `exceeded maximum resolution of', '### `exceeded the maximum resolution of', { rebuild: true, tests: ['test/drift.test.mjs'] }],
   ['D126 a word of a quoted message is another than the service has', 'edge/src/logs.ts', 'without labels', 'that has no labels', { tests: ['test/drift.test.mjs'] }],
   ['D127 the pages do not name the guide for agents in their HTML', 'docs/lib/page.mjs', '<link rel="service-doc" href="/docs/mcp">\n', '', R],
+  ['D128 a list may be written as one value, with commas and no spaces', 'docs/lib/generate.mjs', "if (v !== null && typeof v === 'object') throw", "if (false) throw", { tests: ['test/render.test.mjs'] }],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 
