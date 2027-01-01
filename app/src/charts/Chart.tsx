@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { readerNow } from '../lib/clock'
 import { vzChart, type ChartSpec, type SystemChart } from './systemChart'
 
 /** The range a zoomed chart shows, as instants (epoch ms). */
@@ -86,7 +87,7 @@ export const Chart = memo(function Chart({ spec, view, textFormId, error, onShow
         view,
         textForm: textFormId,
         zone: 'local',
-        now: () => Date.now(),
+        now: readerNow,
         onRange: (r) => onRange.current?.(r && { fromMs: r.from, toMs: r.to }),
       })
     remember(view, root)

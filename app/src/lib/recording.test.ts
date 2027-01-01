@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { isFrozen, now, recordingStart } from './clock'
+import { isFrozen, now, readerNow, recordingStart } from './clock'
 import { parseRecording, recording, setRecording } from './recording'
 
 const descriptor = {
@@ -68,5 +68,7 @@ describe('the app\'s clock (clock.ts)', () => {
     await new Promise((r) => setTimeout(r, 5))
     expect(now()).toBe(Date.UTC(2026, 11, 9, 20, 28))
     expect(recordingStart()).toBe(Date.UTC(2026, 11, 8, 19, 28))
+    // The reader is in another day than the recording: what a chart needs to know to write its dates.
+    expect(Math.abs(readerNow() - Date.now())).toBeLessThan(1000)
   })
 })
