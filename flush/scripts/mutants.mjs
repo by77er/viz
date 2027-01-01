@@ -92,6 +92,29 @@ const mutants = [
     'const recheck = opts.recheckAdmitted ?? false', 'const recheck = opts.recheckAdmitted ?? true'],
   ['M-3: the watermark read walks every metric_series file', F,
     "minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })", 'minTs: 1, maxTs: 0 })'],
+  // A batch that cannot be read (D113, point 14): test/aside.test.ts.
+  ["aside: the flush does not say which batch it is", F,
+    "if (unreadable.length === 0) throw e", "if (unreadable.length >= 0) throw e"],
+  ["aside: a batch that can be read is set aside", 'src/aside.ts',
+    "  if (readable(engine, payload)) return { status: 'readable' }\n", ""],
+  ["aside: a batch of a newer format is set aside", 'src/aside.ts',
+    "return { status: 'newer_format' }", "void 0"],
+  ["aside: the shard gives up the bytes before R2 has them", 'src/aside.ts',
+    "  await env.BUCKET.put(key, payload,", "  await shard.setAside(tenant, incarnation, seq, { sha256, key })\n  await env.BUCKET.put(key, payload,"],
+  ["aside: the shard does not compare what R2 was given", '../shard/src/shard.ts',
+    "    if (digest !== kept.sha256) return { status: 'changed' }\n", ""],
+  ["aside: the loss is not said", '../shard/src/shard.ts',
+    "    say('batch.set_aside', {", "    void ({"],
+  ["aside: the bytes freed are not counted", '../shard/src/shard.ts',
+    "    if (seq > s.sealedThrough) s.unsealedBytes -= done.freed\n", ""],
+  ["aside: a batch whose rows are in files is set aside", '../shard/src/shard.ts',
+    "seq = ? AND seq > ? AND payload IS NOT NULL`, tenant, seq, s.recordedThrough)", "seq = ? AND payload IS NOT NULL`, tenant, seq)"],
+  ["aside: the empty batch is always one of metrics", '../shard/src/shard.ts',
+    "const empty = emptyBatch(signal)", "const empty = emptyBatch(signal > 0 ? 1 : 1)"],
+  ["aside: a segment with nothing left does not say so", F,
+    "{ empty: true as const } : {}", "{} : {}"],
+  ["aside: the ledger takes any unit without files", '../ledger/src/ledger.ts',
+    "if ((unit.files.length === 0) !== (unit.empty === true))", "if (unit.files.length > 0 && unit.empty === true)"],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}flush`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })))
 
@@ -106,7 +129,7 @@ const failure = () => {
   const cache = mkdtempSync(`${tmpdir()}/flush-mutant-cache-`)
   try {
     // At most two test workers (AGENTS.md, shared machine).
-    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts test/aside.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
     return null
   } catch (e) {
     return String(e.stdout) + String(e.stderr)
@@ -122,7 +145,7 @@ if (chosen.length === 0) {
 }
 const out = failure()
 if (out !== null) {
-  console.error(`the unmutated tests fail (${stack ? 'stack, test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  console.error(`the unmutated tests fail (${stack ? 'stack, test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts test/aside.test.ts'}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
   process.exit(2)
 }
 let survived = 0

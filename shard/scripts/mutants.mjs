@@ -128,7 +128,7 @@ const mutants = [
   ['D111: the alarm stays when the last stream is registered', F, '    else if (this.regs.size === 0) await this.arm().catch(() => undefined)\n', '', T.registration],
   ['D111: a call in flight has no deadline of its own', F, '    r.at = this.lostBy(Date.now())\n', '', T.registration],
   ['D111: a call that failed keeps its slot', F, '    } finally {\n      this.releaseRegSlot(turn)\n    }\n', '    } finally {\n      if (!failed) this.releaseRegSlot(turn)\n    }\n', T.registration],
-  ['D111: a registered stream stays on the schedule', F, '    if (this.regs.get(tenant)?.incarnation === incarnation) this.regs.delete(tenant)\n', '', T.registration],
+  ['D111: a registered stream stays on the schedule', F, '    this.regs.delete(tenant)\n    if (r.reported)', '    if (r.reported)', T.registration],
   ['D111: "not logged yet" waits by the number of questions', F, '(now - (r.asked ?? r.since)) / 4', 'this.cfg.registerBackoffMs * 2 ** (r.attempts - 1)', T.registration],
   ['D111: after errors it waits by the number of questions', F, ': now - r.failingSince\n', ': this.cfg.registerBackoffMs * 2 ** (r.attempts - 1)\n', T.registration],
   // ── whose turn it is (D111) ──

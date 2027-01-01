@@ -264,6 +264,24 @@ const mutants = [
     edits: [['      if ((await this.ctx.storage.getAlarm()) !== null) await this.ctx.storage.deleteAlarm()\n      return', '      await this.ctx.storage.setAlarm(Date.now() + 3_600_000)\n      return']] },
   { id: 'I5', what: 'a commit does not schedule the sweep of what it stopped referencing', file: P, tests: ['test/triggers.test.ts'],
     edits: [["    if (committed) this.dueNoLaterThan('sweep', this.now() + cfg.orphanGraceMs)\n", '']] },
+
+  // ── what goes wrong is said, once; settings are read strictly (D113) ──
+  { id: 'F1', what: 'a job of the alarm that fails is not said', file: P, tests: ['test/said.test.ts'],
+    edits: [['      tell(e)\n', '']] },
+  { id: 'F2', what: 'a job that works again is not said', file: P, tests: ['test/said.test.ts'],
+    edits: [['      tell(null)\n', '']] },
+  { id: 'F3', what: 'a tenant whose log stops its publication is not said', file: P, tests: ['test/said.test.ts'],
+    edits: [['        for (const t of tenants) this.toldOf(t)\n', '']] },
+  { id: 'F4', what: 'a tenant left for a later publish is said to be in trouble', file: P, tests: ['test/said.test.ts'],
+    edits: [["    if (status === 'deferred' || status === 'invalid') return\n", '']] },
+  { id: 'F5', what: 'every job that fails is one and the same trouble', file: P, tests: ['test/said.test.ts'],
+    edits: [["sayTurn(this.sql, 'publisher.job', job, wrong,", "sayTurn(this.sql, 'publisher.job', 'job', wrong,"]] },
+  { id: 'F6', what: 'the root of every URI in the metadata may be anything', file: P,
+    edits: [['    checkSettings(env)\n', '']] },
+  { id: 'F7', what: 'the health check passes with a setting that the publisher refuses', file: 'src/index.ts', tests: ['test/smoke.test.ts'],
+    edits: [['    checkSettings(env)\n', '']] },
+  { id: 'F8', what: 'configure stores any value', file: P,
+    edits: [["    options('publisher', patch, CONFIG_FIELDS)\n", '']] },
 ]
 
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, mutants.map((m) => ({ name: `${m.id} ${m.what}`, edits: m.edits.map(([from, to]) => [m.file, from, to]) })))
