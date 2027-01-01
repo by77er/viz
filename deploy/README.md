@@ -2128,6 +2128,9 @@ All measured here unless it says Cloudflare.
   with one or more for each repair (`mutants-release.mjs`, "OPS-" and the first row above) 45 of 45; the checks with a key, before and after the deploy
   (`mutants-smoke.mjs` without "drawn:") 50 of 50; `deploy.sh`'s call after a rollback 2 of 2. The three that had survived the review's own mutants are killed. Not repeated since: the app's, `query/`'s and
   `stack/`'s suites, bootstrap's and the start page's mutants. Not tried: a deploy over a real backlog.
+  *After the second look* (`design/reviews/d120-operations-2.md`), measured on the shared machine on 1 January 2027: `deploy/` 431 of 431 (gateway) and 493 of 493 (scripts, every harness's `--check` among them).
+  Seven of those tests fail on the source before. Mutants, on a copy whose unmutated tests passed first: `mutants-release.mjs` ("OPS", "deploy.sh:", "last good") 51 of 51, `mutants-smoke.mjs` ("key", "before") 14 of 14;
+  15 of them are new, and each is caught by `good` or `smoke`. Not tried: a refused key on a stage. The case is tested in two halves, the smoke test's record and `deploy.sh` run with it.
 - **https only, and `/healthz` asked once in five seconds (D137, 2026-12-24; the suites again on 2026-12-31 after merging `main`).** `gateway/test` 425 of 425, `test/*.test.mjs`
   359 of 359, `tsc` clean.
   New tests: every kind of request over plain http on the canonical, an alias, a workers.dev and the loopback hosts, and who carries
