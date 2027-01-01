@@ -156,11 +156,33 @@ async function waits(browser) {
   {
     const { page, ctx, asked, state, open } = await openState(browser, ORIGIN, 'stopped')
     check('the person who stopped waiting is told that the approval may have gone through, and the focus goes there', /^You stopped waiting, so the approval may or may not have gone through\. Press Approve again; it is safe to repeat\.$/.test(await text(page, 'notice')) && (await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'notice', null, { timeout: 2000 }).then(() => true, () => false)), await text(page, 'notice'))
+    const held = state.approve
     state.approve = STATES['signed-in'].approve
     await page.waitForTimeout(COUNTS)
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=end]')
     check('Approve again after that approves, and the answer that was given up is not followed', approvals(asked).length === 2 && outside(asked).length === 1 && (await text(page, 'title')) === 'The application can now use acme-prod', JSON.stringify(outside(asked).map((a) => a.url)))
+    state.approve = held
+    open()
+    await ctx.close()
+  }
+  {
+    // One wait after another, each long enough to be said: the request, then the key that the tab holds.
+    const s = STATES['tab-key']
+    const ctx = await browser.newContext(PHONE)
+    await ctx.addInitScript((k) => sessionStorage.setItem('viz.key', k), KEY)
+    await ctx.addInitScript(() => {
+      window.__lines = []
+      const look = () => { const t = document.querySelector('[data-testid=waiting]')?.innerText.replace(/\s+/g, ' '); if (t) window.__lines.push(t); requestAnimationFrame(look) }
+      requestAnimationFrame(look)
+    })
+    const { open } = await serveState(ctx, { ...s, facts: { ...s.facts, after: 1200 } })
+    const page = await ctx.newPage()
+    await page.goto(`${ORIGIN}/connect${SEARCH}`)
+    await page.waitForFunction(() => window.__lines.some((l) => /^Checking/.test(l)))
+    const lines = await page.evaluate(() => window.__lines)
+    const first = lines.find((l) => /^Checking/.test(l))
+    check('each wait is counted from its own start: a slow request, then a slow key', /^Loading the request\. /.test(lines[0]) && /^Checking your key\. 0\.[45678] s/.test(first), `${lines[0]} / ${first}`)
     open()
     await ctx.close()
   }
@@ -214,7 +236,7 @@ async function waits(browser) {
         return { ctx, page }
       })()
       if (!s) check('that viz answered the check of a key with an error is said with its number', /\(HTTP 503\), so the key was not checked/.test(await text(at.page, 'key-error')), await text(at.page, 'key-error'))
-      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty:not(.connect-breaks)')) if (q.getClientRects().length > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
+      for (const t of await at.page.evaluate(() => { const out = []; const walk = document.createTreeWalker(document.querySelector('.connect'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (/\d/.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('.vz-qty, .vz-num, button, a')) out.push(walk.currentNode.data); for (const q of document.querySelectorAll('.connect .vz-qty:not(.connect-breaks)')) if (new Set([...q.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`broken: ${q.textContent}`); return out })) loose.push(`${name}: ${t}`)
       await at.ctx.close()
     }
     check('every number in a sentence of the page is a quantity, on one line with its unit', loose.length === 0, loose.join(' | '))
@@ -254,6 +276,7 @@ async function behaviour(browser) {
     check('it was sent twice, to control\'s API, in the Authorization header alone (whose it is, and a dry run)', withKey.length === 2 && withKey.every((a) => a.headers.authorization === `Bearer ${KEY}` && a.url.startsWith(`${ORIGIN}/api/v1/control/`) && !JSON.stringify([a.url, a.body]).includes(KEY.slice(25))) && approvals(asked).length === 0, JSON.stringify(withKey.map((a) => [a.method, a.url, a.body])))
 
     // ---- allowing less, and approving
+    await page.waitForTimeout(COUNTS)
     await page.uncheck('[data-scope="dashboards:write"]')
     await page.waitForTimeout(COUNTS)
     await page.dblclick('[data-testid=approve]')
@@ -494,6 +517,7 @@ async function behaviour(browser) {
     const box = (s) => page.locator(`[data-scope="${s}"]`)
     const [READ, WRITE, APPLY] = ['dashboards:read', 'dashboards:write', 'dashboards:apply']
     const now = async () => `${(await Promise.all([READ, WRITE, APPLY].map((s) => box(s).isChecked()))).map((on) => (on ? 'on' : 'off')).join(' ')} | ${await text(page, 'linked')}`
+    await page.waitForTimeout(COUNTS)
     const all = [['before a press', await now()]]
     const press = async (s, on) => { await box(s).setChecked(on); all.push([`${s} ${on ? 'on' : 'off'}`, await now()]) }
     await press(READ, false)
@@ -712,8 +736,8 @@ async function behaviour(browser) {
     const page = await ctx.newPage()
     await page.goto(`${ORIGIN}/connect${SEARCH}`)
     await page.waitForSelector('h1')
-    const early = await page.evaluate(() => document.querySelector('[data-testid=reading]') !== null)
-    await page.waitForSelector('[data-testid=reading]')
+    const early = await page.evaluate(() => document.querySelector('[data-testid=waiting]') !== null)
+    await page.waitForSelector('[data-testid=waiting]')
     const at = await page.evaluate(() => performance.now())
     open()
     await page.waitForSelector('[data-testid=facts]')

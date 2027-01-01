@@ -179,8 +179,8 @@ async function reach(page, s) {
   if (at === 'focus') { await ready(); await page.waitForFunction(() => document.activeElement.dataset.testid === 'title'); await page.focus('[data-testid=another-key]'); await page.keyboard.press('Tab'); await page.waitForFunction(() => document.activeElement.dataset.testid === 'approve') }
   if (at === 'hover' || at === 'pressed') { await ready(); await page.hover('[data-testid=approve]'); if (at === 'pressed') await page.mouse.down() }
   if (at === 'approving') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=approve][aria-busy=true]') }
-  if (at === 'untick-one') { await ready(); await page.uncheck('[data-scope="dashboards:read"]') }
-  if (at === 'untick-all') { await ready(); for (const b of (await page.locator('[data-scope]').all()).reverse()) await b.uncheck()
+  if (at === 'untick-one') { await ready(); await page.waitForTimeout(COUNTS); await page.uncheck('[data-scope="dashboards:read"]') }
+  if (at === 'untick-all') { await ready(); await page.waitForTimeout(COUNTS); for (const b of (await page.locator('[data-scope]').all()).reverse()) await b.uncheck()
     await page.waitForSelector('[data-testid=nothing-chosen]') }
   if (at === 'early-press') {
     // As fast as a second click of a double click: in the page, in the moment the button is there.
