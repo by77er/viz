@@ -19,6 +19,7 @@ import { REPO_ROOT } from '../lib/common.mjs'
 const HARNESSES = [
   'anomaly/scripts/mutants.mjs',
   'app/e2e/mutants.cjs',
+  'app/e2e/mutants-connect.cjs',
   'app/e2e/mutants-dashboards.cjs',
   'app/e2e/mutants-keys.cjs',
   'app/e2e/mutants-layers.cjs',
@@ -34,6 +35,7 @@ const HARNESSES = [
   'deploy/scripts/mutants-ci.mjs',
   'deploy/scripts/mutants-release.mjs',
   'deploy/scripts/mutants-secrets.mjs',
+  'deploy/scripts/mutants-smoke.mjs',
   'design-system/tools/mutants.mjs',
   'docs/scripts/mutants.mjs',
   'edge/scripts/mutants.mjs',

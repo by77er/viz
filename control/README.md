@@ -592,8 +592,8 @@ holds, revocable, and good only at `/mcp`. mcp/README.md describes the resource 
 | Endpoint | What it does |
 |---|---|
 | `GET /.well-known/oauth-authorization-server` | RFC 8414: issuer `PUBLIC_URL`, the endpoints below, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, the five grantable scopes, `authorization_response_iss_parameter_supported: true` (RFC 9207). `registration_endpoint` and `client_id_metadata_document_supported: true` only when the signing key is set (D99) |
-| `POST /oauth/register` | RFC 7591, public clients only. **Stores nothing**: the client id is the registration (name, redirect URIs, issue time), signed with HMAC-SHA-256 under the Worker secret `OAUTH_CLIENT_KEY` (format `id.oauth-client`). Redirect URIs: 1 to 5, https or http on `localhost`/`127.0.0.1`/`[::1]`, no fragment, no user info, no spaces or backslashes, **ASCII only** (a bidirectional or invisible character could make the URI read as another on the consent page; percent-encode, and write an IDN host as punycode: review of D44, m-3), at most 512 characters. Confidential auth methods, other grant or response types and unknown scopes are refused. 503 without the key |
-| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers a **plain-text page** (no markup, `no-store`, CSP `default-src 'none'; frame-ancestors 'none'`): what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
+| `POST /oauth/register` | RFC 7591, public clients only. **Stores nothing**: the client id is the registration (name, redirect URIs, issue time), signed with HMAC-SHA-256 under the Worker secret `OAUTH_CLIENT_KEY` (format `id.oauth-client`). Redirect URIs: 1 to 5, https or http on `localhost`/`127.0.0.1`/`[::1]`, no fragment, no user info, no spaces or backslashes, **ASCII only** (a bidirectional or invisible character could make the URI read as another on the consent page; percent-encode, and write an IDN host as punycode: review of D44, m-3), at most 512 characters. The name is shown without the characters that show as nothing (`displayName`; the set is `contracts/text.ts`, which mcp uses too), cut at 100; one of which nothing shows is "unnamed application". Confidential auth methods, other grant or response types and unknown scopes are refused. 503 without the key |
+| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers in one of **three forms by `Accept`** (D107, "The page to approve on" below): plain text, a page that opens the app's approval page for a browser, and the facts for that page. All are `no-store`, `Vary: Accept`, `no-referrer`, and may not be framed. The text (no markup, CSP `default-src 'none'; frame-ancestors 'none'`) says what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
 | `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource this deployment no longer serves (one from before the address moved to viz.bitcru.sh, D75, or for an alias since removed, D102) is `invalid_grant` and nothing is spent, so its client authorizes again; the token is issued for the grant's own resource |
 | `POST /oauth/revoke` | RFC 7009 with `token` and `client_id`. An access token ends alone; a refresh token ends its grant. Unknown tokens and tokens of another client: 200, nothing changes; one without the tag reaches no object |
 
@@ -611,23 +611,60 @@ prefixes; the resource metadata sent to control) were run in a scratch copy on 2
 (`node gateway/scripts/mutants.mjs "OAuth:"`): 3 of 3 killed. `deploy/README.md`'s route table
 does not list these paths yet (another engineer's file).
 
+**The page to approve on** (D107) is the app's document `/connect` (`app/README.md`, "The approval page"). What control
+does for it, in `src/oauth-http.ts`:
+
+| `Accept` | Form |
+|---|---|
+| names `text/html`, not below `text/plain` | HTML, always 200: one script opens `/connect` with the same query, and the words are for a browser that runs none (what this is, the rule, a link to the text form by `viz_text=1`), in the design system's colours and sizes. It checks, fetches and counts nothing, so it says the same about every request; the policy allows that one script and the page's style, each by its hash |
+| names `application/vnd.viz.oauth-request+json` | the facts (`OAuthRequestView`), or a problem document whose `code` says what is wrong and whose `tell` holds the link that tells the application, when there is one (`OAuthRequestProblem`) |
+| names `text/html`, and the query has `viz_text` | the plain text, unchanged, in an HTML page that breaks its lines to the window: for a person whose browser runs no scripts |
+| anything else, or nothing: a wildcard, `application/json`, `text/plain` | plain text. Its words are for people and change; the last line is `request: ` and the request to approve, for a program that reads it |
+
+The text and the facts are made from one checked request (`checkRequest`), so they cannot say different things. The link that
+declines (`access_denied`, the state, `iss`) is made here and opened by the page, on a press.
+
+**One approval per request** (D107). A request is known by its application and its PKCE challenge, which a client makes for one request.
+Approved again while the first code is unused (a lost answer, a second tab), the first grant ends (`replaced`) and the new one
+takes its place, in one audit entry that names both; once the code was used, the answer is 409 `already-approved`, also when
+the grant has ended since. A dry run says the same and changes nothing. The record is the code's row, which stays until the code would
+have expired, ten minutes after the approval (without what it sealed, once the grant has ended): the request could then be approved
+again, and that grant ends by itself too unless its code is used.
+
+**The wording a grant was approved under** (D107). What a scope is said to allow (`OAUTH_SCOPE_WORDS`) can change, and a later release
+must not make an earlier approval reach further than the person read. So the words have a version (`OAUTH_WORDS_VERSION`, 1 today). The
+request says in which it was shown, the grant records it (`words_version`; the current one at most, and 1 for a request that says none),
+introspection tells the agent surface with every token (`wordsVersion`), and renewing a token does not change it. A new approval of the same
+application makes a grant under the words shown then (`test/words-version.test.ts`, where a later release answers).
+
+**An application's earlier connections** (D107). An application that signs in again gets a new grant; the one it had goes on until
+somebody ends it or it expires. The answer to an approval, and to its dry run, lists the same application's other live grants that the
+same key approved and whose code was taken (`earlier`, newest first: when each was approved, and when it last got a token).
+`"ends": [...]` in the body names the ones to end: in the approval's transaction, before the bounds are counted, so a tenant with no room can approve by ending
+one, and in the approval's audit entry (`endedGrants`). An id that is not in that list is 422 and nothing is approved, unless it is a grant of
+this application that has ended since, which is passed over: some applications end their own first. The application is its client id: one
+that registers itself anew at every sign-in has a new id each time, and its earlier grants are not listed.
+
 **The consent step: `POST /api/v1/control/oauth/approve`** (route table, scope `admin`, audited,
-`dryRun`). There is no sign-in and no web UI yet, so the person approves through the API with
-their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
+`dryRun`). The page sends it with the person's key; a person without a browser sends it by hand:
+`{ "request": "<handle>", "scopes"?: [...], "ends"?: [...] }`.
 - Only a **person**: kind `key` (later `user`) with `admin`. An agent key is refused with 403
   `approver-not-a-person`, whatever its scopes. Until a person signed in can be followed the way a
   key is, **only an API key approves**: an approver whose subject is not `key:<id>` is refused
   (403 `approver-not-a-key`; review of D44, M-1), and `Tenant.invoke` accepts no identity without
   an API key in the first place.
-- The grant holds the requested scopes (or the subset in `scopes`; a scope not asked for is 422)
-  **that the approving key itself holds**; `admin` counts for the dashboards scopes it stands for
+- The grant holds the requested scopes, or those in `scopes` (some of them, or a narrower one that a
+  requested one includes; any other is 422), **that the approving key itself holds**; `admin` counts for the dashboards scopes it stands for
   in this API, never for `read` or `monitors:read`, and is never granted itself. The rest are
-  `withheld` and named. Nothing in common: 403 `nothing-to-grant`.
+  `withheld` and named, but for one that a granted scope includes (`dashboards:write` reads, `dashboards:apply`
+  does both: `OAUTH_SCOPE_INCLUDES`), which is said to come with it. Nothing in common: 403 `nothing-to-grant`.
 - The handle is checked again in full (it is not trusted from the page): signature, age of an
   unbound registration (24 h), exact redirect URI, resource, scopes.
 - A wider dashboards scope includes the narrower ones (`OAUTH_SCOPE_INCLUDES` in `contracts/oauth.ts`, held to the routes here and to mcp's
   checks by a test in each): `dashboards:write` also reads, `dashboards:apply` also reads and proposes. The page says so beside the scope, a warning
   names what is included without having been granted by name, and `withheld` never lists it: leaving `dashboards:read` out while `dashboards:write` is granted withholds nothing.
+- The answer, and a refusal at a limit, says whether the tenant lets agents apply changes by themselves now (`agentsMayApply`): the page says
+  it beside `dashboards:apply`. A refusal for the hour's approvals says how long it lasts (`retryAfterS`, and `Retry-After`), to the second.
 - `dryRun: true` is the consent preview: the grant exactly as it would be, `redirect: null`,
   nothing stored.
 - Approval stores the client in the tenant (first time), the grant, the grant's key
@@ -637,9 +674,10 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   the browser that started the connection (within 10 minutes), plus `returnsTo` (host and URI)
   `publishedOn` (host and URL of a client's metadata document and when it was read, `readAt`, or
   null) and `warnings`, in the
-  page's order: approve only a connection you started yourself, since anyone can make an
-  authorization link and send it (said for every redirect, review of D44, m-5); the client's name
-  is the one it gives itself, unchecked (the name is in `grant.client.name` and in no sentence); where the description was read and what that shows; for a
+  page's order, and without the client's name, which is its own words: approve only if you started this yourself,
+  just now, since anyone can make an authorization link and send it (said for every redirect, review of D44, m-5);
+  the client's name is the one it gives itself, unchecked; where the description was read and who could
+  have written it, or, of a registered client, that nobody is known to have made it; for a
   copy past its freshness, the page's two stale sentences (design review round 2, R2-1); where
   the approval code goes (for a loopback callback, a program on the computer that opens the link,
   which any program listening on that port can be); what a granted scope includes; what was withheld (`contracts/oauth.ts`
@@ -657,7 +695,8 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   all 50 hold a live grant (D101, revised after review A4 and again after its round 2, B4). A
   registered client that keeps its id and is evicted, or forgotten by the alarm, cannot be approved
   again (422 `registration-expired`, which says to remove viz from the application and add it
-  again).
+  again). A refusal at a bound lists the application's earlier connections by the approving key (`earlier`) and what the
+  key does not hold (`withheld`), as an approval would: ending one with `ends` makes room, except in the hourly bound.
 
 **Client ID Metadata Documents (D99; draft-ietf-oauth-client-id-metadata-document-03).** A client
 whose id is an `https` URL is described by the JSON document at that URL (`src/cimd.ts`; Claude,
@@ -672,7 +711,8 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   media type only. 429, 5xx, network failure and timeout: 503 with `Retry-After`; anything else:
   400. Neither is cached, and neither redirects to the client. The page says only "could not be read
   just now" (503) or "does not serve a usable client metadata document" (400); the reason goes to the
-  operator's log without the URL (review A2). A refusal of the URL itself is said in full.
+  operator's log without the URL (review A2). A refusal of the URL itself says which rule it breaks, and not the URL:
+  no refusal repeats text of the request (D107, `OAuthRequestProblem`).
 - The document must name the URL as its `client_id`, a `client_name` (1 to 400 characters), 1 to 10
   acceptable `redirect_uris`, no secret and no shared-secret method, `none` among its methods
   (ChatGPT's names `private_key_jwt` and `none`, and is accepted as a public client), and
@@ -712,7 +752,7 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   (`registered_at`); content fetched earlier and approved later changes nothing about it and is
   checked against its current URIs (review A3; round 2, B3, which found the signing time let a
   cached copy signed later roll a client back). The page shows the document's URL under
-  "Published on: <host>", the one verified fact about such a client, with what it is worth: it
+  "Described at", the one verified fact about such a client, with what it is worth: it
   shows only where the description is published, and anyone who can put files on that host could
   have written it; when the redirect URI's host differs from the client id's host, the page says
   where the approval code goes instead (review A7; design review C1, C2). The dry-run approval
@@ -727,20 +767,14 @@ JSON client document naming its own URL, nothing of a failed fetch returned to t
 private network behind Cloudflare's egress for viz to reach. Recorded in D99, with what would
 change it.
 
-**What the UI must later show** (and what this step stands in for until then):
-1. A consent page for a signed-in person, after `/oauth/authorize` validated the request: the
-   client's name **marked as its own unverified claim**; the redirect URI's **host**, prominently
-   (MCP "Localhost Redirect URI Risks": MUST), with the loopback warning; each scope in plain words,
-   which of them the person's own access lacks (withheld) and a way to untick any; the resource;
-   the lifetimes (1 h tokens, renewed for at most 90 days, revocable); which tenant is granted.
-2. Approve and Deny. Deny sends `error=access_denied` with `state` and `iss`; approval sends the
-   code. Once a signed-in person has decided, the page may redirect to the validated callback.
-3. Protection for the form: CSRF token bound to the session, `frame-ancestors 'none'`, and a
-   fresh sign-in for approval.
-4. A grants screen (settings): client, scopes, approved by, created, last used, expires, status
-   (`live`, `suspended`, `revoked`, `expired`) and why it ended; revoke; suspend and resume (the
-   grant's key disabled and enabled). Grant-related audit entries alongside.
-The interface goes through design review (AGENTS.md, "Design changes"); none is built here.
+**What the UI shows, and what it must still.** What a consent page has to show was listed here before there was one: the
+client's name marked as its own claim; the redirect URI's host with the loopback warning (MCP "Localhost Redirect URI Risks":
+MUST); each scope in plain words, which of them the person's access lacks, and a way to untick any; the resource; the
+lifetimes; the tenant; approve and decline. `/connect` shows all of it (D107). Approval takes a key in a header and no cookie, so
+there is no form to protect with a token; the framing and the fresh-press rules are in D107's threat model. Still to build:
+a grants screen (settings): client, scopes, approved by, created, last used, expires, status
+(`live`, `suspended`, `revoked`, `expired`) and why it ended; revoke; suspend and resume (the
+grant's key disabled and enabled); grant-related audit entries alongside. Until then grants are listed and revoked through the API.
 
 **Grants, tokens and their lifecycle.**
 - Codes: single use, 10 minutes, bound to the client, the exact redirect URI, the PKCE challenge
@@ -810,7 +844,9 @@ The interface goes through design review (AGENTS.md, "Design changes"); none is 
 - **Storage: schema version 3** adds four tables (`oauth_clients`, `oauth_grants`, `oauth_codes`,
   `oauth_tokens`), `readableFrom: 1`: additive; the previous release opens it unchanged and
   ignores them (tested). Rolled back to it, OAuth stops (no token endpoint, no introspection),
-  and each grant's key stays an ordinary agent key that expires with its grant.
+  and each grant's key stays an ordinary agent key that expires with its grant. **Version 4** (D107) adds one
+  column, `oauth_grants.words_version`, 1 for every grant from before it, `readableFrom: 1` too: an older release does
+  not read it, and the grants it makes are recorded as 1, the wording it shows.
 - The alarm also wakes for: a grant's end, an unexchanged code's expiry, a grant going idle, a
   client to forget, an ended grant to delete, and an approver key's expiry. Expired and rotated
   tokens are deleted on the next refresh of their grant and by any alarm.
@@ -956,10 +992,15 @@ configuration, which the deploy does not create yet ("Needed changes elsewhere")
   which the request chooses (R1). A verified one would be no better, since client ids are public and
   any dead credential sent with one spends it (R1b).
 - **A genuine credential is never counted by its network** (M-1), expired or listed dead included
-  (round 2, m-2). Registration and the authorization page count every request's network. The token
+  (round 2, m-2). Registration and the authorization page count every request's network, but not one
+  that is refused before (next). The token
   endpoint and revocation count only the requests they refuse by themselves without a genuine
   credential, after reading them: a missing or malformed parameter, a code at revocation, or a
   credential without the tag. Such a request costs one HMAC (0.28–0.33 ms here).
+- **One use cannot spend another's.** Registrations, authorization requests (the text and the facts that the approval page asks for, D107) and refused
+  token requests each have a count of their own, and nothing that a request says of its sender gives it another: a program can write any header.
+  What a page of another site asks of `/oauth/authorize` other than in a window of its own (a request, a picture, a frame) is answered 403
+  before anything is counted or read. People behind one address share its counts.
 - **Cloudflare's Workers address is not counted at all.** Every cross-zone subrequest from a Worker
   arrives as `2a06:98c0:3600::103` (Cloudflare's headers page, read 2026-11-19), so counting it would
   let anyone with a Workers account refuse every Worker-hosted client. What it can reach without a
@@ -1005,7 +1046,8 @@ exchange's included.
 key).
 - `Retry-After` is 60 for a binding, which does not say where in its window it is. For the per-grant
   limit it is the moment its oldest refresh leaves the window.
-- The authorization page answers a plain-text page with the same code and header.
+- The authorization page answers in the form it was asked for (text, or the approval page's problem document) with the same code
+  and header. The HTML form is not counted: the page it opens asks for the facts, which are.
 - No credential is spent and nothing in the object changes: a refused code, refresh token or
   revocation can be sent again. The narrower keys asked before the one that refused have counted the
   request (m-3). A request the token endpoint or revocation refused by itself has had its body read.
@@ -1038,10 +1080,10 @@ through.
   request. An absent one is logged whether or not a request comes to ask it (a wider one is not
   asked while a narrower one is absent). The list logs the same way (`control: the OAuth
   dead-credential list …`).
-- **`/healthz`** lists, after `ok`, `OAUTH_CLIENT_KEY: set|absent` (never its value), each
+- **`/healthz`** lists under `says` `OAUTH_CLIENT_KEY: set|absent` (never its value), each
   limiter as `bound`, `absent`, or `skipped` (failed in this isolate in the last 10 s), and
-  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503; the gateway reads only the
-  status.
+  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503. The gateway does not pass
+  these lines on in its own public `/healthz`.
 
 | Endpoint | Limiter fault | Why |
 |---|---|---|
@@ -1095,8 +1137,10 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   `bad-parameter`. Only `var.<name>` has several values so (`mayRepeat`), and `dryRun` may be repeated with the same value. Times are RFC 3339 with a zone (`timeOf`, `contracts/time.ts`): 422 in a body, 400 `bad-time` in a query (D139).
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
-  (the gateway never forwards `/healthz`, so it is not public). 200 `ok` when the Worker runs
-  with its `TENANT` and `CONFIG` bindings; 503 naming a missing one; 405 for other methods. It
+  (the gateway never forwards `/healthz`, so it is not public). It answers with the Worker's release
+  and the bindings it found and lacks (`contracts/health.ts`, `src/bindings.ts`): 200 when the Worker runs
+  with its `TENANT` and `CONFIG` bindings, 503 when one is missing, 405 for other methods; without
+  `MAINT_QUEUE` it is 200 and names it as absent. It
   calls no Tenant object and no KV: without a credential there is no tenant to ask, and a
   probe object would be storage of its own to migrate on every release.
 - Errors are problem details (`application/problem+json`) with `code` and `fix`. What a refusal adds never replaces one of the six fields that every error has.
@@ -1161,7 +1205,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   what is there, under its own limits: 64 MiB for dashboards in use, deleted ones and all proposals together. Once they pass
   that, it answers every change to a dashboard, and every new proposal, with 409 `tenant-storage-full`; it counts deleted dashboards towards the 2,000, and
   refuses a change to a dashboard whose number is 500 or higher.
-  `schemaRelease` is `{ latest: 5, compat: 1 }`. Nothing has to be done for the upgrade; how long it
+  **Version 6** adds a column to `oauth_grants` (`words_version`, D107; `readableFrom: 1`): the previous release never reads it, and the grants it
+  makes get the default, which is the wording it shows.
+  `schemaRelease` is `{ latest: 6, compat: 1 }`. Nothing has to be done for the upgrade; how long it
   takes is under "Verification". A creation is a row with
   `base_number` 0 and `spec` set; both conditions, because a release that does not know the
   column may rewrite the row. What release 1 does with such a row, read from its handlers
@@ -1248,14 +1294,14 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   over the 2026-11-19 production"). Whether any client was approved there is not recorded in the
   repository. Before that, two staged trials, both destroyed ("Trial on Cloudflare (2026-11-18)" and
   "Trial 2", 2026-11-19).
-- **OAuth, not built:** a consent page and grants screen (above), OpenID Connect discovery, RFC
+- **OAuth, not built:** a grants screen (above), OpenID Connect discovery, RFC
   7662 introspection over HTTP (introspection is an RPC only), a grace period for a refresh retried
   after a lost response (it counts as reuse), DPoP, and client authentication of any kind
   (`private_key_jwt` from a metadata document's keys included: every client is public, D99).
   Client ID Metadata Documents (D99) and the any-port loopback rule (D100) are built since
   2026-12-10. A check of where a document's host name resolves cannot be built on Workers (D99,
   "What a Worker cannot enforce", above). A document's `logo_uri`, `client_uri`, `policy_uri` and
-  `tos_uri` are not shown: the page is plain text and shows only the URL and the name. (Rate
+  `tos_uri` are not shown, in the text or on the page: they are the application's own claims and add nothing a person can check. (Rate
   limits on the OAuth endpoints: D70, above.)
 
 ## Verification
@@ -1485,6 +1531,71 @@ whole suite: 416 of 416 in 31 files; `tsc` clean. New: `test/oauth-answers.test.
 the endpoints has a count of its own, and no header a sender writes gives it another; what another site's page asks of `/oauth/authorize` other than in a window is a 403 before it is counted).
 Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
 character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
+
+2027-01-01, D107 with `main` at #60 merged: 631 of 631 in 43 files; `mcp/` 271 of 271 in 14 files; `tsc` clean in both. Since the second security review the signs that show as an empty cell are one list (`BLANK_SIGNS`,
+`contracts/text.ts`) for names of applications and names of keys. Mutants of those lines on a copy, against `names` and `client-names`: the four named "D114 names", one of them new (such a sign is taken in a key's name), and of D107 "a sign that shows as
+an empty cell is a letter" (new), "a name of blanks is a name" and "what shows as nothing stays in a name": **7 of 7 killed**. The others were not run again after the merges; all 461 patterns apply (`--check`).
+
+2026-12-31, D107 on the merged tree (what the approval page needs to say who gets access, that a tenant is full, and whether applications may change
+dashboards by themselves; the text form as a page): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 558 of 558 in 40 files; `tsc` clean. **Mutants**: all 66
+in `scripts/mutants.mjs` named "D107:", on a copy, against `authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `oauth`, `oauth-answers`, `oauth-review`, `cimd`,
+`words-version` and `ratelimit` (276 tests, first green unmutated): **66 of 66 killed**. Two of them only
+since their tests were changed: a name that an earlier release signed is now asked of `verifyClientId` itself (the page's facts clean it once more), and a test of half a character compares
+it escaped, because the character itself ended the test runner's report. `mcp/` against the same contracts: 269 of 269 in 14 files, `tsc` clean.
+
+2026-12-24, D107, second round (refusals in viz's own words, a count for each use, what a wider scope includes, limits that say what could make room, names, a
+used code that stays when its grant ends, the wording a grant was approved under): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 488 of 488 in 35
+files; `tsc` clean. New: `test/client-names.test.ts` and `test/words-version.test.ts`; the other cases are in the files of the behaviour they
+belong to.
+
+2026-12-24, D107, first round (the approval page's side of `/oauth/authorize`, one approval per request, and an application's earlier connections): `npx vitest run
+--maxWorkers=2` with a fresh `--fsModuleCachePath`: 463 of 463 in 33 files; `tsc` clean. New: `test/authorize-forms.test.ts`
+(which form answers which `Accept`; the HTML's one script, its policy and headers; that it fetches, counts and stores nothing; a
+hostile query; the facts of a registered and a published application, a stale copy, an address of another host; every refusal with
+its code and with who may be told; that the text and the facts carry the same handle), `test/approve-once.test.ts` (approved twice
+before and after the code was used, by dry run, in two tenants, and two requests of one application) and `test/earlier-connections.test.ts`
+(listed, and left when nothing is said; ended with the approval, in one audit entry; another application's, another key's, another tenant's and one still being made refused;
+one that ended meanwhile passed over; a full tenant). The golden formats did not change. The whole flow, this Worker with the gateway, the page and the official MCP client, is run by `app/e2e/connect-flow.cjs`.
+**Mutants** (on copies outside git, one at a time, each with its own module cache, each time against suites that were first green unmutated): the seventeen about
+the forms and the one approval against the seven OAuth suites (239 tests), **17 of 17 killed**; all twenty-five of D107 against `authorize-forms`, `approve-once`,
+`earlier-connections` and `oauth` (85 tests) once the earlier connections were there, **25 of 25 killed**.
+The mutants of earlier decisions whose text this change moved were run again; they are under the table.
+
+| Mutant (`scripts/mutants.mjs`, "D107:") | Killed by (tests failed) |
+|---|---|
+| the HTML's script opens an address the query names (an open redirect) | `authorize-forms` (1) |
+| its policy allows any inline script | `authorize-forms` (1) |
+| the query is written into it as it came | `authorize-forms` (2) |
+| it may be framed | `authorize-forms` (2) |
+| no referrer policy: the page's address is told to where it leads | `authorize-forms` (1) |
+| a page or its facts may be kept by a cache | `authorize-forms`, `oauth` (2) |
+| another site may read the facts (CORS) | `authorize-forms` (1) |
+| a client that names no HTML is given the HTML | `authorize-forms` (4) |
+| opening the HTML spends the network's allowance | `authorize-forms` (1) |
+| the facts are not counted against the network | `authorize-forms` (1) |
+| a refused address is offered as the way back | `authorize-forms`, `loopback`, `oauth` (4) |
+| a decline without the application's state | `authorize-forms` (1) |
+| an address of another host is not said to be one | `authorize-forms`, `cimd` (2) |
+| a request whose code was used is approved again | `approve-once` (2) |
+| approving again leaves the first grant live | `approve-once` (1) |
+| a grant that gave way keeps its key | `approve-once`, `oauth` (6) |
+| the grant that gave way is not in the audit entry | `approve-once` (1) |
+| earlier connections: any grant named in `ends` is ended | `earlier-connections` (3) |
+| earlier connections: another approver's are listed | `earlier-connections` (1) |
+| earlier connections: another application's are listed | `earlier-connections` (1) |
+| earlier connections: one still being made is listed | `earlier-connections` (1) |
+| earlier connections: one that ended since fails the approval | `earlier-connections` (1) |
+| earlier connections: ended only after the bounds are counted | `earlier-connections` (1) |
+| earlier connections: said to have ended, and live | `earlier-connections` (2) |
+| earlier connections: the ended ones are not in the audit entry | `earlier-connections` (1) |
+
+The eight older mutants whose text this change moved, each run again: **8 of 8 killed**. Of the OAuth ones: a redirect address
+matched as a prefix (7 tests: `authorize-forms`, `cimd`, `loopback`, `oauth`), an error redirected by itself (7: `alias`,
+`authorize-forms`, `moved`, `oauth`), a registration that never expires (1: `oauth`), the audience not checked (4: `alias`, `moved`,
+`oauth`), and the rule about approving only what one started said for loopback addresses only, on the page and in the approval's
+answer (1 each: `oauth-review`; with the seven OAuth suites alone these two survive, since the test that holds them is in an eighth).
+Of the keys: a disabled key published as enabled (5: `golden`, `keys`, `retention-apply`, `service`) and the last admin key deleted (3: `keys`), both against
+the whole suite but for `ratelimit` and `siglimits`, which read files of `mcp/` and `query/` that were not in that copy.
 
 2026-12-24, D111 (a tenant's streams registered before its senders write): `npx vitest run --maxWorkers=2
 --fsModuleCachePath <fresh dir>`: **435 passed (31 files)**; `npx tsc --noEmit` clean (CI, commit `8a5744c9`).
@@ -1732,7 +1843,7 @@ than its expiry (R6 inverted); 4 MiB chunked bodies to `/oauth/token`, `/oauth/r
 `/oauth/register` are refused after at most 3 of 64 chunks, and to the API (413) after at most 6 of
 16 (R5 inverted); U+202E, U+200B, an IDN host and a non-ASCII path are refused at registration,
 punycode and percent-encoding accepted (R4 inverted); the page and the approval's warnings say
-"Approve only a connection you started yourself" for an https redirect. Without `OAUTH_CLIENT_KEY`,
+"Approve only if you started this yourself" for an https redirect too. Without `OAUTH_CLIENT_KEY`,
 approve answers `oauth-unavailable` and the token endpoint reaches no object.
 
 **What a made-up credential costs, measured here** (`test/forged-cost.test.ts`; local workerd,
@@ -1899,8 +2010,9 @@ What the tests establish:
   `rpc.oauth`), each read back by its decoder; the house rules cover the three OAuth sources
   (every statement names the tenant, KV only through the outbox, one `idFromName`, on the
   credential's tenant, and one log line, without request data).
-- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 `ok`, `HEAD` 200,
-  `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing; only that path.
+- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 with the release and the
+  bindings found, `HEAD` 200, `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing;
+  200 naming `MAINT_QUEUE` when that one is; only that path.
 - **Settings and audit** (`settings.test.ts`, 12 tests). KV shapes for retention, limits and
   pool; the published pool map is accepted by `shard/src/pool`'s routing; the refused pool
   changes. Tenants `traces` and `logs` are provisioned, and their dedicated pools `tenant/traces`
@@ -1955,9 +2067,8 @@ What the tests establish:
   schemas' required fields are present in real responses. Full response validation against
   the schemas is not done.
 - **Versioned storage** (`compat.test.ts`, 11 tests). A fresh object records `control.Tenant`
-  version 3 with `compat` 1, and its schema equals `test/golden/schema/v3.json` (v2 plus the
-  four OAuth tables and their three indexes; nothing of v2 changed); applying migrations 1..N
-  to empty storage gives the golden schema of N, for N = 1, 2 and 3; version 1 equals the
+  version 6 with `compat` 1, and its schema equals `test/golden/schema/v6.json` (v5 plus one column of `oauth_grants`); applying migrations 1..N
+  to empty storage gives the golden schema of N, for N = 1 to 6; version 1 equals the
   `sqlite_master` of the
   pre-versioning code (`test/fixtures/storage-v0.json`, a dump with 3 keys, 2 dashboards and 3
   revisions, a proposal, 2 settings and 10 audit entries, made by that code). That dump,
@@ -2286,7 +2397,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
     the failed bindings and the third pair takes under 100 ms. `/healthz` then says `skipped`.
 - **One budget per request**: with the credential and tenant limiters hanging, the first refresh
   calls only the first, and the second refresh tries the second.
-- **`/healthz`**: `ok`, `OAUTH_CLIENT_KEY: set` (never the value), each limiter `bound` or `absent`,
+- **`/healthz`** says `OAUTH_CLIENT_KEY: set` (never the value) and each limiter `bound` or `absent`,
   still 200; `absent` when the key is.
 - **Placement**: neither `control/wrangler.jsonc` nor `mcp/wrangler.jsonc` sets `placement`.
 - **Reset**: a real binding with a 10 s window refuses at its limit and serves again in the next
@@ -2898,10 +3009,10 @@ ratelimit (1).
   read 2026-11-19: "Requests can exceed your configured limit before those updates arrive"; "Other
   Cloudflare locations maintain separate counts").
   - A client served from N locations gets N budgets, and a burst overshoots.
-  - A botnet gets 120 registrations and authorization pages a minute per network. A host with a
-    routed /48 gets 1,200 per /48, not 65,536 × 120 (m-6; training knowledge that tunnel brokers hand
+  - A botnet gets 120 registrations and as many authorization pages a minute per network, for each kind of
+    sender (D107). A host with a routed /48 gets 1,200 per /48 of each, not 65,536 × 120 (m-6; training knowledge that tunnel brokers hand
     them out).
-  - People behind one NAT or carrier-grade NAT share one network's budget at those two endpoints.
+  - People behind one NAT or carrier-grade NAT share one network's budgets at those two endpoints.
     That is why the page advises against IP keys; the source limit sits well above what a group
     connecting at once needs.
   - A broker that registers a client for each of its users from one egress address shares 120 a
@@ -2962,19 +3073,16 @@ ratelimit (1).
   strictness is documented above and RFC 9700 §4.14.2 permits it; the client learns at its next
   request (401). Open; a grace window would let a copied token through.
 - **OAuth: consent is not tied to the browser that started the flow** (review of D44, m-5).
-  Anyone can make an authorization link and ask an admin to run the `curl`; the warning to
-  approve only a connection one started is now shown for every redirect, but the real fix is a
-  sign-in (D44 "Would change if"). The `kind` of an approver key is a label: an agent given a
+  Anyone can make an authorization link and send it to an admin, who can now approve it with a press instead of a `curl`. A
+  server cannot tell who started a request in a public client. The page says to approve only a connection one started, and shows
+  who asks and where the answer goes before a press counts; for an https address, whoever runs that site gets the access
+  (D107, "What stays"). The `kind` of an approver key is a label: an agent given a
   person's admin key can approve itself. Open.
-- **OAuth: the consent page is `text/plain`, and at 400 px it loses its label column** (design
-  review of the page, C7: major for the page, predating the A7 change, recorded rather than fixed).
-  A phone browser wraps the aligned `Application:` / `Published on:` / `Returns to:` rows, so the
-  facts no longer line up under their labels, and there is no touch path to approve (C8: the
-  approval is a `curl`). Seen in Chromium at 400 px with a coarse pointer, in the images under
-  `design-system/reviews/mcp-consent-a7/compare/`; not tried on a real phone.
-  The fix is the sign-in page D44 names, in HTML built from the design system, with approve and
-  deny buttons of `control-touch` size (`design-system/project/README.md`, Words, "Plain-text
-  pages"). Open.
+- **OAuth: the text form's label column** holds at 80 columns. A browser that asks for it gets it as a page that breaks the lines to its
+  window, and at 400 px the second line of a long value starts at the left.
+- **OAuth: a request can be approved again about ten minutes after an approval whose code was never used** (D107): by then the
+  code's row, which is how a second approval is recognised, is gone. The grant made then ends by itself unless its code is used,
+  and only the application that made the request can use it.
 - **OAuth: `localhost` is accepted as a loopback redirect host** (RFC 8252 §8.3: NOT
   RECOMMENDED; review of D44, m-7), because MCP clients register `http://localhost:<port>/…`;
   and a signed registration does not name its issuer, so two deployments sharing
@@ -3019,8 +3127,8 @@ Things outside this directory that this component needs or exposes. Only the gat
    is promoted, and never rotates it on its own; rotation is by hand, `deploy/README.md`. Not yet
    run on Cloudflare.) `PUBLIC_URL` (the issuer and the resource are built from it) is set for viz-control and
    viz-mcp from the deployment's one origin by `deploy/configure.mjs`, done: `https://viz.bitcru.sh`
-   in production since D75, and a stage's own workers.dev URL (finding S13-1). Still open, `app/`: the consent page and the grants screen ("What the UI must later show"), through
-   design review.
+   in production since D75, and a stage's own workers.dev URL (finding S13-1). The consent page is the app's `/connect` (D107). Still
+   open, `app/`: the grants screen ("What the UI shows, and what it must still"), through design review.
 
 ### Needed changes elsewhere (rate limits, D70)
 

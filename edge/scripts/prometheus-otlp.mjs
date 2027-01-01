@@ -101,6 +101,7 @@ for (let seed = 1; seed <= seeds; seed++) {
   const job = `otlp-${run}-${seed}`
   const body = new TextEncoder().encode(JSON.stringify(randomRequest(new Rnd(seed), now, { faults: false, service: job })))
   const c = new Collector(DEFAULT_LIMITS, now, body.length)
+  c.seenFrom = 0 // look for every point among those before it, as `edge` does in a large request
   decodeOtlpJson(body, c)
   if (c.rejectedTotal > 0) throw new Error(`seed ${seed}: edge refused ${c.rejectionSummary()}`)
   const res = await fetch(`${url}/api/v1/otlp/v1/metrics`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })

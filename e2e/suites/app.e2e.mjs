@@ -414,7 +414,7 @@ describe('Explore', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-20 a value that is infinite is shown as that', { skip, todo: 'APP-F12: an empty cell, and "last , lowest , highest" in the text form' }, () =>
+  test('APP-20 a value that is infinite is shown as that', { skip }, () =>
     view(explore(`${FIVE} / 0`, { view: 'table' }), async (page) => {
       await answered(page)
       assert.match(await page.locator('[data-testid=result-table] tbody tr').first().innerText(), /Inf|∞/i)
@@ -664,7 +664,7 @@ describe('monitors', { concurrency: 3 }, () => {
     }),
   )
 
-  test('APP-50 a monitor\'s value and threshold carry the unit the monitor names', { skip, todo: 'APP-F11: the unit is dropped, and from 1,000 a value reads 1.00e+3' }, () =>
+  test('APP-50 a monitor\'s value and threshold carry the unit the monitor names', { skip }, () =>
     view('/monitors', async (page) => {
       const row = page.locator(`[data-testid=monitor-row][data-monitor=${monitors.firing}]`)
       await row.waitFor()

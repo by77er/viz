@@ -30,8 +30,8 @@ export interface Limits {
   maxDecodedBytes: number
   /**
    * Label bytes read to find the series of an OTLP metrics request's points: a resource's labels are
-   * read for every point under it, and once for each series of a histogram, so this and not the
-   * body's size bounds the time they take (contracts/BATCH.md, "Decode limits").
+   * read for every series under it, and for a point whose series is not found by its own attributes, so this
+   * and not the body's size bounds the time they take (contracts/BATCH.md, "Decode limits").
    */
   maxLabelBytes: number
   /**
@@ -75,8 +75,9 @@ export const DEFAULT_LIMITS: Limits = {
   // D71: realistic batches are 0.4 to 7.1 MiB decompressed (edge/README.md, "Memory per request").
   maxDecompressedBytes: 8 << 20,
   maxDecodedBytes: 16 << 20,
-  // D108: a Collector's request of four exports of 2,048 histograms reads 59 MiB and makes 17 MiB of batches.
-  maxLabelBytes: 128 << 20,
+  // D108: ordinary points read up to 1.5 times what their series take, those of few series (a summary without
+  // quantiles) up to 1.8 times, and 4 MiB more until points are looked for.
+  maxLabelBytes: 32 << 20,
   maxAppendBytes: 48 << 20,
   maxJsonTokens: 1 << 20,
   maxSeries: 100_000,

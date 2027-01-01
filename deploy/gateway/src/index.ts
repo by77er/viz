@@ -21,7 +21,7 @@
  *   /.well-known/oauth-protected-resource[/mcp]                 → MCP     (OAuth protected resource metadata, RFC 9728)
  *   /.well-known/oauth-authorization-server, /oauth/register,
  *   /oauth/authorize, /oauth/token, /oauth/revoke               → CONTROL (the OAuth authorization server for MCP clients, D44)
- *   /healthz                                                    → this Worker: asks each backend's health route
+ *   /healthz                                                    → this Worker: asks each Worker behind it for its health (health.ts)
  *   /api/v1/bootstrap (POST)                                    → this Worker: first key of a tenant, only while
  *                                                                 the one-time secret VIZ_BOOTSTRAP is set
  *   the web app's documents (/, /explore, …: GET and HEAD)      → this Worker: the document of the build this
@@ -65,6 +65,7 @@
 
 import { readCapped } from '../../../contracts/body'
 import API_ROOTS from './api-roots.json'
+import { deploymentHealth } from './health'
 import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
 export interface Env {
@@ -73,6 +74,8 @@ export interface Env {
   CONTROL: Fetcher
   RULER: Fetcher
   MCP: Fetcher
+  /** viz-publisher, asked for its health only (health.ts): no request is routed to it. */
+  PUBLISHER?: Fetcher
   /** control's Tenant Durable Object, bound by script_name. Used only by /api/v1/bootstrap. */
   TENANT: DurableObjectNamespace
   /**
@@ -92,9 +95,9 @@ export interface Env {
   VIZ_HOST_ALIASES?: string
   /**
    * The web app this version serves, set by deploy/configure.mjs from app/serve.json and the build
-   * (deploy/lib/app.mjs `appVar`): JSON `{ "v": 1, "build": "<hash>", "etag": "\"…\"", "documents":
-   * ["/", …], "headers": { … }, "document": "<!doctype html>…" }`. Without it there is no app and
-   * every such path is the ordinary 404.
+   * (deploy/lib/app.mjs `appVar`): JSON `{ "v": 1, "build": "<hash>", "etag": "\"…\"", "keepsOpener":
+   * ["/connect"], "documents": ["/", …], "headers": { … }, "document": "<!doctype html>…" }`
+   * (`keepsOpener` may be absent). Without it there is no app and every such path is the ordinary 404.
    */
   VIZ_APP?: string
 }
@@ -107,6 +110,8 @@ export interface App {
   build: string
   etag: string
   documents: ReadonlySet<string>
+  /** Documents served without Cross-Origin-Opener-Policy, so that a page of another site that opened one in a window keeps hold of it (D107). Nothing else differs between documents. */
+  keepsOpener: ReadonlySet<string>
   headers: Readonly<Record<string, string>>
   document: string
 }
@@ -185,15 +190,6 @@ export function routeOf(path: string): Route | null {
   return null
 }
 
-/** The health route each backend serves without a credential, reached only through its service binding. */
-export const HEALTH_PATHS: Record<Backend, string> = {
-  ingest: '/healthz',
-  query: '/healthz',
-  control: '/healthz',
-  ruler: '/healthz',
-  mcp: '/healthz',
-}
-
 export const ENTRYPOINTS = {
   ingest: [
     'POST /api/v1/write (Prometheus Remote Write 1.0)',
@@ -231,7 +227,6 @@ export const ENTRYPOINTS = {
 }
 
 const BINDING: Record<Backend, keyof Pick<Env, 'INGEST' | 'QUERY' | 'CONTROL' | 'RULER' | 'MCP'>> = { ingest: 'INGEST', query: 'QUERY', control: 'CONTROL', ruler: 'RULER', mcp: 'MCP' }
-const HEALTH_TIMEOUT_MS = 5_000
 const TENANT_ID = /^[A-Za-z0-9_-]{1,64}$/ // contracts/ledger.ts TENANT_ID
 
 function json(status: number, body: unknown, route: string, extra: Record<string, string> = {}): Response {
@@ -263,64 +258,10 @@ async function forward(req: Request, env: Env, backend: Backend): Promise<Respon
   return out
 }
 
-async function probe(env: Env, backend: Backend): Promise<{ ok: boolean; status: number | null; ms: number; error?: string }> {
-  const start = Date.now()
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS)
-  try {
-    const res = await env[BINDING[backend]].fetch(new Request(`https://gateway.internal${HEALTH_PATHS[backend]}`, { signal: ctrl.signal }))
-    await res.body?.cancel()
-    return { ok: res.status === 200, status: res.status, ms: Date.now() - start }
-  } catch (e) {
-    return { ok: false, status: null, ms: Date.now() - start, error: ctrl.signal.aborted ? 'timeout' : 'no answer' }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-/** How long an isolate keeps what it found of the backends. */
-const HEALTH_KEPT_MS = 5_000
-/** How often a request looks whether another request's check is done. */
-const HEALTH_LOOK_MS = 25
-
-interface Health {
-  status: 'healthy' | 'unhealthy'
-  release: string | null
-  backends: Record<string, Awaited<ReturnType<typeof probe>> | undefined>
-}
-
-/** What this isolate found last, and since when a request of it has been asking (null: none is). By `env`, which is one object per version. */
-const healthKept = new WeakMap<Env, { found: { at: number; health: Health } | null; asking: number | null }>()
-
-/** The public health. An isolate keeps what it found of the backends for a few seconds, and asks once however many callers wait. */
 async function health(req: Request, env: Env): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'health', { Allow: 'GET, HEAD' })
-  let kept = healthKept.get(env)
-  if (!kept) healthKept.set(env, (kept = { found: null, asking: null }))
-  // Another request is asking: wait for what it finds. Its promise is not shared, because it would never settle if that
-  // caller went away; after the longest a check can take, this request asks for itself.
-  const fresh = () => kept.found !== null && Date.now() - kept.found.at < HEALTH_KEPT_MS
-  while (!fresh() && kept.asking !== null && Date.now() - kept.asking <= HEALTH_TIMEOUT_MS + 1_000) await new Promise((r) => setTimeout(r, HEALTH_LOOK_MS))
-  if (!fresh()) {
-    const since = Date.now()
-    kept.asking = since
-    try {
-      const h = await checkBackends(env)
-      kept.found = { at: Date.now(), health: h }
-    } finally {
-      if (kept.asking === since) kept.asking = null
-    }
-  }
-  const found = kept.found!.health
+  const found = await deploymentHealth(env)
   return json(found.status === 'healthy' ? 200 : 503, found, 'health')
-}
-
-async function checkBackends(env: Env): Promise<Health> {
-  const names: Backend[] = ['ingest', 'query', 'control', 'ruler', 'mcp']
-  const results = await Promise.all(names.map((b) => probe(env, b)))
-  const backends = Object.fromEntries(names.map((b, i) => [b, results[i]]))
-  const healthy = results.every((r) => r.ok)
-  return { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }
 }
 
 // ---- bootstrap ----
@@ -528,10 +469,12 @@ function onPlainHttp(req: Request, url: URL, host: string): Response | null {
 export function parseApp(raw: string | undefined): App | null {
   if (!raw) return null
   try {
-    const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
+    const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; keepsOpener?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
     if (v.v !== 1 || typeof v.build !== 'string' || typeof v.document !== 'string' || v.document === '') return null
     if (typeof v.etag !== 'string' || !/^"[0-9a-f]{8,64}"$/.test(v.etag)) return null
     if (!Array.isArray(v.documents) || v.documents.length === 0 || !v.documents.every((p) => typeof p === 'string' && p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null)) return null
+    const keepsOpener = v.keepsOpener ?? []
+    if (!Array.isArray(keepsOpener) || !keepsOpener.every((p) => (v.documents as unknown[]).includes(p))) return null
     if (typeof v.headers !== 'object' || v.headers === null || Array.isArray(v.headers)) return null
     const headers: Record<string, string> = {}
     for (const [name, value] of Object.entries(v.headers)) {
@@ -541,7 +484,7 @@ export function parseApp(raw: string | undefined): App | null {
     const lower = new Map(Object.entries(headers).map(([k, x]) => [k.toLowerCase(), x]))
     // A document without its policy, or one a cache may keep, is not served at all.
     if (!lower.get('content-security-policy') || !/^text\/html\b/.test(lower.get('content-type') ?? '') || !/\bno-cache\b|\bno-store\b/.test(lower.get('cache-control') ?? '')) return null
-    return { build: v.build, etag: v.etag, documents: new Set(v.documents as string[]), headers, document: v.document }
+    return { build: v.build, etag: v.etag, documents: new Set(v.documents as string[]), keepsOpener: new Set(keepsOpener as string[]), headers, document: v.document }
   } catch {
     return null
   }
@@ -568,7 +511,7 @@ function matchesEtag(header: string | null, etag: string): boolean {
 
 /**
  * A document of the web app: 200 with the build's document and exactly the headers app/serve.json
- * gives a document, for GET and HEAD of a listed path; null for everything else (the caller
+ * gives a document (less the opener policy where it says so, D107), for GET and HEAD of a listed path; null for everything else (the caller
  * answers 404). The path is compared exactly, as the URL parser gives it: `/explore/`, `/Explore`,
  * `/%65xplore` and `/index.html` are not documents. That parser has already removed dot segments
  * (also percent-encoded ones), so `/assets/..` and `/api/v1/%2e%2e/%2e%2e/explore` arrive here as
@@ -581,6 +524,7 @@ function appDocument(req: Request, env: Env, path: string): Response | null {
   if (app === null || !app.documents.has(path)) return null
   if (req.method !== 'GET' && req.method !== 'HEAD') return null
   const headers = new Headers(app.headers)
+  if (app.keepsOpener.has(path)) headers.delete('Cross-Origin-Opener-Policy')
   headers.set('ETag', app.etag)
   headers.set('x-viz-route', 'app')
   if (matchesEtag(req.headers.get('If-None-Match'), app.etag)) return new Response(null, { status: 304, headers })

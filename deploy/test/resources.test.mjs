@@ -10,7 +10,7 @@ import { after, beforeEach, test } from 'node:test'
 const tmp = mkdtempSync(join(tmpdir(), 'viz-resources-test-'))
 process.env.VIZ_RESOURCES_FILE = join(tmp, 'resources.json')
 const { DEPLOY_DIR } = await import('../lib/common.mjs')
-const { allocateRateLimitIds, ensureRateLimitIds, freeRateLimitIds, rateLimitIdsInUse, wantedRateLimits } = await import('../resources.mjs')
+const { allocateRateLimitIds, emptyBucket, ensureRateLimitIds, freeRateLimitIds, rateLimitIdsInUse, wantedRateLimits } = await import('../resources.mjs')
 const { installFakeAccount } = await import('./fake-account.mjs')
 const cfApi = await import('../lib/cf.mjs')
 const plan = JSON.parse(readFileSync(join(DEPLOY_DIR, 'workers.json'), 'utf8'))
@@ -183,4 +183,24 @@ test('m2-1 (RV2-4) against the fake account: a script that is not viz\'s, with a
   account.writeState(s)
   const r = await ensureRateLimitIds(undefined, cfApi)
   assert.deepEqual(ids(r), own.map((x) => x.namespace_id))
+})
+
+test('emptying a bucket says how many objects there are, and every half minute how many are left and how long that takes; one after the other (CI-14)', async () => {
+  let t = 0
+  let running = 0
+  const gone = []
+  const said = []
+  const deps = { now: () => t, say: (l) => said.push(l), remove: async (key) => { assert.equal(++running, 1, 'one at a time'); await null; t += 500; gone.push(key); running-- } }
+  const keys = Array.from({ length: 200 }, (_, i) => `k${i}`)
+  await emptyBucket('viz-x-lake', keys, deps)
+  assert.deepEqual(gone, keys)
+  assert.deepEqual(said, [
+    'viz-x-lake: 200 objects to delete, one at a time',
+    'viz-x-lake: 140 of 200 objects left, about 2 min. If this is stopped, run the same command again: it goes on from here.',
+    'viz-x-lake: 80 of 200 objects left, about 1 min. If this is stopped, run the same command again: it goes on from here.',
+    'viz-x-lake: 20 of 200 objects left, about 1 min. If this is stopped, run the same command again: it goes on from here.',
+  ])
+  said.length = 0
+  await emptyBucket('viz-x-lake', ['a'], deps)
+  assert.deepEqual(said, [], 'nothing to say of a few')
 })

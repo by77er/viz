@@ -1325,7 +1325,8 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   person of that tenant approves it; that is where the per-tenant bounds apply (clients, live
   grants, approvals per hour). A registration nobody approved within 24 h is refused; a bound
   client with no live grant is deleted after 30 days.
-- **Consent through the control API.** There is no web UI, so `/oauth/authorize` validates the
+- **Consent through the control API.** (Since D107 a browser gets a page to approve on, which sends the
+  approval described here; every other client gets the text.) There is no web UI, so `/oauth/authorize` validates the
   request and answers a plain-text page that says what is asked (client name marked unverified,
   redirect host, scopes, resource, lifetimes) and how to approve: `POST
   /api/v1/control/oauth/approve` with the request handle, by a person (kind `key` or `user`, never
@@ -1877,8 +1878,7 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
-the production deploy job since D106); the
+key it created or rotated where it is; a version just created is read again for up to 60 s (D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -3314,8 +3314,7 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
-   production deploy job since D106), and an upload
+   created is read again, backing off from 250 ms, for up to 60 s of wall-clock time (D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -6679,7 +6678,7 @@ and `none` among its token endpoint methods. viz advertised `false`, so every cl
    keeps its own fetch time too) and whether it was a copy past its freshness (`stale`, since
    `fetched < iat` cannot tell a cached copy from a stale one; added after the consent page's second
    design review, R2-1). A client bound in the tenant takes the document's current name and redirect URIs at each approval.
-   The page shows the document's URL under "Published on: <host>", the one verified fact about the
+   The page shows the document's URL under "Described at", the one verified fact about the
    client (the draft §10.6), and says what that is worth: it shows only where the description is
    published, and anyone who can put files on that host could have written it (review A7, and the
    design review of the page, C1); when the redirect URI's host is not the client id's host, the page
@@ -6895,26 +6894,184 @@ again.
 
 **Would change if.** MCP annotations gain per-argument effects.
 
-## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
+## D106. A deploy tries again when Cloudflare does not find yet what it has just made, a version or a Worker, for at most 60 s
 
 **Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
 read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
-not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
-inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
-deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
-applies to the secret re-reads in that job too.
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff.
+A Worker that did not exist before the run goes out through `deployNew`: on 10007 ("This Worker does not
+exist on your account") alone, the whole `wrangler deploy` runs again. Both stay inside the one freshness
+budget the secret re-reads use (`VIZ_FRESH_READ_MS`), which `deploy.sh` sets to 60 s wherever it runs,
+production or a stage; `release.mjs` alone, and the tests, keep 10 s. Past the budget the deploy stops and
+says that running the same command again is the remedy, not a new commit.
 
-**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
-uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
-and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
-delays a deploy that would otherwise fail; it never lets a missing key or version through.
+**Why.** Measured on Cloudflare: `versions deploy` of a version uploaded 24.7 s earlier answered 100146
+though the version list showed it (deploy of `5538e83`, 2026-12-10); the release rolled back and a re-run
+passed. First deployments of a stage stopped on 10007 in each of three trials, at one to four Workers each,
+and a person had to know that the cure is to run the command again. 60 s is chosen above the one lag that was
+timed, not measured as a bound. A longer wait only delays a deploy that would otherwise fail; it never lets a
+missing key or version through.
 
-**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
-(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
-promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release, or a first
+deployment. (b) Retry any error: hides real failures and can deploy twice. (c) Separate variables for a
+version, a Worker and a secret: several budgets for the same read-after-write lag, with no measurement that they
+differ. (d) After 10007, only the triggers again (`wrangler triggers deploy`), since the version is uploaded:
+wrangler's command does more after the upload than that (the workers.dev address, the deployment itself), and
+which of it had happened is not known.
 
-**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
-100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or either
+answer is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+
+## D107. A person approves an MCP client on a page of the app, `/connect`, which control's `/oauth/authorize` opens for a browser and answers with the request's facts; a request has one approval
+
+(Written 2026-12-24.)
+
+**What was wrong.** `GET /oauth/authorize` answered everyone with a `text/plain` page, whose way to approve was a
+`curl` command with an admin key. On a phone the page lost its columns and there was no way to approve at all. The
+page's words are the work of two security reviews and two design reviews of D99 to D105, and each of its facts is kept here
+(the table of where each went: `design-system/reviews/mcp-approval-page/README.md`).
+
+**Decision.**
+1. *The page is the app's document `/connect`* (`app/src/connect/`), drawn outside the app's shell and router, in a chunk of its own.
+   It uses the key of the tab when the tab is signed in to viz, and otherwise asks for one: also in a window that another page opened,
+   to which the browser gives a copy of what the tab before it held.
+2. *A browser gets there by a page, not a redirect.* `/oauth/authorize` has three forms, chosen by `Accept`
+   (`authorizeForm` in `control/src/oauth-http.ts`). A request that names `text/html` gets a small HTML page, the
+   door: one script that opens `/connect` with the same query, and, for a browser that runs none, what this is, the rule
+   and a link to the text form, which a browser gets as a page whose lines fit its window. Everyone else (a wildcard, `application/json`, no `Accept`) gets plain text, as
+   before: its words are for people and may change, its last line, `request: ` and the handle, is for programs and does not.
+   The door checks, fetches and counts nothing: it is the same for every request.
+3. *The facts come from control.* The page asks `/oauth/authorize` with the query it was opened with and the media type
+   `application/vnd.viz.oauth-request+json` (`OAuthRequestView` in `contracts/oauth.ts`): the client's name and where its
+   description is published, where the answer goes, the scopes, how long the request can be approved, the handle to approve
+   it with, and the link that declines it. Text and JSON are made from one checked request. A refusal is a problem
+   document with the words of the text page.
+4. *The approval is the API's.* `POST /api/v1/control/oauth/approve` with the key in the `Authorization` header, as before
+   D107. On signing in the page asks `whoami` and a dry run at once: it shows the tenant and the key before
+   anything can be approved, and unticks what the key does not hold. The person may allow less than was asked for: a scope
+   left out, or in the place of `dashboards:apply` or `dashboards:write` a narrower one that it includes. A scope that a wider one includes
+   (`OAUTH_SCOPE_INCLUDES`) is listed even when only the wider one was asked for. Their boxes are linked: ticking the wider one ticks it, and
+   unticking it unticks the wider one, and a line under the list says which others changed and why. The services let the holder of
+   the wider one do both, so an empty box beside it would say what is not so. (Not a box that is ticked and cannot be changed: it
+   takes from the person the choice they came to make, and is drawn too faintly to read.) `dashboards:apply` is not ticked beforehand,
+   stands last, and says that colleagues see each change at once and whether this tenant lets applications do it now (`agentsMayApply`
+   in the answer to the dry run). At a limit of the tenant the page says so before the press, in its own words, and Approve waits:
+   until "Check again" finds room, or the person ticks an earlier connection whose end makes some.
+5. *Declining* opens the link control made (`access_denied`, with the application's state and viz's `iss`), needs no key,
+   and happens only by a press. For a program on the person's device that is the press on Decline. For a website it is a second one,
+   "Tell <host>": the link opens that site, which somebody who has just said no did not ask for. Closing the page tells nobody anything. This departs from RFC 9700 §4.11.2, by which a server
+   signs a person in before it sends their browser to an address of the client's, also with an error. The rule is there
+   so that nobody is sent on by a link alone; here a press on a button that names the host does it, and asking for a key of
+   somebody who came to say no would be the worse habit.
+6. *A request has one approval*, known by its application and its PKCE challenge. Approved again while its code is unused, by the same
+   key or another, the first grant ends (`replaced`) and the second takes its place; once its code was used, the approval is refused
+   (`already-approved`), also when the grant has ended since: the code's row stays, without what it sealed, until the code would have expired.
+7. *`/connect` is served without `Cross-Origin-Opener-Policy`* (`keepsOpener` in `app/serve.json`), and otherwise with the headers
+   of every document. A client that is itself a web page opens the approval in a window and waits for that window; under
+   the policy the browser cuts the two apart and the client waits for ever.
+8. *An application's earlier connections end here if the person says so.* An application that signs in again gets a new grant, and
+   the one it had goes on until somebody ends it or its 90 days are over. The answer to an approval, and to its dry run, lists the
+   application's other grants that the same key approved and whose code was taken (`earlier`: when each was approved and last
+   got a token). The body may name the ones to end (`ends`): they end in the approval's transaction, before the
+   tenant's bounds are counted, and stand in its audit entry. A refusal because the tenant is full lists them too, since ending one makes
+   room. The page offers this as one box, not ticked.
+9. *A grant keeps the wording it was approved under.* What a scope is said to allow will change: `read` is metrics today. The words
+   (`OAUTH_SCOPE_WORDS`) have a version beside them (`OAUTH_WORDS_VERSION`, 1), raised with them whenever a grant approved under the old
+   ones would otherwise reach more than they said. The page and the text show the words that control sent with the request, the request carries their
+   version, the grant records it and keeps it through every renewal, and the agent surface is told it with each token and
+   gives no more than those words said. Approving the application again makes a grant under the current words. Grants from before this are version 1.
+   There is only that version so far, so the agent surface has nothing to hold back and does not read it yet. The first raise brings the code that does;
+   a test of `mcp/` fails until it is there.
+
+**What could go wrong, and what stops it.** Written before the page, but for the two rows about earlier connections, which came with point 8. *Tested*: the test that fails when the defence is
+removed; `connect` is `app/e2e/connect.cjs`, `flow` is `app/e2e/connect-flow.cjs`, `forms` and `once` are
+`control/test/authorize-forms.test.ts` and `approve-once.test.ts`, `earlier` is `control/test/earlier-connections.test.ts`, `names` is
+`control/test/client-names.test.ts`, `limits` is `control/test/ratelimit.test.ts`, `model` is `app/src/connect/model.test.ts`.
+
+| Someone could | What stops it | Tested |
+|---|---|---|
+| show the page in a frame, under buttons of their own | the door and `/connect` both send `frame-ancestors 'none'` and `X-Frame-Options: DENY` | forms, connect, flow |
+| ask for a double click, or for a key to be held, and bring this window up under it | a press counts only if it began 500 ms or more after the button appeared or the window came to the front; a repeated key never counts; nothing has the focus on load, and signing in moves it to the title, which now names the tenant, not to Approve. The same holds for every control that appears or moves with the sign-in. A press that is not counted says so | model, connect |
+| hide what the page says: a link that opens it further down (`#:~:text=`), a window a few lines high, a fragment added later by the window that opened it | a press counts only once the name and the return address have been on screen; the page's ids are new on every load; the fragment it is opened with is dropped | model, connect |
+| have another site approve (a forged request) | what approves is a header no other site can send: there is no cookie, and control's API answers no other origin | flow |
+| name an application "Claude", or give it a name that speaks for viz | the name is said to be what the application calls itself, stands once, on a line of its own, in quotation marks it cannot close, isolated as text, cut at 40 signs until the person asks for the rest; it is in no title and in no sentence of viz's; control puts a space where a character is that shows as nothing or changes direction (the set mcp uses for what agents read, `contracts/text.ts`), cuts it at 100, and calls one of which nothing shows "unnamed application"; a name in letters that only look like others is not found out. What viz did check, the host that publishes the description, is said with what that is worth | names, forms, connect, flow |
+| prepare a request and have someone else approve it | the rule comes first on the page and says who gets access: a program on this device, or whoever runs a named site; the return address is marked when it is another site than the publisher's; the tenant is shown before the button works; a grant never exceeds the key, is audited, and can be revoked. This risk stays (below) | connect |
+| have the answer sent somewhere else | control accepts only a registered address and builds every link; the page opens a link only if it is the address it showed (scheme, host, port, path), and says so when it is not | model, connect |
+| use viz to send people elsewhere (an open redirect) | no OAuth endpoint answers with a redirect; the door's only destination is written into it; a refused address is never offered as a link; telling the application takes a press | forms, connect |
+| read the handle, or the page's address, from a `Referer` or a history | the handle is never in an address: it comes in an answer that is not stored and goes back in a request body, and it is worth nothing without an admin key; both pages send `no-referrer` and are replaced in the tab's history | forms, connect, flow |
+| approve what is no longer true: a page left open, or brought back by Back | the page counts the 60 minutes of a document's snapshot with a running clock from control's answer, and then offers only "Try again", which asks control anew; control checks the same limit; a page brought back from the browser's memory is loaded afresh | connect; control's `cimd.test.ts` |
+| approve twice: a double click, two tabs, a retry after a lost answer | one request in flight; point 6; a lost answer is said to be one, and pressing again is safe | connect, flow, once |
+| end a connection somebody else needs, or have a person end their own by a link | control ends only grants of the same application that the same key approved, each named by its id; any other id refuses the whole approval; a dry run ends nothing. The box is not ticked, nothing in the address ticks it, and it is asked anew with another key | earlier, connect, flow |
+| pass for an application the person knows, because the page says that it was connected before | the line comes after signing in, stands beside the key and not beside the name, and speaks of the earlier connection only. What says who asks now stays the rule, the publisher's host and the return address | connect |
+| run a script through a client's name or address | everything is written as text; the app's policy allows no inline script; the door's script is allowed by its hash and the door holds nothing of the request but a percent-encoded link; the facts have a media type no browser renders | forms, connect, flow |
+| find the key in the page | it is typed into a field with no name, held in memory, and dropped when it is replaced, used or the page is left; it is in no storage, address, attribute or message, and is sent only to control's `whoami` and approval, in a header | connect |
+| write facts into the page's address | nothing shown is read from the address; the query goes to control as it came | connect |
+| have viz say their words, by a request that is refused | no answer of an OAuth endpoint repeats text of a request in a sentence of its own: it says which kind of thing is wrong and what viz offers. One scope that viz does not offer is named, when it looks like one (at most 40 of `a-z 0-9 : . _ -`), and never in a title. What the application is told holds only the characters OAuth allows | forms, connect |
+| reach further, after an update of viz, than the person read | point 9 | control's `words-version.test.ts` |
+| use up viz's requests, or an application's address, or the page's own share of them | the door does nothing; the facts are counted per network and per document as the text page was (D70, D99). The approval page and registrations each have a count of their own (`limitSource`), and a request of another site's page that is not a window is refused before it is counted | forms, limits |
+
+*What stays.* (a) A person can be talked into approving a website they did not start from: the page can only say plainly who gets
+the code. For an address on their own device the code reaches only that device, which is why the documentation says to give
+the address the browser failed to open to nobody. (b) A page that opened this one in a window can send that window elsewhere,
+for example to a copy that asks for a key; the browser's address bar is the check, as with every sign-in in a window. It can also put
+another request there after the person has read the first, and so can a window that was opened from this tab earlier, which this page
+cannot see. The facts are then the second one's. The tab's key is not used by itself in a window that another page opened, nor in
+a tab that showed another request before to which there was no answer (`app/src/connect/tab.ts` keeps a hash of its query): the page asks for the key
+again and says why. A person who gives it without reading approves what is in front of them.
+(c) In a tab that is signed in to viz, one press approves, as on every such page. (d) A release puts control in place before the gateway: for
+those seconds a browser is sent to a `/connect` that is a 404, and in the other order the page says that viz is being
+updated. (e) Ten minutes after an approval whose code was never used, the same request can be approved again; that
+grant too ends by itself unless its code is used. (f) A connection the person leaves stays, and so does one the page does not
+know to be the same application's: one that another key approved, and one of an application that registers itself anew at every sign-in, which gives it
+a new id each time. Its name would not do instead, since anyone can take it. `GET /api/v1/control/oauth/grants` shows an admin all of them.
+(g) People behind one address (an office, a carrier) share its counts: enough of them at once are told to wait a minute.
+
+**Why, and the alternatives.**
+- *Where the page lives.* Control could render it: one component, no second request. It would need its own sign-in, theme,
+  fonts, components, focus and waiting rules, all of which the app has, and with a strict policy either scripts of its own
+  or a form that carries the key in its body. The app has the session, so a signed-in tab approves with one press. The price is
+  a request more and a contract between the two, which is written down.
+- *How a browser gets there.* A 303 is one round trip less. It would put a browser without scripts on the app's static
+  document, which cannot say anything about this request or link to its text, and it would be the first redirect any of these
+  endpoints answers with. A page control always shows, with a button to go on, is a step for nothing.
+- *How the details get there.* In the address or its fragment: whoever writes the address writes the facts. As a
+  signed handle in the address: it lands in the history, and still has to be opened by control. Stored by control under an id: a
+  write by anyone who opens a link. A path of its own (`/oauth/request`): a second endpoint with the same checks to keep
+  equal. `application/json`: clients that ask for JSON have been answered with the text since D44.
+- *How the approval is sent.* A form posted to control needs the key in its body, or a cookie, and with a cookie a defence against
+  forged posts. The API's approval exists, takes a header, and is what a terminal uses.
+- *One approval per request.* Without it a retry after a lost answer leaves a grant nobody holds (it ends by itself after ten
+  minutes) and two pages make two grants for one application. Refusing every second approval would leave a person whose answer was lost with no
+  way on. RFC 9700 §2.1.1 asks that a challenge be made for one transaction, and encourages a server to notice when it is not.
+- *Earlier connections.* Ending them with every approval is right for a laptop that signs in again and wrong for the second laptop,
+  whose connection would stop without anybody having asked. viz cannot tell the two apart: an application that publishes its description
+  has one id on every device, and no protocol message says which grant a sign-in replaces. Ending those that have been quiet for
+  a while guesses at the same question. Ticking the box beforehand makes the wrong answer the one a hurried person gives.
+  Saying nothing, as before, left grants that nobody uses until their 90 days were over. `earlier` lists only what the same key
+  approved, because another person's connection is not this person's to end from here.
+- *A version of the words.* Letting a scope grow in silence makes yesterday's approval cover what nobody was asked about. Ending every
+  grant when the words change signs everybody in again for something most do not need. A scope for each addition (one for logs, one for traces)
+  is right for what a person would want to allow by itself; here it would be three boxes for one thing, and every client that asks for `read` would have
+  to learn it. Keeping the text of the words with each grant tells a person but no program what was allowed.
+- *Telling a website that the person declined.* Doing it with the press on Decline is the usual way of OAuth, and it opens a site that the person has just refused, with viz's own link.
+  Never telling it leaves an honest application waiting until its request times out. A second button costs one press for those who want it. A program on the person's
+  own device is told at once: nothing opens that was not running already.
+- *Decline while an approval is on its way.* It could end the wait and say "Declined", but the approval was sent and may stand. So Decline cannot be pressed then, and after
+  2 s "Stop waiting" leads to what the page says of an approval without an answer: it may have gone through, and Approve is safe to repeat.
+- *What may be said once an approval was sent.* From the press on no sentence of the page says that nothing was approved or allowed, until viz has answered: also not when
+  a press does not count, the key stops working, the request is over, or the page is loaded again. For the last the tab keeps a hash of the request from the press to
+  the answer. Words that claim nothing for anybody would need no such mark, but most people who open the page want to know that closing it allows nothing.
+  If the hour of the page ends while an approval is on its way, the page waits for its answer: control decides whether it came in time, not the page's clock.
+- *A limit of the tenant.* Letting the person press and then refusing teaches them that Approve does not work. The dry run knows, so the page says it first.
+- *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
+  other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.
+- *Asking for the key every time*, also in a signed-in tab, would add a paste to every approval and teach people to paste admin keys
+  into pages that ask for them.
+
+**Would change if.** People sign in to viz (OIDC) instead of pasting keys: the field goes, the session approves, and if it is a cookie,
+the approval needs its own defence against forged requests. Approvals of websites are abused: a tenant setting that
+allows only named publishers. Clients say which grant a new sign-in replaces: it ends without a question. Browsers agree on an opener policy that keeps a window's closed state and nothing else:
+`/connect` takes it.
 
 ## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
 
@@ -6981,7 +7138,7 @@ ordinary way showed no latency at all.
     "Decode limits"). At most six of its batches are in memory at once (seven while they are fingerprinted), one for each shard being written to;
     the points of one series go next to each other, so that its labels are in as few batches as can be; all
     its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
-    at most 128 MiB (`maxLabelBytes`, OTLP metrics), and what is compared in vain to find its series again at
+    at most 32 MiB (`maxLabelBytes`, OTLP metrics; 128 until 2027-01-01), and what is compared in vain to find its series again at
     most 131,072 entries or bytes (metrics). Past one of them the request is a 413 that says to send smaller
     or separate requests, and nothing of it is stored; only histograms and summaries past `maxLabelBytes` are
     refused one by one, as in (10).
@@ -7034,12 +7191,15 @@ ordinary way showed no latency at all.
   wait. A request of at most six batches keeps them all; of a larger one each is made for its fingerprint and
   made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
   ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
-  64 MiB of one tenant, so a request that needed more could never be stored whole. **128 MiB**: four exports of
-  2,048 default histograms read about 59 MiB (modelled), with a resource of 5 attributes. With the 17 of the Java
-  agent 512 histograms in 16 exports reach the limit, and a quarter of their points are refused (measured in the
-  second review), far below the other limits. That is a sender that catches up; the documented batches of 500 are
-  far from it. A request at the limit takes 0.45 to 1.1 s of CPU, the most with 120 labels of a few bytes (measured
-  here, Node 22). Half the limit would take half of that and refuse ordinary histograms sooner, twice would take 2 s.
+  64 MiB of one tenant, so a request that needed more could never be stored whole. **32 MiB**: this replaces
+  128 MiB, which was what ordinary requests needed while the labels of a resource were read for every point. Now the series
+  of a point is found again by the point's own attributes, and a resource is read for each series, of which the
+  decoded size allows 16 MiB. Requests of 8,192 points with resources of 18 and 48 attributes read 5 to 30 MiB, and
+  512 histograms in 16 exports 12 MiB where it was 140 (measured here); the last are all stored now, where the limit refused a part.
+  *Looking for every point from the first one on* was slower for what most senders send, each series once: 5 to 15%
+  (measured here). So the look starts after 4 MiB of labels, which the points before it may have to be read for
+  once more. *A hash of the series from hashes of its parts* would read a resource once for a request, but `series_id` is
+  FNV-1a over all labels in order (`contracts/BATCH.md`), and is stored.
   **131,072**: of 100,000 series about five pairs
   share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
 - *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
@@ -7890,6 +8050,96 @@ change is what the eye follows.
 **Would change if** a session of the budget on the machine it is judged on reads over 100 ms again (`third-review.md`, the
 session rule), or people are seen to miss the line when it is up for a few frames only: then its first showing moves later
 than 400 ms, not its end.
+
+## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; a deploy checks what it deployed, or says what nobody checked; and a release that takes something away is refused until that is acknowledged
+
+**Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
+versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
+the token every deploy has. The next deploy reads it before it uploads anything (`deploy/lib/good.mjs`):
+- What serves is that release: it goes back to that, as before.
+- What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
+  smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
+- The recorded release may not be restored over what has run since (the rules of every rollback, D46, D53, D69): it goes back to
+  what serves, if that is one whole release and may be restored.
+- Neither may, or no whole release is known: it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts. A promotion that fails
+  still puts the Workers it had promoted back to what they served seconds before, if that was one whole release.
+
+A rollback of some Workers is recorded as the mix it leaves, and as one that no smoke test passed.
+
+The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
+that Worker are restored. A record that cannot be read or written never fails a deploy.
+
+**Why.** The way back used to be whatever served when a run started. A deploy that was killed half-way left some Workers of
+the broken release serving, and the run that was meant to repair it kept those as "previous" and put them back. The bucket
+is one place that a run of the workflow, a laptop and a stage can all read and write with what they have; it outlives the
+workflow's artifacts, and goes away with a stage. A read after a write is consistent there.
+
+**Alternatives.** (a) Cloudflare's own list of deployments: it says what served, not what passed, and holds each Worker's
+history separately. (b) The artifact of the last successful workflow run: 90 days, needs a permission the deploy job does
+not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
+rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
+
+**Decision, what a deploy checks.** With a key in `SMOKE_KEY` the smoke test asks what a sender, a person, an agent and a rule
+would (`deploy/lib/checks.mjs`): samples, log lines and a trace are written and must come back, exactly; 4.5 MB of log lines, more
+than an ingest shard keeps to itself, must come back from a file in R2, because a viz that acknowledges and never stores passes
+every other check; `whoami` and one tool of `/mcp` must answer; and the tenant's rules must be evaluated. With a key that may
+write rules the check keeps a recording rule of its own while it runs, and its result must come back; with one that may only read them
+it asks when the tenant's watchdog was last evaluated. Everything written carries the run's id and leaves with the tenant's
+retention. Without a key the deploy passes on the rest, and its summary, the run's annotations and `smoke.json` carry a warning
+that names what was not checked and how to set the key.
+
+**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that stored
+nothing would have been called healthy, and one line of a log said so.
+
+**Alternatives.** (a) A deploy without a key fails: then nobody can release until the owner has set it, also a repair. (b) The
+one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just released, each taking up
+to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for one secret. (c) A key the
+deploy makes for itself with the credentials it has, for a tenant of its own: no chore and nothing long-lived outside Cloudflare,
+but control has to accept a key it did not make. It is built apart from this and needs a security review of its own. (d) viz checks
+itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path from outside works.
+
+**Decision, what is not held against a release.** The same checks run before the upload too. A key that `whoami` refuses, or that lacks
+`write` or `read`, is asked again after the deploy; the checks are made if it works by then, and it is treated as no key if not. Where it is refused both times and what
+served was not a release that passed, the deploy ends with exit 1, and nothing is recorded or put back. A check that had failed already does not put the release that served back when nothing
+else fails: the new one stays, the deploy fails and says so, and the release is not recorded as good. This holds only where what served is
+what the deploy would go back to: that a stopped deploy's broken half failed says nothing of the last good release, which is then put back. `no_automatic_rollback` (`VIZ_NO_ROLLBACK=1`)
+does the same whatever the smoke test finds.
+
+**Why.** An expired key would have rolled back every healthy release after minutes of serving it, and the release that repairs a stuck flush
+would have been replaced by the broken one, because a backlog drains more slowly than a smoke test waits. A 401 does not say whether the key or what answers is at
+fault: after a stopped deploy of a release that refuses every key, the same release again would have passed and taken the place of the last good one on record. So a refusal
+counts against the key alone only where what served had passed. It is no reason to go back either, because the key may really have expired. *Cost:* one more run of the
+checks, some seconds and 4.5 MB of log lines where viz works, up to a minute and a half where it does not (modelled from their
+time limits). *Risk taken:* a check that fails once by chance before the deploy, and then for a reason of the release's, does not roll back;
+the deploy still fails, names it and gives the command that puts the older release back. And a second repair, after a first that stayed without
+passing, goes back to the last good release unless `no_automatic_rollback` is set, and a push to `main` cannot set it: the tool cannot tell a trouble of viz's surroundings from one of the first repair's.
+The plan, the summary of the release that stayed and the summary after such a rollback say so.
+
+**Alternatives.** (a) Refuse a deploy whose key does not work: then an expired key blocks a repair. (b) Only the input: whoever repairs a
+viz in a hurry has to know of it beforehand. (c) Give the checks more time: a backlog has no bound, and a release that is broken would serve longer.
+
+**Decision, what a release may take away.** `release.mjs plan` and `deploy` compare each Worker with the version it replaces. A
+binding, a setting, a cron or a queue consumer that the new one lacks, or that points somewhere else, is named, and the release is refused (exit 3, before
+anything is uploaded) until each is acknowledged by name: `Drops: viz-ingest/NAME` as a trailer of a commit in the release, the
+workflow's input, or `VIZ_ACK_MIGRATIONS` in a shell.
+
+**Why.** A Worker without its queue or its cron answers every request and stores nothing. Nobody removes one by accident and
+notices it in a log.
+
+**Alternatives.** (a) Only a warning: a deploy from the workflow has no reader. (b) A list of allowed losses in `workers.json`: it
+would have to be emptied again after each release, or the next loss of the same name passes. (c) Compare with the last release's
+config in Git: it says what was meant, not what serves.
+
+**Decision, whether the start page draws.** The build is opened in Chrome where it is made, and its description says what the page
+drew. A build whose page draws nothing is not handed over. The machine that holds the Cloudflare token never opens it. Where there
+is no Chrome the build passes, with a warning in the log and again in the smoke test's.
+
+**Alternatives.** (a) Open the page after the deploy, from the deploy job: that runs the page's code beside the token. (b) Look for a
+root element in the document: it is there also when the script throws.
+
+**Would change if.** The deploy's own key, (c) under what a deploy checks, passes its review (then a deploy without `SMOKE_KEY` makes its own); people sign in, and a
+deploy can be a principal of its own; a loss is refused so often without cause that people acknowledge it unread; or the last good
+release has to be known to something that does not hold the deploy's token.
 
 ## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 

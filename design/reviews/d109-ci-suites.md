@@ -6,7 +6,7 @@ CI-1 to CI-14 are those of `9893267c`, where each finding stood.
 
 ## Verdict at `09604d5b`: approve
 
-No blocker, no open major. CI-1 to CI-13 are repaired; CI-14 goes to the deploy tooling's owner; CI-15 to CI-17 are new, small, and need not hold up the
+No blocker, no open major. CI-1 to CI-13, CI-16 and CI-17 are repaired; CI-14 is half done and CI-15 is a named limit of the app; neither need hold up the
 merge. The checks on `09604d5b` had not ended when I did (04:52 UTC: "Browsers" 25 of 29 green and 4 running, CI partly waiting for runners, no failure): merge when they are green. Before the merge of `main`, all 29 jobs of
 "Browsers" were green at `008fb651` and all of CI at `84e78a26`.
 
@@ -25,9 +25,9 @@ merge. The checks on `09604d5b` had not ended when I did (04:52 UTC: "Browsers" 
 | CI-11 | minor | repaired: `80b3a0ba`, `0572002d`, `04cd9d54` | the seven mutants that had survived, and A5, are killed |
 | CI-12 | minor | done | the design review below: **approve** |
 | CI-13 | minor | repaired: `97ca2663` (`deployment: false`) | read, against GitHub's documentation only: the workflow has not run yet |
-| CI-14 | minor | open | not looked at again |
-| CI-15 | minor | open, new; `main` has it too | measured |
-| CI-16, CI-17 | nit | open, new | run; mutant H2 |
+| CI-14 | minor | half: it says how far it is | see below |
+| CI-15 | minor | open; named in `app/README.md` | measured |
+| CI-16, CI-17 | nit | repaired | see below |
 
 ## Design review of the two small changes: approve
 
@@ -67,13 +67,16 @@ after, so colour, type and words are untouched. No finding above a nit:
 400; at 400 px `service_red` goes up by 221 and `services_overview` by 196. Twice each, with the same numbers, and much the same on `main` (297, 461, 220, 192). The panel one was reading is
 then outside the window. In Chromium and Firefox the page never goes up. *Cause:* CI-1's: `PanelView.tsx` exchanges a panel's body without `HeldBody`. *Fix:* use it there
 too, or name this in `app/README.md`, "In Firefox and WebKit". WebKit on Linux is not Safari.
+**Named there (D120)**, not changed: `HeldBody` adds two layouts to every panel's answer, which nobody has measured on a dashboard of twenty.
 
 **CI-16 (nit). `up` deploys a stage before it refuses a directory that still holds keys.** `e2e/README.md` promises the refusal. Run with stand-ins for everything that calls
 Cloudflare and an `owner.key` in `--state`: the name is looked up, the stage is deployed, and only then `bootstrap.mjs` says "exists … Nothing was done", exit 1. The stage stays
 until `down`, and the next `up` finds its name taken. `all` has a directory of its own and is not affected. *Fix:* let `up` look for the two key files before it deploys.
+**Repaired (D120):** it looks before it asks Cloudflare anything (`deploy/test/e2e-stage.test.mjs`).
 
 **CI-17 (nit). No check holds that `HeldBody` gives the height back.** Mutant H2 leaves it for good (a short table above a tall blank) and all 156 checks of `app` pass. The
 code is right: my probe found no `min-height` left in any engine. *Fix:* one check after a change of form.
+**Repaired (D120):** `app/e2e/app.cjs` looks for a height that stayed after each change of form or unit; H2 fails it.
 
 ### Not of this branch, seen in its checks
 
@@ -183,6 +186,8 @@ settings of the environment cannot be read from here. *Fix:* an environment of i
 **CI-14. The deletion of a stage removes R2 objects one at a time** (`deploy/resources.mjs`, `destroy`): about 3 a second in S18 and S19, so the
 45 minutes of the job are about 9,000 objects (modelled). It uses the account's API limit together with a production deploy that runs at the
 same time. The suites write far fewer today; nothing checks it.
+**Half done (D120):** the deletion says how many objects there are, every half minute how many are left and about how long they take, and that it goes
+on when it is run again (`deploy/test/resources.test.mjs`). It is as slow as it was.
 
 ### Found and repaired while this review ran
 

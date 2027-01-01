@@ -298,6 +298,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
 - **Happens.** "> 500" and "> 1.00e+3", in the list, on the page and in the text form.
 - **Cause.** Only units the chart knows are printed, and three significant digits are kept (`app/src/monitors/model.ts:265`).
 - **Fix, small.** Print an unknown unit after the number; write numbers up to a million in full.
+- **Repaired in #59** (D118), as proposed: "> 1,000 messages".
 
 ### APP-F12 (minor): infinite values and NaN are empty cells
 
@@ -306,6 +307,7 @@ Major: it misleads, or breaks what is documented, in an ordinary case. What misl
   answer has the values: `+Inf`, `NaN`.
 - **Cause.** `app/src/lib/series.ts:104` makes them gaps, which is right for the line and wrong for the figures.
 - **Fix, small.** Carry the last value as it came for the legend, the table and the text.
+- **Repaired in #59** (D118), and the lowest and highest too: "last +Inf, lowest 1/s, highest +Inf; +Inf is not drawn".
 
 ### APP-F13 (minor): a variable with several values shows one of them
 

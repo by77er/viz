@@ -14,12 +14,13 @@ import {
   OAUTH_LIMITS,
   OAUTH_SCOPES,
   OAUTH_SCOPE_INCLUDES,
+  OAUTH_WORDS_VERSION,
   type OAuthScope,
   credentialExpiresAt,
   hostAliases,
   oauthResources,
 } from '../../contracts/oauth'
-import { INVISIBLE_CLASS } from '../../contracts/text'
+import { BLANK_SIGNS, INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { B62, randomId } from './util'
 
@@ -420,7 +421,12 @@ export interface AuthzRequest {
    * it cannot verify a URL client id and refuses the approval (`client-unknown`).
    */
   client_doc?: string
+  /** The wording of the scopes that this request was shown in (`OAUTH_WORDS_VERSION` of the release that made it). Absent: 1. Added within version 1 of `oauth.request`. */
+  words?: number
 }
+
+/** The wording a grant is recorded under: what the person was shown, and never one that this release does not know. */
+export const wordsShown = (r: Pick<AuthzRequest, 'words'>): number => Math.min(r.words ?? 1, OAUTH_WORDS_VERSION)
 
 export const encodeRequest = (r: AuthzRequest): string => b64url(utf8(JSON.stringify(r)))
 
@@ -436,29 +442,31 @@ export function decodeRequest(handle: unknown): AuthzRequest | null {
     if (r.state !== null && (typeof r.state !== 'string' || r.state.length > OAUTH_LIMITS.stateLength)) return null
     if (!CODE_CHALLENGE.test(r.code_challenge) || redirectProblem(r.redirect_uri) !== null) return null
     if (r.client_doc !== undefined && (typeof r.client_doc !== 'string' || r.client_doc.length > 12_000)) return null
-    return { v: 1, client_id: r.client_id, redirect_uri: r.redirect_uri, scope: r.scope as OAuthScope[], code_challenge: r.code_challenge, state: r.state ?? null, resource: r.resource, ...(r.client_doc !== undefined ? { client_doc: r.client_doc } : {}) }
+    if (r.words !== undefined && !(Number.isSafeInteger(r.words) && r.words >= 1)) return null
+    return { v: 1, client_id: r.client_id, redirect_uri: r.redirect_uri, scope: r.scope as OAuthScope[], code_challenge: r.code_challenge, state: r.state ?? null, resource: r.resource, ...(r.client_doc !== undefined ? { client_doc: r.client_doc } : {}), ...(r.words !== undefined ? { words: r.words } : {}) }
   } catch {
     return null
   }
 }
 
 const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
+const WHITE = new RegExp(String.raw`[\s${BLANK_SIGNS}]+`, 'gu')
 /** Marks drawn over or under the letter before them. Tibetan and pointed Hebrew put three on one letter; more are drawn over the lines beside it. */
 const TOO_MANY_MARKS = /([\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]+/gu
 const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
 /**
  * Untrusted text from a client (its name), made safe to show as one line: what shows as nothing becomes a space, white space is
- * one space, letters are in one form (NFC) with at most three marks each, and it is cut, between letters. The empty braille cell (U+2800)
- * counts as white space: it draws a blank, though Unicode calls it a sign. A name of which nothing shows is "unnamed
- * application". Doing it again changes nothing.
+ * one space, letters are in one form (NFC) with at most three marks each, and it is cut, between letters. A sign that is drawn as a blank
+ * (contracts/text.ts, `BLANK_SIGNS`) counts as white space. A name of which nothing shows is "unnamed application". Doing it
+ * again changes nothing.
  */
 export function displayName(s: string): string {
   const one = s
     .replace(INVISIBLE, ' ')
     .normalize('NFC')
     .replace(TOO_MANY_MARKS, '$1')
-    .replace(/[\s\u2800]+/g, ' ')
+    .replace(WHITE, ' ')
     // A mark at the start has no letter of the name to stand on: it would be drawn over whatever is before the name.
     .replace(/^[\s\p{M}]+/u, '')
     .trimEnd()
