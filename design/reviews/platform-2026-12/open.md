@@ -18,13 +18,12 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | MCP-F19 | [mcp](mcp.md) | What the documents leave out or have wrong |
 | MCP-F20 | [mcp](mcp.md) | `get_schema` is larger than it says |
 | MCP-F21 | [mcp](mcp.md) | Nits |
-| DOC-F19 | [docs](docs.md) | Nits |
+| DOC-F19 | [docs](docs.md) | The link for Cursor stands under "VS Code" |
 | MON-F17 | [monitors](monitors.md) | `noData: alerting` with an expression advises a field that the API refuses |
 | APP-F23 | [app](app.md) | Settings says that a key's last use is reported every hour, and nothing reports it |
 | APP-F24 | [app](app.md) | Help and "Getting started" are behind the app |
 | APP-F26 | [app](app.md) | Nits |
 | OPS-F2 (major) | [ops](ops.md) | Nothing tells an operator that something is wrong (what to do is in `deploy/RUNNING.md`) |
-| OPS-F15 | [ops](ops.md) | The cost goes by requests, and no page tells the person who sets up a sender |
 
 ## Only a deployment, or the Cloudflare account, shows it
 

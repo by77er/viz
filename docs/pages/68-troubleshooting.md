@@ -79,7 +79,7 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 
 ### `trace ingest rate limit reached`, `log ingest rate limit reached` {#rate}
 
-Status 429. Your tenant sends more spans or log records in a second than [its settings](/docs/control#limits) allow. Nothing of the request is stored. Senders try again by themselves, so a short peak is no loss. If it lasts, send less or raise the limit.
+Status 429. Your tenant sends more bytes of traces or of logs in a second than [its settings](/docs/control#limits) allow. Nothing of the request is stored. Senders try again by themselves, so a short peak is no loss. If it lasts, send less or raise the limit.
 
 ### `retry the whole request` {#try-again}
 
@@ -171,4 +171,4 @@ curl -sS https://viz.bitcru.sh/healthz
 
 Then tell whoever runs this viz the time and the address of your request.
 
-[Errors, limits and retries](/docs/errors-and-limits) has every error code, and which answers are worth a second try.
+[Error codes and limits](/docs/errors-and-limits) has every code, and says which requests to send again.

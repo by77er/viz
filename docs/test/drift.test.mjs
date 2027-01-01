@@ -5,7 +5,7 @@
 // /openapi.json and the tables made from it: openapi.test.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 
@@ -168,6 +168,31 @@ test('every error code a page names is one the code raises, and every one is lis
     }
   }
   assert.deepEqual([...bad], [], 'kebab-case names on the pages that are not error codes')
+})
+
+test('the messages that Troubleshooting quotes are in the services\' source, word for word', () => {
+  // Every code span of a heading, and the whole sentences in the text. A word that the source fills in (a scope, a number, a plural) may stand for a
+  // placeholder there, and an ellipsis on the page for anything. That a deployment sends them: DOC-46.
+  const NOT_OURS = ['PERMISSION_DENIED'] // what an SDK prints
+  const page = md['/docs/troubleshooting.md'].replace(/```[^]*?```/g, '')
+  const quoted = new Set([...page.matchAll(/^### .*$/gm)].flatMap((h) => spans(h[0].replace(/ \{#[^}]*\}$/, ''))))
+  for (const s of spans(page)) if (s.split(' ').length > 3 && !/^(GET|POST|PUT|DELETE) /.test(s)) quoted.add(s)
+  const source = ['edge', 'query', 'mcp', 'control', 'ruler', 'deploy/gateway', 'contracts', 'engine/logql', 'engine/promql', 'engine/traceql', 'engine/wasm-query']
+    .flatMap((d) => { const at = join(ROOT, d, existsSync(join(ROOT, d, 'src')) ? 'src' : ''); return readdirSync(at, { recursive: true }).filter((n) => /\.(ts|rs|mjs)$/.test(n) && !/node_modules|test/.test(n)).map((n) => readFileSync(join(at, n), 'utf8')) })
+    .join('\n').replace(/\\(['"`])/g, '$1')
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const filled = String.raw`'?(?:\$?\{[^\n]{0,80}?\}[a-zA-Z]*)'?`
+  const said = (message) => message.split('…').map((x) => x.trim()).filter(Boolean).every((part) => {
+    if (source.includes(part)) return true
+    const words = part.split(' ')
+    for (let i = 0; i < words.length; i++) for (let n = 1; n <= 2 && i + n < words.length + (i > 0); n++) {
+      const around = [words.slice(0, i), words.slice(i + n)].map((w) => esc(w.join(' ')))
+      if (around.join('').length > 8 && new RegExp([around[0], filled, around[1]].filter(Boolean).join(' ?')).test(source)) return true
+    }
+    return false
+  })
+  assert.ok(quoted.size > 30, `${quoted.size} messages read`)
+  assert.deepEqual([...quoted].filter((m) => !NOT_OURS.includes(m) && !said(m)), [], 'quoted, and nothing in viz says it')
 })
 
 test('the address that an error gives as its type leads to the row of its code, for every code that the services raise', () => {

@@ -11,8 +11,8 @@ const document = combinedOpenApi(control, ruler, 'https://viz.bitcru.sh')
 
 /** What the document says of every path at once (`info.description`), and the answer to a method that it does not list. */
 const ANYWHERE = [405, 500, 502]
-/** Names that change nothing: a tenant, as the tests of its isolation try to name it, and a parameter that status/tsdb reads and has no use for. */
-const IGNORED = /tenant|org|^(namespace|cell|key|user|lookback)$/i
+/** Names that change nothing: a tenant, each way the tests of its isolation try to name it, and a parameter that status/tsdb reads and has no use for. */
+const IGNORED = /^(_*tenant(_?id)?_*|org(id)?|x-scope-orgid|namespace|cell|key|user|lookback)$/i
 
 const typeOf = (x) => x.headers.get('content-type') ?? ''
 /** A body as the schemas see it: parsed when it is JSON, text otherwise, and nothing when there is none. */
