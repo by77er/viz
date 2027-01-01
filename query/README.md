@@ -1016,9 +1016,9 @@ shard, no leaf and no R2 object.
 - A query that does not parse is 400 with the place, as for the query. A signal the deployment does not answer
   (`QUERY_SIGNALS`) is 422 `unsupported`, and another `lang` 400.
 
-Verified by `test/sigplan.test.ts` (27 tests; mutants 137 to 145): every query of two fixture tenants is planned and then run, and the files,
+Verified by `test/sigplan.test.ts` (29 tests; mutants 137 to 147): every query of two fixture tenants is planned and then run, and the files,
 bytes and rows compared with the run's cost headers; every limit is lowered until the query is refused and the two refusals
-compared. The whole suite with it on 2027-01-01, `main` as of #70: 273 of 273 in 28 files; `tsc` reports the two bench fixtures that are not
+compared. The whole suite with it on 2027-01-01, `main` as of #75: 275 of 275 in 28 files; `tsc` reports the two bench fixtures that are not
 committed and nothing else.
 
 ### Which shard holds which signal
@@ -2051,7 +2051,7 @@ unchanged (`3065dd00fc9054f9`).
 | 116 | D72: a trace query sends its window, not its bound | `completeness` › every trace named is whole … |
 | 117 | D72: a span or log read sends no range | `signals` › … the ones outside the query do not; … read inside each query's bound |
 
-**The plan of a trace or log query (D110)**, mutants 137 to 145 of `tools/mutants.mjs` (2027-01-01, on a scratch tree, the shared tree's files unchanged: **9 of 9 killed**). 142 and 144 survived their first run, in December: a fixture without a trace near
+**The plan of a trace or log query (D110)**, mutants 137 to 147 of `tools/mutants.mjs` (2027-01-01, on a scratch tree, the shared tree's files unchanged: **11 of 11 killed**). 142 and 144 survived their first run, in December: a fixture without a trace near
 the edge of a range, and one whose row groups all hold several streams, could not tell the difference. The tests that
 kill them now were written for them.
 
@@ -2066,6 +2066,8 @@ kill them now were written for them.
 | 143 | a log query is planned over the range of its first selector only | a query that reads two ranges is planned over both |
 | 144 | a log plan calls every row it reads certain | rows that are sure to be held are told from those that may be |
 | 145 | the plan gives the other signal's limit on rows | says how many rows one query may hold … |
+| 146 | a text over the limit is planned, though the query would be refused | a text longer than a query may be is refused as the query is, before it is parsed |
+| 147 | a failure of the engine is taken for a query of metrics | only a refusal of the text makes a TraceQL query one of metrics … |
 
 **The review of spans and logs end to end, M-1, M-2, m-3, m-4 (2026-11-19, 12:41 to 13:14 UTC, load
 average 3 to 10, on scratch trees; `node tools/mutants.mjs 98 … 110`): 13 of 13 killed**, the

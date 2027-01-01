@@ -1103,6 +1103,20 @@ const MUTANTS = [
     find: "rowsLimit: q.lang === 'logql' ? c.limits.maxLogRows : c.limits.maxSpans,",
     replace: "rowsLimit: q.lang === 'logql' ? c.limits.maxSpans : c.limits.maxLogRows,",
   },
+  {
+    name: 'D110: a text over the limit is planned, though the query would be refused',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: "  // As the query itself: a text over the limit is refused before it is parsed, so there is nothing to plan.\n  checkLength(c, q.query)\n",
+    replace: '',
+  },
+  {
+    name: 'D110: a failure of the engine is taken for a query of metrics',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: "    if (!(e instanceof QueryError && e.errorType === 'bad_data')) throw e\n",
+    replace: '',
+  },
 ]
 
 /** What a mutant changes in its file: [find, replace] pairs, applied in order. */

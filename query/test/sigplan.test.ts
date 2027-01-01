@@ -8,8 +8,11 @@ import { env } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { SignalPlan } from '../../contracts/engine'
 import { makeKey, setPool } from '../../edge/test/helpers'
+import { QueryError } from '../../engine/wasm-query/js/index'
 import { clearLimitsCache } from '../src/config'
+import type { Context } from '../src/coordinator'
 import query from '../src/index'
+import { signalPlan } from '../src/signals'
 import seed1 from './fixtures/signals/seed-1.json'
 import seed2 from './fixtures/signals/seed-2.json'
 import { type Case, type Fixture, flushSignals, load, post } from './signals-load'
@@ -246,6 +249,35 @@ describe('whose data, and which queries', () => {
       expect([res.status, body.errorType], `${lang} ${expr}`).toEqual([400, 'bad_data'])
       expect(body.error).toMatch(at)
     }
+  })
+
+  it('a text longer than a query may be is refused as the query is, before it is parsed', async () => {
+    await limits(w.a, { maxQueryBytes: 200 })
+    const range: [string, string][] = [['start', '1795041000'], ['end', '1795042800']]
+    const long = (q: string) => q + ' '.repeat(201 - q.length)
+    for (const [lang, path, name, expr] of [
+      ['traceql', '/api/search', 'q', '{ }'],
+      ['traceql', '/api/metrics/query_range', 'q', '{ } | rate()'],
+      ['logql', '/loki/api/v1/query_range', 'query', '{service_name="a"}'],
+      // No query at all: refused for its length all the same, not for its first sign.
+      ['logql', '/loki/api/v1/query_range', 'query', ')'],
+    ] as const) {
+      const planned = await planRes(w.a.key, [['lang', lang], ['query', long(expr)], ...range])
+      const body = await planned.json<{ errorType: string; error: string }>()
+      expect([planned.status, body.errorType], `${lang} ${expr}`).toEqual([422, 'execution'])
+      expect(body.error).toContain('query exceeded limit max_query_bytes: 201 bytes')
+      const asked = await run(w.a.key, { path, params: [[name, long(expr)], ...range] })
+      expect([asked.status, (await asked.text()).trim()]).toEqual([422, body.error])
+      expect((await planRes(w.a.key, [['lang', lang], ['query', long(expr).slice(1)], ...range])).status).not.toBe(422)
+    }
+  })
+
+  it('only a refusal of the text makes a TraceQL query one of metrics: any other failure of the engine is answered as it is', async () => {
+    const asked: string[] = []
+    const failing = { limits: { maxQueryBytes: 1000 }, cost: {}, engine: { tqPlan: (kind: string) => { asked.push(kind); throw new QueryError('execution', 'the engine has no room left') } } }
+    const q = { lang: 'traceql', query: '{ }', instant: false, startNs: 0n, endNs: 1n, stepNs: 1n } as const
+    await expect(signalPlan(failing as unknown as Context, q)).rejects.toThrow('the engine has no room left')
+    expect(asked).toEqual(['search'])
   })
 
   it('a parameter it cannot use is refused, not ignored', async () => {

@@ -29,7 +29,7 @@ import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledge
 import type { SignalFilePlan, SignalPlan, TraceReadPlan } from '../../contracts/engine'
 import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile, type Planned, checkDeadline, fetchFiles, growingReservation, hooks, inPrecedenceOrder, isolateBudget, liveSessions, openSession, plannedBytes, readTails, refusals, reserveBytes } from './coordinator'
 import { signalByte, signalShards } from './shards'
-import type { SignalBudget } from '../../engine/wasm-query/js/index'
+import { QueryError, type SignalBudget } from '../../engine/wasm-query/js/index'
 import { MAX_NS, NS_PER_MS, msRange } from './sigparams'
 import type { TenantLimits } from './config'
 
@@ -961,6 +961,8 @@ function refusalOf(check: () => void): SignalPlan['refusal'] {
  * nothing after them: the ledger is read (one call for each table), no shard, leaf or R2 object is.
  */
 export async function signalPlan(c: Context, q: PlanRequest): Promise<SignalPlan> {
+  // As the query itself: a text over the limit is refused before it is parsed, so there is nothing to plan.
+  checkLength(c, q.query)
   c.cost.pruning = pruning() ? 'fragments' : 'off'
   const answer = (returns: SignalPlan['returns'], rounds: Round[], rows: Round | null, partial: boolean, refusal: SignalPlan['refusal']): SignalPlan => {
     const listed = rounds.reduce((a, r) => a + r.listed, 0)
@@ -1031,7 +1033,9 @@ export async function signalPlan(c: Context, q: PlanRequest): Promise<SignalPlan
 function traceRead(c: Context, q: PlanRequest): { plan: TraceReadPlan; returns: 'traces' | 'numbers' } {
   try {
     return { plan: c.engine.tqPlan('search', q.query, q.startNs, q.endNs, 0n), returns: 'traces' }
-  } catch {
+  } catch (e) {
+    // Only a refusal of the text says that it is no search; any other failure is its own.
+    if (!(e instanceof QueryError && e.errorType === 'bad_data')) throw e
     return { plan: c.engine.tqPlan('range', q.query, q.startNs, q.endNs, q.stepNs), returns: 'numbers' }
   }
 }
