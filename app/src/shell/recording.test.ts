@@ -208,14 +208,33 @@ describe('a recording', () => {
     expect(asked).toBe(1)
     // Said in the API's words, with when, and without a mark: there is nothing for the reader to do.
     const html = renderToStaticMarkup(createElement(LimitedState, { error: limited, retryAt: performance.now() + 56_000 }))
-    expect(html).toMatch(/^<div class="vz-empty" role="status"/)
     expect(html).not.toContain('vz-mark')
-    expect(html.replace(/<[^>]+>/g, '')).toBe('Waiting to ask againToo many queries from this address: the demo answers 120 a minute to each. Asked again in 56 s.')
+    expect(html.replace(/<[^>]+>/g, '')).toBe('Waiting to ask againToo many queries from this address: the demo answers 120 a minute to each. Asked again in about a minute.56 s left')
     // Nothing else is asked again, on a recording or live.
     expect(askAgainLater(new PromApiError('unavailable', 'busy', 503), () => void asked++)).toBeNull()
     setRecording(null)
     expect(askAgainLater(limited, () => void asked++)).toBeNull()
     expect(errorAdvice(limited, 1, 10, 'Ctrl')).toBe('The API was busy. Run the query again in a moment.')
+  })
+
+  it('announces the limit once: the words of the status region stand still while the seconds run', () => {
+    const error = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 60_000)
+    vi.useFakeTimers()
+    const retryAt = performance.now() + 60_000
+    const regions = new Set<string>()
+    const seconds = new Set<string>()
+    for (let s = 0; s <= 61; s++) {
+      const html = renderToStaticMarkup(createElement(LimitedState, { error, retryAt }))
+      const live = [...html.matchAll(/<(\w+)[^>]* (?:role="(?:status|alert)"|aria-live="[^"]*")[^>]*>(.*?)<\/\1>/g)]
+      expect(live).toHaveLength(1)
+      regions.add(live[0]![2]!)
+      seconds.add(/<p aria-hidden="true"[^>]*>(.*?)<\/p>/.exec(html)![1]!.replace(/<[^>]+>/g, ''))
+      vi.advanceTimersByTime(1000)
+    }
+    expect([...regions]).toEqual(['Too many queries from this address: the demo answers 120 a minute to each. Asked again in about a minute.'])
+    expect([...seconds].slice(0, 2)).toEqual(['60 s left', '59 s left'])
+    expect([...seconds].at(-1)).toBe('Asking now')
+    expect(seconds.size).toBe(61)
   })
 
   it('writes the year of a date that a reader could take for another year\'s; live, as ever', () => {

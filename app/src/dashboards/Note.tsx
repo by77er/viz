@@ -96,10 +96,10 @@ function inlineParts(line: string): Part[] {
 /** Whether a list is a way on: each of its items begins with a link. Pure. */
 export const leadsOn = (b: NoteBlock): boolean => b.kind === 'list' && !b.ordered && b.lines.every((l) => inlineParts(l)[0]?.href !== undefined)
 
-function Inline({ line }: { line: string }) {
+function Inline({ line, parts = inlineParts(line) }: { line: string; parts?: Part[] }) {
   return (
     <>
-      {inlineParts(line).map((p, i) =>
+      {parts.map((p, i) =>
         p.strong ? (
           <b key={i}>{p.text}</b>
         ) : p.code ? (
@@ -115,6 +115,21 @@ function Inline({ line }: { line: string }) {
         ),
       )}
     </>
+  )
+}
+
+/** An item of a list of links: the link, and its explanation as one block beside it, so that a second line stands under the first. */
+function LinkItem({ line }: { line: string }) {
+  const [link, ...rest] = inlineParts(line)
+  return (
+    <li>
+      <Inline line={line} parts={[link!]} />
+      {rest.length > 0 && (
+        <span>
+          <Inline line={line} parts={rest} />
+        </span>
+      )}
+    </li>
   )
 }
 
@@ -139,8 +154,14 @@ export function Note({ markdown, level, lead }: { markdown: string; level: 2 | 3
                 </li>
               ))}
             </ol>
+          ) : leadsOn(b) ? (
+            <ul key={i} className="vz-links">
+              {b.lines.map((l, j) => (
+                <LinkItem key={j} line={l} />
+              ))}
+            </ul>
           ) : (
-            <ul key={i} className={leadsOn(b) ? 'vz-links' : 'vz-text'}>
+            <ul key={i} className="vz-text">
               {b.lines.map((l, j) => (
                 <li key={j}>
                   <Inline line={l} />

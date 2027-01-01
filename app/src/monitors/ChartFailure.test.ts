@@ -25,6 +25,6 @@ describe('a monitor\'s chart that could not be drawn', () => {
   it('on a recording, says of the limit what it is and when the query goes again', () => {
     setRecording({ tenant: 'demo', notice: 'A shop', frozenAt: 1, expiresAt: 2, heldFrom: null, landing: null, examples: [] })
     const words = said(LIMIT, performance.now() + 56_000)
-    expect(words).toBe('Waiting to ask againToo many queries from this address: the demo answers 120 a minute to each. Asked again in 56 s.')
+    expect(words).toBe('Waiting to ask againToo many queries from this address: the demo answers 120 a minute to each. Asked again in about a minute.56 s left')
   })
 })

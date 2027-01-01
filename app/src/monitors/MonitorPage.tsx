@@ -15,7 +15,7 @@ import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { listKey, NoMonitorPermission } from './MonitorsListPage'
 import { AppLink } from '../shell/AppLink'
-import { useAskAgain } from '../shell/Limited'
+import { LIMITED_TEXT, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
 import { ChartFailure } from './ChartFailure'
@@ -808,6 +808,8 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
   const stale = result.isPlaceholderData
   const failed = result.isError ? result.error : null
   const againAt = useAskAgain(failed, () => void result.refetch())
+  // One series reserved (a monitor's query usually draws one), or what this view drew last.
+  const place = { '--legend-rows': 1, '--legend-notes': 0, ...reservedStyle(`monitor:${monitor.id}`) } as CSSProperties
   return (
     <section className="vz-panel" aria-labelledby="chart-title" aria-busy={result.isFetching} data-testid="monitor-chart" data-state={result.isFetching ? 'waiting' : failed ? (isLimited(failed) ? 'limited' : 'failed') : drawn ? 'drawn' : result.data ? 'empty' : 'idle'}>
       <div className="vz-panel-head">
@@ -849,8 +851,13 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
             </div>
           </div>
         )}
-        {failed && !drawn ? (
-          <ChartFailure error={failed} againAt={againAt} />
+        {failed && !drawn && againAt !== null ? (
+          // The query goes again by itself, so the chart comes by itself too: its place is held.
+          <div className="vz-chart" style={place}>
+            <ChartFailure error={failed} againAt={againAt} />
+          </div>
+        ) : failed && !drawn ? (
+          <ChartFailure error={failed} againAt={null} />
         ) : drawn ? (
           <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.data!.window.step)} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? (againAt !== null ? { title: failed.message, node: <ChartFailure error={failed} againAt={againAt} /> } : { title: 'The latest query failed', node: <p>{failed.message}</p> }) : null} parked={false} />
         ) : result.data ? (
@@ -859,8 +866,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
             <p>Nothing matched it in this range.{monitor.noData === 'alerting' ? ' This monitor counts no data as firing.' : ''}</p>
           </div>
         ) : (
-          // One series reserved (a monitor's query usually draws one), or what this view drew last.
-          <div className="vz-chart" style={{ '--legend-rows': 1, '--legend-notes': 0, ...reservedStyle(`monitor:${monitor.id}`) } as CSSProperties} data-testid="chart-reserved" />
+          <div className="vz-chart" style={place} data-testid="chart-reserved" />
         )}
       </div>
       {/* A query without a condition is a detector's: the chart shows what it watches, all of it. A live page still says of it what holds for a monitor written as one expression. */}
@@ -873,6 +879,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
       )}
       <details className="vz-details" data-testid="chart-text">
         <summary>The chart as text</summary>
+        {!drawn && againAt !== null && <p data-testid="chart-text-limited">{LIMITED_TEXT}</p>}
         <ul className="vz-text-form" id="monitor-chart-text" />
       </details>
       <ul className="vz-links">

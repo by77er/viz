@@ -629,9 +629,20 @@ export function ExplorePage() {
             ) : (
               // The meta's place while no result is on screen, so the head is the same height when one lands.
               <span className="vz-panel-meta is-reserved" aria-hidden="true">
-                <span>18 Nov, 09:30 to 12:30</span>
-                <span>· every 15 s</span>
-                <span>· updated just now</span>
+                {isFrozen() && window_ ? (
+                  // A recording's are known before the answer, and shorter or longer by a year: on a phone that is a line.
+                  <>
+                    <span>{rangeWords(window_.start, window_.end, now)}</span>
+                    <span>· every {stepWords(window_.step)}</span>
+                    <span>· as recorded</span>
+                  </>
+                ) : (
+                  <>
+                    <span>18 Nov, 09:30 to 12:30</span>
+                    <span>· every 15 s</span>
+                    <span>· updated just now</span>
+                  </>
+                )}
               </span>
             )}
             <div className="vz-segmented" role="group" aria-label="Show the result as">
@@ -672,8 +683,11 @@ export function ExplorePage() {
               />
             )}
             {error && !(hasData && view === 'chart') ? (
-              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height.
-              <div className="vz-chart">{errorNode}</div>
+              // Nothing of an earlier result is on screen: the error takes the plot's place, at its height. A query that goes again by
+              // itself holds the whole of the chart's, which comes by itself too.
+              <div className="vz-chart" style={againAt !== null ? reservedStyle(CHART_VIEW) : undefined}>
+                {errorNode}
+              </div>
             ) : isEmpty && shown && result ? (
               <div className="vz-chart">
                 <div className="vz-empty" data-testid="empty-state" role="status">

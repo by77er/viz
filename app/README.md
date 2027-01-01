@@ -300,8 +300,9 @@ Three things did change on every deployment, on purpose, after the design review
    (`src/monitors/ChartFailure.tsx`; APP-F20 of the platform review).
 2. A list in a note whose every item begins with a link is drawn as the system's list of links (`vz-links`): 44 px
    each for a finger (`src/dashboards/Note.tsx`).
-3. A link in a note, and a monitor's runbook, that leads to the app's own origin opens in the same tab, and a note may
-   write it as a path (`/monitors`). Every other site still opens a new tab (`src/shell/AppLink.tsx`).
+3. A link in a note, and a monitor's runbook, that leads to a page of this app opens in the same tab, and a note may
+   write it as a path (`/monitors`). Everything else opens a new tab, which has no key: other sites as before, and what else this
+   origin serves, such as the documentation (`src/shell/AppLink.tsx`, whose list of pages a test holds to the router's).
 
 ### What is implemented (recording)
 
@@ -331,6 +332,8 @@ Three things did change on every deployment, on purpose, after the design review
   refuses is not a failure. The page says what the limit is and in how many seconds it asks again, and asks by itself: a
   dashboard once for all its panels (as text too) and for a variable's values, a monitor's page for its chart, Explore for its
   result. On any other deployment a 429 is an error with a Retry, as before.
+  A screen reader is told once, with about how long the wait is; the running seconds are for the eye. The waiting state stands at the
+  chart's height, so nothing moves when the chart comes, and the text form says that it waits.
 
 A new view works in the demo when it takes the time from `now()`, shows `RecordingRefusal` for an error
 whose kind is `recording`, and has its requests recorded (`demo/README.md`, "Add a view's answers").
@@ -407,7 +410,7 @@ same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.
 **A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
 `scripts/recording-mutants.mjs` breaks the rules one at a time on a copy, after the unmutated suite has passed there:
-**61 of 61 are caught**. Four are ways in which a page that is no recording would change.
+**66 of 66 are caught**. Four are ways in which a page that is no recording would change.
 
 | What is broken | Mutants | Caught by |
 |---|---|---|
@@ -420,10 +423,10 @@ the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a br
 | ages and facts: "updated just now", "… ago", "all answered" | 3 | `shell/recording.test.ts` |
 | time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
 | dates: another year than the reader's, or far from the instant, without the year | 2 | `shell/recording.test.ts` |
-| the limit for each address: never asked again, too soon, or after the page has moved on; taken for a busy API or a failed chart; said in every panel, as a small line, with a mark, or without when | 10 | `store.test.ts`, `shell/recording.test.ts`, `ChartFailure.test.ts` |
+| the limit for each address: never asked again, too soon, or after the page has moved on; taken for a busy API or a failed chart; said in every panel, as a small line, with a mark, or without when; the running seconds announced | 12 | `store.test.ts`, `shell/recording.test.ts`, `ChartFailure.test.ts` |
 | a monitor: "cannot be evaluated" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
-| a note: a list of links as prose; one link that makes a list of sentences a list of links | 2 | `Note.test.ts` |
-| links: the app's own address in a new tab; another site's, or `//elsewhere`, taken for the app's own | 3 | `Note.test.ts` |
+| a note: a list of links as prose; one link that makes a list of sentences a list of links; the words after a link not one block | 3 | `Note.test.ts` |
+| links: a page of the app in a new tab; another site's address, `//elsewhere`, something else of this origin, or what only begins like a page, in the same one | 5 | `Note.test.ts` |
 
 Not done: the browser suites do not know recordings (no mock serves one); the tour takes their place.
 
