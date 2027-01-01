@@ -1745,9 +1745,9 @@ export const MUTANTS = [
     tests: ['test/delivery.test.ts'],
   },
   {
-    name: 'told: nor for one that was told of it in between',
-    edits: one('src/notifier.ts', '    for (const g of undecided) for (const fp of g.members) out.add(fp)\n', ''),
-    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+    name: 'told: an alert that is over is forgotten before its end is decided',
+    edits: one('src/notifier.ts', '    this.flush(now)\n    this.fault(', '    this.forget(now)\n    this.flush(now)\n    this.fault('),
+    tests: ['test/delivery.test.ts'],
   },
   {
     name: 'told: alerts that are kept take the room of new ones',

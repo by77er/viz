@@ -1323,7 +1323,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     return owed.has(a.fingerprint) ? Math.max(at, end + END_KEPT_MS) : at
   }
 
-  /** Groups that have something to decide at the tick that has come: an update arrived exactly on it, or a delivery came in between. */
+  /** Groups that have something to decide at the tick that has come: an update arrived exactly on it, or what they would replace is being sent. */
   private undecided(now: number, open: Outbox['open'], inhibited = this.inhibition()): Set<GroupRt> {
     return new Set([...this.groups.values()].filter((g) => {
       const tick = this.tickAt(g, now)
@@ -1331,20 +1331,19 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     }))
   }
 
-  /** Alerts whose end is still to be told: to a destination that may believe they fire, or by a group that is `undecided`. */
-  private owed(open: Outbox['open'], undecided: Set<GroupRt>): Set<string> {
+  /** Alerts whose end is still to be told: to a destination that may believe they fire, and has not accepted what waits for it. */
+  private owed(open: Outbox['open']): Set<string> {
     const out = new Set<string>()
     for (const o of open.values()) {
       if (!this.cfg?.receivers.get(o.row.receiver)?.find((i) => i.key === o.row.integration)?.sendResolved) continue
       // What it says itself counts too: an alert can end in the millisecond of its tick, which is decided then.
       for (const fp of [...(o.about.told?.firing ?? []), ...mayHaveHeard(o.about).firing, ...o.about.lists.firing, ...o.about.lists.resolved]) out.add(fp)
     }
-    for (const g of undecided) for (const fp of g.members) out.add(fp)
     return out
   }
 
   /**
-   * After a flush at `now` and the deliveries that followed: resolved alerts that nobody needs any
+   * After a flush at `now`, which has decided what there was to decide: resolved alerts that nobody needs any
    * more go, with groups that held nothing else. So do rows that belong to no group (`Outbox`)
    * after a day, as nothing would ever replace them, and what is known of addresses that failed.
    */
@@ -1352,7 +1351,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     if (this.unusable) return
     const { open, loose } = this.outboxRows()
     const over = [...this.alerts.values()].filter((a) => a.status === 'resolved')
-    const owed = over.length > 0 ? this.owed(open, this.undecided(now, open)) : new Set<string>()
+    const owed = over.length > 0 ? this.owed(open) : new Set<string>()
     const gone = over.filter((a) => this.forgetAt(a, owed) <= now)
     const stale = loose.filter((row) => row.created_at + END_KEPT_MS <= now)
     if (gone.length === 0 && stale.length === 0 && this.failing.size === 0) return
@@ -1756,7 +1755,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const inhibited = this.inhibition()
     if (this.asksControl(now)) at = Math.min(at, Math.max(now, this.controlAskedAt + CONTROL_REFRESH_MS))
     const undecided = this.undecided(now, open, inhibited)
-    const owed = this.owed(open, undecided)
+    const owed = this.owed(open)
     for (const a of this.alerts.values()) {
       if (a.status === 'firing' && a.expiresAt !== null) at = Math.min(at, a.expiresAt)
       if (a.status === 'resolved' && !this.unusable) at = Math.min(at, this.forgetAt(a, owed))

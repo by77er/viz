@@ -4,6 +4,7 @@
  * since", M1 who was notified and whether anyone has it, M2 acknowledge / silence with
  * undo, M11 message, runbook and no-data fields).
  */
+import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { parse as referenceParse } from 'yaml'
 import type { MonitorView, TimelineEntry } from '../contracts-proposal/rules.v2'
@@ -427,6 +428,8 @@ describe('who a monitor tells', () => {
     expect((await call(s.key.auth, 'DELETE', '/api/v1/monitors/notifier?dryRun=true')).json).toEqual({ dryRun: true, receivers: [], warnings: [] })
     expect(await read()).toEqual(before)
     for (let n = 0; n < 2; n++) expect((await call(s.key.auth, 'DELETE', '/api/v1/monitors/notifier')).json).toEqual({ dryRun: false, receivers: [], warnings: [] })
+    const kept = await runInDurableObject(s.notifier, (_i, st) => JSON.stringify(st.storage.sql.exec(`SELECT k, v FROM meta`).toArray()))
+    for (const address of ['receiver.example.com', 'pager.example.com', SLACK_URL, SECRET]) expect(kept).not.toContain(address)
     expect(await read()).toEqual({ config: null, receivers: [] })
     // The address shown before stands for nothing any more, and nobody is told.
     const again = await call(s.key.auth, 'PUT', '/api/v1/monitors/notifier', before.config)

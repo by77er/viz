@@ -736,7 +736,7 @@ describe('what a failing receiver costs, and whom', () => {
     expect(t.taken).toEqual([[0, 'firing:a'], [300, 'firing:a+b']])
   })
 
-  it.each([[404, 8], [500, 1], [200, 8]])('storage fails twice while another request is out, which is then answered %i (max_attempts %i): both are told', async (status, max_attempts) => {
+  it.each([[404, 8], [500, 1], [200, 8]])('storage fails three times while another request is out, which is then answered %i (max_attempts %i): both are told', async (status, max_attempts) => {
     const t = await start(config([{ url: hook('a') }, { url: hook('b') }], {}, { delivery: { max_attempts } }))
     const storage = await failing(t)
     let asked = 0
@@ -744,7 +744,7 @@ describe('what a failing receiver costs, and whom', () => {
       if (++asked > 2) return 200
       if (r.url === hook('a')) {
         await new Promise((done) => setTimeout(done, 20))
-        storage.n = 2
+        storage.n = 3
         return 200
       }
       await new Promise((done) => setTimeout(done, 60))
@@ -853,15 +853,17 @@ describe('several rules with the same name and labels', () => {
     expect(ok(await t.stub.listAlerts(t.tenant)).alerts.map((a) => a.status)).toEqual(['resolved'])
   })
 
-  it('a monitor that is deleted is named no more, and the other one still is', async () => {
+  it('monitors that are deleted are named no more, and the other one still is', async () => {
     const t = await start(config(undefined, { group_wait: '30s' }))
     const hand = hands(t)
     await hand(0, 'firing', '1')
     await hand(0, 'firing', '2')
-    await t.stub.dropLogs(t.tenant, ['m_1'])
+    await hand(0, 'firing', '3')
+    // One that is shown, and one that is not.
+    await t.stub.dropLogs(t.tenant, ['m_1', 'm_2'])
     await hand(5, 'resolved', '1')
     await t.run(T0 + MIN)
-    expect([await heardOf(t, 'm_1'), await heardOf(t, 'm_2')]).toEqual([[], ['firing']])
+    expect([await heardOf(t, 'm_1'), await heardOf(t, 'm_2'), await heardOf(t, 'm_3')]).toEqual([[], [], ['firing']])
   })
 })
 
