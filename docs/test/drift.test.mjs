@@ -5,7 +5,7 @@
 //   - /openapi.json is the services' own documents plus the gateway's paths, not a copy that can diverge.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadFacts, liveMcp } from '../lib/sources.mjs'
 
@@ -149,6 +149,23 @@ test('the numbers on the pages are the code\'s: limits, lifetimes and rate limit
   assert.ok(md['/docs/control.md'].includes(f.settings.defaultActiveSeries.toLocaleString('en-US')))
   assert.ok(mcpPage.includes(f.oauth.defaultScopes.join(' ')), 'the default scopes')
   for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
+})
+
+test('every link of the app into the documentation leads to a page, and to a part of it that is there', () => {
+  const links = []
+  for (const file of readdirSync(join(HERE, '../app/src'), { recursive: true }).filter((n) => n.endsWith('.tsx'))) {
+    const text = readFileSync(join(HERE, '../app/src', file), 'utf8')
+    for (const [, page] of text.matchAll(/href="(\/docs[^"]*)"/g)) links.push([file, page])
+    // The approval page's own component: `<Doc to="mcp#approve">`.
+    for (const [, to] of text.matchAll(/<Doc to="([^"]*)"/g)) links.push([file, `/docs/${to}`])
+  }
+  assert.ok(links.some(([, l]) => l === '/docs/mcp#approve-remote') && links.some(([, l]) => l === '/docs'), 'the app links to the documentation')
+  const leads = (link) => {
+    const [page, part] = link.split('#')
+    const html = site.files[page]?.text
+    return html !== undefined && (part === undefined || html.includes(` id="${part}"`))
+  }
+  assert.deepEqual(links.filter(([, l]) => !leads(l)), [])
 })
 
 test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {

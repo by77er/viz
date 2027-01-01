@@ -23,7 +23,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `lib/schemas.mjs` | Reads every Durable Object class's `SchemaSpec` from the component sources (esbuild, no Worker run) for the manifest, the `VIZ_SCHEMAS` var of each version, and the rollback check |
 | `app.mjs`, `lib/app.mjs` | The web app (D74, "The web app"): reads `app/serve.json` (the specification of how the build is served; anything in it this code does not know, or that lies in the API's part of the path space, is refused). `app.mjs handover` builds the app in an export of its sources outside the checkout, where no credential is, and writes the build with a description (`dist/`, `build.json`); `app.mjs build --from` takes that as data, verifies it against the checkout, stages what wrangler uploads (the build's files and a generated `_headers`, never `index.html`), writes the stamp `generated/<target>/app.json`, keeps the earlier builds' files a page already open may ask for, and says why a build may not be released ("Who can read the Cloudflare token") |
 | `deploy.sh` | The whole deploy: WASM, `npm ci` (no install scripts, no credentials in their environment), the web app's build taken over or made without credentials, resources, configure, release, smoke test, the record of a release that passed, automatic rollback. `--install-only`: the installs alone, for a step without secrets |
-| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75; `/mcp` and its metadata on each host name that host's resource and the one issuer, D102); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
+| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75; `/mcp` and its metadata on each host name that host's resource and the one issuer, D102); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge, and the page a browser gets at `/oauth/authorize`: its script opens `/connect` and its policy allows that script (D107) (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
 | `gateway/src/api-roots.json` | The API's part of the path space (`/api/`, `/v1/`, `/loki/`, `/oauth/`, `/.well-known/`, `/mcp`, `/healthz`): the gateway routes nothing outside it and serves no document inside it, and `lib/app.mjs` reads the same file to refuse a `serve.json` that puts a file there |
 | `records/app-stage-evidence.json`, `scripts/app-stage-evidence.mjs` | The record that a stage went before the first production release with the web app, and the script that writes a stage's entry from what its deploy left in `generated/` ("A stage before production"). The file does not exist until a stage has been deployed |
 | `bootstrap.mjs` | A tenant's owner key (D83: signs in to the web app and manages keys), through a one-time token |
@@ -166,7 +166,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 | `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (exactly) | viz-control | The OAuth authorization server for MCP clients (D44; methods in `control/README.md`). `/oauth/register` answers 503 and is not advertised while viz-control has no `OAUTH_CLIENT_KEY`, which the deploy generates ("Worker secrets the deploy generates"), and only on a viz-control with its six Rate Limiting bindings ("Rate limits in front of OAuth"). `configure.mjs` sets `PUBLIC_URL` for viz-control (the issuer), viz-mcp (the resource's origin) and the gateway, and `APP_URL` for viz-mcp, from the deployment's one origin (production: `https://` + `workers.json` `domain`; a stage: its gateway's workers.dev URL), overriding a component that disagrees (with a warning in production), so they cannot differ. Served on viz only: on vis these paths are a 308 ("Hostnames") |
 | `GET /healthz` | the gateway | asks every Worker behind it through its service binding; 200 `healthy`, or 503 when one does not answer or lacks a binding it cannot work without; names each such Worker, and one that serves another release ("Health") |
 | `POST /api/v1/bootstrap` | the gateway | exists only while the one-time secret is set ("Bootstrap") |
-| `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-11-28: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
+| `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-12-24: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`, `/connect`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
 | `GET`, `HEAD` `/assets/<file>`, `/favicon.svg`, where the file is in this version's build | Cloudflare, **not the Worker** | viz-gateway's static assets, by exact path: `Cache-Control: public, max-age=31536000, immutable` and `nosniff` for a hashed asset, a day for the icon, the content type `app/serve.json` names for the extension. No `x-viz-route`. Another method: 405 from Cloudflare, no body |
 | anything else | the gateway | 404, JSON listing the entry points, `Cache-Control: no-store`. Also an unknown API path opened in a browser, a hashed asset this version does not hold, `/index.html`, `/explore/`: never the document |
 
@@ -729,7 +729,7 @@ address, the app is not served: its documents are a 308 to viz ("The app on vis.
 
 | Path | Answered by | With |
 |---|---|---|
-| a `documents` path of serve.json, exactly, GET or HEAD | the Worker | 200, the document of this version's build (from its `VIZ_APP` variable), exactly the `headers.document` of serve.json, plus `ETag` and `x-viz-route: app`; 304 when `If-None-Match` names the tag |
+| a `documents` path of serve.json, exactly, GET or HEAD | the Worker | 200, the document of this version's build (from its `VIZ_APP` variable), exactly the `headers.document` of serve.json (a document of `keepsOpener` without `Cross-Origin-Opener-Policy`, and otherwise the same: D107), plus `ETag` and `x-viz-route: app`; 304 when `If-None-Match` names the tag |
 | a file of this version's build under `assetsPrefix` | Cloudflare (static assets), no Worker invocation | 200, `headers.asset` and the extension's `contentTypes` entry, from the generated `_headers`; Cloudflare adds `ETag` |
 | a `files` path that is in the build (`/favicon.svg`) | Cloudflare, no Worker invocation | 200, `headers.file` and its content type |
 | any API path `routeOf` knows | the Worker, as before, **first** | forwarded unchanged; a document path can never be one (`parseApp` refuses a `VIZ_APP` that names one, or any path in the API's part of the path space, `gateway/src/api-roots.json`: `/api/`, `/v1/`, `/loki/`, `/oauth/`, `/.well-known/`, `/mcp`, `/healthz`). Nor can a static file sit in front of one: the asset layer answers a path that is a file before the Worker runs, so `readServe` refuses an asset prefix, file or document under those roots, reading the same file the gateway routes by |
@@ -740,12 +740,12 @@ address, the app is not served: its documents are a 308 to viz ("The app on vis.
 - `deploy/app.mjs handover` makes the build and nothing else. It runs where no credential is (the
   workflow's `app-build` job; from `deploy.sh`, a process whose environment has none), and refuses
   to start beside one:
-  1. lists the sources: what git tracks or does not ignore under `app/`, `design-system/` and
-     `dashboard/src` (`workers.json` `app.needs`; the last since 2026-11-27, when the app's
+  1. lists the sources: what git tracks or does not ignore under `app/`, `design-system/`,
+     `dashboard/src` and `contracts/` (`workers.json` `app.needs`; `dashboard/src` since 2026-11-27, when the app's
      dashboards views began to import the `viz.dashboard/v1` model by relative path: the export
      did not hold it, and the build failed there while it passed in the checkout, which is what
-     an export is for) and, since D139, two files of `contracts/` with which the app's mock reads a
-     request (the build's `tsc` covers the mock), less what `workers.json` says no build reads (`not_built_from`: review
+     an export is for) and `contracts/` (since D139 the app's mock reads a request with two of its files, and since D107 the
+     approval page reads its OAuth contract), less what `workers.json` says no build reads (`not_built_from`: review
      images, screenshots, the end-to-end tests and their measurements, design fixtures and
      flows); hashes paths and contents. A link is never a source. `test/app.test.mjs` fails when
      something that the build compiles imports from a place that is not listed. For production with a release that is a commit, git must
@@ -962,6 +962,10 @@ Its version's assets and variables come back with it:
   `release.mjs` prints `NOTE: viz-gateway goes back to a version WITHOUT the web app …` and the
   rollback record says `app: [{ worker, build: null }]`. The next release keeps no earlier
   files (the serving version names none);
+- **to a release from before the approval page** (D107) while viz-control stays on the new one: a browser that a client opens is sent to
+  `/connect`, which that gateway answers with a 404, so nobody can approve a connection there. The text form still works
+  (`curl` on the address the client opened, or `&viz_text=1` at its end), as do the approval by the API and every connection that exists.
+  Roll viz-control back with it, or say so to whoever connects clients;
 - **to an earlier release with the app**: that build's document and files serve again; the log
   names both builds; a page of the newer build gets 404 for a chunk it has not loaded.
 
@@ -1061,8 +1065,9 @@ Nothing of this change has been deployed. `deploy/deploy.sh --stage <name>` runs
 smoke test fails the deploy if any of 1 to 5 is not so (and, since the review, if any file of
 the version, a lazy chunk or a kept file included, is not byte for byte what was staged):
 
-1. every document path: 200, exactly serve.json's document headers, the released document's
-   bytes (so: no zone feature rewrote the page);
+1. every document path: 200, exactly serve.json's document headers (for a document of
+   `keepsOpener`, without `Cross-Origin-Opener-Policy`: its presence fails the deploy), the released
+   document's bytes (so: no zone feature rewrote the page);
 2. every file the document asks for: 200, `immutable` and `nosniff`, the content type by
    extension; `/favicon.svg` with its day;
 3. a hashed asset that does not exist, `/index.html`, `/explore/`: the JSON 404, `no-store`;
@@ -1978,7 +1983,7 @@ traceql, wasm, wasm-query), and `typescript` (per component: `npm ci`, `npx tsc 
 `npm test`; the WASM artifact for flush, compact, janitor, stack, query, engine/wasm), `browsers`
 and `local-stack` ("In a browser", below), and `passed` ("CI passed", below).
 Components not in the checkout are skipped with a notice: on `main` until this change's pull
-request that is `app/` and `design-system/` (and `app/` also needs `design-system/`).
+request that is `app/` and `design-system/` (and `app/` also needs `design-system/`, `dashboard/` and `contracts/`).
 
 **`app/` and `design-system/`** (2026-11-26; the matrix entries that were there before had never
 run, and would have failed: `npx tsc` in `design-system/`, which has no TypeScript, and
@@ -2026,8 +2031,8 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
 
 | When | What | Can it stop a merge |
 |---|---|---|
-| A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`) | yes, through "CI passed" |
-| Mondays on `main`, by hand on any branch, and on a pull request that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
+| A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`); the page that approves an MCP client (`approval page`), and a client that connects through it to the real control plane, gateway and agent surface (`approval flow`) | yes, through "CI passed" |
+| Mondays on `main`, by hand on any branch, and on a pull request that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit, but for the approval page's; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
 | By hand, on one machine | What measures speed (`app/e2e/measure-*.cjs`, `design-system/tools/speed.mjs`), the design-review images, the mutants that need a browser | no |
 
 - **Which pull requests.** `discover` takes the files that differ between the pull request's merge and the
@@ -2043,7 +2048,7 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
   environment, a token that can only read this public repository and is not left on the disk.
 - **The time of day is fixed**, at 2026-12-16T10:24Z, for the suite, the mock and every page, so that a pull
   request that fails did so by its change and not by the hour; the weekly runs are what looks at other times.
-  `local stack` runs on the runner's clock, because the Workers runtime's cannot be set.
+  `local stack` and `approval flow` run on the runner's clock, because the Workers runtime's cannot be set.
 - **No speed is judged on a runner.** Its speed is not the reference machine's and changes from run to run. The
   suites' upper limits on how long something took are printed and not judged (`VIZ_E2E_TIMES=0`); each waits for
   what it expects instead, with a generous limit. The budgets are measured by hand, before and after.
@@ -2102,6 +2107,20 @@ without a hash, and the runner of this job has held the account's credentials. B
 
 All measured here unless it says Cloudflare.
 
+- **The approval page's document, `/connect` (D107, 2026-12-24).** `app/serve.json` lists it in `documents` and in the new
+  `keepsOpener`: the gateway serves it with every document's headers except `Cross-Origin-Opener-Policy`, so a client that is
+  itself a web page keeps hold of the window it opened. The list travels in `VIZ_APP`, is covered by the entity tag, by the stage
+  evidence's fingerprint and by the rules' hash, and may name documents only (`readServe` refuses anything else; a gateway that gets anything else serves no app).
+  The smoke test fails when `/connect` carries the header or another document lacks it, and when the page viz-control gives a browser at
+  `/oauth/authorize` would not open `/connect` (the two are different Workers, and a release with one of them signs nobody in). The app's build now also reads `contracts/`
+  (`workers.json` `app.needs`), so the export holds it and CI skips the app without it. Suites (`cd deploy`, each vitest run with a module cache of its
+  own): `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2` **423 of 423**; `npm run test:scripts` **253 of 253** (one failed first: the CI matrix's test made a
+  checkout without `contracts/`; it now also checks that the app is skipped without any one of its needs). Mutants, on a copy of the
+  tree outside git: `gateway/scripts/mutants.mjs app:` **24 of 24 killed**, five of them new (the header kept on `/connect`; taken off every
+  document; the Content-Security-Policy or `X-Frame-Options` lost with it; a list that names something else accepted), all by `gateway/test/app.test.ts`;
+  `scripts/mutants-app.mjs`, the eleven new ones ("D107:") and the four whose text this change moved: **15 of 15 killed**, by `test/app.test.mjs` and, for those in
+  `smoke.mjs`, by `test/app-http.test.mjs` and `test/smoke.test.mjs`. `--check`: 103 of 103 and 240 of 240 apply. What a stage on Cloudflare
+  showed is in `spikes/s24-consent-page/`. On 1 January 2027, with `main` at #60 merged: gateway 436 of 436, scripts 496 of 496.
 - **Deploying is safe to repeat (D120, 2026-12-31).** *On Cloudflare*, on a stage (`spikes/s32-operations/README.md`): a first deploy, the same release again with a key, a deploy killed over a broken release and run again (it put the last good
   release back, all seven Workers), eighteen faults one at a time against the plan and the smoke test, and commands of `RUNNING.md`.
   *On GitHub's runners*, with `main` up to #48 (the repairs of its review on the shared machine, below). Whole suites: `deploy/` 431 of 431 (gateway) and 468 of 468 (scripts), `control/` 483, `query/` 222,
@@ -3522,7 +3541,7 @@ first (callees first), has no route and no cron, and the gateway asks it for its
 viz-mcp are deployed since Trial 2 (below): viz-ruler after viz-control, viz-query and
 viz-ingest, which it calls; viz-mcp after viz-ruler; the gateway last. A test
 (`test/configure.test.mjs`) fails if any deployed Worker binds one that is not deployed
-before it. The web app (`app/`, built with `design-system/` and `dashboard/src`) is part of the deployment since D74
+before it. The web app (`app/`, built with `design-system/`, `dashboard/src` and `contracts/`) is part of the deployment since D74
 (2026-11-26): it is built at each release and served by viz-gateway ("The web app"). The first
 production release that carries it is the one that brings D74 to `main` (over 5255b39, whose gateway
 has no page), and it is refused until a stage is recorded to have gone before it ("A stage before

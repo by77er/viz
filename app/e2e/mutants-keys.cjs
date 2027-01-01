@@ -5,7 +5,7 @@
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-keys.cjs [name …]
 //   node e2e/mutants-keys.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
-// The copy is <dir>/app, with ../design-system, ../dashboard, ../ruler and ../deploy linked beside
+// The copy is <dir>/app, with ../design-system, ../dashboard, ../ruler, ../deploy and ../contracts linked beside
 // it and node_modules linked into it. For each mutant: each of its edits is applied (its text must
 // occur once), the checks it names run (`unit:<files>` the unit suite on those files; `e2e:<sections>`
 // a build of the copy and those sections of e2e/keys.cjs), and the files are restored. A mutant is
@@ -95,7 +95,7 @@ function copy() {
     fs.cpSync(path.join(SRC, entry), path.join(APP, entry), { recursive: true, filter: (p) => !p.includes(`${path.sep}measurements${path.sep}`) && !p.includes(`${path.sep}.wrangler`) })
   }
   fs.symlinkSync(fs.realpathSync(path.join(SRC, 'node_modules')), path.join(APP, 'node_modules'))
-  for (const sib of ['design-system', 'dashboard', 'ruler', 'deploy']) {
+  for (const sib of ['design-system', 'dashboard', 'ruler', 'deploy', 'contracts']) {
     const at = path.join(DIR, sib)
     if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
   }

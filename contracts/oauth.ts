@@ -25,7 +25,8 @@
  *   redirect URI   matched exactly against the client's registered or published ones, except that a
  *                  registered loopback URI matches the same URI with any port (`redirectUriMatches`,
  *                  RFC 8252 §7.3; D100).
- *   grant          what a person approved: one client, scopes, one resource (audience: one of
+ *   grant          what a person approved: one client, scopes and the wording they were shown in
+ *                  (`OAUTH_WORDS_VERSION`), one resource (audience: one of
  *                  `oauthResources`, the agent surface's `/mcp` on the public origin or on a host
  *                  alias, D102), an
  *                  absolute expiry. Backed by an ordinary agent API key named `oauth:<grantId>`
@@ -70,6 +71,35 @@ export const OAUTH_SCOPES = ['read', 'dashboards:read', 'dashboards:write', 'das
 export type OAuthScope = (typeof OAUTH_SCOPES)[number]
 
 /**
+ * What each scope lets an application do, in the words a person approves: the text form of
+ * `/oauth/authorize` and the approval page (D107) say the same. True for what the agent surface serves
+ * today, which is all a grant reaches: `read` runs PromQL there, and no tool returns traces or logs.
+ *
+ * Whether the tenant lets applications use `dashboards:apply` is not in its words: it is a setting that can change after the
+ * approval, and `agentsMayApply` below says what it is now.
+ */
+export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
+  read: 'read your metrics',
+  'dashboards:read': 'read dashboards and their history',
+  'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
+  'dashboards:apply': 'change dashboards by itself, without asking',
+  'monitors:read': 'read monitors and their alerts',
+}
+
+/**
+ * Which wording of `OAUTH_SCOPE_WORDS` this release shows. Raised with the words whenever a grant approved under the old ones would
+ * otherwise reach more than they said: nobody's approval grows behind their back. A grant keeps the version it was approved
+ * under, through all its renewals, and the agent surface is told it with every token (`IntrospectionResult.wordsVersion`) and serves
+ * no more than those words said. Approving the application again makes a grant under the current version.
+ *
+ * With one version there is nothing to hold back, and `mcp/` does not read it yet. Whoever raises it changes `mcp/` in the same release: a
+ * test there fails until they do (`mcp/test/oauth.test.ts`).
+ *
+ *   1  (2026-11) `read` is metrics.
+ */
+export const OAUTH_WORDS_VERSION = 1
+
+/**
  * What a scope includes: whoever holds it can do these too, whether they are named or not (`control/src/routes.ts` and
  * `mcp/src/auth.ts` decide so; a test in each holds this table to them). A person who approves is told, and nothing says of an
  * included scope that it was left out.
@@ -98,7 +128,11 @@ export const GRANT_KEY_PREFIX = 'oauth:'
 export const ADMIN_IMPLIES = ['dashboards:read', 'dashboards:write', 'dashboards:apply'] as const
 
 export const OAUTH_LIFETIMES = {
-  /** Authorization code. A person copies the redirect by hand while there is no consent page, hence the upper end of OAuth 2.1's advice. */
+  /**
+   * Authorization code, at the upper end of OAuth 2.1's advice. The approval page (D107) delivers it at once, but a
+   * person whose agent runs on another computer than their browser copies the address by hand, and so does one who
+   * approves through the control API.
+   */
   codeSeconds: 600,
   accessSeconds: 3_600,
   /** A refresh token unused this long expires, and the grant with it. */
@@ -447,7 +481,7 @@ export interface OAuthGrantView {
   key: { id: string; name: string } | null
   revokedAt: string | null
   revokedBy: OAuthActor | null
-  /** person, client, code-reuse, refresh-reuse, wrong-client, not-exchanged, idle, approver-gone, expired. */
+  /** person, client, code-reuse, refresh-reuse, wrong-client, not-exchanged, replaced, idle, approver-gone, expired. */
   revokeReason: string | null
   /**
    * Refresh tokens issued for the grant in the last 24 hours, the code exchange's included: counted
@@ -461,17 +495,174 @@ export interface OAuthGrantView {
   refreshesLastDay: number
 }
 
+// ---- the approval page (D107) ----
+
 /**
- * The answer to `POST /api/v1/control/oauth/approve` (201), the consent preview when `dryRun` is true
- * (then `redirect` is null and nothing is stored). The page at `/oauth/authorize` sends the approver
- * here, and the approver may not be the person who saw the page, so the answer carries what the page
+ * The app's document that shows an authorization request to a person and takes their answer.
+ *
+ * `GET /oauth/authorize` has three forms, chosen by `Accept` (`HEAD` answers their headers):
+ *
+ *   text/html            for a browser: a small page that opens `OAUTH_APPROVAL_PATH` with the same query. It
+ *                        checks nothing. A browser that runs no script reads on it what this is about and a
+ *                        link to the text form.
+ *   OAUTH_REQUEST_TYPE   for the approval page: `OAuthRequestView`, or an `OAuthRequestProblem`. The page
+ *                        shows these and nothing it reads from its own address, which anyone can write.
+ *   anything else        the plain text a person or an agent reads in a terminal, with the request to
+ *                        approve through the control API. The default: for a wildcard, `application/json` and no `Accept`
+ *                        at all, as before D107. Its words are for people and change; its last line is `request: ` and
+ *                        what `POST /api/v1/control/oauth/approve` takes, for a program that reads it (one written now asks for
+ *                        `OAUTH_REQUEST_TYPE`).
+ *
+ * No form redirects by HTTP, and none sends anything to the application by itself.
+ */
+export const OAUTH_APPROVAL_PATH = '/connect'
+
+/** The media type of `OAuthRequestView`. Its own, so that no client asks for it by accident. */
+export const OAUTH_REQUEST_TYPE = 'application/vnd.viz.oauth-request+json'
+
+/**
+ * `viz_text=1` in the query of `/oauth/authorize` asks for the plain text whatever `Accept` says. The
+ * server's own, for a link: it is no part of the request, and like every parameter the server does not
+ * know it changes nothing in it (OAuth 2.1 §3.1).
+ */
+export const OAUTH_TEXT_PARAM = 'viz_text'
+
+/** An authorization request as control checked it, for the approval page. Every field is for display except `request` and `decline`. */
+export interface OAuthRequestView {
+  v: 1
+  /** What `POST /api/v1/control/oauth/approve` takes back, unchanged. Never put in an address. */
+  request: string
+  client: {
+    /** The name the application gives itself. Nobody checked it: one line of at most `clientNameLength` characters, without those that show as nothing or change direction (text.ts); not escaped. */
+    name: string
+    /**
+     * Where the application's metadata document was read (D99): the client id URL and its host, the one thing control
+     * verified. Null for an application that registered itself, about which nothing is verified. `stale`: the address
+     * could not be read again just now, and this is the copy read at `readAt`.
+     */
+    publishedOn: { host: string; uri: string; readAt: string; stale: boolean } | null
+  }
+  /** Where the answer goes, approved or declined. */
+  returnsTo: {
+    /** With the port, when there is one. */
+    host: string
+    uri: string
+    /** A program on the device whose browser opens it; any program listening on that port can receive the code. */
+    loopback: boolean
+    /** An https host other than the one that published the description. Always false when nothing was published. */
+    otherHost: boolean
+  }
+  /** Asked for, in the order of the request. An approval may grant fewer and never more. */
+  scopes: OAuthScope[]
+  /**
+   * `OAUTH_SCOPE_WORDS` of the control that made `request`, for every scope. `request` carries their version, so the page shows these and
+   * none of its own: what the grant records is then what the person read, also while the app and control are of different releases.
+   */
+  words: Readonly<Record<OAuthScope, string>>
+  /** The one address a token of this request works at. */
+  resource: string
+  /** Control's clock at this answer. Ages and the time left are counted from it, never from the browser's clock. */
+  checkedAt: string
+  /** When control stops accepting an approval of `request` (a document must have been read within `snapshotSeconds`), or null when `request` itself carries no such time. */
+  approveBefore: string | null
+  /** The address that tells the application a person declined (`error=access_denied`, with `state` and `iss`). Opened only by a press. */
+  decline: string
+}
+
+export type OAuthRequestRefusal =
+  /** client_id, redirect_uri or state is there more than once. */
+  | 'parameter-repeated'
+  /** This deployment has no `OAUTH_CLIENT_KEY`. */
+  | 'oauth-unavailable'
+  /** The client id is a URL that breaks `CLIENT_ID_URL_RULES`: connecting again fails the same way. */
+  | 'client-id-refused'
+  /** The address was read and serves no usable metadata document. */
+  | 'client-document-unusable'
+  /** The address could not be read for a moment (503, `Retry-After`). */
+  | 'client-document-unavailable'
+  /** No registration this server signed. */
+  | 'client-unknown'
+  | 'redirect-uri-unregistered'
+  /** The application asked for something that is not offered; it may be told (`tell`). */
+  | 'request-refused'
+  /** Over a rate limit (429, `Retry-After`). */
+  | 'too-many-requests'
+
+/**
+ * A request that cannot be approved: a problem (RFC 9457, `application/problem+json`) with the status and the words of the text form.
+ *
+ * `detail` and `fix` are viz's own sentences and hold no text of the request, which anyone can write: a refusal says what kind of thing
+ * is wrong, not what was sent. One exception, for whoever wrote the application: a single scope that is not offered is named when it
+ * looks like one (`[a-z0-9:._-]`, at most 40 characters). The token, revocation and registration endpoints hold to the same.
+ */
+export interface OAuthRequestProblem {
+  type: string
+  title: string
+  status: number
+  code: OAuthRequestRefusal
+  /** Why, in sentences. */
+  detail: string
+  /** What to do next, in sentences. */
+  fix: string
+  /**
+   * Where the application waits for the error, and the address that delivers it (OAuth 2.1 §4.1.2.1), only when the
+   * redirect URI is one it registered. Opened only by a press; null in every other case.
+   */
+  tell: { host: string; uri: string; link: string } | null
+}
+
+/**
+ * Another connection of the application being approved: a live grant that the approving key made and whose code the application took.
+ * `lastUsedAt`: when it last got a token, which an application in use does about once an hour.
+ */
+export interface OAuthEarlierConnection {
+  grant: string
+  approvedAt: string
+  lastUsedAt: string | null
+}
+
+/**
+ * The body of `POST /api/v1/control/oauth/approve`: `request` (the handle), and as wanted `scopes` (fewer than asked for: some of them, or
+ * in the place of one a narrower one that it includes), `ends` (grants out of `earlier` below, ended in the same transaction) and `dryRun`.
+ *
+ * The answer (201), the consent preview when `dryRun` is true
+ * (then `redirect` is null and nothing is stored). The approver may be a person who saw the text form
+ * of `/oauth/authorize`, or one who did not see it at all, so the answer carries what the page
  * says (design review of the consent page, C3).
+ *
+ * One approval per request (D107). A request is known by its application and its `code_challenge`, which a client makes anew for
+ * each (OAuth 2.1 §4.1.1). Approved again while the code of the first approval is unused, the
+ * first grant ends (`revokeReason` `replaced`) and a new code is issued, so an answer that was lost can
+ * be asked for again. Once the code was used: 409 `already-approved`, a dry run included, and also when the grant it made has ended
+ * since. Control remembers as long as it
+ * keeps the code, at least `codeSeconds`; a later approval makes a grant whose code nobody waits for, which ends
+ * after `codeSeconds` (`not-exchanged`).
+ *
+ * A refusal at a limit of the tenant (409 `too-many-grants`, `too-many-clients`, `too-many-keys`, 429 `too-many-approvals`) carries `earlier`,
+ * `withheld` and `agentsMayApply` as this answer would, so that the person can make room with `ends`, and is not shown as allowed what the key does
+ * not hold. `too-many-approvals` says also in how many seconds the next one is accepted: `retryAfterS`, and the header `Retry-After`.
  */
 export interface OAuthApproveAnswer {
   outcome: 'approved'
   grant: OAuthGrantView
   /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. None that a granted one includes (`OAUTH_SCOPE_INCLUDES`). */
   withheld: OAuthScope[]
+  /**
+   * The application's earlier connections, newest first, that stay as they are. An application that signs in again gets a new grant,
+   * and whether an earlier one is its own or another device's is not known here: every copy of an application that publishes its
+   * description has the same client id. So nothing ends by itself, and the person who approves may end them with `ends`.
+   */
+  earlier: OAuthEarlierConnection[]
+  /**
+   * The ones `ends` named, which this approval ended. One that had ended by itself since it was shown is passed over; a grant that is not
+   * an earlier connection of this application by this key is refused (422), and then nothing is approved.
+   */
+  ended: OAuthEarlierConnection[]
+  /**
+   * Whether the tenant lets applications change dashboards by themselves now (its setting `agentsMayApply`). False: `dashboards:apply` is
+   * granted and does nothing until an admin turns the setting on. Absent from a control of a release before the approval page: not known.
+   */
+  agentsMayApply?: boolean
   /** Where the approval code goes: the redirect URI and its host (with port). */
   returnsTo: { host: string; uri: string }
   /**
@@ -484,7 +675,7 @@ export interface OAuthApproveAnswer {
   /**
    * Sentences for the approver, the page's included: the decision rule, that the name is unverified (the name itself is in `grant.client`), where the
    * description was published, that it is an older copy when the page showed a stale one, where the
-   * code goes, what a granted scope includes, what was withheld.
+   * code goes, what a granted scope includes, what was withheld, which earlier connections end or stay.
    */
   warnings: string[]
   /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */
@@ -560,6 +751,11 @@ export type IntrospectionResult =
       /** The key's name, `oauth:<grantId>`. */
       name: string
       scopes: OAuthScope[]
+      /**
+       * The `OAUTH_WORDS_VERSION` a person approved the grant under. Absent from objects of releases before 2026-12-24: read as 1.
+       * Added within version 1 (a new response field, COMPATIBILITY.md §4).
+       */
+      wordsVersion?: number
       /** As `whoami`'s: whether direct dashboard writes take effect for this identity. */
       mayApply: boolean
       /** The access token's expiry, Unix ms. */

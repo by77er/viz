@@ -6,7 +6,7 @@ order: 0
 group: Start
 ---
 
-viz stores metrics, traces and logs for one tenant per credential, draws them in dashboards, and watches them with monitors. Everything a person does in the app, a program can do over HTTP, and an agent can do over the Model Context Protocol (MCP).
+viz stores metrics, traces and logs for one tenant per credential, draws them in dashboards, and watches them with monitors. Everything a person does in the app, a program can do over HTTP. Over the Model Context Protocol (MCP) an agent queries metrics, reads dashboards and monitors, and proposes changes to dashboards or, where the tenant allows it, makes them.
 
 ## Connect an agent {#connect-an-agent}
 

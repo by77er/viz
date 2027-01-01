@@ -79,7 +79,7 @@ function serving(change = (_req, a) => a) {
     const path = req.url.split('?')[0]
     const get = req.method === 'GET' || req.method === 'HEAD'
     if (path === '/healthz') return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ status: 'healthy', release: 'http-1', backends: {} })) }
-    if (SERVE.documents.includes(path)) return get ? { status: 200, headers: lower(SERVE.headers.document), body: DOCUMENT } : json404()
+    if (SERVE.documents.includes(path)) return get ? { status: 200, headers: lower(A.documentHeaders(SERVE, path)), body: DOCUMENT } : json404()
     // The public site's paths (contracts/site.json), which the gateway answers itself before the app, with the site's headers (D98).
     if (A.underSiteRoot(path)) return get ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' }, body: Buffer.from(`<!doctype html><title>${path}</title>`) } : json404()
     const isFile = Object.hasOwn(APP.fileHashes, path) || APP.kept.some((k) => k.path === path)
@@ -159,6 +159,8 @@ test('smoke checkApp: redirects are not followed, a document path with a trailin
     ['a document answered with a redirect to itself', (req, a) => (req.url === '/' && req.method === 'GET' ? { status: 302, headers: { location: `${other}` }, body: Buffer.alloc(0) } : a), /GET \/: 302, not the document/],
     ['a missing asset redirected to a page', (req, a) => (a.status === 404 && req.url.startsWith(SERVE.assetsPrefix) ? { status: 302, headers: { location: '/' }, body: Buffer.alloc(0) } : a), /a hashed asset this version does not hold\): 302/],
     ['a document path with a trailing slash served the document', (req, a) => (req.url === `${other}/` ? document : a), /\(a document path with a trailing slash\): 200 text\/html/],
+    ['the approval page carries the opener policy (D107)', (req, a) => (req.url === '/connect' && a.status === 200 ? { ...a, headers: { ...a.headers, 'cross-origin-opener-policy': 'same-origin' } } : a), /GET \/connect: it carries Cross-Origin-Opener-Policy, which cuts off the page that opened it/],
+    ['another document lost the opener policy', (req, a) => (req.url === '/explore' && a.status === 200 ? { ...a, headers: Object.fromEntries(Object.entries(a.headers).filter(([k]) => k !== 'cross-origin-opener-policy')) } : a), /GET \/explore: Cross-Origin-Opener-Policy is null, not "same-origin"/],
     ['POST to a document served the document', (req, a) => (req.method === 'POST' && SERVE.documents.includes(req.url) ? document : a), /POST \/: 200; only GET and HEAD are the app's/],
   ]
   for (const [what, change, expected] of cases) {
