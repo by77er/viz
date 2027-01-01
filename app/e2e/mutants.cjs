@@ -165,6 +165,7 @@ const REVIEW2 = [
   // The amended hit-area check of e2e/dashboards.cjs passes over the legend's "Min" head (the design system's, 43 px wide at 1500 px):
   // it must still fail on any other control under 44 px there.
   m('B2, dashboards: a panel\'s links stand in a plain list, under 44 px with a finger (the check that passes over "Min" must still fail)', ['dash:narrow'], 'src/dashboards/PanelView.tsx', '<ul className="vz-links" data-testid="panel-links">', '<ul data-testid="panel-links">'),
+  m('v10: the count of loaded panels breaks over two lines as it runs on a phone', ['dash:keep'], 'src/dashboards/LoadSummary.tsx', '<span className="vz-phrase">', '<span>'),
   m('m12: a query that fails alone is asked again for ever', R2, 'src/explore/ExplorePage.tsx', '{ every: null, endedAt: query.errorUpdatedAt, error }', '{ every: 1000, endedAt: query.errorUpdatedAt, error }'),
 ]
 if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, [...LIST, ...REVIEW2].map(([name, , edits]) => ({ name, edits })))

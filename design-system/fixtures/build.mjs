@@ -70,7 +70,7 @@ async function openView(name) {
   if (name !== 'pods' || podsLoaded) return
   const region = document.getElementById('pods-region'), body = region.querySelector('.vz-panel-body'), link = document.getElementById('nav-pods'), t0 = performance.now()
   region.setAttribute('data-waiting', ''); link.setAttribute('aria-busy', 'true')
-  const later = setTimeout(() => { link.removeAttribute('aria-busy'); body.insertAdjacentHTML('afterbegin', '<div class="vz-progress" data-unmeasured><div class="vz-progress-text"><span role="status">Loading pods</span><span class="vz-qty" aria-hidden="true" data-elapsed></span></div></div>'); const tick = () => { const e = body.querySelector('[data-elapsed]'); if (e) { e.textContent = ((performance.now() - t0) / 1000).toFixed(1) + ' s'; setTimeout(tick, 100) } }; tick() }, 400)
+  const later = setTimeout(() => { link.removeAttribute('aria-busy'); body.insertAdjacentHTML('afterbegin', '<div class="vz-progress" data-unmeasured><div class="vz-progress-text"><span role="status">Loading pods</span><span class="vz-qty" data-running aria-hidden="true" data-elapsed></span></div></div>'); const tick = () => { const e = body.querySelector('[data-elapsed]'); if (e) { e.textContent = ((performance.now() - t0) / 1000).toFixed(1) + ' s'; setTimeout(tick, 100) } }; tick() }, 400)
   const r = await fetch('data/table.json'), spec = await r.json(); if (delay) await new Promise((d) => setTimeout(d, delay))
   clearTimeout(later); link.removeAttribute('aria-busy'); body.querySelector('.vz-progress')?.remove()
   body.querySelector('[data-table]').innerHTML = tableOf(spec, ${dashboard.views.pods.rows}); body.querySelector('.vz-table-caption').remove()

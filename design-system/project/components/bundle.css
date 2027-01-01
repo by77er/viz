@@ -95,6 +95,7 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 /* A number with its unit inside a sentence: the sentence's own face and weight, never broken from its unit. The mono is for figures that
    stand under each other (vz-num), for code, axes and readouts. */
 .vz-qty { white-space: nowrap; }
+.vz-qty[data-running] { font-variant-numeric: tabular-nums; } /* changes while it is read (seconds that pass, a count of what has arrived): digits of one width, so nothing after it moves */
 /* A query, an address, a name of the data or a server's words inside a sentence or alone: it wraps where it must, and is never cut. */
 .vz-code { font-family: var(--font-mono); font-variant-ligatures: none; font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: anywhere; }
 .vz-label { font: var(--text-label); color: var(--ink-secondary); }

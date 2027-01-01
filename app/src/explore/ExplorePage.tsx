@@ -552,7 +552,7 @@ export function ExplorePage() {
                 ? 'Still waiting for the query.'
                 : 'Waiting for the query.'}
           </span>
-          <span className="vz-qty" aria-hidden="true" data-testid="progress-elapsed">
+          <span className="vz-qty" data-running="" aria-hidden="true" data-testid="progress-elapsed">
             {(wait.elapsedMs / 1000).toFixed(1)} s
           </span>
           {wait.elapsedMs >= WAIT.alternativeAfter && loading && alternative && (

@@ -198,7 +198,7 @@ function Again({ afterS, onPress, began }: { afterS: number | null; onPress: () 
         <>
           {left > 0 && (
             <span className="vz-secondary" data-testid="again-in">
-              in <span className="vz-qty">{left} s</span>
+              in <span className="vz-qty" data-running="">{left} s</span>
             </span>
           )}
           <span className="vz-secondary" role="status">
@@ -240,7 +240,7 @@ function Waiting({ what, ms, onStop }: { what: string; ms: number; onStop?: () =
     <div className="vz-progress" data-unmeasured="" data-testid="waiting">
       <div className="vz-progress-text">
         <span role="status">{what}</span>
-        <span className="vz-qty" aria-hidden="true">
+        <span className="vz-qty" data-running="" aria-hidden="true">
           {(ms / 1000).toFixed(1)} s
         </span>
         {onStop && ms >= WAIT.cancelAfter && (

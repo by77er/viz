@@ -17,6 +17,8 @@
 //                 outside a strip that scrolls on purpose (a wide table in its scroll form, the navigation, tabs) and outside text cut on
 //                 purpose with an ellipsis (vz-cut, a legend name);
 //   tiny          text below micro (12 px);
+//   running       a figure that changes while it is read (the time beside what is waited for, or anything with data-running) whose digits
+//                 have widths of their own: it shakes, and what follows it moves;
 //   sentence-link with a coarse pointer, a link inside running text drawn as a 44 px control (it breaks its line), or a link standing alone
 //                 whose hit area is under 44 px. A link is inside a sentence when its block holds other words; standing alone otherwise.
 //   overlap       a word whose centre, hit-tested with the page scrolled to it, belongs to another element (drawn over a neighbour, or a
@@ -236,6 +238,9 @@ function audit({ coarse, words }) {
   // text size
   let small = 99, where = ''; for (const e of document.body.querySelectorAll('*')) { if (hiddenText(e) || ![...e.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim()) || !shown(e)) continue; const f = parseFloat(cs(e).fontSize); if (f < small) { small = f; where = name(e) } }
   if (small < 11) out.push(['tiny', `text at ${small} px: ${where}`])
+  // figures that change while they are read: in the mono, or with digits of one width
+  for (const e of document.querySelectorAll('.vz-progress-text .vz-qty[aria-hidden], [data-running]')) { if (!shown(e)) continue; const s = cs(e)
+    if (!/tabular-nums/.test(s.fontVariantNumeric) && !/mono/i.test(s.fontFamily)) { out.push(['running', `${name(e)} changes while it is read, and its digits have widths of their own: give it data-running`]); break } }
   // links in sentences and links that stand alone, with a coarse pointer
   if (coarse) for (const a of document.querySelectorAll('a[href]')) { if (!shown(a) || hiddenText(a) || a.closest('[inert], .vz-nav, .vz-bar')) continue
     // inside a sentence: other words share the link's inline flow (its nearest ancestor that is not inline is a block container, not a flex
