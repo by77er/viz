@@ -4,7 +4,7 @@ import { PromClient } from '../api/client'
 import { getMonitor, listMonitors, type Monitor, type TimelineEntry } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
 import { namesOfKey } from '../shell/session'
-import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, passedWord, plain, ReadGuard, renderMessage, sameLabels, sortMonitors, stateWords, telling, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who } from './model'
+import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, passedWord, plain, ReadGuard, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who } from './model'
 
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
 const mock = () => createMockApi({ now: () => NOW / 1000 })
@@ -106,11 +106,14 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect(historyLines((await head()).doc, [])[0]!.sentence).toBe('Notifying checkout-oncall in #checkout-oncall. It has not arrived yet.')
     // Without the history (a list's row, shown until the monitor's own answer) nothing is claimed.
     expect(tellingWords(failed.doc.monitor, telling(failed.doc.monitor, null), NOW).map(plain)).toEqual(['Notifies checkout-oncall (Slack #checkout-oncall).'])
+    // But the head keeps the room of what it will most likely say.
+    expect(plain(roomForNotified(failed.doc.monitor, NOW)!)).toMatch(/^ at \d\d:\d\d; repeats at \d\d:\d\d$/)
     // The ruler with D112 says it beside the alert, so a list's row can say it too.
     hook(`d112=1&delivery=${encodeURIComponent('HTTP 405')}`)
     const said = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!
     expect(tellingWords(said, telling(said, null), NOW).map(plain)).toEqual([expect.stringMatching(/^Could not notify checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d: HTTP 405; the next try is at \d\d:\d\d\.$/)])
     expect((await head()).words).toHaveLength(1)
+    expect(roomForNotified(said, NOW)).toBeNull() // what it says now is what it will say
     hook('delivery=ok')
     const well = (await listMonitors(c, 'all')).monitors.find((m) => m.id === id)!
     expect(tellingWords(well, telling(well, null), NOW).map(plain)).toEqual([expect.stringMatching(/^Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d; repeats at \d\d:\d\d\.$/)])
