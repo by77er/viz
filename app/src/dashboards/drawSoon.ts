@@ -188,12 +188,23 @@ export function nearNow(el: Element | null): boolean {
  * A position the page has that differs from it is owed a frame (a jump, `scrollIntoView`, a key, in a task before that frame).
  */
 let shownY = typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0
+/** When a frame last showed something scrolled: the page, or anything in it that scrolls (`performance.now()`). */
+let shownAt = -Infinity
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function')
-  window.addEventListener('scroll', () => (shownY = window.scrollY), { capture: true, passive: true })
+  window.addEventListener(
+    'scroll',
+    () => {
+      shownY = window.scrollY
+      shownAt = performance.now()
+    },
+    { capture: true, passive: true },
+  )
 /** Whether the page has scrolled since the last frame and that frame is still to come. */
 export function scrollOwed(): boolean {
   return typeof window !== 'undefined' && typeof window.scrollY === 'number' && window.scrollY !== shownY
 }
+/** How long ago something was last scrolled, in ms: 0 while that frame is still to come. */
+export const sinceScroll = (): number => (scrollOwed() ? 0 : performance.now() - shownAt)
 
 /**
  * Whether a chart whose answer has just arrived is drawn now, in that answer's task: when it is near the window (`nearNow`), unless

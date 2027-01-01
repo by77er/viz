@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PromApiError } from './client'
-import { answerLine, busyLine, errorAdvice, errorKind, limitName, RETRY, retryDelayMs, shouldRetry } from './errors'
+import { busyLine, errorKind, limitName, RETRY, retryDelayMs, sentence, shouldRetry, whyNotRead } from './errors'
 
 /** The real API's answers, as e2e/contract.cjs records them (query/src/index.ts, deploy/gateway). */
 const REAL = {
@@ -76,51 +76,34 @@ describe('what an API failure means (errors.ts)', () => {
     expect([0, 1, 2].map((n) => retryDelayMs(REAL.platform, n))).toEqual([1000, 2000, 4000])
   })
 
-  it('the waiting line says what happened and when the next try goes', () => {
-    expect(busyLine(REAL.busy, 2400)).toBe('The API is busy (HTTP 503). Asking again in 3 s.')
-    expect(busyLine(REAL.rateLimited, 9000)).toBe('The API is limiting requests (HTTP 429). Asking again in 9 s.')
-    expect(busyLine(REAL.gateway, null)).toBe('The API is busy (HTTP 502). Asked again; waiting for the answer.')
-    expect(busyLine(REAL.busy, 0)).toBe('The API is busy (HTTP 503). Asked again; waiting for the answer.')
+  it('the waiting line says that viz is busy and when the next try goes, without a status', () => {
+    expect(busyLine(2400)).toBe('viz is busy. Trying again in 3 s.')
+    expect(busyLine(1)).toBe('viz is busy. Trying again in 1 s.')
+    for (const gone of [null, 0, -5]) expect(busyLine(gone)).toBe('viz is busy. Trying again.')
   })
 
-  it('advises by kind, never "change the query" for a key, a busy API or its time limit', () => {
-    const advice = (e: PromApiError, tries = 1, ms = 0) => errorAdvice(e, tries, ms, 'Ctrl')
-    for (const e of [REAL.missingKey, REAL.readless, REAL.busy, REAL.timeout, REAL.internal, REAL.network]) expect(advice(e)).not.toMatch(/Change the query/)
-    expect(advice(REAL.missingKey)).toMatch(/Sign in/)
-    expect(advice(REAL.readless)).toMatch(/read scope/)
-    expect(advice(REAL.busy, 4, 7200)).toBe('The API stayed busy: the query was sent 4 times over 8 s. Run it again in a moment.')
-    expect(advice(REAL.timeout)).toMatch(/time limit/)
-    expect(advice(REAL.bytes)).toMatch(/longer than the API allows/)
-    expect(advice(REAL.unsupported)).toMatch(/does not run this part of PromQL/)
-    expect(advice(REAL.parse)).toBe('Change the query and press Ctrl Enter to run it again.')
+  it('names the limit a refusal is about, and no other error\'s', () => {
+    expect([REAL.bytes, REAL.depth, REAL.samples, REAL.points].map(limitName)).toEqual(['max_query_bytes', 'max_depth', 'max_samples', 'max_output_points'])
+    for (const e of [REAL.parse, REAL.busy, REAL.resolution, new Error('query exceeded limit max_depth: x')]) expect(limitName(e)).toBeNull()
   })
 
-  it('says what to change for each limit: the text, the nesting, the points, or what the query reads', () => {
-    const advice = (e: PromApiError) => errorAdvice(e, 1, 0, 'Ctrl')
-    expect(limitName(REAL.bytes)).toBe('max_query_bytes')
-    expect(advice(REAL.bytes)).toBe('The query text is longer than the API allows. Shorten the query.')
-    expect(advice(REAL.depth)).toBe('The query is nested more deeply than the API allows. Simplify the query.')
-    expect(advice(REAL.points)).toBe('The result would hold more points than the API allows. Use a larger step or a shorter time range.')
-    expect(advice(REAL.samples)).toBe('The query reads more data than the API allows. Narrow the time range or select fewer series.')
-    for (const e of [REAL.bytes, REAL.depth]) expect(advice(e)).not.toMatch(/time range/)
+  it('why something could not be read again fits after "Not updated for 5 min:": lower case, no full stop, never the server\'s words', () => {
+    for (const [name, e] of Object.entries(REAL)) {
+      const why = whyNotRead(e)
+      expect(why, name).toMatch(/^(viz|the|your|something|it|this) /)
+      expect(why, name).not.toMatch(/\.$|HTTP|API|\d/)
+      expect(why.length, name).toBeLessThanOrEqual(36)
+    }
+    expect(whyNotRead(REAL.network)).toBe('viz did not answer')
+    expect(whyNotRead(REAL.busy)).toBe('viz is busy')
+    expect(whyNotRead(REAL.missingKey)).toBe('your key no longer works')
+    expect(whyNotRead(new PromApiError('not-found', 'no such monitor', 404))).toBe('it no longer exists')
+    expect(whyNotRead(new Error('Unexpected token <'))).toBe('something other than viz answered')
   })
 
-  it('a step too small for the range is about the step, not the query', () => {
-    const advice = (autoStep: boolean) => errorAdvice(REAL.resolution, 1, 0, 'Ctrl', { autoStep })
-    expect(advice(false)).toBe('The step is too small for this time range: the API returns at most 11,000 points per series. Use a larger step, or the automatic one.')
-    expect(advice(true)).toBe('The time range is too long for one query: the API returns at most 11,000 points per series. Choose a shorter range.')
-    expect(advice(false)).not.toMatch(/Change the query/)
-  })
-
-  it('a 401 with no key set asks for a key; with one, for a valid one', () => {
-    expect(errorAdvice(REAL.missingKey, 1, 0, 'Ctrl', { keySet: false })).toBe('This tab holds no API key. Sign in with a key that has the read scope.')
-    expect(errorAdvice(REAL.missingKey, 1, 0, 'Ctrl', { keySet: true })).toBe('The API no longer accepts the key this tab signed in with: it may have been disabled, rotated or expired. Sign in again with a key that is valid now.')
-  })
-
-  it('says "the API answered" only for the API\'s own error envelope', () => {
-    expect(answerLine(REAL.parse)).toBe('The API answered bad_data with HTTP 400.')
-    expect(answerLine(REAL.network)).toBe('No answer came back.')
-    expect(answerLine(REAL.platform)).toBe('The answer was HTTP 503 with no API error in it.')
-    expect(answerLine(REAL.notEnvelope)).toBe('The answer (HTTP 200) was not an API response.')
+  it('the API\'s words read as a sentence (o5)', () => {
+    expect(sentence('the ruler did not answer in time; nothing was changed')).toBe('The ruler did not answer in time; nothing was changed.')
+    expect(sentence('Already one.')).toBe('Already one.')
+    expect(sentence('  ')).toBe('')
   })
 })

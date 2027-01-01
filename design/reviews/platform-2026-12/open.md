@@ -20,9 +20,6 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | MCP-F21 | [mcp](mcp.md) | Nits |
 | DOC-F19 | [docs](docs.md) | Nits |
 | MON-F17 | [monitors](monitors.md) | `noData: alerting` with an expression advises a field that the API refuses |
-| APP-F23 | [app](app.md) | Settings says that a key's last use is reported every hour, and nothing reports it |
-| APP-F24 | [app](app.md) | Help and "Getting started" are behind the app |
-| APP-F26 | [app](app.md) | Nits |
 | OPS-F2 (major) | [ops](ops.md) | Nothing tells an operator that something is wrong (what to do is in `deploy/RUNNING.md`) |
 | OPS-F15 | [ops](ops.md) | The cost goes by requests, and no page tells the person who sets up a sender |
 
@@ -57,6 +54,3 @@ report that has it. `e2e/test/findings.test.mjs` fails when a finding is in none
 | STO-F10 | [storage](storage.md) | A data file missing from R2 is reported as something to retry |
 | MCP-F11 | [mcp](mcp.md) | In Codex, and in clients on SDK v1, the documented sign-in never leads to a write scope |
 | MCP-F14 | [mcp](mcp.md) | Two refreshes at the same moment sign the user out |
-| APP-F18 | [app](app.md) | The text to copy for an agent leaves out the panels that failed |
-| APP-F19 | [app](app.md) | A chart does not say which of the dashboard's instructions it leaves out |
-| APP-F22 | [app](app.md) | In a folded table, a tap on "Actions…" opens the row instead |
