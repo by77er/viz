@@ -201,5 +201,11 @@ describe('a shard that lost its storage', () => {
     await again()
     await l.registerStream({ shard: S, incarnation: INC + 3 })
     expect(said('stream.lost').slice(2)).toMatchObject([{ incarnation: INC + 2, seq: 1, through: null }])
+    // A unit, and the incarnation that replaced its writer, replayed one after the other: the time is not the successor's.
+    await l.addUnit(unit(1, 1, [file('c', { maxTs: T0 + 12_000 })], S, INC + 3))
+    await l.registerStream({ shard: S, incarnation: INC + 4 })
+    await again()
+    await l.registerStream({ shard: S, incarnation: INC + 5 })
+    expect(said('stream.lost').slice(3)).toMatchObject([{ incarnation: INC + 3, through: new Date(T0 + 12_000).toISOString() }, { incarnation: INC + 4, seq: 0, through: null }])
   })
 })
