@@ -6,7 +6,7 @@ order: 56
 group: Connect an agent (MCP)
 ---
 
-viz is an MCP server. An agent connected to it can find what your metrics, traces and logs hold, check and run queries over all three (PromQL, TraceQL, LogQL), read one trace, read dashboards with their data, list and inspect monitors, try a monitor against the past, and propose dashboard changes for a person to accept. It sees only the tenant its credential belongs to.
+viz is an MCP server. An agent connected to it can find what your metrics, logs and traces hold, check and run queries over all three (PromQL, TraceQL, LogQL), read one trace, read dashboards with their data, list and inspect monitors, try a monitor against the past, and propose dashboard changes for a person to accept. It sees only the tenant its credential belongs to.
 
 ## The endpoint {#endpoint}
 
@@ -128,7 +128,7 @@ With an API key instead, set `bearer_token_env_var = "VIZ_AGENT_KEY"` under `[mc
 
 Give it the URL `https://viz.bitcru.sh/mcp` and the transport "Streamable HTTP" (sometimes called "HTTP"; not SSE). If it supports OAuth, nothing else is needed. If not, configure the header `Authorization: Bearer <API key>`. A client that runs in a web page is refused (403 `origin-not-allowed`) unless the operator allowed its origin: call from a server or a desktop program.
 
-## Metrics, traces and logs {#signals}
+## Metrics, logs and traces {#signals}
 
 An investigation usually goes from an alert to a metric, to the traces behind it, to the logs of one trace, and back. The tools follow that path, and each answer ends with the call that leads on. Ask, for example: "Checkouts have been failing since 14:00. Find out why."
 
@@ -141,7 +141,9 @@ An investigation usually goes from an alert to a metric, to the traces behind it
 | What do the logs say? | `query` with `lang` `logql`, such as `{service_name="checkout"} \|= "timeout"` | How many lines of each level over time, then the lines grouped into patterns with an example of each; `format` `lines` lists every line |
 | Will this query work, and what would it read? | `validate_query` with `lang` | The place of an error, names that no data has, and the files, bytes and rows it would read |
 
-Answers stay small whatever the size of the data: a trace of 5,000 spans comes back as a page of text, and so do the thousands of log lines that one query may read, with counts of what is not shown and a way to the rest. A query over the store's limits is refused whole, and the refusal names a shorter range that should fit. An answer that is over less than you asked for says so at its top: when `get_trace` is given a time with `at`, it looks for spans that started within two hours of it and says that, and without `at` it looks for every part of the trace.
+- **Answers stay small.** A trace of 5,000 spans comes back as a page of text. The answer counts what it does not show, and says how to get the rest.
+- **A query that is too large is refused whole.** The refusal names a shorter range that should fit.
+- **An answer that covers less than you asked for says so at its top.**
 
 ## Sign-in with OAuth {#sign-in}
 
@@ -228,13 +230,19 @@ A client asks for `read dashboards:read monitors:read` unless it asks for more. 
 
 {{block:oauth-scopes}}
 
-`read` covers metrics, traces and logs alike, as it does in the query APIs.
+`read` opens all metrics, logs and traces of the tenant. It cannot be given for one of them, or for one service. Think of what your log lines hold before you approve it.
 
 With an API key, `tools/list` lists only the tools the key can call. With an OAuth token it lists every tool that a person can approve, also those the token lacks a scope for. When an OAuth token calls a tool whose scope it lacks, the answer is HTTP 403 with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` naming every scope the tool needs, so the client can ask you to approve more. With an API key, a tool that the key may not call is answered as one that does not exist: `Tool … not found`.
 
-### Connected before traces and logs {#connected-before}
+### Connected before logs and traces {#connected-before}
 
-An application that you approved when the page still said "read your metrics" goes on reading metrics, and nothing else. Asked for traces or logs, its tools answer `approval-needed`. Connect it again and approve it: the page now names all three. An API key with `read` needs nothing.
+An application that you approved when the page still said "read your metrics" goes on reading metrics, and nothing else. Asked for logs or traces, its tools answer `approval-needed`. To let it read them:
+
+1. Sign out of viz in the application, or remove viz there. In Claude Code, type `/mcp`, choose viz, then **Clear authentication**.
+2. [Connect it](#clients) as you did the first time. viz's page opens, and now names all three.
+3. Tick the box that ends the earlier connection, if the page shows it.
+
+An API key with `read` needs nothing.
 
 ## API keys {#api-keys}
 

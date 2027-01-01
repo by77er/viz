@@ -147,7 +147,7 @@ Status 403. The connection was approved without this. Connect again from the age
 
 ### `This application may read metrics only` {#approval-needed}
 
-The agent asked for traces or logs. Somebody approved it when viz's page still said "read your metrics". Connect it again from the agent and approve it: the page now names all three. [More on this](/docs/mcp#connected-before).
+The agent asked for logs or traces, and was approved when viz's page still said "read your metrics". [Connect it again](/docs/mcp#connected-before).
 
 ### The browser shows an error after Approve {#approve-error}
 

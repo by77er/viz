@@ -59,7 +59,7 @@ Add the MCP server to your client. With OAuth (the default in most clients), the
 claude mcp add --transport http viz https://viz.bitcru.sh/mcp
 ```
 
-Then ask it something about your data: "What does viz have about checkout latency?" The agent finds metrics, traces and logs with `search_telemetry`, checks its query with `validate_query`, and runs it with `query`.
+Then ask it something about your data: "What does viz have about checkout latency?" The agent finds metrics, logs and traces with `search_telemetry`, checks its query with `validate_query`, and runs it with `query`.
 
 ## What next {#next}
 

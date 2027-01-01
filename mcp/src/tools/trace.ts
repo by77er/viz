@@ -480,7 +480,7 @@ export const getTrace: ToolDef = {
     required: ['trace_id'],
     properties: {
       trace_id: { type: 'string', pattern: '^[0-9a-fA-F]{1,32}$', description: 'The trace id: up to 32 hexadecimal digits, e.g. "4bf92f3577b34da6a3ce929d0e0e4736".' },
-      at: { ...TIME_ARG('When the trace ran, to within two hours; answers that name a trace give it. Without it every stored trace index is searched, which is slower and can be refused', 'not set'), examples: ['2026-12-01T09:00:00Z'] },
+      at: TIME_ARG('When the trace ran, to within two hours; answers that name a trace give it. Without it every stored trace index is searched, which is slower and can be refused'),
       view: { type: 'string', enum: [...TRACE_VIEWS], default: 'summary', description: 'summary (default), spans (every span) or logs (the log lines of the trace).' },
       span_id: { type: 'string', pattern: '^[0-9a-fA-F]{16}$', description: 'One span in full, instead of a view: 16 hexadecimal digits.' },
       max_tokens: MAX_TOKENS_ARG(2000),

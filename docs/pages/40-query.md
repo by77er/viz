@@ -36,7 +36,18 @@ curl -sS https://viz.bitcru.sh/api/v1/plan \
   --data-urlencode 'step=300'
 ```
 
-`lang=traceql` or `lang=logql` plans a trace or log query instead (`query` holds its text). The answer says whether the query returns traces, log lines or numbers (`returns`), the files and bytes it would read, how many rows it is sure to hold (`rowsAtLeast`) and would hold at most of what is in files (`rowsAtMost`), how many it may hold (`rowsLimit`), and the refusal when a limit is passed for certain. Data of the last minutes may not be in files yet and is not counted, so a query without a `refusal` in its plan can still be refused when it runs. A search reads whole traces, so its numbers are marked `partial`: spans of its traces outside the range come on top.
+`lang=traceql` or `lang=logql` plans a trace or log query instead; `query` holds its text. The answer has the files and bytes it would read, and:
+
+| Field | What it says |
+|---|---|
+| `returns` | `traces`, `lines` or `numbers` |
+| `rowsAtLeast` | Spans or log lines that the query reads into memory for certain |
+| `rowsAtMost` | The most it could read from files |
+| `rowsLimit` | The most that one query may read |
+| `refusal` | Why viz would refuse it; `null` when no limit is passed for certain |
+| `partial` | `true` for a query that needs whole traces, as a search does. Their spans outside the range are not counted, and `rowsAtMost` is `null` |
+
+Data of the last minutes may not be in files yet and is not counted. So a query without a `refusal` can still be refused when it runs.
 
 ```sh title=Plan_a_log_query check=curl
 curl -sS https://viz.bitcru.sh/api/v1/plan \
@@ -65,7 +76,7 @@ A query over many series is split over workers by itself. One worker holds at mo
 
 `start` and `end` are Unix seconds; the two paths of TraceQL metrics also take Unix nanoseconds and RFC 3339, and `since`, a duration before now, in place of both. A trace comes as JSON, or as protobuf with `Accept: application/protobuf`. Tempo's answers have no envelope, and its errors are plain text.
 
-The points of a TraceQL chart lie at multiples of the step and count the spans of the range alone. Where `start` or `end` lies between two points, the first or the last one holds only a part of its step, and a count or a rate there is too low: give both as multiples of the step.
+Is the first or the last point of a TraceQL chart too low? Points lie at multiples of the step. Where `start` or `end` lies between two of them, the point there counts only a part of its step. Give `start`, `end` and `step` yourself, with both times a multiple of the step.
 
 ```traceql title=TraceQL
 { resource.service.name = "checkout" && span.http.response.status_code >= 500 }

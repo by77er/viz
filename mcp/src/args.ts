@@ -107,11 +107,12 @@ export const MAX_TOKENS_ARG = (dflt: number): JsonSchema => ({
 
 export const CURSOR_ARG: JsonSchema = { type: 'string', maxLength: 4096, description: 'From a previous truncated result of this tool with the same arguments: continue where it stopped.' }
 
-export const TIME_ARG = (what: string, dflt: string): JsonSchema => ({
+/** A time: `what` it is, as whole sentences without the last full stop. No `dflt`, no word of one; `own` names what comes before it. */
+export const TIME_ARG = (what: string, dflt?: string, own = ''): JsonSchema => ({
   type: ['string', 'number'],
   maxLength: 64,
-  description: `${what}: "now", "now-1h" (any Prometheus duration), an RFC 3339 time, or Unix seconds. Default "${dflt}".`,
-  examples: [dflt],
+  description: `${what}. Takes "now", "now-1h" (any Prometheus duration), an RFC 3339 time, or Unix seconds.${dflt ? ` Default ${own}"${dflt}".` : ''}`,
+  examples: [dflt ?? '2026-12-01T09:00:00Z'],
 })
 
 export const VARIABLES_ARG: JsonSchema = {
