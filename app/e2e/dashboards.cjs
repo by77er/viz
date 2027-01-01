@@ -703,6 +703,8 @@ async function main() {
       const behind = await page.evaluate(() => ({ marks: [...document.querySelectorAll('[data-testid=not-updated]')].map((m) => `${m.closest('[data-panel]')?.dataset.panel}: ${m.textContent.replace(/\s+/g, ' ')}`), failed: document.querySelectorAll('[data-testid=panel][data-state=failed]').length, value: document.querySelector('[data-panel=requests] [data-testid=stat-value]')?.textContent ?? null, said: document.querySelector('[data-testid=load-summary]').textContent.replace(/\s+/g, ' ').trim() }))
       check('[again] two panels that cannot be read again keep their figures and say for how long they are not updated; why is said once, above them', behind.marks.length === 2 && behind.marks.every((m) => /^(requests|cpu): Not updated for \d+ s$/.test(m)) && behind.failed === 0 && behind.value === value && behind.said === '2 of 12 panels are not updated: viz is busy.', JSON.stringify(behind))
       await axe(page, 'dashboard, two panels not updated', check)
+      // The time to the next read runs from the end of this one: the ten others have their answers.
+      await until(() => page.evaluate(() => [...document.querySelectorAll('[data-testid=panel]:not([data-state=behind]) [data-testid=panel-meta]')].every((m) => /just now| [0-9] s ago/.test(m.textContent))))
       await page.unroute('**/api/v1/query_range')
       await page.clock.fastForward(31_000)
       check('[again] … and are updated with the next read', await until(async () => (await text(page, '[data-testid=load-summary]')) === '' && !(await page.$('[data-testid=not-updated]'))), await text(page, '[data-testid=load-summary]'))

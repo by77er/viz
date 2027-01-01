@@ -9,50 +9,15 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  wasm:
-    name: WASM engines
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            engine/wasm/target
-            engine/wasm-query/target
-          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
-          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Build
-        run: |
-          engine/wasm/build.sh
-          engine/wasm-query/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-engines
-          path: |
-            engine/wasm/js/viz_engine.wasm
-            engine/wasm-query/js/viz_query.wasm
-          if-no-files-found: error
-          retention-days: 30
-
   run:
     name: ${{ matrix.name }}
-    needs: wasm
+
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "scroll", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; export NODE_PATH=$PWD/deploy/ci/browsers/node_modules; node design-system/tools/build.mjs >/dev/null; export VIZ_E2E_NOW=2026-12-16T10:24:00Z VIZ_MUTANT_DIR=$RUNNER_TEMP/m; mkdir -p $VIZ_MUTANT_DIR; cd app; git fetch -q --depth 1 origin 92ef60f9bb29fa915d0cb94ea3dcb87ae93fe289; rm -rf ../before; mkdir ../before; git -C .. archive 92ef60f9bb29fa915d0cb94ea3dcb87ae93fe289 app design-system contracts dashboard | tar x -C ../before; for d in app design-system; do cp -a ../$d/node_modules ../before/$d/; done; [ -d ../dashboard/node_modules ] && cp -a ../dashboard/node_modules ../before/dashboard/; (cd ../before/design-system && node tools/build.mjs >/dev/null; cd ../app && npx vite build > \"$OUT/build-before.txt\" 2>&1) || { tail -20 \"$OUT/build-before.txt\"; exit 9; }; npx vite build > \"$OUT/build-after.txt\" 2>&1 || { tail -20 \"$OUT/build-after.txt\"; exit 9; }; node e2e/measure-reading-again.cjs --compare ../before/app", "minutes": 60, "artifact": "scroll"}, {"name": "mut5 again", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; export NODE_PATH=$PWD/deploy/ci/browsers/node_modules; node design-system/tools/build.mjs >/dev/null; export VIZ_E2E_NOW=2026-12-16T10:24:00Z VIZ_MUTANT_DIR=$RUNNER_TEMP/m; mkdir -p $VIZ_MUTANT_DIR; cd app; ONLY=\"[again]\" node e2e/mutants-dashboards.cjs", "minutes": 60, "artifact": "mut5-again"}, {"name": "app unit, tsc, tokens", "install": "app design-system", "wasm": false, "run": "set -e; node app/scripts/ensure-design-system.mjs; cd app; npx tsc --noEmit; npx vitest run --maxWorkers=4; npm run check:tokens; node ../design-system/tools/check.mjs --no-render", "minutes": 20, "artifact": "app-unit-tsc-tokens"}, {"name": "chromium dashboards", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"dashboards\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-dashboards"}, {"name": "chromium monitors", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"monitors\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-monitors"}, {"name": "chromium app", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"app\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-app"}, {"name": "chromium keys", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"keys\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-keys"}, {"name": "chromium errors, prod, spacing", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"errors, prod, spacing\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-errors-prod-spacing"}, {"name": "chromium layers", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"layers\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-layers"}, {"name": "local stack", "install": "app design-system query", "wasm": true, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"local stack\" --out \"$OUT/b\"", "minutes": 40, "artifact": "local-stack"}]
+        include: [{"name": "mut5 again", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; export NODE_PATH=$PWD/deploy/ci/browsers/node_modules; node design-system/tools/build.mjs >/dev/null; export VIZ_E2E_NOW=2026-12-16T10:24:00Z VIZ_MUTANT_DIR=$RUNNER_TEMP/m; mkdir -p $VIZ_MUTANT_DIR; cd app; ONLY=\"[again]\" node e2e/mutants-dashboards.cjs", "minutes": 60, "artifact": "mut5-again"}, {"name": "app unit, tsc, tokens", "install": "app design-system", "wasm": false, "run": "set -e; node app/scripts/ensure-design-system.mjs; cd app; npx tsc --noEmit; npx vitest run --maxWorkers=4; npm run check:tokens; node ../design-system/tools/check.mjs --no-render", "minutes": 20, "artifact": "app-unit-tsc-tokens"}, {"name": "chromium dashboards", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"dashboards\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-dashboards"}, {"name": "chromium dashboards 2", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"dashboards\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-dashboards-2"}, {"name": "chromium dashboards 3", "install": "app design-system", "wasm": false, "run": "(cd deploy/ci/browsers && npm ci --ignore-scripts --no-audit --no-fund >/dev/null) && node deploy/ci/browsers.mjs install chromium > \"$OUT/install.txt\" 2>&1 || { tail -5 \"$OUT/install.txt\"; exit 9; }; node deploy/ci/browsers.mjs run \"dashboards\" --engine chromium --out \"$OUT/b\"", "minutes": 40, "artifact": "chromium-dashboards-3"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
