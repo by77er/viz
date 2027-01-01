@@ -1,10 +1,10 @@
 # The public demo on main: images for its design review
 
 What changed for a person: the app, when the page it was served in says that it is a recording (D97,
-`contracts/public.ts`). A page without that `meta` element is main's page, but for three things that change there on
-purpose, after the first review: a monitor says "The ruler runs the same query, which is why the monitor cannot be evaluated"
+`contracts/public.ts`). A page without that `meta` element is main's page, but for four things that change there on
+purpose, after the reviews: a monitor says "The ruler runs the same query, which is why the monitor cannot be evaluated"
 only beside a query refused for what it says; a note's list whose items all begin with a link is the system's list of links; and a link to a
-page of the app, in a note or as a monitor's runbook, opens in place, while everything else opens a new tab, which has no key. The last section says how that was checked.
+page of the app, in a note or as a monitor's runbook, opens in place, while everything else opens a new tab, which has no key; and Help no longer says that a text note is not drawn. The last section says how that was checked.
 
 This is the recording mode that `../public-demo-frozen/` was approved for (its `review-3.md`), brought to the
 app as it is now, with three additions: Explore's start page offers five queries; the monitor page of a
@@ -14,8 +14,10 @@ leads on.
 
 **The first review rejected it** (`review-1.md`, images in `review-1-images/`): two blockers, three majors, five minors. **The
 second look** (`review-2.md`, `review-2-images/`) found all ten repaired and rejected it for two findings in the new waiting state,
-with three minors. All five are repaired too; the line "Disposition" under each finding says how. **The images here show
-the last repairs, with main's chart as it is since D118 on both sides, and are not reviewed yet**: nothing here is a verdict.
+with three minors. All five are repaired too; the line "Disposition" under each finding says how. **The third look approved it**
+(`review-3.md`, `review-3-images/`, at 4b22b141: no blocker, no major, three new minors, one of them repaired since). The images here
+are the ones it judged, with main's chart as it is since D118 on both sides; only `compare/help-*` were taken again, for the
+sentence that was repaired.
 
 ## How the images were taken
 
