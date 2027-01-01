@@ -46,6 +46,8 @@ The address that an error gives as its `type` leads to its code's row, here or u
 
 ## MCP and agent API codes {#mcp-codes}
 
+The message of an error is `message` on MCP and `detail` in the agent JSON API.
+
 {{block:errors-mcp}}
 
 When the control plane refuses what a tool asked of it, the tool passes on its code, such as `stale-revision`: see [Control plane codes](#control-codes). The tools are listed in the [tool catalog](/docs/mcp/tools).

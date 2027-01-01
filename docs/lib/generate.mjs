@@ -226,8 +226,9 @@ function routeTable(routes, scopeOf) {
 
 /**
  * What to do about each code of the control plane and of the agents' tools, in a line: the address that an error gives as its
- * `type` leads to the code's row (contracts/site.json `problems`). The error's own `fix` says it for the case at hand. A code
- * without words here fails the build, and so do words for a code that is gone.
+ * `type` leads to the code's row (contracts/site.json `problems`). The error's own `fix` says it for the case at hand. `{message}` is
+ * what the error says went wrong, by the name it has where the table stands. A code without words here fails the build, and so do
+ * words for a code that is gone.
  */
 const PROBLEM_CODES = {
   'agents-may-not-apply': 'Propose the change, for a person to apply. An admin can allow agents to apply with the general setting `agentsMayApply`',
@@ -246,11 +247,11 @@ const PROBLEM_CODES = {
   'bad-view': 'Send `view` as `spec`, `outline` or `resolved`',
   'base-mismatch': 'Send the revision once, as `baseRevision` or as `If-Match`',
   'base-required': 'Send the revision of your last read: as `baseRevision` or `If-Match`, or to a tool as `base_revision`',
-  'body-too-large': 'Send less at once: the message says how much a body may have',
+  'body-too-large': 'Send less at once: {message} says how much a body may have',
   'budget-exhausted': 'Wait as long as the message says, or stop and report what you have',
   'client-unknown': "Connect again from the application: viz does not know its registration, or the copy in the request is damaged",
-  'confirmation-required': 'Send it again with `"confirmShorter": true` if you mean it: the change deletes data for good',
-  'dashboard-deleted': 'Restore the dashboard, or choose another id',
+  'confirmation-required': 'Read in `detail` which periods get shorter: one that you left out returns to its default. Send `"confirmShorter": true` only if the older data may be deleted for good',
+  'dashboard-deleted': 'Restore the dashboard. To create one (409), you can also choose another id',
   'dashboard-exists': 'Choose another id, or change the dashboard that has this one',
   'grant-key': "Revoke the application's grant, or disable the key: it belongs to an application",
   'internal': 'Send it once more. If it fails again, report the time of the request',
@@ -260,16 +261,16 @@ const PROBLEM_CODES = {
   'invalid-monitor': 'Correct each field that the message names. Nothing was run',
   'invalid-token': 'Refresh the access token, or connect the application again',
   'key-expired': 'Make a new key and delete this one',
-  'last-admin-key': 'First make another key with the scope `admin` and without an end: nobody could manage the tenant without one',
+  'last-admin-key': 'First make another key with the scope `admin` and without an end, or do as `fix` says: nobody could manage the tenant without one',
   'limit-ceilings-unusable': "Tell the operator: the deployment's `LIMIT_CEILINGS` cannot be read",
-  'method-not-allowed': 'Use a method that the header `Allow` or the message names',
-  'missing-scope': 'Use a key that has a scope the message names',
+  'method-not-allowed': 'Use a method that the header `Allow` or {message} names',
+  'missing-scope': 'Use a key with the scopes that {message} says are needed',
   'name-taken': 'Choose another name, or delete the key that has this one',
-  'needs-rebase': 'Make the proposal again on the revision that the dashboard has now, or decline it',
-  'no-change': 'Nothing: the dashboard is as you want it already',
-  'no-scopes': 'Use a key that has a scope of this API',
-  'not-available-yet': 'Do what the message says instead, or ask the operator: this deployment does not have it',
-  'not-deleted': 'Nothing: the dashboard is not deleted',
+  'needs-rebase': 'Edit the proposal so that its changes fit the revision that the dashboard has now, or decline it',
+  'no-change': 'Nothing to do: the dashboard is as you want it already',
+  'no-scopes': 'Use a key that has at least one of the scopes that `fix` lists',
+  'not-available-yet': 'Do what `fix` says: this deployment does not have it',
+  'not-deleted': 'Nothing to restore: the dashboard is not deleted',
   'not-found': 'Check the path, and take the id from a list: an id of another tenant is never found',
   'not-json': 'Send the header `Content-Type: application/json`',
   'not-yours': 'Make a proposal of your own, or ask somebody who has the scope `dashboards:apply`',
@@ -289,7 +290,7 @@ const PROBLEM_CODES = {
   'ruler-timeout': 'Shorten the range, lengthen the step or narrow the query',
   'ruler-unavailable': 'Try again in a moment. Nothing was run',
   'schema-too-new': 'Send it again after `Retry-After`: viz is being updated, and nothing was changed',
-  'selection-invalid': 'Choose the changes that these need as well, or edit the proposal',
+  'selection-invalid': 'Choose also the changes that the chosen ones depend on, or edit the proposal',
   'self-apply': 'Ask a person to apply it: an agent may not apply what it wrote',
   'spec-too-large': 'Split the dashboard, or move repeated panels into a fragment',
   'stale-revision': 'Read the dashboard again, and make your change on that: it has changed since',
@@ -303,13 +304,13 @@ const PROBLEM_CODES = {
   'too-many-grants': 'Revoke a grant that is no longer used',
   'too-many-keys': 'Delete a key that is no longer used',
   'too-many-proposals': 'Apply or decline some of the open proposals',
-  'unauthenticated': 'Check the key: it is missing, wrong, disabled or expired',
+  'unauthenticated': 'Check the key: it is missing, wrong, disabled or expired. Send it as `Authorization: Bearer <key>`',
   'unavailable': 'Try again in a moment',
   'unknown-metric': 'Look for the name with the tool `search_telemetry`',
   'unknown-panel': "Take the panel's id from the tool `get_dashboard`",
   'unknown-parameter': 'Leave the parameter out: `fix` names those that the request takes',
   'unknown-tool': "Take the tool's name from the list of tools",
-  'wrong-audience': 'Use the access token at `/mcp` only, or an API key here',
+  'wrong-audience': 'Send an API key to this API: an access token works at `/mcp` only',
 }
 /** The words of each code, for the codes that are there: both a code without words and words without a code stop the build. */
 function wordsFor(what, codes, words) {
@@ -317,8 +318,8 @@ function wordsFor(what, codes, words) {
   const gone = Object.keys(words).filter((c) => !codes.includes(c))
   if (without.length || gone.length) throw new Error(`docs/lib/generate.mjs, ${what}: ${[...without.map((c) => `no words for ${c}`), ...gone.map((c) => `no error has the code ${c}`)].join(', ')}`)
 }
-function errorTable(list) {
-  return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP', PROBLEM_CODES[e.code]]))
+function errorTable(list, message) {
+  return table(['Code', 'HTTP status', 'What to do'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP', PROBLEM_CODES[e.code].replace('{message}', message)]))
 }
 
 /** What to do about each code of the monitors API (ruler/src/http.ts), whose answers have no `fix` as the control plane's do. */
@@ -335,7 +336,7 @@ const MONITOR_CODES = {
   reserved: "The group is viz's own and cannot be deleted",
   schema_too_new: 'Send it again after `Retry-After`: viz is being updated, and nothing was changed',
   too_large: 'Send less at once: the message says how much a body may have',
-  unauthorized: 'Check the key: it is missing, wrong, disabled or expired',
+  unauthorized: 'Check the key: it is missing, wrong, disabled or expired. Send it as `Authorization: Bearer <key>`',
   undo_expired: 'The time to undo is over. End the silence instead, with `DELETE /api/v1/monitors/silences/{silenceId}`',
 }
 function monitorTable(list) {
@@ -442,9 +443,9 @@ export function blocks(f, live, examples) {
       described('retention', f.settings.retentionWhenAbsent, RETENTION)
       return table(['Field', 'What it keeps', 'When unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
     },
-    'errors-control': () => errorTable(f.errors.control),
-    'errors-mcp': () => errorTable(f.errors.mcp),
-    'errors-mcp-passed-on': () => errorTable(passedOn(f.errors.control, f.errors.mcp)),
+    'errors-control': () => errorTable(f.errors.control, '`detail`'),
+    'errors-mcp': () => errorTable(f.errors.mcp, 'the message'),
+    'errors-mcp-passed-on': () => errorTable(passedOn(f.errors.control, f.errors.mcp), 'the message'),
     'errors-monitors': () => monitorTable(f.errors.monitors),
     'errors-query': () => table(['errorType', 'HTTP status'], f.errors.query.map((e) => [code(e.errorType), e.status])),
     'install-links': () => {

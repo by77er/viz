@@ -173,6 +173,7 @@ test('the address that an error gives as its type leads to the row of its code, 
     const row = site.files[page].text.split(`<tr id="code-${code}">`)
     assert.equal(row.length, 2, `${page} has one row with the id code-${code}`)
     assert.match(row[1].split('</tr>')[0], new RegExp(`^<td data-key><code>${code}</code></td>.*<td data-label="What to do">[A-Z].{15,}</td>$`), code)
+    assert.doesNotMatch(row[1].split('</tr>')[0], /\{message\}/, `${code}: what the error says is named as it is called there`)
   }
 })
 

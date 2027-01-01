@@ -179,7 +179,7 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60 and D70 to D75, the generator, the pages and the examples. **D1 to D31: 31 of 31
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60 and D70 to D76, the generator, the pages and the examples. **D1 to D31: 31 of 31
   killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
@@ -195,8 +195,8 @@ what catches them (D11 is the exception: it tests freshness).
   D43 to D50, D54 and D55 (the same day): a command that no longer says which scope it needs, names one that
   will not do, or leaves out that `admin` is not enough; the guide's key with a scope more; the line that reads the key as two; the scan for codes that misses two of them; the page
   without their table; a code of the control plane in neither list, and one in a list though it is gone; a code without words. **10 of 10 killed**: six by the tests, four by the build.
-  D70 to D75 (the same day) are of the address that an error gives: a code without words, words for one that is gone, rows without an id,
-  two rows with one id, every address to one row, a table that the page leaves out. **6 of 6 killed**, three of them by the build.
+  D70 to D76 (the same day) are of the address that an error gives: a code without words, words for one that is gone, rows without an id,
+  two rows with one id, every address to one row, a table that the page leaves out, a row with its placeholder left in. **7 of 7 killed**, three of them by the build.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight

@@ -87,6 +87,7 @@ const MUTANTS = [
   ['D72 a code in two tables of a page gives two rows one id', 'docs/lib/markdown.mjs', '    if (id === undefined || ids.has(id)) return \'\'', '    if (id === undefined) return \'\'', { tests: ['test/render.test.mjs'] }],
   ['D73 the address of every error leads to one row', 'docs/build.mjs', 'return [code, `${page}#${codeId(code)}`]', "return [code, `${page}#${codeId('not-found')}`]", R],
   ["D74 the page leaves out the table of the agents' codes", 'docs/pages/70-errors-and-limits.md', '{{block:errors-mcp}}\n', '', R],
+  ['D76 a row names what the error says by a placeholder', 'docs/lib/generate.mjs', ".replace('{message}', message)", '', R],
   ['D75 words are kept for a code that is gone', 'docs/lib/generate.mjs', 'if (without.length || gone.length) throw', 'if (without.length) throw', { tests: ['test/render.test.mjs'] }],
   // What Send data says of the senders' files, the paths and the limits (D116).
   ['D56 the printed prometheus.yml loses what is answered 429', 'docs/pages/30-ingest.md', '    queue_config:\n      retry_on_http_429: true\n', '', R],
