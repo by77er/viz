@@ -237,10 +237,12 @@ describe('rule evaluation through the query API, with a service key from control
     const mine = services.calls.slice(from).filter((c) => c.tenant === s.tenant)
     const paths = mine.map((c) => c.path)
     // Both reads, and the series count of the fine one (its 3 days at the rule's bound, 20 series, would
-    // be cut into windows), priced first; then the count; then each read in one window; then the tick's one query.
+    // be cut into windows), priced first; then the count; then each read in one window; then the tick's one
+    // query, for its minute and the two before it.
     expect(paths.slice(0, 3)).toEqual(['/api/v1/plan', '/api/v1/plan', '/api/v1/plan'])
-    expect(paths.at(-1)).toBe('/api/v1/query')
-    expect(paths.slice(3, -1)).toEqual(['/api/v1/query_range', '/api/v1/query_range', '/api/v1/query_range'])
+    expect(paths.slice(3)).toEqual(Array(4).fill('/api/v1/query_range'))
+    const { start, end, step } = mine.at(-1)!.params as Record<string, string>
+    expect([Number(end) - Number(start), step]).toEqual([120, '60'])
     expect(mine.slice(0, 3).map((c) => c.params.step)).toEqual(['3600', '60', '60'])
     expect(mine[2]!.params.query).toBe(`count(${mine[1]!.params.query})`)
     expect(mine[3]!.params).toMatchObject({ query: mine[2]!.params.query, start: mine[2]!.params.start, end: mine[2]!.params.end })

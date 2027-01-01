@@ -210,8 +210,8 @@ describe('golden formats', () => {
       }],
     }))
     // No history (an empty warm-up), then 100 requests a minute; the fourth minute fails entirely.
-    let i = 0
-    w.evaluate = () => vec([{ viz_slo_part: 'total' }, 100], [{ viz_slo_part: 'bad' }, i++ === 3 ? 100 : 1])
+    const from = ok(await stub.health(tenant)).alarmAtMs! - ok(await stub.listGroups(tenant)).groups[0]!.queryOffsetMs
+    w.evaluate = (_q, t) => (t < from ? vec() : vec([{ viz_slo_part: 'total' }, 100], [{ viz_slo_part: 'bad' }, t === from + 3 * MIN ? 100 : 1]))
     for (let t = 0; t < 5; t++) {
       world.now = Math.max(world.now, ok(await stub.health(tenant)).alarmAtMs!)
       expect(await runDurableObjectAlarm(stub)).toBe(true)
@@ -228,7 +228,8 @@ describe('golden formats', () => {
       stored: stored.spec,
       key: rule.key,
       bareId: bareRuleId('slos/1m', rule.key),
-      history: rule.slo,
+      // As it is stored; what the API shows is derived from the SLI again (`shownSloRule`).
+      history: JSON.parse(stored.spec).sloRules[0].slo.history,
       extended: exportRuleFile(ok(await stub.listGroups(tenant)).groups, { extensions: true }).yaml,
     })
     expectGolden(file('store.slo-state'), { format: 'store.slo-state', version: FORMATS['store.slo-state'], rows: stored.state })
