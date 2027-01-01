@@ -49,6 +49,33 @@ export function count() {
   return { width: W, height: H, results, page: document.documentElement.scrollHeight, plots: plots.map(box), plotShare: share(plots), dataShare: share(all), firstData: first(all), firstPlot: first(plots), wholePlots: plots.filter(whole).length, wholeData: all.filter(whole).length, rows: rows.filter((r) => cut(r)).length, words, boxed: boxed.length, controlRows: bands.length, typed: !!main.querySelector('.vz-query[data-edit]'), failed: [...main.querySelectorAll('.vz-panel-missing')].filter(shown).length, acts, lines }
 }
 
+/** Where the acts of a view stand (those of its head, what runs its query, what signs in) and where its panels do. Runs in the page. */
+export function places() {
+  const at = (e, name) => { const r = e.getBoundingClientRect(); return { name: name.trim().replace(/\s+/g, ' ').slice(0, 40), x: r.left, y: r.top + scrollY, w: r.width, h: r.height } }
+  return {
+    acts: [...document.querySelectorAll(':is(.vz-head-vars, .vz-head-acts, .vz-explore-row, .vz-entry-main) :is(button, input, select, a.vz-button)')].filter((e) => e.getClientRects().length && !e.closest('.vz-menu, .vz-head-line, .vz-help, p')).map((e) => at(e, e.getAttribute('aria-label') ?? e.innerText ?? '')),
+    // a table has the room of its rows, which nobody knows before they are read: it stands where nothing is under it
+    panels: [...document.querySelectorAll('.vz-panel[aria-label]')].filter((e) => e.getClientRects().length && !(e.getAttribute('aria-busy') === 'true' && !e.querySelector('.vz-chart, .vz-number'))).map((e) => at(e, e.getAttribute('aria-label'))),
+  }
+}
+
+/** What does not stand where it stood on the screen before: after an act, or when a reading comes or fails, nothing moves under the finger
+    (project/README.md, Feedback), and a panel takes the same room while it waits, when it has answered and when it has not (or a line more: its
+    state, where that does not fit beside its name). One finding for a screen's acts and one for its panels: what changed most. */
+export function moved(before, after) {
+  const LINE = 18 // text-small-lh
+  const most = (found) => found.sort((p, q) => q.by - p.by)[0]
+  const out = []
+  if (before.acts.length !== after.acts.length) out.push(['still', `${after.acts.length} acts where ${before.acts.length} stood: ${after.acts.map((a) => a.name).join(', ')}`])
+  else {
+    const act = most(after.acts.map((a, i) => ({ a, d: [a.x - before.acts[i].x, a.y - before.acts[i].y, a.w - before.acts[i].w].map(Math.round) })).map((m) => ({ ...m, by: Math.max(...m.d.map(Math.abs)) })).filter((m) => m.by > 1))
+    if (act) out.push(['still', `"${act.a.name}" stands ${act.d[0]} px to the right, ${act.d[1]} px lower and is ${act.d[2]} px wider than on the screen before: a second press would meet something else`])
+  }
+  const panel = most(after.panels.map((a) => ({ a, b: before.panels.find((b) => b.name === a.name) })).filter(({ b }) => b).map(({ a, b }) => ({ a, by: Math.round(Math.abs(a.h - b.h)), dh: Math.round(a.h - b.h) })).filter((m) => m.dh < -1 || m.dh > LINE + 1))
+  if (panel) out.push(['still', `the panel "${panel.a.name}" is ${Math.abs(panel.dh)} px ${panel.dh > 0 ? 'taller' : 'shorter'} than on the screen before: what is under it moves while it is read`])
+  return out
+}
+
 /** What is wrong with a count: the limits of review.md's two rows. A view with a panel that failed has a message where that panel's data would be, so
     its share of data is counted and not judged. */
 export function judge(c) {

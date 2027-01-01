@@ -100,19 +100,21 @@ export const head = ({ title, vars = '', state = '', line = '', acts = '', said 
   </header>`
 /** One of several things that are true, each a sentence with its mark. */
 export const statement = (words) => `<span class="vz-statement">${words}</span>`
-/** How old what is on screen is, and the act that reads it again. `old`: it could not be read again; that is said at every width. */
-export const reading = (age = 'Updated just now', old = false) => `${age ? aged(age, old) : ''}<span class="vz-wide">${act('refresh', 'Read again')}</span>`
-/** An age runs, and its words grow: "Updated just now", "Updated 59 min ago". It keeps the room of its longest, so the acts beside it stand still. */
-export const aged = (words, old = false) => { const runs = /^(Updated|Checked|Tried|Read) /.exec(plain(words))?.[1]
-  return old ? `<span class="vz-head-age">${status('warn', words)}</span>` : `<span class="vz-head-age vz-wide"${runs ? ` ${keeps(`${runs} 59 min ago`)}` : ''}><span>${words}</span></span>` }
+/** How old what is on screen is, and the act that reads it again. `old`: it could not be read again; that is said at every width. Nothing read yet
+    is '': the room stands empty. */
+export const reading = (age = 'Updated just now', old = false) => `${aged(age, old)}<span class="vz-wide">${act('refresh', 'Read again')}</span>`
+/** An age runs, and its words grow: "Updated just now", "Updated 59 min ago", "8 of 11 panels updated just now". It has the room of an hour's age from the
+    first read on and breaks inside it, so the acts beside it stand still. */
+export const aged = (words, old = false) => { const runs = /^(Updated|Checked|Tried|Read) /.exec(plain(words))?.[1] ?? 'Updated'
+  return `<span class="vz-head-age${old ? '' : ' vz-wide'}" ${keeps(`${runs} 59 min ago`)}>${old ? status('warn', words) : words ? `<span>${words}</span>` : ''}</span>` }
 
 // ---- panels ----
 /** note: what differs from the view, [state, words]; desc and facts: what its menu says; acts: what its menu does; control: what stands in the menu's
-    place; aside: an act beside the menu (the way back from a panel that is open alone); strip: what can be done with it while its dashboard is changed; attrs: data-moving, data-drop. */
-export function panel({ title, unit = '', span = 6, body = '', note = null, desc = '', facts = '', acts = [], level = 2, open = false, control = '', aside = '', strip = '', attrs = '' }) {
+    place; busy: it waits for its first answer; aside: an act beside the menu (the way back from a panel that is open alone); strip: what can be done with it while its dashboard is changed; attrs: data-moving, data-drop. */
+export function panel({ title, unit = '', span = 6, body = '', note = null, desc = '', facts = '', acts = [], level = 2, open = false, control = '', aside = '', strip = '', attrs = '', busy = false }) {
   const items = [...(desc ? [[desc, 'note']] : []), ...(facts ? [[facts, 'note']] : []), ...(desc || facts ? [['-']] : []), ...(acts.length ? acts : [['Open in Explore'], ['Open alone'], ['Show as a table'], ['Show as text'], ['New monitor…'], ['Copy link']])]
   const right = control || menu(`<button class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about ${esc(plain(title))}">${icon('more')}</button>`, title, items, { open })
-  return `<section class="vz-panel" data-span="${span}" aria-label="${esc(plain(title))}"${attrs ? ' ' + attrs : ''}>
+  return `<section class="vz-panel" data-span="${span}" aria-label="${esc(plain(title))}"${busy ? ' aria-busy="true"' : ''}${attrs ? ' ' + attrs : ''}>
       ${strip ? `<div class="vz-panel-strip" role="group" aria-label="Change ${esc(plain(title))}">${strip}</div>\n      ` : ''}<div class="vz-panel-row"><h${level} class="vz-panel-title">${title}${unit ? ` <span class="vz-panel-unit">${unit}</span>` : ''}</h${level}><div class="vz-panel-acts">${note ? (note[0] ? status(note[0], note[1]) : `<span role="status">${note[1]}</span>`) : ''}${aside}${right}</div></div>
       ${body}
     </section>`
@@ -122,7 +124,7 @@ export const missing = (words, buttons = button('Try again', 'data-size="sm"'), 
 /** The figure that is the answer: its unit, its line (a path drawn in 136 by 32, or a name that the composed screens' script draws), and one line
     that says its state, and since when or how old it is. Its title is one line, so its menu begins with the whole name. The rest is panel()'s.
     Without a value it waits for its first answer, in the room it will take. */
-export const number = ({ title, value, unit = '', spark = '', line = '', state = '', says = '', span = 3, desc = '', ...rest }) => panel({ title, span, desc: `<b>${title}.</b> ${desc}`, ...rest, body: value === '' ? '<p class="vz-number"><span class="vz-stat-value">&nbsp;</span></p>\n      <p class="vz-number-state">&nbsp;</p>' : `<p class="vz-number"><span class="vz-stat-value">${value}${unit ? `<span class="vz-stat-unit">${unit === '%' ? '' : '&nbsp;'}${unit}</span>` : ''}</span>${spark ? `<svg class="vz-spark" data-spark="${spark}" aria-hidden="true"></svg>` : line ? `<svg class="vz-spark" viewBox="0 0 136 32" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path d="${line}"/></svg>` : ''}</p>
+export const number = ({ title, value, unit = '', spark = '', line = '', state = '', says = '', span = 3, desc = '', ...rest }) => panel({ title, span, desc: `<b>${title}.</b> ${desc}`, busy: value === '', ...rest, body: value === '' ? '<p class="vz-number"><span class="vz-stat-value">&nbsp;</span></p>\n      <p class="vz-number-state">&nbsp;</p>' : `<p class="vz-number"><span class="vz-stat-value">${value}${unit ? `<span class="vz-stat-unit">${unit === '%' ? '' : '&nbsp;'}${unit}</span>` : ''}</span>${spark ? `<svg class="vz-spark" data-spark="${spark}" aria-hidden="true"></svg>` : line ? `<svg class="vz-spark" viewBox="0 0 136 32" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path d="${line}"/></svg>` : ''}</p>
       <p class="vz-number-state">${state ? status(state, says) : says}</p>` })
 /** A chart of the composed screens: reviews/system-v10/stand-in.js draws it. `old`: it was last read at 15:11, and its lines end there. Without a name
     it waits for its first answer: the room it will take, and nothing in it. */
@@ -173,8 +175,9 @@ export const wall = ({ title, time: t, band, state = '', old = false, said = '',
   <p class="vz-wall-foot"><span>${left}</span><span>${right}</span></p></${tag}>`
 
 // ---- a page of the composed screens ----
-export const page = ({ title, body, charts = false }) => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+/** after: the screen this one comes after, by what a person did or by itself. The acts of both stand in the same places (tools/audit.mjs, still). */
+export const page = ({ title, body, charts = false, after = '' }) => `<!doctype html>
+<html lang="en"${after ? ` data-after="${after}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
 <!-- Written by reviews/system-v10/compose.mjs. Do not edit: change the script and run it. -->
 <link rel="preload" as="font" type="font/woff2" crossorigin href="../../../dist/fonts/SchibstedGrotesk-Variable.woff2">

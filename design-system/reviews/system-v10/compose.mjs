@@ -9,7 +9,7 @@ const add = (name, title, o) => { fresh(); const { body, ...rest } = o(); pages[
 
 // ---- the dashboard ----
 add('dashboard', 'Checkout overview', () => ({ charts: true, body: dashboard() }))
-add('range', 'Checkout overview, the time range open', () => ({ charts: true, body: dashboard({ range: { open: true } }) }))
+add('range', 'Checkout overview, the time range open', () => ({ after: 'dashboard', charts: true, body: dashboard({ range: { open: true } }) }))
 
 // one panel, opened from its menu: large, with its figures, and on a phone with the two buttons that zoom
 add('dashboard-panel', 'Latency by route, p99', () => ({ charts: true, body: dashboard({ board: alone() }) }))
@@ -23,14 +23,14 @@ add('dashboard-quiet', 'Checkout overview, nothing fires', () => ({ charts: true
     D.latency({ chart: 'latency-calm', ...past }), D.memory(past), D.requestsBy(past), D.cpu(past)].join(''), false) }) }))
 
 // a panel that failed, one that is old, a number with an old answer: each says so in its own row, and the head counts them
-add('dashboard-trouble', 'Checkout overview, some panels not answered', () => ({ charts: true, body: dashboard({ age: '8 of 11 panels updated just now', said: 'Latency by route and Error budget left are not up to date.',
+add('dashboard-trouble', 'Checkout overview, some panels not answered', () => ({ after: 'dashboard', charts: true, body: dashboard({ age: '8 of 11 panels updated just now', said: 'Latency by route and Error budget left are not up to date.',
   board: board([D.requests(), D.errors(), D.slowest(), D.budget({ says: `Gone in ${q('1 d 2 h')}, read ${q('5 min')} ago`, facts: 'Read at 15:11. Three attempts since then were not answered.' }),
     D.latency({ old: true, note: ['warn', `Not updated for ${q('5 min')}`], facts: `Read at 15:11. Three attempts since then were not answered in ${q('10 s')}. viz tries again every ${q('30 s')}.` }),
     D.errorsBy({ note: ['critical', 'No answer'], facts: `viz said: ${code('timeout: the query ran for more than 10 s')}`, body: missing(`The query was stopped after ${q('10 s')}. A shorter range, or one route instead of all, answers sooner.`, button('Try again', 'data-size="sm"') + button('Open in Explore', 'data-size="sm" data-quiet')) }), D.requestsBy(), D.deps()].join('')) }) }))
 
 // the first read: the panels' names, and the room each will take. What has answered stands; the line counts, and says it in words that can be stopped
 const waits = { waits: true }
-add('dashboard-loading', 'Checkout overview, while it is read', () => ({ charts: true, body: dashboard({ age: '', said: 'Reading 11 panels.', line: `Reading 11 panels. 4 have answered.&ensp;${button('Cancel', 'data-size="sm"')}`,
+add('dashboard-loading', 'Checkout overview, while it is read', () => ({ after: 'dashboard', charts: true, body: dashboard({ age: '', said: 'Reading 11 panels.', line: `Reading 11 panels. 4 have answered.&ensp;${button('Cancel', 'data-size="sm"')}`,
   board: board(D.requests() + D.errors() + D.slowest() + D.budget() + [D.latency, D.errorsBy, D.requestsBy, D.deps].map((d) => d(waits)).join(''), true, { cpu: waits, memory: waits, routes: '' }) }) }))
 
 // the machine in front of the person has no connection: said once, over the view. Everything on it is equally old, and only the head says how old
@@ -41,7 +41,7 @@ add('dashboard-offline', 'Checkout overview, no connection', () => ({ charts: tr
 // ---- Explore ----
 add('explore', 'Explore metrics', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99), answer: `3 series. Highest: POST /v2/orders, ${q('926 ms')} at 14:46.`, facts: `61 points for each series, read in ${q('0.4 s')}.`, below: exploreResult() }) }))
 // a mistake is said under the field, at the word it is about, and what was probably meant is one press; the last result stays and says which query it answers
-add('explore-error', 'Explore, a query with a mistake', () => ({ charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99.replace('quantile</span>', 'quantil</span>').replace('class="vz-query-word">histogram_quantil', 'class="vz-query-error">histogram_quantil'), 'aria-invalid="true" aria-describedby="query-says"'),
+add('explore-error', 'Explore, a query with a mistake', () => ({ after: 'explore', charts: true, body: explore({ mode: 'Metrics', step: stepMenu(), query: field(P99.replace('quantile</span>', 'quantil</span>').replace('class="vz-query-word">histogram_quantil', 'class="vz-query-error">histogram_quantil'), 'aria-invalid="true" aria-describedby="query-says"'),
   says: `<p class="vz-help" id="query-says" data-error role="alert">${mark('critical')}There is no function ${code('histogram_quantil')}.&ensp;${button('Use histogram_quantile', 'data-size="sm"')}</p>`,
   facts: `viz said: ${code('1:1: unknown function "histogram_quantil"')}`, answer: `<b>The previous query's result.</b> 3 series, read at 15:14.`, below: exploreResult() }) }))
 const exploreLogs = (open) => () => ({ charts: true, body: explore({ mode: 'Logs', order: ['Newest first', 'Oldest first'], query: field(`{${nm('service_name')}="checkout-api"} | ${nm('severity_text')}="ERROR"`), answer: `138,582 lines, ${q('1,300 a minute')} now. They rose at 13:05.`, forms: ['Lines', 'Text', 'JSON'], adds: false, below: `${panel({ title: 'Lines', unit: 'per minute', span: 12, body: chart('logs', { plot: 'small', legend: 'none', view: 'logs' }), control: ' ' })}
@@ -65,10 +65,10 @@ add('explore-empty', 'Explore, nothing asked yet', () => ({ charts: true, body: 
 // ---- a monitor ----
 const slow = { title: 'checkout p99 latency' }
 add('monitor', 'checkout p99 latency', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: acknowledge(), line: `${FIRED} <b>Nobody has it yet.</b> payments-oncall was told at 13:07 and is told again at 17:07.` }) }))
-add('monitor-acknowledged', 'checkout p99 latency, acknowledged', () => ({ charts: true, body: monitor({ ...slow, at: { nobody: 0 }, state: NOW912('ack'), first: acknowledged(), said: 'You have it since 15:16. Nobody is told again while you do.', line: `${FIRED} <b>You have it since 15:16.</b> Nobody is told again while you do.`, columns: causes + happened(`<li>${time('15:16')}${mark('ack')}<p>You acknowledged it.</p></li>`) + watches }) }))
-add('monitor-silenced', 'checkout p99 latency, silenced', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('silenced'), first: acknowledge(), silence: 'on', said: 'Silenced until 16:16. Nobody is told until then.', line: `${FIRED} Nobody has it yet. <b>You silenced it until 16:16:</b> nobody is told until then.&ensp;${button('Undo', 'data-size="sm"')}`, columns: causes + happened(`<li>${time('15:16')}${mark('silenced')}<p>You silenced it until 16:16.</p></li>`) + watches }) }))
+add('monitor-acknowledged', 'checkout p99 latency, acknowledged', () => ({ after: 'monitor', charts: true, body: monitor({ ...slow, at: { nobody: 0 }, state: NOW912('ack'), first: acknowledged(), said: 'You have it since 15:16. Nobody is told again while you do.', line: `${FIRED} <b>You have it since 15:16.</b> Nobody is told again while you do.`, columns: causes + happened(`<li>${time('15:16')}${mark('ack')}<p>You acknowledged it.</p></li>`) + watches }) }))
+add('monitor-silenced', 'checkout p99 latency, silenced', () => ({ after: 'monitor', charts: true, body: monitor({ ...slow, state: NOW912('silenced'), first: acknowledge(), silence: 'on', said: 'Silenced until 16:16. Nobody is told until then.', line: `${FIRED} Nobody has it yet. <b>You silenced it until 16:16:</b> nobody is told until then.&ensp;${button('Undo', 'data-size="sm"')}`, columns: causes + happened(`<li>${time('15:16')}${mark('silenced')}<p>You silenced it until 16:16.</p></li>`) + watches }) }))
 // what did not happen is said beside what is still true, not in its place
-add('monitor-failed', 'checkout p99 latency, not acknowledged', () => ({ charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: acknowledge(), line: statement(`${FIRED} <b>Nobody has it yet.</b>`) + ' ' + statement(`<span role="alert">${mark('critical')}<b>Not acknowledged:</b> viz did not answer in ${q('10 s')}. Notifications go on.</span>&ensp;${button('Try again', 'data-size="sm"')}`) }) }))
+add('monitor-failed', 'checkout p99 latency, not acknowledged', () => ({ after: 'monitor', charts: true, body: monitor({ ...slow, state: NOW912('critical'), first: acknowledge(), line: statement(`${FIRED} <b>Nobody has it yet.</b>`) + ' ' + statement(`<span role="alert">${mark('critical')}<b>Not acknowledged:</b> viz did not answer in ${q('10 s')}. Notifications go on.</span>&ensp;${button('Try again', 'data-size="sm"')}`) }) }))
 add('monitor-quiet', 'search p99 latency', () => ({ charts: true, body: monitor({ title: 'search p99 latency', note: 'Results come later than people wait for them. Start with the index that was built last.', silence: false, state: `${mark('ok')}${q('84 ms')}, under ${q('300 ms')}`, line: `Quiet since 8 Nov, when it fired for ${q('18 min')}. When it fires, search-oncall is told in Slack.`,
   graph: panel({ title: 'p99', unit: 'ms', span: 12, body: chart('search', { plot: 'watch', watch: true, states: '<div class="vz-states" role="img" aria-label="Quiet in the whole range"></div>' }), control: range() }),
   columns: `<section class="vz-section"><h2 class="vz-section-title">Look closer</h2><ul class="vz-links"><li>${link('This query in Explore', 'explore.html')}</li><li>${link('Dashboard: Search')}</li><li>${out('Runbook: Search latency')}</li></ul></section>
@@ -106,7 +106,7 @@ add('entry', 'Sign in', () => ({ charts: true, body: entry() }))
 // what the page becomes if the owner says yes to a session that outlives the tab. Not built today
 add('entry-stay', 'Sign in, and stay signed in', () => ({ charts: true, body: entry({ stay: true }) }))
 add('entry-link', 'Sign in to open a monitor', () => ({ charts: true, body: entry({ title: 'Sign in to open this monitor', lead: 'Somebody sent you a link into a viz. You go straight there with a key of the same tenant.' }) }))
-add('entry-refused', 'Sign in, the key was refused', () => ({ charts: true, body: entry({ value: 'viz_xxxxxxxxxxxxxxxxxxxx', refused: 'This key does not work any more. It was deleted or replaced, or it belongs to another viz.' }) }))
+add('entry-refused', 'Sign in, the key was refused', () => ({ after: 'entry', charts: true, body: entry({ value: 'viz_xxxxxxxxxxxxxxxxxxxx', refused: 'This key does not work any more. It was deleted or replaced, or it belongs to another viz.' }) }))
 
 // ---- nothing yet: each page offers the next thing to press ----
 const step = (s) => `<li>${s}</li>`

@@ -67,6 +67,9 @@
 //   first-screen  too little data on the first screen of a view of results, no plot, figure or row whole on it, the answer in its lower
 //                 half, or more rows of controls above the answer than its kind of view needs;
 //   once          an act offered twice, or a line that stands more than twice, on one view.
+// On a composed screen that says which one it comes after (data-after on its html), at seven widths from 320 to 1440 px:
+//   still         an act of its head that does not stand where it stood on the screen before; a panel that is shorter than it was there, or
+//                 more than one line taller.
 // And, on the compositions at 1500 px:
 //   figure        an element marked data-figure="<chart id>|<series label value>|last|min|max" that does not show what that chart's model
 //                 holds for that series, or elements marked data-same="<name>" that show different numbers;
@@ -80,7 +83,7 @@ import { spawnSync } from 'node:child_process'
 import { join, resolve, relative, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
-import { count, judge } from './lib/first-screen.mjs'
+import { count, judge, moved, places } from './lib/first-screen.mjs'
 import { classicScript } from './chart-script.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
@@ -460,6 +463,7 @@ function charts() {
     const stands = c.getBoundingClientRect().height
     c.style.setProperty('content-visibility', 'visible', 'important'); c.style.setProperty('min-height', '0px', 'important'); const drawn = c.getBoundingClientRect().height
     c.style.removeProperty('min-height'); c.style.removeProperty('content-visibility')
+    if (c.closest('[aria-busy="true"]')) continue // it waits for its first answer and draws nothing yet: that its panel takes the same room then is `still`'s
     const wall = c.closest('.vz-wall') // a wall does not scroll, and its cells share out the window's height: a chart there reserves nothing, and must not draw past its cell
     if (wall) { const cell = c.parentElement.getBoundingClientRect().height, tall = Math.max(stands, drawn); if (tall > cell + 1) out.push(['reserve', `the chart "${title(c)}" on a wall draws ${Math.round(tall)} px in a cell of ${Math.round(cell)} px`]); continue }
     if (Math.abs(reserved - drawn) > 1) out.push(['reserve', `the chart "${title(c)}" reserves ${Math.round(reserved * 10) / 10} px and draws ${Math.round(drawn * 10) / 10} px${rows ? '' : ' (it sets no --legend-rows)'}: skipped off screen or waiting for its data it is the wrong height, and a page that loads scrolled past it moves (the v8 review's B1)`]) }
@@ -608,6 +612,13 @@ for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 720, h: 900 }, { w:
     try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(200) } catch { continue } // reported above
     if (!(await page.evaluate(() => !!document.querySelector('.vz-view, .vz-wall')))) continue
     const c = await page.evaluate(count); firsts.push({ ...c, tall: c.page, page: p }); for (const [kind, msg] of judge(c)) results.push({ page: p, config: `${f.w}x${f.h}`, kind, msg }) }
+  await ctx.close() }
+// What an act leaves behind, and what comes by itself, moves no act (v10; its review, V-1).
+const followers = reloadOnly ? [] : pages.map((p) => [p, /<html[^>]* data-after="([\w-]+)"/.exec(readFileSync(p, 'utf8'))?.[1]]).filter(([, after]) => after)
+for (const w of followers.length ? [320, 400, 640, 720, 800, 1000, 1440] : []) { const phone = w < 640, ctx = await browser.newContext({ viewport: { width: w, height: 900 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage(), stood = new Map()
+  const acts = async (p) => { if (!stood.has(p)) { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(100); stood.set(p, await page.evaluate(places)) } return stood.get(p) }
+  for (const [p, after] of followers) { const before = resolve(p, '..', `${after}.html`)
+    try { for (const [kind, msg] of moved(await acts(before), await acts(p))) results.push({ page: p, config: `${w} after ${after}`, kind, msg }) } catch (e) { results.push({ page: p, config: `${w} after ${after}`, kind: 'load', msg: e.message.split('\n')[0] }) } }
   await ctx.close() }
 // Reload while scrolled to a chart, and a jump to a chart after load (v9; the v8 review's B1). Every system page with a chart, at both
 // layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last, but with --reload-only every one). For each: the

@@ -22,11 +22,22 @@ other. **Where a screen and this page differ, this page is right.**
 |---|---|---|
 | `vz-bar` | The mark and "viz"; Explore, Dashboards, Monitors; at the right the search field and the tenant's menu | `control-md` + `space-4` + `hairline`: 49 px, one row at every width |
 | `vz-view`, the `main` | One column of blocks | `space-3` above, `space-6` at the sides and below, `space-4` between blocks. Narrow: `space-3`, `space-4`, `space-3` |
-| `vz-head` | The name (`h1`, `title`), at its right the acts in one row; under both one line in `ui` | the row is `control-md` tall, `space-1`, the line 20 px |
+| `vz-head` | The name (`h1`, `title`), at its right the acts in one row; under both, at every width, one line in `ui` | the row is `control-md` tall, `space-1`, the line 20 px |
 | The answer | The first plot, figure or row stands under the head with nothing between | from 133 px at 1440 px |
 
-In the source and for a reader the order is name, variables, state, line, acts: a name is heard before the buttons. Where the name and its acts do not fit side by side
-(half a screen, a window at 200% zoom), the acts are one row between the name and the line; neither breaks for the other.
+In the source and for a reader the order is name, variables, state, line, acts: a name is heard before the buttons. For the eye the line stands under the acts. Where the name
+and its acts do not fit side by side (half a screen, a window at 200% zoom, a phone), the acts are a row of their own between the name and the line; neither breaks for the other.
+
+### An act keeps its place
+
+Whatever comes of an act is said **after** it: under it or beside it, never above it. So is what comes by itself. Nobody's second press lands on something that was not there.
+
+- A button whose word changes, and an age, which grows, have the room of their longest words from the start (`data-room`; `keeps()` and `aged()` in `src/parts.mjs`): "Remove acknowledgement"
+  while it says "Acknowledge", "Updated 59 min ago" while it says "Updated just now". Longer words of an age ("8 of 11 panels updated just now") break inside that room.
+- What an act says stands in the line, under the acts. What is wrong with a query stands under the query, on a phone under *Run query*; what is wrong with a key under *Sign in*.
+- Only what concerns the whole page and comes from outside it may push a view down: a banner, and the notice that a key does not work any more.
+- A composed screen that comes after another names it (`data-after`): acknowledged, silenced and failed after a monitor; loading, late and the open range after a dashboard; a mistake after Explore; a refused
+  key after the way in. `tools/audit.mjs` (`still`) fails if an act of the head has moved between the two at any of seven widths.
 
 ### The line under the name
 
@@ -39,9 +50,11 @@ is true:
 3. Why it is not updated: "viz did not answer in 10 s. What is on screen stays, and it is read again every 30 s."
 4. What the view is for (a dashboard's purpose), or how many there are and in what order (a list).
 
-If 2 and 3 are both true both stand, each in a `vz-statement` with its mark; on a phone one under the other. The line is a live
-region (`role="status"`; `role="alert"` for what failed). An act that ends a sentence is a `control-sm` button in the sentence's own
-line and does not make it taller; a link inside a sentence is text. The same holds under a field and in a banner.
+If 2 and 3 are both true both stand, each in a `vz-statement` with its mark; on a phone one under the other. So does what was not done: beside what is still true, not in its place ("Nobody has it yet."
+"■ **Not acknowledged:** …"). An act that ends a sentence is a `control-sm` button in the sentence's own line and does not make it taller; a link inside a sentence is text. The same holds under a field and in a banner.
+
+The line is not live: it holds figures that run, and a reader would hear them with every reading. What has become true since the view opened is said once in the head's own region, which nobody sees (`vz-sr`, `role="status"`,
+last in the head, empty when the view opens), in words without those figures: "You have it since 15:16. Nobody is told again while you do." What failed is `role="alert"` where it stands.
 
 ### Which part holds which act
 
@@ -79,7 +92,7 @@ Widths are those of the view (container queries), except the bar's, which are th
 | 640 px | From the bar the word "viz", the search field's words, the tenant's name; from a head the age (unless it is old), Read again, full screen, a list's field; from a range control that shares its row the clock and the arrows; the forms of a result (Chart, Table, Text, JSON) and Step go into `⋯`; the name is `heading`; panels are one column, numbers two; lists and log lines fold |
 | 380 px, the bar | The mark; the three sections are `small` |
 
-An age that is old never leaves: "Not updated for 5 min" stands on a phone too, on a line of its own above the row of acts.
+An age that is old never leaves: "Not updated for 5 min" stands on a phone too, on a line of its own under the row of acts.
 
 ### How old it is, and what goes wrong
 
@@ -89,7 +102,7 @@ An age that is old never leaves: "Not updated for 5 min" stands on a phone too, 
 | Some panels are late | the age counts; each late panel says it in its row | "8 of 11 panels updated just now" |
 | A read failed, from the first time | the age, with ◆; the reason once in the line. What is on screen stays | "Not updated for 5 min" |
 | No connection | `vz-banner` above the head, once; the age says the same as above; nothing else changes | "No connection since 15:11. What is on screen stays, and viz tries again by itself." *Try now* |
-| The first read takes over 400 ms | the head with its name, regions at their final height, the line | "Reading 11 panels"; after 2 s with *Cancel* |
+| The first read takes over 400 ms | the head with its name; every panel with its title and the room it will take, empty; what has answered is drawn at once; the line counts. The age's room stands empty | "Reading 11 panels. 4 have answered."; after 2 s with *Cancel* |
 | The key does not work any more | `vz-notice` above the head; what is on screen stays | "Your key does not work any more. *Use another key*" |
 | The key may not see this | the head, and the line. No empty table | "Your key may not read dashboards. Ask your viz administrator for one with the scope `dashboards:read`." *Use another key* |
 | The thing is gone | the head with its name if it is known, the line, two links | "Dana deleted this dashboard on 18 Nov at 15:20." |
@@ -100,8 +113,8 @@ begins with what the answer took: "61 points for each series, read in 0.4 s."
 
 ## 2. A dashboard
 
-Screens: `dashboard`, `dashboard-quiet` (nothing fires, variables, a range in the past), `dashboard-trouble` (one panel failed, one
-is old), `dashboard-panel` (one panel open alone), `range` (its panel open).
+Screens: `dashboard`, `dashboard-quiet` (nothing fires, variables, a range in the past), `dashboard-loading` (the first read), `dashboard-trouble` (one panel failed, one
+is old), `dashboard-offline` (no connection), `dashboard-panel` (one panel open alone), `range` (its panel open).
 
 | Row | What | Size |
 |---|---|---|
@@ -116,8 +129,8 @@ The gap is `space-6`, `space-4` on a phone. Under 1200 px of dashboard there are
 640 px one, and numbers stay two to a row. The order never changes.
 
 **A panel's row**: title, unit in `ink-muted`, then at the right a word only if it differs from the page, and `⋯`, which is always
-drawn. Its menu begins with what the panel says and how each point is made ("Each point is the highest of 6 min."), then its acts.
-Nothing else stands round a plot: no range, no step, no age, no second menu.
+drawn. Where the title and that word do not fit on one row, the word takes a line of its own under the title, at the left; a title is not broken to keep it. Its menu begins with what the panel says and
+how each point is made ("Each point is the highest of 6 min."), then its acts, *New monitor…* among them. Nothing else stands round a plot: no range, no step, no age, no second menu.
 
 | A panel that | shows |
 |---|---|
@@ -162,15 +175,15 @@ There is no title on the screen: the page's place is marked in the bar and in th
 
 - **The answer line** counts, then says the one thing: "3 series. Highest: POST /v2/orders, 926 ms at 14:46." "138,582 lines, 1,300 a minute now. They rose at
   13:05." "3,412 of 17,046 traces. 1 request in 100 is traced."
-- **The table of series** is the legend: swatch, name, Last, Max. A press on a row shows that series alone or puts it back. While the pointer or a
-  finger is on the plot "Last" reads the time under it ("13:02") and the column its values; nothing else moves.
-- **Under the field** stands only a mistake, at the word it is about, and what was probably meant as a button that ends the sentence: "There is no function
+- **The table of series** is the legend: swatch, name, Last, Max, with the unit in the heads ("Last, ms"). A press on a row shows that series alone or puts it back. While the pointer or a
+  finger is on the plot the head "Last" is the time under it ("14:04, ms") and its column that time's values; the heads have room for both, so nothing else moves.
+- **Under the field**, on a phone under *Run query*, stands only a mistake: the word it is about, and what was probably meant as a button that ends the sentence: "There is no function
   `histogram_quantil`. *Use histogram_quantile*". The last result stays and the answer line begins "**The previous query's result.**", once.
 - **Nothing asked yet**: what is received, the busiest first, name, sparkline, type, number of series. A press draws it.
 - **Nothing found**: in the plot's place, what was asked and the nearest thing that exists: "No series has `service="chekout-api"`. *Use checkout-api*".
 - **Over 10 s**: the answer line offers the cheaper question: "Read 4 of 6 shards in 10 s. *Show the last hour instead*".
-- **Logs**: a small chart of lines a minute (`plot-sm`), then the lines, newest first: time, message, pod, trace. A line opens in place from its time (on a
-  phone from anywhere on it): every label it has, its trace, *Copy this line*. While a person reads, new lines wait: "Paused while you read. *Show 214
+- **Logs**: a small chart (`plot-sm`) with its name over it, "Lines, per minute", then the lines, newest first: time, message, pod, trace. A line opens in place from its time (on a
+  phone from anywhere on it): every label it has, its trace, *Copy this line*. While a person reads, new lines wait, in one line over them (`vz-log-tail`): "Paused while you read. *Show 214
   newer lines*".
 - **Traces**: how long they took (`plot-sm`), the slowest first; beside them, from 1200 px, the open trace: a sentence that says where
   the time went, then its spans. Below 1200 px an open trace takes the list's place, with *‹ The 3,412 traces* above it.
@@ -181,7 +194,7 @@ rest is its time and its message.
 
 ## 4. A monitor
 
-Screens: `monitor` (firing), `monitor-acknowledged`, `monitor-failed` (viz did not do it), `monitor-quiet`, `monitor-blind`.
+Screens: `monitor` (firing), `monitor-acknowledged`, `monitor-silenced`, `monitor-failed` (viz did not do it), `monitor-quiet`, `monitor-blind`.
 
 | Row | What | Size |
 |---|---|---|
@@ -195,12 +208,12 @@ Screens: `monitor` (firing), `monitor-acknowledged`, `monitor-failed` (viz did n
 |---|---|---|
 | Firing, nobody has it | "Firing for 2 h 9 min, since 13:07. **Nobody has it yet.** payments-oncall was told at 13:07 and is told again at 17:07." | *Acknowledge* (blue), *Silence…* |
 | Somebody has it | mark ◧; "… **You have it since 15:16.** Nobody is told again while you do." or "**Sam has it since 14:52.**" | *Remove acknowledgement*, *Silence…* |
-| Silenced | mark of two bars; "Silenced until 16:16 by Sam: nobody is told. *Undo*" (for as long as undoing is as if it had never been) | *Acknowledge*, *Silence…* |
+| Silenced | mark of two bars; "… Nobody has it yet. **You silenced it until 16:16:** nobody is told until then. *Undo*" (for as long as undoing is as if it had never been), or "**Sam silenced it until 16:16:** …" | *Acknowledge*, *Silence…*, whose menu then also ends the silence |
 | About to fire | ◆ "1.3%, above 1%"; "It fires at 15:22 if it stays there." | *Acknowledge* waits; *Silence…* waits |
 | Quiet | ◻ "84 ms, under 300 ms"; "Quiet since 8 Nov, when it fired for 18 min. When it fires, search-oncall is told in Slack." | `⋯` only: there is nothing to acknowledge or to silence |
 | No data | – "No data since 14:40"; what it does then: "It keeps its last state, quiet." | `⋯` |
 | Not watching | the diamond with a gap; "Not watching: unknown function `rate_over_time`"; "**Nobody is told whatever the value is**, since Ari changed the query on 17 Nov 16:40." In the graph's place the query with the wrong word underlined | *Open the query in Explore* (blue) |
-| viz did not do it | the line: "■ **Not acknowledged:** viz did not answer in 10 s. Notifications go on. *Try again*" | unchanged |
+| viz did not do it | what is still true, and beside it "■ **Not acknowledged:** viz did not answer in 10 s. Notifications go on. *Try again*" | unchanged |
 | The key may not | *Acknowledge* stays and says so when pressed: "Your key may not acknowledge. It needs the scope `monitors:ack`." | |
 
 - Nobody is "you" unless the key's own name did it: another person or an agent is said by its name.
@@ -218,7 +231,7 @@ Screens: `monitors`, `dashboards`. The head, then the table: `data-fit`, `data-f
 
 | | Monitors | Dashboards |
 |---|---|---|
-| In the head's row | All, Need attention, Silenced · field "Name, owner or who is told" · age · `⋯` | Tag · field "Name, purpose or owner" · age · `⋯` |
+| In the head's row | All, Need attention, Silenced · field "Name or owner" (it finds who is told as well) · age · `⋯` | Tag · field "Name, purpose or owner" · age · `⋯` |
 | Line | "34 monitors. 2 firing, 1 not watching, 1 about to fire, 1 silenced, 29 quiet." | "24 dashboards, the last changed first." |
 | Columns | Monitor, State, Now, Threshold, Tells, Owner | Dashboard, What it answers, Owner, Tag, Changed, Panels |
 | Kept beside the name where the list folds | Now | Changed (the date) |
@@ -234,7 +247,7 @@ Screens: `monitors`, `dashboards`. The head, then the table: `data-fit`, `data-f
 
 ## 6. Search
 
-Screens: `search` ("check" typed), `search-start` (nothing typed). `dialog.vz-search`, `search` (640 px) wide, `space-6` under the bar; on a phone the whole
+Screens: `search` ("check" typed), `search-start` (nothing typed), `search-nothing` ("chekout" typed: nothing is called that). `dialog.vz-search`, `search` (640 px) wide, `space-6` under the bar; on a phone the whole
 screen with *Cancel*.
 
 | Typed | Groups, in this order |
@@ -256,7 +269,7 @@ in `display` (`title` on a phone); one in `ui`; the field "Your key" with *Show*
 - **Built today: `entry`, without the tick.** `entry-stay` ("Stay signed in on this device for 30 d") waits for a decision about sessions and is not built until it
   is made. The page is right in both forms: the tick stands between the field and the button and moves nothing else.
 - With a link, the title says what will open ("Sign in to open this monitor") and names nothing else of it.
-- A refused key: under the field, what it means and not a code. "This key does not work any more. It was deleted or replaced, or it belongs to another viz." "viz did not answer in 10 s. *Try again*"
+- A refused key: under *Sign in*, which so stays where it was pressed, what it means and not a code. "This key does not work any more. It was deleted or replaced, or it belongs to another viz." "viz did not answer in 10 s. *Try again*"
 - The example is one inline picture made when viz is built, so the page loads nothing for it. Its link goes to the demonstration; without one the line is left out.
 
 ## 8. Nothing yet
@@ -266,7 +279,7 @@ Screens: `empty-nodata`, `empty-nodata-arrived`, `empty-dashboards`, `empty-moni
 A page without content is the view itself with its next step in the place of its content: head, line, and something to press. Never a drawing, never
 "nothing to see".
 
-- **Nothing has arrived**: three numbered steps: make a key that may write, run a command that asks for it, see it arrive ("Nothing received yet. Checked 3 s ago, again every 5 s.", then "**demo_temperature_celsius arrived 4 s ago.** *Draw it*": the name as it can be asked for, with the unit in it). The blue button moves with the step.
+- **Nothing has arrived**: three numbered steps: make a key that may write, run a command that asks for it, see it arrive ("Nothing received yet. Checked 3 s ago, again every 5 s.", then "**demo_temperature_celsius arrived 4 s ago.** *Draw it*": the name as it can be asked for, with the unit in it). The blue button moves with the step, and the head says the new truth: "Nothing has arrived yet" becomes "Your first sample is here".
 - **No dashboards, no monitors**: a table of what to start from, each row with what it shows and what of this tenant it is drawn from, and *Use*. The first is blue. If nothing here can be made yet
   (section 12) the rows are links to the documentation, and there is no *Use*.
 
@@ -285,20 +298,23 @@ be cut short. If somebody sent it to you, ask for the whole link."; *Open viz* (
 
 ## 11. The wall
 
-Screens: `wall`, `wall-quiet`, `wall-old` (viz does not answer), at 1920 by 1080 and 2560 by 1440. A dashboard at `?wall`, opened by *Full screen*: no bar, no controls, no pointer.
+Screens: `wall`, `wall-quiet`, `wall-old` (viz does not answer; nothing fired when it last did), `wall-old-firing` (and something did), at 1920 by 1080 and 2560 by 1440. A dashboard at `?wall`, opened by *Full screen*: no bar, no controls, no pointer.
 It is for a screen of at least 1200 px, whatever the window: on a smaller one its smallest words would be under 11 px. There *Full screen* is left out, and `?wall` shows the dashboard as usual.
 
 | Row | What | Size at 1920 px |
 |---|---|---|
 | Head | name, clock | `wall-title` 44 px |
-| Band | what fires here in the words of the dashboard's line, and at the right what fires elsewhere. `critical-fill` while something fires here that nobody has; `sunken` otherwise. "Nothing fires. 34 monitors checked in the last minute." | `wall-band` 72 px, words 28 px |
+| Band | what fires here in the words of the dashboard's line, and at the right what fires elsewhere. Three looks, the first that is true: `critical-fill` while something fires here that nobody has, or did when viz last answered; `warn-fill` while viz does not answer; `sunken` otherwise: "Nothing fires. 34 monitors checked in the last minute." | `wall-band` 72 px, words 28 px |
 | Numbers | up to four | `wall-figure` 104 px |
 | Charts | two in a row, two rows at most; the names and last values at the right of each plot | lines 3 px, axis 17 px, names 22 px |
 | Foot | tenant, day, zone, range · age and page | 17 px |
 
 Every size is a multiple of `wall-unit`, so the picture is the same on every screen. Nothing scrolls: what does not fit is on the next page, shown for 20 s each, and the
-page with what fires is shown first. A key or a move of the mouse shows how to leave ("Esc leaves full screen") for 3 s. If it could not be read again for a minute the band says so, because nobody reads
-the foot from across a room: "◆ Not updated for 5 min: viz does not answer. Nothing fired at 15:11." It never says "Nothing fires" when it does not know (Wall).
+page with what fires is shown first. A key or a move of the mouse shows how to leave ("Esc leaves full screen") for 3 s.
+
+**A wall that could not be read again for a minute** must be told from a quiet one across the room, and never says "Nothing fires" when it does not know. The band says it: "◆ **Not updated for 5 min:** viz does not answer.
+Nothing fired at 15:11."; while something fired that nobody had, that stays first, "■ Firing at 15:11: …", and the age stands at the right. Under it every figure is `ink-muted` and has lost its mark ("Read at 15:11" in place
+of its state), and each line ends at the last reading, before the plot's right edge.
 
 ## 12. What viz cannot do yet
 
@@ -306,7 +322,7 @@ Drawn where they will stand, so that the place is kept. **Leave them out until t
 
 | Act | Its place |
 |---|---|
-| Add to dashboard, New monitor | Explore's answer row, for metrics only |
+| Add to dashboard, New monitor | Explore's answer row, for metrics only; *New monitor…* also in a panel's `⋯` |
 | Edit, History, Delete | last group of a dashboard's `⋯` |
 | New dashboard, New monitor | the row of a list's head, last before `⋯` |
 | Use | the tables of section 8 |

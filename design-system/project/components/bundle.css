@@ -90,6 +90,7 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 .vz-secondary { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 .vz-secondary[data-size="sm"] { font: var(--text-small); }
 .vz-phrase { white-space: nowrap; } /* words that must not break apart: "for 5 min" */
+.vz-whole { display: inline-block; max-width: 100%; } /* a name in a sentence that has a hyphen (#checkout-oncall): it goes to the next line whole, and breaks only where it is longer than a line */
 
 .vz-num { font: var(--text-data); font-variant-ligatures: none; word-spacing: calc(-1 * var(--space-1)); } /* the space before a unit is thin, in cells as in sentences */
 /* A number with its unit inside a sentence: the sentence's own face and weight, never broken from its unit. The mono is for figures that
@@ -155,7 +156,7 @@ button.vz-link:active, button.vz-link[data-pressed] { background: var(--pressed)
 .vz-button[data-tone="yellow"][aria-busy="true"] { background: var(--yellow-pressed); }
 /* A button whose word changes when it is pressed (Acknowledge, Remove acknowledgement) is as wide as its longest word from the start, and a
    text that counts up as wide as its longest: a row that fits before fits after, so nothing in it moves. */
-[data-room] { display: inline-flex; flex-direction: column; gap: 0; }
+[data-room] { display: inline-flex; flex-direction: column; gap: 0; font-variant-numeric: tabular-nums; } /* digits of one width, or 14:04 is wider than 15:16 */
 [data-room]::before { content: attr(data-room); content: attr(data-room) / ""; height: 0; overflow: hidden; visibility: hidden; font-weight: var(--text-ui-strong-weight); }
 .vz-skip:focus { position: absolute; left: var(--space-4); top: var(--space-2); z-index: var(--layer-skip); } /* after .vz-button, so the hidden skip link takes no height above the nav */
 /* Done, with undo: an action that has been taken replaces its button in place with what is now true and Undo. Same height, so nothing moves. */
@@ -359,6 +360,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
    squeezed to 87 px at 400 px). */
 @container (max-width: 639px) {
   .vz-table[data-fold]:has(th[data-priority="1"] ~ th[data-priority="1"]) :is(th:first-child, td[data-key]) { flex-basis: 100%; }
+  .vz-table[data-fold] td[data-line] { flex: 0 0 100%; } /* a state, a sentence: a line of its own, so the same fact stands at the same place in every row */
   @media (pointer: coarse) {
     /* in the middle line the menu is drawn at its own height and its 44 px hit area reaches past it: the line stays as tall as the figures
        (v7 review, m1: density). The key's line ends that far above it, so a tap on the key's last words is the key's (audit: hit-area). */
@@ -375,7 +377,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-status[data-state="info"]::before, .vz-mark[data-state="info"] { height: var(--space-1); background: var(--status-info); } /* bar: a note, a deploy, a notification sent, an escalation */
 /* What a person has done about a state. Neutral: the severity keeps its colour only while nobody has it. */
 .vz-status[data-state="ack"]::before, .vz-mark[data-state="ack"] { height: var(--mark-size); background: transparent; border: var(--hairline) solid var(--ink-secondary); border-left-width: calc(var(--mark-size) / 2); } /* half-filled square: someone has it */
-.vz-status[data-state="silenced"]::before, .vz-mark[data-state="silenced"] { height: var(--mark-size); background: transparent; border: 0 solid var(--ink-secondary); border-inline-width: var(--stroke); } /* two bars: paused */
+.vz-status[data-state="silenced"]::before, .vz-mark[data-state="silenced"] { height: var(--mark-size); background: transparent; border: 0 solid var(--ink-secondary); border-inline-width: calc(3 * var(--mark-size) / 10); } /* two bars: paused. As wide as the gap between them, or they read as two letters */
 .vz-status[data-state="ruled-out"]::before, .vz-mark[data-state="ruled-out"] { width: calc(var(--mark-size) + var(--stroke)); margin-inline: calc(var(--stroke) / -2); background: var(--ink-muted); transform: rotate(calc(-1 * var(--diagonal))); } /* slash: struck out */
 /* Blind: a monitor that cannot be evaluated, so nobody will be told and nobody chose that. The warning diamond with the dash of "unknown" cut out of it. */
 .vz-status[data-state="blind"]::before, .vz-mark[data-state="blind"] { height: var(--mark-size); background: var(--status-warn-edge); clip-path: polygon(50% 0, 100% calc(50% - var(--hairline)), 0 calc(50% - var(--hairline)), 50% 0, 50% 100%, 0 calc(50% + var(--hairline)), 100% calc(50% + var(--hairline)), 50% 100%); }
@@ -788,7 +790,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
   .vz-waterfall[data-fold] tbody tr { align-items: center; }
   .vz-waterfall[data-fold] td[data-key] { display: flex; align-items: center; padding-left: calc(var(--space-1) + var(--depth, 0) * var(--space-3)); } /* toggle and name on one line */
   .vz-waterfall[data-fold] .vz-waterfall-span { flex-wrap: wrap; column-gap: var(--space-2); }
-  .vz-waterfall[data-fold] .vz-waterfall-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; } /* the bar has a line of its own, so a name may take two: what a slow span is called is never cut first */
+  .vz-waterfall[data-fold] .vz-waterfall-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-name); line-clamp: var(--clamp-name); white-space: normal; overflow-wrap: anywhere; } /* the bar has a line of its own, so a name may take two: what a slow span is called is never cut first */
   .vz-waterfall[data-fold] .vz-waterfall-inside { min-width: 0; white-space: normal; } /* "3 spans inside, 1 failed" goes under the name rather than cutting it */
   .vz-waterfall[data-fold] .vz-waterfall-time { flex: 0 0 100%; order: 1; width: auto; min-width: 0; padding-block: var(--space-1); } /* the bars keep one scale: a line of their own, the table's full width */
 }
@@ -796,7 +798,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
   .vz-waterfall[data-fold="wide"] tbody tr { align-items: center; }
   .vz-waterfall[data-fold="wide"] td[data-key] { display: flex; align-items: center; padding-left: calc(var(--space-1) + var(--depth, 0) * var(--space-3)); } /* toggle and name on one line */
   .vz-waterfall[data-fold="wide"] .vz-waterfall-span { flex-wrap: wrap; column-gap: var(--space-2); }
-  .vz-waterfall[data-fold="wide"] .vz-waterfall-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; } /* the bar has a line of its own, so a name may take two: what a slow span is called is never cut first */
+  .vz-waterfall[data-fold="wide"] .vz-waterfall-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-name); line-clamp: var(--clamp-name); white-space: normal; overflow-wrap: anywhere; } /* the bar has a line of its own, so a name may take two: what a slow span is called is never cut first */
   .vz-waterfall[data-fold="wide"] .vz-waterfall-inside { min-width: 0; white-space: normal; } /* "3 spans inside, 1 failed" goes under the name rather than cutting it */
   .vz-waterfall[data-fold="wide"] .vz-waterfall-time { flex: 0 0 100%; order: 1; width: auto; min-width: 0; padding-block: var(--space-1); } /* the bars keep one scale: a line of their own, the table's full width */
 }
@@ -995,7 +997,8 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-head-vars { grid-area: 1 / 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; } /* what a dashboard is shown for: a menu each, one menu for all of them on a phone, always beside the name */
 .vz-head-acts { grid-area: 1 / 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; }
 .vz-head-age { margin-right: var(--space-1); font: var(--text-small); color: var(--ink-muted); white-space: nowrap; }
-.vz-head-age[data-room] { align-items: flex-end; }
+.vz-head-age[data-room] { align-items: flex-end; justify-content: center; height: var(--control-md); }
+@container (max-width: 1199px) { .vz-head-age[data-room] > * { width: 0; min-width: 100%; text-align: right; white-space: normal; } .vz-head-age[data-room] > .vz-status { text-align: left; } } /* words longer than their room take two lines of it, in the height of the acts beside them: they never move the acts, nor send them to another row */
 .vz-head-age > .vz-status { font: inherit; } /* not updated: the mark of a warning, at every width */
 .vz-head-acts > .vz-input { flex: 0 1 auto; width: var(--search-field); min-width: 0; } /* a list's filter stands in the head's row, which counts with its width */
 /* From breakpoint-narrow on the name, what it is shown for and the acts stand in one row where they fit side by side. Where they do not (half a
@@ -1020,7 +1023,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   .vz-head:not(:has(> .vz-head-acts > :not(.vz-wide, :last-child))) > .vz-head-title { grid-column: 1; }
   .vz-head-acts:not(:has(> :not(.vz-wide, :last-child))) { grid-area: 1 / 2; } /* its menu alone needs no row */
   .vz-head-acts > :is(.vz-range-control, .vz-button[data-lead]) { flex: 1 1 0; } /* the range, and the act a view is opened for, take the room the others leave */
-  .vz-head-acts > .vz-head-age { flex: 1 0 100%; }
+  .vz-head-acts > .vz-head-age { flex: 1 0 100%; align-items: flex-start; height: auto; order: 1; } /* not updated: under the acts as well, so a connection that goes moves no button by it */
   .vz-statement { display: block; }
   .vz-statement:not(:last-child) { margin-right: 0; }
 }
@@ -1062,7 +1065,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-panel-acts { display: flex; flex: none; align-items: center; align-self: flex-start; gap: var(--space-2); min-height: var(--control-sm); margin-left: auto; font: var(--text-small); color: var(--ink-secondary); }
 .vz-panel-acts > .vz-status { font: var(--text-small); }
 .vz-panel-acts .vz-button { z-index: var(--layer-raised); } /* its hit area reaches over the empty strip above the plot, and a menu it opens is in its own layer */
-.vz-panel-missing { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); min-height: var(--plot); padding-left: var(--axis); } /* in the plot's place, at its height: what happened, and the act that helps */
+.vz-panel-missing { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); min-height: calc(var(--plot) + var(--space-4) + var(--space-1) + var(--text-ui-lh)); padding-left: var(--axis); } /* in the chart's place, at its whole height (plot, strip, the line of names), so nothing under the panel moves: what happened, and the act that helps */
 .vz-panel-missing > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 /* While a dashboard is changed: what can be done with a panel stands in a strip above its title. What was picked up stays where it is, on
    sunken with a dashed edge, and a line shows where it will stand; nothing else moves until it is let go. The same for a row of a list. */

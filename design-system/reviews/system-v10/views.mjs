@@ -25,7 +25,7 @@ export const routes = () => `<div class="vz-table-wrap"><table class="vz-table" 
 /** The panels, each a function that takes what panel() takes (note, strip, attrs, body, acts …) in the place of its own. `chart`: another drawing;
     `marks: false`: no line for the deploy of 18 November, for a range that does not hold it; `old`: last read at 15:11; `waits`: nothing read yet. */
 const highest = `Each point is the highest of ${q('6 min')}.`, mean = `Each point is the mean of ${q('6 min')}.`
-const drawn = (name, own) => (o = {}) => panel({ ...own, body: chart(o.waits ? '' : o.chart ?? name, { shade: 'none', marks: o.marks ?? true, old: o.old }), ...o })
+const drawn = (name, own) => (o = {}) => panel({ ...own, busy: !!o.waits, body: chart(o.waits ? '' : o.chart ?? name, { shade: 'none', marks: o.marks ?? true, old: o.old }), ...o })
 const figure = (own) => (o = {}) => number({ ...own, ...o })
 export const D = {
   requests: figure({ title: 'Requests', value: '1,284', unit: 'req/s', spark: 'requests', says: `Mean of the last ${q('5 min')}`, desc: 'All requests to checkout-api. A sudden drop means that traffic does not reach it.', facts: 'No threshold is set.' }),
@@ -43,7 +43,7 @@ export const D = {
 export const board = (rows, pods = true, o = {}) => `<div class="vz-dashboard vz-stack">
     <div class="vz-grid">${rows}</div>${pods ? `
     <section class="vz-group"><h2 class="vz-group-title">Pods</h2><div class="vz-grid">${D.cpu({ level: 3, ...o.cpu })}${D.memory({ level: 3, ...o.memory })}</div></section>
-    <div class="vz-grid">${panel({ title: 'Routes', span: 12, body: o.routes ?? routes(), desc: `Every route of checkout-api, the slowest first. They add up to ${q('1,284 req/s')} and 1.69% errors.`, facts: `Over the last ${q('5 min')}.` })}</div>` : ''}
+    <div class="vz-grid">${panel({ title: 'Routes', span: 12, busy: o.routes === '', body: o.routes ?? routes(), desc: `Every route of checkout-api, the slowest first. They add up to ${q('1,284 req/s')} and 1.69% errors.`, facts: `Over the last ${q('5 min')}.` })}</div>` : ''}
   </div>`
 /** One panel open alone: the head stays as it is, and in the grid's place stands the one, as large as the window leaves, its series beside it. */
 export const alone = (o = {}) => `<div class="vz-dashboard"><div class="vz-grid">${D.latency({ span: 12, body: `<div class="vz-beside">${chart('latency', { plot: 'view', legend: 'none', view: 'alone', shade: 'none' })}${seriesTable}</div>`, aside: button('All 11 panels', 'data-size="sm" data-quiet'), acts: [['Open in Explore'], ['Show as text'], ['Copy link']], ...o })}</div></div>`
@@ -124,7 +124,7 @@ export const NOW912 = (m) => `${mark(m)}POST /v2/orders is ${q('912 ms')}, above
 export const FIRED = `Firing for ${q('2 h 9 min')}, since 13:07.`
 
 // ---- the two lists ----
-export const listHead = ({ title, line, field: f, acts = '', more }) => head({ title, line, acts: `${acts}<input class="vz-input vz-wide" type="search" aria-label="${f}" placeholder="${f}">${reading()}${more}` })
+export const listHead = ({ title, line, field: f, also = '', acts = '', more }) => head({ title, line, acts: `${acts}<input class="vz-input vz-wide" type="search" aria-label="${f}${also}" placeholder="${f}">${reading()}${more}` })
 export const listMenu = (name, rows = []) => menu(act('more', 'More about this list'), name, [['Read again', '', 'R'], ['Show as text'], ['Copy for an agent'], ['Copy link'], ...rows])
 // six columns, or a sentence in one of them: more than fits 640 px, so such a list folds below 1200 px
 const LONG = 'data-fit data-fold="wide"'
@@ -168,10 +168,10 @@ storefront page errors|0.2%|above 1% for 5 min|storefront-oncall|storefront
 CDN hit ratio|94.8%|below 80% for 30 min|platform-oncall|platform`.split('\n').map((l) => { const [n, v, t, r, o] = l.split('|'); return [n, 'ok', 'Quiet', v, t, r, o] })
 /** A value with its unit, each row its own unit: not a column of figures to compare, so it stands at the left, where its row is read. */
 export const monitorRow = ([n, s, w, v, t, r, o]) => `
-      <tr role="row"><td role="cell" data-key>${link(n, s === 'blind' ? 'monitor-blind.html' : s === 'ok' ? 'monitor-quiet.html' : 'monitor.html')}</td><td role="cell">${status(s, w)}</td><td role="cell" class="vz-num" data-priority="1">${v ? q(v) : ''}</td><td role="cell" data-label="Threshold">${t}</td><td role="cell" data-label="Tells">${r}</td><td role="cell" data-label="Owner">${o}</td></tr>`
+      <tr role="row"><td role="cell" data-key>${link(n, s === 'blind' ? 'monitor-blind.html' : s === 'ok' ? 'monitor-quiet.html' : 'monitor.html')}</td><td role="cell" data-line>${status(s, w)}</td><td role="cell" class="vz-num" data-priority="1">${v ? q(v) : ''}</td><td role="cell" data-line data-label="Threshold">${t}</td><td role="cell" data-label="Tells">${r}</td><td role="cell" data-label="Owner">${o}</td></tr>`
 export const monitorTable = (rows = [...FIRST, ...QUIET]) => table('Monitors, what needs attention first', [['Monitor'], ['State'], ['Now', 'data-priority="1"'], ['Threshold'], ['Tells'], ['Owner']], rows.map(monitorRow).join(''), LONG)
 /** `acts`: more acts for the head's row; `menu`: more rows for its menu. */
-export const monitors = (o = {}) => bar({ at: 'Monitors', ...o.bar }) + '\n' + view(`${listHead({ title: 'Monitors', line: o.line ?? '34 monitors. 2 firing, 1 not watching, 1 about to fire, 1 silenced, 29 quiet.', field: 'Name, owner or who is told', acts: segments('Show', ['All', 'Need attention', 'Silenced'], 'All'), more: (o.acts ?? '') + listMenu('Monitors', o.menu) })}
+export const monitors = (o = {}) => bar({ at: 'Monitors', ...o.bar }) + '\n' + view(`${listHead({ title: 'Monitors', line: o.line ?? '34 monitors. 2 firing, 1 not watching, 1 about to fire, 1 silenced, 29 quiet.', field: 'Name or owner', also: ', or who is told', acts: segments('Show', ['All', 'Need attention', 'Silenced'], 'All'), more: (o.acts ?? '') + listMenu('Monitors', o.menu) })}
   ${o.table ?? monitorTable()}`)
 
 export const BOARDS = `Ingest pipeline|Does everything we receive get stored, and how late is it?|platform|service|17 Nov by Sam|11
@@ -199,7 +199,7 @@ Mobile app|Which version crashes, and on what?|storefront|service|1 Aug by Lee|7
 Synthetic checks|Can a stranger sign in and buy, from five places?|platform|network|24 Jul by Sam|5
 On-call week|What fired this week, for how long, and who had it?|platform|service|18 Jul by Kim|6`.split('\n').map((l) => l.split('|'))
 export const boardRow = ([n, p, o, t, c, k]) => `
-      <tr role="row"><td role="cell" data-key>${link(n, 'dashboard.html')}</td><td role="cell">${p}</td><td role="cell" data-label="Owner">${o}</td><td role="cell" data-label="Tag">${t}</td><td role="cell" data-priority="1">${c.replace(/^(.*?) by (.*)$/, `${q('$1')}<span class="vz-wide"> by $2</span>`)}</td><td role="cell" class="vz-num vz-right" data-label="Panels">${k}</td></tr>`
+      <tr role="row"><td role="cell" data-key>${link(n, 'dashboard.html')}</td><td role="cell" data-line>${p}</td><td role="cell" data-label="Owner">${o}</td><td role="cell" data-label="Tag">${t}</td><td role="cell" data-priority="1">${c.replace(/^(.*?) by (.*)$/, `${q('$1')}<span class="vz-wide"> by $2</span>`)}</td><td role="cell" class="vz-num vz-right" data-label="Panels">${k}</td></tr>`
 export const boardTable = (rows = BOARDS) => table('Dashboards', [['Dashboard'], ['What it answers'], ['Owner'], ['Tag'], ['Changed', 'data-priority="1"'], ['Panels', '', 'vz-right']], rows.map(boardRow).join(''), LONG)
 export const dashboards = (o = {}) => bar({ at: 'Dashboards', ...o.bar }) + '\n' + view(`${listHead({ title: 'Dashboards', line: o.line ?? '24 dashboards, the last changed first.', field: 'Name, purpose or owner', acts: menu(button(`<span class="vz-button-name">Tag</span>all${icon('chevron-down')}`), 'Tag', ['all', 'business', 'databases', 'hosts', 'network', 'service'].map((t) => [t, 'radio', t === 'all']), { end: false }), more: (o.acts ?? '') + listMenu('Dashboards', o.menu) })}
   ${o.table ?? boardTable()}`)
