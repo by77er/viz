@@ -9,6 +9,12 @@ import { recording } from './recording'
  */
 export const now = (): number => recording()?.frozenAt ?? Date.now() + deviceSkew()
 
+/**
+ * What time the reader has: `now()` on a live deployment, and on a recording the real time, not its instant. Only for how a time is
+ * written for them: one of today's needs no date.
+ */
+export const readerNow = (): number => Date.now() + deviceSkew()
+
 /** An instant the device's clock stamped (`Date.now()`: when an answer arrived, as the query cache keeps it), by the app's clock. */
 export const fromDevice = (ms: number): number => (ms === 0 ? 0 : ms + deviceSkew())
 

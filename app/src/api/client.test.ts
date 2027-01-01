@@ -145,7 +145,8 @@ describe('parseRetryAfter', () => {
 describe('a read nobody waits for (D122)', () => {
   it('takes an answer in when it is told to, and not when it comes: a matrix and any other', async () => {
     const api = createMockApi()
-    for (const ask of ['queryRangeMatrix', 'query'] as const) {
+    // With a time limit too: it must not drop what else its caller asked for.
+    for (const [ask, limit] of [['queryRangeMatrix', {}], ['query', {}], ['query', { within: 10_000 }], ['queryRangeMatrix', { within: 10_000 }]] as const) {
       const log: string[] = []
       const fetchFn: typeof fetch = async (input, init) => {
         const res = await api.fetch(input, init)
@@ -155,7 +156,7 @@ describe('a read nobody waits for (D122)', () => {
         return new Response(body, { status: res.status, headers: res.headers })
       }
       let go = () => {}
-      const opts = { beforeReading: () => new Promise<void>((r) => { log.push('told'); go = r }) }
+      const opts = { ...limit, beforeReading: () => new Promise<void>((r) => { log.push('told'); go = r }) }
       const client = new PromClient({ fetch: fetchFn })
       const answer = ask === 'query' ? client.query('up', 1_763_465_400, opts) : client.queryRangeMatrix('up', 1_763_461_800, 1_763_465_400, 60, opts)
       await vi.waitFor(() => expect(log).toContain('told'))

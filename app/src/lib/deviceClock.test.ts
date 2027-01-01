@@ -37,9 +37,11 @@ describe('the app\'s clock', () => {
   })
   it('is viz\'s on a device a minute ahead, also for what the device stamped, and is kept for a reload while it is', async () => {
     const { heardTime } = await import('./deviceClock')
-    const { now, fromDevice } = await import('./clock')
+    const { now, fromDevice, readerNow } = await import('./clock')
     heardTime(header(Date.now() - 60_000), 50)
     expect(Math.abs(now() - (Date.now() - 60_000))).toBeLessThan(1100)
+    // What a chart is told, which writes a day only where it is not today.
+    expect(Math.abs(readerNow() - now())).toBeLessThan(50)
     expect(fromDevice(Date.now()) - now()).toBeLessThan(50)
     expect(fromDevice(0)).toBe(0)
     expect(store.has('viz.clock')).toBe(true)

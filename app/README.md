@@ -745,9 +745,10 @@ Who it is for: somebody on call, and a screen on a wall. What is read how often,
   `useRead`, `kept` in `src/explore/ExplorePage.tsx`. A refusal takes its place; no answer does not.
 - **Nothing past the last reading**: `stateWords(…, seenAt)`, `tellingWords(…, seenAt)`, `alertState` and `withoutEnded` in `src/monitors/model.ts`; the chart's `readAt` in
   `src/monitors/MonitorPage.tsx`; `heldAt` of the time fields.
-- **The clock.** `src/lib/deviceClock.ts` learns how far the device is from viz, and `now()` of `src/lib/clock.ts` includes it. Nothing else in
-  `src/` may ask `Date.now()` for a time that is shown or sent. The mock sends a `Date` only after `/__mock/clock?on=1`, because the suites move a
-  page's clock and not the mock's.
+- **The clock.** `src/lib/deviceClock.ts` learns how far the device is from viz, and `now()` of `src/lib/clock.ts` includes it, as does `readerNow()`,
+  by which a chart knows today's times, which need no date. Nothing else in `src/` may ask `Date.now()` for a time that is shown or sent; only a
+  recording, whose own clock stands still, asks it what day it is for the reader. The mock sends a `Date` only after `/__mock/clock?on=1`, because
+  the suites move a page's clock and not the mock's.
 - **A query typed and not run** is kept for a reload of its tab (`src/explore/draft.ts`), written when the page goes and not with each key.
 
 ### Not implemented (reading again)
@@ -762,7 +763,7 @@ All of this ran on GitHub's runners on 1 January 2027 against the mock, or the l
 
 | Suite | Result |
 |---|---|
-| Unit tests, `tsc`, tokens | 508 of 508; no type error; 781 of 781, no literal value |
+| Unit tests, `tsc`, tokens | 509 of 509 (here, three runs); no type error; 781 of 781, no literal value |
 | `e2e/monitors.cjs`, `dashboards.cjs`, `keys.cjs`, `app.cjs` (Chromium) | 161, 168, 140 and 184, all pass |
 | `e2e/layers.cjs`; `errors.cjs`, `prod.cjs` and `spacing.cjs` | 212; 14, 32 and 479, all pass |
 | `e2e/connect.cjs` and `connect-flow.cjs` (the consent page) | 955 and 52, all pass |
@@ -795,10 +796,11 @@ an outage of viz, holds what was right.
 | `mutants-monitors.cjs` | 43 | 40 killed | 43 killed |
 | `mutants-dashboards.cjs` (`SET=d122`, `SET=told`) and one of its `reload` mutants | 28 | 26 killed | 28 killed |
 | `mutants-keys.cjs` | 7 | 7 killed | 7 killed |
-| `mutants.cjs`: the findings, and older ones whose text changed | 25 | 22 killed | 25 killed |
+| `mutants.cjs`: the findings, and older ones whose text changed | 28 | 25 killed | 28 killed |
 | `scripts/recording-mutants.mjs`: the five of a recording's refusal, whose words changed | 5 | 5 killed | 5 killed |
 
 After the design review the 20 new ones ran, and 19 older ones whose text or words had changed: 39, all killed now. After its second look the 7 new ones ran, and 6 older ones beside them: all killed.
+Three came with the review of the pull request, and are killed by the unit tests: the time of a dashboard's figures, a time limit beside what else a request was asked with, and the day a chart takes for today.
 
 What survived its first run, and why:
 - **"chart-of-a-deleted"**: the check moved the page's clock while the chart's answer was on its way, which ended it as one without an answer. It waits for it now.
