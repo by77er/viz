@@ -165,6 +165,13 @@ function limitPart(name, values, parts, part) {
   return limitTable(`${name} ${part}`, Object.fromEntries(Object.keys(parts[part]).map((k) => [k, values[k]])), parts[part])
 }
 
+/** One row for the value of a label and of a metadata entry while they have one limit, two when they do not. */
+function logLimits({ maxMetadataValue, ...values }) {
+  if (maxMetadataValue === values.maxValueBytes) return itemLimits('log', values, LOG_LIMITS)
+  const words = Object.entries(LOG_LIMITS).flatMap(([k, w]) => (k === 'maxValueBytes' ? [[k, ['The value of a label', bytes]], ['maxMetadataValue', ['The value of a metadata entry', bytes]]] : [[k, w]]))
+  return itemLimits('log', { ...values, maxMetadataValue }, Object.fromEntries(words))
+}
+
 function limitTable(name, values, words) {
   described(name, values, words)
   return table(['Limit', 'Value', 'Field'], Object.entries(words).map(([k, [what, f]]) => [what, f(values[k]), code(k)]))
@@ -440,7 +447,7 @@ export function blocks(f, live, examples) {
     'age-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'age'),
     'otel-limits': () => limitTable('otel', f.limits.otel, OTEL_LIMITS),
     'span-limits': () => itemLimits('span', f.limits.span, SPAN_LIMITS),
-    'log-limits': () => itemLimits('log', f.limits.log, LOG_LIMITS),
+    'log-limits': () => logLimits(f.limits.log),
     'mcp-limits': () => limitTable('mcp', f.mcp.limits, MCP_LIMITS),
     'oauth-lifetimes': () => limitTable('oauth lifetimes', f.oauth.lifetimes, OAUTH_LIFETIMES),
     'oauth-limits': () => limitTable('oauth limits', f.oauth.limits, OAUTH_LIMITS),

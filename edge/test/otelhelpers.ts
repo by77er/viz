@@ -121,8 +121,8 @@ export interface SpanM {
   end: bigint
   attrs?: Attrs
   dropped?: [number, number, number]
-  events?: { t: bigint; name: string; attrs?: Attrs }[]
-  links?: { traceId: Uint8Array; spanId: Uint8Array; traceState?: string; attrs?: Attrs }[]
+  events?: { t: bigint; name: string; attrs?: Attrs; dropped?: number }[]
+  links?: { traceId: Uint8Array; spanId: Uint8Array; traceState?: string; attrs?: Attrs; dropped?: number }[]
   statusMessage?: string
   statusCode?: number
 }
@@ -161,6 +161,7 @@ export function tracesProto(rs: ResourceM[]): Uint8Array<ArrayBuffer> {
         for (const e of s.events ?? []) {
           const ew = new PbWriter().fixed64Bits(1, e.t).string(2, e.name)
           for (const [k, v] of e.attrs ?? []) ew.message(3, pbKV(k, v))
+          if (e.dropped) ew.int(4, e.dropped)
           p.message(11, ew)
         }
         if (s.dropped?.[1]) p.int(12, s.dropped[1])
@@ -168,6 +169,7 @@ export function tracesProto(rs: ResourceM[]): Uint8Array<ArrayBuffer> {
           const lw = new PbWriter().bytes(1, l.traceId).bytes(2, l.spanId)
           if (l.traceState) lw.string(3, l.traceState)
           for (const [k, v] of l.attrs ?? []) lw.message(4, pbKV(k, v))
+          if (l.dropped) lw.int(5, l.dropped)
           p.message(13, lw)
         }
         if (s.dropped?.[2]) p.int(14, s.dropped[2])
@@ -235,9 +237,9 @@ export function tracesJson(rs: ResourceM[], upperHex = false): string {
           endTimeUnixNano: s.end.toString(),
           attributes: jsonKVs(s.attrs),
           droppedAttributesCount: s.dropped?.[0],
-          events: (s.events ?? []).map((e) => ({ timeUnixNano: e.t.toString(), name: e.name, attributes: jsonKVs(e.attrs) })),
+          events: (s.events ?? []).map((e) => ({ timeUnixNano: e.t.toString(), name: e.name, attributes: jsonKVs(e.attrs), droppedAttributesCount: e.dropped })),
           droppedEventsCount: s.dropped?.[1],
-          links: (s.links ?? []).map((l) => ({ traceId: hex(l.traceId), spanId: hex(l.spanId), traceState: l.traceState, attributes: jsonKVs(l.attrs) })),
+          links: (s.links ?? []).map((l) => ({ traceId: hex(l.traceId), spanId: hex(l.spanId), traceState: l.traceState, attributes: jsonKVs(l.attrs), droppedAttributesCount: l.dropped })),
           droppedLinksCount: s.dropped?.[2],
           status: { message: s.statusMessage, code: s.statusCode ?? 0 },
         })),
