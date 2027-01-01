@@ -141,6 +141,8 @@ describe('a batch that cannot be read', () => {
     await append(shard, tenant, samples(3))
     await damage(shard, tenant, 1) // its rows are in files, and it is not read again
     expect(await ask(1)).toEqual({ status: 'not_held' })
+    // The ledger would say so too; the shard knows it by itself.
+    expect(await shard.heldBatch(tenant, incarnation, 1)).toEqual({ status: 'not_held' })
     await damage(shard, tenant, 3, (b) => Uint8Array.from(b, (x, i) => (i === 3 ? 0x32 : x))) // VZB2
     expect(await ask(3)).toEqual({ status: 'newer_format' })
     expect(await asideOf(tenant)).toEqual([])

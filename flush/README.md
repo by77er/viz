@@ -14,7 +14,7 @@ that the tenant's ledger lists (`design/DESIGN.md` §4.3). It keeps no state.
 | `test/flush.test.ts` | 21 tests in workerd against the real `Shard` and `Ledger` objects and a simulated R2, one of them the protocol model's F12 |
 | `test/consumer.test.ts` | 18 tests of the consumer, the dead-letter path, the sweep, and the review's R-11(b) and R-12 |
 | `test/golden.test.ts`, `test/golden/` | 5 tests: golden files of every format written, and the readers' refusals |
-| `src/aside.ts` | `setAside`: one batch that cannot be read goes to R2 as it is, and its stream goes on without it (D113 point 14) |
+| `src/aside.ts` | `setAside`: one batch that the engine refuses (`EngineError`) and the ledger does not have goes to R2 as it is, and its stream goes on without it (D113 point 14) |
 | `test/aside.test.ts` | 7 tests of that: the stream stopped and going on, what is kept, what is said, what is refused, a call that stops half-way, every signal |
 | `test/helpers.ts` | Test fixtures shared with `compact/`, `janitor/` and `stack/`: `flushSettled`, ledger fault injection, an independent reader of the ledger's log |
 | `test/read.ts` | A reference read path ("what would a query see now?") used by these tests and by `stack/` |
@@ -274,6 +274,8 @@ segments of one run go in sequence, because each unit must extend the watermark.
 
 - **A way for a person to call `setAside`.** The function is there and tested; no route, command or page reaches it, and
   the object it writes is deleted by nobody but that person.
+- **A flush that read a batch before it was damaged, and reports it after `setAside` asked the ledger.** Its rows are then in files although the
+  line says that they are lost; nothing is lost or doubled. The batch has to go bad within the one run that reads it. No test holds this.
 - **One run per stream at a time.** Concurrent invocations of one stream each list it, read the
   watermark and, by default, write the same segments again (S19: 24–31 % of the hot shard's files at
   5 s). The re-read before each segment (D90, off by default) stops the writes but cost ingest
@@ -400,10 +402,12 @@ What the tests establish (each on a fresh tenant and shard):
 
 ### Mutation checks
 
-**A batch set aside (D113, point 14; 2027-01-01)**, `node scripts/mutants.mjs aside`, on a copy outside git whose unmutated tests passed: **11 of
-11 killed**. They reach into the shard and the ledger: the bytes given up before R2 has them, not compared with what R2 was given, a readable batch or one whose rows
-are in files taken, the loss not said, a segment of which nothing is left not said to be empty. Not tested: `Shard.setAside` looks at the
-watermark a second time after it awaited the digest, for a flush that is recorded in between; no test stops it there. All tests of `flush/` the same day: 95 passed.
+**A batch set aside (D113, point 14; 2027-01-01)**, `node scripts/mutants.mjs aside`, on a copy outside git whose unmutated tests passed: **23 of
+23 killed**. They reach into the shard and the ledger: the bytes given up before R2 has them, not compared with what R2 was given, a readable batch or one whose rows
+are in files taken, the loss not said, a segment of which nothing is left not said to be empty. Of these, twelve came with the
+review (`design/reviews/d113-storage-rest.md`): an engine that fails taken for one that refused the batch, or for one that read it; what the ledger has admitted and not
+logged set aside, a ledger that does not answer or is at a later incarnation passed over; a stream that was replaced, flushed or changed while the shard made the digest (the test
+changes it between the two); a sealed segment that keeps the bytes and rows; a unit without files that always says it is empty. All tests of `flush/` the same day: 99 passed.
 
 **After the review of D90** (2026-12-05, `design/reviews/d90-flush-recheck.md`; the same way, on a
 copy in the scratch area, each run with a module cache made by `mkdtempSync` and removed after it,

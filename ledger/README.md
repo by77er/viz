@@ -27,7 +27,7 @@ Bindings: Durable Object `LEDGER`, R2 bucket `BUCKET`, variable `CELL` (default 
 optional `LEDGER_DRAIN_DELAY_MS` (default 200), `LEDGER_CHECKPOINT_EVERY` (default 256) and
 `LEDGER_STATE_MAX_BYTES` (default 16 MiB). A value of these three that is not a whole number above 0,
 in digits, is refused (`contracts/settings.ts`): the object does not start, and every call to it fails
-with an error that names the variable. Production's value goes through the same check in `stack/`'s
+with an error that names the variable. `GET /healthz` of viz-ingest then answers 503 and names it too (`LEDGER_SETTINGS`). Production's value goes through the same check in `stack/`'s
 tests, whose configuration must equal it (`deploy/test/configure.test.mjs`).
 
 ## What is implemented

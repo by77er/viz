@@ -177,7 +177,7 @@ shared pool.
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
 | Shard error, no pool, or a pool map naming a pool outside `POOL_NAME` (D38) or a pool ending in `/traces` or `/logs` (contracts/BATCH.md, "Streams per signal") | 503 with `Retry-After` | same |
 | Malformed body | 400 with a short reason | 400, body is a `Status` in the request's encoding |
-| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the reason is in the logs, not in the answer | same |
+| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the log has one line, `edge.failed`, with the kind of exception and where it was thrown (`stack/README.md`, "What it logs"); its text is in neither, because it may quote the request | same |
 | Too large | 413 | 413 |
 
 A 2xx is sent only after every append has returned `ok`.
@@ -1065,6 +1065,9 @@ fresh `--fsModuleCachePath`, 2026-12-31: 179 of 179; `tsc` clean. The mutants be
 | an unforeseen error is echoed to the sender | the same |
 | an unforeseen error on `/v1/metrics` answered in plain text, not as a `Status` | the same |
 | `INGEST_LIMITS` that is not JSON answered 500 | INGEST_LIMITS that is not JSON (a mistake in the deployment): 503 |
+
+The line in the log (D113; `scripts/mutants.mjs "failed (D113)" -- test/failures.test.ts`, 2027-01-01, on a copy): the exception's text in it, and no line at
+all: 2 of 2 killed. All tests of `edge/` the same day: 334 passed.
 
 What the senders themselves do was measured with `scripts/senders/statuses.mjs` ("What senders do with each status").
 

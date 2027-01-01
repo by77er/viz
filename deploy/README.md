@@ -184,14 +184,14 @@ for `/healthz` through its service bindings (none of theirs is public) and answe
 
 | Field | What it says |
 |---|---|
-| `status` | `healthy` (HTTP 200), or `unhealthy` (HTTP 503): a Worker does not answer within 5 s, or lacks a binding it cannot work without. A reader takes any other word by the HTTP status |
+| `status` | `healthy` (HTTP 200), or `unhealthy` (HTTP 503): a Worker does not answer within 5 s, or lacks a binding it cannot work without, or has a setting it refuses. A reader takes any other word by the HTTP status |
 | `release` | The release of the gateway that answered |
-| `backends.<name>` | `ok`, `status`, `ms`; what the Worker says of itself: its `release`, `missing` (bindings it cannot work without), `absent` (bindings it runs without). Null where it does not say, as a release from before this did not |
+| `backends.<name>` | `ok`, `status`, `ms`; what the Worker says of itself: its `release`, `missing` (bindings it cannot work without, and settings it refuses, by name), `absent` (bindings it runs without). Null where it does not say, as a release from before this did not |
 | `notes` | One sentence for each Worker that does not answer, lacks a binding or serves another release than the gateway. Another release alone is no fault: it is so during every deploy, and after a rollback of some Workers |
 | `checkedMsAgo` | How old the answer is: an isolate keeps what it found for 5 s and asks once however many callers wait, so that a stranger who asks in a loop does not make seven requests of each |
 
 It names Workers by role, bindings by the names the source has, and a release by its commit; no bucket, queue, namespace, address or
-setting. What a Worker keeps for whoever may read its own answer (viz-control's rate limits and its OAuth key: set or absent)
+value of a setting. What a Worker keeps for whoever may read its own answer (viz-control's rate limits and its OAuth key: set or absent)
 is not passed on. **It says that the Workers answer and have what they need, not that data flows**: a queue that delivers
 nothing, or a cron that never fires, leaves it `healthy`. That is what the smoke test is for.
 
@@ -3581,7 +3581,8 @@ production").
   - **Deleting a stage's objects 1,000 at a time has not run on Cloudflare.** `destroy` asks R2's S3 API for it, with the deployment's own token
     (`lib/r2-batch.mjs`). Should R2 refuse, it says so and deletes them one at a time, about seven minutes for each thousand, and says how far it is.
     The signature equals the one in AWS's documentation and that of botocore 1.45.11 for the same request (`test/r2-batch.test.mjs` holds the first).
-    Mutants (`scripts/mutants-release.mjs many:` and `destroy:`, on a copy): 9 of 9 and 3 of 3 killed.
+    Mutants (`scripts/mutants-release.mjs many:` and `destroy:`, on a copy): 12 of 12 and 4 of 4 killed. An object that is gone (404) counts as deleted, and an answer that
+    does not name what it left fails the call, so that its keys go one at a time. That Cloudflare answers 404 there is not checked.
 
 - **CI in a browser (D109), not done:**
   - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until

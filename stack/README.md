@@ -249,12 +249,13 @@ whatever came of it.
 |---|---|---|
 | `flush` | a flush of a stream ran | `shard`, `outcome` (`done`, `awaiting_log`, `remaining`, a reason such as `ledger_full`, `exception`), `deliveries`, what it wrote (`segments`, `admitted`, `created`, `existing`, `recorded`, `logged`), `unreadable` (the batches that stop it), `batchMs` |
 | `batch.set_aside` | a person had a batch set aside that could not be read (`flush/src/aside.ts`) | `shard`, `incarnation`, `seq`, `rows` and `bytes` that no answer has any more, `received`, for spans and logs `from` and `to`, `key` (its bytes in R2) |
-| `maintenance` | a maintenance run ended | `outcome` (`done`; `more`: a follow-up message was sent; `waits_for_retention`; `failed`), `deliveries`, `merged`, `levels`, `pricedMs`, `bytes`, `rows`, `failedMerges`, `expired`, `deleted`, `waiting`, `unpublished`, `orphans`, `tooLarge` (files no merge may read), `nudged`, `next` |
-| `cron` | the hourly cron ran | what each sweep found and sent, or the exception that ended it |
+| `maintenance` | a maintenance run ended | `outcome` (`done`; `more`: a follow-up message was sent; `waits_for_retention`; `failed`), `deliveries`, `merged`, `levels`, `pricedMs`, `bytes`, `rows`, `failedMerges`, `expired`, `deleted`, `waiting`, `unpublished`, `orphans`, `tooLarge` (files no merge may read), `nudged`, `next`, `retention` (`unreadable`: the tenant's record cannot be read, or the revision it waited for and the one it found) |
+| `cron` | the hourly cron ran | what each sweep found and sent, or the exception that ended it; `retentionUnreadable` and `unreadable`: how many tenants' retention records and maintenance markers cannot be read, and `retentionOf` and `markersOf`: the first ten of each |
 | `merge.start` | before a merge starts | `kind`, `day`, `hour`, `toLevel` (of its output), `files`, `bytes`, `rows`, `pricedMs`, `deliveredBefore`. A merge with no line after this one ended its invocation |
 | `merge.failed` | a merge failed, each time it is tried | the same, `reason` (`compact/src/failed.ts`; `cut_off`: the invocation ended under it), `phase`, `times`, `inARow` (failed merges of the kind), `again` (when its files are tried again) |
 | `merge.over` | files of a failed merge were merged, or are gone | `kind`, `files`, `times` |
 | `dead_letter` | a message was given up on, or is no message at all | `queue`, `id`, `attempts`, `key` (the object that holds it) |
+| `edge.failed` | a request failed in a way nobody foresaw, and was answered 503 | no tenant: it may not be known |
 | `flush.unsent`, `maintenance.unsent` | the cron could not send messages; the next one does | `messages` |
 | `flush.shard_failed` | the cron could not ask a shard what is pending | `shard` |
 | `retention.unreadable` (`state`) | a tenant's retention record, or a signal in it, cannot be read | `kept`: the tables that expire nothing |
@@ -279,9 +280,9 @@ the ledger lists is not in R2, once for each isolate that meets it; there it has
 
 **Not said.** An object whose storage was migrated by a newer release says nothing of its own (it may not
 write there, so it could not remember having said it); the lines of its callers show the refusal
-(`schema_too_new`). Edge says nothing of a request it refuses.
+(`schema_too_new`). Edge says nothing of a request that it refuses; only of one that failed (`edge.failed`).
 
-`test/say.test.ts` (9 tests) holds both rules: it lets the engine, R2, KV, the ledger and the publisher fail
+`test/say.test.ts` (10 tests) holds both rules: it lets the engine, R2, KV, the ledger and the publisher fail
 in turn with a word the tenant sent in every name, value, attribute and line, and requires a line for each
 failure and that word in none of the output.
 
@@ -886,9 +887,11 @@ D47), whose soak, `test/sim.ts` and end phase are the same files.
 
 ### Mutation checks (`node scripts/mutants.mjs all`)
 
-**What goes wrong (D113, points 1 to 14; 2027-01-01)**, `node scripts/mutants.mjs failures`, on a copy outside git whose unmutated tests passed: **95 of 95
+**What goes wrong (D113, points 1 to 14; 2027-01-01)**, `node scripts/mutants.mjs failures`, on a copy outside git whose unmutated tests passed: **105 of 105
 killed**, two of them only after a test was added: a retention record that cannot be read was said by every run (`test/say.test.ts`), and a merge with a file that is not in R2 left the
-earlier notes on the other files (`compact/test/failed.test.ts`).
+earlier notes on the other files (`compact/test/failed.test.ts`). Ten came with the review (`design/reviews/d113-storage-rest.md`): whose retention record cannot be
+read left out of the cron's line or of the run's, or said to be over by a run that did not judge it; R2's error number taken from any text; a dead letter's tenant that is no
+tenant id; a field that every object has; a setting that the health check passes over.
 
 Each mutant is one text replacement in the source, run against the suite that should
 notice, and restored. Last run, on the final code of this review: **73 of 73 killed**

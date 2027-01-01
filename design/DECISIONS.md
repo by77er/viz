@@ -7795,7 +7795,9 @@ entry records what keeps them going when a part of them fails.
    where it was thrown. A run (a flush of a stream, a maintenance run, the hourly cron) has one line every
    time, whatever came of it. A failure that lasts has a line when it starts, when it changes and when it is
    over; what was last said is kept where it survives the invocation: a table `trouble` in the ledger's and
-   the publisher's storage, the maintenance marker, the note of failed merges. The events are listed in
+   the publisher's storage, the maintenance marker, the note of failed merges. What nobody else would find is said by
+   the runs too: the line of each maintenance run says that its tenant's retention record cannot be read, and the cron's names the first ten
+   such tenants, and the first ten whose marker is of a newer release. The events are listed in
    `stack/README.md`, "What it logs". viz-ingest keeps the logs of one invocation in a hundred
    (`head_sampling_rate`), and this does not change that: a single line is mostly not found in Workers Logs,
    and what a component remembers of a failure is the lasting trace.
@@ -7837,14 +7839,18 @@ entry records what keeps them going when a part of them fails.
    `MAINTENANCE` and the publisher's settings are read strictly (`contracts/settings.ts`): unset keeps the
    default; anything else that is not what the setting takes throws and names it. A ledger with such a
    limit does not start, a batch with such a `FLUSH` or `MAINTENANCE` fails and is delivered again, a
-   publisher with such a prefix refuses every call: all of it retryable, and over with the next deploy.
+   publisher with such a prefix refuses every call: all of it retryable, and over with the next deploy. `/healthz` of
+   viz-ingest and of viz-publisher answers 503 and names the setting, so a deploy's smoke test finds it.
 13. **A snapshot goes a day after another took its place, in a quiet table too.** The publisher kept every
    snapshot for 24 hours and the newest two whatever their age. The second newest names the files that
    the newest removed, so in a table that commits nothing more, files past their retention stayed in R2
    for good. A snapshot is now kept while it is the newest and for 24 hours after it was replaced
    (`snapshotWindowMs`; `minSnapshots` is gone). The alarm that expires snapshots is the one there was, at
    most one metadata commit after a table's last one. A reader gets more by it, not less: a snapshot older
-   than a day that was replaced only now used to go with the next commit, and is now kept for a day.
+   than a day that was replaced only now used to go with the next commit, and is now kept for a day. The releases before
+   left tables of two snapshots without a deadline, so the publisher's migration 8 makes the expiry of every committed table due once,
+   and the publisher sets its alarm when it opens storage that the migration was applied to. (A cell rolled back and brought forward
+   again is past that migration: a table that the older release left so waits for its next commit.)
 14. **A batch that cannot be read is set aside by a person, never by itself.** Such a batch stops its stream:
    no answer leaves it out and no later row of the stream reaches files, which is right until somebody has
    looked. The flush says which batches they are (each of the segment tried alone). `setAside`
@@ -7853,7 +7859,10 @@ entry records what keeps them going when a part of them fails.
    its place in the shard, so the sequence has no hole and nothing else in the protocol changes, but for a unit that says
    that it is `empty` when nothing of a segment is left. One line says what is lost: rows, bytes, when they were received and, for
    spans and logs, their time range. It refuses a batch that the engine reads, one of a newer format, and one whose rows are in
-   files. viz never deletes the object: it is the only copy, and it may hold what its tenant sent, so whoever has done with
+   files or on their way there: the shard learns of that only once the ledger has logged it, so the ledger is asked for what it has
+   admitted. "Cannot be read" means that the engine refused the batch (`EngineError`); an engine that fails in another way has not
+   judged it, and then the flush fails and is tried again, and `setAside` fails and has changed nothing. So does it when the ledger
+   does not answer. viz never deletes the object: it is the only copy, and it may hold what its tenant sent, so whoever has done with
    it deletes it. No route or command calls it yet.
 15. **A shard keeps 64 MiB of a tenant while flushing stands still, and no more.** With 1 MB/s of log lines and 50,000
    series every 15 s, that was full after 69 seconds for the logs and 2 min 54 s for the metrics (measured on Cloudflare, finding OPS-F3);
@@ -7877,6 +7886,8 @@ entry records what keeps them going when a part of them fails.
 - *16 MiB, and spans and logs bounded alone* (point 10). A metric merge holds its files twice as well, and would take more than one of logs is allowed.
 - *Set a batch aside after some failed flushes* (point 14). A release that is rolled back cannot read what the newer one
   took, and a defect of the engine makes good batches unreadable: viz would throw both away by itself.
+- *Any failure of the engine counts as "cannot be read"* (point 14, until its review). An engine instance that did not start fails on
+  every batch: good ones would be named to the person who is to set them aside, and could be.
 - *Delete the batch and let the sequence have a hole* (point 14). Contiguity is what the ledger, the shard and every reader
   check, and a hole is how they know that something is missing.
 - *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so

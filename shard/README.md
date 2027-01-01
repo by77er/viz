@@ -193,7 +193,7 @@ dedicated tenants run the same code.
   segment is exactly that range.
 - **A batch that cannot be read is set aside** (D113 point 14): `heldBatch` hands out one batch whose rows are not known to be in files, and
   `setAside` puts an empty one in its place once its bytes are in R2 (it compares their SHA-256 with what it holds), in one
-  transaction, and says in one line what is lost. Only `flush/src/aside.ts` calls them, and a person calls that.
+  transaction, and says in one line what is lost. After the digest it looks again whether the stream is the same, not yet flushed, and the bytes the same. It knows only what the ledger has logged, so the caller asks the ledger itself. Only `flush/src/aside.ts` calls them, and a person calls that.
 - **Map-epoch fencing** per stream.
 - **Batch size cap (contracts v2).** `append` answers `{ status: 'too_large', maxBytes }`
   for a payload over `maxBatchBytes` (configurable, default `MAX_BATCH_BYTES` = 1,048,576,
