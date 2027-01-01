@@ -399,22 +399,31 @@ same on both), so each has tests of its own (`Note.test.ts`, `ChartFailure.test.
   budget on main misses it here too: a dashboard's slowest panel on screen, counted from the answer's last byte (205 ms
   on main, 195 here, on desktop). Every row is in `e2e/measurements/d97-*.compare.md`.
 
+- *After the three changes*, on 2026-12-31, on the machine this was written on: `npm test` 324 of 324, and with
+  `deploy/ci/browsers.mjs run` (the clock at 21:44 UTC of that day) `app` 159 of 159, `dashboards` 130 of 130, `monitors`
+  88 of 88, `errors` 14 of 14, `prod` 24 of 24, `spacing` 479 of 479. The pixels and the speed were not compared again: on a page
+  without the element the changes add no request, and draw nothing else but in the three cases.
+
 **A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
 `scripts/recording-mutants.mjs` breaks the rules one at a time on a copy, after the unmutated suite has passed there:
-**44 of 44 are caught**. The first four are ways in which a page that is no recording would change.
+**61 of 61 are caught**. Four are ways in which a page that is no recording would change.
 
 | What is broken | Mutants | Caught by |
 |---|---|---|
-| a live page: a 429 asked again by itself, or with the recording's words; any error read as a refusal; `/` opening elsewhere | 4 | `store.test.ts`, `shell/recording.test.ts` |
+| a live page: a 429 asked again by itself; a date far away with its year; any error read as a refusal; `/` opening elsewhere | 4 | `store.test.ts`, `shell/recording.test.ts` |
 | the clock: "now" is the browser's; nothing is a recording | 2 | `lib/recording.test.ts`, `store.test.ts` |
 | the descriptor: no examples, or half ones; a page to open that is not this app's; an instant that is not one; not read-only; metrics that begin after the instant | 6 | `lib/recording.test.ts` |
 | landing, session, who is in: Explore, empty; a key that was held is kept; nothing shown until `whoami`; may acknowledge | 4 | `shell/recording.test.ts` |
-| the notice: without its instant; the instant broken over two lines; an alert | 3 | `shell/recording.test.ts` |
-| refusals: read as faults, in the API's words, with a critical mark, guessing why, without the count | 7 | `shell/recording.test.ts` |
-| ages and facts: "updated just now", "… ago", "all answered", "Not acknowledged" | 4 | `shell/recording.test.ts` |
+| the notice: without its instant, or without "Not live"; the instant broken over two lines; an alert | 4 | `shell/recording.test.ts` |
+| refusals: read as faults, in the API's words, with a critical mark, guessing why, without the count, in two forms of words | 8 | `shell/recording.test.ts` |
+| ages and facts: "updated just now", "… ago", "all answered" | 3 | `shell/recording.test.ts` |
 | time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
-| the limit for each address: never asked again, asked too soon, said in every panel, as a small line, with a mark | 5 | `store.test.ts`, `shell/recording.test.ts` |
+| dates: another year than the reader's, or far from the instant, without the year | 2 | `shell/recording.test.ts` |
+| the limit for each address: never asked again, too soon, or after the page has moved on; taken for a busy API or a failed chart; said in every panel, as a small line, with a mark, or without when | 10 | `store.test.ts`, `shell/recording.test.ts`, `ChartFailure.test.ts` |
+| a monitor: "cannot be evaluated" for any refusal, or for a range too long; that nobody has it, or who has it, unsaid | 4 | `ChartFailure.test.ts`, `MonitorPage.test.ts` |
+| a note: a list of links as prose; one link that makes a list of sentences a list of links | 2 | `Note.test.ts` |
+| links: the app's own address in a new tab; another site's, or `//elsewhere`, taken for the app's own | 3 | `Note.test.ts` |
 
 Not done: the browser suites do not know recordings (no mock serves one); the tour takes their place.
 

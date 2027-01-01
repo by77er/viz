@@ -66,5 +66,5 @@ colours without dithering: text reads the same, but judge a colour on the live p
 ## Checks
 
 - `node design-system/tools/check.mjs`: no literal values, contrast and structure hold (890 of 890 checks).
-- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 880 of 880 checks.
+- The tour in a browser (`demo/frozen/e2e/tour.mjs`: every page, link, state and size, in both themes): 1093 of 1093 checks.
 - A page without the `meta` element is main's page, and as fast: `app/README.md`, "Verification (recording)".

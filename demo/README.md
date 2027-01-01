@@ -249,13 +249,13 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | What | Where | Result |
 |---|---|---|
 | `npm run typecheck` | here | clean |
-| The generator's suite, `npx vitest run` | here | 36 of 36 |
-| Its mutants, `node scripts/mutants.mjs`, on 24 December | GitHub's runner | 19 of 19 killed, after the unmutated tests passed. Its schedule has another seed since (`SCHEDULE_SEED`), and its suite covers it |
-| The recorder's tests, `node --test frozen/test/record.test.mjs` | here | 7 of 7 |
-| The frozen Worker's suite | here | 26 of 26 |
-| The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | GitHub's runner | 50 of 50 killed, each group after its unmutated tests passed |
+| The generator's suite, `npx vitest run` | here | 37 of 37 |
+| Its mutants, `node scripts/mutants.mjs` | here | 21 of 21 killed, after the unmutated tests passed. Three of them first gave no result: with another schedule the test file did not load. It loads now, and a test says what is missing; the three were run again |
+| The recorder's tests, `node --test frozen/test/record.test.mjs` | here | 8 of 8 |
+| The frozen Worker's suite | here | 29 of 29 |
+| The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | here | 61 of 61 killed, each group after its unmutated tests passed |
 | `frozen.mjs verify` on `wrangler dev` | here | 98 of 98 |
-| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 880 of 880 |
+| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1093 of 1093 |
 | Upload size, `wrangler deploy --dry-run`, on 24 December | here | 9.0 MiB, 4.4 MiB compressed |
 | `verify` and the tour on `https://demo.viz.bitcru.sh` | @@LIVEWHERE@@ | @@LIVE@@ |
 
