@@ -1038,6 +1038,8 @@ export interface Silence extends SilenceInput {
   updatedAt: number
   /** Derived from the clock at read time. */
   state: 'pending' | 'active' | 'expired'
+  /** Why it does not mute, or not everything it names: a regular expression that an earlier release accepted and this one cannot read, or alerts with labels too long to be asked about all silences. Null when nothing is wrong. */
+  problem?: string | null
 }
 
 // ───────────────────────────── payloads ─────────────────────────────
