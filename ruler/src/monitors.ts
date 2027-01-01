@@ -402,6 +402,7 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     notify: rule.labels[RECEIVER_LABEL] ?? null,
     notifies: notify?.receivers ?? [],
     notifiesDependsOnSeries: notify?.depends ?? false,
+    notifiesNotAsked: notify?.notAsked ?? [],
     noData: rule.noData?.mode ?? 'ok',
     noDataForMs: rule.noData?.forMs ?? 0,
     startInvestigation: rule.monitor?.startInvestigation ?? false,

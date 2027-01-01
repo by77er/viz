@@ -770,6 +770,10 @@ const MUTANTS = [
     changes: [["src/tools/trace.ts", "!hits.length && q.near", "!hits.length && q.near === 'x'"]],
     tests: ["test/traces.test.ts"],
   },
+  {
+    name: 'a regular expression that is not read counts as one that takes the empty text',
+    changes: [['src/promql.ts', 'if (e instanceof RegexError) return false', 'if (e instanceof RegexError) return true']],
+  },
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
 

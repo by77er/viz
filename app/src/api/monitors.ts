@@ -81,6 +81,8 @@ export interface Monitor {
   owner: string
   notify: string | null
   notifies: Receiver[]
+  /** Labels too long for the regular expressions of the notifier's settings, so that no route was taken by those (ruler, D142). */
+  notifiesNotAsked: { label: string; characters: number; expressions: number }[]
   noData: string
   noDataForMs: number
   health: string
@@ -235,6 +237,7 @@ export function readMonitor(v: unknown): Monitor | null {
     notifies: Array.isArray(v.notifies)
       ? v.notifies.filter(isObject).map((r) => ({ name: str(r.name), integrations: Array.isArray(r.integrations) ? r.integrations.filter(isObject).map((i) => ({ kind: str(i.kind), channel: typeof i.channel === 'string' ? i.channel : null, signed: i.signed === true, problem: typeof i.problem === 'string' && i.problem ? i.problem : null })) : [] }))
       : [],
+    notifiesNotAsked: Array.isArray(v.notifiesNotAsked) ? v.notifiesNotAsked.filter(isObject).map((x) => ({ label: str(x.label), characters: num(x.characters) ?? 0, expressions: num(x.expressions) ?? 0 })) : [],
     noData: str(v.noData) || 'ok',
     noDataForMs: num(v.noDataForMs) ?? 0,
     health: str(v.health) || 'unknown',

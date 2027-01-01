@@ -69,7 +69,7 @@ export const MUTANTS = [
   },
   {
     name: 'ignore silences',
-    edits: one("src/notifier.ts", "return silencedBy(this.compiledSilences(), a.labels, tick).length > 0 || inhibited(a.labels, tick)", "return inhibited(a.labels, tick)"),
+    edits: one("src/notifier.ts", "return this.silencesOf(a.labels, tick).length > 0 || inhibited(a.labels, tick)", "return inhibited(a.labels, tick)"),
     tests: ['test/notifier.test.ts'],
   },
   {
@@ -110,7 +110,7 @@ export const MUTANTS = [
   },
   {
     name: 'inhibit without checking the `equal` labels',
-    edits: one("src/amconfig.ts", "JSON.stringify(rule.equal.map((n) => labelValue(labels, n)))", "(void labelValue(labels, rule.equal[0] ?? ''), '')"),
+    edits: one("src/amconfig.ts", "JSON.stringify(picked(rule.equal, labels))", "String(picked(rule.equal, labels).length < 0)"),
     tests: ['test/unit.test.ts', 'test/notifier.test.ts'],
   },
   {
@@ -1776,7 +1776,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: a key can name two notifications after destinations have moved',
-    edits: one('src/notifier.ts', 'n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }', 'n0: 0 }'),
+    edits: one('src/notifier.ts', 'receiver, log, n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }', 'receiver, log, n0: 0 }'),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -1958,7 +1958,7 @@ export const MUTANTS = [
   },
   {
     name: "memory: a failed read of storage counts as an empty one",
-    edits: one("src/notifier.ts", "    if (!this.loaded) this.load()\n    return this.tenant !== ''", "    return this.tenant !== ''"),
+    edits: one("src/notifier.ts", "    if (!this.loaded) this.load()\n    if (this.silencing", "    if (this.silencing"),
     tests: ['test/exactly-once.test.ts'],
   },
   {
@@ -2048,12 +2048,12 @@ export const MUTANTS = [
   },
   {
     name: "inhibition: a source that is a target too inhibits its peers",
-    edits: one("src/amconfig.ts", "(matchesAll(rule.source, target) ? only : any)", "any"),
+    edits: one("src/amconfig.ts", "(side & NO_SOURCE ? any : only)", "(side < 0 ? only : any)"),
     tests: ['test/unit.test.ts'],
   },
   {
     name: "inhibition: the sources are gone over for every target",
-    edits: one("src/amconfig.ts", "    indexes.set(rule, (index = { any: new Map(), only: new Map() }))\n    list ??= [...sources()]", "    index = { any: new Map(), only: new Map() }\n    list = [...sources()]"),
+    edits: one("src/amconfig.ts", "    indexes.set(n, (index = { any: new Map(), only: new Map() }))\n    list ??= [...sources()]", "    index = { any: new Map(), only: new Map() }\n    list = [...sources()]"),
     tests: ['test/unit.test.ts'],
   },
   {
@@ -2444,7 +2444,7 @@ export const MUTANTS = [
   },
   {
     name: 'sending: a change while a request is out leaves an alarm for later, and the request may be lost',
-    edits: one('src/notifier.ts', 'const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)', 'const at = Math.max(this.nextAt(now, this.isDue(now)), notBefore)'),
+    edits: one("src/notifier.ts", "    const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)\n", "    const next = this.nextAt(now, this.isDue(now))\n    if (this.out.size > 0) return this.ctx.storage.setAlarm(Math.max(next, notBefore))\n    const at = Math.max(next, notBefore)\n"),
     tests: ['test/delivery.test.ts'],
   },
   {
@@ -2484,7 +2484,7 @@ export const MUTANTS = [
   },
   {
     name: 'default: a route that takes every name gets the watchdog too',
-    edits: one('src/amconfig.ts', ' && !matches(m, { alertname: NO_ALERT })', ''),
+    edits: one("src/amconfig.ts", " && lets(m, NO_ALERT) !== true", ""),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -2569,7 +2569,7 @@ export const MUTANTS = [
   },
   {
     name: 'told: a route that ends the search is passed',
-    edits: one('src/amconfig.ts', '    if (!child.continue) return false\n', ''),
+    edits: one("src/amconfig.ts", "    if (held === 'yes' && !child.continue) return false\n", ""),
     tests: ['test/monitors.test.ts'],
   },
   {
@@ -2665,7 +2665,7 @@ export const MUTANTS = [
   },
   {
     name: 'default: a route that names the watchdog by a pattern does not get it',
-    edits: one('src/amconfig.ts', 'm.equal && matches(m, { alertname: DEADMAN_ALERT })', 'm.equal && m.value.includes(DEADMAN_ALERT) && matches(m, { alertname: DEADMAN_ALERT })'),
+    edits: one("src/amconfig.ts", "m.equal && lets(m, DEADMAN_ALERT) !== false", "m.equal && m.value.includes(DEADMAN_ALERT) && lets(m, DEADMAN_ALERT) !== false"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -2688,6 +2688,443 @@ export const MUTANTS = [
     name: "document: Prometheus' two paths refuse in the form of the others",
     edits: one('openapi.json', `   "PromForbidden": {\n    "description": "The key lacks the scope this operation needs",\n    "content": {\n     "application/json": {\n      "schema": {\n       "$ref": "#/components/schemas/PromError"`, `   "PromForbidden": {\n    "description": "The key lacks the scope this operation needs",\n    "content": {\n     "application/json": {\n      "schema": {\n       "$ref": "#/components/schemas/Error"`),
     tests: ['test/http.test.ts', 'test/monitors.test.ts'],
+  },
+  // ───────────── regular expressions in matchers ─────────────
+  {
+    name: "regex: K and the Kelvin sign are not the same under (?i)",
+    edits: one("../contracts/regex.ts", "'Kk\\u212a Ss", "'Ss"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: no bound on the states",
+    edits: one("../contracts/regex.ts", "node.size + 1 > MAX_REGEX_STATES", "node.size + 1 > 1e9"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: a \")\" too many is passed over",
+    edits: one("../contracts/regex.ts", "if (this.at < this.chars.length) throw", "if (this.at < 0) throw"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: repetitions inside one another are not counted together",
+    edits: one("../contracts/regex.ts", "if (node.deep > MAX_REPEAT && times.counted) throw", "if (node.deep < 0) throw"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: \\s takes in the vertical tab, as in JavaScript",
+    edits: one("../contracts/regex.ts", "s: between(['\\t', '\\n'], ['\\f', '\\r']", "s: between(['\\t', '\\r'], ['\\f', '\\r']"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: $ under (?m) holds only at the end",
+    edits: one("../contracts/regex.ts", "return after === EDGE || after === NEWLINE", "return after === EDGE"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: a text that is named under (?i) is taken in one case only",
+    edits: one("../contracts/regex.ts", "n.kind !== 'char' || n.fold", "n.kind !== 'char'"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: the last of a list of texts is not one of them",
+    edits: one("../contracts/regex.ts", "return node.of.every((n) => textsOf(n, out))", "return node.of.slice(0, -1).every((n) => textsOf(n, out))"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: two sets with one number are one",
+    edits: one("../contracts/regex.ts", "        if (i === list.length) return s\n", "        return s\n"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: what stands before a place does not tell two sets apart",
+    edits: [
+      { file: "../contracts/regex.ts", find: "if (before[s] !== prev || ", replace: "if (" },
+      { file: "../contracts/regex.ts", find: "let hash = prev\n", replace: "let hash = 0\n" },
+    ],
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: what differs for one set is taken for all",
+    edits: one("../contracts/regex.ts", "cell >>> 16 === set ?", "cell !== 0 ?"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: what most sets do is not looked up",
+    edits: one("../contracts/regex.ts", "usual[k] = most\n", "usual[k] = NOWHERE\n"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: a loop over all characters that the end does not follow takes everything",
+    edits: one("../contracts/regex.ts", "((ends[b] as boolean) && op[a] === TAKE", "(op[a] === TAKE"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: half a pair is a character of its own in a table",
+    edits: one("../contracts/regex.ts", "(text.codePointAt(i) as number) : whole(c))", "(text.codePointAt(i) as number) : c)"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: a table may take any work",
+    edits: one("../contracts/regex.ts", "      if (making.looks > maxLooks) return null\n      let alone", "      let alone"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: and any room",
+    edits: one("../contracts/regex.ts", "(s + 1) * count > MAX_TABLE_ENTRIES", "(s + 1) * count < 0"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: states and a table disagree on a character beside a place",
+    edits: one("../contracts/regex.ts", "      before = after\n", ""),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "regex: without a table, states cost no more than a table",
+    edits: one("../contracts/regex.ts", "this.weight = nfa.op.length + ", "this.weight = 1 + "),
+    tests: ['test/regex.test.ts', 'test/matchers.test.ts'],
+  },
+  {
+    name: "regex: nor do the names in its classes",
+    edits: one("../contracts/regex.ts", "nfa.atoms.reduce((n, k) => n + k.named.length, 0)", "0"),
+    tests: ['test/regex.test.ts'],
+  },
+  {
+    name: "matchers: an expression without a table costs what one with a table does",
+    edits: one("src/matching.ts", "(this.weights.get(name) ?? 0) + p.weight)", "(this.weights.get(name) ?? 0) + 1)"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: characters are counted, and not their bytes",
+    edits: one("src/matching.ts", "weight * bytesOf(labelValue(labels, name))", "weight * labelValue(labels, name).length"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: an alert may cost anything",
+    edits: one("src/matching.ts", "if (total <= MAX_ALERT_COST) return NONE", "if (total <= Infinity) return NONE"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: of labels of equal cost, the order in the alert decides",
+    edits: one("src/matching.ts", " || (a.name < b.name ? -1 : 1))\n  const out", ")\n  const out"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: the dearest label comes first",
+    edits: one("src/matching.ts", "a.cost - b.cost ||", "b.cost - a.cost ||"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: the tables of a config have no bound",
+    edits: one("src/matching.ts", "this.bytes + read.table.bytes <= MAX_TABLES_BYTES", "read.table.bytes <= MAX_TABLES_BYTES"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: nor have the states of those without one",
+    edits: one("src/matching.ts", "if (this.states + states > MAX_STATES) {", "if (states > MAX_STATES) {"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: nor the Unicode categories that are looked up",
+    edits: one("src/matching.ts", "if (names.size > MAX_NAMES)", "if (expression.names.size > MAX_NAMES)"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: expressions are read on after one had no room",
+    edits: one("src/matching.ts", "    if (this.states + states > MAX_STATES) {\n      this.full = true\n", "    if (this.states + states > MAX_STATES) {\n"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: the answer for one value is the answer for the next",
+    edits: one("src/matching.ts", "if (value !== this.value) {", "if (this.value === null) {"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: without an answer, !~ holds",
+    edits: one("src/amconfig.ts", "if (left.has(m.name)) return 'unasked'", "if (left.has(m.name)) return m.equal ? 'no' : 'yes'"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a matcher without an answer outweighs one that says no",
+    edits: one("src/amconfig.ts", "    if (one === 'no') return 'no'\n    if (one", "    if (one === 'unasked') return one\n    if (one === 'no') return 'no'\n    if (one"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a plain matcher that says no is not heard",
+    edits: one("src/amconfig.ts", "  for (const m of ms) if (!m.re && holds(m, labels, left) === 'no') return 'no'\n", ""),
+    tests: ['test/matchers.test.ts', 'test/notifier.test.ts'],
+  },
+  {
+    name: "matchers: a route that was not asked is taken",
+    edits: one("src/amconfig.ts", "if (held === 'yes' || held === 'unread') below(", "if (held !== 'no') below("),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a route that cannot be read is not",
+    edits: one("src/amconfig.ts", "if (held === 'yes' || held === 'unread') below(", "if (held === 'yes') below("),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a route that cannot be read ends the search",
+    edits: one("src/amconfig.ts", "if (take(child, labels, left, all, missed) !== 'yes') continue", "if (!['yes', 'unread'].includes(take(child, labels, left, all, missed))) continue"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: an alert that comes to nobody for that comes to nobody",
+    edits: one("src/amconfig.ts", "return other ? [...all, other] : all", "return all"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a route without an address is told in place of nobody",
+    edits: one("src/amconfig.ts", "would.find((r) => this.sends(r))", "would[0]"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: an alert that somebody hears of is told to one more",
+    edits: one("src/amconfig.ts", "if (left.size === 0 || all.some((r) => this.sends(r))) return all", "if (left.size === 0) return all"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: the search for somebody goes on behind a route that holds",
+    edits: one("src/amconfig.ts", "      if (held === 'yes' && !child.continue) return null\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a route that cannot be read has a group for each alert",
+    edits: one("src/amconfig.ts", "groupBy: unread ? NO_NAMES : groupBy,", "groupBy,"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: and so have the routes below it",
+    edits: one("src/amconfig.ts", "const unread = (parent?.unread ?? false) || ", "const unread = "),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: its one group knows nothing of what its groups have told",
+    edits: one("src/notifier.ts", "    this.joinUnread()\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a source that may be a target too inhibits its peers",
+    edits: one("src/amconfig.ts", "if (side & NO_TARGET) add(index.only, key, s)", "if (!(side & TARGET)) add(index.only, key, s)"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a target whose source side nobody knows is inhibited by any source",
+    edits: one("src/amconfig.ts", "side & NO_SOURCE ? any : only", "side & SOURCE ? only : any"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: nobody is told which labels are not asked about",
+    edits: one("src/amconfig.ts", "return [...this.of(labels).missed].map(", "return [...NONE].map("),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: nor that a config leaves little room for them",
+    edits: one("src/amconfig.ts", "w * LITTLE_ROOM > MAX_ALERT_COST", "w < 0"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: a label that is empty counts",
+    edits: one("src/amconfig.ts", ".filter(([, v]) => v !== '')", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: names are not in order",
+    edits: one("src/amconfig.ts", "own.filter((n) => names.set.has(n)).sort()", "own.filter((n) => names.set.has(n))"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: the names are always gone through in the order of the config",
+    edits: one("src/amconfig.ts", "own.length < names.list.length ?", "own.length < 0 ?"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: what they cost for one alert has no bound",
+    edits: one("src/silencing.ts", "if (missed || spent + cost > MAX_ALERT_COST) {", "if (missed || cost > MAX_ALERT_COST) {"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: an expression costs as often as it stands there",
+    edits: one("src/silencing.ts", "if (paid.has(re)) return 0\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: one that did not fit lets later ones in",
+    edits: one("src/silencing.ts", "if (missed || spent + cost > MAX_ALERT_COST) {", "if (spent + cost > MAX_ALERT_COST) {"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: those with plain matchers are left out too",
+    edits: one("src/silencing.ts", "      if (s.asking.length > 0) {\n", "      if (missed) return\n      if (s.asking.length > 0) {\n"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: the last one made comes first",
+    edits: one("src/silencing.ts", "a.updatedAt - b.updatedAt)", "b.updatedAt - a.updatedAt)"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: one that has ended goes on taking the room",
+    edits: one("src/notifier.ts", "    if (this.silencing.until <= this.now()) this.useSilences()\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: an alert that had no room is not asked again",
+    edits: one("src/silencing.ts", "(!known.missed || known.order === this.orders)", "true"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: a new one is not asked about alerts that are there",
+    edits: one("src/silencing.ts", "known.upTo === this.byNumber.length && ", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: nobody is told that one was not asked about",
+    edits: one("src/silencing.ts", "if ((byte >> b) & 1) missed[8", "if (byte < 0) missed[8"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: expressions of deleted ones stay",
+    edits: one("src/silencing.ts", "    this.library.keep(new Set(this.order.flatMap((s) => s.asking.map((m) => m.value))))\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: a new one finds room that there is not",
+    edits: one("src/notifier.ts", "let room = this.silencing.roomWith(this.silences, now)", "let room = silenceRoom()"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: one bad expression takes the whole stored config with it",
+    edits: one("src/amconfig.ts", "this.late(path, re.problem, FIX_REGEX)", "this.err(path, re.problem, FIX_REGEX)"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: nobody is told of a matcher that cannot be read",
+    edits: one("src/amconfig.ts", "re.problem === null ? [] : [{ path, message: says(", "path !== null ? [] : [{ path, message: says("),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a silence does not say that it cannot mute",
+    edits: one("src/amconfig.ts", "if (m.re && m.re.problem !== null) return says(", "if (m.name === '' && m.re) return says("),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a config may have any number of matchers",
+    edits: one("src/amconfig.ts", "if (matchers > MAX_MATCHERS) this.err", "if (matchers < 0) this.err"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: of any length",
+    edits: one("src/amconfig.ts", "else if (chars > MAX_MATCHER_CHARS) this.err", "else if (chars < 0) this.err"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: those of inhibitions are not counted",
+    edits: one("src/amconfig.ts", "if (isObject(r)) count(r, Object", "if (r === null) count({}, Object"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: everything that is wrong is listed",
+    edits: [
+      { file: 'src/amconfig.ts', find: '    if (this.errors.length < MAX_ERRORS) this', replace: '    if (this.errors.length < 1e9) this' },
+      { file: 'src/amconfig.ts', find: 'return left <= 0 ? errors : ', replace: 'return left <= 0 || left < Infinity ? errors : ' },
+    ],
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: what the release before cannot read is stored",
+    edits: one("src/amconfig.ts", "if (STORES_GO_SYNTAX) return null", "if (value !== '') return null"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: and in a silence",
+    edits: one("src/amconfig.ts", "const later = m.isRegex ? notYet(m.value) : null", "const later = null as ReturnType<typeof notYet>"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: what the release before reads as something else is stored",
+    edits: one("src/amconfig.ts", "let form = new Expression(value).goOnly", "let form: string | null = null"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "told: a route without an answer hides those after it",
+    edits: one("src/amconfig.ts", "if (held === 'yes' && !child.continue) return false\n", "if (!child.continue) return false\n"),
+    tests: ['test/matchers.test.ts', 'test/shown.test.ts'],
+  },
+  {
+    name: "default: nobody knows whether a route names the watchdog, so it does not",
+    edits: one("src/amconfig.ts", "lets(m, DEADMAN_ALERT) !== false", "lets(m, DEADMAN_ALERT) === true"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "secrets: a receiver with too many destinations is refused",
+    edits: one("src/amconfig.ts", "    if (hooks.length > MAX_DESTINATIONS) return\n", ""),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: "silences: one that can be read at last does not mute what was there before",
+    edits: one("src/silencing.ts", "    if (!same) this.kept = new WeakMap()\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: what may have been heard is lost when they are joined",
+    edits: one("src/notifier.ts", "            if (e.maybe) add(all.maybe as Heard, e.maybe)\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: the joined one counts its notifications from the beginning",
+    edits: one("src/notifier.ts", "          last = Math.max(last, n0)\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: the joined one is as old as the last of them",
+    edits: one("src/notifier.ts", "(b.anchor < a.anchor ? b : a)", "(b.anchor > a.anchor ? b : a)"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "groups: the time of the last message is lost when they are joined",
+    edits: one("src/notifier.ts", "            if (e.at !== undefined) all.at = Math.max(all.at ?? 0, e.at)\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: every label that is too long is named, whether a route was left out or not",
+    edits: one("src/amconfig.ts", "return [...this.of(labels).missed].map(", "return [...unasked(labels, this.patterns.weights)].map("),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: what was passed over below a route taken in place of nobody is not named",
+    edits: one("src/amconfig.ts", "        for (const label of passed) missed.add(label)\n", ""),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "matchers: a label that only inhibitions ask about is said to take no route",
+    edits: one("src/amconfig.ts", "byRoutes.has(name) ?", "name !== '' ?"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "tables: one that has no room is made each time",
+    edits: one("src/matching.ts", "(!read.made || this.bytes + read.made.bytes <= MAX_TABLES_BYTES)", "read.made?.bytes !== Infinity"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "tables: one that had no room never has any",
+    edits: one("src/matching.ts", "(!read.made || this.bytes + read.made.bytes <= MAX_TABLES_BYTES)", "!read.made"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "silences: which ones an alert missed is forgotten after each read",
+    edits: one("src/silencing.ts", "(!known.missed || known.order === this.orders)", "!known.missed"),
+    tests: ['test/matchers.test.ts'],
+  },
+  {
+    name: "a dry run of a config fails when the notifier object still runs the release before, which has no notes",
+    edits: one("src/http.ts", "...(r.notes ?? [])", "...r.notes"),
+    tests: ['test/compat.test.ts'],
+  },
+  {
+    name: "a config is saved and the answer is a 500 when the notifier object still runs the release before",
+    edits: one("src/http.ts", "...(now.notes ?? [])", "...now.notes"),
+    tests: ['test/compat.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

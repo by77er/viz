@@ -81,8 +81,8 @@ export function who(a: { by?: string; byName?: string } | null | undefined, me: 
 export interface StatusWords {
   /** The status component's `data-state`: severity (critical, warn, ok, info), disposition (ack, silenced), or none (the dash: unknown). */
   mark: 'critical' | 'warn' | 'ok' | 'info' | 'ack' | 'silenced' | ''
-  /** The word or words, never coloured; parts in `qty` are times or durations (`vz-qty`). */
-  parts: { text: string; qty?: boolean }[]
+  /** The word or words, never coloured; parts in `qty` are times or durations (`vz-qty`), one in `strong` is what matters most of a longer text. */
+  parts: { text: string; qty?: boolean; strong?: boolean }[]
 }
 const words = (mark: StatusWords['mark'], ...parts: (string | [string])[]): StatusWords => ({ mark, parts: parts.map((p) => (Array.isArray(p) ? { text: p[0], qty: true } : { text: p })) })
 export const plain = (s: StatusWords) => s.parts.map((p) => p.text).join('')
@@ -169,6 +169,17 @@ const notifiesWords = (m: Monitor) => (m.notifies.length ? `Notifies ${receiverW
 /** What is wrong with a place the monitor notifies, as the API says it, each with the mark. */
 const troubles = (m: Monitor): StatusWords[] =>
   m.notifies.flatMap((r) => r.integrations.filter((i) => i.problem).map((i) => words('warn', `${r.name} (${wayWords(i.kind ?? '', i.channel)}): ${i.problem!.replace(/[.\s]+$/, '')}.`)))
+
+/**
+ * That a route to somebody was left out, because a label is too long for the patterns of the settings; null when none was. Each label is
+ * named. `gone`: the monitor was deleted, so nothing is said of when it fires.
+ */
+export function leftOutWords(m: Monitor, gone = false): StatusWords | null {
+  const firing = m.alerts.some((a) => a.state === 'firing')
+  if (m.notifiesNotAsked.length === 0 || (gone && !firing)) return null
+  const why = m.notifiesNotAsked.map(({ label, characters, expressions: n }) => ` The label ${label} is too long (${characters.toLocaleString('en-US')} characters) to compare with the ${n === 1 ? 'pattern' : `${n.toLocaleString('en-US')} patterns`} in the notification settings. Shorten the label, or use ${n === 1 ? 'a simpler pattern' : 'fewer patterns'} for it.`)
+  return { mark: 'warn', parts: [{ text: firing ? 'Somebody may not have been told.' : 'Somebody may not be told when this fires.', strong: true }, { text: why.join('') }] }
+}
 
 /** What became of telling somebody that a monitor fires: of its present firing only. */
 export interface Telling {
@@ -599,6 +610,8 @@ export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: 
   const m = doc.monitor
   const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true, seenAt))}.${done ? ` ${done}.` : ''}`]
   const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs, gone, seenAt) : troubles(m)
+  const leftOut = leftOutWords(m, gone)
+  if (leftOut) lines.push(plain(leftOut))
   if (told.length) lines.push(told.map(plain).join(' '))
   if (m.message) lines.push(`${m.message.includes('{{') ? 'Message template' : 'Message'}: ${m.message}`)
   if (m.description) lines.push(`Description: ${m.description}`)

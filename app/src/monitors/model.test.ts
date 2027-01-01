@@ -4,7 +4,7 @@ import { PromClient } from '../api/client'
 import { getMonitor, listMonitors, type Monitor, type TimelineEntry } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
 import { namesOfKey } from '../shell/session'
-import { alertState, historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, nextTurn, notToldWords, parseMonitorsSearch, passedWord, plain, ReadGuard, reasonWords, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who, withoutEnded } from './model'
+import { alertState, historyLines, isShare, leftOutWords, listText, mayAct, messageRow, monitorText, monitorUnit, nextTurn, notToldWords, parseMonitorsSearch, passedWord, plain, ReadGuard, reasonWords, renderMessage, sameLabels, sortMonitors, stateWords, telling, roomForNotified, tellingWords, thresholdWords, undoOpen, unitValue, valueWords, when, who, withoutEnded } from './model'
 
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
 const mock = () => createMockApi({ now: () => NOW / 1000 })
@@ -164,6 +164,26 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     // One of two places: the other one is still told.
     const two = { ...quiet.monitor, notifies: [{ name: 'team', integrations: [{ kind: 'slack', channel: '#team', problem: null }, { kind: 'webhook', channel: null, problem: 'nobody listens there.' }] }] }
     expect(tellingWords(two, telling(two, []), NOW).map(plain)).toEqual(['team (a webhook): nobody listens there.', 'Notifies team (Slack #team, a webhook).'])
+  })
+
+  it('a label that is too long for the patterns of the settings is named, before who is told (D142)', async () => {
+    const api = mock()
+    const c = client(api)
+    const read = async (name: string) => getMonitor(c, (await listMonitors(c, 'all')).monitors.find((m) => m.name === name)!.id)
+    expect((await read('Checkout pod memory')).monitor.notifiesNotAsked).toEqual([]) // an earlier ruler has no such field
+    api.handle('GET', '/__mock/monitors?long=http_route')
+    const line = ' The label http_route is too long (1,204 characters) to compare with the 120 patterns in the notification settings. Shorten the label, or use fewer patterns for it.'
+    const quiet = await read('Checkout pod memory')
+    const words = (text: string, why: string) => ({ mark: 'warn', parts: [{ text, strong: true }, { text: why }] })
+    expect(leftOutWords(quiet.monitor)).toEqual(words('Somebody may not be told when this fires.', line))
+    // A deleted one fires no more.
+    expect(leftOutWords(quiet.monitor, true)).toBeNull()
+    expect(monitorText(quiet, [], NOW, null).split('\n')[1]).toBe(`Somebody may not be told when this fires.${line}`)
+    const firing = (await read('Checkout 5xx ratio')).monitor
+    for (const gone of [false, true]) expect(leftOutWords(firing, gone)).toEqual(words('Somebody may not have been told.', line))
+    const two = { ...firing, notifiesNotAsked: [...firing.notifiesNotAsked, { label: 'pod', characters: 9, expressions: 1 }] }
+    expect(leftOutWords(two)).toEqual(words('Somebody may not have been told.', `${line} The label pod is too long (9 characters) to compare with the pattern in the notification settings. Shorten the label, or use a simpler pattern for it.`))
+    expect(leftOutWords({ ...firing, notifiesNotAsked: [] })).toBeNull()
   })
 
   it('each destination speaks for itself: one that failed is not made good by another, a later delivery makes it good, and another firing\'s notifications say nothing of this one', async () => {

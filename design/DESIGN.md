@@ -727,7 +727,9 @@ alone. That is a lower bound: what only the files themselves show is judged when
   tail-class and close to free. Larger tenants pay for object reads: roughly dollars, not
   cents, per thousand rules per month.
 - **Notifications** use a transactional outbox with deterministic ids. Grouping, inhibition
-  and silences keep Alertmanager's semantics. A sweeper re-arms missed rulers, and a
+  and silences keep Alertmanager's semantics, and a matcher's regular expression is one of Prometheus's, matched
+  in time in proportion to the text (D142). What expressions may cost for one alert has a bound that follows from its labels and the config; a label whose value is too
+  long for it is not asked about, and no route is taken by it unless nobody would be told otherwise. A sweeper re-arms missed rulers, and a
   dead-man's-switch alert is built in, which goes only to a receiver that a route names for it.
   Rules with the same name and labels share one alert, which fires while one of them does (D112). A
   tenant's default destination is set in the control
