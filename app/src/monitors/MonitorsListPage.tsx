@@ -6,7 +6,7 @@ import { warmChartWhenIdle } from '../charts/warm'
 import { useWaiting } from '../explore/waiting'
 import { now as clockNow } from '../lib/clock'
 import { ReadFailure } from '../shared/Failure'
-import { Freshness, OldDataBanner } from '../shared/Freshness'
+import { Freshness, OldDataBanner, useBehind } from '../shared/Freshness'
 import { useRead } from '../shared/useRead'
 import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
 import { useCommands } from '../shell/commands'
@@ -45,6 +45,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
   )
 
   const { data, error, waiting } = list
+  const behind = useBehind(error)
   const wait = useWaiting(waiting)
   // The list says what is so at the ruler's own time; on screen it grows older until it is read again.
   const now = data?.nowMs ?? clockNow()
@@ -71,7 +72,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
                 'none firing'
               )}
               .<br />
-              {data.lastEvaluationMs && !error ? (
+              {data.lastEvaluationMs && !behind ? (
                 <>
                   Checked <Ago ms={data.lastEvaluationMs} />.
                 </>

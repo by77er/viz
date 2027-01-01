@@ -23,7 +23,7 @@ import { AgainIn, useAskAgain } from '../shell/Limited'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { builtinsFor, dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, refreshEvery, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
-import { PanelView, viewName } from './PanelView'
+import { PanelView, usePanelBehind, viewName } from './PanelView'
 import { DashboardStore, isBehind, NotSent, type PanelState, type Question } from './store'
 import { LimitedBanner, LoadSummaryText } from './LoadSummary'
 import { panelSentences, type AgentName } from './textForm'
@@ -327,7 +327,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
               <p>Set another range above to see the panels.</p>
             </div>
           ) : form === 'text' ? (
-            <DashboardText resolved={resolved} store={store} agent={agent} facts={doc.data ? `Changed ${changedWords(doc.data.dashboard.lastChangedAt, now)} by ${actorWords(doc.data.dashboard.lastChangedBy)}. Revision ${doc.data.number}.` : null} />
+            <DashboardText resolved={resolved} store={store} agent={agent} live={every !== null} facts={doc.data ? `Changed ${changedWords(doc.data.dashboard.lastChangedAt, now)} by ${actorWords(doc.data.dashboard.lastChangedBy)}. Revision ${doc.data.number}.` : null} />
           ) : (
             <div className="vz-dashboard" data-testid="dashboard-panels">
               <div className="vz-sections">
@@ -340,7 +340,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
                     )}
                     <div className="vz-grid">
                       {s.items.map((p) => (
-                        <PanelView key={p.panel} id={p.panel} span={p.span} resolved={resolved} store={store} from={from} to={to} level={s.title ? 3 : 2} onSignIn={onSignIn} agent={agent} colours={colours} rangeNow={rangeNow} />
+                        <PanelView key={p.panel} id={p.panel} span={p.span} resolved={resolved} store={store} from={from} to={to} level={s.title ? 3 : 2} onSignIn={onSignIn} agent={agent} colours={colours} rangeNow={rangeNow} live={every !== null} />
                       ))}
                     </div>
                   </section>
@@ -394,7 +394,7 @@ function withoutWords({ waiting, halted, error }: PanelState): string {
  * sentences wrapped at the measure, in the page's units and dates. What "Copy for an agent" copies
  * is the model's compact digest instead, and in it too every panel that has no figures is named.
  */
-function DashboardText({ resolved, store, agent, facts }: { resolved: ResolvedDashboard; store: DashboardStore; agent: AgentName; facts: string | null }) {
+function DashboardText({ resolved, store, agent, live, facts }: { resolved: ResolvedDashboard; store: DashboardStore; agent: AgentName; live: boolean; facts: string | null }) {
   const digest = () => {
     const digests: ReturnType<typeof digestOf>[] = []
     const without: { id: string; why: string }[] = []
@@ -424,7 +424,7 @@ function DashboardText({ resolved, store, agent, facts }: { resolved: ResolvedDa
         </ul>
       </div>
       {resolved.order.map((id) => (
-        <PanelText key={id} id={id} resolved={resolved} store={store} agent={agent} />
+        <PanelText key={id} id={id} resolved={resolved} store={store} agent={agent} live={live} />
       ))}
       <div className="vz-controls">
         <CopyButton text={digest} label="Copy for an agent" />
@@ -434,11 +434,12 @@ function DashboardText({ resolved, store, agent, facts }: { resolved: ResolvedDa
 }
 
 /** One panel in sentences, written again when its answer is a newer one; while somebody has text of it selected, that waits. */
-const PanelText = memo(function PanelText({ id, resolved, store, agent }: { id: string; resolved: ResolvedDashboard; store: DashboardStore; agent: AgentName }) {
+const PanelText = memo(function PanelText({ id, resolved, store, agent, live }: { id: string; resolved: ResolvedDashboard; store: DashboardStore; agent: AgentName; live: boolean }) {
   const state = useSyncExternalStore(
     (fn) => store.subscribe(id, fn),
     () => store.get(id),
   )
+  const behind = usePanelBehind(state, live)
   const ref = useRef<HTMLElement>(null)
   const reading = useReadingOf(ref)
   useEffect(() => store.readBy(id, reading), [store, id, reading])
@@ -457,7 +458,7 @@ const PanelText = memo(function PanelText({ id, resolved, store, agent }: { id: 
       </h2>
       <div className="vz-text-form">
         <ul>
-          {shown && isBehind(state) && (
+          {shown && behind && (
             <li>
               <NotUpdated since={shown.receivedAt} />
             </li>

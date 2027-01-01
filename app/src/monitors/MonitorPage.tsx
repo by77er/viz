@@ -15,7 +15,7 @@ import { alignSeries, type SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import { stepWords, type TimeSpec } from '../lib/time'
 import { ReadFailure, serverWords } from '../shared/Failure'
-import { behindFor, Freshness, NotUpdated, OldDataBanner } from '../shared/Freshness'
+import { behindFor, Freshness, NotUpdated, OldDataBanner, useBehind } from '../shared/Freshness'
 import { useHeld, useLegendFocus, useReadingOf } from '../shared/held'
 import { READ_FOR_MS, useRead } from '../shared/useRead'
 import { Stopped, StoppedLine, WaitingLine } from '../shared/Waiting'
@@ -783,6 +783,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
     },
   })
   const { data: samples, error, ask } = chart
+  const behind = useBehind(error, to.startsWith('now'))
   const wait = useWaiting(chart.waiting)
 
   // The unit of the query, as the list and the history write its values (M-M2): its condition's, its message's, or the query's own.
@@ -851,10 +852,10 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange, re
               <span>
                 every <span className="vz-qty">{stepWords(shown.window.step)}</span>
               </span>
-              {error ? (
+              {behind ? (
                 <span>
                   <NotUpdated since={shown.receivedAt} />
-                  {sayWhy && !lost ? `: ${whyNotRead(error)}` : ''}
+                  {error && sayWhy && !lost ? `: ${whyNotRead(error)}` : ''}
                 </span>
               ) : (
                 <Age at={shown.receivedAt} />

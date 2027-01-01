@@ -8,7 +8,7 @@ import { Age, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
 import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
-import { NotUpdated } from '../shared/Freshness'
+import { NotUpdated, useBehind } from '../shared/Freshness'
 import { useLegendFocus, useReadingOf } from '../shared/held'
 import { Stopped } from '../shared/Waiting'
 import type { DashboardColours } from './colours'
@@ -50,11 +50,21 @@ interface Props {
   colours: DashboardColours
   /** The range the page asks for now, as words: what the head would say of it while a later one waits. */
   rangeNow: string
+  /** The page reads the panels again by itself: what they show grows old when it cannot. */
+  live: boolean
+}
+
+/** Whether a panel's head, or its text, says for how long its figures have not been updated. */
+export function usePanelBehind(state: PanelState, live: boolean): boolean {
+  const unread = useBehind(null, live)
+  return isBehind(state) || (unread && !state.waiting && state.result !== null && state.stale === null)
 }
 
 /** What a panel's head says of an answer to an earlier question. The range is named: it is what the figures are read against. */
 const earlierWords = (stale: Earlier, result: PanelResult, now: number) =>
   stale === 'range' ? `Showing ${rangeWords(result.window.start, result.window.end, now)}, the previous range` : `Showing the previous ${stale}`
+/** The words of a range that follows the clock at their longest: with seconds, where a short range has them, whatever second it ends on now. */
+const longestWords = ({ start, end }: PanelResult['window'], now: number) => rangeWords(start - (start % 60) + 30, end - (end % 60) + 30, now)
 
 /**
  * One panel. Everything it says about data (its queries, range, step, age, figures and text
@@ -62,7 +72,7 @@ const earlierWords = (stale: Earlier, result: PanelResult, now: number) =>
  * while the two differ the head says "Showing …, the previous range". An answer that could not be
  * read again stays, and the head says for how long it has not been updated.
  */
-export const PanelView = memo(function PanelView({ id, span, resolved, store, from, to, level, onSignIn, agent, colours, rangeNow }: Props) {
+export const PanelView = memo(function PanelView({ id, span, resolved, store, from, to, level, onSignIn, agent, colours, rangeNow, live }: Props) {
   const state = useSyncExternalStore(
     (fn) => store.subscribe(id, fn),
     () => store.get(id),
@@ -87,7 +97,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   const empty = !!result && hasQueries && seriesCount === 0
 
   const blocked = isBlocked(state)
-  const behind = isBehind(state)
+  const behind = usePanelBehind(state, live)
 
   // The dashboard's colours are given in page order (D-M4): a timeseries panel reports its first answer (its series, ranked as its
   // chart ranks them) or its failure when it comes, drawn or not, so the panels below it know what the panels above them hold.
@@ -156,7 +166,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
           ) : (
             // The words it would say, at their length: the answer's own range once there is one, else the range asked for now.
             <span className="vz-panel-meta is-reserved" aria-hidden="true">
-              <span className="vz-panel-note">Showing {result ? rangeWords(result.window.start, result.window.end, now) : rangeNow}, the previous range</span>
+              <span className="vz-panel-note">Showing {!result ? rangeNow : live ? longestWords(result.window, now) : rangeWords(result.window.start, result.window.end, now)}, the previous range</span>
             </span>
           )}
           {result && !blocked && !state.stale && hasQueries ? (
