@@ -217,17 +217,54 @@ test('DOC-23 the range query and the plan answer as printed', async () => {
   assert.ok('execution' in plan.data)
 })
 
-test('DOC-24 the commands for dashboards and monitors do what their titles say, with a key that has the scopes', async () => {
-  const run = async (title, edit = (s) => s) => printed(await shell(edit(await sample('/docs/dashboards-and-monitors', title)), { VIZ_KEY: everything }))
-  assert.ok((await run('List dashboards')).items.some((d) => d.id === DASHBOARD))
-  const now = async () => ok(await http('GET', `${CONTROL}/dashboards/${DASHBOARD}`, { key: owner }), 200).json
-  const { revision } = await now()
-  const renamed = await run('Rename a panel', (s) => s.replace('service_red', DASHBOARD).replace(OLD_REVISION, revision))
-  assert.deepEqual([renamed.dryRun, renamed.summary?.some((l) => l.includes('Latency p99'))], [true, true], JSON.stringify(renamed).slice(0, 300))
-  assert.equal((await now()).revision, revision, 'a dry run changes nothing')
-  const monitor = await run('Create a threshold monitor', (s) => s.replace('checkout 5xx rate', `checkout 5xx rate ${runId}`))
-  assert.deepEqual([monitor.dryRun, monitor.expr.endsWith('> 0.5')], [true, true])
-  assert.ok(!(await http('GET', '/api/v1/monitors', { key: everything })).text.includes(`checkout 5xx rate ${runId}`))
+/** A printed command with the key of a reader who has every scope but `admin`, under a name of this run. */
+const asPrinted = async (page, title, edit = (s) => s, vars = {}) => printed(await shell(edit(await sample(page, title)), { VIZ_KEY: everything, ...vars }))
+
+test('DOC-24 the commands for a dashboard work one after the other: made, listed, changed, and a proposal that waits for a person', async () => {
+  const id = `demo_room_${runId}`
+  // A revision is a hash of the dashboard, and this one has another id: the one of the last answer stands in place of the printed one.
+  const run = (title, revision) => asPrinted('/docs/dashboards', title, (s) => s.replaceAll('demo_room', id).replace(/("baseRevision": ")[0-9a-f]{32}/, `$1${revision}`))
+  const made = await run('Make a dashboard')
+  onCleanup(`the dashboard ${id}`, async () => ok(await http('DELETE', `${CONTROL}/dashboards/${id}`, { key: owner, json: {} }), 200, 404))
+  assert.deepEqual([made.number, made.lint], [1, []], JSON.stringify(made).slice(0, 300))
+  assert.ok((await run('List dashboards')).items.some((d) => d.id === id))
+  const lower = await run('Lower the threshold', made.revision)
+  assert.deepEqual([lower.outcome, lower.number], ['applied', 2], JSON.stringify(lower).slice(0, 300))
+  const wider = await run('Propose to show six hours', lower.revision)
+  assert.deepEqual([wider.outcome, /^p_/.test(wider.proposal?.id)], ['proposed', true], JSON.stringify(wider).slice(0, 300))
+  const { revision, spec } = ok(await http('GET', `${CONTROL}/dashboards/${id}`, { key: owner }), 200).json
+  assert.deepEqual([revision, spec.panels.now.thresholds[0].above, spec.time.from], [lower.revision, 24, 'now-1h'], 'the proposal changed nothing yet')
+})
+
+test('DOC-24b the commands for monitors: one is made, tried on the past, and the dry runs save nothing', async () => {
+  const [{ code: send }] = samples(await markdown('/docs/getting-started')).filter((s) => s.checked)
+  assert.deepEqual(printed(await shell(send, { VIZ_KEY: guide })), {}, 'the temperature that the page watches')
+  const run = (title, edit) => asPrinted('/docs/monitors', title, edit)
+  const name = `Room too warm ${runId}`
+  const made = await run('Make a monitor', (s) => s.replace('Room too warm', name))
+  onCleanup('the monitor', async () => ok(await http('DELETE', `/api/v1/monitors/${made.id}`, { key: everything }), 200, 204, 404))
+  assert.match(made.id, /^mon_/)
+  const { value: past } = await eventually('the backtest to see the sample', async () => {
+    const answer = await run('When would it have fired in the last hour?')
+    return answer.summary.firingCount > 0 && answer
+  }, { within: 30_000, every: 3_000 })
+  assert.deepEqual([past.intervals.at(-1).state, past.intervals.at(-1).labels.job, typeof past.resolution.note], ['firing', 'getting-started', 'string'])
+  const slo = await run('Watch an SLO (dry run)', (s) => s.replace('Checkout answers', `Checkout answers ${runId}`))
+  const rules = `groups:\n  - name: docs_${runId}\n    rules:\n      - {alert: Docs${runId}, expr: vector(1) > 2}\n`
+  const file = await run('Import the file rules.yml (dry run)', (s) => `printf '%s' '${rules}' > rules.yml\n${s}`)
+  assert.deepEqual([slo.dryRun, file.dryRun], [true, true], JSON.stringify([slo, file]).slice(0, 400))
+  const saved = (await http('GET', '/api/v1/monitors?filter=all', { key: everything })).text
+  assert.deepEqual([name, `Checkout answers ${runId}`, `Docs${runId}`].map((n) => saved.includes(n)), [true, false, false])
+})
+
+test('DOC-24c the commands for notifications are taken as they are printed, and as dry runs they change no setting', async () => {
+  const settings = async () => [ok(await http('GET', '/api/v1/monitors/notifier', { key: everything }), 200, 404).text, ok(await http('GET', `${CONTROL}/settings/notifications`, { key: owner }), 200).json.version]
+  const before = await settings()
+  const slack = await asPrinted('/docs/notifications', 'Every alert to a Slack channel (dry run)')
+  const two = await asPrinted('/docs/notifications', 'Alerts that page go to a second receiver (dry run)')
+  const one = await asPrinted('/docs/notifications', 'Every alert to one address (dry run)', (s) => s, { VIZ_ADMIN_KEY: owner })
+  assert.deepEqual([slack.dryRun, slack.receivers.includes('slack'), two.dryRun, two.receivers.includes('on-call'), one.dryRun, one.outcome], [true, true, true, true, true, 'applied'], JSON.stringify([slack, two, one]).slice(0, 500))
+  assert.deepEqual(await settings(), before)
 })
 
 test('DOC-25 the command that makes an agent key makes one, and shows it once', async () => {
@@ -475,8 +512,8 @@ test('DOC-39c the printed queries for latency and errors answer what an SDK send
   })
   const metric = { name: 'http.server.request.duration', unit: 's', histogram: { aggregationTemporality: 2, dataPoints: [point(90_000, 100, 200), point(2_000, 200, 200), point(90_000, 10, 503), point(2_000, 40, 503)] } }
   ok(await otlp(guide, 'metrics', { resourceMetrics: [{ resource: { attributes: attrs({ 'service.name': service }) }, scopeMetrics: [{ metrics: [metric] }] }] }), 200)
-  for (const title of ['95th percentile by route', 'Errors a second by route']) {
-    const query = await queryOf('/docs/ingest', title, service)
+  for (const title of ['95 of 100 requests are faster than this, by route', 'Errors a second by route']) {
+    const query = await queryOf('/docs/from-an-application', title, service)
     const { value } = await eventually(title, async () => ok(await http('GET', '/api/v1/query', { key: guide, query: { query } }), 200).json.data.result[0], { within: 30_000 })
     assert.deepEqual(value.metric, { http_route: '/pay' }, title)
     assert.ok(Number(value.value[1]) > 0, `${title}: ${value.value[1]}`)
@@ -624,7 +661,7 @@ test('DOC-45 the address an error gives as its type leads to a page about it', a
   assert.ok(!to.hash || idsOf(res.text).includes(to.hash.slice(1)), `the page has the place ${to.hash}`)
 })
 
-test('DOC-46 the words of the errors a sender or a reader meets first are in the documentation', { todo: 'DOC-R3: there is no page to look an error up in' }, async () => {
+test('DOC-46 the words of the errors a sender or a reader meets first are in the documentation', async () => {
   const everyPage = (await Promise.all((await pages()).map(markdown))).join('\n')
   const at = Date.now()
   const { key: reader } = await mint(['read'], { name: `docs reader ${runId}` })

@@ -636,7 +636,7 @@ test('CTL-43 a dashboard whose query cannot be parsed is refused, or saved with 
 })
 
 test('CTL-44 the documentation says how many dashboards, revisions, open proposals and keys a tenant may have', async () => {
-  const pages = (await Promise.all(['errors-and-limits', 'dashboards-and-monitors', 'keys-and-scopes', 'control'].map(async (p) => ok(await http('GET', `/docs/${p}.md`), 200).text))).join('\n')
+  const pages = (await Promise.all(['errors-and-limits', 'dashboards', 'keys-and-scopes', 'control'].map(async (p) => ok(await http('GET', `/docs/${p}.md`), 200).text))).join('\n')
   for (const [n, what] of [['2,000', 'dashboards'], ['500', 'revisions'], ['50', 'proposals'], ['200', 'keys'], ['256 KiB', 'dashboard']]) {
     assert.ok(pages.split('\n').some((l) => l.includes(n) && l.toLowerCase().includes(what)), `${n} ${what}`)
   }
@@ -863,10 +863,13 @@ test('CTL-71 a PUT answers with the value it would store, and is refused when `v
 
 test('CTL-72 each field takes the values the documentation allows; a value outside, a wrong type and an unknown field are refused by name', async () => {
   const limits = { active_series: [1, 1e9], samples_per_second: [1, 1e8], query_max_series: [1, 1e8], query_max_samples: [1, 1e11], query_timeout_seconds: [1, 600], query_max_range_days: [1, 3650], query_concurrency: [1, 1000], trace_ingest_bytes_per_second: [1024, 1e10], log_ingest_bytes_per_second: [1024, 1e10], trace_query_max_spans: [1, 1e8], trace_query_max_bytes: [1, 2 ** 40], log_query_max_rows: [1, 1e8], log_query_max_bytes: [1, 2 ** 40] }
-  // The page is generated from the same table as the checks; that it names every field is part of the promise.
+  const unused = ['samples_per_second', 'query_max_series', 'query_max_samples', 'query_timeout_seconds', 'query_max_range_days', 'query_concurrency']
+  // The page is generated from the same table as the checks; that it names every field is part of the promise: what limits anything in
+  // the table, with its values, and what viz only stores in one sentence.
   const page = ok(await http('GET', '/docs/control.md'), 200).text
   for (const [field, [least, most]] of Object.entries(limits)) {
-    assert.ok(page.includes(`| \`${field}\` | ${least.toLocaleString('en-US')} to ${most.toLocaleString('en-US')} |`), `${field} in the documentation`)
+    if (unused.includes(field)) assert.match(page, new RegExp(`viz also stores [^.]*\`${field}\`[^.]*\\. It does not use them yet`), `${field} in the documentation`)
+    else assert.ok(page.includes(`| \`${field}\` | ${least.toLocaleString('en-US')} to ${most.toLocaleString('en-US')} |`), `${field} in the documentation`)
     for (const good of [least, most]) assert.equal(ok(await put('limits', { [field]: good }), 200).json.value[field], good)
     for (const bad of [least - 1, most + 1, 1.5, String(least)]) assert.match(refused(await put('limits', { [field]: bad }), 422, 'invalid', `${field} ${bad}`).detail, new RegExp(field))
   }

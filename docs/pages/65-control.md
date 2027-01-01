@@ -72,4 +72,4 @@ These numbers are for one tenant. Whoever runs this viz can set others.
 
 `GET /api/v1/control/audit` lists every change to keys, dashboards, proposals and settings, newest first: when, by whom, and what it was before and after. A change by an agent says so. Nothing is ever taken out of this list.
 
-Changes to monitors are in the history of each monitor.
+Changes to monitors are not in this list. Each monitor has a list of its own: `history` in the answer to `GET /api/v1/monitors/{id}` says who made it, who changed it, and when it fired.
