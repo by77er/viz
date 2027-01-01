@@ -110,6 +110,13 @@ export interface LedgerEnv {
   LEDGER_STATE_MAX_BYTES?: string
 }
 
+/** The settings a ledger starts with, each read as it reads it: throws, naming it, where it is no whole number above 0. For the health check too. */
+export const LEDGER_SETTINGS = {
+  LEDGER_DRAIN_DELAY_MS: (env: Partial<LedgerEnv>) => numberVar('LEDGER_DRAIN_DELAY_MS', env.LEDGER_DRAIN_DELAY_MS, DRAIN_DELAY_MS),
+  LEDGER_CHECKPOINT_EVERY: (env: Partial<LedgerEnv>) => numberVar('LEDGER_CHECKPOINT_EVERY', env.LEDGER_CHECKPOINT_EVERY, CHECKPOINT_EVERY),
+  LEDGER_STATE_MAX_BYTES: (env: Partial<LedgerEnv>) => numberVar('LEDGER_STATE_MAX_BYTES', env.LEDGER_STATE_MAX_BYTES, STATE_MAX_BYTES),
+}
+
 /** Which flush unit a file came from. Null for compaction outputs. */
 interface UnitRef {
   shard: string
@@ -555,9 +562,9 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     this.tenant = tenant
     this.cell = env.CELL || 'cell-0'
     this.bucket = env.BUCKET
-    this.drainDelayMs = numberVar('LEDGER_DRAIN_DELAY_MS', env.LEDGER_DRAIN_DELAY_MS, DRAIN_DELAY_MS)
-    this.checkpointEvery = numberVar('LEDGER_CHECKPOINT_EVERY', env.LEDGER_CHECKPOINT_EVERY, CHECKPOINT_EVERY)
-    this.stateMaxBytes = numberVar('LEDGER_STATE_MAX_BYTES', env.LEDGER_STATE_MAX_BYTES, STATE_MAX_BYTES)
+    this.drainDelayMs = LEDGER_SETTINGS.LEDGER_DRAIN_DELAY_MS(env)
+    this.checkpointEvery = LEDGER_SETTINGS.LEDGER_CHECKPOINT_EVERY(env)
+    this.stateMaxBytes = LEDGER_SETTINGS.LEDGER_STATE_MAX_BYTES(env)
     // Local storage only inside: no R2, no network (AGENTS.md).
     void ctx.blockConcurrencyWhile(() => this.open())
   }

@@ -12,6 +12,7 @@ import { RETRY_AFTER_MS } from '../../compact/src/failed'
 import { type Fault, PlainError, fault, lineOf, say, sayTurn, turn } from '../../contracts/say'
 import { SchemaTooNewError } from '../../contracts/schema'
 import { type Line, listen } from '../../contracts/test/listen'
+import { EngineError } from '../../engine/wasm/js/index'
 import { encodeLogBatch, encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { append, ledgerStub, sha256Hex, shardStub } from '../../flush/test/helpers'
 import { FLUSH_QUEUE_NAME, MAINT_QUEUE_NAME, type StackEnv, engine, handleQueue, handleScheduled, maintMarkerKey } from '../src/index'
@@ -74,6 +75,8 @@ describe('of an exception', () => {
   it("R2's number, and the runtime's marks", () => {
     expect(fault(new Error('get: Unspecified error (0)'))).not.toHaveProperty('code')
     expect(fault(new Error('get: We encountered an internal error. Please try again. (10001)'))).toMatchObject({ error: 'Error', code: 10001 })
+    // Of any other text the number may be what a tenant sent.
+    for (const text of ['label value "x" is not valid (48213)', 'push: no such stream (48213)', 'x get: y (48213)']) expect(fault(new Error(text)), text).not.toHaveProperty('code')
     expect(fault(Object.assign(new Error('secret'), { remote: true, overloaded: true, retryable: false }))).toMatchObject({ remote: true, overloaded: true })
     expect(fault(Object.assign(new Error('secret'), { remote: true, retryable: false }))).not.toHaveProperty('retryable')
   })
@@ -177,7 +180,7 @@ describe('the lines of the data path', () => {
   const down = (sim: Sim, binding: 'BUCKET' | 'CONFIG', method: string): StackEnv => ({ ...sim.env, [binding]: new Proxy(env[binding] as object, { get: (b, p) => (p === method ? async () => failing() : typeof Reflect.get(b, p) === 'function' ? (Reflect.get(b, p) as (...a: unknown[]) => unknown).bind(b) : Reflect.get(b, p)) }) }) as StackEnv
   const broken = (sim: Sim, binding: 'LEDGER' | 'PUBLISHER') => ({ ...sim.env, [binding]: { idFromName: (x: string) => x, get: () => new Proxy({}, { get: () => async () => failing() }) } }) as unknown as StackEnv
   const breakEngine = (...methods: ('encodeSegment' | 'encodeSpans' | 'encodeLogs' | 'mergeFiles' | 'mergeSignalFiles')[]) => {
-    const spies = methods.map((m) => vi.spyOn(engine, m).mockImplementation(failing))
+    const spies = methods.map((m) => vi.spyOn(engine, m).mockImplementation(() => { throw new EngineError(`${MARK} cannot be decoded`) }))
     return () => { for (const s of spies) s.mockRestore() }
   }
   const of = (lines: Line[], event: string) => lines.filter((l) => l.event === event)
@@ -200,14 +203,14 @@ describe('the lines of the data path', () => {
     const mended = breakEngine('encodeSegment', 'encodeSpans', 'encodeLogs')
     await deliver(FLUSH_QUEUE_NAME, flushes, sim.env, 3)
     mended()
-    for (const l of of(now(), 'flush')) expect(l).toMatchObject({ level: 'error', tenant, outcome: 'unreadable_segment', unreadable: [1], error: 'Error', deliveries: 3 })
+    for (const l of of(now(), 'flush')) expect(l).toMatchObject({ level: 'error', tenant, outcome: 'unreadable_segment', unreadable: [1], error: 'EngineError', deliveries: 3 })
     await deliver(FLUSH_QUEUE_NAME, flushes, down(sim, 'BUCKET', 'put'))
     await deliver(FLUSH_QUEUE_NAME, flushes, broken(sim, 'LEDGER'))
     expect(of(now(), 'flush').map((l) => l.outcome)).toEqual(Array(6).fill('exception'))
     await deliver(FLUSH_QUEUE_NAME, flushes, sim.env)
     for (const l of of(now(), 'flush')) expect(l).toMatchObject({ level: 'log', tenant, segments: 1, admitted: 1 })
     // What is not a message at all.
-    await deliver(FLUSH_QUEUE_NAME, [{ [MARK]: MARK }, MARK], sim.env)
+    await deliver(FLUSH_QUEUE_NAME, [{ [MARK]: MARK }, { tenant: `${MARK}.x`, shard: MARK }], sim.env)
     await deliver(MAINT_QUEUE_NAME, [{ tenant: `${MARK} ` }], sim.env)
     await deliver('viz-maint-dlq', [{ v: 1, tenant }], sim.env, 6)
     expect(of(now(), 'dead_letter')).toMatchObject([{ queue: FLUSH_QUEUE_NAME }, { queue: FLUSH_QUEUE_NAME }, { queue: MAINT_QUEUE_NAME }, { queue: 'viz-maint-dlq', tenant, attempts: 6 }])
@@ -221,7 +224,7 @@ describe('the lines of the data path', () => {
     mergesAgain()
     const said = now()
     expect(of(said, 'merge.start').map((l) => l.kind)).toEqual(['metric', 'spans', 'trace_index', 'logs'])
-    expect(of(said, 'merge.failed')).toMatchObject(['metric', 'spans', 'trace_index', 'logs'].map((kind) => ({ level: 'error', tenant, kind, reason: 'exception', phase: 'merge', error: 'Error', times: 1 })))
+    expect(of(said, 'merge.failed')).toMatchObject(['metric', 'spans', 'trace_index', 'logs'].map((kind) => ({ level: 'error', tenant, kind, reason: 'exception', phase: 'merge', error: 'EngineError', times: 1 })))
     expect(of(said, 'maintenance')).toMatchObject([{ level: 'log', tenant, outcome: 'done', deliveries: 1, merged: 0, failedMerges: 4 }])
     // The same files are not tried again yet, so there is nothing to say of them; that the publisher was not reached is in the run's line.
     await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant }], broken(sim, 'PUBLISHER'))
@@ -239,7 +242,18 @@ describe('the lines of the data path', () => {
     // A retention record that cannot be read: said when it starts and when it is over, not by every run.
     await env.CONFIG.put(`retention:${tenant}`, `{"metric_samples_days": "${MARK}"}`)
     for (const _ of [1, 2, 3]) await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant }], sim.env)
-    expect(of(now(), 'retention.unreadable')).toMatchObject([{ tenant, state: 'starts' }])
+    const kept = now()
+    expect(of(kept, 'retention.unreadable')).toMatchObject([{ tenant, state: 'starts' }])
+    // Each run says it of itself, and the cron says whose record it is, every hour.
+    expect(of(kept, 'maintenance')).toMatchObject(Array(3).fill({ level: 'error', tenant, outcome: 'done', retention: 'unreadable' }))
+    // A run that waited in vain for a newer record did not judge this one: it is still as unreadable as before.
+    await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant, retentionRevision: 9 }], sim.env, 99)
+    await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant }], sim.env)
+    const waited = now()
+    expect(of(waited, 'retention.unreadable')).toEqual([])
+    expect(of(waited, 'maintenance')).toMatchObject([{ level: 'error', retention: { asked: 9, read: null } }, { level: 'error', retention: 'unreadable' }])
+    await handleScheduled(sim.env)
+    expect(of(now(), 'cron')).toMatchObject([{ level: 'error', maintenance: { retentionUnreadable: 1, retentionOf: [tenant] } }])
     await env.CONFIG.delete(`retention:${tenant}`)
     for (const _ of [1, 2]) await deliver(MAINT_QUEUE_NAME, [{ v: 1, tenant }], sim.env)
     expect(of(now(), 'retention.unreadable')).toMatchObject([{ tenant, state: 'over', kept: [] }])
@@ -257,5 +271,19 @@ describe('the lines of the data path', () => {
 
     expect(raw.length).toBe(lines.length)
     expect(raw.filter((x) => x.includes(MARK))).toEqual([])
+  })
+
+  it('the cron names whose retention record and whose marker cannot be read, ten of each', async () => {
+    const sim = await createSim(1, 1)
+    onTestFinished(() => sim.restore())
+    const names = (p: string) => Array.from({ length: 12 }, (_, i) => `${p}-${String(i).padStart(2, '0')}`)
+    const keys = [...names('cron-r'), ...names('cron-m')].map(maintMarkerKey)
+    onTestFinished(async () => { for (const k of keys) await env.CONFIG.delete(k) })
+    const later = Date.now() + 3_600_000
+    for (const [i, k] of keys.entries()) await env.CONFIG.put(k, '', { metadata: i < 12 ? { v: 1, due: later, retention: `${MARK} is no number` } : { v: 99, due: later } })
+    const { lines, raw } = heard()
+    await handleScheduled(sim.env)
+    expect(of(lines, 'cron')).toMatchObject([{ level: 'error', maintenance: { retentionUnreadable: 12, retentionOf: names('cron-r').slice(0, 10), unreadable: 12, markersOf: names('cron-m').slice(0, 10) } }])
+    expect(raw.join()).not.toContain(MARK)
   })
 })

@@ -3,9 +3,10 @@
  * through `MAINTENANCE`; and each flush group's outcome is one log line, so a tail shows how often a
  * run ends `awaiting_log`.
  */
+import { env } from 'cloudflare:workers'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { listen } from '../../contracts/test/listen'
-import { flushOptions, maintOptions, sayFlush } from '../src/index'
+import worker, { type StackEnv, flushOptions, maintOptions, sayFlush } from '../src/index'
 
 describe('FLUSH and the flush log line (S19)', () => {
   const flush = (v: unknown) => flushOptions({ FLUSH: typeof v === 'string' ? v : JSON.stringify(v) })
@@ -20,6 +21,9 @@ describe('FLUSH and the flush log line (S19)', () => {
       ['not json', 'FLUSH is not JSON'],
       ['[1]', 'FLUSH must be an object'],
       [{ other: 7 }, 'FLUSH has no field "other"; it takes logWaitMs, logStallMs, maxConcurrentRuns, pipeline, recheckAdmitted'],
+      // What every object has is no field of this one.
+      [{ toString: 1 }, 'FLUSH has no field "toString"'],
+      ['{"constructor":{}}', 'FLUSH has no field "constructor"'],
       [{ logWaitMs: 10_001 }, 'FLUSH.logWaitMs must be a whole number from 0 to 10000, not 10001'],
       [{ logWaitMs: -1 }, 'FLUSH.logWaitMs must be a whole number from 0 to 10000, not -1'],
       [{ logStallMs: '9' }, 'FLUSH.logStallMs must be a whole number from 0 to 10000, not "9"'],
@@ -44,6 +48,18 @@ describe('FLUSH and the flush log line (S19)', () => {
       [{ compaction: { maxInputPair: 8 } }, 'MAINTENANCE.compaction has no field "maxInputPair"'],
       [{ compaction: { maxInputPairs: 0 } }, 'MAINTENANCE.compaction.maxInputPairs must be a whole number of at least 1, not 0'],
     ] as const) expect(() => maint(value), JSON.stringify(value)).toThrow(why)
+  })
+
+  it('GET /healthz names every setting that stops this Worker, and what is wrong with it', async () => {
+    const ask = async (more: object) => {
+      const res = await (worker.fetch as unknown as (r: Request, e: StackEnv) => Promise<Response>)(new Request('https://ingest.internal/healthz'), { ...env, ...more } as unknown as StackEnv)
+      return [res.status, await res.json()]
+    }
+    // What production sets, and nothing.
+    for (const fine of [{}, { LEDGER_STATE_MAX_BYTES: '16777216', FLUSH: '{"pipeline":2}' }]) expect(await ask(fine)).toMatchObject([200, { ok: true, missing: [] }])
+    expect(await ask({ LEDGER_STATE_MAX_BYTES: '16 MiB' })).toMatchObject([503, { ok: false, missing: ['LEDGER_STATE_MAX_BYTES'], says: [expect.stringContaining('LEDGER_STATE_MAX_BYTES must be a whole number')] }])
+    const all = { LEDGER_DRAIN_DELAY_MS: '0', LEDGER_CHECKPOINT_EVERY: '-1', LEDGER_STATE_MAX_BYTES: '', FLUSH: '{', MAINTENANCE: '[]' }
+    expect(await ask(all)).toMatchObject([503, { missing: Object.keys(all) }])
   })
 
   it('says why a group is retried, or done', () => {

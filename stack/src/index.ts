@@ -29,6 +29,7 @@ import { fault, say } from '../../contracts/say'
 import { type Fields, options, optionsVar, wholeNumber } from '../../contracts/settings'
 import edge from '../../edge/src/index'
 import { type ConsumerOptions, type GroupOutcome, type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
+import { LEDGER_SETTINGS } from '../../ledger/src/ledger'
 import type { FlushMessage } from '../../shard/src/shard'
 import { BINDINGS } from './bindings'
 import { type DueResult, type MaintEnv, type MaintMessage, type MaintOptions, consumeMaintBatch, enqueueDue, noteFlushed } from './maintain'
@@ -101,6 +102,25 @@ const MAINTENANCE_FIELDS: Fields<Upkeep> = {
 export const flushOptions = (env: Pick<StackEnv, 'FLUSH'>): Tuning => optionsVar('FLUSH', env.FLUSH, FLUSH_FIELDS)
 export const maintOptions = (env: Pick<StackEnv, 'MAINTENANCE'>): Upkeep => optionsVar('MAINTENANCE', env.MAINTENANCE, MAINTENANCE_FIELDS)
 
+/**
+ * `GET /healthz`: 503 when a binding is missing, or a setting that this Worker's ledgers, flushes or maintenance
+ * would refuse to run with, which it then names as missing and says what is wrong with it.
+ */
+export function health(req: Request, env: StackEnv): Response {
+  const refused: string[] = []
+  const says: string[] = []
+  for (const [name, check] of Object.entries({ ...LEDGER_SETTINGS, FLUSH: flushOptions, MAINTENANCE: maintOptions })) {
+    try {
+      check(env)
+    } catch (e) {
+      refused.push(name)
+      says.push((e as Error).message)
+    }
+  }
+  if (refused.length === 0) return answerHealth(req, env, BINDINGS)
+  return answerHealth(req, { ...env, ...Object.fromEntries(refused.map((n) => [n, undefined])) }, { ...BINDINGS, needs: [...BINDINGS.needs, ...refused] }, () => says)
+}
+
 /** One line per flush group: what the run did, and why it is retried (S19). */
 export function sayFlush(o: GroupOutcome, batchMs: number): void {
   const r = o.result
@@ -164,16 +184,18 @@ export async function handleScheduled(env: StackEnv, now = Date.now()): Promise<
     for (const x of m.value.retentionRefused) errors.push(`retention:${x.tenant} cannot be read (${x.reason}); nothing is expired for this tenant`)
     if (m.value.unsupported.length > 0) errors.push(`maintenance markers of a version this release does not read: ${m.value.unsupported.join(', ')}`)
   }
+  // Whose they are: the first ten, so that the line stays short whatever goes wrong.
+  const some = (tenants: string[]) => (tenants.length > 0 ? tenants.slice(0, 10) : undefined)
   say('cron', {
     flush: f.status === 'rejected' ? { ...fault(f.reason) } : { marked: f.value.markers, asked: f.value.shardsAsked, deferred: f.value.deferred, sent: f.value.enqueued.length, unsent: f.value.unsent, failed: f.value.failed.length },
-    maintenance: m.status === 'rejected' ? { ...fault(m.reason) } : { marked: m.value.markers, sent: m.value.enqueued.length, unsent: m.value.unsent, retentionUnreadable: m.value.retentionRefused.length, unreadable: m.value.unsupported.length },
+    maintenance: m.status === 'rejected' ? { ...fault(m.reason) } : { marked: m.value.markers, sent: m.value.enqueued.length, unsent: m.value.unsent, retentionUnreadable: m.value.retentionRefused.length, retentionOf: some(m.value.retentionRefused.map((x) => x.tenant)), unreadable: m.value.unsupported.length, markersOf: some(m.value.unsupported) },
   }, errors.length > 0 ? 'error' : 'log')
   return { flush: f.status === 'fulfilled' ? f.value : null, maintenance: m.status === 'fulfilled' ? m.value : null, errors }
 }
 
 export default {
   // A write is a POST and goes straight to edge; only a GET or HEAD is looked at for the health path.
-  fetch: (req, env) => ((req.method === 'GET' || req.method === 'HEAD') && new URL(req.url).pathname === HEALTH_PATH ? answerHealth(req, env, BINDINGS) : edge.fetch(req, env)),
+  fetch: (req, env) => ((req.method === 'GET' || req.method === 'HEAD') && new URL(req.url).pathname === HEALTH_PATH ? health(req, env) : edge.fetch(req, env)),
   queue: (batch, env) => handleQueue(batch, env),
   scheduled: async (_controller, env, ctx) => {
     // Both sweeps have run whatever failed; the invocation is then marked failed, so the

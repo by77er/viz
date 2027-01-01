@@ -492,10 +492,12 @@ async function mergeAndMark(env: MaintEnv, engine: Engine, tenant: string, tidie
   if (nudged === false) due.push(Date.now() + HOUR_MS)
 
   const nextDueAt = due.length === 0 ? null : Math.min(...due)
+  // A run that gave up waiting for a newer record did not judge the one there is: what the marker says of it stays.
+  const retention = staleRetention ? marker?.retention : expired.refused?.slice(0, 200)
   // The marker is written before the run is acknowledged: if this still throws after its
   // retries, the message is retried.
   const after: MaintMarker | null =
-    nextDueAt === null ? null : { v: MAINT_MARKER_VERSION, due: nextDueAt, orphansAt, sweep, ...(expired.refused !== undefined ? { retention: expired.refused.slice(0, 200) } : {}) }
+    nextDueAt === null ? null : { v: MAINT_MARKER_VERSION, due: nextDueAt, orphansAt, sweep, ...(retention !== undefined ? { retention } : {}) }
   await settleMarker(env, tenant, marker, after, opts.markerRetryMs)
   // A retention record that cannot be read keeps what it cannot say how long to keep. The marker
   // remembers it, so it is said when it starts and when it is over, not by every run.
@@ -576,7 +578,8 @@ export function counts(r: Partial<MaintReport>): Fields {
     tooLarge: r.compaction?.tooLarge,
     nudged: r.nudged,
     next: typeof r.nextDueAt === 'number' ? iso(r.nextDueAt) : r.nextDueAt,
-    retention: r.staleRetention,
+    // Not all was expired that should be: the revision it was asked for and the one it found, or that the record cannot be read.
+    retention: r.staleRetention ?? (r.expired?.refused === undefined ? undefined : 'unreadable'),
   }
 }
 
@@ -708,7 +711,7 @@ export async function consumeMaintBatch(
     }
     // One line a run, at every delivery. A run that expired nothing for want of its retention record is no success.
     const how = outcome.action === 'again' ? (failed instanceof StaleRetentionError ? 'waits_for_retention' : 'failed') : outcome.report?.more ? 'more' : 'done'
-    say('maintenance', { tenant, outcome: how, deliveries, ...counts(outcome.report ?? {}), ...outcome.fault }, how === 'failed' || outcome.report?.staleRetention ? 'error' : 'log')
+    say('maintenance', { tenant, outcome: how, deliveries, ...counts(outcome.report ?? {}), ...outcome.fault }, how === 'failed' || outcome.report?.staleRetention || outcome.report?.expired?.refused !== undefined ? 'error' : 'log')
     // Retried: of a run that was refused, every message of the group (none of them ran); otherwise the one
     // delivered least often, and any that names a retention record, so that request is not lost.
     const carrier = outcome.action === 'again' ? messages.reduce((a, b) => (b.attempts < a.attempts ? b : a)) : null
