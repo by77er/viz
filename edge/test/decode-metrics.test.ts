@@ -163,7 +163,7 @@ describe('decode limits (metrics): a request', () => {
 })
 
 describe('validUtf8', () => {
-  it('agrees with a fatal TextDecoder on 20,000 random byte strings, biased to the edges of multi-byte forms', () => {
+  it('agrees with a fatal TextDecoder on 20,000 random byte strings, biased to the edges of multi-byte forms, and on every first byte with every second', () => {
     const td = new TextDecoder('utf-8', { fatal: true })
     let seed = 12345
     const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296)
@@ -181,6 +181,22 @@ describe('validUtf8', () => {
       expect(validUtf8(b, 0, b.length), Array.from(b, (x) => x.toString(16)).join(' ')).toBe(want)
     }
     expect(invalid).toBeGreaterThan(5000)
+    // Every first byte with every second one, in the three lengths: where the rule turns on the second byte (surrogates, overlong forms).
+    const wrong: string[] = []
+    for (let a = 0x80; a < 0x100; a++) {
+      for (let b = 0; b < 0x100; b++) {
+        for (const c of [Uint8Array.of(a, b), Uint8Array.of(a, b, 0x80), Uint8Array.of(a, b, 0x80, 0x80)]) {
+          let want = true
+          try {
+            td.decode(c)
+          } catch {
+            want = false
+          }
+          if (validUtf8(c, 0, c.length) !== want) wrong.push(Array.from(c, (x) => x.toString(16)).join(' '))
+        }
+      }
+    }
+    expect(wrong).toEqual([])
     const s = te.encode('ascii, é, 日本, 😀')
     expect(validUtf8(s, 0, s.length)).toBe(true)
   })

@@ -1079,8 +1079,9 @@ with another reason, because the name is no longer one), and 489 damaged metrics
 8,200 entries.
 
 **Mutants** (`scripts/mutants.mjs`, on a copy whose unmutated tests had passed): 45 of 45 of this change are killed, and so are the six of
-"A refusal keeps the data" again. Of the 20 named `levels:`, which the change touches, 19: "a metric without points is refused" lives, as below. One older mutant lived
-at first, "a value past the limit not read": the tests had shown it with a value nested too deep, which is no longer a malformed body. They now have a value cut short, and it is killed.
+"A refusal keeps the data" again. Of the 20 named `levels:`, which the change touches, 19: "a metric without points is refused" lives, as below. Two older mutants lived
+at first, because the tests that caught them had shown something that is no longer refused: "a value past the limit not read" (they now have a value cut short) and
+"UTF-8 surrogates accepted" (the test of `validUtf8`, which Remote Write uses, now tries every first byte with every second). Both are killed.
 
 | Mutant | Killed by, among others |
 |---|---|
@@ -1366,7 +1367,7 @@ Remote Write 204; 12). The other subsets do not touch the decoders.
 | off by one: links past the 128th built | the same |
 | a value past the limit not read (a malformed body accepted) | still reads the rest of an item it has stopped building: a malformed body is 400 |
 | overlong three-byte UTF-8 accepted | `validUtf8` agrees with a fatal TextDecoder … (its first pattern deleted a line and broke the syntax, a kill that proved nothing; re-anchored to change the bound) |
-| UTF-8 surrogates accepted | `validUtf8` agrees … |
+| UTF-8 surrogates accepted | `validUtf8` agrees … (**lived** once the metrics test that caught it was gone, D116: the random strings hold no surrogate; the test now tries every first byte with every second) |
 | JSON tokens off by one (a body of exactly the limit refused) | JSON bodies: more than maxJsonTokens … is 413 before parsing, as many is accepted |
 | JSON structure inside strings counted | the same |
 | series labels past maxDecodedBytes accepted (metrics) | metrics: a resource copied into more series bytes than maxDecodedBytes is refused whole (413), nothing stored |
