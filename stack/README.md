@@ -114,7 +114,8 @@ class of the exception) are there for an exception only; `times` is how often it
 how many merges of the kind have since one succeeded. The text of an exception, keys and everything else that
 may quote a tenant are left out. **viz-ingest keeps the logs of one invocation in a hundred**
 (`head_sampling_rate` in `deploy/workers.json`), these lines among them, so Workers Logs mostly does not have
-a single failure; `wrangler tail` and the KV key do. An alert on it needs another sampling (not done).
+a single failure; `wrangler tail` and the KV key do. An alert on it needs another sampling (not done; what it
+would cost: `design/DECISIONS.md` D113, point 9).
 
 **The two graces and the step deadline** (defaults; `MAINTENANCE` JSON overrides):
 a removed file's object is deleted 1 h after its removal is logged; an unreferenced flush

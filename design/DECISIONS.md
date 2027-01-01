@@ -7799,6 +7799,14 @@ entry records what keeps them going when a part of them fails.
    `stack/README.md`, "What it logs". viz-ingest keeps the logs of one invocation in a hundred
    (`head_sampling_rate`), and this does not change that: a single line is mostly not found in Workers Logs,
    and what a component remembers of a failure is the lasting trace.
+
+   **Open, for the owner: keep every line of viz-ingest and viz-publisher.** With
+   `"logs": {"enabled": true, "head_sampling_rate": 1, "invocation_logs": false}` under `observability` of those two
+   Workers, every line that is printed is found, and nothing is stored for a run that prints none. Modelled: 100 active tenants write
+   about 6 GB a month, 1,000 about 60 GB. An account has 50 GB of ingestion and 10 GB-month of storage included, for all its
+   Workers together; past that it is US$0.25 a GB and US$0.10 a GB-month, kept seven days (Cloudflare's price list, read 2027-01-01). So nothing at
+   100 tenants if the account's other logs leave room, and about US$3 a month at 1,000. It is not for edge before edge
+   bounds what it prints: a line of 1 KB for each failed request is about US$21 a day at 1,000 failures a second.
 10. **A merge is bounded by the memory it takes.** An isolate has 128 MB, and a merge's inputs and output are in
    it twice, in WebAssembly memory, which never shrinks, and as fetched and written. So (a) the engine merges both
    metric tables as streams: of each input about a page of each column is decoded, and labels, which are most
