@@ -7038,7 +7038,7 @@ ordinary way showed no latency at all.
     "Decode limits"). At most six of its batches are in memory at once (seven while they are fingerprinted), one for each shard being written to;
     the points of one series go next to each other, so that its labels are in as few batches as can be; all
     its batches together take at most 48 MiB (`maxAppendBytes`, every signal), the labels read for its points
-    at most 128 MiB (`maxLabelBytes`, OTLP metrics), and what is compared in vain to find its series again at
+    at most 32 MiB (`maxLabelBytes`, OTLP metrics; 128 until 2027-01-01), and what is compared in vain to find its series again at
     most 131,072 entries or bytes (metrics). Past one of them the request is a 413 that says to send smaller
     or separate requests, and nothing of it is stored; only histograms and summaries past `maxLabelBytes` are
     refused one by one, as in (10).
@@ -7091,12 +7091,15 @@ ordinary way showed no latency at all.
   wait. A request of at most six batches keeps them all; of a larger one each is made for its fingerprint and
   made again when it is sent, which costs about 2 ms of CPU for each MiB (measured here). **48 MiB**: an
   ordinary metrics request makes at most about 26 MiB and one of spans 33 (modelled), and a shard buffers
-  64 MiB of one tenant, so a request that needed more could never be stored whole. **128 MiB**: four exports of
-  2,048 default histograms read about 59 MiB (modelled), with a resource of 5 attributes. With the 17 of the Java
-  agent 512 histograms in 16 exports reach the limit, and a quarter of their points are refused (measured in the
-  second review), far below the other limits. That is a sender that catches up; the documented batches of 500 are
-  far from it. A request at the limit takes 0.45 to 1.1 s of CPU, the most with 120 labels of a few bytes (measured
-  here, Node 22). Half the limit would take half of that and refuse ordinary histograms sooner, twice would take 2 s.
+  64 MiB of one tenant, so a request that needed more could never be stored whole. **32 MiB**: this replaces
+  128 MiB, which was what ordinary requests needed while the labels of a resource were read for every point. Now the series
+  of a point is found again by the point's own attributes, and a resource is read for each series, of which the
+  decoded size allows 16 MiB. Requests of 8,192 points with resources of 18 and 48 attributes read 5 to 30 MiB, and
+  512 histograms in 16 exports 12 MiB where it was 140 (measured here); the last are all stored now, where the limit refused a part.
+  *Looking for every point from the first one on* was slower for what most senders send, each series once: 5 to 15%
+  (measured here). So the look starts after 4 MiB of labels, which the points before it may have to be read for
+  once more. *A hash of the series from hashes of its parts* would read a resource once for a request, but `series_id` is
+  FNV-1a over all labels in order (`contracts/BATCH.md`), and is stored.
   **131,072**: of 100,000 series about five pairs
   share a hash of 30 bits, so an ordinary request has fewer than a hundred (measured here).
 - *The points of a series together (13)*. In the order of arrival, ten exports of 2,048 histograms in one
