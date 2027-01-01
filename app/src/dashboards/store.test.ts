@@ -339,7 +339,7 @@ describe('a dashboard reads again by itself (D122)', () => {
     const { h, store, release } = await loaded()
     h.hold = true
     store.again(later(60))
-    await new Promise((r) => setTimeout(r, 5))
+    await vi.waitFor(() => expect(h.bodies).toHaveLength(4))
     const sent = h.bodies.length
     store.again(later(120))
     await new Promise((r) => setTimeout(r, 5))
