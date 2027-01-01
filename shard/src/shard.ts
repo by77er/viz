@@ -2266,8 +2266,8 @@ export class Shard extends DurableObject<ShardEnv> {
     await this.deliver()
     // 5. Registrations to ask about again, and those whose call was lost with an instance (D61). One
     //    still in flight at its deadline (it waits for one of the `maxRegistrations` slots, or for a
-    //    silent ledger) gets another: left in the past, it would be this alarm's next deadline, at once
-    //    and again and again.
+    //    silent ledger) gets a new deadline: left in the past, the old one would be this alarm's next
+    //    deadline, at once and again and again.
     const ask: string[] = []
     for (const [tenant, r] of this.regs) {
       if (r.at > now + ALARM_SLACK_MS) continue

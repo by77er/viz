@@ -19,6 +19,8 @@ export interface PayloadGroup {
   receiver: string
   groupLabels: Labels
   externalUrl: string
+  /** Under this `groupKey` an alert fires that the message does not list. Only the body of a webhook names the group, so Slack's does not use it. */
+  fires?: boolean
 }
 
 const ZERO_TIME = '0001-01-01T00:00:00Z'
@@ -69,7 +71,7 @@ export function webhookPayload(g: PayloadGroup, alerts: PayloadAlert[], maxAlert
     version: '4',
     groupKey: g.groupKey,
     truncatedAlerts: all.length - shown.length,
-    status: all.some((a) => a.status === 'firing') ? 'firing' : 'resolved',
+    status: g.fires || all.some((a) => a.status === 'firing') ? 'firing' : 'resolved',
     receiver: g.receiver,
     groupLabels: g.groupLabels,
     commonLabels: common(shown.map((a) => a.labels)),
@@ -100,7 +102,7 @@ export function jsonPayload(g: PayloadGroup, alerts: PayloadAlert[], idempotency
   return {
     version: 'viz.notification/v1',
     idempotencyKey,
-    status: all.some((a) => a.status === 'firing') ? 'firing' : 'resolved',
+    status: g.fires || all.some((a) => a.status === 'firing') ? 'firing' : 'resolved',
     receiver: g.receiver,
     groupKey: g.groupKey,
     groupLabels: g.groupLabels,

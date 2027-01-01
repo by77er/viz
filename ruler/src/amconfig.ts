@@ -5,7 +5,14 @@
 import type { NotificationTarget, WebhookFormat } from '../../contracts/control'
 import { SHORTENED, webhookUrlProblem, type WebhookUrlProblem } from '../../contracts/webhook'
 import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
+import { DEADMAN_ALERT } from './rules'
 import { formatDuration, LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
+
+/** The shortest secret a webhook may have; `/openapi.json` says it too. */
+export const MIN_SECRET_CHARS = 16
+
+/** A name that nobody gives an alert: a matcher that lets it pass lets any name pass. */
+const NO_ALERT = 'NobodyCallsAnAlertThis'
 
 export interface Matcher {
   name: string
@@ -17,8 +24,12 @@ export interface Matcher {
 }
 
 export interface Route {
-  /** Path of matcher sets from the root, e.g. `{}/{team="db"}/1`. Part of every group key. */
+  /** Path of matcher sets and places in the list from the root, e.g. `{}/{team="db"}/1`. Groups are stored under it (`carried`). */
   key: string
+  /** The same without the places, as far as it stays unique: what a receiver sees of it, `{}/{team="db"}`. */
+  name: string
+  /** It, or one that it is under, has a matcher on `alertname` that the watchdog's alert passes, and not whatever comes. */
+  watchdog: boolean
   receiver: string
   /** Label names, or 'all' for Alertmanager's `group_by: ['...']`. */
   groupBy: string[] | 'all'
@@ -90,6 +101,8 @@ export function matchesAll(ms: Matcher[], labels: Labels): boolean {
 function matcherText(m: Matcher): string {
   return `${m.name}${m.re ? (m.equal ? '=~' : '!~') : m.equal ? '=' : '!='}${JSON.stringify(m.value)}`
 }
+
+const routeText = (r: Pick<Route, 'matchers'>): string => `{${r.matchers.map(matcherText).join(',')}}`
 
 class Ctx {
   errors: ValidationError[] = []
@@ -178,6 +191,27 @@ function bounded(c: Ctx, v: unknown, path: string, fallback: number, min: number
   return Math.min(max, Math.max(min, ms))
 }
 
+/**
+ * The routes of one tree in another, by key: a route is the same one wherever it stands in its list,
+ * as long as its matchers are the same and so is the route it is under. Where several have the same
+ * matchers, the one that names the same receiver is taken first.
+ */
+export function carried(from: Route, to: Route): Map<string, string> {
+  const out = new Map([[from.key, to.key]])
+  const taken = new Set<Route>()
+  const pairs: [Route, Route][] = []
+  for (const same of [(a: Route, b: Route) => a.receiver === b.receiver, () => true]) {
+    for (const a of from.routes) {
+      const b = pairs.some(([x]) => x === a) ? undefined : to.routes.find((r) => !taken.has(r) && routeText(r) === routeText(a) && same(a, r))
+      if (!b) continue
+      taken.add(b)
+      pairs.push([a, b])
+    }
+  }
+  for (const [a, b] of pairs) for (const [x, y] of carried(a, b)) out.set(x, y)
+  return out
+}
+
 const ROUTE_FIELDS = new Set(['receiver', 'group_by', 'match', 'match_re', 'matchers', 'continue', 'group_wait', 'group_interval', 'repeat_interval', 'routes'])
 
 function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null, index: number, receivers: Set<string>, budget: { routes: number }): Route | null {
@@ -212,8 +246,13 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
     }
   }
   if (r.continue !== undefined && typeof r.continue !== 'boolean') c.err(`${path}.continue`, 'continue must be true or false', 'Use a boolean.')
+  const set = routeText({ matchers })
+  // Another route beside it may have the same matchers.
+  const nth = parent?.routes.filter((x) => routeText(x) === set).length ?? 0
   const route: Route = {
-    key: parent ? `${parent.key}/{${matchers.map(matcherText).join(',')}}/${index}` : '{}',
+    key: parent ? `${parent.key}/${set}/${index}` : '{}',
+    name: parent ? `${parent.name}/${set}${nth > 0 ? `/${nth}` : ''}` : '{}',
+    watchdog: (parent?.watchdog ?? false) || matchers.some((m) => m.name === 'alertname' && m.equal && matches(m, { alertname: DEADMAN_ALERT }) && !matches(m, { alertname: NO_ALERT })),
     receiver,
     groupBy,
     matchers,
@@ -268,14 +307,14 @@ export function controlIntegrations(target: NotificationTarget | null): Integrat
 /**
  * Compile the tenant's notifier config, with the destination set in control
  * (`control`, contracts/control.ts) added as the receiver `CONTROL_RECEIVER`. No own config:
- * the whole config is `route: { receiver: CONTROL_RECEIVER }` with Alertmanager's default
+ * the whole config is one route to `CONTROL_RECEIVER`, grouped by `alertname`, with Alertmanager's default
  * timers, or nothing at all when control has no destination either (`null`). `own` is what is
  * stored, so it is held to the rules it was saved under (`Ctx.stored`).
  */
 export function effectiveConfig(own: unknown | null, control: NotificationTarget | null): CompiledConfig | null {
   if (own === null || own === undefined) {
     if (!control) return null
-    const compiled = compileConfig({ route: { receiver: CONTROL_RECEIVER }, receivers: [] }, control)
+    const compiled = compileConfig({ route: { receiver: CONTROL_RECEIVER, group_by: ['alertname'] }, receivers: [] }, control)
     return compiled.ok ? compiled.config : null
   }
   const compiled = compileConfig(own, control, true)
@@ -310,7 +349,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         const max = cfg.max_alerts === undefined ? 0 : cfg.max_alerts
         if (typeof max !== 'number' || !Number.isInteger(max) || max < 0) c.err(`${path}.max_alerts`, 'max_alerts must be a non-negative integer', 'Use 0 for no limit.')
         if (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.length > 512)) c.err(`${path}.secret`, 'secret must be a string of at most 512 characters', 'Give the shared secret the receiver verifies the signature with.')
-        else if (typeof cfg.secret === 'string' && cfg.secret !== '' && cfg.secret.length < 16) c.err(`${path}.secret`, 'secret is shorter than 16 characters', 'Use a random secret of at least 16 characters.')
+        else if (typeof cfg.secret === 'string' && cfg.secret !== '' && cfg.secret.length < MIN_SECRET_CHARS) c.err(`${path}.secret`, `secret is shorter than ${MIN_SECRET_CHARS} characters`, `Use a random secret of at least ${MIN_SECRET_CHARS} characters.`)
         if (cfg.send_resolved !== undefined && typeof cfg.send_resolved !== 'boolean') c.late(`${path}.send_resolved`, 'send_resolved must be true or false', 'Leave it out for true.')
         if (cfg.format !== undefined && cfg.format !== 'alertmanager' && cfg.format !== 'json') c.err(`${path}.format`, 'format must be "alertmanager" or "json"', '"alertmanager" sends Alertmanager\'s webhook JSON (version 4); "json" sends viz.notification/v1.')
         list.push({ key: `webhook[${j}]`, kind: 'webhook', ...address(c, cfg.url, `${path}.url`), sendResolved: cfg.send_resolved !== false, maxAlerts: typeof max === 'number' ? max : 0, channel: null, secret: typeof cfg.secret === 'string' && cfg.secret !== '' ? cfg.secret : null, format: cfg.format === 'json' ? 'json' : 'alertmanager' })
@@ -372,6 +411,8 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
   // and timing. Alerts without the label never match, so the tree behaves as written.
   const direct: Route[] = [...receivers.keys()].map((name) => ({
     key: `{}/{${RECEIVER_LABEL}=${JSON.stringify(name)}}/viz`,
+    name: `{}/{${RECEIVER_LABEL}=${JSON.stringify(name)}}/viz`,
+    watchdog: false,
     receiver: name,
     groupBy: root.groupBy,
     matchers: [{ name: RECEIVER_LABEL, value: name, re: null, equal: true }],
@@ -402,6 +443,18 @@ export function matchRoutes(route: Route, labels: Labels): Route[] {
   return all
 }
 
+/** Whether an alert that has `labels` and others that are not known may take other routes than `matchRoutes` gives for `labels`. */
+export function mayTakeOthers(route: Route, labels: Labels): boolean {
+  for (const child of route.routes) {
+    const known = child.matchers.filter((m) => m.name in labels)
+    // Not a label that alerts get from the series: a monitor that names its receiver has it itself.
+    if (!matchesAll(known, labels) || child.matchers.some((m) => m.name === RECEIVER_LABEL && !(m.name in labels))) continue
+    if (known.length < child.matchers.length || mayTakeOthers(child, labels)) return true
+    if (!child.continue) return false
+  }
+  return false
+}
+
 /** The labels a route groups an alert by: only those the alert actually has. */
 export function groupLabels(route: Route, labels: Labels): Labels {
   const out: Labels = {}
@@ -413,9 +466,16 @@ export function groupLabels(route: Route, labels: Labels): Labels {
   return out
 }
 
-/** `<route key>:{a="b",c="d"}`, Alertmanager's group key shape. */
+const labelSet = (group: Labels): string => `{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`
+
+/** Under which a group is stored: `<route key>:{a="b",c="d"}`. */
 export function groupKey(route: Route, group: Labels): string {
-  return `${route.key}:{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`
+  return `${route.key}:${labelSet(group)}`
+}
+
+/** What a receiver is told as `groupKey`, in Alertmanager's shape. It stays the same when other routes come or go. */
+export function groupName(route: Route, group: Labels): string {
+  return `${route.name}:${labelSet(group)}`
 }
 
 /** An alert that may inhibit others: it fires from `from` on, and no more at `until`. */

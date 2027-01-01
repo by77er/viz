@@ -769,7 +769,7 @@ test('DOC-71 what the other pages say viz cannot do yet, it cannot', async () =>
   if (/Histograms[^.]*not stored yet/.test(ingest)) assert.ok(await missing['OTLP histograms'](), 'docs/ingest says histograms are not stored, and they are')
 })
 
-test('DOC-72 the documentation says how the receiver of a webhook checks that it came from viz', { todo: 'DOC-F6: webhookSecret is a setting; what it signs, how, and in which header is on no page' }, async () => {
+test('DOC-72 the documentation says how the receiver of a webhook checks that it came from viz', async () => {
   const everyPage = (await Promise.all((await pages()).map(markdown))).join('\n')
   assert.deepEqual(['X-Viz-Signature', 'HMAC'].filter((told) => !everyPage.includes(told)), [], 'on no page')
 })

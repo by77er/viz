@@ -7431,7 +7431,8 @@ notifications with the reason.
    The address has a pause of its own, so one that is gone is asked once for all that waits for it.
    Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
    answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
-   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   tried at once. Up to five addresses are sent to at the same time, and at most four where nobody is
+   there. `max_attempts` says when the
    history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
    exception: it is tried again no sooner than a repeat (above, 2).
 4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
@@ -7446,6 +7447,14 @@ notifications with the reason.
    notification that waits stays only for the same address and the same messages; any other is given up
    on, and decided again for whoever stands there now. An alert that came while the stored config could
    not be used is told when one can.
+7. **Nobody waits for another's answer.** While requests are out, groups look at their own times, what
+   is decided is sent, and pauses end. Only what goes to the same address waits. When a group looks does
+   not change: a change that comes a moment after its turn is told at the next one, a `group_interval`
+   later, as in Alertmanager.
+8. **A route is the same one wherever it stands in its list.** When another is put in front of it or taken
+   away, its groups go along, with what they have told and what waits. It is known by its matchers and by
+   the route it is under; of several with the same matchers, the one with the same receiver is meant. The
+   `groupKey` in a message does not hold the place either.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
 holds a notification from the moment it is decided says that somebody was told when nobody was, and has
@@ -7477,7 +7486,13 @@ alert, heard of or not: a "resolved" about something nobody was told is a riddle
 was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
 renamed hears everything again, and an address that takes another's place hears nothing until
 `repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
-the old entry, and a receiver that refuses that is never told.
+the old entry, and a receiver that refuses that is never told. (h) For point 7, let the alarm end and the requests go
+on by themselves: it is less code, but what keeps an object in memory then is not written down by
+Cloudflare for a request that no event waits for, and an alarm that waits can be tested. (i) An object for each
+destination: nobody shares anything, for one more object to call, store for and keep in step with the settings
+for each address. (j) For point 8, leave the place out of the stored keys: one change of all keys at a release,
+which a rollback would undo by telling everything again, and two routes with the same matchers would still
+have to be told apart. So the keys stay as they are and change with the settings.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
@@ -7490,11 +7505,84 @@ the address is switched off and its owner told by another way); receivers need e
 the state (then a log of changes to read, not more messages).
 
 **Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
-1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log, and `name` in a group: the `groupKey` that its
+destinations know. A group that an earlier release began has none and keeps the one it had, with the place. A row of an
 earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
 told, and one that was given up on is tried again if its alert still fires. After a rollback the
 earlier release reads the log as if everything in it had been told, and tries what waits until
 `max_attempts`; what it gives up on then is taken up again by this release.
+
+### With nothing set but a webhook
+
+**Decision.**
+
+1. **The watchdog's alert goes only to who is named for it.** `DeadMansSwitch`, which viz adds to every tenant
+   and which always fires, is sent through a route with a matcher on `alertname` that this name passes and an
+   arbitrary other one does not (`="DeadMansSwitch"`, `=~"DeadMans.*"`), or one under such a route. A route that takes
+   whatever comes does not get it, the root neither, nor one that finds it by another label. An alert of the tenant's own
+   rules with that name goes where the routes say. If it has the watchdog's labels too, the two are one alert, and its end
+   is told to who is not named for the watchdog, for whom nothing fires then.
+2. **The default route groups by `alertname`.** That is the route of a tenant that has no config of its own.
+   One that saves a config gets what it writes: no `group_by` is one group, as in Alertmanager.
+3. **An alert that began less than an hour ago makes the notifier ask control each minute** for the default
+   webhook, if the alert goes there, or nowhere because there is none. After that it asks when something is
+   handed to it, and the watchdog sees to that every five to six minutes. It waits three seconds for an answer, as
+   alerts and deliveries wait with it, and then goes by what it has stored.
+
+The first alert of a name so comes after `group_wait`, 30 s, and not at the next `group_interval` of a group that the
+watchdog keeps open. Changes after that keep the rule of point 7 above: a resolution that comes a moment after its
+group's turn is told at the next one, five minutes later at the default.
+
+**Why.** The watchdog proves that alerts arrive, to a service that raises the alarm when it stays away. To anybody
+else it is a message about nothing, every four hours, and the first that a new tenant gets. Somebody who sets a
+webhook because an alert fires looks at the receiver now.
+
+**Alternatives.** (a) Leave the watchdog in the default route, in a group of its own: nothing is late, and everybody
+still gets its messages. (b) Not to evaluate it unless a route names it: its heartbeat is also what makes the
+notifier ask control. (c) Group every tenant's root by `alertname` when `group_by` is not set: a config from
+Alertmanager would mean something else here. (d) Have control tell the notifier when the setting changes: at once,
+and nothing to ask. Control is deployed before the ruler, which calls it, so a binding back would need two rounds for
+each new deployment, for a minute's wait. (e) Ask each minute for as long as an alert fires: at 2026 list prices
+$0.06 to $0.75 a month for each tenant with an alert that stays (modelled; what it turns on is how long an object stays in
+memory after an alarm, which the analytics API would show over a day of a stage with one such alert).
+
+**Would change if.** A new deployment can bind both ways in one round (then d).
+
+**Storage.** An earlier release had one group for all that goes to the default destination. At the first load it
+becomes one for each `alertname`, with the same times and what has been told about its alerts, or may have been when a
+message was not answered or was out while the release changed. All of them keep the one `groupKey`, `{}:{}`, which the
+receiver knows. A receiver that keeps one incident for each `groupKey` closes it at `status: resolved`, so a message that tells of
+an end says `firing` while another of these groups has an alert that fires (`About.also`), and the last end says `resolved`. A name for each part
+would be simpler, but nothing would ever close the incident that is open under the old one. A rollback finds groups it
+does not know and tells everything that fires once more. Who got the watchdog's messages without naming it gets
+none from this release on, and no "resolved" either: a service that waits for them raises its alarm, and its route has to
+be named.
+
+### Several rules, one alert
+
+**Decision.** Alerts with the same name and labels are one alert, whichever rules they come from, and it fires while
+one of these rules does. The notifier knows for each rule what it last heard of it, so an end counts for its own
+rule only. What is shown (value, annotations, monitor) is that of the rule that fired first and still does. An
+acknowledgement and a silence belong to the alert. Every monitor that shares it has the messages that are sent from then on in its history.
+
+**Why.** Two people each make a "High error rate" over a `sum(…)`, which has no labels. The first to recover told the
+receiver that it was over, while the other still fired. Alertmanager knows an alert by its labels too. It is put right
+there because Prometheus sends every firing alert again and again, and viz hands over changes only.
+
+**Alternatives.** (a) The monitor's id in the alert's identity: two alerts whose labels are the same, which a receiver
+that goes by labels or fingerprint (most of those made for Alertmanager) takes for one, and the first end ends it there
+all the same. (b) The id as a label of its own: every label of every alert that is grouped, matched, silenced or read
+changes, and a rule file from Prometheus gives other alerts here than there. (c) Warn when the second is saved: the one
+who saves it is not the one who is told at night, and templates can make the labels equal later. (d) Have the rulers
+hand over every firing alert again and again: a request a minute for each shard, to learn nothing new.
+
+**Would change if.** People ask to be told of each of two such monitors (then b, for the monitors that ask for it).
+
+**Storage.** `others` in an alert's row, only while several rules have had it, with the annotations of ten of them at
+most. An earlier release reads none of it and ends the alert with the first end, as it always did; after it this
+release takes the others for ended too, until they fire again. That release stored one rule only, which need not be
+the one that still fires; an alert from it that names no rule's key ends with an end that matches nobody. `AlertUpdate.generator.key` is the rule's key. A ruler
+from before it sends none, and the notifier then goes by the group and the name of the rule.
 
 ### What a row holds
 

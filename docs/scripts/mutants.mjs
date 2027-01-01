@@ -70,6 +70,17 @@ const MUTANTS = [
   ['D55 a code of the monitors API has no words on what to do', 'docs/lib/generate.mjs', "  undo_expired: 'The time to undo is over.", "  undo_over: 'The time to undo is over.", R],
   ['D39 the heading the approval page links to gets another anchor', 'docs/pages/20-mcp.md', '{#approve-remote}', '{#another-computer}', R],
   ['D31 the 404 ways forward are a sentence, not standalone links', 'docs/build.mjs', '<ul class="vz-links"><!--viz:near--><li><a class="vz-link" href="/docs">Overview</a></li></ul>', '<p class="vz-text"><!--viz:near--> <a class="vz-link" href="/docs">Overview</a></p>', R],
+  ['D32 the receiver in Node takes a message however old its signature is', 'docs/pages/50-dashboards-and-monitors.md', '  if (Math.abs(Date.now() / 1000 - Number(t)) > 300) return false\n', '', { tests: ['test/examples.test.mjs'] }],
+  ['D33 the receiver in Python leaves the key out of what is signed', 'docs/pages/50-dashboards-and-monitors.md', `f"{signature[1]}.{headers.get('Idempotency-Key')}."`, 'f"{signature[1]}."', { tests: ['test/examples.test.mjs'] }],
+  ['D34 the receiver in Node acts on a copy', 'docs/pages/50-dashboards-and-monitors.md', 'if (!done.has(key)) {', 'if (true) {', { tests: ['test/examples.test.mjs'] }],
+  ['D35 the notification on the page has a field that viz does not send', 'docs/pages/50-dashboards-and-monitors.md', '  "truncatedAlerts": 0,\n', '  "truncated": 0,\n', { tests: ['test/examples.test.mjs'] }],
+  ['D36 /openapi.json leaves out what viz sends to a webhook', 'docs/lib/openapi.mjs', '    webhooks: r.webhooks,\n', '', R],
+  ['D40 the example for two receivers sends the tickets to the second one', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["severity=\\"page\\""]', '"matchers": ["severity!=\\"page\\""]', { tests: ['test/examples.test.mjs'] }],
+  ['D41 the route for `DeadMansSwitch` is one that does not get it', 'docs/pages/50-dashboards-and-monitors.md', '"matchers": ["alertname=\\"DeadMansSwitch\\""]', '"matchers": ["severity=\\"none\\""]', { tests: ['test/examples.test.mjs'] }],
+  ['D42 an example has no title', 'docs/pages/50-dashboards-and-monitors.md', '```json title=What_viz_sends check=notification', '```json check=notification', { tests: ['test/examples.test.mjs'] }],
+  ['D51 the page gives another time for a repeat', 'docs/pages/50-dashboards-and-monitors.md', 'a repeat comes every four hours', 'a repeat comes every six hours', { tests: ['test/examples.test.mjs'] }],
+  ['D52 the page leaves out a severity that an anomaly monitor can have', 'docs/pages/50-dashboards-and-monitors.md', 'has `page`, `ticket` or `info`', 'has `page` or `ticket`', { tests: ['test/examples.test.mjs'] }],
+  ['D53 the settings for `DeadMansSwitch` send every alert to its receiver', 'docs/pages/50-dashboards-and-monitors.md', '"receiver": "viz:default",\n    "group_by": ["alertname"],\n    "routes": [{\n      "receiver": "heartbeat"', '"receiver": "heartbeat",\n    "group_by": ["alertname"],\n    "routes": [{\n      "receiver": "heartbeat"', { tests: ['test/examples.test.mjs'] }],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 
