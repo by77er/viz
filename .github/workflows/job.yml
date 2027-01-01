@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "readout phone", "install": "design-system", "wasm": false, "run": "set +e\n(mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\n(cd design-system && npm run build >/dev/null)\ncd design-system && VIZ_SLOW=1 node --test --test-name-pattern \"readout on a phone\" tools/test/chart-page.test.mjs > \"$OUT/page.txt\" 2>&1; rc=$?\ncat \"$OUT/page.txt\"\nexit $rc", "minutes": 12, "artifact": "readout-phone"}]
+        include: [{"name": "readout edits", "install": "design-system", "wasm": false, "run": "set -e\n(mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\n(cd design-system && npm run build >/dev/null)\ncd design-system && mkdir -p /tmp/mut && node tools/mutants.mjs /tmp/mut --only F29,F34,F35,F39,F41,F42,F43,F44,F45,F46,F47,F48 --json \"$OUT/mut.json\" | tee \"$OUT/mut.txt\"; test ${PIPESTATUS[0]} -eq 0\nVIZ_SLOW=1 node --test tools/test/chart-page.test.mjs | tee \"$OUT/page.txt\" | grep -E \"^not ok|^# (tests|pass|fail|skipped)\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 30, "artifact": "readout-edits"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }

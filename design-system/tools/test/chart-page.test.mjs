@@ -184,9 +184,11 @@ test('the readout on a phone: the time and the figure with its unit are whole, w
     await p.page.waitForTimeout(60); const [x] = await p.at(21), box = await p.plot.boundingBox(); await p.page.mouse.move(x, box.y + 40)
     const now = await look(), what = `${figure} in ${width} px, a step of ${step / 1000} s: ${JSON.stringify(now)}`
     assert.equal(now.figure, figure, what); assert.ok(now.over <= 0.5 && now.wide <= 0, what); (seen[width] ??= []).push(now.time + '|' + now.words) }
-  // at 400 px the name is there beside a time with seconds; a date leaves it less. At 320 px the seconds and the date give way, and with the longest figure the time
-  assert.deepEqual(seen, { 368: ['09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', '18 Nov 20:00|cat…og ', '09:40:30|catalog ', '18 Nov 20:00|', '09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', '18 Nov 20:00|'],
-    288: ['09:40|', '20:00|', '09:40|', '20:00|', '|', '|', '09:40:30|', '20:00|', '09:40|', '20:00|'] })
+  // At 400 px the name is there beside a time with seconds; a date leaves it less. At 320 px the seconds and the date give way, and with the longest figure the time.
+  // A letter is a pixel or so wider in one version of a browser than in the next. Where that decides, both answers are written here.
+  const expected = { 368: ['09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', /^18 Nov 20:00\|cat?…og $/, '09:40:30|catalog ', '18 Nov 20:00|', '09:40:30|catalog ', '18 Nov 20:00|catalog ', '09:40:30|catalog ', '18 Nov 20:00|'],
+    288: ['09:40|', '20:00|', '09:40|', '20:00|', '|', '|', '09:40:30|', '20:00|', /^(09:40)?\|$/, /^(20:00)?\|$/] }
+  for (const [width, all] of Object.entries(expected)) all.forEach((want, i) => assert.ok(want.test?.(seen[width][i]) ?? want === seen[width][i], `${width} px, ${i}: ${JSON.stringify(seen[width][i])}, not ${want}`))
   await p.close()
 })
 test('a legend shows the labels that fit: none is dropped while its chart is as wide as the names, the swatch and the figures; and it has no edge of its own', { skip }, async () => {

@@ -647,7 +647,7 @@ async function main() {
         await sleep(100)
         const drag = await page.evaluate(() => ({ text: document.querySelector('.vz-readout').textContent, top: document.querySelector('.vz-readout').getBoundingClientRect().top, plotBottom: document.querySelector('svg.vz-plot').getBoundingClientRect().bottom, cursor: !!document.querySelector('svg.vz-plot .vz-crosshair') }))
         await touch('touchEnd', 0, 0)
-        check('M4: a finger dragged across the plot moves the crosshair, and the readout is under the plot, not over the line it reports', drag.cursor && /nearest/.test(drag.text) && drag.top >= drag.plotBottom - 0.5, JSON.stringify(drag))
+        check('M4: a finger dragged across the plot moves the crosshair, and the readout is under the plot, not over the line it reports', drag.cursor && /^\d\d:\d\d:\d\d(?:nearest: )?[a-z]+ [\d,.]+\/s$/.test(drag.text) && drag.top >= drag.plotBottom - 0.5, JSON.stringify(drag))
         // Pressed states, by a held finger (M6): legend row, sortable head, nav link, a small button.
         const pressedRgb = tokenRgb('pressed', 'light')
         const pressed = {}
