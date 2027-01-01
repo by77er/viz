@@ -814,6 +814,8 @@ async function main() {
         await page.clock.fastForward(31_000)
         await page.waitForFunction(() => /^Was /.test(document.querySelector('[data-testid=monitor-state]')?.textContent.trim() ?? ''), null, { timeout: 5000 }).catch(() => {})
         const first = await state(page)
+        // What was asked has its answer before the clock jumps, or the jump would end it as one without an answer.
+        await sleep(1000)
         const asked = w.sent.filter((r) => /query_range/.test(r.url)).length
         await page.clock.fastForward(1_200_000)
         await sleep(600)
