@@ -388,16 +388,18 @@ test('DOC-34 a setting that is left out of a PUT returns to its default, as the 
   if (await says('/docs/control', 'a field left out returns to its default')) assert.deepEqual(answers, [['general', 200], ['retention', 200], ['limits', 200]])
 })
 
-test('DOC-35 a request that names a tenant is refused by every API that the page says refuses it', async () => {
+test('DOC-35 a request never names the tenant: a tenant header is ignored, as the page says, and viz\'s own APIs refuse a parameter', async () => {
   const query = { tenant: 'someone-else' }
-  const answers = {
-    control: (await http('GET', `${CONTROL}/whoami`, { key: owner, query })).status,
-    agent: (await http('GET', AGENT, { key: everything, query })).status,
-    query: (await http('GET', '/api/v1/query', { key: everything, query: { query: '1', ...query } })).status,
-    monitors: (await http('GET', '/api/v1/monitors', { key: everything, query })).status,
+  assert.deepEqual([(await http('GET', `${CONTROL}/whoami`, { key: owner, query })).status, (await http('GET', AGENT, { key: everything, query })).status], [400, 400])
+  const sentence = "If a tool sends a tenant header, such as Loki's `X-Scope-OrgID`, viz ignores it."
+  assert.ok(await says('/docs', sentence), 'the page says it in other words now: hold those here')
+  const headers = { 'X-Scope-OrgID': 'someone-else' }
+  const mine = ok(await http('GET', `${CONTROL}/whoami`, { key: owner }), 200).json.tenant
+  assert.equal(ok(await http('GET', `${CONTROL}/whoami`, { key: owner, headers }), 200).json.tenant, mine)
+  for (const [path, query_] of [['/api/v1/query', { query: '1' }], ['/loki/api/v1/labels'], ['/api/search', { limit: 1 }], ['/api/v1/monitors'], [AGENT]]) {
+    const [without, with_] = [await http('GET', path, { key: everything, query: query_ }), await http('GET', path, { key: everything, query: query_, headers })]
+    assert.deepEqual([path, without.status, with_.status], [path, 200, 200])
   }
-  assert.deepEqual([answers.control, answers.agent], [400, 400])
-  if (await says('/docs', 'No header, path or body names a tenant: a request that tries is refused')) assert.deepEqual(answers, { control: 400, agent: 400, query: 400, monitors: 400 })
 })
 
 test('DOC-36 every answer of the query API that the page says tells what it read does so', async () => {
@@ -417,7 +419,8 @@ test('DOC-37 the MCP server offers as many tools, resources and prompts as its p
   const said = /It offers (\w+) tools, (\w+) resources, (\w+) resource template and (\w+) prompts/.exec(md).slice(1).map((n) => count[n] ?? Number(n))
   const index = ok(await http('GET', AGENT, { key: everything }), 200).json
   assert.deepEqual([index.tools, index.resources, index.resourceTemplates, index.prompts].map((l) => l.length), said)
-  const limit = Object.fromEntries(table(md, 'limits').filter(([, , field]) => field).map(([, value, field]) => [codes(field)[0], amount(value)]))
+  // The section has the limits and, under them, the error codes, whose third column says in words what to do.
+  const limit = Object.fromEntries(table(md, 'limits').filter(([, , field]) => /^`\w+`$/.test(field ?? '')).map(([, value, field]) => [codes(field)[0], amount(value)]))
   const points = (n) => ask('POST', `${AGENT}/tools/query`, { key: everything, json: { expr: 'vector(1)', from: 1_700_000_000, to: 1_700_000_000 + (n - 1) * 10, step: 10 } })
   assert.equal((await points(limit.maxPoints)).json.ok, true)
   const past = await points(limit.maxPoints + 1)
@@ -611,7 +614,7 @@ test('DOC-44 the errors page has the form and the codes of the monitors API too'
   assert.ok(page.includes(`| \`${res.json.error?.code ?? res.json.code}\` |`), 'the code')
 })
 
-test('DOC-45 the address an error gives as its type leads to a page about it', { todo: 'DOC-F10: every one of them is 404' }, async () => {
+test('DOC-45 the address an error gives as its type leads to a page about it', async () => {
   const { json } = await ask('GET', `${CONTROL}/keys`)
   let to = new URL(json.type)
   let res = await get(to.pathname, { accept: 'text/html' })

@@ -100,6 +100,8 @@ Every example on the pages is run through the code that would receive it (`test/
 - every tool has a catalog entry; every `snake_case` code span is a tool, an argument, a field the code defines or one of a
   short list of other words; every `x:y` span is a scope and every scope is explained; every `kebab-case` span is an error
   code, a prompt or one of a short list of words; every error code the services raise is listed;
+- the address that an error gives as its `type` leads to the row of its code, for every code of the control plane and the agents' tools
+  (`problems` in `site.json`, `contracts/site.json`);
 - the numbers in the limit and rate-limit tables, the default scopes and the protocol revisions are the code's;
 - `/openapi.json` holds control's and the ruler's documents path for path, has an operation for every gateway path, and
   describes nothing the gateway does not route;
@@ -153,7 +155,7 @@ had a module cache of its own:
   code's; and every example has a title, which the end-to-end
   test that compares a page with its Markdown found missing on a stage. 36 of 36 the same day, with Send data (D116): how the page says a tenant's limits are
   divided, and that its configuration files are whole. 39 of 39 the same day, with the first steps: the scopes named above a command, the key of Getting
-  started and its one line, and the codes of the monitors API.
+  started and its one line, and the codes of the monitors API. 41 of 41 the same day, with the address of an error: it leads to the row of its code.
 - `cd docs && npm run check`: `docs/site.json is current`.
 - `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
   the 404).
@@ -177,7 +179,7 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60, the generator, the pages and the examples. **D1 to D31: 31 of 31
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D60 and D70 to D76, the generator, the pages and the examples. **D1 to D31: 31 of 31
   killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
@@ -193,6 +195,8 @@ what catches them (D11 is the exception: it tests freshness).
   D43 to D50, D54 and D55 (the same day): a command that no longer says which scope it needs, names one that
   will not do, or leaves out that `admin` is not enough; the guide's key with a scope more; the line that reads the key as two; the scan for codes that misses two of them; the page
   without their table; a code of the control plane in neither list, and one in a list though it is gone; a code without words. **10 of 10 killed**: six by the tests, four by the build.
+  D70 to D76 (the same day) are of the address that an error gives: a code without words, words for one that is gone, rows without an id,
+  two rows with one id, every address to one row, a table that the page leaves out, a row with its placeholder left in. **7 of 7 killed**, three of them by the build.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight
@@ -200,7 +204,9 @@ what catches them (D11 is the exception: it tests freshness).
   on a stage, files without their policy, a public negotiated answer), the 404's (none, for anyone, unescaped, cached, a 200),
   `nosniff` and the body cache's key, and review 2's `site N1` (the 404 names the nearest page by its path). **96 of 96
   killed**, each with a fresh vitest module cache: 95 on 2026-12-10 before review 2, then the 31 whose names hold "site"
-  (N1 among them, the ones in `site.ts` and the site paths in `index.ts`) again after it.
+  (N1 among them, the ones in `site.ts` and the site paths in `index.ts`) again after it. P1 to P5 (2027-01-01) are of the address that an
+  error gives: a 404, a name that every object has taken for a code, a redirect kept for good, a 404 that does not offer the errors page, any method
+  answered. 5 of 5 killed.
 - **`deploy/scripts/mutants-app.mjs`**: the deploy's mutants of the app's path, and the docs' (S1 to S9 below). **224 of 224 killed** (and, after the production smoke test of `94529bf` failed, the five "smoke docsfix" mutants of the app check's links: 5 of 5 killed, `deploy/README.md`), in two passes (the script's `VIZ_MUTANT_TESTS`): 215 by the
   suites without `test/app-serve.test.mjs`, then the 9 survivors with it alone (and S9 with its own `smoke.test.mjs`): all killed,
   S9 only after a test was added. S9 (`--no-docs` ignored) survived because the tests called `smoke()` with the option and
