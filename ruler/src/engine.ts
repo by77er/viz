@@ -126,8 +126,9 @@ export interface HttpEngine {
 export function httpEngine(q: Fetcher, cred: CredentialSource, gate: Gate): HttpEngine {
   return {
     /**
-     * Every request in order, one at a time through the gate. A failing request fails alone;
-     * once `signal` aborts, the request in flight and every later one fail with its reason.
+     * Every request in order, one at a time through the gate: an instant query, or a range query for
+     * one that asks for a `range`. A failing request fails alone; once `signal` aborts, the
+     * request in flight and every later one fail with its reason.
      */
     async evaluate(requests, opts) {
       const signal = opts?.signal
@@ -136,12 +137,17 @@ export function httpEngine(q: Fetcher, cred: CredentialSource, gate: Gate): Http
         const started = Date.now()
         try {
           if (signal?.aborted) throw signal.reason
-          const { data } = await gate.run(() => call(q, cred, '/api/v1/query', { query: r.promql, time: promTime(r.timeMs) }, signal))
-          const d = data as PromVector | PromScalar | { resultType?: string }
-          if (d?.resultType !== 'vector' && d?.resultType !== 'scalar') {
+          const { range } = r
+          const { data } = await gate.run(() =>
+            range
+              ? call(q, cred, '/api/v1/query_range', { query: r.promql, start: promTime(range.startMs), end: promTime(r.timeMs), step: promTime(range.stepMs) }, signal)
+              : call(q, cred, '/api/v1/query', { query: r.promql, time: promTime(r.timeMs) }, signal),
+          )
+          const d = data as PromVector | PromScalar | PromMatrix | { resultType?: string }
+          if (range ? d?.resultType !== 'matrix' : d?.resultType !== 'vector' && d?.resultType !== 'scalar') {
             throw new EngineError(`the expression returns a ${String(d?.resultType)}; a rule needs an instant vector or a scalar`)
           }
-          out.push({ id: r.id, ok: true, result: d as PromVector | PromScalar, durationMs: Date.now() - started })
+          out.push({ id: r.id, ok: true, result: d as PromVector | PromScalar | PromMatrix, durationMs: Date.now() - started })
         } catch (e) {
           out.push({ id: r.id, ok: false, error: errorText(e), durationMs: Date.now() - started })
         }

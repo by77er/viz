@@ -221,7 +221,17 @@ until then. No key is ever accepted by two shards.
    array element is counted before it is built and an item of more than 65,536 is refused on its
    own; a request whose JSON structure or decoded size passes its limit, or whose body is over
    8 MiB decompressed, is refused whole with 413 before anything is appended
-   (`contracts/BATCH.md`, "Decode limits").
+   (`contracts/BATCH.md`, "Decode limits"). An OTLP histogram with explicit buckets, or a summary,
+   becomes the classic series Prometheus makes of it (`_bucket` with `le`, or `quantile`, with
+   `_sum` and `_count`), and its point is stored whole or not at all: its rows share one batch, and
+   a point that does not fit the request's limits after the gauges and sums, or that has a series
+   over the active-series limit, is left out and counted. These series carry the library that
+   recorded them (`otel_scope_name`, `otel_scope_version` and so on); gauges and sums do not, and
+   when two libraries send the same one in a request, both are stored in one series and the answer
+   says so. Exponential histograms and delta temporality are refused, and the answer
+   says what the sender should change (D108). What a request makes is bounded too: at most six of its
+   batches are in memory at once, and the bytes of all its batches and the labels read for its points
+   have limits of their own, past which it is refused whole with 413.
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
@@ -236,8 +246,8 @@ until then. No key is ever accepted by two shards.
    are appended under its token, released, refused, or 5 s pass since its last use, and counts
    against the in-flight limits as one append of its largest batch; memory only). The answer says
    "nothing was stored" only when that is so.
-   `partial_success` is used only for rows rejected by validation, which a retry would not
-   fix. Retries are safe in two layers: a batch fingerprint stops a shard storing an
+   `partial_success` is used only for what a retry would not fix: rows rejected by validation and
+   new series over the active-series limit. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
@@ -424,7 +434,9 @@ rollback that overlaps a deploy turning the switch on is not caught; and only ma
 held to it, so production deploys only from main (an older commit's own tooling predates the
 check; older code goes out again as a new commit on main).
 
-Native histograms share the samples layout and are added after float samples work. Flat
+Histograms are classic series of floats (D108). Native histograms, OTLP's exponential ones among
+them, are to share the samples layout; they need a sample that is not a double, from the batch
+format to the PromQL engine, and nothing of that is built. Flat
 rows are chosen over chunk blobs for openness and simplicity, pending the read-slice spike.
 
 ### 5.2 Compaction, rollups, retention
@@ -869,10 +881,14 @@ which it fetches through leaves as a query does; no sample is read and no shard 
 - **SLOs** are a rule kind too (`contracts/rules.ts`, version 4): an objective, a compliance
   window and an SLI (good or bad, and total events, or an error ratio). The ruler raises the SRE
   Workbook's multi-window, multi-burn-rate alerts (page 1 h / 5 m at 14.4× and 6 h / 30 m at 6×,
-  ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×) from **one query per rule per tick**, the last
-  interval's events, and keeps each series' buckets for the longest window and coarser ones for
-  the compliance window as state (D42), so every alert says which windows burned, how fast, and
-  how much budget is left. A new anomaly or SLO rule is **warmed from history** before its first
+  ticket 1 d / 2 h at 3× and 3 d / 6 h at 1×) from **one query per rule per tick**, the events of
+  the last interval and again of those in the two minutes before it, and keeps each series' buckets
+  for the longest window and coarser ones for the compliance window as state (D42), so every alert
+  says which windows burned, how fast, and how much budget is left. A bucket is the difference of a
+  counter's values at its two ends, not PromQL's extrapolated `increase` inside it, so every event is in
+  exactly one, with samples less than five minutes apart that arrive within about two minutes. An alert of good
+  and total events must also hold without the newest bucket, since the good count can arrive after the total, and a bucket seen only once does not count. A
+  rule with no events to judge says so and is not `ok` (D117a). A new anomaly or SLO rule is **warmed from history** before its first
   evaluation: its look-back is read at its interval, its series counted first when the rule's
   bound would cut it into windows, every query it fetches planned first (viz-query's
   `/api/v1/plan`) and the run refused whole over a budget, never fetched in part, then fed through

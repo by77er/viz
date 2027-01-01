@@ -15,6 +15,7 @@ Durable Object.
 | `src/batch.ts` | Canonical labels, series ids, `Collector` (validation shared by all decoders), `VZB1` encoder and batch splitting |
 | `src/prw.ts` | Remote Write 1.0 decoder |
 | `src/otlp.ts` | OTLP metrics decoders (protobuf, JSON), OpenTelemetry → Prometheus mapping, response bodies |
+| `src/distribution.ts` | One OTLP histogram or summary point between the wire and the series table: its checks, the `le` and `quantile` texts, the values of its rows, and what a refused point's sender is told |
 | `src/route.ts` | Pool maps, routing, room reserved on every shard before a multi-batch request appends (D77), concurrent appends, epoch refetch |
 | `src/early.ts` | Refusing a body this isolate saw refused (a full buffer, or the tenant's rate) before it is decoded, while its shards would still refuse it (D77) |
 | `src/pb.ts`, `src/snappy.ts` | Protobuf wire reader and snappy block decompressor; no dependencies |
@@ -27,6 +28,7 @@ Durable Object.
 | `src/logs.ts` | OTLP/HTTP logs (protobuf, JSON) and Loki push (protobuf, JSON) → validated log records → `VZB1` signal 3 batches; the OTLP-to-labels mapping |
 | `scripts/otel-corpus.mjs` | The cross-language corpus: random requests encoded with protobufjs, decoded by this code into batches, with the expected rows (`engine/storage/readback`) |
 | `bench/otel.mjs` | Decode CPU per request for traces, logs and Loki push |
+| `scripts/prometheus-otlp.mjs` | The same random OTLP requests to a Prometheus server and to this decoder, compared sample by sample |
 | `scripts/senders/statuses.mjs` | What released senders do with each status ("What senders do with each status"): Prometheus, the Collector, Alloy, Promtail, and the Python and Node SDKs in `sdk.py` and `sdk.cjs` beside it, run against a server that refuses on purpose |
 
 There are no runtime dependencies. `snappyjs` and `protobufjs` are dev dependencies, used
@@ -93,9 +95,13 @@ becomes `job` and `service.instance.id` becomes `instance`. Every other resource
 and every point attribute becomes a label with a sanitised name; a point attribute
 replaces a resource attribute of the same name, and two attributes that sanitise to one
 name are joined with `;`. A point flagged `NO_RECORDED_VALUE` becomes a staleness marker.
-Timestamps are floored from nanoseconds to milliseconds exactly. Histograms, exponential
-histograms, summaries, delta sums, sums without a temporality and points without a value
-are counted in `partial_success`, with the reasons in `error_message`.
+Timestamps are floored from nanoseconds to milliseconds exactly. Cumulative histograms with
+explicit buckets become `_bucket`, `_sum` and `_count` series and summaries become `quantile`,
+`_sum` and `_count` series, a point whole or not at all, labelled with their instrumentation scope
+("Histograms and summaries"). Exponential histograms, sums and histograms with delta or no
+temporality and points without a value are counted in `partial_success`, with the reason and what to
+change in `error_message`. A gauge or sum that shares a series with another metric of the request is
+stored, and the text says so.
 
 **Limits** (defaults, all overridable through `INGEST_LIMITS`):
 
@@ -103,15 +109,18 @@ are counted in `partial_success`, with the reasons in `error_message`.
 |---|---|---|
 | `maxBodyBytes` (as received) | 8 MiB | 413 |
 | `maxDecompressedBytes` | 8 MiB (was 32 MiB; D71) | 413; checked before snappy allocates and while gzip inflates |
-| `maxDecodedBytes` | 16 MiB (D71) | 413, nothing appended: the series table (metrics, Remote Write included), or the entries and rows (spans, logs), counted as they are built |
+| `maxDecodedBytes` | 16 MiB (D71) | 413, nothing appended: the series table (metrics, Remote Write included), or the entries and rows (spans, logs), counted as they are built. Not for OTLP histograms and summaries: one that does not fit after the gauges and sums is refused on its own (D108) |
+| `maxAppendBytes` | 48 MiB (D108) | 413, nothing appended: all batches of the request together (every signal) |
+| `maxLabelBytes` | 128 MiB (D108) | OTLP metrics: the label bytes read to find the series of the points, those of a resource again for each of its points. For a gauge or sum 413, nothing appended; a histogram or summary is refused on its own |
+| series compared in vain (constant, `MAX_COMPARED`) | 131,072 entries or bytes of them (D108) | 413, nothing appended (metrics, Remote Write included). "Memory per request" |
 | `maxJsonTokens` | 1,048,576 (D71) | 413 before parsing: structural characters (`{ [ , :`) of a JSON body outside strings |
-| values per item (constant, `DECODE.maxValues`) | 65,536 key-value entries and array elements, as received | that data point is rejected ("label set too large to fit one batch"); a resource over it rejects all its points. Counted before anything is built ("Memory per request") |
-| `maxSeries` per request | 100,000 | 413 |
-| `maxSamples` per request | 500,000 | 413 |
+| values per item (constant, `DECODE.maxValues`) | 65,536 key-value entries and array elements, as received | that data point is rejected ("label set too large to fit one batch"); a resource with one of its scopes over it rejects all points of that scope. Counted before anything is built ("Memory per request") |
+| `maxSeries` per request | 100,000 | 413; an OTLP histogram or summary is refused on its own, as above |
+| `maxSamples` per request | 500,000 | the same |
 | `maxLabelsPerSeries` | 128 (the contract's ceiling; cannot be raised) | that series is rejected |
 | `maxLabelNameBytes` / `maxLabelValueBytes` | 1,024 / 8,192 (the contract's ceilings; cannot be raised) | that series is rejected |
 | `acceptBackMs` / `acceptAheadMs` | 1 h / 5 min, always clamped to 0..253,402,300,799,999 | that sample is rejected |
-| `maxBatchBytes` | `MAX_BATCH_BYTES` = 1 MiB, imported from `shard/src/shard.ts` (cannot be raised) | the slot's rows are split into several batches |
+| `maxBatchBytes` | `MAX_BATCH_BYTES` = 1 MiB, imported from `shard/src/shard.ts` (cannot be raised) | the slot's rows are split into several batches; the rows of one histogram or summary are never split, so one that needs more than a batch is refused |
 
 **Contracts v2** (`contracts/BATCH.md`), all through `src/limits.ts` `CONTRACT`:
 
@@ -137,8 +146,9 @@ are counted in `partial_success`, with the reasons in `error_message`.
   limit.
 
 **Routing and append.** The routing key of a series is `job=<job>\0instance=<instance>`.
-Rows are grouped by `slotFor(map, tenant, key)`, each slot gets its batches in arrival
-order, and slots are appended concurrently. The fingerprint is the SHA-256 hex of the
+Rows are grouped by `slotFor(map, tenant, key)`, each slot gets its batches one after another,
+the points of a series next to each other and otherwise in arrival order, and at most six slots are
+appended to concurrently. The fingerprint is the SHA-256 hex of the
 batch bytes. The pool map comes from `pool:<tenant>`, else `DEFAULT_POOL`, cached for 30 s.
 A tenant whose own map is present but unreadable gets 503 rather than falling back to the
 shared pool.
@@ -163,6 +173,76 @@ shared pool.
 
 A 2xx is sent only after every append has returned `ok`.
 
+## Histograms and summaries (D108, 2026-12-24)
+
+An OTLP histogram or summary is one data point that Prometheus keeps as several series. Why each rule is
+as it is: `design/DECISIONS.md` D108. That the rows of a point stay together: `contracts/BATCH.md`,
+"Points of several series".
+
+| Point | Stored as |
+|---|---|
+| histogram with explicit buckets, cumulative | `<name>_bucket` with the cumulative count for each bound (`le`) and for `le="+Inf"`; `<name>_sum`, if the point has a sum; `<name>_count` |
+| summary | `<name>` with its value for each `quantile`; `<name>_sum`; `<name>_count` |
+| either of them, flagged `NO_RECORDED_VALUE` | a staleness marker on each of those series, and on `_sum` whether or not the point has one. Its bucket counts may be missing |
+| exponential histogram, delta or no temporality, a malformed point | nothing. Counted in `partial_success` with the reason |
+
+**Implemented.**
+
+- **Names, units and labels** are those of a gauge or a sum, except that the unit `1` adds no `_ratio` and that
+  the instrumentation scope is in the labels: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
+  `otel_scope_<attribute>`, each if the scope has it. An attribute of the scope named `name`, `version` or
+  `schema_url` is dropped, as the mapping specification says. Where a point, its scope and its resource have the
+  same label, the point's is stored, then the scope's.
+- **Values.** Bucket counts are added as 64-bit integers and rounded once, to the nearest double. `le="+Inf"`
+  and `_count` are the point's `count`, even when the buckets add up to something else. The eight bytes of
+  the sum are copied.
+- **`le` and `quantile`** are OpenMetrics canonical numbers: `0.005`, `1.0`, `10.0`, `1e+06`, `+Inf`. This is
+  how Prometheus writes them for a target it scrapes, so a metric has the same series whichever way it
+  came. An attribute of the sender's own that is named `le` gives way on the bucket series and stays on the
+  sum and the count (the same for `quantile`).
+- **Whole or not at all.** The rows of a point go into one batch, or the point is refused. When a shard refuses
+  one of its series for the active-series limit, all its rows are left out, those of active series too. A
+  refused point counts as one in `rejected_data_points`, however many series it has.
+- **Gauges and sums first.** A request is read twice: its gauges and sums, then its histograms and
+  summaries, which take what is left of `maxSeries`, `maxSamples`, `maxDecodedBytes` and `maxLabelBytes`. Those that do
+  not fit are refused one by one. Only what is counted for the whole request makes a histogram part of a 413:
+  `maxAppendBytes`, and series compared in vain.
+- **What cannot be read costs its points, not the request.** In a histogram, a summary or a scope, bytes that are
+  not UTF-8 become U+FFFD; a value nested more than 16 deep, or a JSON field of the wrong type, refuses the points
+  it belongs to. The gauges and sums beside them are stored.
+- **Two metrics in one series.** Gauges and sums have no scope in their labels, as before, so that their series
+  stay the ones they were. Where two metrics of a request (another scope, name, unit or type) send the same series,
+  the points of both are stored in it, of two at one time readers take the last, and the answer says so: a
+  `partial_success` with a count of 0. A histogram or summary that no label tells from another metric's is refused.
+  A scope is its name, version, schema URL and attributes, in any order; the decoder keeps a hash of the metric for
+  each series, eight bytes. This is seen within one request only.
+- **Attributes that become one label** are joined with `;` in the order of their keys on a histogram, a summary
+  and their scope and resource, as the specification says; on gauges and sums as they arrive, as before.
+
+| Reason in `error_message` | The point |
+|---|---|
+| `exponential histogram (not stored: send explicit buckets, …)` | an exponential histogram. The text names the SDK's environment variable |
+| `data point with delta temporality (cumulative is required: …)` | a sum or histogram with delta temporality. The text names the SDK's environment variable and the Collector's processor |
+| `sum or histogram without an aggregation temporality` | neither delta nor cumulative |
+| `histogram whose bucket counts do not match its bounds (…)` | not one more count than bounds; no counts and no bounds is a histogram with only `+Inf` |
+| `histogram whose bounds are not in increasing order` | a bound that is not above the one before it, or is NaN |
+| `summary that gives one quantile twice` | |
+| `histogram or summary data point of a series that another metric of the same request already sent (…)` | no label tells the two metrics apart; the first is kept |
+| `malformed OTLP JSON: …` | a field of a histogram, a summary or their scope that is not what OTLP says it is |
+| `histogram or summary with too many buckets or label bytes to fit one batch` | its rows and series need more than `maxBatchBytes`: some 3,500 buckets with 250 bytes of labels |
+| `histogram or summary that did not fit the limits of one request (send fewer data points per request: …)` | the room above is used up. The text names the Collector's settings |
+
+One text comes with points that are stored: `data points of gauges or sums stored in a series that another metric
+of the same request sends too, …`, with an attribute that would tell the two apart and the Collector's `transform`
+processor.
+
+Each reason comes with how many points it refused and the name of the first metric, for example `2
+exponential histogram (…), first in http_server_request_duration_seconds`. The reasons of gauges and sums
+(time, labels, too many values) apply as well.
+
+**Not implemented.** Exponential histograms (they need native histograms in the batch format, the files and the
+query engine), delta temporality (it needs a running total per series), exemplars, `min`, `max` and start
+times; the scope of gauges and sums, so two libraries that send the same one are one series. D108 says what each would take.
 ## What senders do with each status (D116, 2026-12-24)
 
 Whether data survives a refusal is the sender's doing, and senders differ. **Measured here** with the
@@ -347,11 +427,14 @@ the tenant's limit: `limits:<tenant>` in KV = `{ "active_series": N }`, default
 not "no limit". The share is the limit divided evenly over the tenant's slots, rounded up.
 
 When a shard answers `series_limit` it has stored nothing of that batch and names the new
-series that do not fit. `edge` marks those series, rebuilds its batches without them and
-appends again (at most three rounds, then the request is answered 503 for a retry). So a
-tenant at its limit keeps writing the series it has; only new series are dropped. Batches
-that come out byte-identical are recognised by their fingerprint; the rest are stored
-again and de-duplicated on read, as with any retry. The sender is told:
+series that do not fit. `edge` leaves the points that need one of them out (a histogram or a
+summary whole) and sends the rest of that batch again, before the next one, so no batch takes room
+that an earlier one counted on and no batch that was stored is sent again. A batch is sent at most five
+times (`MAX_SENDS`): from the third on with the count the shard last gave as its limit, so that the
+shard names every new series at once. That happens only if other requests take the room meanwhile;
+when the fifth is refused too, the request is answered 503 for a retry. So a tenant at its limit keeps
+writing the series it has; only new series are dropped. A series with points in two batches counts as
+refused where it was and as stored where it was. The sender is told:
 
 | Protocol | Answer |
 |---|---|
@@ -359,8 +442,8 @@ again and de-duplicated on read, as with any retry. The sender is told:
 | OTLP | **200** with `partial_success`: `rejected_data_points` includes the refused points and `error_message` carries the same text |
 
 Why the shard returns ids and `edge` filters, rather than `edge` splitting batches per
-series: `design/DECISIONS.md` D21. `test/limit.test.ts` (6 tests); mutants in
-`stack/scripts/mutants.mjs limit`.
+series: `design/DECISIONS.md` D21. `test/limit.test.ts` (11 tests); mutants in
+`stack/scripts/mutants.mjs limit` and `scripts/mutants.mjs 'points (D108): W'`.
 
 ## Memory per request (decode limits, D71; review M-3)
 
@@ -379,6 +462,21 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
   `maxDecodedBytes`. A request's entries, streams, rows and series table count against that limit.
   Nothing refers to the body after decoding, and `index.ts` lets it go before the shards are
   written.
+- **At most six batches at once** (D108, every signal). A batch repeats the labels, or the resource, of what it
+  has rows of, so together they can be several times the decoded data. `edge` first plans them: which rows are in
+  which. Of a request of up to six it makes all, once. Of a larger one it makes each for its fingerprint and size,
+  lets it go, and makes it again when it is sent, one for each shard and at most six shards at a time; the
+  memory of a batch is given back when the shard has answered, not when the garbage collector comes to it. While
+  the fingerprints are made it can be seven: the six that are kept until it is known that there are more, and the one in hand.
+  The points of one series are put next to each other first, in the order they arrived, so that its labels are in as
+  few batches as can be. All of them together are at most `maxAppendBytes`.
+- **The series table** grows by doubling up to its limit, and what it did not need is given back once the request
+  is read, if that is more than 2 MiB. A series is found again by 30 bits of its hash mixed with two numbers chosen for the
+  request, and then by comparing its entry; what is compared in vain is counted (`MAX_COMPARED`).
+- **Labels are read only for a point that is stored** (OTLP metrics): its value and its time are looked at first, a gauge or sum
+  point with the attributes of the one before it has that one's series, and `maxLabelBytes` bounds the rest. The name of a
+  metric is made once for each of its types, however many data messages it has, and put before the labels of a point
+  only if another one stands there; it counts each time.
 - **Names and values up to their limits** (`src/text.ts`). A label name, a label value, a metadata name
   or value, a log line, an attribute's typed or plain JSON is built up to its own limit and at most a
   piece of 1,024 characters more: that is enough to refuse it, and what follows is not built. The JSON
@@ -399,14 +497,16 @@ What a request holds is bounded whatever its body's shape (`contracts/BATCH.md`,
 **The model.** While it decodes, a request holds its body as received (at most `maxBodyBytes`,
 8 MiB) and decompressed (at most 8 MiB; gzip inflates through chunks of up to as much again), the
 decoded data so far (at most `maxDecodedBytes`, 16 MiB, in a buffer at most one row larger), and
-V8 heap: for protobuf, the item being decoded (at most 65,536 values; every protobuf body measured
-peaks at 6.9 MiB or less in workerd), for JSON, the parse tree (28.2 MiB at the token limit, the
-worst shape found) and the body's text (up to 8 MiB more, modelled). While the shards are written
-it holds the decoded data and its batches (about as large again) and no body. All but the V8 heap
-are ArrayBuffers. With every limit reached at once that is about 50 MiB for protobuf and 80 MiB for
-JSON (modelled from the parts); two such requests do not fit one 128 MB isolate. Realistic
-requests of 8,200 items (measured here) peak at 1.4 to 3.2 MiB of V8 heap as protobuf and 8.1 to
-17.1 MiB as JSON in workerd, and decode into 1.9 to 3.7 MiB (`Decoded` in the harness).
+V8 heap: for protobuf, the item being decoded (at most 65,536 values) and a few numbers for each
+series (at most 100,000; a protobuf body of as many series as a request may have peaks at 12.4 to 24.2
+MiB in workerd, every other one measured at 8.9 MiB or less), for JSON, the parse tree (28.2 MiB at
+the token limit, the worst shape found) and the body's text (up to 8 MiB more, modelled). While the
+shards are written it holds the decoded data and at most six batches (6 MiB) and no body. All
+but the V8 heap are ArrayBuffers. With every limit reached at once that is about 65 MiB for protobuf
+and 95 MiB for JSON, both while it decodes (modelled from the parts, which no one body measured reaches together); two such
+requests do not fit one 128 MB isolate. Realistic requests of 8,200 spans, records, entries, gauges or sums
+(measured here) peak at 1.4 to 3.2 MiB of V8 heap as protobuf and 8.1 to 17.1 MiB as JSON in workerd,
+and decode into 1.9 to 3.7 MiB (`Decoded` in the harness). Histograms take more ("With histograms", below).
 
 **Measured here** (`node bench/memory.mjs`; 2026-11-19, one run per case; workerd 2026-11-17 local,
 V8 heap only, from `--trace-gc`: "peak" is the largest heap a GC saw before collecting, garbage
@@ -460,6 +560,26 @@ million metadata pairs have empty values (dropped by the mapping; before, the en
 without them). Every other outcome is the same, and so are the batches of every realistic body
 (`bench/differential.mjs`). Node decode time is wall time of one synchronous run on a shared machine at load 7 to 9.
 
+**With histograms** (D108; measured on a GitHub runner, 2026-12-24, the same harness, workerd 2026-11-17 local). A point
+of the shape SDKs report by default (the 14 bounds of the HTTP conventions, 4 attributes, a scope with a name and a
+version, a resource of 5 attributes) is 17 rows and about 5.4 KiB of series table, against about 270 bytes for a gauge.
+
+| Body | Size | Rows stored | Points refused | Decoded | workerd, V8 heap peak / live / retained (MiB) | Node |
+|---|---|---|---|---|---|---|
+| 100,000 gauge points, no two alike | 3.23 MiB | 100,000 | 0 | 4.28 MiB | 12.4 / 8.6 / 3.7 | 21.0 / 13.3 / 7.3 |
+| histogram points of 400 bounds, no two alike | 3.98 MiB | 100,098 | 400 | 6.20 MiB | 16.9 / 16.7 / 3.9 | 23.3 / 11.0 / 7.4 |
+| 250 such points as JSON | 2.15 MiB | 100,098 | 1 | 5.25 MiB | 16.5 / 8.6 / 3.9 | 22.8 / 17.9 / 7.5 |
+| one histogram point of 4 MiB of buckets | 4.00 MiB | 0 | 1 | 0 | 0.6 / 0.1 / 0.1 | 1.1 / 0.2 / 0.1 |
+| 1,000 points as an SDK reports them | 410 KiB | 17,000 | 0 | 5.31 MiB | 3.5 / 1.6 / 1.2 | 5.0 / 3.1 / 2.1 |
+| the same as JSON | 577 KiB | 17,000 | 0 | 5.31 MiB | 4.1 / 2.2 / 1.2 | 8.1 / 4.3 / 2.1 |
+| 8,200 such points | 3.27 MiB | 51,017 | 5,199 | 16.00 MiB | 8.9 / 5.0 / 2.5 | 12.2 / 6.7 / 4.6 |
+| the same as JSON | 4.59 MiB | 51,017 | 5,199 | 16.00 MiB | 17.9 / 9.5 / 2.5 | 37.2 / 21.6 / 4.6 |
+
+The first row is a request `main` accepts too, which had not been measured: 12.5 / 8.7 / 3.7 there (measured here).
+The peak of the second moves with what V8 has not collected yet: 15.9 to 24.2 MiB in eight runs here (30.0 to 37.4 in
+Node). So `bench/memory.mjs --check` allows a request of 100,000 rows or more the budget of a JSON body, 32 MiB in
+workerd.
+
 Not measured: anything on Cloudflare (the isolate's memory as Workers reports it, under concurrent
 requests); ArrayBuffers in workerd (no API; the harness prints Node's).
 
@@ -488,8 +608,8 @@ could store the first and refuse the second.
   drops a grant on a refusal under it).
 - **429 only if nothing was stored.** `appendAll` tracks whether any attempt newly stored a batch (an
   `ok` that is not a duplicate, or an append that threw). A full buffer after that, in any attempt
-  (re-route on a stale epoch, re-split on `too_large`, the active-series rounds, including the
-  third-round give-up that was a 429), is answered **503 `ingest buffer filled while the request was
+  (re-route on a stale epoch, re-split on `too_large`, the active-series limit, including giving up
+  after a batch's fifth send), is answered **503 `ingest buffer filled while the request was
   being appended; retry the whole request`** with the shard's `Retry-After`. The `unavailable`
   outcome now carries an optional `retryAfterMs`.
 - **Skew.** A shard without `reserve` (a release before D77 still running during a deploy), an error
@@ -645,9 +765,10 @@ Conflict risk with the unmerged branches: none in `edge/`.
   append ("A 429 stores nothing; a known refusal is not decoded again").
 
 - Remote Write 2.0 (415), native histograms, exemplars, metadata.
-- OTLP histograms, exponential histograms, summaries and delta sums (reported in
-  `partial_success`). Scope attributes, `target_info`, start timestamps and exemplars
-  are ignored. zstd is refused with 415.
+- OTLP exponential histograms, and sums and histograms with delta temporality (refused in
+  `partial_success` with what the sender can change; D108 has what each would need). Exemplars, a
+  histogram's minimum and maximum, start timestamps, `target_info` and the scope of gauges and sums are
+  ignored without a word in the answer. zstd is refused with 415.
 - OTLP/gRPC. OTLP traces and logs and Loki push are decoded and appended, but only behind
   `INGEST_SIGNALS` (on in production from #21, D91; off by default elsewhere); stage 2 drains their shards into the ledger, `query/` reads
   them behind `QUERY_SIGNALS` (D62), the gateway routes both (stage 3), and the publisher reads
@@ -780,8 +901,8 @@ the file. Every one makes at least one test fail.
 | 17 | Empty-valued labels kept |
 | 18 | Series id without the separator after the value |
 | 19 | Series id without the carry between its two halves |
-| 20 | OTLP histograms dropped without being counted |
-| 21 | Delta sums stored as if cumulative |
+| 20 | OTLP exponential histograms dropped without being counted |
+| 21 | Delta sums and histograms stored as if cumulative |
 | 22 | Remote Write 204 despite rejected samples |
 | 23 | Sample value passed through a JS number (NaN payload lost) |
 | 24 | Batches not split at the size limit |
@@ -1191,6 +1312,199 @@ patch, no conflicts): `npx tsc --noEmit` clean, `npx vitest run --maxWorkers=2` 
 (main's 71 and these 13), and `bench/differential.mjs origin/main` above shows the decoded batches
 equal `main`'s. Its contract text is `contracts/BATCH.md`, "Decode limits" (the metrics bullets).
 
+### Histograms and summaries (D108, 2026-12-24; the bounds and the repairs of its review 2026-12-31)
+
+```
+npx tsc --noEmit && npx vitest run --maxWorkers=2 --fsModuleCachePath <a fresh directory>
+node scripts/prometheus-otlp.mjs http://127.0.0.1:9090 --seeds 1000        # random requests, a Prometheus server beside it
+go run scripts/canonical-numbers.go > test/canonical-numbers.json           # how Go writes 469 numbers
+node bench/differential.mjs origin/main --gauges-and-sums --seeds 1         # everything else is as it was
+node bench/memory.mjs --check
+node scripts/mutants.mjs 'points (D108)' && node scripts/mutants.mjs 'cost (D108)'   # on a copy outside the checkout
+```
+
+**Last run, here, 2026-12-31: 297 passed, 0 failed in 24 files; `tsc --noEmit` clean.** What is about D108:
+
+- `test/histograms.test.ts`: the rules one by one, the last ones through the Worker with real shards.
+- `test/histograms-model.test.ts` against `test/histogram-model.ts`, a second implementation of the mapping that shares
+  no code with `src/`. Random requests, each as protobuf with packed and with unpacked numbers and as JSON, give
+  exactly the model's rows and its count of refusals; cut into batches of any size, no batch ends inside
+  a point. Requests with little room beside their gauges are never a 413 and hold the points the model says. Requests
+  with random series refused lose exactly the points that need them.
+- `test/request-cost.test.ts`: what one request may cost. How many batches are in memory, that a request of up to six
+  makes each once, that the points of a series are in as few batches as can be, both byte limits at their edge for every
+  signal, which points have their labels read, how the series table grows, series that share a hash, and that the place of a
+  series is another in each request.
+- `test/limit.test.ts`: the active-series limit. Random requests over one to three shards, against stand-in shards that only
+  meter series: every request is answered with exact counts, each point is stored whole or not at all, one whose series
+  are all active always is, and no batch that was stored is sent twice.
+- `test/fixtures.json` has two histograms, a summary and an exponential histogram written by protobufjs.
+
+**Against Prometheus** (`scripts/prometheus-otlp.mjs`, 2026-12-24, before the repairs; 6,000 random requests, 117,202 points, 630,692 samples, 415,937 of them
+with a scope's labels): what Prometheus 3.17.0 stored and what these decoders make of the same bytes are equal sample by
+sample. So are 1,000 requests with a build of Prometheus' main branch that writes canonical `le`. Both ran with
+`promote_scope_metadata: true`; the labels it also puts on gauges are left out of the comparison. The program leaves out what the two answer
+differently on purpose (malformed points, exponential histograms, delta, the sum of a stale point, a point's attribute with
+the name of a scope's label); `spikes/s31-otlp-histograms/README.md` has those one by one, and the same comparison with real
+SDKs, the Collector and Grafana. Again on 2026-12-31 with the repairs, here: 1,000 requests, 17,707 points, 93,740 samples, none different from
+3.17.0 or from the build of the main branch, and none from 3.17.0 after the second review's repairs.
+
+**What did not change.** `bench/differential.mjs origin/main --gauges-and-sums --seeds 1` (here, 2026-12-31) compares what each series
+and stream is stored as, the counts and the answer, for metrics without histograms, traces, logs, Loki push and Remote Write.
+Of 10,248 requests 9,991 are the same and 219 differ in the text of a reason only: a point without a value, or outside the accept window,
+is named for that now, whatever is wrong with its labels. 38 differ, all of them damaged protobuf
+bodies: the scope of a metric is read now, so 21 that were stored are 400, and 17 are 400 with another text. A gauge or sum without a
+name is refused now. In 110 requests the rows of a batch are in another order, because the points of a series are put together.
+
+**Decode time of ordinary bodies** (Node 22, here, 2026-12-31, medians of 40, `main` (2378991a) and this branch by turns, milliseconds):
+
+| Body | Decoding, before and now | Batches, before and now |
+|---|---|---|
+| OTLP metrics, protobuf, 8,200 points | 27.8, 29.0 | 2.3, 2.6 |
+| OTLP metrics, JSON | 36.7, 39.0 | 2.4, 2.8 |
+| OTLP traces, protobuf, 8,200 spans | 43.8, 42.7 | 7.7, 6.9 |
+| OTLP traces, JSON | 85.0, 89.3 | 7.9, 7.0 |
+| OTLP logs, protobuf, 8,200 records | 40.6, 30.2 | 5.6, 4.9 |
+| OTLP logs, JSON | 58.9, 55.2 | 5.0, 4.3 |
+| Loki push, snappy and JSON, 8,200 entries | 11.4, 11.2 and 13.0, 13.3 | 3.8, 3.5 and 3.9, 3.5 |
+| OTLP histograms, protobuf, 1,000 and 8,200 points | 0.2, 29.3 and 1.3, 118.5 | none before; 5.8 and 17.9 |
+
+Histograms were counted and not stored before. `main` was without the change to the metadata of logs. On the loaded machine a difference under a fifth says little. Before `main` was merged, a body of 15,200 points and
+one of Remote Write with 16,000 samples took 46.1 and 46.2, and 18.8 and 18.9.
+
+**Memory.** `bench/memory.mjs --check`, here, 2026-12-31: every case within its heap budget. 8,200 default histogram points peak at 8.9 MiB of V8 heap
+in workerd (the harness keeps all batches, where the Worker holds at most six). On Cloudflare, with the six-batch rule, ten default Collector batches at
+once left the isolates of the request path at 71 MiB or less (`spikes/s31-otlp-histograms/README.md`, "The second stage").
+
+**What a request at `maxLabelBytes` costs** (Node 22, here, 2026-12-31, CPU time to the 413, three runs each): with a resource of 120 labels of two
+characters 0.71 to 0.80 s, or 0.84 to 1.13 s if they are not ASCII; with 16 labels of 8,000 bytes 0.44 to 0.48 s, or 0.58 to 0.59 s; with 17 ordinary ones
+0.56 to 0.57 s. These are times of this machine; the CPU time of a Worker is another figure. 50,000 data messages of one metric with a name of 8,000 characters take 0.02 s if no point
+in them can be stored, and 0.35 to 0.44 s, to the limit, if each needs the name again.
+
+**What finding a series costs** (Node 22, here): a request of 100,000 ordinary series takes 0.19 to 0.20 s, 0.21 s before. One whose series
+all share a hash is a 413 after 0.02 to 0.03 s.
+
+**Mutants** (`scripts/mutants.mjs`, here, 2026-12-31, on a copy outside the checkout whose unmutated tests had passed first, no module
+cache): **105 of 105 killed.** "The model" is `test/histograms-model.test.ts`. The third column is the first test that failed.
+Three more survived and are gone with what they were about: two lines that forgot the name of a metric between scopes, though each scope names its
+metrics anew, and the order in which replaced labels get their own values back, of which none is replaced twice any more.
+
+| | Mutant | Caught by |
+|---|---|---|
+| H1 | bucket counts not cumulative | the model: its rows, exactly |
+| H2 | no carry between the halves of a cumulative count | the model: its rows, exactly |
+| H3 | counts rounded to doubles before they are added | the model: its rows, exactly |
+| H4 | +Inf is the sum of the buckets, not the count | the model: its rows, exactly |
+| H5 | a sum of 0 stored for a histogram without one | the model: its rows, exactly |
+| H6 | a summary without a sum gets no _sum | without quantiles only the sum and the count; a summary always has a sum |
+| H7 | a last bound of +Inf stored as a second +Inf bucket | the model: its rows, exactly |
+| H8 | le as JavaScript writes the number | the model: its rows, exactly |
+| H9 | le has no exponent below 1e21 | the model: its rows, exactly |
+| H9b | le has an exponent of one digit | the model: its rows, exactly |
+| H10 | the sum of the point before is kept | the model: its rows, exactly |
+| H11 | a quantile without a value gets the one of the point before | the model: its rows, exactly |
+| H12 | unpacked bucket counts not read | the model: its rows, exactly |
+| H13 | 64-bit counts of JSON read as doubles | adds counts as 64-bit integers, and rounds only the result to a double |
+| H14 | the unit 1 written as _ratio on a histogram | names: the unit is added as for a gauge, but the unit 1 gives no _ratio |
+| H15 | a sender's own le on the bucket series as well | the model: its rows, exactly |
+| H16 | a sender's own le lost from the sum and the count | the model: its rows, exactly |
+| H17 | a resource's own le lost after a refused point | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| S1 | a stale point leaves its _sum alone | the model: its rows, exactly |
+| S2 | a stale point needs its counts | ends every series the metric may have, the sum included, without needing counts |
+| S3 | NO_RECORDED_VALUE ignored on a histogram or summary | ends every series the metric may have, the sum included, without needing counts |
+| R1 | bounds out of order accepted | the model: its rows, exactly |
+| R2 | a bound given twice accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R3 | a first bound of NaN accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R4 | counts that do not match the bounds accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R5 | bounds without any counts accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R6 | one quantile twice accepted | a point that is not a histogram or a summary is refused, not repaired |
+| R7 | a histogram outside the accept window stored | a JSON field of the wrong type is named |
+| R8 | the first metric refused for a reason not named | partial_success counts data points, not series, and names the first metric of each reason |
+| R9 | more buckets held than a batch can have | a point of more rows than one batch holds is refused, however many buckets the sender claims |
+| W1 | no check for room: a histogram over the limits is a 413 | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W2 | a sender's own le not in the room asked for | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W3 | a point of more than one batch accepted | fill what the gauges leave of the request limits, a point at a time, and are never a 413 |
+| W4 | histograms decoded before gauges | the model: its rows, exactly |
+| W5 | the rows of a point not marked as one | the model: its rows, exactly |
+| W6 | at the series limit only the refused series' rows left out | at the active-series limit lose the points of the refused series, whole, and nothing else moves |
+| W7 | partial_success counts samples, not points, at the series limit | at the active-series limit a point is left out whole, the rows of its active series too |
+| W8 | a batch is sent once at the series limit | R2: a metrics request at the active-series limit (its batches sent again, then 400): no grant is left, and another tenant is not refused for load |
+| W9 | a batch sent again until it is given up | R5: the edge gives up at the active-series limit when other senders keep taking the room: 503, which says that nothing was stored only if that is so |
+| W10 | the limit is not lowered when others take the room | leaves no room from the third time on, when others take what there was |
+| W11 | a batch refused for the series limit is dropped whole | Remote Write: 400 (not retried) naming the limit when new series do not fit; existing series are written, also at the limit (review R-4) |
+| W12 | only the last refusal is reported | a request of many batches at the limit is answered at once: every point is stored whole or counted |
+| W13 | what the attempt before a newer map was refused is reported | reports only what the attempt that counts was refused, when the shard map is a newer one |
+| W14 | the count of the last shard reported, not of the fullest | names the count of the fullest shard, whichever answered last |
+| C1 | the scope not on the series of a histogram (protobuf) | the model: its rows, exactly |
+| C2 | the scope on gauges and sums as well | the model: its rows, exactly |
+| C3 | a gauge or sum of two metrics in one series: the sender is not told | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C4 | a histogram of another metric written over the first | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C5 | only a histogram's first series looked up | a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one |
+| C6 | only a histogram's first series taken | a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one |
+| C7 | a series goes to each metric that is noted | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C8 | a scope known by its name alone | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C9 | a scope's attributes do not make it another | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C10 | the order of its attributes makes a scope another | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C11 | the fields of a scope run together | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| C12 | an attribute called name in the place of the scope's name | the model: its rows, exactly |
+| C13 | the same, only of a scope without a name | the model: its rows, exactly |
+| C14 | a field the scope does not have hides the resource's label | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C15 | the resource's label wins over the scope's | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C16 | the resource's label stays replaced under the next scope | of a label that a point, its scope and its resource all give, the point's is stored, then the scope's; the next one has its own again |
+| C17 | the labels of the last scope looked for under the next | the model: its rows, exactly |
+| C19 | a scope with too many attributes accepted | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C20 | a scope counted without its resource (protobuf) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C21 | a scope counted without its resource (JSON) | is read wherever its fields stand in the message, and counted with its resource against the decode limit |
+| C22 | the scope's fields read only where they stand before the metrics | the model: its rows, exactly |
+| N1 | the marks of a point's rows lost when the arrays grow | the model: its rows, exactly |
+| N2 | the metrics of the first series forgotten when the array grows | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| N19 | the stale flag seen only when it is the only one | ends every series the metric may have, the sum included, without needing counts |
+| N21 | counts past 2^64 do not wrap | adds counts as 64-bit integers, and rounds only the result to a double |
+| U1 | a scope that is not UTF-8 refuses the request | bytes that are not UTF-8 become U+FFFD |
+| U2 | a histogram that is not UTF-8 refuses the request | bytes that are not UTF-8 become U+FFFD |
+| U3 | a value nested too deep is stored | a value nested more than 16 deep counts as too many |
+| U4 | a JSON field of the wrong type is not reported | a JSON field of the wrong type is named |
+| U5 | a JSON scope that cannot be read refuses the request | a JSON field of the wrong type is named |
+| U6 | the flags of a JSON point that are not a number ignored | the flags of a JSON point may be a decimal string |
+| J1 | attributes of a histogram joined as they arrive | the model: its rows, exactly |
+| J2 | attributes of a scope joined as they arrive | are joined in the order of their names on a histogram, a summary and their scope and resource, whatever order they come in |
+| J3 | attributes of a gauge's resource joined in the order of their names | are joined as they come on a gauge or sum, as those that are stored have been |
+| G1 | a point's labels taken from a buffer they are no longer in | stores a data point of exactly 65,536 values, and refuses one more |
+| K1 | all batches of a request in memory | whatever it was decoded into: 12 shards of 4 batches |
+| K2 | every shard at once | whatever it was decoded into: 12 shards of 4 batches |
+| K3 | a batch stays in memory after it is sent | whatever it was decoded into: 12 shards of 4 batches |
+| K4 | a batch made for its fingerprint stays in memory | whatever it was decoded into: 12 shards of 4 batches |
+| K5 | the batches of a small request made twice | one of no more than six batches makes each of them once |
+| K6 | the bytes of a request's batches not limited | metrics: exactly as many are taken, one byte less is a 413 |
+| K7 | those of spans not counted | every signal: 413 that says what to do, and nothing is stored |
+| K8 | those of logs not counted | every signal: 413 that says what to do, and nothing is stored |
+| K9 | the points of a series where they arrived | puts the points of one series together, so that its labels are in as few batches as can be |
+| K10 | the labels of a point outside the accept window read | two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told |
+| K11 | the labels of the point before read again | once for points that follow one another in a series, and for each that does not |
+| K12 | a point with another attribute value taken for the one before | histograms take what the gauges and sums leave of a request, wherever they stand in it, and are never the reason for a 413 |
+| K13 | a point of another metric taken for the one before | every signal: 413 that says what to do, and nothing is stored |
+| K14 | label bytes of gauges not limited | gauges and sums past it: 413 that says what to do, nothing stored |
+| K15 | label bytes of histograms not limited between points | histograms past it are refused one by one, also in the middle of one, and the gauges are stored |
+| K16 | label bytes of a histogram not limited between its series | histograms past it are refused one by one, also in the middle of one, and the gauges are stored |
+| K17 | labels without a value not counted | counts labels without a value, which are looked at and dropped |
+| K18 | what is compared in vain not limited | compares series that share a hash up to a limit, then the request is a 413 |
+| K19 | the same places in the series table for every request | chooses the place of a series anew for each request |
+| K20 | the series table grows by an entry at the limit | grows by doubling, also at the limit, and is copied for no point of a series it has |
+| K21 | the room of the series table not given back | grows by doubling, also at the limit, and is copied for no point of a series it has |
+| K22 | a metric's name not counted | once for points that follow one another in a series, and for each that does not |
+| K23 | a metric's name written for each of its data messages | once for points that follow one another in a series, and for each that does not |
+| K24 | a metric named before a point of it is stored | not for a point that has no value or no time to be stored at |
+| K25 | the name of a metric left where the last scope had it | the name of a metric is behind the labels of its own scope and resource |
+| K26 | the comparisons that put labels in order not counted | counts what it takes to put labels in order |
+
+**The mutants of earlier changes.** The code of 19 of them moved, so their patterns were rewritten and they ran again, here, against the
+test files of the request path: 19 of 19 killed. Three of them (a label set larger than a batch, no re-split after `too_large`, an overload refusal not remembered) by files that
+the first selection left out, so they ran against the whole suite. The 16 mutants of `stack/scripts/mutants.mjs limit`: 16 of 16 killed, here.
+The others were not run again since the run of 2026-12-24, on GitHub runners, in which 124 of 127 were killed. The three that
+survived there: "2xx on shard error" and "a shard status edge does not know counts as stored" each remove one of two checks, and "JSON tokens
+counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"` catches it.
+`node scripts/mutants.mjs --check`: all 325 patterns apply.
+
 ### Names and values up to their limits (2026-12-31)
 
 `test/names.test.ts` looks at what is built and held: the size of the metrics mapper's scratch buffer,
@@ -1228,7 +1542,8 @@ only its length.
 
 Mutants (`node scripts/mutants.mjs "text: " -- test/names.test.ts test/text.test.ts test/logs.test.ts
 test/decode.test.ts test/otlp.test.ts`): 45 of 45 caught, the last eleven with `test/names.test.ts` alone;
-seven of the eleven are mutants of the independent review that the tests of its day let pass. The first
+seven of the eleven are mutants of the independent review that the tests of its day let pass. All 45 again, here, 2027-01-01, with the code
+of D108: 44 caught, the last (a name kept for one of another kind) after its test was widened. The first
 test that failed for each:
 
 | Test | Mutants it catches |
@@ -1283,7 +1598,7 @@ shared with other work):
 | 20,000 records with 2 entries of their own under a resource with 20 | 157.5 | 59.8 |
 | 1,400 records with 1 entry of their own under a resource with 100 | 73.3 | 20.7 |
 
-Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 20 of 20 caught. The first run left three
+Mutants (`node scripts/mutants.mjs "levels: " -- test/levels.test.ts`): 19 of 20 caught, here, 2027-01-01. The first run left three
 alive, all about a value that is replaced (counted beside the new one, or still refusing the record);
 the test for that was added then. The first test that failed for each:
 
@@ -1293,7 +1608,9 @@ the test for that was added then. The first test that failed for each:
 | may have 128 entries and 64 KiB together, counted in bytes | one entry more than allowed; one byte less than allowed |
 | is written once for all records, and copied into each | written again for every record |
 | costs a scope only what it brings itself | a scope without attributes writes the resource's again |
-| a data message without points names nothing | a data message without points names its metric |
+
+Not caught: a metric without points is refused. A refusal of no points counts nothing and a name is made only for a
+point that is stored, so the check that it takes away saves a little work and changes no answer.
 
 ### Decode throughput
 
@@ -1306,6 +1623,17 @@ ranges over four invocations. This is V8 but not the Workers runtime or its CPU.
 | Remote Write, 50,000 series × 1 sample | 15.7 MB, 2.4 MB snappy | 270–415 ms total | 18–28 ms |
 | OTLP protobuf, 50,000 points, one resource | 7.7 MB | 227–327 ms decode and mapping | 30–45 ms |
 | OTLP JSON, same points | 16.3 MB | 270–320 ms parse, decode and mapping | 17–21 ms |
+| OTLP protobuf, 1,000 histogram points of 14 bounds, 17,000 rows (D108) | 420 KB | 33–41 ms decode and mapping, 5 ms batches, 4 ms SHA-256 | 103–127 ms |
+| OTLP JSON, same points | 591 KB | 37–38 ms parse, decode and mapping | 65–67 ms |
+| OTLP protobuf, 8,200 such points, of which 3,001 fit one request | 3.4 MB | 123 ms decode and mapping, 19–22 ms batches, 14–17 ms SHA-256 | 48–50 ms |
+| OTLP JSON, same points | 4.8 MB | 156 ms parse, decode and mapping | 34 ms |
+
+The histogram rows are from 2026-12-24, two runs. On that day the older rows were measured with the code before D108
+(c98a86f) and with this one, by turns, two runs each: OTLP protobuf 209 and 238 ms before, 193 and 201 now; OTLP JSON
+267 and 328 before, 232 and 286 now; 50,000 series by Remote Write 268 and 380 before, 266 and 274 now. So gauges and
+sums are decoded no slower than before; the machine was loaded (a load average of 9 to 12 on 4 cores), and differences
+under a fifth say nothing. A body of histograms is dearer per megabyte because it is small for what it stores: about 25
+bytes for each row, against 154 for each point of the 50,000 above.
 
 So roughly 4–7 µs of CPU per sample, or roughly 100–150 ms per megabyte of snappy on the wire.
 Most of it is the series id: FNV-1a is one multiply per byte in a serial chain, about
@@ -1441,16 +1769,46 @@ typed, and every request's resource is hashed over its canonical JSON.
 - **CPU.** A request at the default limits (8 MiB decompressed) costs up to a few hundred
   ms of CPU by the numbers above (modelled from Node). Nothing has been measured on
   Cloudflare, and nothing has been run under concurrent load.
-- **Memory.** Bounded per request ("Memory per request", D71): about 50 MiB (protobuf) or 80 MiB
-  (JSON) with every limit reached at once (modelled from measured parts), 1.4 to 17.1 MiB of V8
-  heap for realistic requests (measured here, local workerd). Two requests at every limit do not
+- **Memory.** Bounded per request ("Memory per request", D71): about 65 MiB (protobuf) or 95 MiB
+  (JSON) with every limit reached at once (modelled from measured parts), 1.4 to 18.5 MiB of V8
+  heap for realistic requests (measured here and on a GitHub runner, local workerd). Two requests at every limit do not
   fit one 128 MB isolate; nothing was measured on Cloudflare or under concurrent requests.
 - **413 drops a sender's batch.** OTLP senders do not retry 413 (training knowledge: the
   Collector treats it as permanent and does not split the batch). A Collector whose batches
-  exceed 8 MiB decompressed, or decode into more than 16 MiB, loses them and logs why; set its
-  batch processor's `send_batch_max_size` (8,192 items is 1.3 to 7.1 MiB here). Metrics whose
-  resources carry many attributes come closest to the decoded limit, because each series copies
-  its resource (about 11.5 MiB for 8,192 points with a Kubernetes-sized resource, modelled).
+  exceed 8 MiB decompressed, or decode into more than 16 MiB, loses them and logs why; limit
+  their size (`sending_queue.batch.max_size` of the exporter, or `send_batch_max_size` of the batch
+  processor; 8,192 items is 1.3 to 7.1 MiB here). Metrics whose resources carry many attributes come
+  closest to the decoded limit, because each series copies its resource (about 11.5 MiB for 8,192 points
+  with a Kubernetes-sized resource, modelled).
+- **A large batch loses histograms** (D108). A request has room for some 3,000 default histogram points
+  with a resource of 5 attributes (16 MiB of series, measured with the bodies above) and for about 970 with the
+  resource that the Java agent sends (measured in the review), and the Collector's default batch is 8,192 items
+  with no upper bound. What does not fit is refused and named in the answer, which the Collector logs and
+  the SDKs do not show. The next export carries the totals again, but a sender whose order does not
+  change loses the same histograms every time. `docs/pages/30-ingest.md` asks for batches of 500.
+  One that repeats the same histograms, as a sender does that catches up, meets `maxLabelBytes` first, while its size, series
+  and batches are far below their limits, because the labels are read for each of a histogram's series and for every
+  export again. Measured in the review with 14 bounds and 4 attributes: of 512 histograms in 16 exports (8,192 points, 3.2 MiB)
+  with the 17 attributes of the Java agent's resource 1,958 points are refused, at 8.4 of 16 MiB of series and 10.4 of 48 MiB of
+  batches; with 17 Kubernetes and cloud attributes more, 311 of 4,096 (256 histograms, 16 exports) and 4,407 of 8,192
+  (32 exports). With a resource of 5 attributes nothing is refused (61 MiB read), and 48,000 gauge points with the largest
+  resource read 83 MiB. The labels are not read once for all the series of a histogram, because a series' hash runs over them in
+  the order of their names, with `__name__` and `le` among them.
+- **One string that is not UTF-8 in a gauge, a sum, a resource, or a metric's name or unit costs the whole
+  metrics request** (400, nothing stored), where traces and logs replace the bytes, as metrics do in what D108 added
+  (histograms, summaries and scopes).
+- **At the active-series limit a histogram that can never fit keeps smaller ones out** (D108). A shard names what does
+  not fit after the series before it in the batch, and `edge` does not ask again about a series that was named. So with room for
+  36 series, a histogram of 53 before one of 17 has both refused, in every export.
+- **Two gauges or sums in one series** (D108). Two libraries that send the same one take turns in it, and `rate` over it
+  means nothing, whatever viz keeps. The sender is told only if both are in one request, and only if its exporter
+  reads the answer.
+- **Histograms use up the active-series limit.** A default histogram is 17 series for each combination of
+  attributes, 18 with the SDKs' own 15 bounds, where a gauge is one.
+- **A library's new version starts new series** of its histograms and summaries, because `otel_scope_version` is one of
+  their labels (D108); so does a Collector's, for the histograms that its Prometheus receiver scrapes.
+- **`le="1.0"`, not `le="1"`** (D108). A query with a matcher written for the OTLP receiver of Prometheus 3.17
+  or older finds nothing in viz. Quantiles are not affected.
 - **Decode limits name the values limit first.** An item over 65,536 values is refused for it
   even when it also breaks an attribute rule; a repeated key (which OTLP forbids) and entries
   that a mapping drops (empty values) count like any other.
@@ -1459,8 +1817,8 @@ typed, and every request's resource is hashed over its canonical JSON.
   gives (60 s, `docs/pages/60-keys-and-scopes.md`); it is not measured on Cloudflare.
 - **OTLP labels.** Resource attributes are copied onto every series rather than into
   `target_info`, which the compatibility spec prefers; high-cardinality resources make
-  wide series. The `;` join of colliding attribute names follows arrival order, not the
-  spec's sorted order.
+  wide series. On gauges and sums the `;` join of colliding attribute names follows arrival order, not the
+  spec's sorted order; changing it would start new series for those that are stored (D108).
 - **Traces and logs CPU.** An 8,000-span request costs 100 to 230 ms of CPU here (Node, noisy);
   OTLP's recommended 64 MiB body would cost seconds. `maxDecompressedBytes` (8 MiB) bounds
   it; nothing was measured on Cloudflare. Two million empty spans or records (4 MiB) cost
