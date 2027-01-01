@@ -1561,9 +1561,6 @@ data names the tenant.
   `slo.status`) is not, and reads `unknown` until the next tick. The monitors list's state does
   not depend on it (only `warming`, which comes from the stored warm-up).
 
-- **503 in `openapi.json`.** Every route can answer 503 `schema_too_new` during a rollback
-  across a forward-only release; the OpenAPI document does not list it yet.
-
 - **The engine side of the contract as an RPC.** viz-query exports no entrypoint, so there is
   no `EVALUATOR` binding: a group's batch is N HTTP requests in sequence, not one plan with
   shared scans (DESIGN §7), and the ruler needs a stored service key (part 9; "Needed
@@ -1652,6 +1649,9 @@ data names the tenant.
   through a probe Worker standing in for the ruler. Not deployed in this change.
 
 ## Verification
+
+Every answer is held against `openapi.json` (2027-01-01, D124): `test/api.ts` passes what the tests get through `docs/test/document.mjs`. Its first run found 400, 413 and 503 missing
+from most operations, and two paths that refuse in Prometheus' form and not in the other; the document has them now. 731 of 731 in 34 files, `tsc` clean. Mutants 503 and 504, on a copy: 2 of 2 killed.
 
 `dryRun` is read by `contracts/dry-run.ts`, as in control (2026-12-31, D139): `http.test.ts` and `monitors.test.ts` 49 of 49, `tsc` clean, the seven mutants about it (33, 260 to 265, on a copy) killed.
 

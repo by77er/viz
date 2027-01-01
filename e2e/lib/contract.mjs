@@ -23,12 +23,14 @@ const BOUNDS = {
   pattern: (v, re) => typeof v !== 'string' || new RegExp(re, 'u').test(v),
   minimum: (v, n) => typeof v !== 'number' || v >= n,
   maximum: (v, n) => typeof v !== 'number' || v <= n,
+  exclusiveMinimum: (v, n) => typeof v !== 'number' || v > n,
+  exclusiveMaximum: (v, n) => typeof v !== 'number' || v < n,
   minItems: (v, n) => !Array.isArray(v) || v.length >= n,
   maxItems: (v, n) => !Array.isArray(v) || v.length <= n,
   uniqueItems: (v, on) => !on || !Array.isArray(v) || new Set(v.map((x) => JSON.stringify(x))).size === v.length,
   maxProperties: (v, n) => !isObject(v) || Object.keys(v).length <= n,
 }
-const SAYS_NOTHING = new Set(['writeOnly', 'description', 'title', 'default', 'example', 'examples', 'deprecated', '$comment'])
+const SAYS_NOTHING = new Set(['readOnly', 'writeOnly', 'description', 'title', 'default', 'example', 'examples', 'deprecated', '$comment', 'discriminator'])
 
 /** The schema a `$ref` stands for; any other schema as it is. */
 export const deref = (doc, schema) => {
@@ -74,7 +76,10 @@ export function schemaErrors(doc, schema, value, at = '') {
     } else if (k === 'propertyNames') {
       if (isObject(value)) for (const f of Object.keys(value)) out.push(...schemaErrors(doc, rule, f, `${at}/${f}`).map((e) => `${e} (the name)`))
     } else if (k === 'items') {
-      if (Array.isArray(value)) value.forEach((v, i) => out.push(...schemaErrors(doc, rule, v, `${at}/${i}`)))
+      // After `prefixItems` it speaks of the members past those.
+      if (Array.isArray(value)) value.forEach((v, i) => i >= (s.prefixItems?.length ?? 0) && out.push(...schemaErrors(doc, rule, v, `${at}/${i}`)))
+    } else if (k === 'prefixItems') {
+      if (Array.isArray(value)) rule.forEach((sub, i) => i < value.length && out.push(...schemaErrors(doc, sub, value[i], `${at}/${i}`)))
     } else if (k === 'allOf') {
       for (const sub of rule) out.push(...schemaErrors(doc, sub, value, at))
     } else if (k === 'anyOf' || k === 'oneOf') {
@@ -102,7 +107,7 @@ export function undescribed(doc, schema, value, at = '') {
     return [s, ...(s.allOf ?? []).flatMap(applying), ...(fit ? applying(fit) : [])]
   }
   const shapes = applying(schema)
-  if (Array.isArray(value)) return shapes.flatMap((s) => (s.items ? value.flatMap((v) => undescribed(doc, s.items, v, `${at}/[]`)) : []))
+  if (Array.isArray(value)) return shapes.flatMap((s) => value.flatMap((v, i) => (s.prefixItems?.[i] ?? s.items ? undescribed(doc, s.prefixItems?.[i] ?? s.items, v, `${at}/[]`) : [])))
   if (!isObject(value) || !shapes.some((s) => s.properties) || shapes.some((s) => s.additionalProperties)) return []
   return Object.entries(value).flatMap(([k, v]) => {
     const subs = shapes.map((s) => s.properties?.[k]).filter(Boolean)
@@ -135,7 +140,9 @@ export function contractProblems(doc, method, path, sent, res) {
   const out = []
   const listed = deref(doc, op.responses[String(res.status)])
   if (!listed) out.push(`${res.status} is not listed`)
-  else {
+  else if (!listed.content) {
+    if (res.json !== undefined && res.json !== null && res.json !== '') out.push(`${res.status}: a body, and none is listed`)
+  } else {
     const body = listed.content?.[mediaType(res)]
     if (!body) out.push(`${res.status}: no ${mediaType(res) || 'empty body'} listed`)
     else {

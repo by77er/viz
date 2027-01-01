@@ -6,6 +6,7 @@
  */
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
+import { documented } from '../../docs/test/document.mjs'
 import { type PrwSeries, STALE_NAN, makeKey, setPool, snappyCompress, writeRequest } from '../../edge/test/helpers'
 import type { TenantStreamsRpc } from '../../contracts/ingest'
 import type { Ledger } from '../../ledger/src/ledger'
@@ -178,15 +179,21 @@ export interface CallOptions {
   headers?: Record<string, string>
 }
 
+/** The service, as a client reaches it. Every answer is held against /openapi.json (D124). */
+async function ask(url: string, init: RequestInit): Promise<Response> {
+  const req = new Request(url, init)
+  return documented(req, await exports.default.fetch(req.clone() as Request))
+}
+
 /** One API call over HTTP, as a client makes it. Parameters may repeat (`[['match[]', 'up'], …]`). */
 export function api(key: string | null, path: string, params: Record<string, string | number> | [string, string][] = {}, opts: CallOptions = {}): Promise<Response> {
   const list: [string, string][] = Array.isArray(params) ? params : Object.entries(params).map(([k, v]) => [k, String(v)])
   const qs = new URLSearchParams(list).toString()
   const headers: Record<string, string> = { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...opts.headers }
   if (opts.method === 'POST') {
-    return exports.default.fetch(`https://viz.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body: qs })
+    return ask(`https://viz.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body: qs })
   }
-  return exports.default.fetch(`https://viz.test${path}${qs ? `?${qs}` : ''}`, { headers })
+  return ask(`https://viz.test${path}${qs ? `?${qs}` : ''}`, { headers })
 }
 
 const seconds = (ms: number): string => (ms / 1000).toFixed(3)

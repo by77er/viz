@@ -6,24 +6,13 @@ order: 40
 group: HTTP APIs
 ---
 
-Every query path takes an API key with the `read` scope, as `Authorization: Bearer <key>` or as the password of Basic auth. Grafana's Prometheus, Tempo and Loki data sources work with the URL `https://viz.bitcru.sh` (the Loki data source adds `/loki` itself) and the key as a bearer token or Basic password.
+Every query path takes an API key with the `read` scope, as `Authorization: Bearer <key>` or as the password of Basic auth, and a `timeout`, which can only shorten the time a query may take. A POST has its parameters in an `application/x-www-form-urlencoded` body. Grafana's Prometheus, Tempo and Loki data sources work with the URL `https://viz.bitcru.sh` (the Loki data source adds `/loki` itself) and the key as a bearer token or Basic password.
 
 ## Prometheus API {#prometheus}
 
-| Path | Methods | Parameters |
-|---|---|---|
-| `/api/v1/query` | GET, POST | `query`, `time` (default now), `timeout`, `limit` |
-| `/api/v1/query_range` | GET, POST | `query`, `start`, `end`, `step`, `timeout`, `limit` |
-| `/api/v1/labels` | GET, POST | `match[]` (repeatable), `start`, `end`, `limit` |
-| `/api/v1/label/{name}/values` | GET | `match[]`, `start`, `end`, `limit` |
-| `/api/v1/series` | GET, POST | `match[]` (at least one), `start`, `end`, `limit` |
-| `/api/v1/metadata` | GET | Always `{}`: viz keeps no metric metadata |
-| `/api/v1/status/buildinfo` | GET | A version, for clients that check it |
-| `/api/v1/status/tsdb` | GET | Cardinality statistics over a window (default the last day; `start`, `end` or `range`), `limit` items per list |
-| `/api/v1/status/cardinality` | GET | viz's report: the metrics and labels behind the tenant's series, over `range` (default `1d`) |
-| `/api/v1/plan` | GET, POST | What a query would read and how it would run, without running it |
+{{block:query-metrics}}
 
-Times are Unix seconds or RFC 3339. `step` and `timeout` are seconds or a Prometheus duration (`15s`, `1m30s`). A POST body is `application/x-www-form-urlencoded`. Answers are Prometheus' envelope, `{"status":"success","data":…}`, with `warnings` when there are some.
+Times are Unix seconds or RFC 3339. `range`, `lookback` and `step` are durations: seconds, or Prometheus' form (`15s`, `1m30s`). `match[]` may be given several times. Answers are Prometheus' envelope, `{"status":"success","data":…}`, with `warnings` when there are some.
 
 ```sh title=A_range_query check=curl
 curl -sS https://viz.bitcru.sh/api/v1/query_range \
@@ -61,16 +50,9 @@ A query over many series is split over workers by itself. One worker holds at mo
 
 ## Tempo API (traces) {#tempo}
 
-| Path | Supports | Not supported |
-|---|---|---|
-| `GET /api/traces/{id}`, `/api/v2/traces/{id}` | Trace ids up to 32 hex digits; `start`, `end` as a hint; JSON, or protobuf with `Accept: application/protobuf` | `q`, span pruning |
-| `GET /api/search` | `q` (TraceQL), `limit`, `spss`, `start`, `end` (default the last hour) | Tag-based search (`tags`, `minDuration`, `maxDuration`) |
-| `GET /api/search/tags`, `/api/v2/search/tags` | `scope`, `start`, `end`, `limit` | |
-| `GET /api/search/tag/{tag}/values`, `/api/v2/search/tag/{tag}/values` | Attribute values; v2 with types and `q` | |
-| `GET /api/metrics/query_range`, `/api/metrics/query` | TraceQL metrics: `q`, `start`, `end` or `since`, `step`. The first answers `samples` for each series, the second one `value` | Exemplars |
-| `GET /api/echo` | Answers `echo`, so a data source's test also checks its key | |
+{{block:query-traces}}
 
-Tempo's answers have no envelope, and its errors are plain text.
+`start` and `end` are Unix seconds; the two paths of TraceQL metrics also take Unix nanoseconds and RFC 3339, and `since`, a duration before now, in place of both. A trace comes as JSON, or as protobuf with `Accept: application/protobuf`. Tempo's answers have no envelope, and its errors are plain text.
 
 ```traceql title=TraceQL
 { resource.service.name = "checkout" && span.http.response.status_code >= 500 }
@@ -80,14 +62,9 @@ Tempo's answers have no envelope, and its errors are plain text.
 
 Grafana's Loki data source takes the URL `https://viz.bitcru.sh`; it adds `/loki/api/v1/…` itself.
 
-| Path | Supports | Not supported |
-|---|---|---|
-| `GET, POST /loki/api/v1/query_range` | `query`, `start`, `end` or `since` (default the last hour), `step`, `limit` (default 100), `direction` | `interval` |
-| `GET, POST /loki/api/v1/query` | Metric queries at one time; a log query is 400, as in Loki | |
-| `GET, POST /loki/api/v1/labels`, `/loki/api/v1/label/{name}/values` | `start`, `end`, `since` (default 6 h), `query` | |
-| `GET, POST /loki/api/v1/series` | `match[]`, `start`, `end`, `since` | |
+{{block:query-logs}}
 
-Live tail, volume, patterns and index statistics are not served.
+Times are Unix seconds, Unix nanoseconds or RFC 3339; `since` is a duration before `end`, in place of `start`. Errors are plain text. Live tail, volume, patterns and index statistics are not served.
 
 ```logql title=LogQL
 sum by (severity_text) (count_over_time({service_name="checkout"} |= "timed out" [5m]))

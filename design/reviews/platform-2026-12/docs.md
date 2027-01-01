@@ -192,6 +192,10 @@ the key to others on the same machine while a command runs.
 - **Fix, half a day.** A schema of its own (or an open object) for the Tempo routes, `text/plain` for the errors, an
   `operationId` for each entry, a tag for the control plane. DOC-52 and DOC-53 then pass. QRY-F6 and CTL-F7 list more
   that the document lacks.
+- **Repaired** (D124): every route has an entry of its own, with its parameters, its answer and its errors as they are,
+  a name and a group. The tests of the five services pass the answers they get through the document, which found more
+  that was missing (the monitors', the agents' and the sign-in's refusals). A Python client from the same generator
+  read a trace from a deployment on 1 January 2027.
 
 ### DOC-F5 (major): the MCP page is wrong about what a client sees, and that touches trust
 
@@ -325,6 +329,8 @@ The Reference is "Every route viz answers". Nine are missing: `/api/v1/label/{na
 Loki's label values. The document lacks `/api/v1/status/{tsdb,cardinality}` and the seven sign-in routes the Reference
 has. The Reference's ingest and query tables have no methods, and one row ends in "(D103)". **Reproduce.** DOC-51.
 **Fix, small.** Make both from one list; `docs/test/drift.test.mjs` already compares each with the gateway.
+**Repaired** (D124): the Reference's tables are made from the document, each with the methods, and the routes that no
+service describes stand in one list, `docs/lib/routes.mjs`.
 
 ### DOC-F16 (minor): a revoked key can work for longer than 60 s
 
@@ -358,6 +364,7 @@ the query page groups by `severity_text`. DOC-39 and DOC-39b hold both.
 Its `$id` is `https://viz.dev/schema/dashboard/v1.json` (`dashboard/src/schema.ts:79`). viz.dev is a parked domain that
 does not belong to viz. An editor that fetches a schema by its `$id` asks a stranger, who could answer with anything.
 **Reproduce.** DOC-54. **Fix, small.** An address under `viz.bitcru.sh`, and serve the schema there.
+**Repaired** (D124): the `$id` is `https://viz.bitcru.sh/schema/dashboard/v1.json`, and the schema is served there.
 
 ### DOC-F19 (nits)
 
