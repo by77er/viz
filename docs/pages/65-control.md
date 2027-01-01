@@ -35,7 +35,9 @@ When a change is taken, `value` in the answer is what was set, and `effective` i
 
 {{block:retention}}
 
-With a shorter time, older data is gone from every answer within minutes and cannot be brought back. Its files are deleted about a day later. So viz refuses a shorter time until you [confirm it](#settings).
+viz removes whole days (UTC), so data can stay up to a day longer than the number says.
+
+With a shorter time, older data is gone from every answer, usually within minutes. Its files are deleted about a day later. It cannot be brought back, so viz refuses a shorter time until you [confirm it](#settings).
 
 ### Limits {#limits}
 
