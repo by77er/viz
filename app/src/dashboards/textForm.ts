@@ -19,16 +19,13 @@ type Unit = Parameters<typeof chartUnitOf>[0]
 type SeriesDigest = PanelDigest['series'][number]
 type Level = 'info' | 'warn' | 'crit'
 
-/** A figure and its unit as one piece of text: "8.4%", "312 req/s", "12". */
-export const withUnit = quantity
-
 interface Format {
   unit: string
   value: (v: number | null | undefined) => string
   /** The number alone, for a place that sets the unit apart (a stat panel's figure). */
   figure: (v: number) => string
 }
-const formatOf = (f: Figures): Format => ({ unit: f.unit, value: (v) => (v == null ? 'no value' : withUnit(f.value(v), f.unit)), figure: (v) => f.value(v) })
+const formatOf = (f: Figures): Format => ({ unit: f.unit, value: (v) => (v == null ? 'no value' : quantity(f.value(v), f.unit)), figure: (v) => f.value(v) })
 
 /** One number format for a set of figures in a unit: the unit the typical one reads in, three significant digits. */
 export const formatFor = (unit: Unit, values: readonly (number | null | undefined)[]): Format => formatOf(figuresFor(chartUnitOf(unit), values))
@@ -172,14 +169,14 @@ export function panelSentences(resolved: ResolvedDashboard, id: string, digest: 
     const t = tableOf(digest, panel)
     if (!t) return out
     out.push(`${t.total} rows, ${t.order}${t.shown.length < t.total ? `; the panel shows the first ${t.shown.length}` : ''}.`)
-    for (const r of t.rows) out.push(`${t.keys.map((k) => r.labels[k] ?? 'none').join(' ')}: ${t.heads.map((h) => `${h.title} ${r.values[h.query] == null ? 'no value' : withUnit(h.value(r.values[h.query]!), h.unit)}`).join(', ')}.`)
+    for (const r of t.rows) out.push(`${t.keys.map((k) => r.labels[k] ?? 'none').join(' ')}: ${t.heads.map((h) => `${h.title} ${r.values[h.query] == null ? 'no value' : quantity(h.value(r.values[h.query]!), h.unit)}`).join(', ')}.`)
     return out
   }
   if (panel.kind === 'heatmap') {
     const b = bucketsOf(digest, panel, resolved)
     if (b) {
       out.push(`${b.rows.length} buckets, shortest first. Each counts what took at most its duration, so each includes the ones before it.`)
-      for (const r of b.rows) out.push(`${r.le === '+Inf' ? 'Any duration' : `At most ${r.bound}`}: last ${withUnit(b.value(r.last), b.valueUnit)}, lowest ${withUnit(b.value(r.min), b.valueUnit)}, highest ${withUnit(b.value(r.max), b.valueUnit)}.`)
+      for (const r of b.rows) out.push(`${r.le === '+Inf' ? 'Any duration' : `At most ${r.bound}`}: last ${quantity(b.value(r.last), b.valueUnit)}, lowest ${quantity(b.value(r.min), b.valueUnit)}, highest ${quantity(b.value(r.max), b.valueUnit)}.`)
       return out
     }
   }

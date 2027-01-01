@@ -18,11 +18,9 @@ export const WAIT = {
 
 /**
  * Whether the progress line is shown for a wait, and how long the wait has run. `shown` turns true
- * after `showAfter` ms of continuous waiting, and false in the render that shows what was waited for.
- *
- * Until version 10 of the system the line stayed at least 300 ms, so that it never flashed. An answer
- * that came inside them was drawn with "Waiting for the query." over it (up to 300 ms, D118c): the
- * change that ends a wait is the answer, and nothing on the page may still say that it is awaited.
+ * after `showAfter` ms of continuous waiting, and false in the render that shows what was waited for:
+ * the change that ends a wait is the answer, and nothing on the page may still say that it is awaited
+ * (D118c, which says why it has no shortest time).
  */
 export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number } {
   const [shown, setShown] = useState(false)
